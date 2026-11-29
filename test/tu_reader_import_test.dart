@@ -1,0 +1,330 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
+
+final class _Picker implements ArchiveDocumentStore, ArchiveFilePicker {
+  PickedArchiveFile? file;
+
+  @override
+  Future<PickedArchiveFile?> openImport() async => file;
+
+  @override
+  Future<PickedArchiveDocument?> openJson() => throw UnimplementedError();
+
+  @override
+  Future<String?> saveJson(String fileName, String content) async => fileName;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late AppDatabase db;
+  late _Picker picker;
+  late CardRepository repository;
+  late ArchiveTransferController transfer;
+  late Directory temp;
+  KnowledgeBase? knowledge;
+  const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+  setUp(() {
+    db = AppDatabase(NativeDatabase.memory());
+    repository = CardRepository(db);
+    picker = _Picker();
+    knowledge = null;
+    temp = Directory.systemTemp.createTempSync('trafarch-tu-reader-test-');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProvider, (_) async => temp.path);
+    transfer = ArchiveTransferController(
+      repository,
+      picker,
+      knowledge: () => knowledge,
+    );
+  });
+  tearDown(() async {
+    transfer.dispose();
+    knowledge?.close();
+    await db.close();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pathProvider, null);
+    await temp.delete(recursive: true);
+  });
+
+  test('previews selected DB cards and preserves source data, multiplicity and reimports', () async {
+    picker.file = _createFixture(temp);
+    final originalPreview = (await transfer.pickImport())!;
+    expect(originalPreview.cardCount, 2);
+    expect(await repository.getAllCards(), isEmpty);
+    final preview = await transfer.previewTuReader(excluded: {'unselected'});
+    expect(preview.cardCount, 1);
+    expect(preview.result.addedRecords, 3);
+    expect(preview.tuReaderPlan!.rawCount, 1);
+    expect(preview.tuReaderPlan!.locations, {
+      'unavailable': 2,
+      'not_applicable': 1,
+    });
+    await transfer.confirmImport(preview);
+    final document = (await repository.exportDocuments()).single;
+    expect(document.batches, isEmpty);
+    expect(document.importedRecords, hasLength(3));
+    expect(document.importedRecords.first['amount'], '-¥2.10');
+    expect(document.importedRecords[2]['record_type'], '充值');
+    expect(
+      tuReaderOriginals(document.importedRecords.first).single['hex'],
+      _debit,
+    );
+    final database = document.cardExtensions['tuReaderDatabase'] as Map;
+    final snapshot = (database['card-fixture'] as List).single as Map;
+    expect(snapshot['raw'], hasLength(1));
+    expect(document.card.cardNumber, isNull);
+    expect(document.card.balanceFen, isNull);
+    final application = (snapshot['apps'] as List).single as Map;
+    expect(application['app_card_number'], '00001');
+    expect(application['balance_fen'], 0);
+    expect(tuReaderWalletBalanceFen(document.cardExtensions), 0);
+    expect(application['select_resp'], isNull);
+    expect(application['read_at'], 0);
+    expect(
+      CardArchiveDocument.decode(document.encode()).cardExtensions,
+      document.cardExtensions,
+    );
+    await repository.renameCard(document.card.id, '自定义名称');
+    final repeat = (await transfer.pickImport())!;
+    expect(repeat.result.addedRecords, 0);
+    expect(repeat.result.skippedRecords, 3);
+    await transfer.confirmImport(repeat);
+    final repeated = (await repository.exportDocuments()).singleWhere(
+      (doc) => doc.card.id == document.card.id,
+    );
+    expect(repeated.card.customName, '自定义名称');
+    expect(repeated.importedRecords, hasLength(3));
+  });
+
+  test('uses the published CU terminal index, then applies a rematch on confirmation', () async {
+    picker.file = _createFixture(temp);
+    final preview = (await transfer.pickImport())!;
+    await transfer.confirmImport(preview);
+    final original = (await repository.exportDocuments()).singleWhere(
+      (doc) => doc.importedRecords.isNotEmpty,
+    );
+    expect(original.importedRecords.first['tu_reader_status'], 'unavailable');
+    knowledge = await KnowledgeBase.load(rootBundle);
+    expect(knowledge!.loadIssues, isEmpty);
+    final rematch = await transfer.previewTuReaderRematch(original.card.id);
+    expect(rematch.tuReaderPlan!.locations['station'], 2);
+    expect(
+      (await repository.exportDocuments(cardIds: {original.card.id})).single
+          .encode(),
+      original.encode(),
+    );
+    await transfer.confirmImport(rematch);
+    final updated = (await repository.exportDocuments(
+      cardIds: {original.card.id},
+    )).single;
+    final first = updated.importedRecords.first;
+    expect(first['station'], '徐泾东');
+    expect(first['line'], '2号线');
+    expect(first['tu_reader_reference'], knowledge!.packageVersions['CU']);
+    expect(
+      tuReaderOriginals(first),
+      tuReaderOriginals(original.importedRecords.first),
+    );
+  });
+
+  test(
+    'recognizes card information and reparses cards with no transactions',
+    () async {
+      picker.file = _createFixture(temp, cardInfo: true);
+      final preview = (await transfer.pickImport())!;
+      expect(preview.tuReaderPlan!.matchedApplications, 2);
+      await transfer.confirmImport(preview);
+      final original = (await repository.exportDocuments()).singleWhere(
+        (document) => document.importedRecords.isEmpty,
+      );
+      final initial = tuReaderMatchedApplications(original.cardExtensions)
+          .single;
+      expect(initial['protocol'], 'TU');
+      expect(initial['serial'], '03104770012345678901');
+      expect(initial['effectiveDate'], '2024-08-28');
+      expect(initial['expiryDate'], '2031-11-16');
+      expect(initial['balanceFen'], 300);
+      expect(initial['cityName'], isNull);
+
+      await repository.renameCard(original.card.id, '自定义卡名');
+      knowledge = await KnowledgeBase.load(rootBundle);
+      final rematch = await transfer.previewTuReaderRematch(original.card.id);
+      expect(rematch.name, contains('卡片资料有更新'));
+      expect(rematch.recordCount, 0);
+      await transfer.confirmImport(rematch);
+
+      final matched = (await repository.exportDocuments(
+        cardIds: {original.card.id},
+      )).single;
+      final app = tuReaderMatchedApplications(matched.cardExtensions).single;
+      expect(app['cityName'], '上海');
+      expect(app['referenceVersion'], knowledge!.packageVersions['TU']);
+      expect(matched.card.id, original.card.id);
+      expect(matched.card.customName, '自定义卡名');
+      expect(matched.card.cardNumber, isNull);
+      expect(
+        matched.cardExtensions['tuReaderDatabase'],
+        original.cardExtensions['tuReaderDatabase'],
+      );
+    },
+  );
+
+  test('rejects non-TrafArch JSON and CSV without writing', () async {
+    for (final (name, source) in [
+      (
+        'transactions.json',
+        '[{"displayDateTime":"2026-11-28 12:00:00","transitType":"公交","hex":"AB"}]',
+      ),
+      ('transactions.csv', '序号,交易时间,类型\n1,2026-11-28 12:00:00,公交'),
+    ]) {
+      picker.file = PickedArchiveFile(
+        name,
+        Uint8List.fromList(utf8.encode(source)),
+      );
+      await expectLater(transfer.pickImport(), throwsFormatException);
+      expect(await repository.getAllCards(), isEmpty);
+    }
+  });
+
+  final fixtures = Platform.environment['TA_TU_READER_SAMPLES'];
+  if (fixtures != null) {
+    test(
+      'provided database restores five cards and can be imported twice',
+      () async {
+        knowledge = await KnowledgeBase.load(rootBundle);
+        expect(knowledge!.loadIssues, isEmpty);
+        final file = File('$fixtures/transitu-data.db');
+        picker.file = PickedArchiveFile(
+          'transitu-data.db',
+          await file.readAsBytes(),
+        );
+        final first = (await transfer.pickImport())!;
+        expect(first.cardCount, 5);
+        expect(first.result.addedRecords, 49);
+        expect(first.tuReaderPlan!.rawCount, 505);
+        await transfer.confirmImport(first);
+        final repeat = (await transfer.pickImport())!;
+        expect(repeat.result.addedRecords, 0);
+        expect(repeat.result.skippedRecords, 49);
+        await transfer.confirmImport(repeat);
+        expect(await repository.getAllCards(), hasLength(5));
+        final cards = await repository.exportDocuments();
+        expect(
+          cards.map((card) => tuReaderCardFingerprints(card.cardExtensions)),
+          everyElement(isNotEmpty),
+        );
+        expect(
+          cards.map((card) => tuReaderApplicationBrands(card.cardExtensions)),
+          unorderedEquals([
+            {'tu'},
+            {'tu'},
+            {'cu'},
+            {'tu', 'cu'},
+            {'tu', 'lingnan'},
+          ]),
+        );
+        final balances = cards.map(
+          (card) => tuReaderWalletBalanceFen(card.cardExtensions),
+        );
+        expect(balances.every((wallet) => wallet != null), isTrue);
+        expect(balances.where((balance) => balance == 0), hasLength(1));
+        final applications = cards
+            .expand((card) => tuReaderMatchedApplications(card.cardExtensions))
+            .toList();
+        expect(applications, hasLength(27));
+        expect(
+          applications.where(
+            (app) =>
+                app['protocol'] == 'TU' &&
+                app['serial'] != null &&
+                app['officialName'] != null,
+          ),
+          isNotEmpty,
+        );
+        expect(
+          applications.where(
+            (app) =>
+                app['protocol'] == 'CU' &&
+                app['serial'] != null &&
+                app['referenceVersion'] != null,
+          ),
+          hasLength(2),
+        );
+        expect(
+          applications.where(
+            (app) =>
+                app['applicationName'] == 'PAY.APPY' &&
+                app['cardNumber'] != null,
+          ),
+          hasLength(1),
+        );
+        expect(
+          applications.where(
+            (app) =>
+                app['applicationName'] == 'PAY.TICL' &&
+                app['balanceFen'] != null,
+          ),
+          hasLength(1),
+        );
+        expect(
+          cards.fold(0, (sum, card) => sum + card.importedRecords.length),
+          49,
+        );
+      },
+    );
+  }
+}
+
+const _debit = '0001000000000000D20920001102340020240828120000';
+const _credit = '0002000000000003E80220001102340020240828130000';
+
+PickedArchiveFile _createFixture(Directory directory, {bool cardInfo = false}) {
+  final file = File('${directory.path}/fixture.db');
+  final source = sqlite3.open(file.path);
+  try {
+    source.execute('''
+      CREATE TABLE cards (card_id TEXT PRIMARY KEY, name TEXT, card_type TEXT, chip_uid TEXT, gradient_start_color INTEGER, gradient_end_color INTEGER, created_at INTEGER, last_read_at INTEGER);
+      CREATE TABLE card_app (app_id INTEGER PRIMARY KEY, card_id TEXT, selected_aid TEXT, app_card_number TEXT, select_resp TEXT, balance_fen INTEGER, balance_resp TEXT, read_at INTEGER);
+      CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
+      CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
+      INSERT INTO cards VALUES ('card-fixture','测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0);
+      INSERT INTO card_app VALUES (1,'card-fixture','A00000000386980701','00001',NULL,0,NULL,0);
+      INSERT INTO transactions_archive VALUES
+        (1,1,'0x18','$_debit','20240828','test-hash',1,2),
+        (2,1,'0x18','$_debit','20240828','test-hash',1,2),
+        (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
+      INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
+    ''');
+    if (cardInfo) {
+      const public =
+          '020029000000000001010310477001234567890120240828203111160000';
+      source.execute(
+        "INSERT INTO card_app VALUES (2,'unselected','A000000632010105','00002','9000',321,'0000012C',2)",
+      );
+      source.execute(
+        """
+        INSERT INTO raw_records VALUES
+          (2,2,'0x15',?1,0,'test-hash',1,2),
+          (3,2,'0x17',?2,0,'test-hash',1,2);
+      """,
+        [public, '0000000000002900000100${'00' * 49}'],
+      );
+    }
+  } finally {
+    source.close();
+  }
+  return PickedArchiveFile('fixture.db', file.readAsBytesSync());
+}

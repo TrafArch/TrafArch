@@ -131,19 +131,46 @@ class LingnanTong {
           ..response = response.raw
           ..label = '岭南通基本信息',
       );
-      if (body.length >= 16) {
-        final number = _hex(body.sublist(11, 16));
-        if (RegExp(r'^[0-9]+$').hasMatch(number)) info.cardNumber = number;
-      }
-      if (body.length >= 27) info.issueDate = _fullDate(body.sublist(23, 27));
-      if (body.length >= 31) info.expiryDate = _fullDate(body.sublist(27, 31));
-      if (body.length >= 52) info.issuerCode = _hex(body.sublist(48, 52));
+      final decoded = decodeAppyInfo(body);
+      info.cardNumber = decoded.cardNumber ?? info.cardNumber;
+      if (body.length >= 27) info.issueDate = decoded.issueDate;
+      if (body.length >= 31) info.expiryDate = decoded.expiryDate;
+      if (decoded.issuerCode case final issuer?) info.issuerCode = issuer;
       if (body.length < 52) extras.slots['lnt.infoShort'] = true;
       break;
     }
 
     final stats = await _readStats(records);
     if (stats != null) extras.slots['lnt.statsRaw'] = stats;
+  }
+
+  static ({
+    String? cardNumber,
+    DateTime? issueDate,
+    DateTime? expiryDate,
+    String? issuerCode,
+  })
+  decodeAppyInfo(List<int> body) {
+    final number = body.length < 16 ? null : _hex(body.sublist(11, 16));
+    return (
+      cardNumber: number != null && RegExp(r'^[0-9]+$').hasMatch(number)
+          ? number
+          : null,
+      issueDate: body.length < 27 ? null : _fullDate(body.sublist(23, 27)),
+      expiryDate: body.length < 31 ? null : _fullDate(body.sublist(27, 31)),
+      issuerCode: body.length < 52 ? null : _hex(body.sublist(48, 52)),
+    );
+  }
+
+  static int? decodeWalletBalance(List<int> balance) {
+    if (balance.length != 4) return null;
+    final raw = _be(balance);
+    final low = raw & 0x7FFFFFFF;
+    return raw & 0x80000000 == 0
+        ? raw
+        : low <= 1000000
+        ? low
+        : raw - 0x100000000;
   }
 
   Future<List<int>?> _readStats(List<ApduRecord> records) => _apdu.call(
@@ -187,14 +214,8 @@ class LingnanTong {
     );
     if (balance != null) {
       extras.slots['lnt.balanceRaw'] = List<int>.of(balance);
-      if (balance.length == 4) {
-        final raw = _be(balance);
-        final low = raw & 0x7FFFFFFF;
-        info.balance = raw & 0x80000000 == 0
-            ? raw
-            : low <= 1000000
-            ? low
-            : raw - 0x100000000;
+      if (decodeWalletBalance(balance) case final decoded?) {
+        info.balance = decoded;
       } else {
         extras.slots['lnt.balanceShortOrInvalid'] = true;
       }

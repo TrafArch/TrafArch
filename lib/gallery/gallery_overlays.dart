@@ -547,6 +547,13 @@ extension _GalleryOverlays on _GalleryViewState {
           for (final (source, operation, number) in terminals)
             _kv([source, ?operation].join(' · '), number, mono: true),
         ],
+        if (trip['tuReaderDetails']
+            case final List<(String, String)> fields) ...[
+          const Divider(),
+          for (final (label, value) in fields) _kv(label, value),
+          if (trip['tuReaderRaw'] case final String raw)
+            _kv('交易原码', raw, mono: true),
+        ],
       ],
     );
   }

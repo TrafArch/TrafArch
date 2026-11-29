@@ -1,0 +1,218 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../../reference_data/data/tunion_knowledge_base.dart';
+import '../data/app_database.dart';
+import '../data/tu_reader_backup.dart';
+import '../domain/card_archive_document.dart';
+import '../domain/card_name_extension.dart';
+import '../domain/card_types.dart';
+import 'tu_reader_card_info.dart';
+import 'tu_reader_location.dart';
+
+class TuReaderImportPlan {
+  const TuReaderImportPlan(
+    this.documents,
+    this.expected,
+    this.result,
+    this.locations, {
+    this.rawCount = 0,
+    this.enriched = 0,
+  });
+  final List<CardArchiveDocument> documents;
+  final Map<String, String?> expected;
+  final ArchiveImportResult result;
+  final Map<String, int> locations;
+  final int rawCount;
+  final int enriched;
+  int get matchedApplications => documents.fold(
+    0,
+    (count, document) =>
+        count +
+        tuReaderMatchedApplications(document.cardExtensions)
+            .where((app) => app['protocol'] != null)
+            .length,
+  );
+}
+
+class TuReaderImport {
+  TuReaderImport(this.cards, List<CardArchiveDocument> existing)
+    : _existing = {for (final document in existing) document.card.id: document};
+
+  final List<TuReaderCard> cards;
+  final Map<String, CardArchiveDocument> _existing;
+
+  Map<String, String> get cardNames => {
+    for (final document in _existing.values)
+      if (document.cardExtensions['tuReaderDatabase'] == null)
+        document.card.id: document.card.displayName,
+  };
+
+  String? existingTarget(String sourceId) {
+    final owners = _existing.values.where((document) {
+      final evidence = document.cardExtensions['tuReaderDatabase'];
+      return evidence is Map && evidence.containsKey(sourceId);
+    }).toList();
+    if (owners.length > 1) {
+      throw const FormatException('行旅录卡片已关联多个档案');
+    }
+    return owners.singleOrNull?.card.id;
+  }
+
+  TuReaderImportPlan plan(
+    KnowledgeBase? knowledge, {
+    Set<String> excluded = const {},
+    Map<String, String> targets = const {},
+  }) {
+    final output = <CardArchiveDocument>[];
+    final expected = <String, String?>{};
+    final locations = <String, int>{};
+    var rawCount = 0;
+    var inserted = 0;
+    var merged = 0;
+    var added = 0;
+    var skipped = 0;
+    var enriched = 0;
+    for (final card in cards) {
+      if (excluded.contains(card.id)) continue;
+      final existingId = existingTarget(card.id);
+      final target = targets[card.id];
+      if (existingId == null &&
+          target != null &&
+          !cardNames.containsKey(target)) {
+        throw const FormatException('所选 TrafArch 档案已关联其他行旅录卡片');
+      }
+      final id =
+          existingId ??
+          target ??
+          'tu-reader-${sha256.convert(utf8.encode(card.id))}';
+      if (expected.containsKey(id)) {
+        throw const FormatException('请选择不同的目标档案');
+      }
+      final previous = _existing[id];
+      expected[id] = previous?.encode();
+      previous == null ? inserted++ : merged++;
+      final document = previous ?? _newDocument(id, card);
+      final evidence = {
+        if (document.cardExtensions['tuReaderDatabase'] case final Map existing)
+          ...existing.cast<String, dynamic>(),
+      };
+      final snapshots = (evidence[card.id] as List?) ?? const [];
+      final incomingEvidence = jsonEncode(card.evidence);
+      if (!snapshots.any((item) => jsonEncode(item) == incomingEvidence)) {
+        evidence[card.id] = [...snapshots, card.evidence];
+      }
+      rawCount += (card.evidence['raw'] as List).length;
+      final rows = document.importedRecords.toList();
+      final incoming = <Object, List<TuReaderFields>>{};
+      final existing = <Object, List<int>>{};
+      for (final row in card.records) {
+        (incoming[_recordKey(tuReaderOriginals(row).single)] ??= []).add(row);
+      }
+      for (final (index, row) in rows.indexed) {
+        final original = tuReaderOriginals(row).firstOrNull;
+        if (original == null || original['cardId'] != card.id) continue;
+        (existing[_recordKey(original)] ??= []).add(index);
+      }
+      // Archive rows keep their multiplicity even when a file contains
+      // two transactions with identical bytes and resolved dates.
+      for (final group in incoming.entries) {
+        final previousIndices = existing[group.key] ?? const [];
+        for (final (occurrence, row) in group.value.indexed) {
+          final previousIndex = occurrence < previousIndices.length
+              ? previousIndices[occurrence]
+              : null;
+          final old = previousIndex == null ? null : rows[previousIndex];
+          final originals = {
+            for (final source in [
+              if (old != null) ...tuReaderOriginals(old),
+              ...tuReaderOriginals(row),
+            ])
+              jsonEncode(source): source,
+          };
+          final matched = matchTuReaderLocation({
+            'tu_reader_originals': jsonEncode(originals.values.toList()),
+          }, knowledge);
+          final next =
+              matched['tu_reader_status'] == 'unavailable' && old != null
+              ? {...old, 'tu_reader_originals': matched['tu_reader_originals']}
+              : matched;
+          final status = next['tu_reader_status'] as String;
+          locations.update(status, (count) => count + 1, ifAbsent: () => 1);
+          if (previousIndex == null) {
+            rows.add(next);
+            added++;
+          } else {
+            rows[previousIndex] = next;
+            if (jsonEncode(next) == jsonEncode(old)) {
+              skipped++;
+            } else {
+              enriched++;
+            }
+          }
+        }
+      }
+      output.add(
+        matchTuReaderCardInfo(
+          document.copyWith(
+            importedRecords: rows,
+            cardExtensions: {
+              ...document.cardExtensions,
+              'tuReaderDatabase': evidence,
+            },
+          ),
+          knowledge,
+        ),
+      );
+    }
+    if (output.isEmpty) throw const FormatException('请选择要导入的卡片');
+    return TuReaderImportPlan(
+      output,
+      expected,
+      ArchiveImportResult(
+        insertedCards: inserted,
+        mergedCards: merged,
+        addedRecords: added,
+        skippedRecords: skipped,
+      ),
+      locations,
+      rawCount: rawCount,
+      enriched: enriched,
+    );
+  }
+}
+
+Object _recordKey(TuReaderFields source) {
+  final data = source['data'] as Map;
+  final aid = tuReaderHex(source['selectedAid']);
+  final hex = tuReaderHex(source['hex']);
+  final sfi = tuReaderSfi(source['sfi']);
+  if (aid == null || hex == null || sfi == null) return jsonEncode(source);
+  final number = tuReaderText(source['applicationNumber']);
+  return (
+    aid,
+    number,
+    number == null ? data['app_id'] : null,
+    sfi,
+    hex,
+    data['resolved_date'],
+  );
+}
+
+CardArchiveDocument _newDocument(String id, TuReaderCard card) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  return CardArchiveDocument(
+    card: SavedCard(
+      id: id,
+      cardFingerprint: id,
+      cardType: CardTypes.importedTuReader,
+      officialName: card.name,
+      identificationSource: 'tu_reader',
+      createdAt: now,
+      updatedAt: now,
+    ),
+    batches: const [],
+    fieldObservationTimes: const {},
+  );
+}

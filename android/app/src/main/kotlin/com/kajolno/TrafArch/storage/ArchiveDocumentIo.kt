@@ -9,7 +9,7 @@ import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 
-internal class ArchiveDocumentTooLarge : IOException("JSON 文件不得大于 32 MiB，请分卡导出。")
+internal class ArchiveDocumentTooLarge : IOException("文件合计不得大于 32 MiB，请分次操作。")
 
 /** Bounded, strict UTF-8 transfer; never silently repairs malformed evidence. */
 internal object ArchiveDocumentIo {
@@ -22,6 +22,14 @@ internal object ArchiveDocumentIo {
     }
 
     fun readUtf8(input: InputStream, maxBytes: Int = MAX_BYTES, cancelled: () -> Boolean = { false }): String {
+        val bytes = readBytes(input, maxBytes, cancelled)
+        return Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    }
+
+    fun readBytes(input: InputStream, maxBytes: Int, cancelled: () -> Boolean): ByteArray {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(16 * 1024)
         while (true) {
@@ -32,10 +40,7 @@ internal object ArchiveDocumentIo {
             output.write(buffer, 0, count)
         }
         checkCancelled(cancelled)
-        return Charsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(output.toByteArray())).toString()
+        return output.toByteArray()
     }
 
     fun encodeUtf8(content: String): ByteArray {
