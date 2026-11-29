@@ -125,7 +125,7 @@ void main() {
       final initialRect = tester.getRect(capsule);
       final originalElement = tester.element(capsule);
       final home = find.byKey(const ValueKey('nav-home'));
-      expect(initialRect.height, closeTo(52, .1));
+      expect(initialRect.height, closeTo(54, .1));
       expect(
         initialRect.contains(
           tester.getCenter(

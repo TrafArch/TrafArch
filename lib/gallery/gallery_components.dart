@@ -898,93 +898,67 @@ extension _GalleryComponents on _GalleryViewState {
     final windowWidth =
         MediaQuery.sizeOf(context).width -
         MediaQuery.paddingOf(context).horizontal;
-    // 4 * 48dp targets + 10dp track padding + three 5dp gaps.
-    final side = ((windowWidth - 217) / 2).clamp(0.0, 16.0);
-    final floatingRadius = BorderRadius.circular(31 + _extraTextScale * 10);
+    final side = ((windowWidth - pages.length * 48) / 2).clamp(0.0, 16.0);
+    final floatingRadius = BorderRadius.circular(layout.contentHeight / 2);
+    final floatingShape = RoundedSuperellipseBorder(
+      borderRadius: floatingRadius,
+    );
+    final border = t.floatingNavigationBorder;
+
+    void select(int index) {
+      final page = pages[index];
+      if (page == c.mainPage) return;
+      if (c.hapticEnabled) HapticFeedback.selectionClick();
+      c.navigate(page);
+    }
+
     final bar = Container(
       key: const ValueKey('nav-bar'),
       height: layout.contentHeight,
-      padding: EdgeInsets.fromLTRB(
-        c.docked ? 8 : 5,
-        c.docked ? 4 : 5,
-        c.docked ? 8 : 5,
-        c.docked ? 0 : 5,
-      ),
-      decoration: BoxDecoration(
-        color: c.docked
-            ? t.dockedNavigationSurface
-            : t.surface.withValues(alpha: .78),
-        borderRadius: c.docked ? null : floatingRadius,
-      ),
-      foregroundDecoration: c.docked
-          ? null
-          : BoxDecoration(
-              borderRadius: floatingRadius,
-              border: t.floatingNavigationBorder,
+      padding: c.docked ? const EdgeInsets.fromLTRB(8, 4, 8, 0) : null,
+      decoration: c.docked
+          ? BoxDecoration(color: t.dockedNavigationSurface)
+          : ShapeDecoration(
+              color: t.surface.withValues(alpha: .78),
+              shape: floatingShape,
             ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final gap = c.docked ? 0.0 : 5.0;
-          final itemWidth =
-              (constraints.maxWidth - gap * (pages.length - 1)) / pages.length;
+          final itemWidth = constraints.maxWidth / pages.length;
           final showLabels = names.every(
             (name) =>
                 _measureTextWidth(name, GalleryTypography.navigation) + 8 <=
                 itemWidth,
           );
-          return Stack(
+          Widget items(int? previewIndex) => Row(
             children: [
-              if (!c.docked && selectedIndex >= 0)
-                AnimatedPositioned(
-                  duration: _reduceMotion
-                      ? Duration.zero
-                      : _GalleryMotion.capsule,
-                  curve: _GalleryMotion.curve,
-                  left: selectedIndex * (itemWidth + gap),
-                  top: 0,
-                  bottom: 0,
-                  width: itemWidth,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      key: const ValueKey('nav-capsule'),
-                      decoration: BoxDecoration(
-                        color: t.tone,
-                        borderRadius: BorderRadius.circular(
-                          25 + _extraTextScale * 10,
-                        ),
-                      ),
-                    ),
+              for (var index = 0; index < pages.length; index++)
+                Expanded(
+                  child: _GalleryNavigationItem(
+                    key: ValueKey('nav-${pages[index].name}'),
+                    label: names[index],
+                    icon: icons[index],
+                    selected: selectedIndex == index,
+                    highlighted: (previewIndex ?? selectedIndex) == index,
+                    docked: c.docked,
+                    tokens: t,
+                    reduceMotion: _reduceMotion,
+                    showLabel: showLabels,
+                    onTap: () => select(index),
                   ),
                 ),
-              Row(
-                children: [
-                  for (var i = 0; i < pages.length; i++) ...[
-                    if (i > 0 && !c.docked) const SizedBox(width: 5),
-                    Expanded(
-                      child: _GalleryNavigationItem(
-                        key: ValueKey('nav-${pages[i].name}'),
-                        label: names[i],
-                        icon: icons[i],
-                        selected: selectedIndex == i,
-                        docked: c.docked,
-                        tokens: t,
-                        reduceMotion: _reduceMotion,
-                        showLabel: showLabels,
-                        onTap: () {
-                          // Page switches acknowledge through the system
-                          // haptic API; re-tapping the current page is inert
-                          // and the user preference can mute it entirely.
-                          if (pages[i] != c.mainPage && c.hapticEnabled) {
-                            HapticFeedback.selectionClick();
-                          }
-                          c.navigate(pages[i]);
-                        },
-                      ),
-                    ),
-                  ],
-                ],
-              ),
             ],
+          );
+          if (c.docked) return items(null);
+          return _GalleryFloatingTrack(
+            count: pages.length,
+            selectedIndex: selectedIndex,
+            itemWidth: itemWidth,
+            height: layout.contentHeight,
+            color: t.tone,
+            reduceMotion: _reduceMotion,
+            onSelect: select,
+            items: items,
           );
         },
       ),
@@ -1008,15 +982,20 @@ extension _GalleryComponents on _GalleryViewState {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 320),
         child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: floatingRadius,
-            boxShadow: t.floatingNavigationShadows,
+          decoration: ShapeDecoration(
+            shape: floatingShape,
+            shadows: t.floatingNavigationShadows,
           ),
-          child: ClipRRect(
-            borderRadius: floatingRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: bar,
+          child: Container(
+            foregroundDecoration: border == null
+                ? null
+                : ShapeDecoration(shape: floatingShape.copyWith(side: border)),
+            child: ClipRSuperellipse(
+              borderRadius: floatingRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                child: bar,
+              ),
             ),
           ),
         ),

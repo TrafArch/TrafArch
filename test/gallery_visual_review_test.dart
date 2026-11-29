@@ -118,6 +118,10 @@ void main() {
         final tripsScroll = tester
             .state<ScrollableState>(galleryVerticalScroll())
             .position;
+        tripsScroll.jumpTo(
+          (tripsScroll.maxScrollExtent - 120).clamp(0.0, double.infinity),
+        );
+        await capture('$mode-floating-navigation');
         tripsScroll.jumpTo(12);
         await capture('$mode-trips-contracting');
         tripsScroll.jumpTo(80);
