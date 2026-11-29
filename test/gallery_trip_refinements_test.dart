@@ -264,15 +264,20 @@ void main() {
         },
       );
       await tester.pumpAndSettle();
-      final colour = const Color(0xfff5ab78);
-      expect(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is DecoratedBox &&
-              (widget.decoration as BoxDecoration).color == colour,
-        ),
-        findsNWidgets(2),
-      );
+      for (final key in ['trip-entry-line-badge', 'trip-exit-line-badge']) {
+        final background = find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(DecoratedBox),
+        );
+        expect(
+          tester.widget<DecoratedBox>(background).decoration,
+          isA<BoxDecoration>().having(
+            (decoration) => decoration.color,
+            'color',
+            const Color(0xfff5ab78),
+          ),
+        );
+      }
       for (final text in tester.widgetList<Text>(find.text('19号线'))) {
         expect(text.style!.color, Colors.black);
       }

@@ -173,9 +173,9 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   /// action hue. Dark mode replaces light shadows with a 1dp border upstream.
   Color get _shadow =>
       Color.lerp(const Color(0xff14202e), const Color(0xff000000), _depth)!;
-  Border? get floatingNavigationBorder => _depth == 0
+  BorderSide? get floatingNavigationBorder => _depth == 0
       ? null
-      : Border.all(color: line.withValues(alpha: line.a * _depth));
+      : BorderSide(color: Colors.white.withValues(alpha: .24 * _depth));
   List<BoxShadow> get floatingNavigationShadows => _depth == 1
       ? const []
       : [
