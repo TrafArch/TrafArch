@@ -528,24 +528,7 @@ extension _GalleryPages on _GalleryViewState {
         (rail && trip['isCrossCity'] == true ? '' : entryLine);
     final city = trip['city'] as String? ?? '';
     Widget lineBadge(String line, {required bool isEntry}) {
-      if (rail) {
-        final key = isEntry ? 'entryLineCity' : 'exitLineCity';
-        final location = trip[key];
-        return _GalleryRailLineBadge(
-          key: ValueKey(
-            isEntry ? 'trip-entry-line-badge' : 'trip-exit-line-badge',
-          ),
-          line: line,
-          cityCode: location is Map ? location['code'] as String? : null,
-          citySystem: location is Map ? location['system'] as String? : null,
-          cityName: location is Map
-              ? location['name'] as String?
-              : !trip.containsKey(key) && trip['isCrossCity'] != true
-              ? city
-              : null,
-        );
-      }
-      return Container(
+      Widget busLabel() => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
           color: t.tripBadgeBus,
@@ -556,6 +539,24 @@ extension _GalleryPages on _GalleryViewState {
           role: GalleryJourneyTypography.line,
           color: t.tripBadgeOnBus,
         ),
+      );
+      if (!rail && !(bus && _isBrtLine(line))) return busLabel();
+
+      final key = isEntry ? 'entryLineCity' : 'exitLineCity';
+      final location = trip[key];
+      return _GalleryRailLineBadge(
+        key: ValueKey(
+          isEntry ? 'trip-entry-line-badge' : 'trip-exit-line-badge',
+        ),
+        line: line,
+        cityCode: location is Map ? location['code'] as String? : null,
+        citySystem: location is Map ? location['system'] as String? : null,
+        cityName: location is Map
+            ? location['name'] as String?
+            : !trip.containsKey(key) && trip['isCrossCity'] != true
+            ? city
+            : null,
+        labelFallback: rail ? null : busLabel(),
       );
     }
 

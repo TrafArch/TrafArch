@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
@@ -22,6 +23,7 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart'
     show GalleryRecord;
+import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
@@ -342,6 +344,95 @@ void main() {
     expect(
       find.descendant(of: sheet, matching: find.text('凯旋路电梯')),
       findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('厦门 BRT 档案按乘车端城市码显示标识', (tester) async {
+    const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
+    final catalog = await tester.runAsync(() async {
+      await const SvgAssetLoader(asset).loadBytes(null);
+      return GalleryRailLineCatalog.load(rootBundle);
+    });
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      railLineCatalog: catalog!,
+    );
+    final snapshot = CardSessionSnapshot(
+      cardCityCode: '3930',
+      recordProvenance: const {
+        'cycle[0]': {
+          'capturedDisplay': {'line': 'BRT', 'station': '第一码头'},
+        },
+      },
+      processTrips: [
+        TUnionTripRecord(
+          typeCode: 6,
+          appTypeCode: 2,
+          cityCode: '3930',
+          terminalId: '0000000000000001',
+          lineStationCode: '21010000000000',
+          time: DateTime(2026, 11, 29, 8, 7),
+          amountFen: 200,
+          balanceFen: 1000,
+        ),
+      ],
+    );
+    await tester.runAsync(
+      () => fixture.app.cardRepository.saveIdentity(
+        fingerprint: 'test-xiamen-brt',
+        identity: const CardArchiveIdentity(
+          cardType: 'china_tunion',
+          officialName: '厦门行程测试卡',
+        ),
+        sessionDataJson: snapshot.encode(),
+        readAt: _readAt,
+      ),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.text('厦门行程测试卡'));
+    await _settleIo(tester);
+
+    final controller = _liveAdapter(tester).controller;
+    final trips = controller.ledger(controller.selectedCard);
+    expect(trips, hasLength(1));
+    final trip = trips.single;
+    expect(trip['kind'], 'bus');
+    expect(trip['entryLineCity'], {'system': 'tu', 'code': '3930'});
+    final ticket = find.byKey(const ValueKey('trip-one-way'));
+    await tester.scrollUntilVisible(
+      ticket,
+      200,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.pumpAndSettle();
+    final badge = find.descendant(
+      of: ticket,
+      matching: find.byKey(const ValueKey('trip-entry-line-badge')),
+    );
+    final icon = find.descendant(of: badge, matching: find.byType(SvgPicture));
+    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
+      controller.update(() => controller.themeMode = theme);
+      await tester.pumpAndSettle();
+      expect(icon, findsOneWidget);
+      expect(
+        Theme.of(tester.element(icon)).brightness,
+        theme == ThemeMode.dark ? Brightness.dark : Brightness.light,
+      );
+      final svg = tester.widget<SvgPicture>(icon);
+      expect((svg.bytesLoader as SvgAssetLoader).assetName, asset);
+      expect(tester.getSize(icon).height, closeTo(24, .1));
+      expect(tester.getSize(icon).width, closeTo(24 * 32.3 / 34.3, .1));
+    }
+    expect(
+      find.descendant(of: ticket, matching: find.text('第一码头')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: ticket, matching: find.text('BRT')),
+      findsNothing,
     );
     await _unmount(tester);
   });
@@ -2136,6 +2227,7 @@ Future<_Fixture> _showGallery(
   SettingsStore? settingsStore,
   Stream<NfcAdapterState>? nfcAdapterStates,
   Future<bool?> Function()? felicaReaderSupport,
+  GalleryRailLineCatalog? railLineCatalog,
 }) async {
   _size(tester);
   final fixture = _Fixture(
@@ -2155,7 +2247,11 @@ Future<_Fixture> _showGallery(
   addTearDown(preferences.dispose);
   fixture.preferences = preferences;
   await tester.pumpWidget(
-    GalleryApp(liveApp: fixture.app, preferences: preferences),
+    GalleryApp(
+      liveApp: fixture.app,
+      preferences: preferences,
+      railLineCatalog: railLineCatalog,
+    ),
   );
   await tester.pumpAndSettle();
   return fixture;

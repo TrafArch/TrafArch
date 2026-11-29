@@ -1413,7 +1413,7 @@ List<GalleryRecord> _galleryRecords(
         first,
         infos: infos,
         journey: journey,
-        railCitySystem: 'tu',
+        citySystem: 'tu',
       ),
     );
   }
@@ -1448,7 +1448,7 @@ List<GalleryRecord> _galleryRecords(
         infos: [for (final event in journey.events) event.payload.info],
         journey: journey.state == JourneyState.completed ? journey : null,
         event: entry.journeyEvent,
-        railCitySystem: 'cu',
+        citySystem: 'cu',
       ),
     );
   }
@@ -1646,7 +1646,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   required List<TripEntryInfo> infos,
   JourneyPresentation<TripCardPresentation<T>>? journey,
   JourneyEvent<TripEntryInfo>? event,
-  String? railCitySystem,
+  String? citySystem,
 }) {
   final info = entry.info;
   final events = journey?.events ?? const [];
@@ -1710,8 +1710,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       '';
   final oneWay = start == null || end == null;
   final firstEndpoint = start ?? end ?? observed;
+  final entryLineEndpoint = kind == 'rail' || _isBrtLine(firstEndpoint?.line)
+      ? firstEndpoint
+      : start;
   Map<String, String>? lineCity(JourneyEndpoint? endpoint) {
-    if (railCitySystem == null || endpoint?.line == null) return null;
+    if (citySystem == null || endpoint?.line == null) return null;
     final evidence = journey == null
         ? event
         : events
@@ -1720,7 +1723,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     final code = evidence?.displayCityCode;
     final name = evidence?.displayCityLabel;
     if (code == null && name == null) return null;
-    return {'system': railCitySystem, 'code': ?code, 'name': ?name};
+    return {'system': citySystem, 'code': ?code, 'name': ?name};
   }
 
   final terminals = <_GalleryTripTerminal>{
@@ -1742,13 +1745,13 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'exitTime': ?clock.exitTime,
       'entryStation': ?entryStation,
       'exitStation': ?exitStation,
-      if (completed || (kind == 'rail' ? firstEndpoint : start)?.line != null)
-        'entryLine': (kind == 'rail' ? firstEndpoint : start)?.line ?? '',
+      if (completed || entryLineEndpoint?.line != null)
+        'entryLine': entryLineEndpoint?.line ?? '',
       if (completed || end?.line != null) 'exitLine': end?.line ?? '',
-      if (kind == 'rail') ...{
-        'entryLineCity': lineCity(firstEndpoint),
+      if (kind == 'rail' || _isBrtLine(entryLineEndpoint?.line))
+        'entryLineCity': lineCity(entryLineEndpoint),
+      if (kind == 'rail' || _isBrtLine(end?.line))
         'exitLineCity': lineCity(end),
-      },
       'oneWay': oneWay,
       'transferKnown': true,
     },
@@ -1767,9 +1770,9 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     if (city.isNotEmpty) 'city': city,
     'foreign': info.remoteCityText != null,
     'rawHex': info.rawHex,
-    if (railCitySystem != null)
+    if (citySystem != null)
       'walletRecordKeys': {
-        for (final item in infos) ?_walletRecordKey(item, railCitySystem),
+        for (final item in infos) ?_walletRecordKey(item, citySystem),
       },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),

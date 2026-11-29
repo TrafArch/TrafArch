@@ -40,6 +40,7 @@ void main() {
         );
       }
       expect(await _paintedHeight('3930/3930_Line1.svg'), closeTo(22.875, .25));
+      expect(await _paintedHeight('3930/3930_Line21.svg'), closeTo(24, .2));
       expect(await _paintedHeight('5810/5810_Line_1.svg'), closeTo(24, .2));
     },
   );
@@ -107,7 +108,7 @@ void main() {
         .map((path) => path.replaceFirst('assets/Line_Icon/', ''))
         .toSet();
     expect(registered, supplied);
-    expect(registered, hasLength(149));
+    expect(registered, hasLength(150));
     expect(
       registered,
       containsAll([
@@ -129,6 +130,11 @@ void main() {
       File('assets/Line_Icon/3910/3910_Line_F1.svg').readAsStringSync(),
       contains('fill="#00ADB9"'),
     );
+    expect(
+      catalog.icon('3930', 'BRT')?.path,
+      'assets/Line_Icon/3930/3930_Line21.svg',
+    );
+    expect(catalog.icon('3930', '21号线'), isNull);
     expect(catalog.tuCode('1121', '天津市', 'tu'), '1121');
     for (final (label, suffix) in [
       for (var number = 1; number <= 11; number++)

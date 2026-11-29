@@ -138,6 +138,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Xiamen BRT uses the supplied icon as the line title', (
+    tester,
+  ) async {
+    const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
+    await tester.runAsync(() => const SvgAssetLoader(asset).loadBytes(null));
+    await openCity(
+      tester,
+      city(name: '厦门', code: '3930', lines: [line('BRT', stations: 1)]),
+    );
+
+    final icon = lineIcon(asset);
+    expect(icon, findsOneWidget);
+    expect(find.text('BRT'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('BRT')), findsWidgets);
+    await tester.tap(icon);
+    await tester.pumpAndSettle();
+    expect(stationRow(0, 0), findsOneWidget);
+  });
+
   testWidgets(
     'a line card expands into stations with raw codes and collapses',
     (tester) async {

@@ -1,5 +1,7 @@
 part of 'gallery_app.dart';
 
+bool _isBrtLine(String? line) => line?.trim().toUpperCase() == 'BRT';
+
 class _GalleryRailLineCatalogScope extends InheritedWidget {
   const _GalleryRailLineCatalogScope({
     required this.catalog,

@@ -48,12 +48,12 @@ TuTransitFacility? facilityForBusTransaction({
 }
 
 /// Standard bus records plus source-proven city/terminal industry exceptions.
-/// Source carrier 13 still remains bus/BRT evidence, but cannot decode a route.
+/// Source carrier 13 enables BRT station lookup. Route fallback is separate.
 bool isTunionBusCycle(TUnionTripRecord record) {
   final caller = _busCallerForCycle(record);
   return record.isBus ||
-      caller.carrier == 1 ||
-      (caller.classification == 1 && caller.carrier != 13);
+      const {1, 13}.contains(caller.carrier) ||
+      caller.classification == 1;
 }
 
 /// Original m793j city corrections before route/station lookup. The raw
