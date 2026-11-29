@@ -62,7 +62,7 @@ class Shenzhentong {
       extras?.slots['szt.balanceRaw'] = List<int>.unmodifiable(balance);
       if (balance.length == 4) {
         final raw = LocalHex.readBEInt(balance);
-        info.balance = _balanceFen(raw);
+        info.balance = decodeWalletBalance(raw);
         extras?.slots['szt.balanceHexFen'] = raw;
         extras?.slots['szt.balanceBcdFen'] = balance.every(_isBcd)
             ? balance.fold<int>(0, (v, b) => v * 100 + LocalHex.bcdToInt(b))
@@ -115,7 +115,7 @@ class Shenzhentong {
   /// NewShenzhenTransitData -> ChinaTransitData.parseBalance -> signed bits 1..31.
   /// This is an implementation reference, not a current Shenzhen standard.
   /// BCD is retained only as a diagnostic candidate, never auto-selected.
-  static int _balanceFen(int raw) {
+  static int decodeWalletBalance(int raw) {
     final value = raw & 0x7FFFFFFF;
     return (value & 0x40000000) == 0 ? value : value - 0x80000000;
   }

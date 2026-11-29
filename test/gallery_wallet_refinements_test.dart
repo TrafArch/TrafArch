@@ -486,6 +486,12 @@ void main() {
             );
             expect(metadata, findsOneWidget);
             expect(when, findsOneWidget);
+            expect(tester.widget<Text>(metadata).style?.fontSize, 13);
+            expect(
+              tester.widget<Text>(metadata).style?.fontWeight,
+              FontWeight.w400,
+            );
+            expect(tester.widget<Text>(when).style?.fontSize, 11);
             expect(tester.getTopLeft(metadata).dy, greaterThan(divider.bottom));
             expect(tester.getTopLeft(when).dy, greaterThan(divider.bottom));
             final tail = find.descendant(

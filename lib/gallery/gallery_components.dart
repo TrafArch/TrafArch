@@ -727,16 +727,17 @@ extension _GalleryComponents on _GalleryViewState {
                 children: [
                   _text(
                     '${card.city} · ${card.type}',
-                    role: GalleryTypography.body,
-                    size: 16,
-                    height: 24 / 16,
-                    weight: FontWeight.w600,
+                    role: GalleryTypography.caption,
+                    size: 13,
+                    height: 18 / 13,
                     color: color,
                   ),
                   const SizedBox(width: 12),
                   _text(
                     '最近读取 ${card.readDateLabel}',
                     role: GalleryTypography.caption,
+                    size: 11,
+                    height: 16 / 11,
                     color: color,
                   ),
                 ],

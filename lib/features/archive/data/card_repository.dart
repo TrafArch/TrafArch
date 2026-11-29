@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../protocols/transit/multiapp/application_evidence.dart';
+import '../application/tu_reader_card_info.dart';
 import 'app_database.dart';
 import 'archive_observation_times.dart';
 import 'archive_document_store.dart';
@@ -58,9 +60,11 @@ class CardRepository {
     );
 
     await db.transaction(() async {
-      final existing = await (db.select(
-        db.savedCards,
-      )..where((t) => t.cardFingerprint.equals(fingerprint))).getSingleOrNull();
+      final existing =
+          await (db.select(db.savedCards)
+                ..where((t) => t.cardFingerprint.equals(fingerprint)))
+              .getSingleOrNull() ??
+          await _attachFirstReadToTuReaderCard(fingerprint, payload);
 
       final String cardId;
       if (existing == null) {
@@ -203,6 +207,57 @@ class CardRepository {
       }
       await ArchiveDocumentStore(db).refresh(cardId);
     });
+  }
+
+  Future<SavedCard?> _attachFirstReadToTuReaderCard(
+    String fingerprint,
+    String payload,
+  ) async {
+    if (!fingerprint.startsWith('tunion:') &&
+        !fingerprint.startsWith('city_union:') &&
+        !fingerprint.startsWith('lingnan_tong:')) {
+      return null;
+    }
+    final capture = CardSessionSnapshot.decodeResult(payload).snapshot;
+    final fingerprints = {
+      fingerprint,
+      ...tuReaderCuCaptureFingerprints(
+        ApplicationEvidence.parseList(
+          capture?.extensions['applicationEvidence'],
+        ),
+      ),
+    };
+    final payloads = await db
+        .customSelect(
+          "SELECT d.payload_json FROM archive_documents d "
+          "JOIN saved_cards c ON c.id = d.card_id "
+          "WHERE c.card_type = ? AND c.card_fingerprint LIKE 'tu-reader-%' "
+          "AND c.last_read_at IS NULL AND d.payload_json LIKE '%\"tuReaderDatabase\"%'",
+          variables: [Variable<String>(CardTypes.importedTuReader)],
+        )
+        .get();
+    CardArchiveDocument? matched;
+    for (final row in payloads) {
+      final CardArchiveDocument document;
+      try {
+        document = CardArchiveDocument.decode(row.read<String>('payload_json'));
+      } on FormatException {
+        continue;
+      }
+      if (document.batches.isNotEmpty ||
+          document.card.sessionDataJson != null ||
+          !tuReaderCardFingerprints(document.cardExtensions)
+              .any(fingerprints.contains)) {
+        continue;
+      }
+      if (matched != null) return null;
+      matched = document;
+    }
+    if (matched == null) return null;
+    final card = matched.card;
+    await (db.update(db.savedCards)..where((row) => row.id.equals(card.id)))
+        .write(SavedCardsCompanion(cardFingerprint: Value(fingerprint)));
+    return card.copyWith(cardFingerprint: fingerprint);
   }
 
   Future<List<CardReadBatch>> _equivalentBatches(
@@ -598,6 +653,38 @@ class CardRepository {
   Future<ArchiveImportResult> importDocuments(
     List<CardArchiveDocument> documents,
   ) => db.transaction(() => ArchiveDocumentStore(db).import(documents));
+
+  /// Apply only the documents verified in the user's import or rematch preview.
+  Future<void> applyImportedRecordPreview(
+    List<CardArchiveDocument> documents,
+    Map<String, String?> expected,
+  ) => db.transaction(() async {
+    final store = ArchiveDocumentStore(db);
+    for (final document in documents) {
+      final id = document.card.id;
+      if (!expected.containsKey(id) ||
+          (await store.read(id))?.encode() != expected[id]) {
+        throw StateError('卡片档案已变化，请重新预览');
+      }
+    }
+    final newCards = documents
+        .where((document) => expected[document.card.id] == null)
+        .toList();
+    if (newCards.isNotEmpty) {
+      final result = await store.import(newCards);
+      if (result.insertedCards != newCards.length) {
+        throw StateError('卡片档案已变化，请重新预览');
+      }
+    }
+    for (final document in documents) {
+      final before = expected[document.card.id];
+      if (before != null && before != document.encode()) {
+        // The card update notifies the stream and marks the JSON index dirty.
+        await db.update(db.savedCards).replace(document.card);
+        await store.put(document);
+      }
+    }
+  });
 
   /// Captured parser versions are immutable. Re-parsing must produce a separate
   /// projection with its own version, never relabel a historical batch.

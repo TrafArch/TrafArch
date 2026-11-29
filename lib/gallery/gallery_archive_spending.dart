@@ -10,6 +10,7 @@ import 'gallery_spending.dart';
 GallerySpendingSummary projectGalleryArchiveSpending(
   ArchiveHistoryResult history, {
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),
+  Set<int> mergedTuReaderIndexes = const {},
 }) {
   final currencies = <(String, int)>{};
   final entries = <GallerySpendingEntry>[];
@@ -137,6 +138,27 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         _ => 'other',
       },
       transaction.locationLabel,
+    );
+  }
+  for (final (index, row) in history.importedRecords.indexed) {
+    if (mergedTuReaderIndexes.contains(index) ||
+        row['tu_reader_wallet_transaction'] != true ||
+        row['currency'] != 'CNY') {
+      continue;
+    }
+    final debit = row['tu_reader_amount_fen'] as int?;
+    if (debit == null || debit >= 0 || row['record_type'] == '充值') continue;
+    addDebit(
+      -debit,
+      'CNY',
+      2,
+      row['time'] as String?,
+      switch (row['record_type']) {
+        '公交' => 'bus',
+        '地铁' || '轨道' => 'rail',
+        _ => 'other',
+      },
+      (row['station'] ?? row['line'] ?? row['record_type'] ?? '消费') as String,
     );
   }
   final currency = currencies.length == 1

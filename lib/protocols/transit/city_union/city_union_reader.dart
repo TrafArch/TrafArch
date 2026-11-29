@@ -462,9 +462,15 @@ class CommonUnitCu {
       }
     }
     final raw = balanceResponses.values.toSet().singleOrNull;
-    if (raw == null || raw.length != 8) return null;
+    return raw == null ? null : decodeWalletBalance(raw);
+  }
+
+  static int? decodeWalletBalance(String raw) {
+    if (!RegExp(r'^[0-9A-Fa-f]{8}$').hasMatch(raw)) return null;
     final value = int.parse(raw.substring(2), radix: 16);
     final signed = value - 0x1000000;
-    return raw.substring(2, 4) == 'FF' && signed > -100000 ? signed : value;
+    return raw.substring(2, 4).toUpperCase() == 'FF' && signed > -100000
+        ? signed
+        : value;
   }
 }
