@@ -101,12 +101,29 @@
 | TU 厦门 3930 | 39300319 | 3号线 | 浦边 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 75 |
 | TU 厦门 3930 | 39300320 | 3号线 | 后村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 76 |
 | TU 厦门 3930 | 39300321 | 3号线 | 蔡厝 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 77 |
+| TU 厦门 3930 | 39300401 | 4号线 | 集美软件园北 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 147 |
+| TU 厦门 3930 | 39300402 | 4号线 | 后溪 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 148 |
+| TU 厦门 3930 | 39300403 | 4号线 | 厦门北站 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 149 |
+| TU 厦门 3930 | 39300404 | 4号线 | 官浔 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 150 |
+| TU 厦门 3930 | 39300405 | 4号线 | 丙洲 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 151 |
+| TU 厦门 3930 | 39300406 | 4号线 | 城场 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 152 |
+| TU 厦门 3930 | 39300407 | 4号线 | 西岩 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 153 |
+| TU 厦门 3930 | 39300408 | 4号线 | 洪坑 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 154 |
+| TU 厦门 3930 | 39300409 | 4号线 | 前浯 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 155 |
+| TU 厦门 3930 | 39300410 | 4号线 | 洞庭 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 156 |
+| TU 厦门 3930 | 39300411 | 4号线 | 机场西 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 157 |
+| TU 厦门 3930 | 39300412 | 4号线 | 翔安机场 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 158 |
 | TU 厦门 3930 | 39300601 | 6号线 | 龙江明珠 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 124 |
 | TU 厦门 3930 | 39300602 | 6号线 | 石美 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 125 |
 | TU 厦门 3930 | 39300603 | 6号线 | 角江路 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 126 |
 | TU 厦门 3930 | 39300604 | 6号线 | 角美中心 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 127 |
 | TU 厦门 3930 | 39300605 | 6号线 | 文圃路 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 128 |
 | TU 厦门 3930 | 39300606 | 6号线 | 角海路 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 129 |
+
+## TU 厦门 3930 · 第 97 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 厦门 3930 | 39300607 | 6号线 | 角美东 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 130 |
 | TU 厦门 3930 | 39300608 | 6号线 | 一农 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 131 |
 | TU 厦门 3930 | 39300609 | 6号线 | 林埭 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 132 |
@@ -119,68 +136,63 @@
 | TU 厦门 3930 | 39300616 | 6号线 | 内茂 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 139 |
 | TU 厦门 3930 | 39300617 | 6号线 | 董任 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 140 |
 | TU 厦门 3930 | 39300618 | 6号线 | 官任 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 141 |
-
-## TU 厦门 3930 · 第 97 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 厦门 3930 | 39300619 | 6号线 | 杏林湾 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 142 |
 | TU 厦门 3930 | 39300620 | 6号线 | 华侨大学 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 143 |
 | TU 厦门 3930 | 39300621 | 6号线 | 孙厝 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 144 |
 | TU 厦门 3930 | 39300622 | 6号线 | 嘉庚体育馆 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 145 |
 | TU 厦门 3930 | 39300623 | 6号线 | 凤林 | ∅ | metro | M0.W.a | medium | native | TU | station_mapping | TU | 146 |
-| TU 厦门 3930 | 39302101 | ∅ | 第一码头 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 78 |
-| TU 厦门 3930 | 39302102 | ∅ | 开禾路口 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 79 |
-| TU 厦门 3930 | 39302103 | ∅ | 思北 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 80 |
-| TU 厦门 3930 | 39302104 | ∅ | 斗西路 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 81 |
-| TU 厦门 3930 | 39302105 | ∅ | 二市 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 82 |
-| TU 厦门 3930 | 39302106 | ∅ | 文灶 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 83 |
-| TU 厦门 3930 | 39302107 | ∅ | 金榜公园 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 84 |
-| TU 厦门 3930 | 39302108 | ∅ | 火车站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 85 |
-| TU 厦门 3930 | 39302109 | ∅ | 莲坂 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 86 |
-| TU 厦门 3930 | 39302110 | ∅ | 龙山桥 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 87 |
-| TU 厦门 3930 | 39302111 | ∅ | 卧龙晓城 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 88 |
-| TU 厦门 3930 | 39302112 | ∅ | 东芳山庄 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 89 |
-| TU 厦门 3930 | 39302113 | ∅ | 洪文 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 90 |
-| TU 厦门 3930 | 39302114 | ∅ | 前埔枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 91 |
-| TU 厦门 3930 | 39302115 | ∅ | 蔡塘 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 92 |
-| TU 厦门 3930 | 39302116 | ∅ | 金山 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 93 |
-| TU 厦门 3930 | 39302117 | ∅ | 市行政服务中心 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 94 |
-| TU 厦门 3930 | 39302118 | ∅ | 双十中学 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 95 |
-| TU 厦门 3930 | 39302119 | ∅ | 县后 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 96 |
+| TU 厦门 3930 | 39302101 | BRT | 第一码头 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 78 |
+| TU 厦门 3930 | 39302102 | BRT | 开禾路口 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 79 |
+| TU 厦门 3930 | 39302103 | BRT | 思北 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 80 |
+| TU 厦门 3930 | 39302104 | BRT | 斗西路 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 81 |
+| TU 厦门 3930 | 39302105 | BRT | 二市 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 82 |
+| TU 厦门 3930 | 39302106 | BRT | 文灶 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 83 |
+| TU 厦门 3930 | 39302107 | BRT | 金榜公园 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 84 |
 
 ## TU 厦门 3930 · 第 121 条起
 
 | 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| TU 厦门 3930 | 39302120 | ∅ | 高崎机场 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 97 |
-| TU 厦门 3930 | 39302121 | ∅ | T4候机楼 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 98 |
-| TU 厦门 3930 | 39302122 | ∅ | 嘉庚体育馆 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 99 |
-| TU 厦门 3930 | 39302123 | ∅ | 诚毅学院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 100 |
-| TU 厦门 3930 | 39302124 | ∅ | 华侨大学 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 101 |
-| TU 厦门 3930 | 39302125 | ∅ | 大学城 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 102 |
-| TU 厦门 3930 | 39302126 | ∅ | 产业研究院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 103 |
-| TU 厦门 3930 | 39302127 | ∅ | 中科院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 104 |
-| TU 厦门 3930 | 39302128 | ∅ | 东宅 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 105 |
-| TU 厦门 3930 | 39302129 | ∅ | 田厝 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 106 |
-| TU 厦门 3930 | 39302130 | ∅ | 厦门北站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 107 |
-| TU 厦门 3930 | 39302131 | ∅ | 凤林 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 108 |
-| TU 厦门 3930 | 39302132 | ∅ | 东安 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 109 |
-| TU 厦门 3930 | 39302133 | ∅ | 后田 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 110 |
-| TU 厦门 3930 | 39302134 | ∅ | 东亭 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 111 |
-| TU 厦门 3930 | 39302135 | ∅ | 美峰 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 112 |
-| TU 厦门 3930 | 39302136 | ∅ | 蔡店 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 113 |
-| TU 厦门 3930 | 39302137 | ∅ | 潘涂 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 114 |
-| TU 厦门 3930 | 39302138 | ∅ | 滨海新城（西柯）枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 115 |
-| TU 厦门 3930 | 39302139 | ∅ | 官浔 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 116 |
-| TU 厦门 3930 | 39302140 | ∅ | 轻工食品园 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 117 |
-| TU 厦门 3930 | 39302141 | ∅ | 四口圳 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 118 |
-| TU 厦门 3930 | 39302142 | ∅ | 工业集中区 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 119 |
-| TU 厦门 3930 | 39302143 | ∅ | 第三医院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 120 |
+| TU 厦门 3930 | 39302108 | BRT | 火车站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 85 |
+| TU 厦门 3930 | 39302109 | BRT | 莲坂 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 86 |
+| TU 厦门 3930 | 39302110 | BRT | 龙山桥 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 87 |
+| TU 厦门 3930 | 39302111 | BRT | 卧龙晓城 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 88 |
+| TU 厦门 3930 | 39302112 | BRT | 东芳山庄 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 89 |
+| TU 厦门 3930 | 39302113 | BRT | 洪文 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 90 |
+| TU 厦门 3930 | 39302114 | BRT | 前埔枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 91 |
+| TU 厦门 3930 | 39302115 | BRT | 蔡塘 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 92 |
+| TU 厦门 3930 | 39302116 | BRT | 金山 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 93 |
+| TU 厦门 3930 | 39302117 | BRT | 市行政服务中心 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 94 |
+| TU 厦门 3930 | 39302118 | BRT | 双十中学 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 95 |
+| TU 厦门 3930 | 39302119 | BRT | 县后 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 96 |
+| TU 厦门 3930 | 39302120 | BRT | 高崎机场 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 97 |
+| TU 厦门 3930 | 39302121 | BRT | T4候机楼 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 98 |
+| TU 厦门 3930 | 39302122 | BRT | 嘉庚体育馆 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 99 |
+| TU 厦门 3930 | 39302123 | BRT | 诚毅学院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 100 |
+| TU 厦门 3930 | 39302124 | BRT | 华侨大学 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 101 |
+| TU 厦门 3930 | 39302125 | BRT | 大学城 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 102 |
+| TU 厦门 3930 | 39302126 | BRT | 产业研究院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 103 |
+| TU 厦门 3930 | 39302127 | BRT | 中科院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 104 |
+| TU 厦门 3930 | 39302128 | BRT | 东宅 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 105 |
+| TU 厦门 3930 | 39302129 | BRT | 田厝 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 106 |
+| TU 厦门 3930 | 39302130 | BRT | 厦门北站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 107 |
+| TU 厦门 3930 | 39302131 | BRT | 凤林 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 108 |
 
 ## TU 厦门 3930 · 第 145 条起
 
 | 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| TU 厦门 3930 | 39302144 | ∅ | 城南 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 121 |
-| TU 厦门 3930 | 39302145 | ∅ | 同安枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 122 |
+| TU 厦门 3930 | 39302132 | BRT | 东安 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 109 |
+| TU 厦门 3930 | 39302133 | BRT | 后田 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 110 |
+| TU 厦门 3930 | 39302134 | BRT | 东亭 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 111 |
+| TU 厦门 3930 | 39302135 | BRT | 美峰 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 112 |
+| TU 厦门 3930 | 39302136 | BRT | 蔡店 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 113 |
+| TU 厦门 3930 | 39302137 | BRT | 潘涂 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 114 |
+| TU 厦门 3930 | 39302138 | BRT | 滨海新城（西柯）枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 115 |
+| TU 厦门 3930 | 39302139 | BRT | 官浔 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 116 |
+| TU 厦门 3930 | 39302140 | BRT | 轻工食品园 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 117 |
+| TU 厦门 3930 | 39302141 | BRT | 四口圳 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 118 |
+| TU 厦门 3930 | 39302142 | BRT | 工业集中区 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 119 |
+| TU 厦门 3930 | 39302143 | BRT | 第三医院 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 120 |
+| TU 厦门 3930 | 39302144 | BRT | 城南 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 121 |
+| TU 厦门 3930 | 39302145 | BRT | 同安枢纽站 | ∅ | brt | M0.S.c | medium | native | TU | station_mapping | TU | 122 |
