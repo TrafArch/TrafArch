@@ -1,0 +1,422 @@
+import '../../../protocols/transit/card_parser.dart';
+import '../../../protocols/transit/city_union/city_union_reader.dart';
+import '../../../protocols/transit/city_union/city_union_models.dart';
+import '../../../protocols/transit/city_union/cj_t331_public_info_parser.dart';
+import '../../../protocols/transit/local/cards/lingnan_tong.dart';
+import '../../../protocols/transit/local/cards/shenzhentong.dart';
+import '../../../protocols/transit/multiapp/application_evidence.dart';
+import '../../../protocols/transit/tunion/tunion_models.dart';
+import '../../../protocols/transit/tunion/tunion_reader.dart';
+import '../../reference_data/data/tunion_knowledge_base.dart';
+import '../../transit_analysis/balance_interpretation.dart';
+import '../../transit_analysis/tunion_card_identifier.dart';
+import '../data/tu_reader_backup.dart';
+import '../domain/card_archive_document.dart';
+import '../domain/card_archive_identity.dart';
+import '../domain/card_fingerprint.dart';
+import '../domain/card_types.dart';
+import 'card_identification_service.dart';
+import 'tu_reader_location.dart';
+
+const _projection = 'tuReaderCardInfo';
+const _appyAid = '5041592E41505059';
+const _ticlAid = '5041592E5449434C';
+const _cashAid = 'A000000632010106';
+const _sztAid = '5041592E535A54'; // PAY.SZT
+
+List<TuReaderFields> tuReaderMatchedApplications(TuReaderFields extensions) {
+  final rows = extensions[_projection];
+  return rows is List ? rows.whereType<TuReaderFields>().toList() : const [];
+}
+
+Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
+  for (final snapshot in tuReaderStoredCards(extensions))
+    if (snapshot['apps'] case final List apps)
+      for (final app in apps.whereType<TuReaderFields>())
+        ?_applicationBrand(tuReaderHex(app['selected_aid'])),
+};
+
+String? _applicationBrand(String? aid) => switch (aid) {
+  _appyAid || _ticlAid => 'lingnan',
+  _sztAid => 'shenzhen',
+  _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
+};
+
+/// Headline balance from an archived wallet. Keep amounts isolated by AID,
+/// including when an archive contains a separate electronic cash application.
+int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
+  final matched = {
+    for (final app in tuReaderMatchedApplications(extensions))
+      (app['sourceCardId'], app['appId'], app['aid']): app,
+  };
+  final wallets = <String, Set<int>>{};
+  for (final snapshot in tuReaderStoredCards(extensions)) {
+    final card = snapshot['card'];
+    final apps = snapshot['apps'];
+    if (card is! Map || apps is! List) continue;
+    if (tuReaderText(card['card_type'])?.toUpperCase() == 'OCTOPUS') continue;
+    for (final app in apps.whereType<TuReaderFields>()) {
+      final aid = tuReaderHex(app['selected_aid']);
+      final wallet = _walletFamily(aid);
+      if (aid == null || wallet == null) continue;
+      final decoded = matched[(card['card_id'], app['app_id'], aid)];
+      final number =
+          tuReaderText(decoded?['cardNumber']) ??
+          tuReaderText(app['app_card_number']);
+      final cardType = tuReaderText(decoded?['cardType']);
+      if (wallet == 'tu' &&
+          (cardType == CardTypes.octopusTunion ||
+              (number
+                      ?.replaceFirst(RegExp(r'^0+'), '')
+                      .startsWith(BalanceInterpretation.octopusPrefix) ??
+                  false))) {
+        continue;
+      }
+      final source = app['balance_fen'];
+      final fen =
+          _decodeWalletBalance(wallet, _balanceBody(app['balance_resp'])) ??
+          (source is int ? source : null);
+      if (fen == null) continue;
+      (wallets[wallet] ??= {}).add(fen);
+    }
+  }
+  for (final wallet in ['tu', 'cu', 'lingnan', 'shenzhen']) {
+    final candidates = wallets[wallet];
+    if (candidates != null) return candidates.singleOrNull;
+  }
+  return null;
+}
+
+String? _walletFamily(String? aid) => switch (aid) {
+  _ticlAid => 'lingnan',
+  _sztAid => 'shenzhen',
+  _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
+};
+
+int? _decodeWalletBalance(String? wallet, String? balance) {
+  if (balance == null) return null;
+  return switch (wallet) {
+    'tu' => int.parse(balance, radix: 16),
+    'cu' => CommonUnitCu.decodeWalletBalance(balance),
+    'lingnan' => LingnanTong.decodeWalletBalance(_bytes(balance)),
+    'shenzhen' => Shenzhentong.decodeWalletBalance(
+      int.parse(balance, radix: 16),
+    ),
+    _ => null,
+  };
+}
+
+/// Use the same application identity as the NFC capture. The card name,
+/// displayed number and imported SQLite ID do not establish this match.
+Set<String> tuReaderCardFingerprints(TuReaderFields extensions) {
+  final fingerprints = <String>{};
+  for (final snapshot in tuReaderStoredCards(extensions)) {
+    final apps = snapshot['apps'];
+    if (apps is! List) continue;
+    final files = _binaryFiles(snapshot['raw']);
+    for (final app in apps.whereType<TuReaderFields>()) {
+      final aid = tuReaderHex(app['selected_aid']);
+      final appId = app['app_id'];
+      if (appId is! int) continue;
+      final protocol = tuReaderProtocolForAid(aid);
+      final body = _fileBody(
+        files[(appId, 0x15)]?.singleOrNull,
+        length: aid == _appyAid ? 70 : 30,
+        allowLonger: protocol == 'CU',
+      );
+      if (body == null) continue;
+      final CjT331PublicInfo? cuPublic;
+      if (protocol == 'CU') {
+        cuPublic = CjT331PublicInfoParser.parse(body);
+        if (_cuRawFingerprint(cuPublic) case final raw?) fingerprints.add(raw);
+      } else {
+        cuPublic = null;
+      }
+      final (system, issuer, number) = switch (protocol) {
+        'TU' => _tuIdentity(CommonUnitTu.decodeCardInfo(body, null, null)),
+        'CU' => _cuIdentity(cuPublic!),
+        _ when aid == _appyAid => _lingnanIdentity(
+          LingnanTong.decodeAppyInfo(body),
+        ),
+        _ => (null, null, null),
+      };
+      if (system == null ||
+          !_validIdentifier(issuer) ||
+          !_validIdentifier(number)) {
+        continue;
+      }
+      if (CardFingerprint.build(
+            system: system,
+            issuerId: issuer,
+            cardNumber: number,
+          )
+          case final fingerprint?) {
+        fingerprints.add(fingerprint);
+      }
+    }
+  }
+  return fingerprints;
+}
+
+/// CU cards with a non-BCD issuer still have a raw issuer and application
+/// serial. Check those bytes in the confirmed CU application on both sides.
+Set<String> tuReaderCuCaptureFingerprints(
+  Iterable<ApplicationEvidence> applications,
+) => {
+  for (final application in applications)
+    if (application.confirmed && application.appId == 'cu')
+      if (application.payloadSummary()
+          case {'selectedAid': final String aid, 'records': final List records}
+          when tuReaderProtocolForAid(tuReaderHex(aid)) == 'CU')
+        for (final record in records)
+          if (record case {'sfi': 0x15, 'rawHex': final String hex})
+            if (_fileBody(tuReaderHex(hex), length: 30) case final body?)
+              ?_cuRawFingerprint(CjT331PublicInfoParser.parse(body)),
+};
+
+String? _cuRawFingerprint(CjT331PublicInfo public) {
+  final raw = tuReaderHex(public.rawHex);
+  final issuer = raw?.substring(0, 4);
+  final serial = public.applicationSerialNumberRawHex;
+  if (!_validIdentifier(issuer) || !_validIdentifier(serial)) return null;
+  return CardFingerprint.build(
+    system: 'city_union_raw_issuer',
+    issuerId: raw!.substring(0, 8),
+    cardNumber: serial,
+  );
+}
+
+(String, String?, String?) _tuIdentity(TUnionCardInfo info) =>
+    (CardParserIds.tunion, info.issuerId, info.displayCardNumber);
+
+(String, String?, String?) _cuIdentity(CjT331PublicInfo info) => (
+  CardParserIds.cityUnion,
+  info.issuerCode,
+  info.applicationSerialNumberRawHex,
+);
+
+(String, String?, String?) _lingnanIdentity(
+  ({
+    String? cardNumber,
+    String? issuerCode,
+    DateTime? issueDate,
+    DateTime? expiryDate,
+  })
+  info,
+) => (CardParserIds.lingnanTong, info.issuerCode, info.cardNumber);
+
+Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
+  final files = <(int, int), Set<String>>{};
+  if (raw is! List) return files;
+  for (final row in raw.whereType<TuReaderFields>()) {
+    // 行旅录将 READ BINARY 数据存为槽位 0。
+    if (row['rec_no'] != 0) continue;
+    if ((row['app_id'], tuReaderSfi(row['sfi']), tuReaderHex(row['hex'])) case (
+      final int appId,
+      final int sfi,
+      final String hex,
+    )) {
+      (files[(appId, sfi)] ??= {}).add(hex);
+    }
+  }
+  return files;
+}
+
+CardArchiveDocument matchTuReaderCardInfo(
+  CardArchiveDocument document,
+  KnowledgeBase? knowledge,
+) {
+  final previouslyMatched = {
+    for (final row in tuReaderMatchedApplications(document.cardExtensions))
+      (row['sourceCardId'], row['appId'], row['aid']): row,
+  };
+  final next = <TuReaderFields>[];
+  for (final snapshot in tuReaderStoredCards(document.cardExtensions)) {
+    final card = snapshot['card'];
+    final raw = snapshot['raw'];
+    final apps = snapshot['apps'];
+    if (card is! Map || raw is! List || apps is! List) continue;
+    final files = _binaryFiles(raw);
+    for (final app in apps.whereType<TuReaderFields>()) {
+      final id = app['app_id'];
+      final aid = tuReaderHex(app['selected_aid']);
+      if (id is! int || aid == null) continue;
+      final protocol = tuReaderProtocolForAid(aid);
+      final cardId = card['card_id'];
+      final decoded = _decodeApplication(
+        aid,
+        protocol,
+        files[(id, 0x15)]?.singleOrNull,
+        files[(id, 0x17)]?.singleOrNull,
+        knowledge,
+      );
+      final previous = previouslyMatched[(cardId, id, aid)];
+      final reference = knowledge?.packageVersions[protocol];
+      next.add({
+        'sourceCardId': cardId,
+        'appId': id,
+        'aid': aid,
+        ...decoded,
+        'balanceFen': ?_decodeWalletBalance(
+          _walletFamily(aid),
+          _balanceBody(app['balance_resp']),
+        ),
+        if (protocol != null && reference == null && previous != null)
+          for (final key in const [
+            'officialName',
+            'cityName',
+            'issuerName',
+            'identificationSource',
+            'referenceVersion',
+            'referenceHash',
+          ])
+            if (previous.containsKey(key)) key: previous[key],
+        'referenceVersion': ?reference,
+        'referenceHash': ?knowledge?.packageHashes[protocol],
+      });
+    }
+  }
+  return document.copyWith(
+    cardExtensions: {...document.cardExtensions, _projection: next},
+  );
+}
+
+TuReaderFields _decodeApplication(
+  String aid,
+  String? protocol,
+  String? publicHex,
+  String? managementHex,
+  KnowledgeBase? knowledge,
+) {
+  final service = CardIdentificationService(knowledge ?? KnowledgeBase.empty());
+  switch (protocol) {
+    case 'TU':
+      final public = _fileBody(publicHex, length: 30);
+      final management = _fileBody(managementHex, length: 60);
+      final info = CommonUnitTu.decodeCardInfo(public, null, management);
+      final number = _validIdentifier(info.applicationSerial)
+          ? info.displayCardNumber
+          : null;
+      final identified = service.identify(
+        ParsedCard(
+          parserId: CardParserIds.tunion,
+          parserName: '交通联合',
+          info: info,
+          transactions: const [],
+          selectedAidHex: aid,
+        ),
+        analysisIdentity: CardIdentifier(service.knowledge).identify(info),
+      );
+      final identity = identified?.identity;
+      return {
+        'protocol': protocol,
+        'cardType': identity?.cardType ?? CardTypes.chinaTunion,
+        ..._identified(identity),
+        'cardNumber': ?number,
+        if (number != null) 'serial': info.applicationSerial,
+        if (_validIdentifier(info.issuerId)) 'issuerCode': info.issuerId,
+        if (_validIdentifier(info.cityCode)) 'cityCode': info.cityCode,
+        'effectiveDate': ?_date(info.effectiveDate),
+        'expiryDate': ?_date(info.expireDate),
+        'applicationVersion': ?info.appVersion,
+        'interop': ?info.isNationalInteropEnabled,
+      };
+    case 'CU':
+      // CU 实卡读取对非标准长响应同样解析前 30 字节。
+      final body = _fileBody(publicHex, length: 30, allowLonger: true);
+      final public = body == null ? null : CjT331PublicInfoParser.parse(body);
+      final identified = service.identify(
+        ParsedCard(
+          parserId: CardParserIds.cityUnion,
+          parserName: '城市一卡通',
+          info: const TUnionCardInfo(),
+          transactions: const [],
+          selectedAidHex: aid,
+          cityUnionFiles: [?public],
+        ),
+      );
+      return {
+        'protocol': protocol,
+        'cardType': CardTypes.cityUnion,
+        ..._identified(identified?.identity),
+        if (_validIdentifier(public?.applicationSerialNumberRawHex)) ...{
+          'serial': public!.applicationSerialNumberRawHex,
+          'cardNumber': ?public.cityCardNumber,
+        },
+        if (_validIdentifier(public?.issuerCode))
+          'issuerCode': public!.issuerCode,
+        if (_validIdentifier(public?.cityCode)) 'cityCode': public!.cityCode,
+        'effectiveDate': ?public?.applicationStartDate,
+        'expiryDate': ?public?.applicationExpiryDate,
+        'applicationVersion': ?public?.applicationVersion,
+        if (public?.interconnectionEnabled != null)
+          'interop': public!.isInterconnectionEnabled,
+      };
+  }
+
+  if (aid == _appyAid || aid == _ticlAid) {
+    final body = aid == _appyAid ? _fileBody(publicHex, length: 70) : null;
+    final info = body == null ? null : LingnanTong.decodeAppyInfo(body);
+    return {
+      'protocol': '岭南通',
+      'cardType': CardTypes.lingnanTong,
+      'applicationName': aid == _appyAid ? 'PAY.APPY' : 'PAY.TICL',
+      if (_validIdentifier(info?.cardNumber)) 'cardNumber': info?.cardNumber,
+      if (_validIdentifier(info?.issuerCode)) 'issuerCode': info?.issuerCode,
+      'effectiveDate': ?_date(info?.issueDate),
+      'expiryDate': ?_date(info?.expiryDate),
+    };
+  }
+  if (aid == _cashAid) return {'protocol': 'TU', 'applicationName': '交通联合电子现金'};
+  return const {};
+}
+
+TuReaderFields _identified(CardArchiveIdentity? identity) => {
+  'officialName': ?identity?.officialName,
+  'cityName': ?identity?.cityName,
+  'issuerName': ?identity?.issuerName,
+  if (identity != null) 'identificationSource': identity.identificationSource,
+};
+
+bool _validIdentifier(String? text) =>
+    text != null && text.isNotEmpty && !RegExp(r'^(?:0+|F+)$').hasMatch(text);
+String? _date(DateTime? value) => value?.toIso8601String().split('T').first;
+
+List<int> _bytes(String hex) => [
+  for (var i = 0; i < hex.length; i += 2)
+    int.parse(hex.substring(i, i + 2), radix: 16),
+];
+
+List<int>? _fileBody(
+  String? hex, {
+  required int length,
+  bool allowLonger = false,
+}) {
+  if (hex == null) return null;
+  final size = length * 2;
+  if (hex.length == size ||
+      (hex.length == size + 4 && hex.endsWith('9000')) ||
+      (allowLonger && hex.length > size)) {
+    final bytes = _bytes(hex.substring(0, size));
+    if (bytes.every((byte) => byte == 0) ||
+        bytes.every((byte) => byte == 0xFF)) {
+      return null;
+    }
+    return bytes;
+  }
+  return null;
+}
+
+String? _balanceBody(Object? value) {
+  final hex = tuReaderHex(value);
+  if (hex?.length == 8) return hex;
+  if (hex?.length == 12 && hex!.endsWith('9000')) return hex.substring(0, 8);
+  return null;
+}
+
+String tuReaderCardSourceLabel(Object? source) => switch (source) {
+  CardIdentificationSources.cardCatalog => '卡种目录',
+  CardIdentificationSources.issuerFingerprint => '发卡机构指纹',
+  CardIdentificationSources.cityCode => '城市代码表',
+  _ => '应用原码',
+};

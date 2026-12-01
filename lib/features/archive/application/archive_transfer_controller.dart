@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
 import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
+import '../../reference_data/data/tunion_knowledge_base.dart';
 import '../data/app_database.dart';
 import '../data/card_repository.dart';
 import '../domain/archive_export_options.dart';
@@ -12,6 +14,10 @@ import '../domain/card_archive_document.dart';
 import '../domain/card_types.dart';
 import 'archive_history.dart';
 import 'archive_records_json.dart';
+import '../data/tu_reader_backup.dart';
+import 'tu_reader_card_info.dart';
+import 'tu_reader_import.dart';
+import 'tu_reader_location.dart';
 
 class ArchiveImportPreview {
   ArchiveImportPreview._({
@@ -20,26 +26,38 @@ class ArchiveImportPreview {
     required this.recordCount,
     required List<CardArchiveDocument> documents,
     required this.result,
+    this.tuReaderPlan,
   }) : _documents = List.unmodifiable(documents);
 
   final String name;
   final bool isPartial;
   final int recordCount;
   final ArchiveImportResult result;
+  final TuReaderImportPlan? tuReaderPlan;
   final List<CardArchiveDocument> _documents;
   int get cardCount => _documents.length;
   int get batchCount =>
       _documents.fold(0, (count, card) => count + card.batches.length);
-  String get summary =>
+  String get summary => switch (tuReaderPlan) {
+    final plan? =>
+      '$cardCount 张卡片 · $recordCount 条交易 · ${plan.rawCount} 条源数据库原始记录\n'
+          '已识别 ${plan.matchedApplications} 个卡片应用\n'
+          '交易新增 ${result.addedRecords} 条，匹配已有交易 ${result.skippedRecords} 条'
+          '，补充资料 ${plan.enriched} 条\n'
+          '${plan.locations.entries.map((item) => '${tuReaderStatusLabel(item.key)} ${item.value} 条').join(' · ')}',
+    null =>
       '$cardCount 张卡片 · $batchCount 个读取批次 · $recordCount 条记录\n'
-      '新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张。'
-      '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}';
+          '新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张。'
+          '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}',
+  };
 }
 
-/// Coordinates local file exchange. No network or reference-library lookup is
-/// involved; confirmation applies only to the most recently previewed file.
+/// Coordinates offline file exchange using the current local reference package.
 class ArchiveTransferController extends OwnedNotifier {
-  ArchiveTransferController(this.repository, this.documents);
+  ArchiveTransferController(this.repository, this.documents, {this.knowledge});
+  final KnowledgeBase? Function()? knowledge;
+  TuReaderImport? tuReaderSelection;
+  String? _tuReaderName;
   final CardRepository repository;
   final ArchiveDocumentStore documents;
   static const maxFileBytes = 32 * 1024 * 1024;
@@ -70,19 +88,141 @@ class ArchiveTransferController extends OwnedNotifier {
 
   Future<ArchiveImportPreview?> pickImport() => _run(() async {
     _pending = null;
-    final file = await documents.openJson();
+    tuReaderSelection = null;
+    _tuReaderName = null;
+    final picker = documents;
+    final PickedArchiveFile? file;
+    if (picker is ArchiveFilePicker) {
+      file = await (picker as ArchiveFilePicker).openImport();
+    } else {
+      final json = await picker.openJson();
+      file = json == null
+          ? null
+          : PickedArchiveFile(
+              json.name,
+              Uint8List.fromList(utf8.encode(json.content)),
+            );
+    }
     _ensureAlive();
     if (file == null) return null;
-    if (utf8.encode(file.content).length > maxFileBytes) {
-      throw const FormatException('JSON 文件超过 32 MiB，请分卡片导出');
+    if (file.bytes.length > maxFileBytes) {
+      throw const FormatException('文件超过 32 MiB，请分卡片导出');
     }
-    final text = file.content.startsWith('\uFEFF')
-        ? file.content.substring(1)
-        : file.content;
-    final decoded = jsonDecode(text);
-    if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('请选择 TrafArch 导出的 JSON 文件');
+    if (isTuReaderSqlite(file.bytes)) {
+      final cards = await readTuReaderDatabase(file.bytes);
+      final existing = await repository.exportDocuments();
+      _ensureAlive();
+      tuReaderSelection = TuReaderImport(cards, existing);
+      _tuReaderName = file.name;
+      return _previewTuReader();
     }
+    final text = utf8
+        .decode(file.bytes)
+        .trimLeft()
+        .replaceFirst('\uFEFF', '')
+        .trimLeft();
+    if (!text.startsWith('{')) {
+      throw const FormatException('请选择行旅录 SQLite 数据库或 TrafArch JSON 备份');
+    }
+    final value = jsonDecode(text);
+    if (value is! Map<String, dynamic>) {
+      throw const FormatException('无法识别 TrafArch JSON 备份');
+    }
+    return _previewNative(file.name, text, value);
+  });
+
+  Future<ArchiveImportPreview> previewTuReader({
+    Set<String> excluded = const {},
+    Map<String, String> targets = const {},
+  }) => _run(() => _previewTuReader(excluded: excluded, targets: targets));
+
+  Future<ArchiveImportPreview> _previewTuReader({
+    Set<String> excluded = const {},
+    Map<String, String> targets = const {},
+  }) async {
+    _pending = null;
+    final selection = tuReaderSelection;
+    if (selection == null) throw StateError('请重新选择行旅录文件');
+    final plan = selection.plan(
+      knowledge?.call(),
+      excluded: excluded,
+      targets: targets,
+    );
+    _ensureAlive();
+    return _pending = ArchiveImportPreview._(
+      name: _tuReaderName!,
+      isPartial: true,
+      recordCount: plan.locations.values.fold(
+        0,
+        (total, count) => total + count,
+      ),
+      result: plan.result,
+      documents: plan.documents,
+      tuReaderPlan: plan,
+    );
+  }
+
+  Future<ArchiveImportPreview> previewTuReaderRematch(String id) =>
+      _run(() async {
+        _pending = null;
+        tuReaderSelection = null;
+        final documents = await repository.exportDocuments(cardIds: {id});
+        final original = documents.singleOrNull;
+        if (original == null) throw StateError('卡片档案已不存在');
+        final reference = knowledge?.call();
+        if (reference == null) throw StateError('本地参考库尚未加载，请稍后重试');
+        final rows = <Map<String, dynamic>>[];
+        final locations = <String, int>{};
+        var changed = 0;
+        for (final row in original.importedRecords) {
+          if (tuReaderOriginals(row).isEmpty) {
+            rows.add(row);
+            continue;
+          }
+          final matched = matchTuReaderLocation(row, reference);
+          final next = matched['tu_reader_status'] == 'unavailable'
+              ? row
+              : matched;
+          rows.add(next);
+          final status = (next['tu_reader_status'] as String?) ?? 'unknown';
+          locations.update(status, (count) => count + 1, ifAbsent: () => 1);
+          if ([
+            'city',
+            'line',
+            'station',
+          ].any((field) => next[field] != row[field])) {
+            changed++;
+          }
+        }
+        final updated = matchTuReaderCardInfo(
+          original.copyWith(importedRecords: rows),
+          reference,
+        );
+        final cardInfoChanged =
+            jsonEncode(tuReaderMatchedApplications(updated.cardExtensions)) !=
+            jsonEncode(tuReaderMatchedApplications(original.cardExtensions));
+        final plan = TuReaderImportPlan(
+          [updated],
+          {id: original.encode()},
+          const ArchiveImportResult(),
+          locations,
+        );
+        _ensureAlive();
+        return _pending = ArchiveImportPreview._(
+          name: '卡片资料${cardInfoChanged ? '有更新' : '无变化'} · 地点发生变化 $changed 条',
+          isPartial: true,
+          recordCount: locations.values.fold(0, (sum, count) => sum + count),
+          documents: plan.documents,
+          result: plan.result,
+          tuReaderPlan: plan,
+        );
+      });
+
+  Future<ArchiveImportPreview> _previewNative(
+    String name,
+    String text,
+    Map<String, dynamic> decoded,
+  ) async {
     final List<CardArchiveDocument> cards;
     final bool partial;
     switch (decoded['format']) {
@@ -117,13 +257,13 @@ class ArchiveTransferController extends OwnedNotifier {
         ),
     ]);
     return _pending = ArchiveImportPreview._(
-      name: file.name,
+      name: name,
       isPartial: partial,
       recordCount: rows.length,
       documents: cards,
       result: result,
     );
-  });
+  }
 
   Future<ArchiveImportResult> confirmImport(ArchiveImportPreview preview) =>
       _run(() async {
@@ -134,6 +274,14 @@ class ArchiveTransferController extends OwnedNotifier {
         try {
           // Rechecks conflicts in the same transaction as the write. The live
           // archive may have changed since the user read the preview.
+          if (preview.tuReaderPlan case final plan?) {
+            await repository.applyImportedRecordPreview(
+              plan.documents,
+              plan.expected,
+            );
+            tuReaderSelection = null;
+            return plan.result;
+          }
           return await repository.importDocuments(preview._documents);
         } catch (_) {
           if (!disposed) _pending = preview;
@@ -197,6 +345,7 @@ class ArchiveTransferController extends OwnedNotifier {
   @override
   void dispose() {
     _pending = null;
+    tuReaderSelection = null;
     super.dispose();
   }
 }

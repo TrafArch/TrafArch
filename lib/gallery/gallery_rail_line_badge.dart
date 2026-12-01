@@ -1,5 +1,7 @@
 part of 'gallery_app.dart';
 
+bool _isBrtLine(String? line) => line?.trim().toUpperCase() == 'BRT';
+
 class _GalleryRailLineCatalogScope extends InheritedWidget {
   const _GalleryRailLineCatalogScope({
     required this.catalog,
@@ -24,12 +26,14 @@ class _GalleryRailLineBadge extends StatelessWidget {
     this.cityCode,
     this.cityName,
     this.citySystem,
+    this.labelFallback,
   });
 
   final String line;
   final String? cityCode;
   final String? cityName;
   final String? citySystem;
+  final Widget? labelFallback;
 
   Widget _label(Color background, Color foreground) => DecoratedBox(
     decoration: BoxDecoration(
@@ -55,8 +59,10 @@ class _GalleryRailLineBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = Theme.of(context).extension<GalleryTokens>()!;
-    final neutral = _label(tokens.tripBadgeRail, tokens.tripBadgeOnRail);
+    final theme = Theme.of(context);
+    final tokens = theme.extension<GalleryTokens>()!;
+    final neutral =
+        labelFallback ?? _label(tokens.tripBadgeRail, tokens.tripBadgeOnRail);
     if (cityCode == null && cityName == null) return neutral;
     final catalog = _GalleryRailLineCatalogScope.of(context);
     if (catalog == null) return neutral;
@@ -64,6 +70,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
     if (code == null) return neutral;
     final label = catalog.lineKey(code, line);
     Widget fallback() {
+      if (labelFallback != null) return neutral;
       final approved = catalog.approvedColor(code, label);
       if (approved != null) return _coloredLabel(approved);
       if (code == '2900' && label == '1号线') {
@@ -75,6 +82,9 @@ class _GalleryRailLineBadge extends StatelessWidget {
 
     final icon = catalog.icon(code, label);
     if (icon == null) return fallback();
+    final path = theme.brightness == Brightness.dark
+        ? icon.darkPath ?? icon.path
+        : icon.path;
     return LayoutBuilder(
       builder: (context, constraints) {
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -83,19 +93,22 @@ class _GalleryRailLineBadge extends StatelessWidget {
           24 * scale * icon.aspectRatio,
         );
         final height = width / icon.aspectRatio;
+        Widget svg(String assetPath) => SvgPicture.asset(
+          assetPath,
+          key: ValueKey(assetPath),
+          width: width,
+          height: height,
+          fit: BoxFit.contain,
+          excludeFromSemantics: true,
+          placeholderBuilder: labelFallback == null ? null : (_) => neutral,
+          errorBuilder: (_, _, _) =>
+              assetPath == icon.path ? fallback() : svg(icon.path),
+        );
+
         return Semantics(
           label: line,
           image: true,
-          child: ExcludeSemantics(
-            child: SvgPicture.asset(
-              icon.path,
-              width: width,
-              height: height,
-              fit: BoxFit.contain,
-              excludeFromSemantics: true,
-              errorBuilder: (_, _, _) => fallback(),
-            ),
-          ),
+          child: ExcludeSemantics(child: svg(path)),
         );
       },
     );

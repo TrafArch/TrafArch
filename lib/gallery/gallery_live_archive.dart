@@ -1,6 +1,42 @@
 part of 'gallery_app.dart';
 
 extension _GalleryLiveArchive on _GalleryViewState {
+  Future<void> _rematchTuReader(String cardId) async {
+    final transfer = _GalleryLiveScope.of(context)?.app.archiveTransfer;
+    if (transfer == null || transfer.busy) return;
+    try {
+      final preview = await transfer.previewTuReaderRematch(cardId);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('重新解析行旅录档案'),
+          content: Text(
+            '${preview.name}\n${preview.tuReaderPlan!.locations.entries.map((entry) => '${tuReaderStatusLabel(entry.key)} ${entry.value} 条').join(' · ')}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('应用'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      await transfer.confirmImport(preview);
+      if (mounted) _archiveNotice('已重新解析行旅录档案', false);
+    } on StateError catch (error) {
+      if (mounted) _archiveNotice(error.message, true);
+    } catch (_) {
+      if (mounted) _archiveNotice('行旅录档案解析未完成，请重试。', true);
+    }
+  }
+
   void _archiveNotice(String message, bool failed) => _toast(
     message,
     type: failed ? GalleryFeedbackType.error : GalleryFeedbackType.success,

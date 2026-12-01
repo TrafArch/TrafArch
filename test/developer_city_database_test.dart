@@ -4,9 +4,15 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_application_display.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_bus_location.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_record_context.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 // Expectations are frozen from the supplied developer database, independently
 // of the published assets. This verifies data retention and query reachability;
@@ -117,7 +123,7 @@ void main() {
     () {
       expect(
         tu.select('SELECT COUNT(*) AS c FROM all_records').single['c'],
-        8119,
+        8131,
       );
       final xiamen = repository.findStations(
         regionCode: '3930',
@@ -128,8 +134,11 @@ void main() {
       expect(xiamen.single.stationName, '官任');
       expect(xiamen.single.lineName, '6号线');
       expect(
-        tu.select('SELECT COUNT(*) AS c FROM all_records '
-          'WHERE region_code=? AND station_id>=124', ['3930']).single['c'],
+        tu.select(
+          'SELECT COUNT(*) AS c FROM all_records '
+          'WHERE region_code=? AND line_name=?',
+          ['3930', '6号线'],
+        ).single['c'],
         23,
       );
       expect(
@@ -145,6 +154,88 @@ void main() {
       );
     },
   );
+
+  test('Xiamen Line 4 resolves all twelve decimal stations in order', () {
+    const names = [
+      '集美软件园北',
+      '后溪',
+      '厦门北站',
+      '官浔',
+      '丙洲',
+      '城场',
+      '西岩',
+      '洪坑',
+      '前浯',
+      '洞庭',
+      '机场西',
+      '翔安机场',
+    ];
+    final lookup = TuLookupService(repository);
+    for (final (index, name) in names.indexed) {
+      final code = '04${(index + 1).toString().padLeft(2, '0')}';
+      final match = lookup.resolveCycle(
+        city: '3930',
+        field: '${code}0000000000',
+        appType: 1,
+      );
+      expect(match.confidence, StationMatchConfidence.exact, reason: code);
+      expect(match.stationName, name, reason: code);
+      expect(match.lineName, '4号线', reason: code);
+      expect(match.entry?.sourceField, 'M0.W.a');
+      expect(match.entry?.sourceKey, '3930$code');
+    }
+    expect(
+      lookup.resolveRailKey(city: '3930', key: '39300315').lineName,
+      '3号线',
+    );
+    expect(
+      lookup.resolveRailKey(city: '3930', key: '3930040A').isUnmatched,
+      isTrue,
+    );
+  });
+
+  test('Xiamen BRT reaches knowledge coverage and cycle display', () async {
+    final live = TuRegionLiveSource(repository);
+    final coverage = await live.linesForRegion('3930', 'tu');
+    expect(
+      coverage.singleWhere((row) => row.line == '4号线').stations,
+      hasLength(12),
+    );
+    final brt = await live.searchEntries('3930', 'tu', 'brt');
+    expect(brt, hasLength(45));
+    for (final entry in brt) {
+      expect(entry.line, 'BRT');
+      expect(entry.kind, 'brt');
+      expect(entry.sourceField, 'M0.S.c');
+    }
+    final stations = StationCodeTable.empty.withLiveSources([live]);
+    final location = resolveTunionBusLocation(
+      stations: stations,
+      cityCode: '3930',
+      field: '21010000000000',
+    );
+    expect(location.lineLabel, 'BRT');
+    expect(location.stationLabel, '第一码头');
+    expect(location.match.entry?.sourceKey, '39302101');
+    expect(location.match.entry?.rawValueJson, '["","","第一码头"]');
+
+    final cycle = TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000000000000001',
+      appTypeCode: 0x0D,
+      lineStationCode: '21010000000000',
+      amountFen: 200,
+      balanceFen: 1000,
+      time: DateTime(2026, 11, 29),
+      cityCode: '3930',
+    );
+    expect(busContextForCycle(cycle).carrierCode, 13);
+    expect(busContextForCycle(cycle).routeFallbackAllowed, isFalse);
+    final knowledge = KnowledgeBase.fromJsonStrings(stationCodes: stations);
+    final display = captureProcessDisplay(knowledge, cycle);
+    expect(display['line'], 'BRT');
+    expect(display['station'], '第一码头');
+  });
 
   test('Beijing suburban railway resolves the Tielu station code', () {
     final match = TuLookupService(repository).resolveCycle(

@@ -528,24 +528,7 @@ extension _GalleryPages on _GalleryViewState {
         (rail && trip['isCrossCity'] == true ? '' : entryLine);
     final city = trip['city'] as String? ?? '';
     Widget lineBadge(String line, {required bool isEntry}) {
-      if (rail) {
-        final key = isEntry ? 'entryLineCity' : 'exitLineCity';
-        final location = trip[key];
-        return _GalleryRailLineBadge(
-          key: ValueKey(
-            isEntry ? 'trip-entry-line-badge' : 'trip-exit-line-badge',
-          ),
-          line: line,
-          cityCode: location is Map ? location['code'] as String? : null,
-          citySystem: location is Map ? location['system'] as String? : null,
-          cityName: location is Map
-              ? location['name'] as String?
-              : !trip.containsKey(key) && trip['isCrossCity'] != true
-              ? city
-              : null,
-        );
-      }
-      return Container(
+      Widget busLabel() => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
           color: t.tripBadgeBus,
@@ -556,6 +539,24 @@ extension _GalleryPages on _GalleryViewState {
           role: GalleryJourneyTypography.line,
           color: t.tripBadgeOnBus,
         ),
+      );
+      if (!rail && !(bus && _isBrtLine(line))) return busLabel();
+
+      final key = isEntry ? 'entryLineCity' : 'exitLineCity';
+      final location = trip[key];
+      return _GalleryRailLineBadge(
+        key: ValueKey(
+          isEntry ? 'trip-entry-line-badge' : 'trip-exit-line-badge',
+        ),
+        line: line,
+        cityCode: location is Map ? location['code'] as String? : null,
+        citySystem: location is Map ? location['system'] as String? : null,
+        cityName: location is Map
+            ? location['name'] as String?
+            : !trip.containsKey(key) && trip['isCrossCity'] != true
+            ? city
+            : null,
+        labelFallback: rail ? null : busLabel(),
       );
     }
 
@@ -838,6 +839,14 @@ extension _GalleryPages on _GalleryViewState {
         role: GalleryJourneyTypography.time,
         color: t.muted,
       ),
+      if (record['tuReaderDetails'] != null) ...[
+        _gap(4),
+        _text(
+          [record['city'], record['sub']].whereType<String>().join(' · '),
+          role: GalleryTypography.caption,
+          color: t.muted,
+        ),
+      ],
     ],
   );
 
@@ -1399,7 +1408,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
               subtitle: live == null
                   ? '选择备份文件预览内容，不修改当前样例'
-                  : '先预览字段或备份，确认后写入本机档案',
+                  : '支持 TrafArch JSON 及 TU-Reader 行旅录数据库',
               icon: Icons.upload_outlined,
             ),
           ],
@@ -1655,26 +1664,110 @@ extension _GalleryPages on _GalleryViewState {
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
     try {
-      final preview = await live.app.archiveTransfer.pickImport();
+      final transfer = live.app.archiveTransfer;
+      var preview = await transfer.pickImport();
       if (!mounted || preview == null) return;
+      final selection = transfer.tuReaderSelection;
+      if (selection != null) {
+        final excluded = <String>{};
+        final targets = <String, String>{};
+        final configured = await showDialog<bool>(
+          context: context,
+          builder: (context) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+              title: const Text('选择行旅录卡片'),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final card in selection.cards) ...[
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(card.name),
+                      subtitle: Text('${card.records.length} 条交易'),
+                      value: !excluded.contains(card.id),
+                      onChanged: (enabled) => update(() {
+                        if (enabled == true) {
+                          excluded.remove(card.id);
+                        } else {
+                          excluded.add(card.id);
+                        }
+                      }),
+                    ),
+                    if (!excluded.contains(card.id) &&
+                        selection.existingTarget(card.id) == null &&
+                        selection.cardNames.isNotEmpty)
+                      DropdownButtonFormField<String>(
+                        initialValue: targets[card.id] ?? '',
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: '导入到'),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('新建行旅录档案'),
+                          ),
+                          for (final item in selection.cardNames.entries)
+                            DropdownMenuItem(
+                              value: item.key,
+                              child: Text(
+                                item.value,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) => update(() {
+                          if (value == null || value.isEmpty) {
+                            targets.remove(card.id);
+                          } else {
+                            targets[card.id] = value;
+                          }
+                        }),
+                      ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: excluded.length == selection.cards.length
+                      ? null
+                      : () => Navigator.pop(context, true),
+                  child: const Text('匹配并预览'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted || configured != true) return;
+        preview = await transfer.previewTuReader(
+          excluded: excluded,
+          targets: targets,
+        );
+        if (!mounted) return;
+      }
+      final ready = preview;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('导入卡片 JSON'),
+          title: Text(ready.tuReaderPlan == null ? '导入卡片 JSON' : '导入行旅录数据库'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(preview.name),
+                Text(ready.name),
                 const SizedBox(height: 12),
-                Text(preview.summary),
-                const SizedBox(height: 12),
-                Text(
-                  preview.isPartial
-                      ? '字段导入会作为独立记录保存，缺失内容保持未知。'
-                      : '相同卡片的历史记录将合并，本机自定义名称保留。',
-                ),
+                Text(ready.summary),
+                if (ready.tuReaderPlan == null) const SizedBox(height: 12),
+                if (ready.tuReaderPlan == null)
+                  Text(
+                    ready.isPartial
+                        ? '字段导入会作为独立记录保存，缺失内容保持未知。'
+                        : '相同卡片的历史记录将合并，本机自定义名称保留。',
+                  ),
               ],
             ),
           ),
@@ -1691,12 +1784,18 @@ extension _GalleryPages on _GalleryViewState {
         ),
       );
       if (!mounted || confirmed != true) return;
-      final result = await live.app.archiveTransfer.confirmImport(preview);
+      final result = await transfer.confirmImport(ready);
       if (!mounted) return;
       _toast('导入完成：新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张');
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        _toast('导入失败，请重试。', type: GalleryFeedbackType.error);
+        final message = switch (error) {
+          FormatException() => error.message,
+          StateError() => error.message,
+          PlatformException() => error.message ?? '无法读取备份文件',
+          _ => '导入失败，请重试。',
+        };
+        _toast(message, type: GalleryFeedbackType.error);
       }
     }
   }
