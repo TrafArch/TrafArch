@@ -203,14 +203,14 @@ CREATE TABLE "region_北京_1000"(
     });
   });
 
-  test('发布库保留用户上传的福州两线全部编码及新增站', () {
+  test('发布库保留福州6号线与滨海快线各站的独立编码', () {
     final published = sqlite3.open(
       'assets/data/TrafArch_Database_TU.sqlite',
       mode: OpenMode.readOnly,
     );
     addTearDown(published.close);
     final repository = TuStationRepository(published, userDatabase: db);
-    for (final region in {31: 14, 32: 121}.entries) {
+    for (final region in {31: 14, 32: 126}.entries) {
       expect(
         published
             .select(
@@ -239,6 +239,11 @@ CREATE TABLE "region_北京_1000"(
         '下吴',
         '壶井',
         '万寿',
+        '万沙·三中滨海',
+        '滨海中央商务区',
+        '沙尾',
+        '文武砂·国际学校',
+        '十八孔闸',
       ],
       '15': [
         '福州火车站',

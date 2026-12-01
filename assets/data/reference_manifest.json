@@ -48,6 +48,27 @@
     "sqlite_version": "3.50.4"
   },
   "format_version": 1,
+  "fuzhou_line6_east_update": {
+    "city_code": "3910",
+    "cu_sha256_preserved": "77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3",
+    "inference_rule": "Decimal station order after 万寿 39100646, anchored on 39100648 and 39100651",
+    "inferred_codes": {
+      "39100647": "万沙·三中滨海",
+      "39100649": "沙尾",
+      "39100650": "文武砂·国际学校"
+    },
+    "line": "6号线",
+    "physical_card_verified": false,
+    "previous_manifest_sha256": "44db855cbadc71036053c2b6ba41a301de89b156983b0dcae3fe04d65b119759",
+    "previous_tu_sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
+    "rows_added": 5,
+    "station_order_source": "https://fjnews.fjsen.com/wap/2026-12/01/content_32291982.htm",
+    "table": "region_福州_3910",
+    "user_supplied_codes": {
+      "39100648": "滨海中央商务区",
+      "39100651": "十八孔闸"
+    }
+  },
   "jinan_cu_line4_update": {
     "baseline_manifest_sha256": "27cc04c6c828eefe634127e33d5b05c53e9897af9c1f5f348761946428ab45ca",
     "bytes": 1684,
@@ -81621,15 +81642,15 @@
       }
     },
     "TU": {
-      "bytes": 6340608,
-      "content_version": "f0c2124ab14457d1c8f7b0efeb2759144577d83c4a955e5eb7d3b9c30b5445bc",
+      "bytes": 6344704,
+      "content_version": "6e16f218f513eded8a84355531d54990d09dbe4e06cd039497e09214f2905575",
       "file": "TrafArch_Database_TU.sqlite",
-      "sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
+      "sha256": "de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d",
       "tables": {
         "card_prefixes": 429,
         "issuer_city_codes": 347,
         "protocol_region_codes": 3224,
-        "record_provenance": 8131,
+        "record_provenance": 8136,
         "reference_documents": 6,
         "reference_package": 4,
         "region_10_transport_summary": 4,
@@ -81708,7 +81729,7 @@
         "region_深圳_5840": 326,
         "region_温州_3330": 41,
         "region_滁州_3750": 14,
-        "region_福州_3910": 121,
+        "region_福州_3910": 126,
         "region_绍兴_3370": 68,
         "region_芜湖_3620": 36,
         "region_苏州_3050": 277,
@@ -81874,12 +81895,12 @@
   "tool_sha256": "5cbe962a2227602fbc3b668c885f4bb00edb9219dcc5358c637a14c22dcd0302",
   "tool_version": "1.0.0",
   "tu_manifest_sync": {
-    "city_records": 8131,
+    "city_records": 8136,
     "database_bytes_preserved": true,
     "origin": "User-updated TU asset; existing provenance retained; no physical-card verification",
-    "package_sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
-    "previous_manifest_sha256": "bcd1ef5a46ed718bbc524c2c9f6af4a8553a7a756cb233fa922fdf5c22b0dda9",
-    "previous_package_sha256": "c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151",
+    "package_sha256": "de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d",
+    "previous_manifest_sha256": "44db855cbadc71036053c2b6ba41a301de89b156983b0dcae3fe04d65b119759",
+    "previous_package_sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
     "publisher_sha256": "56a76d0e50a13535064f804544df73d89edd663bac418517ffccfe642d70f384"
   },
   "xiamen_line4_update": {

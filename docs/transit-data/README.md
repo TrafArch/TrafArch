@@ -52,7 +52,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 
 ## TU 参考库
 
-来源 `TrafArch_Database_TU.sqlite`，SHA256 为 `c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151`。
+来源 `TrafArch_Database_TU.sqlite`，SHA256 为 `de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d`。
 
 - [TU 卡号前缀](tu/card_prefixes.md)
 - [TU 发卡机构](tu/issuer_city_codes.md)
@@ -69,7 +69,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | [南京](tu/region-7.md) | 3010 | `region_南京_3010` | 273 |
 | [南昌](tu/region-8.md) | 4210 | `region_南昌_4210` | 57 |
 | [南通](tu/region-9.md) | 3060 | `region_南通_3060` | 45 |
-| [厦门](tu/region-10.md) | 3930 | `region_厦门_3930` | 146 |
+| [厦门](tu/region-10.md) | 3930 | `region_厦门_3930` | 158 |
 | [台州](tu/region-11.md) | 3450 | `region_台州_3450` | 18 |
 | [合肥](tu/region-12.md) | 3610 | `region_合肥_3610` | 92 |
 | [哈尔滨](tu/region-13.md) | 2610 | `region_哈尔滨_2610` | 78 |
@@ -90,7 +90,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | [济南](tu/region-29.md) | 4510 | `region_济南_4510` | 112 |
 | [温州](tu/region-30.md) | 3330 | `region_温州_3330` | 41 |
 | [滁州](tu/region-31.md) | 3750 | `region_滁州_3750` | 14 |
-| [福州](tu/region-32.md) | 3910 | `region_福州_3910` | 121 |
+| [福州](tu/region-32.md) | 3910 | `region_福州_3910` | 126 |
 | [绍兴](tu/region-33.md) | 3370 | `region_绍兴_3370` | 68 |
 | [芜湖](tu/region-34.md) | 3620 | `region_芜湖_3620` | 36 |
 | [苏州](tu/region-35.md) | 3050 | `region_苏州_3050` | 277 |
