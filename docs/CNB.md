@@ -15,18 +15,21 @@
 
 构建镜像预装了 release 打包实际用到的 NDK 28.2.13676358、Android SDK Platform 35 和 CMake 3.22.1。流水线成功后，CNB 会保存 Gradle 发行包和 Maven 依赖，供同一节点上的后续构建复用。比较提速效果时，分别记录工具链镜像拉取耗时和日志中 `assembleRelease` 的秒数，并区分首次制作镜像和后续运行。[CNB 流水线缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html)
 
-## 开发者签名从哪里读取
+## 开发者签名与 Firebase 配置
 
-「签名并核验 APK」步骤通过 `.cnb.yml` 的 `imports` 直接引用密钥仓库 `TrafArch/taKeystore` 的 `main/androidSigning.yml`。CNB 将以下两个字段注入该步骤。[构建配置](../.cnb.yml) · [签名文件](https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml) · [CNB 密钥仓库说明](https://docs.cnb.cool/zh/repo/secret.html)
+「签名并核验 APK」步骤通过 `.cnb.yml` 的 `imports` 引用密钥仓库 `TrafArch/taKeystore` 的 `main/androidSigning.yml`。CNB 将以下三个字段注入该步骤。[构建配置](../.cnb.yml) · [密钥仓库配置](https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml) · [CNB 密钥仓库说明](https://docs.cnb.cool/zh/repo/secret.html)
 
 | 导入的环境变量 | 解码后的文件 |
 | --- | --- |
 | `KEYSTORE_JKS_BASE64` | `upload-keystore.jks` |
 | `KEY_PROPERTIES_BASE64` | `key.properties` |
+| `GOOGLE_SERVICES_BASE64` | `google-services.json` |
 
 云端解码后把临时 `key.properties` 的 `storeFile` 指向同目录的 `upload-keystore.jks`，其余签名属性沿用原文件。若 CNB 报密钥引用权限不足，可核对密钥仓库对 `TrafArch/TrafArch`、目标分支和 `web_trigger_apk` 事件的授权。
 
-签名材料仅由签名步骤在临时目录还原。附件上传前，每个 APK 都要通过 Android 工具对实际应用名 `TrafArch`、包名 `com.kajolno.TrafArch`、版本名与版本码、开发者原证书、ABI、ZIP 完整性和对齐的检查。云端从 Git 跟踪的源码构建，Firebase 配置沿用项目的公开检出行为。
+分架构和 Universal 构建都会解码 Firebase 配置，并临时将 `android/app/google-services.json` 链接到解码后的文件。配置须包含包名为 `com.kajolno.TrafArch` 的 Android 客户端。脚本退出时会清理本次创建的链接和临时文件。用户同意协议并允许「Firebase 分析」后，应用才启用采集，之后可在「设置 → 隐私」更改选择。
+
+签名材料仅由签名步骤在临时目录还原。附件上传前，每个 APK 都要通过 Android 工具对实际应用名 `TrafArch`、包名 `com.kajolno.TrafArch`、版本名与版本码、开发者原证书、ABI、ZIP 完整性和对齐的检查。
 
 ## 云构建的版本码
 
