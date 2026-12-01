@@ -81621,15 +81621,15 @@
       }
     },
     "TU": {
-      "bytes": 6332416,
-      "content_version": "63563c8cef418a9894ded4f28249fc43c0e649cb567278a825c2eaf4fd8c851e",
+      "bytes": 6340608,
+      "content_version": "f0c2124ab14457d1c8f7b0efeb2759144577d83c4a955e5eb7d3b9c30b5445bc",
       "file": "TrafArch_Database_TU.sqlite",
-      "sha256": "c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151",
+      "sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
       "tables": {
         "card_prefixes": 429,
         "issuer_city_codes": 347,
         "protocol_region_codes": 3224,
-        "record_provenance": 8119,
+        "record_provenance": 8131,
         "reference_documents": 6,
         "reference_package": 4,
         "region_10_transport_summary": 4,
@@ -81685,7 +81685,7 @@
         "region_南京_3010": 273,
         "region_南昌_4210": 57,
         "region_南通_3060": 45,
-        "region_厦门_3930": 146,
+        "region_厦门_3930": 158,
         "region_台州_3450": 18,
         "region_合肥_3610": 92,
         "region_哈尔滨_2610": 78,
@@ -81874,12 +81874,30 @@
   "tool_sha256": "5cbe962a2227602fbc3b668c885f4bb00edb9219dcc5358c637a14c22dcd0302",
   "tool_version": "1.0.0",
   "tu_manifest_sync": {
-    "city_records": 8119,
+    "city_records": 8131,
     "database_bytes_preserved": true,
     "origin": "User-updated TU asset; existing provenance retained; no physical-card verification",
-    "package_sha256": "c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151",
-    "previous_manifest_sha256": "4f5f0c7bab2a6acf4d8c66ab2e0bd80b622ca4f5bc665a00160dd873f391f919",
-    "previous_package_sha256": "e60819fec5767604b766bba71bab8e96dd41da56009f3eea0dfe9300c419f871",
+    "package_sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
+    "previous_manifest_sha256": "bcd1ef5a46ed718bbc524c2c9f6af4a8553a7a756cb233fa922fdf5c22b0dda9",
+    "previous_package_sha256": "c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151",
     "publisher_sha256": "56a76d0e50a13535064f804544df73d89edd663bac418517ffccfe642d70f384"
+  },
+  "xiamen_line4_update": {
+    "anchor_code": "39300408",
+    "anchor_station": "洪坑",
+    "brt_line_name": "BRT",
+    "brt_rows_labeled": 45,
+    "city_code": "3930",
+    "code_inference": "Decimal station ordinal anchored on the user-supplied Hongkeng code",
+    "cu_sha256_preserved": "77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3",
+    "first_code": "39300401",
+    "last_code": "39300412",
+    "line": "4号线",
+    "physical_card_verified": false,
+    "previous_manifest_sha256": "9f882b8d5681cde8433351ffc26d82584e6cece178c582e5f19c52ba3272a60c",
+    "previous_tu_sha256": "c5fabb5524e8d64aa815b24e0868d4de1fbe54c488a778915d06616d3829b151",
+    "rows_added": 12,
+    "station_order_source": "https://news.xmnn.cn/xmxw/202503/t20250329_306049.html",
+    "table": "region_厦门_3930"
   }
 }

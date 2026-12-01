@@ -171,6 +171,8 @@ TrafArch 是一款 Android 交通卡读取工具。将卡片贴近手机，即�
 
 ## 致谢
 
+悬浮底栏的超椭圆外形和拖选交互参考了 [BettBox 安卓端 `GoogleBottomNavBar`](https://github.com/appshubcc/Bettbox)。感谢 BettBox 项目及其贡献者。
+
 感谢 TrafArch 原作者 kajolno 及项目贡献者。城市和站点参考数据的来源包括[读卡识途（Trip Reader）公开数据集](https://github.com/domosekai/tripreader-data)，感谢原作者和数据贡献者的整理与维护。相关数据的署名与许可信息保留在应用内“关于 → 致谢”及数据来源记录中。
 
 线路与站点资料的来源还包括 [HaoTian22 维护的社区数据](https://github.com/HaoTian22/tripreader-data)，沿用 CC BY 4.0（知识共享署名 4.0 国际）许可；感谢 domosekai、HaoTian22 及其他数据贡献者。应用使用开发者按城市整理的数据库，并保留数据来源信息。

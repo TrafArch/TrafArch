@@ -18,6 +18,8 @@ extension _GalleryDetail on _GalleryViewState {
   Widget _detail() {
     final card = _selectedCard;
     final ledger = c.ledger(card);
+    final tuReaderArchiveId = _GalleryLiveScope.of(context)
+        ?.tuReaderArchiveIdFor(card.id);
     final body = switch (c.detailTab) {
       1 => _spendingChildren(card),
       2 => [_cardInformation(card)],
@@ -36,6 +38,14 @@ extension _GalleryDetail on _GalleryViewState {
                   align: TextAlign.center,
                 ),
               ],
+            ),
+          ),
+        if (card.saved && tuReaderArchiveId != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () => unawaited(_rematchTuReader(tuReaderArchiveId)),
+              child: const Text('用当前数据库重新匹配'),
             ),
           ),
         for (final group in _tripsByDate(ledger).entries) ...[
@@ -249,6 +259,13 @@ extension _GalleryDetail on _GalleryViewState {
     final live = _GalleryLiveScope.of(context);
     final archive = card.saved ? live?.suicaArchiveFor(card.id) : null;
     final number = archive?.suicaManualNumber;
+    final extensions =
+        live?.historyFor(card.id)?.cardExtensions ?? const <String, dynamic>{};
+    final imported = tuReaderStoredCards(extensions);
+    final matchedApps = {
+      for (final app in tuReaderMatchedApplications(extensions))
+        (app['sourceCardId'], app['appId']): app,
+    };
     final issue = live?.archiveIssue != null
         ? '无法确认档案身份，暂不能编辑卡面编号。'
         : archive?.suicaManualNumberEditIssue;
@@ -297,9 +314,71 @@ extension _GalleryDetail on _GalleryViewState {
             ('协议', card.type),
           ])
             _kv(row.$1, row.$2),
+          for (final snapshot in imported) ...[
+            _kv(
+              '行旅录卡名',
+              tuReaderText((snapshot['card'] as Map?)?['name']) ?? '未知',
+            ),
+            _kv(
+              '行旅录卡型',
+              ((snapshot['card'] as Map?)?['card_type'] as String?) ?? '未知',
+            ),
+            if (snapshot['apps'] case final List apps)
+              for (final app in apps.whereType<Map<String, dynamic>>()) ...[
+                const Divider(),
+                _kv('应用 AID', tuReaderText(app['selected_aid']) ?? '未知'),
+                _kv('行旅录应用卡号', tuReaderText(app['app_card_number']) ?? '未知'),
+                _kv(
+                  '行旅录钱包余额',
+                  app['balance_fen'] is int ? '${app['balance_fen']} 分' : '未知',
+                ),
+                _kv('应用读取时间', _tuReaderAppReadTime(app['read_at'])),
+                if (app['select_resp'] == null) _kv('应用来源', '行旅录导入推断'),
+                if (matchedApps[(
+                      (snapshot['card'] as Map?)?['card_id'],
+                      app['app_id'],
+                    )]
+                    case final matched?)
+                  ..._tuReaderMatchedAppFields(matched),
+              ],
+          ],
         ],
       ),
     );
+  }
+
+  List<Widget> _tuReaderMatchedAppFields(Map<String, dynamic> app) => [
+    for (final (label, key) in const [
+      ('TA 应用', 'applicationName'),
+      ('TA 协议', 'protocol'),
+      ('TA 卡名', 'officialName'),
+      ('TA 发卡机构', 'issuerName'),
+      ('TA 发卡地', 'cityName'),
+      ('发行机构代码', 'issuerCode'),
+      ('发卡城市码', 'cityCode'),
+      ('TA 卡号', 'cardNumber'),
+      ('应用序列号', 'serial'),
+      ('应用生效日', 'effectiveDate'),
+      ('应用到期日', 'expiryDate'),
+      ('应用版本', 'applicationVersion'),
+      ('参考库版本', 'referenceVersion'),
+    ])
+      if (tuReaderText(app[key]) case final value?) _kv(label, value),
+    if (tuReaderText(app['cardType']) case final cardType?)
+      _kv('TA 卡种', cardTypeLabel(cardType)),
+    if (app['interop'] case final bool enabled)
+      _kv('互联互通', enabled ? '启用' : '未启用'),
+    if (app['balanceFen'] case final int value) _kv('TA 解析余额响应', '$value 分'),
+    if (app['identificationSource'] case final String source)
+      _kv('TA 识别依据', tuReaderCardSourceLabel(source)),
+  ];
+
+  String _tuReaderAppReadTime(Object? epoch) {
+    if (epoch is! int || epoch <= 0 || epoch > 8640000000000000) return '未读取';
+    return DateTime.fromMillisecondsSinceEpoch(epoch)
+        .toLocal()
+        .toString()
+        .substring(0, 19);
   }
 
   Future<void> _selectSpendingPeriod(
@@ -395,6 +474,10 @@ extension _GalleryDetail on _GalleryViewState {
           : projectGalleryArchiveSpending(
               history,
               selection: _spendingSelection,
+              mergedTuReaderIndexes: {
+                for (final trip in c.ledger(card))
+                  ...?(trip['mergedTuReaderIndexes'] as List<int>?),
+              },
             ),
       now: live == null ? GalleryController.clock : DateTime.now(),
     );

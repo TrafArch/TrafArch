@@ -486,6 +486,12 @@ void main() {
             );
             expect(metadata, findsOneWidget);
             expect(when, findsOneWidget);
+            expect(tester.widget<Text>(metadata).style?.fontSize, 13);
+            expect(
+              tester.widget<Text>(metadata).style?.fontWeight,
+              FontWeight.w400,
+            );
+            expect(tester.widget<Text>(when).style?.fontSize, 11);
             expect(tester.getTopLeft(metadata).dy, greaterThan(divider.bottom));
             expect(tester.getTopLeft(when).dy, greaterThan(divider.bottom));
             final tail = find.descendant(
@@ -742,6 +748,9 @@ void main() {
         find.byKey(const ValueKey('wallet-tunion-lingnan-single')),
         findsNothing,
       );
+      c.openCard(lingnan);
+      await tester.pumpAndSettle();
+      expect(find.text('LNP 3104 8700 0000 0001'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

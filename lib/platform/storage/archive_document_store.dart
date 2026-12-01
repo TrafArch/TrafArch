@@ -20,11 +20,37 @@ abstract class ArchiveDocumentStore {
   Future<String?> saveJson(String fileName, String content);
 }
 
-class MethodChannelArchiveDocumentStore implements ArchiveDocumentStore {
+class PickedArchiveFile {
+  const PickedArchiveFile(this.name, this.bytes);
+  final String name;
+  final Uint8List bytes;
+}
+
+abstract interface class ArchiveFilePicker {
+  Future<PickedArchiveFile?> openImport();
+}
+
+class MethodChannelArchiveDocumentStore
+    implements ArchiveDocumentStore, ArchiveFilePicker {
   const MethodChannelArchiveDocumentStore();
   static const _channel = MethodChannel(
     'transit_card_analyzer/archive_documents',
   );
+
+  @override
+  Future<PickedArchiveFile?> openImport() async {
+    final item = await _channel.invokeMethod<Object?>('openImport');
+    if (item == null) return null;
+    if (item is! Map ||
+        item['name'] is! String ||
+        item['bytes'] is! Uint8List) {
+      throw const FormatException('无法读取所选备份文件');
+    }
+    return PickedArchiveFile(
+      item['name'] as String,
+      item['bytes'] as Uint8List,
+    );
+  }
 
   @override
   Future<PickedArchiveDocument?> openJson() async {

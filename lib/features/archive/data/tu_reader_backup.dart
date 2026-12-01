@@ -1,0 +1,216 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+typedef TuReaderFields = Map<String, dynamic>;
+
+class TuReaderCard {
+  const TuReaderCard(this.id, this.name, this.records, this.evidence);
+  final String id;
+  final String name;
+  final List<TuReaderFields> records;
+  final TuReaderFields evidence;
+}
+
+String? tuReaderText(Object? value) =>
+    value is String && value.trim().isNotEmpty && value.trim() != '-'
+    ? value.trim()
+    : null;
+
+String? tuReaderHex(Object? value) {
+  final hex = tuReaderText(value)?.replaceAll(RegExp(r'\s'), '').toUpperCase();
+  return hex != null && RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(hex)
+      ? hex
+      : null;
+}
+
+int? tuReaderSfi(Object? value) => switch (value) {
+  int() when value >= 0 && value <= 31 => value,
+  String() => tuReaderSfi(int.tryParse(value)),
+  _ => null,
+};
+
+List<TuReaderFields> tuReaderOriginals(TuReaderFields row) {
+  final raw = row['tu_reader_originals'];
+  if (raw is! String) return const [];
+  try {
+    final decoded = jsonDecode(raw);
+    return decoded is List
+        ? decoded
+              .whereType<TuReaderFields>()
+              .where((source) => source['data'] is Map<String, dynamic>)
+              .toList()
+        : [];
+  } on FormatException {
+    return const [];
+  }
+}
+
+Iterable<TuReaderFields> tuReaderStoredCards(
+  Map<String, dynamic> cardExtensions,
+) sync* {
+  final sources = cardExtensions['tuReaderDatabase'];
+  if (sources is! Map) return;
+  for (final snapshots in sources.values) {
+    if (snapshots is! List) continue;
+    final snapshot = snapshots.lastOrNull;
+    if (snapshot is TuReaderFields) yield snapshot;
+  }
+}
+
+bool isTuReaderSqlite(Uint8List bytes) {
+  const magic = 'SQLite format 3\u0000';
+  if (bytes.length < magic.length) return false;
+  for (var i = 0; i < magic.length; i++) {
+    if (bytes[i] != magic.codeUnitAt(i)) return false;
+  }
+  return true;
+}
+
+Future<List<TuReaderCard>> readTuReaderDatabase(Uint8List bytes) async {
+  final cachePath = (await getTemporaryDirectory()).path;
+  return Isolate.run(() => _readDatabase(bytes, cachePath));
+}
+
+Future<List<TuReaderCard>> _readDatabase(
+  Uint8List bytes,
+  String cachePath,
+) async {
+  final temporary = await Directory(cachePath).createTemp('trafarch-import-');
+
+  try {
+    final file = await File('${temporary.path}/backup.sqlite')
+        .writeAsBytes(bytes);
+    final db = sqlite3.open(
+      '${file.uri}?immutable=1',
+      mode: OpenMode.readOnly,
+      uri: true,
+    );
+    try {
+      db.execute('PRAGMA trusted_schema=OFF');
+      final tables = db.select(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND "
+        "name IN ('cards','card_app','transactions_archive','raw_records')",
+      );
+      if (tables.length != 4) {
+        throw const FormatException('SQLite 文件缺少行旅录备份表');
+      }
+      final cards = db.select('SELECT * FROM cards ORDER BY card_id');
+      final apps = db.select('SELECT * FROM card_app ORDER BY app_id');
+      final transactions = db.select(
+        'SELECT * FROM transactions_archive ORDER BY row_id',
+      );
+      final raw = db.select('SELECT * FROM raw_records ORDER BY row_id');
+      _checkColumns(cards, [
+        'card_id',
+        'name',
+        'card_type',
+        'chip_uid',
+        'gradient_start_color',
+        'gradient_end_color',
+        'created_at',
+        'last_read_at',
+      ]);
+      _checkColumns(apps, [
+        'app_id',
+        'card_id',
+        'selected_aid',
+        'app_card_number',
+        'select_resp',
+        'balance_fen',
+        'balance_resp',
+        'read_at',
+      ]);
+      const evidenceColumns = [
+        'row_id',
+        'app_id',
+        'sfi',
+        'hex',
+        'content_hash',
+        'first_seen_at',
+        'last_seen_at',
+      ];
+      _checkColumns(transactions, [...evidenceColumns, 'resolved_date']);
+      _checkColumns(raw, [...evidenceColumns, 'rec_no']);
+      final byCard = <Object?, List<Row>>{};
+      final byApp = <Object?, Row>{};
+      final txByCard = <Object?, List<({Row app, Row record})>>{};
+      final rawByCard = <Object?, List<Row>>{};
+      final cardIds = {for (final card in cards) card['card_id']};
+      if (cardIds.length != cards.length) {
+        throw const FormatException('行旅录备份存在重复卡片标识');
+      }
+      for (final app in apps) {
+        if (!cardIds.contains(app['card_id']) ||
+            byApp.containsKey(app['app_id'])) {
+          throw const FormatException('行旅录备份中的卡应用归属无效');
+        }
+        byApp[app['app_id']] = app;
+        (byCard[app['card_id']] ??= []).add(app);
+      }
+      for (final record in transactions) {
+        final app = byApp[record['app_id']];
+        if (app == null) throw const FormatException('行旅录交易缺少所属应用');
+        (txByCard[app['card_id']] ??= []).add((app: app, record: record));
+      }
+      for (final record in raw) {
+        final app = byApp[record['app_id']];
+        if (app == null) throw const FormatException('行旅录原始记录缺少所属应用');
+        (rawByCard[app['card_id']] ??= []).add(record);
+      }
+      return [
+        for (final card in cards)
+          TuReaderCard(
+            tuReaderText(card['card_id']) ??
+                (throw const FormatException('行旅录备份缺少卡片标识')),
+            tuReaderText(card['name']) ?? '行旅录卡片',
+            [
+              for (final item in txByCard[card['card_id']] ?? [])
+                _original({
+                  'cardId': card['card_id'],
+                  'applicationNumber': item.app['app_card_number'],
+                  'selectedAid': item.app['selected_aid'],
+                  'sfi': item.record['sfi'],
+                  'hex': item.record['hex'],
+                  'data': Map<String, dynamic>.of(item.record),
+                }),
+            ],
+            {
+              'card': Map<String, dynamic>.of(card),
+              'apps': [
+                for (final app in byCard[card['card_id']] ?? [])
+                  Map<String, dynamic>.of(app),
+              ],
+              'raw': [
+                for (final record in rawByCard[card['card_id']] ?? [])
+                  Map<String, dynamic>.of(record),
+              ],
+            },
+          ),
+      ];
+    } finally {
+      db.close();
+    }
+  } on SqliteException {
+    throw const FormatException('行旅录数据库损坏或表结构暂不支持');
+  } finally {
+    // This newly created directory contains only the staged input.
+    final staged = File('${temporary.path}/backup.sqlite');
+    if (await staged.exists()) await staged.delete();
+    await temporary.delete();
+  }
+}
+
+void _checkColumns(ResultSet result, List<String> columns) {
+  if (!columns.every(result.columnNames.contains)) {
+    throw const FormatException('行旅录数据库表结构暂不支持');
+  }
+}
+
+TuReaderFields _original(TuReaderFields source) => {
+  'tu_reader_originals': jsonEncode([source]),
+};

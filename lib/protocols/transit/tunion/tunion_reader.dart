@@ -643,7 +643,7 @@ class CommonUnitTu {
               _maxTransactionRecords;
       s += _transactionRecordSize
     ) {
-      final record = _decodeTransaction(
+      final record = decodeWalletTransaction(
         payload.sublist(s, s + _transactionRecordSize),
         recordNumber: firstRecordNumber + s ~/ _transactionRecordSize,
       );
@@ -823,7 +823,7 @@ class CommonUnitTu {
     );
   }
 
-  TUnionTransaction? _decodeTransaction(
+  static TUnionTransaction? decodeWalletTransaction(
     List<int> data, {
     required int recordNumber,
   }) {

@@ -112,6 +112,7 @@ class AppDependencies extends OwnedNotifier {
     archiveTransfer = ArchiveTransferController(
       archive.repository,
       archiveDocumentStore ?? const MethodChannelArchiveDocumentStore(),
+      knowledge: () => references.knowledge,
     );
     scan = ScanController(
       channel: channel ?? const MethodChannelNfcChannel(),

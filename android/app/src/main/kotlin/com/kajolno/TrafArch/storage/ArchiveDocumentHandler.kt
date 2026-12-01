@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** System document picker owns file access; no broad storage permission is used. */
 internal class ArchiveDocumentHandler(private val activity: Activity, messenger: BinaryMessenger) {
-    private class Request(val result: OnceResult, val content: ByteArray? = null) {
+    private class Request(val result: OnceResult, val content: ByteArray? = null, val binary: Boolean = false) {
         val requestCode = requestCodes.getAndUpdate { if (it >= 0x7FFF) 0x4000 else it + 1 }
         @Volatile var cancelled = false
     }
@@ -29,7 +29,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
     init {
         channel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            if (call.method != "openJson" && call.method != "saveJson") {
+            if (call.method !in setOf("openImport", "openJson", "saveJson")) {
                 result.notImplemented()
             } else if (disposed) {
                 result.success(null)
@@ -37,8 +37,8 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                 result.error("DOCUMENT_IN_PROGRESS", "已有文件操作正在进行", null)
             } else {
                 try {
-                    if (call.method == "openJson") {
-                        launch(Request(result), null)
+                    if (call.method != "saveJson") {
+                        launch(Request(result, binary = call.method == "openImport"), null)
                     } else {
                         val arguments = call.arguments as? Map<*, *>
                         val name = arguments?.get("fileName") as? String
@@ -62,7 +62,9 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         val intent = if (fileName == null) {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/json", "text/plain", "application/octet-stream"))
+                if (!request.binary) {
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/json", "text/plain", "application/octet-stream"))
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } else {
@@ -88,7 +90,12 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         transferring = true
         io.execute {
             try {
-                val output = if (request.content == null) {
+                val output = if (request.binary) {
+                    val bytes = activity.contentResolver.openInputStream(uri)?.use {
+                        ArchiveDocumentIo.readBytes(it, ArchiveDocumentIo.MAX_BYTES) { request.cancelled }
+                    } ?: throw IOException("无法打开所选文件")
+                    mapOf("name" to displayName(uri), "bytes" to bytes)
+                } else if (request.content == null) {
                     val content = activity.contentResolver.openInputStream(uri)?.use {
                         ArchiveDocumentIo.readUtf8(it, cancelled = { request.cancelled })
                     } ?: throw IOException("无法打开所选文件")

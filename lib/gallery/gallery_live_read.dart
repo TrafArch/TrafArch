@@ -46,6 +46,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   StreamSubscription<List<ArchiveRows>>? _archiveSubscription;
   List<_LiveArchiveCard> _archive = const [];
   Map<String, _LiveArchiveCard> _archiveById = const {};
+  Map<String, List<_LiveArchiveCard>> _tuReaderByFingerprint = const {};
   _LiveReadCard? _current;
 
   /// Signature of the inputs that produced [_current]. A settings notification
@@ -79,6 +80,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   ArchiveHistoryResult? get currentHistory => _current?.history;
   String? get archiveIssue => _archiveIssue;
   SavedCard? savedCardFor(String id) => _archiveById[id]?.saved;
+  String? tuReaderArchiveIdFor(String id) =>
+      _archiveById[id]?.tuReaderArchiveId;
 
   // The wallet may show a current read in place of its same-ID archive card.
   // Use the saved row, not the current read, for editable archive metadata.
@@ -109,7 +112,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   ArchiveHistoryResult? historyFor(String id) =>
-      id == _current?.card.id ? _current?.history : _archiveById[id]?.history;
+      id == _current?.card.id ||
+          (_freshCurrent && id == _current?.relatedArchiveId)
+      ? _current?.history
+      : _archiveById[id]?.history;
   List<ApplicationEvidence> get currentApplications =>
       _current?.applications ?? const [];
 
@@ -207,9 +213,52 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         continue;
       }
     }
-    _archive = List.unmodifiable(archive);
+    final byFingerprint = <String, List<_LiveArchiveCard>>{};
+    for (final item in archive) {
+      for (final fingerprint in tuReaderCardFingerprints(
+        item.history.cardExtensions,
+      )) {
+        (byFingerprint[fingerprint] ??= []).add(item);
+      }
+    }
+    _tuReaderByFingerprint = byFingerprint;
+    // Show the same ledger from either archive when both were saved before
+    // NFC captures could attach to an imported card.
+    final paired = <String, List<_LiveArchiveCard>>{};
+    final histories = <String, ArchiveHistoryResult>{};
+    final sources = <String, String>{};
+    for (final item in archive) {
+      final imported = _matchingTuReaderArchive(
+        item.saved.cardFingerprint,
+        _snapshotApplications(item.history.latestCapture),
+      );
+      if (imported == null ||
+          imported.saved.id == item.saved.id ||
+          item.history.cardExtensions.containsKey('tuReaderDatabase')) {
+        continue;
+      }
+      (paired[imported.saved.id] ??= []).add(item);
+      sources[item.saved.id] = imported.saved.id;
+      histories[item.saved.id] = _includeTuReaderHistory(
+        item.history,
+        imported.history,
+      );
+    }
+    _archive = List.unmodifiable([
+      for (final item in archive)
+        if ((histories[item.saved.id] ??
+                histories[paired[item.saved.id]?.singleOrNull?.saved.id])
+            case final history?)
+          item.withHistory(
+            history,
+            app.includeShanghaiOverdraft,
+            sources[item.saved.id] ?? item.saved.id,
+          )
+        else
+          item,
+    ]);
     _archiveById = Map.unmodifiable({
-      for (final item in archive) item.card.id: item,
+      for (final item in _archive) item.card.id: item,
     });
     _archiveIssue = null;
     // A different archive can change which saved row matches the current read.
@@ -217,6 +266,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     _syncController();
     notifyListeners();
   }
+
+  _LiveArchiveCard? _matchingTuReaderArchive(
+    String? fingerprint,
+    Iterable<ApplicationEvidence> applications,
+  ) => {
+    ...?_tuReaderByFingerprint[fingerprint],
+    for (final raw in tuReaderCuCaptureFingerprints(applications))
+      ...?_tuReaderByFingerprint[raw],
+  }.singleOrNull;
 
   /// [publish] forces a controller notification for callers that mutated the
   /// controller directly (dismissing an overlay) without changing live data.
@@ -254,6 +312,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       navigation.liveLedgers = {
         for (final item in _archive) item.card.id: item.records,
         if (live != null) live.card.id: live.records,
+        if (fresh) ?live.relatedArchiveId: live.records,
       };
       _syncedArchive = _archive;
       _syncedCards = cards;
@@ -430,7 +489,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
                   batch.decoded.snapshot?.extensions['captureAttemptId'] ==
                   capture.pendingSaveId,
             ));
-    final history = sameSavedRead
+    final capturedHistory = sameSavedRead
         ? saved.history
         : capture?.sessionDataJson != null
         ? _historyFromSnapshot(
@@ -439,6 +498,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             readAt: capture.readAt ?? summary.readAt,
           )
         : _currentApplicationHistory(app.applications, summary.readAt);
+    final imported = _matchingTuReaderArchive(fingerprint, app.applications);
+    final history = imported == null || sameSavedRead
+        ? capturedHistory
+        : _includeTuReaderHistory(capturedHistory, imported.history);
     final records = history == null
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
@@ -457,7 +520,11 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       valid: summary.valid,
       readAt: summary.readAt,
       count: records.length,
-      applications: summary.applications,
+      applications: {
+        ...summary.applications,
+        if (sameSavedRead)
+          ...tuReaderApplicationBrands(saved.history.cardExtensions),
+      }.toList(),
       face: saved?.card.face,
     );
     return _LiveReadCard(
@@ -465,6 +532,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       history: history,
       records: records,
       applications: app.applications,
+      relatedArchiveId: imported?.saved.lastReadAt == null
+          ? imported?.saved.id
+          : null,
     );
   }
 
@@ -488,9 +558,13 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     final evidence = capture.applications(
       capturedHistory?.latestCapture?.snapshot,
     );
-    final history = capture.snapshotJson == null
+    final baseHistory = capture.snapshotJson == null
         ? _currentApplicationHistory(evidence, readAt) ?? saved?.history
         : capturedHistory;
+    final imported = _matchingTuReaderArchive(fingerprint, evidence);
+    final history = imported == null
+        ? baseHistory
+        : _includeTuReaderHistory(baseHistory, imported.history);
     final records = history == null
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
@@ -571,6 +645,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       history: history,
       records: records,
       applications: evidence,
+      relatedArchiveId: imported?.saved.lastReadAt == null
+          ? imported?.saved.id
+          : null,
     );
   }
 
@@ -615,7 +692,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         final saved = cards
             .where((card) => card.cardFingerprint == pending.fingerprint)
             .firstOrNull;
-        if (saved != null) {
+        if (saved != null && saved.customName == null) {
           await app.cardRepository.renameCard(saved.id, name.trim());
         }
       }
@@ -933,9 +1010,11 @@ class _LiveReadCard {
     required this.history,
     required this.records,
     required this.applications,
+    this.relatedArchiveId,
   });
 
   final GalleryCard card;
+  final String? relatedArchiveId;
   final ArchiveHistoryResult? history;
   final List<GalleryRecord> records;
   final List<ApplicationEvidence> applications;
@@ -947,6 +1026,7 @@ class _LiveArchiveCard {
     required this.history,
     required this.card,
     required this.records,
+    required this.tuReaderArchiveId,
   });
 
   factory _LiveArchiveCard.fromArchive(
@@ -958,29 +1038,64 @@ class _LiveArchiveCard {
     final records = _galleryRecords(history, app.includeShanghaiOverdraft);
     final count = ArchiveRecordCount.fromHistory(history);
     final confirmedApplications = _archivedConfirmedApplications(history);
-    final applicationNumbers = _observedApplicationNumbers([
+    final observedNumbers = _observedApplicationNumbers([
       ..._snapshotApplications(history.latestCapture),
       for (final batch in history.batches)
         ..._snapshotApplications(batch.decoded),
     ]);
+    final parsedApps = tuReaderMatchedApplications(history.cardExtensions);
+    final importedApps = saved.identificationSource == 'tu_reader'
+        ? parsedApps
+        : const <Map<String, dynamic>>[];
+    final importedNumbers = _importedApplicationNumbers(parsedApps);
+    final capturedNumber =
+        tuReaderText(saved.cardNumber) ?? observedNumbers.values.firstOrNull;
+    final applicationNumbers = {
+      // When the archive has only an unlabeled captured number, use that
+      // number directly rather than replacing it with a secondary app.
+      if (capturedNumber == null || observedNumbers.isNotEmpty)
+        ...importedNumbers,
+      ...observedNumbers,
+    };
+    final importedName = importedApps
+        .map((app) => tuReaderText(app['officialName']))
+        .nonNulls
+        .toSet()
+        .singleOrNull;
+    final importedCity = importedApps
+        .map((app) => tuReaderText(app['cityName']))
+        .nonNulls
+        .toSet()
+        .singleOrNull;
+    final capturedBalance = archiveCardBalanceText(
+      saved,
+      includeShanghaiOverdraft: app.includeShanghaiOverdraft,
+      balanceSnapshot: history.balanceSource?.snapshot,
+      capturedText: history.balanceText,
+    );
+    final importedBalance = capturedBalance == null
+        ? tuReaderWalletBalanceFen(history.cardExtensions)
+        : null;
+    final balance = importedBalance == null
+        ? capturedBalance ?? '余额未知'
+        : GalleryCurrency.cny.format(importedBalance);
     final card = _liveCard(
       id: saved.id,
       saved: true,
-      name: saved.displayName,
-      cardNumber: saved.cardNumber,
-      applicationNumbers: applicationNumbers,
-      balance:
-          archiveCardBalanceText(
-            saved,
-            includeShanghaiOverdraft: app.includeShanghaiOverdraft,
-            balanceSnapshot: history.balanceSource?.snapshot,
-            capturedText: history.balanceText,
-          ) ??
-          '余额未知',
-      currencyCode:
-          saved.currencyCode ??
-          history.latestCapture?.snapshot?.context.currencyCode,
-      city: saved.cityName ?? '未知',
+      name: tuReaderText(saved.customName) ?? importedName ?? saved.displayName,
+      cardNumber: capturedNumber ?? importedNumbers.values.firstOrNull,
+      applicationNumbers: Map.unmodifiable({
+        for (final protocol in ['TU', 'CU'])
+          protocol: ?applicationNumbers[protocol],
+        for (final entry in applicationNumbers.entries)
+          if (entry.key != 'TU' && entry.key != 'CU') entry.key: entry.value,
+      }),
+      balance: balance,
+      currencyCode: importedBalance != null
+          ? 'CNY'
+          : saved.currencyCode ??
+                history.latestCapture?.snapshot?.context.currencyCode,
+      city: saved.cityName ?? importedCity ?? '未知',
       type: cardTypeLabel(saved.cardType),
       valid: '未知',
       readAt: saved.lastReadAt == null
@@ -997,6 +1112,7 @@ class _LiveArchiveCard {
           for (final brand in const ['tu', 'cu', 'lingnan', 'shenzhen'])
             if (confirmedApplications.contains(brand)) brand,
         if (saved.cardType == CardTypes.octopusTunion) 'octopus',
+        ...tuReaderApplicationBrands(history.cardExtensions),
       }.toList(),
     );
     return _LiveArchiveCard(
@@ -1004,6 +1120,9 @@ class _LiveArchiveCard {
       history: history,
       card: card,
       records: records,
+      tuReaderArchiveId: history.cardExtensions['tuReaderDatabase'] is Map
+          ? saved.id
+          : null,
     );
   }
 
@@ -1011,6 +1130,19 @@ class _LiveArchiveCard {
   final ArchiveHistoryResult history;
   final GalleryCard card;
   final List<GalleryRecord> records;
+  final String? tuReaderArchiveId;
+
+  _LiveArchiveCard withHistory(
+    ArchiveHistoryResult combined,
+    bool includeOverdraft,
+    String sourceArchiveId,
+  ) => _LiveArchiveCard(
+    saved: saved,
+    history: combined,
+    card: card,
+    records: _galleryRecords(combined, includeOverdraft),
+    tuReaderArchiveId: sourceArchiveId,
+  );
 
   Object? get _manualNumberJson => history.cardExtensions['suicaManualNumber'];
 
@@ -1145,6 +1277,23 @@ Map<String, String> _observedApplicationNumbers(
   });
 }
 
+Map<String, String> _importedApplicationNumbers(
+  Iterable<Map<String, dynamic>> applications,
+) {
+  final numbers = <String, Set<String>>{};
+  for (final app in applications) {
+    final protocol = app['protocol'];
+    final number = tuReaderText(app['cardNumber']);
+    if (protocol is String && number != null) {
+      (numbers[protocol] ??= {}).add(number);
+    }
+  }
+  return {
+    for (final protocol in ['TU', 'CU', '岭南通'])
+      protocol: ?numbers[protocol]?.singleOrNull,
+  };
+}
+
 Set<String>? _archivedConfirmedApplications(ArchiveHistoryResult history) {
   final raw =
       history.latestCapture?.snapshot?.extensions['applicationEvidence'];
@@ -1223,6 +1372,27 @@ ArchiveHistoryResult? _historyFromSnapshot(
   );
 }
 
+ArchiveHistoryResult _includeTuReaderHistory(
+  ArchiveHistoryResult? native,
+  ArchiveHistoryResult imported,
+) => native == null
+    ? imported
+    : ArchiveHistoryResult(
+        card: native.card ?? imported.card,
+        batches: native.batches,
+        records: native.records,
+        localCardRecords: native.localCardRecords,
+        importedRecords: [
+          ...native.importedRecords,
+          if (!identical(native.importedRecords, imported.importedRecords))
+            ...imported.importedRecords,
+        ],
+        cardExtensions: {...imported.cardExtensions, ...native.cardExtensions},
+        latestCapture: native.latestCapture,
+        balanceObservedAt: native.balanceObservedAt,
+        documentReadIssue: native.documentReadIssue,
+      );
+
 List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
   bool includeOverdraft,
@@ -1243,7 +1413,7 @@ List<GalleryRecord> _galleryRecords(
         first,
         infos: infos,
         journey: journey,
-        railCitySystem: 'tu',
+        citySystem: 'tu',
       ),
     );
   }
@@ -1278,7 +1448,7 @@ List<GalleryRecord> _galleryRecords(
         infos: [for (final event in journey.events) event.payload.info],
         journey: journey.state == JourneyState.completed ? journey : null,
         event: entry.journeyEvent,
-        railCitySystem: 'cu',
+        citySystem: 'cu',
       ),
     );
   }
@@ -1299,6 +1469,7 @@ List<GalleryRecord> _galleryRecords(
       ),
     );
   }
+  _appendTuReaderRecords(records, history.importedRecords);
   final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
   String sortKey(GalleryRecord record) {
     final time = clockTime.stringMatch(record['time'] as String? ?? '');
@@ -1323,12 +1494,159 @@ List<GalleryRecord> _galleryRecords(
   return List.unmodifiable(records);
 }
 
+void _appendTuReaderRecords(
+  List<GalleryRecord> records,
+  List<Map<String, dynamic>> imported,
+) {
+  final native = <(String, int, String), List<int>>{};
+  for (final (index, row) in records.indexed) {
+    final keys =
+        (row['walletRecordKeys'] as Set<(String, int, String)>?) ?? const {};
+    for (final key in keys) {
+      (native[key] ??= []).add(index);
+    }
+  }
+  final importedKeys = <(String, int, String), int>{};
+  final candidates = <(int, GalleryRecord, (String, int, String)?)>[];
+  for (final (sourceIndex, row) in imported.indexed) {
+    final originals = tuReaderOriginals(row);
+    if (originals.isEmpty) continue;
+    final keys = {
+      for (final source in originals)
+        if ((
+              tuReaderHex(source['selectedAid']),
+              tuReaderSfi(source['sfi']),
+              tuReaderHex(source['hex']),
+            )
+            case (final String aid, final int sfi, final String hex))
+          (aid, sfi, hex),
+    };
+    final key = keys.singleOrNull;
+    if (key != null) {
+      importedKeys.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
+    candidates.add((sourceIndex, _tuReaderGalleryRecord(row), key));
+  }
+  for (final (sourceIndex, row, key) in candidates) {
+    final index = key != null && importedKeys[key] == 1
+        ? native[key]?.singleOrNull
+        : null;
+    if (index == null ||
+        records[index]['isoDate'] != row['isoDate'] ||
+        row['isoDate'] == null) {
+      records.add(row);
+      continue;
+    }
+    final retained = records[index];
+    records[index] = {
+      ...retained,
+      'sources': {
+        ...(retained['sources'] as List<String>),
+        tuReaderLabel,
+      }.toList(),
+      'mergedTuReaderIndexes': [
+        ...?(retained['mergedTuReaderIndexes'] as List<int>?),
+        sourceIndex,
+      ],
+      'tuReaderDetails': [
+        ...?(retained['tuReaderDetails'] as List<(String, String)>?),
+        ...(row['tuReaderDetails'] as List<(String, String)>),
+      ],
+      'tuReaderRaw': [
+        retained['tuReaderRaw'],
+        row['tuReaderRaw'],
+      ].whereType<String>().toSet().join('\n'),
+    };
+  }
+}
+
+(String, int, String)? _walletRecordKey(TripEntryInfo info, String? system) {
+  final raw = tuReaderHex(info.rawHex);
+  if (raw == null) return null;
+  if (system == 'tu') {
+    final sfi = switch (info.sourceLabel) {
+      '0x18 交易明细' when raw.length == 46 => 0x18,
+      '0x1E 过程记录' when raw.length == 96 => 0x1e,
+      _ => null,
+    };
+    return sfi == null ? null : ('A000000632010105', sfi, raw);
+  }
+  if (system == 'cu' && raw.length == 46) {
+    final label = RegExp(r'^CU 0x([0-9A-F]{2})(?: #\d+)?$')
+        .firstMatch(info.sourceLabel);
+    if (label != null) {
+      return ('A00000000386980701', int.parse(label[1]!, radix: 16), raw);
+    }
+  }
+  return null;
+}
+
+GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
+  final time = row['time'] as String?;
+  final location = [
+    tuReaderText(row['line']),
+    tuReaderText(row['station']),
+  ].nonNulls.join(' · ');
+  final sources = tuReaderOriginals(row);
+  final raw = sources
+      .map((source) => source['hex'])
+      .whereType<String>()
+      .toSet()
+      .join('\n');
+  final fields = <(String, String)>[
+    ('地点匹配', tuReaderStatusLabel(row['tu_reader_status'])),
+    if (tuReaderText(row['time_basis']) case final basis?) ('时间依据', basis),
+    for (final (label, key) in [
+      ('TA 城市', 'tu_reader_match_city'),
+      ('TA 线路', 'tu_reader_match_line'),
+      ('TA 站点', 'tu_reader_match_station'),
+      ('TA 规则', 'tu_reader_rule'),
+      ('参考库版本', 'tu_reader_reference'),
+      ('参考库 SHA256', 'tu_reader_reference_hash'),
+      ('地点候选', 'tu_reader_candidates'),
+    ])
+      if (tuReaderText(row[key]) case final text?) (label, text),
+    for (final source in sources)
+      (
+        '行旅录原值',
+        [
+          if (source['selectedAid'] case final String aid) 'AID $aid',
+          if (source['sfi'] case final String sfi) 'SFI $sfi',
+          if ((source['data'] as Map)['resolved_date'] case final String date)
+            '归档日期 $date',
+        ].join(' · '),
+      ),
+  ];
+  return {
+    'kind': row['record_type'] == '充值' ? 'recharge' : 'other',
+    'title': row['record_type'] ?? '交易记录',
+    'sub': location.isEmpty
+        ? tuReaderStatusLabel(row['tu_reader_status'])
+        : location,
+    'mode': row['record_type'] ?? '其他',
+    'date': time == null ? '未知日期' : time.substring(0, 10),
+    'isoDate': time?.substring(0, 10),
+    'time': time == null || time.length < 19 ? '未记录' : time.substring(11),
+    'amount': row['amount'] ?? '未知',
+    'balanceAfter': row['balance'],
+    'city': row['city'],
+    'source': tuReaderLabel,
+    'sources': [tuReaderLabel],
+    if (tuReaderText(row['terminal']) case final terminal?)
+      'terminalNumbers': <_GalleryTripTerminal>[
+        (tuReaderLabel, null, terminal),
+      ],
+    'tuReaderDetails': fields,
+    if (raw.isNotEmpty) 'tuReaderRaw': raw,
+  };
+}
+
 GalleryRecord _recordFromPresentation<T extends Enum>(
   TripCardPresentation<T> entry, {
   required List<TripEntryInfo> infos,
   JourneyPresentation<TripCardPresentation<T>>? journey,
   JourneyEvent<TripEntryInfo>? event,
-  String? railCitySystem,
+  String? citySystem,
 }) {
   final info = entry.info;
   final events = journey?.events ?? const [];
@@ -1392,8 +1710,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       '';
   final oneWay = start == null || end == null;
   final firstEndpoint = start ?? end ?? observed;
+  final entryLineEndpoint = kind == 'rail' || _isBrtLine(firstEndpoint?.line)
+      ? firstEndpoint
+      : start;
   Map<String, String>? lineCity(JourneyEndpoint? endpoint) {
-    if (railCitySystem == null || endpoint?.line == null) return null;
+    if (citySystem == null || endpoint?.line == null) return null;
     final evidence = journey == null
         ? event
         : events
@@ -1402,7 +1723,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     final code = evidence?.displayCityCode;
     final name = evidence?.displayCityLabel;
     if (code == null && name == null) return null;
-    return {'system': railCitySystem, 'code': ?code, 'name': ?name};
+    return {'system': citySystem, 'code': ?code, 'name': ?name};
   }
 
   final terminals = <_GalleryTripTerminal>{
@@ -1424,13 +1745,13 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'exitTime': ?clock.exitTime,
       'entryStation': ?entryStation,
       'exitStation': ?exitStation,
-      if (completed || (kind == 'rail' ? firstEndpoint : start)?.line != null)
-        'entryLine': (kind == 'rail' ? firstEndpoint : start)?.line ?? '',
+      if (completed || entryLineEndpoint?.line != null)
+        'entryLine': entryLineEndpoint?.line ?? '',
       if (completed || end?.line != null) 'exitLine': end?.line ?? '',
-      if (kind == 'rail') ...{
-        'entryLineCity': lineCity(firstEndpoint),
+      if (kind == 'rail' || _isBrtLine(entryLineEndpoint?.line))
+        'entryLineCity': lineCity(entryLineEndpoint),
+      if (kind == 'rail' || _isBrtLine(end?.line))
         'exitLineCity': lineCity(end),
-      },
       'oneWay': oneWay,
       'transferKnown': true,
     },
@@ -1449,6 +1770,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     if (city.isNotEmpty) 'city': city,
     'foreign': info.remoteCityText != null,
     'rawHex': info.rawHex,
+    if (citySystem != null)
+      'walletRecordKeys': {
+        for (final item in infos) ?_walletRecordKey(item, citySystem),
+      },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),
     'infoFields': [

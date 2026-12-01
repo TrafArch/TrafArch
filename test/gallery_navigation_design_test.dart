@@ -21,8 +21,11 @@ void main() {
       final dark = GalleryTokens(scheme: palette.scheme(true));
       expect(light.floatingNavigationBorder, isNull);
       expect(dark.floatingNavigationShadows, isEmpty);
-      expect(dark.floatingNavigationBorder!.top.width, 1);
-      expect(dark.floatingNavigationBorder!.top.color, dark.line);
+      expect(dark.floatingNavigationBorder!.width, 1);
+      expect(
+        dark.floatingNavigationBorder!.color,
+        Colors.white.withValues(alpha: .24),
+      );
       for (final progress in [0.0, .25, .49, .5, .51, .75, .99]) {
         final tokens = light.lerp(dark, progress);
         final shadows = tokens.floatingNavigationShadows;
@@ -52,8 +55,8 @@ void main() {
         }
         if (progress > 0) {
           expect(
-            tokens.floatingNavigationBorder!.top.color.a,
-            closeTo(tokens.line.a * progress, 1e-9),
+            tokens.floatingNavigationBorder!.color.a,
+            closeTo(.24 * progress, 1e-9),
           );
         }
       }
@@ -358,10 +361,7 @@ void main() {
       ).extension<GalleryTokens>()!;
       final initial = tokens().action;
       expect(tokens().dynamic, isTrue);
-      expect(
-        initial,
-        GalleryColorEngine.tokens(seed, dark: false).primary,
-      );
+      expect(initial, GalleryColorEngine.tokens(seed, dark: false).primary);
       final mark = tester.widget<SvgPicture>(
         find.byKey(const ValueKey('gallery-brand-mark')),
       );

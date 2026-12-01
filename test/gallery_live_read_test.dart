@@ -4,12 +4,18 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
@@ -17,6 +23,7 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart'
     show GalleryRecord;
+import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
@@ -28,6 +35,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
+import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
@@ -340,6 +348,95 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('厦门 BRT 档案按乘车端城市码显示标识', (tester) async {
+    const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
+    final catalog = await tester.runAsync(() async {
+      await const SvgAssetLoader(asset).loadBytes(null);
+      return GalleryRailLineCatalog.load(rootBundle);
+    });
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      railLineCatalog: catalog!,
+    );
+    final snapshot = CardSessionSnapshot(
+      cardCityCode: '3930',
+      recordProvenance: const {
+        'cycle[0]': {
+          'capturedDisplay': {'line': 'BRT', 'station': '第一码头'},
+        },
+      },
+      processTrips: [
+        TUnionTripRecord(
+          typeCode: 6,
+          appTypeCode: 2,
+          cityCode: '3930',
+          terminalId: '0000000000000001',
+          lineStationCode: '21010000000000',
+          time: DateTime(2026, 11, 29, 8, 7),
+          amountFen: 200,
+          balanceFen: 1000,
+        ),
+      ],
+    );
+    await tester.runAsync(
+      () => fixture.app.cardRepository.saveIdentity(
+        fingerprint: 'test-xiamen-brt',
+        identity: const CardArchiveIdentity(
+          cardType: 'china_tunion',
+          officialName: '厦门行程测试卡',
+        ),
+        sessionDataJson: snapshot.encode(),
+        readAt: _readAt,
+      ),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.text('厦门行程测试卡'));
+    await _settleIo(tester);
+
+    final controller = _liveAdapter(tester).controller;
+    final trips = controller.ledger(controller.selectedCard);
+    expect(trips, hasLength(1));
+    final trip = trips.single;
+    expect(trip['kind'], 'bus');
+    expect(trip['entryLineCity'], {'system': 'tu', 'code': '3930'});
+    final ticket = find.byKey(const ValueKey('trip-one-way'));
+    await tester.scrollUntilVisible(
+      ticket,
+      200,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.pumpAndSettle();
+    final badge = find.descendant(
+      of: ticket,
+      matching: find.byKey(const ValueKey('trip-entry-line-badge')),
+    );
+    final icon = find.descendant(of: badge, matching: find.byType(SvgPicture));
+    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
+      controller.update(() => controller.themeMode = theme);
+      await tester.pumpAndSettle();
+      expect(icon, findsOneWidget);
+      expect(
+        Theme.of(tester.element(icon)).brightness,
+        theme == ThemeMode.dark ? Brightness.dark : Brightness.light,
+      );
+      final svg = tester.widget<SvgPicture>(icon);
+      expect((svg.bytesLoader as SvgAssetLoader).assetName, asset);
+      expect(tester.getSize(icon).height, closeTo(24, .1));
+      expect(tester.getSize(icon).width, closeTo(24 * 32.3 / 34.3, .1));
+    }
+    expect(
+      find.descendant(of: ticket, matching: find.text('第一码头')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: ticket, matching: find.text('BRT')),
+      findsNothing,
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('哈尔滨卡卡片详情显示 CU 镜像核实的站点，保留未知方向', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final view = await scanHarbinMirrorLedger();
@@ -584,7 +681,7 @@ void main() {
   });
 
   testWidgets(
-    'dual application numbers are ordered on home, expert, wallet and face previews',
+    'Shanghai card numbers appear on faces and stay out of the wallet row',
     (tester) async {
       final fixture = await _showGallery(
         tester,
@@ -595,12 +692,8 @@ void main() {
       final current = _liveAdapter(tester).controller.current;
       final numbers = current.applicationNumbers;
       expect(numbers.keys.take(2), ['TU', 'CU']);
-      final face = find.byKey(ValueKey('face-card-number-${current.id}'));
-      final displayedNumbers = tester
-          .widget<Text>(find.descendant(of: face, matching: find.byType(Text)))
-          .data!;
-      expect(displayedNumbers, startsWith('TU '));
-      expect(displayedNumbers, contains('\nCU '));
+      const displayedNumbers = '3104 7700 0000 0000 001\nCU 4328 6773 214';
+      expect(find.text(displayedNumbers), findsOneWidget);
       await _navigate(tester, 'expert');
       await tester.tap(find.text('信息获取'));
       await tester.pumpAndSettle();
@@ -619,13 +712,15 @@ void main() {
       final saved = (await tester.runAsync(
         fixture.app.cardRepository.getAllCards,
       ))!.single;
-      final walletNumbers = find.byKey(
-        ValueKey('wallet-card-numbers-${saved.id}'),
+      final walletCard = find.byKey(ValueKey('wallet-card-${saved.id}'));
+      expect(
+        find.descendant(
+          of: walletCard,
+          matching: find.textContaining(RegExp(r'3104 ?7700|4328 ?6773')),
+        ),
+        findsNothing,
       );
-      expect(tester.widget<Text>(walletNumbers).data, displayedNumbers);
-      final row = tester.getRect(
-        find.byKey(ValueKey('wallet-card-${saved.id}')),
-      );
+      final row = tester.getRect(walletCard);
       await tester.dragFrom(
         Offset(row.center.dx, row.top + 24),
         const Offset(-280, 0),
@@ -633,11 +728,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey('wallet-face-${saved.id}')));
       await tester.pumpAndSettle();
-      expect(find.text(displayedNumbers), findsWidgets);
+      expect(find.text(displayedNumbers), findsOneWidget);
       await tester.tap(find.byTooltip('关闭').last);
       await tester.pumpAndSettle();
       await tester.tap(find.text(saved.displayName));
       await _settleIo(tester);
+      expect(find.text(displayedNumbers), findsOneWidget);
       await tester.tap(find.text('卡片信息'));
       await tester.pumpAndSettle();
       expect(find.text('TU 卡号'), findsOneWidget);
@@ -649,6 +745,332 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets(
+    'probing an imported TU card combines both ledgers before and after saving',
+    (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final repository = fixture.app.cardRepository;
+      final imported = _tuReaderArchive();
+      final id = imported.card.id;
+      await tester.runAsync(() => repository.importDocuments([imported]));
+      await _settleIo(tester);
+      await _read(tester, '开始读取');
+      await _settleIo(tester);
+
+      final controller = _liveAdapter(tester).controller;
+      expect(fixture.app.applications.any((app) => app.confirmed), isTrue);
+      expect(controller.trips.map((row) => row['isoDate']), [
+        '2024-05-01',
+        '2024-04-01',
+      ]);
+      expect(controller.trips.first['sources'], ['0x18 交易明细', 'TU-Reader 行旅录']);
+      expect(
+        controller.trips.first['tuReaderRaw'],
+        _testHex(_Reader._transaction),
+      );
+      await _navigate(tester, 'trips');
+      await tester.tap(find.text('全部来源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('menu-option-TU-Reader 行旅录')));
+      await tester.pumpAndSettle();
+      expect(controller.filteredTrips, hasLength(2));
+      await _navigate(tester, 'cards');
+      await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+      await _settleIo(tester);
+      expect(controller.ledger(controller.selectedCard), controller.trips);
+
+      final pending = fixture.app.pendingCardSave!;
+      expect(
+        await tester.runAsync(
+          () => fixture.app.acceptPendingSave(pending.pendingSaveId),
+        ),
+        isTrue,
+      );
+      await _settleIo(tester);
+      final documents = (await tester.runAsync(repository.exportDocuments))!;
+      final combined = documents.single;
+      expect(combined.card.id, id);
+      expect(combined.card.cardFingerprint, fixture.app.lastCardFingerprint);
+      expect(combined.importedRecords, imported.importedRecords);
+      expect(combined.cardExtensions, imported.cardExtensions);
+      expect(combined.batches, hasLength(1));
+      expect(controller.ledger(controller.selectedCard), hasLength(2));
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'same TU card number from a different issuer keeps a separate ledger',
+    (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repository = fixture.app.cardRepository;
+      final imported = _tuReaderArchive(otherIssuer: true);
+      await tester.runAsync(() => repository.importDocuments([imported]));
+      await _settleIo(tester);
+      await _read(tester, '开始读取');
+      await _settleIo(tester);
+
+      final controller = _liveAdapter(tester).controller;
+      expect(controller.trips.single['sources'], ['0x18 交易明细']);
+      final cards = (await tester.runAsync(repository.getAllCards))!;
+      expect(cards, hasLength(2));
+      expect(
+        cards.singleWhere((card) => card.id == imported.card.id).lastReadAt,
+        isNull,
+      );
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets('probing an imported CU card matches its non-BCD issuer bytes', (
+    tester,
+  ) async {
+    final reader = _Reader(_CardKind.cu);
+    final public = _Reader._cuPublic.toList()..[0] = 0xEA;
+    reader.cuPublic = public;
+    final fixture = await _showGallery(tester, _CardKind.cu, reader: reader);
+    final repository = fixture.app.cardRepository;
+    final imported = _tuReaderArchive(cuPublic: public);
+    await tester.runAsync(() => repository.importDocuments([imported]));
+    await _settleIo(tester);
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.trips, hasLength(2));
+    expect(controller.trips.first['sources'], contains('TU-Reader 行旅录'));
+    expect(controller.trips.first['sources'], hasLength(2));
+    final cards = (await tester.runAsync(repository.getAllCards))!;
+    expect(cards.single.id, imported.card.id);
+    await _unmount(tester);
+  });
+
+  testWidgets(
+    'previously separate NFC and TU-Reader archives show the same ledger',
+    (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repository = fixture.app.cardRepository;
+      await _read(tester, '开始读取');
+      await _settleIo(tester);
+      final saved = (await tester.runAsync(repository.getAllCards))!.single;
+      final imported = _tuReaderArchive();
+      await tester.runAsync(() => repository.importDocuments([imported]));
+      await _settleIo(tester);
+
+      final controller = _liveAdapter(tester).controller;
+      final nativeLedger = controller.liveLedgers[saved.id];
+      expect(nativeLedger, hasLength(2));
+      expect(controller.liveLedgers[imported.card.id], nativeLedger);
+      expect(controller.trips, nativeLedger);
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'TU-Reader balance, numbers and protocol logos appear on archive surfaces',
+    (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      const id = 'imported-tu-reader';
+      const tuAid = 'A000000632010105';
+      const cuAid = 'A00000000386980701';
+      const card = SavedCard(
+        id: id,
+        cardFingerprint: id,
+        cardType: CardTypes.importedTuReader,
+        officialName: '行旅录测试卡',
+        identificationSource: 'tu_reader',
+        createdAt: 1,
+        updatedAt: 1,
+      );
+      await tester.runAsync(
+        () => fixture.app.cardRepository.importDocuments([
+          CardArchiveDocument(
+            card: card,
+            batches: const [],
+            fieldObservationTimes: const {},
+            cardExtensions: const {
+              'tuReaderDatabase': {
+                id: [
+                  {
+                    'card': {'card_id': id},
+                    'apps': [
+                      {
+                        'app_id': 1,
+                        'selected_aid': tuAid,
+                        'app_card_number': '3104770012345678901',
+                        'balance_resp': '000003E8',
+                      },
+                      {'app_id': 2, 'selected_aid': cuAid, 'balance_fen': 0},
+                    ],
+                    'raw': [
+                      {
+                        'app_id': 1,
+                        'sfi': '0x15',
+                        'rec_no': 0,
+                        'hex': '020029000000000001010310477001234567890120240828203111160000',
+                      },
+                      {
+                        'app_id': 2,
+                        'sfi': '0x15',
+                        'rec_no': 0,
+                        'hex': '869831200001000000013120000012340000567820240828203111160000',
+                      },
+                    ],
+                  },
+                ],
+              },
+              'tuReaderCardInfo': [
+                {
+                  'sourceCardId': id,
+                  'appId': 2,
+                  'aid': cuAid,
+                  'protocol': 'CU',
+                  'cardNumber': '0000123400005678',
+                },
+              ],
+            },
+          ),
+        ]),
+      );
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      final walletCard = find.byKey(
+        const ValueKey('wallet-card-imported-tu-reader'),
+      );
+      final walletTail = find.descendant(
+        of: walletCard,
+        matching: find.textContaining('尾号'),
+      );
+      expect(walletTail, findsNothing);
+      expect(
+        find.descendant(of: walletCard, matching: find.text('10.00')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wallet-tunion-imported-tu-reader')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wallet-cu-imported-tu-reader')),
+        findsOneWidget,
+      );
+      await tester.tap(walletCard);
+      await tester.pumpAndSettle();
+      final faceNumber = find.byKey(
+        const ValueKey('face-card-number-imported-tu-reader'),
+      );
+      expect(
+        find.descendant(
+          of: faceNumber,
+          matching: find.text('0000 1234 0000 5678'),
+        ),
+        findsOneWidget,
+      );
+
+      final tuLogo = find.byKey(
+        const ValueKey('detail-face-tunion-imported-tu-reader'),
+      );
+      final cuLogo = find.byKey(
+        const ValueKey('detail-face-cu-imported-tu-reader'),
+      );
+      expect(tuLogo, findsOneWidget);
+      expect(cuLogo, findsOneWidget);
+      expect(find.text('10.00'), findsOneWidget);
+      expect(
+        tester.getTopLeft(tuLogo).dy,
+        lessThan(tester.getTopLeft(cuLogo).dy),
+      );
+
+      await tester.tap(find.text('用当前数据库重新匹配'));
+      await _settleIo(tester);
+      expect(find.text('重新解析行旅录档案'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '应用'));
+      await _settleIo(tester);
+      const numbers = '3104 7700 1234 5678 901\nCU 0000 1234 0000 5678';
+      expect(
+        find.descendant(of: faceNumber, matching: find.text(numbers)),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('返回').first);
+      await tester.pumpAndSettle();
+      expect(walletTail, findsNothing);
+      expect(
+        find.descendant(of: walletCard, matching: find.text('10.00')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wallet-tunion-imported-tu-reader')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wallet-cu-imported-tu-reader')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: walletCard, matching: find.text(numbers)),
+        findsNothing,
+      );
+      final row = tester.getRect(walletCard);
+      await tester.dragFrom(
+        Offset(row.center.dx, row.top + 24),
+        const Offset(-280, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('wallet-face-imported-tu-reader')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: faceNumber, matching: find.text(numbers)),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('face-tunion-imported-tu-reader')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('face-cu-imported-tu-reader')),
+        findsOneWidget,
+      );
+      expect(find.text('10.00'), findsWidgets);
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets('Lingnan Pass uses the LNP prefix next to the TU number', (
+    tester,
+  ) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    fixture.app.recoveredCapture = RecoveryCapture(
+      readAt: _readAt,
+      summary: {
+        'cardType': 'lingnan_tunion',
+        'cardName': '岭南通（交通联合版）',
+        'applications': [
+          ApplicationEvidence.succeeded(
+            'lingnan_appy',
+            '岭南通资料（PAY.APPY）',
+            cardNumber: '1234567890',
+          ).toJson(),
+          ApplicationEvidence.succeeded(
+            'tu',
+            '交通联合',
+            cardNumber: '310487030000000001',
+          ).toJson(),
+        ],
+      },
+      frames: const [],
+    );
+    await fixture.app.setAutoSaveEnabled(false);
+    await _settleIo(tester);
+    expect(
+      find.text('3104 8703 0000 0000 01\nLNP 1234 5678 90'),
+      findsOneWidget,
+    );
+    await _unmount(tester);
+  });
 
   testWidgets(
     'saved card information omits captured frame JSON and raw actions',
@@ -1805,6 +2227,7 @@ Future<_Fixture> _showGallery(
   SettingsStore? settingsStore,
   Stream<NfcAdapterState>? nfcAdapterStates,
   Future<bool?> Function()? felicaReaderSupport,
+  GalleryRailLineCatalog? railLineCatalog,
 }) async {
   _size(tester);
   final fixture = _Fixture(
@@ -1824,13 +2247,65 @@ Future<_Fixture> _showGallery(
   addTearDown(preferences.dispose);
   fixture.preferences = preferences;
   await tester.pumpWidget(
-    GalleryApp(liveApp: fixture.app, preferences: preferences),
+    GalleryApp(
+      liveApp: fixture.app,
+      preferences: preferences,
+      railLineCatalog: railLineCatalog,
+    ),
   );
   await tester.pumpAndSettle();
   return fixture;
 }
 
 enum _CardKind { tu, cu, suica, octopus }
+
+CardArchiveDocument _tuReaderArchive({
+  bool otherIssuer = false,
+  List<int>? cuPublic,
+}) {
+  const id = 'tu-reader-test-source';
+  final aid = cuPublic == null ? 'A000000632010105' : 'A00000000386980701';
+  final public = cuPublic ?? _Reader._tuPublic.toList();
+  if (otherIssuer) public[7] = 1;
+  final oldTransaction = _Reader._transaction.toList()
+    ..[1] = 2
+    ..[18] = 4;
+  Map<String, dynamic> importedRecord(List<int> bytes, String date) => {
+    'tu_reader_originals': jsonEncode([
+      {
+        'cardId': id,
+        'selectedAid': aid,
+        'sfi': '0x18',
+        'hex': _testHex(bytes),
+        'data': {'app_id': 1, 'resolved_date': date},
+      },
+    ]),
+  };
+  return TuReaderImport([
+    TuReaderCard(
+      id,
+      '行旅录回放卡',
+      [
+        importedRecord(_Reader._transaction, '20240501'),
+        importedRecord(oldTransaction, '20240401'),
+      ],
+      {
+        'card': {'card_id': id},
+        'apps': [
+          {'app_id': 1, 'selected_aid': aid},
+        ],
+        'raw': [
+          {'app_id': 1, 'sfi': '0x15', 'rec_no': 0, 'hex': _testHex(public)},
+        ],
+      },
+    ),
+  ], const []).plan(null).documents.single;
+}
+
+String _testHex(List<int> bytes) => bytes
+    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+    .join()
+    .toUpperCase();
 
 final _readAt = DateTime(2026, 11, 21, 10, 42);
 const _idmBytes = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -1903,6 +2378,7 @@ class _Reader implements NfcChannel, FelicaChannel {
   int balanceFen = 10000;
   List<List<int>> transactions = [_transaction];
   List<List<int>> suicaBlocks = [_suicaBlock];
+  List<int> cuPublic = _cuPublic;
   List<int>? cuRecharge;
   String? historicalBytes;
 
@@ -1963,7 +2439,7 @@ class _Reader implements NfcChannel, FelicaChannel {
     }
     if (frame[1] == 0xB0) {
       return switch (frame[2] & 0x1F) {
-        0x15 => _ok(cu ? _cuPublic : _tuPublic),
+        0x15 => _ok(cu ? cuPublic : _tuPublic),
         0x16 when !cu => _ok(List.filled(55, 0)),
         0x17 when !cu => _ok(List.filled(60, 0)),
         _ => rejected,
