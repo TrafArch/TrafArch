@@ -38,6 +38,76 @@ void main() {
     expect(f.app.octopusBalanceText, r'HK$50.00');
   });
 
+  test('每次关闭 NFC 后选择格式，只有保存过的同卡选择会预选', () async {
+    final f = _Fixture(execute: (idm, _) async => _rawResult(idm));
+    final defaults = <OctopusCardNumberFormat?>[];
+    var choice = OctopusCardNumberFormat.nineDigits;
+    Future<void> read() => f.app.scanOnceForGallery(
+      chooseOctopusFormat: (purse, saved) async {
+        expect(f.events.last, 'balance-close');
+        expect(purse.raw, 855);
+        defaults.add(saved);
+        return choice;
+      },
+    );
+    await read();
+    expect(f.app.currentOctopusResult?.balanceMinor, 3550);
+    await read();
+    expect(defaults, [null, null]);
+    final capture = f.app.pendingCardSave!;
+    expect(await f.app.archive.accept(capture.pendingSaveId), isTrue);
+
+    choice = OctopusCardNumberFormat.eightDigits;
+    await read();
+    expect(defaults.last, OctopusCardNumberFormat.nineDigits);
+    expect(f.app.currentOctopusResult?.balanceMinor, 5050);
+    await f.app.scanOnceForGallery(
+      chooseOctopusFormat: (_, saved) async {
+        expect(saved, OctopusCardNumberFormat.nineDigits);
+        return null;
+      },
+    );
+    expect(f.app.currentOctopusResult?.balanceMinor, isNull);
+    expect(f.app.octopusBalanceText, '港币余额待确认');
+  });
+
+  test('停止读取后迟到的格式选择不会绑定到下一次读取', () async {
+    final f = _Fixture(execute: (idm, _) async => _rawResult(idm));
+    final opened = Completer<void>();
+    final choice = Completer<OctopusCardNumberFormat?>();
+    final reading = f.app.scanOnceForGallery(
+      chooseOctopusFormat: (_, _) {
+        opened.complete();
+        return choice.future;
+      },
+    );
+    await opened.future;
+    await f.app.stop();
+    f.octopusCard = false;
+    await f.app.scanOnceForGallery();
+    choice.complete(OctopusCardNumberFormat.nineDigits);
+    await reading;
+    expect(f.app.currentOctopusResult, isNull);
+    expect(f.app.octopusBalanceText, isNull);
+  });
+
+  test('单独重读后取消格式选择，待保存快照不会沿用上次港币余额', () async {
+    final f = _Fixture(execute: (idm, _) async => _rawResult(idm));
+    await f.app.scanOnceForGallery(
+      chooseOctopusFormat: (_, _) async => OctopusCardNumberFormat.nineDigits,
+    );
+    final previous = f.app.pendingCardSave!;
+    expect(previous.balanceFen, 3550);
+    await f.app.readOctopus(chooseOctopusFormat: (_, _) async => null);
+    final current = f.app.pendingCardSave!;
+    expect(current.pendingSaveId, isNot(previous.pendingSaveId));
+    expect(current.balanceFen, isNull);
+    expect(f.app.currentOctopusResult?.balanceMinor, isNull);
+    expect(await f.app.archive.accept(previous.pendingSaveId), isFalse);
+    expect(await f.app.archive.accept(current.pendingSaveId), isTrue);
+    expect(await f.app.archive.savedOctopusFormat(_idm), isNull);
+  });
+
   test('普通关闭屏障期间仍 busy 且不会提前读取余额', () async {
     final f = _Fixture()..plainCloseGate = Completer<void>();
     final reading = f.app.scanOnce();
@@ -139,10 +209,45 @@ void main() {
     expect(f.app.currentOctopusResult, isNull);
     expect(f.app.scanning, isFalse);
   });
+
+  test('逐系统读取关闭后确认八达通 9+1，主 Suica 钱包保留日元', () async {
+    final f = _SuicaWithOctopus();
+    await f.app.scanOnceForGallery(
+      chooseOctopusFormat: (purse, saved) async {
+        expect(f.events, ['plain-scan', 'plain-close']);
+        expect(purse.raw, 855);
+        expect(saved, isNull);
+        return OctopusCardNumberFormat.nineDigits;
+      },
+    );
+
+    expect(f.events, ['plain-scan', 'plain-close']);
+    final primary = f.app.felicaResult!.wallets.single;
+    expect(primary.currency, 'JPY');
+    expect(primary.balanceMinorUnits, 1000);
+    expect(f.app.octopusBalanceText, isNull);
+    final octopus = f.app.currentOctopusResult!;
+    expect(octopus.idmHex, '0808080808080808');
+    expect(octopus.balanceMinor, 3550);
+    final archive = f.app.pendingCardSave!;
+    expect(archive.currencyCode, 'JPY');
+    expect(archive.balanceFen, 1000);
+    expect(await f.app.archive.accept(archive.pendingSaveId), isTrue);
+    expect(
+      await f.app.archive.savedOctopusFormat(octopus.idmHex),
+      OctopusCardNumberFormat.nineDigits,
+    );
+    expect(await f.app.archive.savedOctopusFormat('0303030303030303'), isNull);
+  });
 }
 
 const _idm = '0102030405060708';
 const _id = [1, 2, 3, 4, 5, 6, 7, 8];
+OctopusBalanceResult _rawResult(String idm) => OctopusBalanceResult.fromPurse(
+  purseValue: const OctopusPurseValue(855),
+  idmHex: idm,
+  readAt: DateTime.utc(2026, 12, 2),
+);
 OctopusBalanceResult _result(String idm) => OctopusBalanceResult(
   balanceMinor: 5000,
   idmHex: idm,
@@ -248,5 +353,53 @@ class _Fixture implements OctopusNfcChannel, NfcChannel, FelicaChannel {
     events.add('balance-close');
     if (!balanceCloseStarted.isCompleted) balanceCloseStarted.complete();
     await balanceCloseGate?.future;
+  }
+}
+
+class _SuicaWithOctopus extends _Fixture {
+  int selected = 0;
+
+  @override
+  Future<List<int>> transceive(List<int> frame) async {
+    if (frame[1] == 0) selected = (frame[2] << 8) | frame[3];
+    final idm = List<int>.filled(8, selected & 0xff);
+    List<int> packet(List<int> payload) => [payload.length + 1, ...payload];
+    switch (frame[1]) {
+      case 0:
+        return packet([1, ...idm, ...List.filled(8, 0)]);
+      case 0x0c:
+        return packet([0x0d, ...idm, 2, 0, 3, 0x80, 8]);
+      case 2:
+        return packet([3, ...idm, 1, 0, 0]);
+      case 6:
+        expect(frame.sublist(2, 10), idm);
+        if (selected == 0x8008) {
+          expect(frame.sublist(10), [1, 0x17, 1, 1, 0x80, 0]);
+          return packet([
+            7,
+            ...idm,
+            0,
+            0,
+            1,
+            0,
+            0,
+            3,
+            0x57,
+            ...List.filled(12, 0),
+          ]);
+        }
+        expect(selected, 3);
+        final count = frame[13];
+        final blocks = List<int>.filled(16 * count, 0);
+        if (frame[15] == 0) {
+          blocks[0] = 0x12;
+          blocks[1] = 0x07;
+          blocks[10] = 0xe8;
+          blocks[11] = 0x03;
+        }
+        return packet([7, ...idm, 0, 0, count, ...blocks]);
+      default:
+        fail('Unexpected FeliCa frame $frame');
+    }
   }
 }

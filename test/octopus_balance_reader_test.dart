@@ -25,7 +25,7 @@ const _readResponse = [
 ];
 
 void main() {
-  test('实卡帧：Polling 后按 0117/8000 只读余额并解出 HK\$50.00', () async {
+  test('实卡帧：读取 0117/8000，8+1 对应实测 HK\$50.00', () async {
     final frames = <List<int>>[];
     final result = await _reader().execute(
       transceiveFelica: (frame) async {
@@ -37,7 +37,10 @@ void main() {
 
     expect(frames, [OctopusBalanceReader.pollingFrame, _readBalanceCommand]);
     expect(result.idmHex, '01011301E2223F08');
-    expect(result.balanceMinor, 5000);
+    expect(result.balanceMinor, isNull);
+    final purse = result.purseValue!;
+    expect(purse.minorFor(OctopusCardNumberFormat.eightDigits), 5000);
+    expect(purse.minorFor(OctopusCardNumberFormat.nineDigits), 3500);
     expect(result.readAt, isA<DateTime>());
   });
 
@@ -72,7 +75,8 @@ void main() {
       isCancelled: () => false,
       expectedCardIdm: ' 01011301e2223f08 ',
     );
-    expect(result.balanceMinor, 5000);
+    expect(result.purseValue, isNotNull);
+    expect(result.balanceMinor, isNull);
   });
 
   test('余额响应标识与 Polling 不一致时拒绝发布', () async {
@@ -204,15 +208,14 @@ void main() {
     expect(calls, 0);
   });
 
-  test('余额只取块字节 2..3，前导字节不参与金额', () async {
+  test('钱包原始值包含块首四个大端字节', () async {
     final result = await _reader().execute(
-      transceiveFelica: (frame) async =>
-          frame.length == OctopusBalanceReader.pollingFrame.length
+      transceiveFelica: (frame) async => frame[1] == 0
           ? _pollingResponse
-          : _readResponseWith(leading: const [0x12, 0x34]),
+          : _readResponseWith(raw: 0x01020352),
       isCancelled: () => false,
     );
-    expect(result.balanceMinor, 5000);
+    expect(result.purseValue!.raw, 16909138);
   });
 
   test('Polling 响应缺少 PMm 数据时拒绝读取', () async {
@@ -231,13 +234,16 @@ void main() {
     );
   });
 
-  test('余额按第十位港币精确换算，包含零与负值', () async {
-    for (final (raw, cents) in [
-      (350, 0),
-      (850, 5000),
-      (355, 50),
-      (0, -3500),
-      (65535, 651850),
+  test('按印刷卡号位数换算港币分，包含零、负数和实测余额', () async {
+    for (final (raw, eightDigitCents, nineDigitCents) in [
+      (0, -3500, -5000),
+      (350, 0, -1500),
+      (355, 50, -1450),
+      (464, 1140, -360),
+      (500, 1500, 0),
+      (521, 1710, 210),
+      (855, 5050, 3550),
+      (65535, 651850, 650350),
     ]) {
       final result = await _reader().execute(
         transceiveFelica: (frame) async =>
@@ -246,7 +252,19 @@ void main() {
             : _readResponseWith(raw: raw),
         isCancelled: () => false,
       );
-      expect(result.balanceMinor, cents, reason: 'raw=$raw');
+      expect(result.balanceMinor, isNull);
+      final purse = result.purseValue!;
+      expect(purse.raw, raw);
+      expect(
+        purse.minorFor(OctopusCardNumberFormat.eightDigits),
+        eightDigitCents,
+        reason: '8+1, raw=$raw',
+      );
+      expect(
+        purse.minorFor(OctopusCardNumberFormat.nineDigits),
+        nineDigitCents,
+        reason: '9+1, raw=$raw',
+      );
     }
   });
 
@@ -282,10 +300,10 @@ List<int> _readResponseWith({
   List<int> status = const [0x00, 0x00],
   int count = 1,
   int raw = 850,
-  List<int> leading = const [0x00, 0x00],
 }) {
   final block = <int>[
-    ...leading,
+    (raw >> 24) & 0xFF,
+    (raw >> 16) & 0xFF,
     (raw >> 8) & 0xFF,
     raw & 0xFF,
     ...List<int>.filled(12, 0),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/painting.dart';
+import 'package:uuid/uuid.dart';
 
 import 'app_info.dart';
 import '../features/updates/update_service.dart';
@@ -59,6 +60,11 @@ import '../features/octopus/octopus_balance_controller.dart';
 import '../platform/nfc/octopus_channel.dart';
 import '../protocols/octopus/octopus_balance_reader.dart';
 import '../protocols/octopus/octopus_balance.dart';
+
+typedef OctopusFormatPrompt = Future<OctopusCardNumberFormat?> Function(
+  OctopusPurseValue purse,
+  OctopusCardNumberFormat? savedFormat,
+);
 
 /// Composition root and presentation facade. Controllers own mutable state and
 /// resources; this object wires their lifetimes and propagates UI notifications.
@@ -124,12 +130,13 @@ class AppDependencies extends OwnedNotifier {
     scan.onStarted = () {
       _octopusView = null;
       _octopusResult = null;
+      _octopusFormat = null;
       _octopusAttempted = false;
       octopus.clearResult();
       _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
-      _galleryCaptureId = null;
+      _deferredCaptureId = null;
       recoveredCapture = null;
       _completedCapture = null;
       recoveryNotice = null;
@@ -178,9 +185,10 @@ class AppDependencies extends OwnedNotifier {
   bool _gallerySave = false;
   bool _qrAcquiring = false;
   int _qrAcquisitionRevision = 0;
-  String? _galleryCaptureId;
+  String? _deferredCaptureId;
   ScanPresentation? _octopusView;
   OctopusBalanceResult? _octopusResult;
+  OctopusCardNumberFormat? _octopusFormat;
   bool _octopusAttempted = false;
   Future<void>? _ordinaryStop;
   late final StreamSubscription<NfcAdapterState> _nfcAdapterSubscription;
@@ -393,7 +401,9 @@ class AppDependencies extends OwnedNotifier {
       tag: scan.tag,
     );
     _view = view;
-    if (_gallerySave) _galleryCaptureId = id;
+    final deferSave =
+        _gallerySave || (_hasOctopusApplication && scan.error == null);
+    if (deferSave) _deferredCaptureId = id;
     for (final trip in view.suicaTrips) {
       scan.addStructuredDiagnostic(id, 'parser_record', {
         'parserId': 'felica.suica',
@@ -407,7 +417,7 @@ class AppDependencies extends OwnedNotifier {
       readAt,
       scan.frames,
       metadataIssues: scan.tag?.metadataIssues ?? const [],
-      prepareSave: !_gallerySave,
+      prepareSave: !deferSave,
     );
     _completedCapture = archive.pending;
     final capturedCard = view.parsedCard;
@@ -461,7 +471,7 @@ class AppDependencies extends OwnedNotifier {
       );
     }
     notifyListeners();
-    if (!_gallerySave && settings.autoSaveEnabled && isCurrent()) {
+    if (!deferSave && settings.autoSaveEnabled && isCurrent()) {
       await archive.autoSave(policy: settings.archiveConflictPolicy);
     }
   }
@@ -523,8 +533,10 @@ class AppDependencies extends OwnedNotifier {
         final f? => f.systemCodes.contains(0x8008),
         null => false,
       };
-  OctopusBalanceResult? get currentOctopusResult {
-    if (!isOctopusCard) return null;
+  bool get _hasOctopusApplication =>
+      isOctopusCard || felicaResult?.systemResults[0x8008] != null;
+
+  OctopusBalanceResult? get _observedOctopusBalance {
     if (_view != null &&
         identical(_octopusView, _view) &&
         identical(_octopusResult, octopus.result) &&
@@ -535,23 +547,47 @@ class AppDependencies extends OwnedNotifier {
     if (system == null) return null;
     final idm = system.idm?.replaceAll(' ', '').toUpperCase();
     final wallet = system.wallets
-        .where(
-          (w) => w.kind == FelicaWalletKind.octopusHkd && w.balanceVerified,
-        )
+        .where((w) => w.kind == FelicaWalletKind.octopusHkd)
         .firstOrNull;
-    return wallet == null || !_validIdm(idm)
-        ? null
-        : OctopusBalanceResult(
+    if (wallet == null || !_validIdm(idm)) return null;
+    if (wallet.octopusPurseValue case final purse?) {
+      return OctopusBalanceResult.fromPurse(
+        purseValue: purse,
+        idmHex: idm!,
+        readAt: system.scannedAt,
+      );
+    }
+    return wallet.balanceVerified
+        ? OctopusBalanceResult(
             idmHex: idm!,
             balanceMinor: wallet.balanceMinorUnits!,
             readAt: system.scannedAt,
-          );
+          )
+        : null;
+  }
+
+  OctopusBalanceResult? get currentOctopusResult {
+    final observed = _observedOctopusBalance;
+    final purse = observed?.purseValue;
+    if (observed == null || purse == null || _octopusFormat == null) {
+      return observed;
+    }
+    return OctopusBalanceResult.fromPurse(
+      purseValue: purse,
+      idmHex: observed.idmHex,
+      readAt: observed.readAt,
+      format: _octopusFormat,
+    );
   }
 
   String? get octopusBalanceText {
     if (!isOctopusCard) return null;
-    final hkd = currentOctopusResult?.balanceMinor;
-    final primary = hkd == null ? '港币余额未读取' : _formatHkdMinor(hkd);
+    final result = currentOctopusResult;
+    final primary = switch (result?.balanceMinor) {
+      final hkd? => _formatHkdMinor(hkd),
+      null when result?.purseValue != null => '港币余额待确认',
+      _ => '港币余额未读取',
+    };
     final card = parsedCard;
     final tu =
         card != null &&
@@ -744,11 +780,16 @@ class AppDependencies extends OwnedNotifier {
   Future<void> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<String> exportCards() => archive.exportCards();
-  Future<void> scanOnce() => _scanOnce();
+  Future<void> scanOnce({OctopusFormatPrompt? chooseOctopusFormat}) =>
+      _scanOnce(chooseOctopusFormat: chooseOctopusFormat);
 
-  Future<void> scanOnceForGallery() => _scanOnce(gallerySave: true);
+  Future<void> scanOnceForGallery({OctopusFormatPrompt? chooseOctopusFormat}) =>
+      _scanOnce(gallerySave: true, chooseOctopusFormat: chooseOctopusFormat);
 
-  Future<void> _scanOnce({bool gallerySave = false}) async {
+  Future<void> _scanOnce({
+    bool gallerySave = false,
+    OctopusFormatPrompt? chooseOctopusFormat,
+  }) async {
     if (_qrAcquiring || nfcUnavailableMessage != null) return;
     final request = ++_scanRequest;
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
@@ -782,14 +823,15 @@ class AppDependencies extends OwnedNotifier {
           scan.phase == ScanPhase.complete) {
         await _queryCurrentOctopus(request, view);
       }
+      await _chooseOctopusFormat(request, view, chooseOctopusFormat);
       if (!disposed &&
           request == _scanRequest &&
           !nfcReleaseFailed &&
           scan.phase == ScanPhase.complete &&
           identical(_view, view)) {
         _completedScanRequest = request;
-        if (_galleryCaptureId case final id? when gallerySave) {
-          await _stageGalleryCapture(view, id, request);
+        if (_deferredCaptureId case final id?) {
+          await _stageCapture(view, id, request);
         }
       }
     } finally {
@@ -800,7 +842,7 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  Future<void> _stageGalleryCapture(
+  Future<void> _stageCapture(
     ScanPresentation view,
     String id,
     int request,
@@ -814,26 +856,13 @@ class AppDependencies extends OwnedNotifier {
       metadataIssues: scan.tag!.metadataIssues,
     );
     _completedCapture = archive.pending;
-    final pending = archive.pending;
-    if (currentOctopusResult case final result? when pending != null) {
-      await archive.attachVerifiedAccountBalance(
-        fingerprint: pending.fingerprint,
-        readAt: readAt,
-        balanceMinor: result.balanceMinor,
-        evidenceSource:
-            'octopus.nfc-f:${result.idmHex}:${result.readAt.toUtc().toIso8601String()}',
-        persistSaved: false,
-      );
-      if (!disposed && id == _galleryCaptureId) {
-        _completedCapture = archive.pending;
-      }
-    }
+    await _attachOctopusBalance();
     if (!disposed && request == _scanRequest && settings.autoSaveEnabled) {
       await archive.autoSave(policy: settings.archiveConflictPolicy);
     }
   }
 
-  Future<void> readOctopus() async {
+  Future<void> readOctopus({OctopusFormatPrompt? chooseOctopusFormat}) async {
     if (_qrAcquiring ||
         nfcUnavailableMessage != null ||
         disposed ||
@@ -845,6 +874,13 @@ class AppDependencies extends OwnedNotifier {
     }
     final view = _view;
     if (view == null) return;
+    if (view.felicaResult?.systemResults.isNotEmpty == true) {
+      await _scanOnce(
+        gallerySave: _gallerySave,
+        chooseOctopusFormat: chooseOctopusFormat,
+      );
+      return;
+    }
     final request = ++_scanRequest;
     // Do not auto-start the normal discovery when returning to the home tab
     // after an explicit balance reading. It would discard that reading.
@@ -855,7 +891,24 @@ class AppDependencies extends OwnedNotifier {
       notifyListeners();
       return;
     }
-    await _queryCurrentOctopus(request, view);
+    _unifiedScanRequest = request;
+    archive.clearSession();
+    _completedCapture = null;
+    try {
+      await _queryCurrentOctopus(request, view);
+      await _chooseOctopusFormat(request, view, chooseOctopusFormat);
+      if (!disposed &&
+          request == _scanRequest &&
+          identical(_view, view) &&
+          !nfcReleaseFailed) {
+        await _stageCapture(view, const Uuid().v4(), request);
+      }
+    } finally {
+      if (_unifiedScanRequest == request) {
+        _unifiedScanRequest = null;
+        if (!disposed) notifyListeners();
+      }
+    }
   }
 
   Future<void> _queryCurrentOctopus(int request, ScanPresentation view) async {
@@ -868,6 +921,7 @@ class AppDependencies extends OwnedNotifier {
     _octopusView = view;
     _octopusAttempted = true;
     _octopusResult = null;
+    _octopusFormat = null;
     // A successful ordinary FeliCa read already carries this card's IDm. Use it
     // even when optional tag metadata omitted the NFC-F system code, but only
     // when that read actually found the Octopus system. A missing IDm still
@@ -892,22 +946,52 @@ class AppDependencies extends OwnedNotifier {
       return;
     }
     if (octopus.lastAttemptSucceeded) {
-      final result = _octopusResult = octopus.result;
-      final capture = _completedCapture;
-      if (!_gallerySave && result != null && capture != null) {
-        await archive.attachVerifiedAccountBalance(
-          fingerprint: capture.fingerprint,
-          readAt: capture.readAt ?? DateTime.now(),
-          balanceMinor: result.balanceMinor,
-          evidenceSource:
-              'octopus.nfc-f:${result.idmHex}:'
-              '${result.readAt.toUtc().toIso8601String()}',
-        );
-        // Recovery and a still-pending save must carry the HKD evidence too.
-        if (archive.pending case final pending?) _completedCapture = pending;
-      }
+      _octopusResult = octopus.result;
     }
     notifyListeners();
+  }
+
+  Future<void> _chooseOctopusFormat(
+    int request,
+    ScanPresentation view,
+    OctopusFormatPrompt? prompt,
+  ) async {
+    bool current() =>
+        !disposed && request == _scanRequest && identical(view, _view);
+    if (prompt == null || !current()) return;
+    final observed = _observedOctopusBalance;
+    final purse = observed?.purseValue;
+    if (observed == null || purse == null) return;
+    final saved = await archive.savedOctopusFormat(observed.idmHex);
+    if (!current()) return;
+    final selected = await prompt(purse, saved);
+    if (current()) _octopusFormat = selected;
+  }
+
+  Future<void> _attachOctopusBalance() async {
+    final pending = archive.pending;
+    final result = currentOctopusResult;
+    final minor = result?.balanceMinor;
+    if (pending == null || result == null || minor == null) return;
+    if (result.format case final format?) {
+      archive.stageOctopusBalance(
+        pendingSaveId: pending.pendingSaveId,
+        result: result,
+        format: format,
+      );
+    } else {
+      await archive.attachVerifiedAccountBalance(
+        fingerprint: pending.fingerprint,
+        readAt: pending.readAt ?? result.readAt,
+        balanceMinor: minor,
+        evidenceSource:
+            'octopus.nfc-f:${result.idmHex}:${result.readAt.toUtc().toIso8601String()}',
+        persistSaved: false,
+      );
+    }
+    if (archive.pending?.pendingSaveId == pending.pendingSaveId) {
+      _completedCapture = archive.pending;
+    }
   }
 
   Future<void> flushDiagnostics() => _logger.flush();

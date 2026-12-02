@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
+import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 
 List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
 
@@ -70,10 +71,12 @@ void main() {
       expect(result.cardProductType, FelicaCardType.suica);
       expect(result.systemResults.keys, [3, 0x8008, 0x88B4]);
       expect(result.systemResults[0x8008]!.idm, '0808080808080808');
-      expect(
-        result.systemResults[0x8008]!.wallets.single.balanceMinorUnits,
-        5000,
-      );
+      final wallet = result.systemResults[0x8008]!.wallets.single;
+      expect(wallet.balanceMinorUnits, isNull);
+      final purse = wallet.octopusPurseValue!;
+      expect(purse.raw, 850);
+      expect(purse.minorFor(OctopusCardNumberFormat.eightDigits), 5000);
+      expect(purse.minorFor(OctopusCardNumberFormat.nineDigits), 3500);
       expect(result.wallets.single.currency, 'JPY');
       expect(result.systemResults[0x88B4]!.idm, 'B4B4B4B4B4B4B4B4');
       expect(result.systemResults[0x88B4]!.rawBlocks, hasLength(1));
@@ -93,6 +96,26 @@ void main() {
       );
     },
   );
+
+  test('逐系统探测在八达通钱包保留原始值的高位', () async {
+    const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    final result = await FelicaReader((cmd) async {
+      switch (cmd[1]) {
+        case 0x00:
+          return _packet([1, ...idm, ...List.filled(8, 0)]);
+        case 0x0C:
+          return _packet([0x0D, ...idm, 2, 0x80, 8, 0x12, 0x34]);
+        case 0x06:
+          final block = [0, 1, 1, 0xD0, ...List.filled(12, 0)];
+          return _packet([7, ...idm, 0, 0, 1, ...block]);
+        default:
+          fail('Unexpected command $cmd');
+      }
+    }).read();
+    final wallet = result.systemResults[0x8008]!.wallets.single;
+    expect(wallet.balanceMinorUnits, isNull);
+    expect(wallet.octopusPurseValue!.raw, 66000);
+  });
 
   test('later terminal failure retains earlier system data and skips remaining systems', () async {
     var selected = 0;
