@@ -46,6 +46,15 @@ void main() {
     expect(index.search('00100018')[GalleryKnowledgeKind.code], isNull);
   });
 
+  test('福州滨海中央商务区按线路保留两个站码', () {
+    final hits = index.search('滨海中央商务区')[GalleryKnowledgeKind.station]!;
+    expect({
+      for (final hit in hits)
+        if (hit.city.system == 'TU' && hit.city.code == '3910')
+          for (final (code, _) in hit.station!.codes) (hit.line!.name, code),
+    }, {('6号线', '39100648'), ('滨海快线', '39101543')});
+  });
+
   test('line codes resolve to their own line with original spelling', () {
     for (final (system, city, line, code) in [
       ('TU', '2900', '10号线', '29000010'),
