@@ -63,6 +63,7 @@ import '../platform/storage/archive_document_store.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
+import '../protocols/octopus/octopus_balance.dart';
 import '../protocols/transit/card_parser.dart';
 import '../protocols/transit/city_union/city_union_models.dart';
 import '../protocols/transit/multiapp/application_evidence.dart';
@@ -216,6 +217,7 @@ class _GalleryAppState extends State<GalleryApp> {
         app,
         controller,
         _preferences.restoreFaceImages,
+        _chooseOctopusFormat,
       );
       // Keep the live shell available while app-private image storage resolves.
       // A slow or temporarily unavailable filesystem must not block tab startup.

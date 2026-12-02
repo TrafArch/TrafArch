@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show Value;
 
 import '../../../protocols/transit/card_parser.dart';
+import '../../../protocols/octopus/octopus_balance.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../../../shared/domain/archive_conflict_policy.dart';
@@ -15,6 +16,7 @@ import 'card_records_export.dart';
 import 'cu_archive_projection.dart';
 import 'suica_archive_capture.dart';
 import 'amusement_ic_archive_capture.dart';
+import 'octopus_archive_capture.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/pending_card_save.dart';
 import '../data/card_repository.dart';
@@ -71,6 +73,13 @@ class ArchiveController extends OwnedNotifier {
               metadataIssues,
             ) ??
             captureSuicaArchive(
+              view,
+              attemptId,
+              readAt,
+              frames,
+              metadataIssues,
+            ) ??
+            captureOctopusArchive(
               view,
               attemptId,
               readAt,
@@ -443,11 +452,15 @@ class ArchiveController extends OwnedNotifier {
     int? capturedParseVersion,
     ArchiveConflictPolicy conflictPolicy = ArchiveConflictPolicy.overwrite,
   }) async {
-    final item = pending;
+    var item = pending;
     if (disposed || item == null || item.pendingSaveId != id) return false;
     final generation = _generation;
     final exists = await cardExists(item.fingerprint);
-    if (disposed || generation != _generation || pending?.pendingSaveId != id) {
+    item = pending;
+    if (disposed ||
+        generation != _generation ||
+        item == null ||
+        item.pendingSaveId != id) {
       return false;
     }
     if (exists) {
@@ -473,6 +486,49 @@ class ArchiveController extends OwnedNotifier {
       notifyListeners();
     }
     return ok;
+  }
+
+  bool stageOctopusBalance({
+    required String pendingSaveId,
+    required OctopusBalanceResult result,
+    required OctopusCardNumberFormat format,
+  }) {
+    final item = pending;
+    final purse = result.purseValue;
+    if (disposed ||
+        item == null ||
+        item.pendingSaveId != pendingSaveId ||
+        purse == null) {
+      return false;
+    }
+    final verified = VerifiedAccountBalance(
+      amountMinor: purse.minorFor(format),
+      currency: 'HKD',
+      evidenceSource:
+          'octopus.nfc-f:${result.idmHex}:${result.readAt.toUtc().toIso8601String()}',
+    );
+    final updated = withOctopusPurse(
+      item,
+      result,
+      format,
+      verifiedTuPayload: _withVerifiedAccountBalance(
+        item.sessionDataJson,
+        verified,
+      ),
+    );
+    if (updated == null) return false;
+    pending = updated;
+    notifyListeners();
+    return true;
+  }
+
+  Future<OctopusCardNumberFormat?> savedOctopusFormat(String idmHex) async {
+    try {
+      return await readSavedOctopusFormat(repository, idmHex);
+    } catch (e) {
+      log('八达通卡号格式读取失败：$e');
+      return null;
+    }
   }
 
   /// Add the locally read HKD wallet balance to this read's archive snapshot.

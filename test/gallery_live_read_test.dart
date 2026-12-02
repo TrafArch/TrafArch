@@ -107,7 +107,12 @@ void main() {
         expect(find.text('读取自 NFC'), findsNothing);
         expect(find.byTooltip('扫码'), findsOneWidget);
 
-        await _read(tester, '开始读取');
+        if (kind == _CardKind.octopus) {
+          await _readOctopus(tester, '开始读取');
+          await _confirmEightDigitOctopus(tester);
+        } else {
+          await _read(tester, '开始读取');
+        }
         expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
         final balanceNumber = switch (kind) {
           _CardKind.tu || _CardKind.cu => '100.00',
@@ -126,7 +131,7 @@ void main() {
         }
         expect(app.pendingCardSave, isNull);
         final saved = (await tester.runAsync(app.cardRepository.getAllCards))!;
-        expect(saved, hasLength(kind == _CardKind.octopus ? 0 : 1));
+        expect(saved, hasLength(1));
         await tester.pump(const Duration(seconds: 4));
         await tester.pumpAndSettle();
 
@@ -1792,11 +1797,54 @@ void main() {
     expect(find.text('50.00'), findsNothing);
 
     fixture.octopusChannel.closeFails = false;
-    await _read(tester, '重新读取');
+    await _readOctopus(tester, '重新读取');
+    await _confirmEightDigitOctopus(tester);
     expect(fixture.app.hasCompletedRead, isTrue);
     expect(find.text('50.00'), findsWidgets);
     expect(fixture.native.discoveries, 2);
     expect(fixture.app.pendingCardSave, isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('Octopus confirms the printed format on each gallery read', (
+    tester,
+  ) async {
+    final fixture = await _showGallery(tester, _CardKind.octopus);
+    final confirm = find.widgetWithText(FilledButton, '确认');
+    await _readOctopus(tester, '开始读取');
+    expect(find.text('确认八达通卡号格式'), findsOneWidget);
+    expect(find.text(r'HK$50.00'), findsOneWidget);
+    expect(find.text(r'HK$35.00'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    await tester.tap(find.text('9+1 位'));
+    await tester.pump();
+    await tester.tap(confirm);
+    await _settleIo(tester);
+    expect(find.text('35.00'), findsWidgets);
+
+    await _readOctopus(tester, '再次读取');
+    final group = tester.widget<RadioGroup<OctopusCardNumberFormat>>(
+      find.byType(RadioGroup<OctopusCardNumberFormat>),
+    );
+    expect(group.groupValue, OctopusCardNumberFormat.nineDigits);
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await _settleIo(tester);
+    expect(fixture.app.currentOctopusResult?.balanceMinor, isNull);
+    expect(find.text('35.00'), findsNothing);
+    expect(find.text('50.00'), findsNothing);
+    expect(find.text('港币余额待确认'), findsWidgets);
+    await _unmount(tester);
+  });
+
+  testWidgets('stopping the read dismisses the Octopus format prompt', (
+    tester,
+  ) async {
+    final fixture = await _showGallery(tester, _CardKind.octopus);
+    await _readOctopus(tester, '开始读取');
+    await fixture.app.stop();
+    await _settleIo(tester);
+    expect(find.text('确认八达通卡号格式'), findsNothing);
+    expect(fixture.app.currentOctopusResult?.balanceMinor, isNull);
     await _unmount(tester);
   });
 
@@ -2197,6 +2245,29 @@ Future<void> _read(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _confirmEightDigitOctopus(WidgetTester tester) async {
+  await tester.tap(find.text('8+1 位'));
+  await tester.pump();
+  await tester.tap(find.widgetWithText(FilledButton, '确认'));
+  await _settleIo(tester);
+}
+
+Future<void> _readOctopus(WidgetTester tester, String label) async {
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  await tester.tap(find.widgetWithText(TextButton, label));
+  for (var i = 0; i < 40; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    if (find.text('确认八达通卡号格式').evaluate().isNotEmpty) {
+      await tester.pump(const Duration(milliseconds: 300));
+      return;
+    }
+  }
+  fail('读卡后未显示卡号格式选择');
+}
+
 Future<void> _navigate(WidgetTester tester, String page) async {
   await tester.tap(find.byKey(ValueKey('nav-$page')));
   await tester.pumpAndSettle();
@@ -2345,8 +2416,8 @@ class _Fixture {
               required transceiveFelica,
               required isCancelled,
               expectedCardIdm,
-            }) async => OctopusBalanceResult(
-              balanceMinor: 5000,
+            }) async => OctopusBalanceResult.fromPurse(
+              purseValue: const OctopusPurseValue(850),
               idmHex: _idm,
               readAt: _readAt,
             ),

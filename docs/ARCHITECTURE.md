@@ -47,13 +47,13 @@ Android 版本码直接使用 pubspec 的构建号，`force-version-code-ignorin
 
 ## 八达通本地余额读取
 
-`AppDependencies` 组合 `OctopusBalanceController`、纯 Dart `OctopusBalanceReader` 与既有专用 `OctopusNfcChannel`。普通 `scanOnce()` 先完成识别和物理 NFC 关闭，识别到八达通后继续读港币余额；两个阶段共用 `scanning` 状态与首页同一个读取按钮。普通关闭失败保留基础信息并阻止后续会话。设置页不再提供官方联网开关或同意弹窗，旧的启用／同意设置不再参与读取；旧官方 OCAP、HTTP、登记和更新汇率运行代码已退役。
+`FelicaReader` 探测多个系统时，在选中 `8008` 的步骤内读取八达通钱包。单系统识别及八达通全国通的 TU 入口沿用 `OctopusBalanceController`、纯 Dart `OctopusBalanceReader` 与专用 `OctopusNfcChannel`。后一条路径在普通 NFC 连接关闭后启动，关闭失败时保留基础信息并阻止后续会话。
 
-本地读取只使用两帧：Polling `8008`，然后 Read Without Encryption 服务 `0117`、块列表元素 `8000`。余额位于返回的 16 字节块字节 2..3，按 `(raw - 350) × 10` 得到港币分；不经过浮点、不发网络请求、不写卡。所有响应校验 LEN、响应码、每个应答的 IDm、状态字节与块数。
+钱包读取使用 Polling 选择 `8008`，通过 Read Without Encryption 读取服务 `0117` 的块 0。两个入口都从 16 字节块的前四字节按无符号大端读取原始值。NFC 会话关闭后，读卡页让用户按卡面括号前的数字位数确认格式。8 位用 `(raw − 350) × 10`，9 位用 `(raw − 500) × 10`，结果均为整数港仙。取消选择时保留未确认状态。
 
-余额读取成功后，本次 HKD 读数还会以 `VerifiedAccountBalance` 写入该次读取的档案快照，卡包与历史显示港币；TU 原始 `balanceFen` 与 CNY 币种保持不变。
+用户确认的格式随本次手动或自动保存的卡片快照记录，并与八达通系统的 IDm 绑定。下一次读取同一张已保存的卡时，读卡页预选上次保存的格式，仍由用户确认。全国通的 TU 原始 `balanceFen` 与 CNY 币种独立保留。
 
-余额结果仅包含 HKD 最小货币单位、当前 NFC-F IDm 与读取时间。`AppDependencies.currentOctopusResult` 同时核对本次 `ScanPresentation` 和控制器结果对象。新普通扫描清除旧绑定；停止、切页、下一次扫描、销毁和内存恢复会作废在途请求。控制器先暂存余额，确认同一会话物理关闭后才发布；关闭失败保持 busy、保留关闭错误并阻止新会话，停止操作可重试关闭。取消期间的响应和关闭确认均不能恢复已作废结果。
+余额结果包含原始值、当前 NFC-F IDm 及读取时间，确认后还带有所选格式及 HKD 最小货币单位金额。新普通扫描清除上次选择。停止、切页、下一次扫描、销毁和内存恢复会作废在途请求。控制器在物理关闭后才发布读取结果，组合层在显示格式选择前和返回后核对当前读取。
 
 已有明确 `0x8008` NFC-F IDm 时，通过 `expectedCardIdm` 核对第二阶段，协议同时校验每个应答的 IDm。只有 TU 结果时，没有已验证的 TU 卡号与 NFC-F IDm 映射；此时组合显示依赖用户按提示保持同一张卡连续读取，不能宣称已完成跨接口身份验证。不会根据卡号格式猜测映射，也不会把 TU 金额换标签或用汇率倒算港币余额。
 

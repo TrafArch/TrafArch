@@ -1,6 +1,7 @@
 library;
 
 import '../detection/octopus_detector.dart';
+import '../../octopus/octopus_balance.dart';
 import '../../octopus/octopus_balance_reader.dart';
 import '../felica_failure_mapping.dart';
 import '../felica_hex.dart';
@@ -30,7 +31,7 @@ OctopusDetectionEvidence _noVerifiedProductEvidence(
 /// - 八达通－岭南通 / 深港互通行：港币钱包 + 人民币钱包，两个钱包
 ///   必须分别验证服务与读取权限。
 ///
-/// 本适配器只负责基础识别；港币余额由组合层的独立只读流程继续读取。
+/// 逐系统探测选中 8008 后直接读取港币钱包；基础识别交由后续只读流程读取。
 /// 未获得已验证产品证据时只展示港币钱包占位，不预设第二钱包。
 class OctopusAdapter implements FelicaCardAdapter {
   const OctopusAdapter({
@@ -66,7 +67,7 @@ class OctopusAdapter implements FelicaCardAdapter {
     final blocks = <FelicaRawBlock>[];
     if (readSelectedBalance) {
       const stage = '八达通港币余额';
-      int? minor;
+      OctopusPurseValue? purse;
       List<int>? block;
       FelicaReadState state = FelicaReadState.failed;
       String message;
@@ -82,7 +83,7 @@ class OctopusAdapter implements FelicaCardAdapter {
           );
           if (response.ok) {
             block = response.blocks.single;
-            minor = OctopusBalanceReader.decodeBalanceBlock(block);
+            purse = OctopusBalanceReader.decodeBalanceBlock(block);
             message = '已读取 0117 服务余额块';
             state = FelicaReadState.success;
           } else {
@@ -99,7 +100,7 @@ class OctopusAdapter implements FelicaCardAdapter {
         FelicaRawBlock(
           label: '0117 / 0',
           bytes: block ?? const [],
-          error: minor == null ? message : null,
+          error: purse == null ? message : null,
         ),
       );
       statuses.add(
@@ -119,13 +120,14 @@ class OctopusAdapter implements FelicaCardAdapter {
         walletId: wallet.walletId,
         kind: wallet.kind,
         name: wallet.name,
-        balanceMinorUnits: minor,
+        octopusPurseValue: purse,
         currency: wallet.currency,
         fractionDigits: wallet.fractionDigits,
-        readState: minor == null
+        readState: purse == null
             ? FelicaWalletReadState.failed
             : FelicaWalletReadState.success,
-        errorMessage: minor == null ? message : null,
+        note: purse == null ? null : '港币余额待确认卡面号格式',
+        errorMessage: purse == null ? message : null,
       );
     }
 

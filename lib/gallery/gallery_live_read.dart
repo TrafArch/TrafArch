@@ -18,8 +18,95 @@ class _GalleryLiveScope extends InheritedNotifier<_GalleryLiveRead> {
       context.dependOnInheritedWidgetOfExactType<_GalleryLiveScope>()?.notifier;
 }
 
+extension _GalleryOctopusPrompt on _GalleryAppState {
+  Future<OctopusCardNumberFormat?> _chooseOctopusFormat(
+    OctopusPurseValue purse,
+    OctopusCardNumberFormat? savedFormat,
+  ) async {
+    final live = _liveRead;
+    final navigator = _rootBackStack.navigator;
+    final attempt = live?._attempt;
+    if (live == null || attempt == null || navigator == null) return null;
+    bool active() =>
+        mounted &&
+        identical(live._attempt, attempt) &&
+        live.app.scanning &&
+        live.navigation.page == GalleryPage.home;
+    if (!active() ||
+        _rootBackStack.top?.isFirst != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return null;
+    }
+
+    var selected = savedFormat;
+    final route = DialogRoute<OctopusCardNumberFormat>(
+      context: navigator.context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          scrollable: true,
+          title: const Text('确认八达通卡号格式'),
+          content: RadioGroup<OctopusCardNumberFormat>(
+            groupValue: selected,
+            onChanged: (value) => update(() => selected = value),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('请按卡面括号前的数字位数选择，括号内为校验位。'),
+                for (final format in OctopusCardNumberFormat.values)
+                  RadioListTile(
+                    value: format,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('${format.label} 位'),
+                    subtitle: Text(
+                      GalleryCurrency.hkd.format(purse.minorFor(format)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: selected == null
+                  ? null
+                  : () => Navigator.pop(context, selected),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      ),
+    );
+    void dismiss() {
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
+    void checkRead() {
+      if (!active()) dismiss();
+    }
+
+    final lifecycle = AppLifecycleListener(onHide: dismiss);
+    live.addListener(checkRead);
+    try {
+      final choice = await navigator.push(route);
+      return active() ? choice : null;
+    } finally {
+      live.removeListener(checkRead);
+      lifecycle.dispose();
+    }
+  }
+}
+
 class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
-  _GalleryLiveRead(this.app, this.navigation, this.restoreFaceImages) {
+  _GalleryLiveRead(
+    this.app,
+    this.navigation,
+    this.restoreFaceImages,
+    this.chooseOctopusFormat,
+  ) {
     final result = app.lastResult;
     if (app.hasCompletedRead && result != null) {
       lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
@@ -43,6 +130,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final AppDependencies app;
   final GalleryController navigation;
   final Future<void> Function(Iterable<GalleryCard>) restoreFaceImages;
+  final OctopusFormatPrompt chooseOctopusFormat;
   StreamSubscription<List<ArchiveRows>>? _archiveSubscription;
   List<_LiveArchiveCard> _archive = const [];
   Map<String, _LiveArchiveCard> _archiveById = const {};
@@ -102,13 +190,17 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   Object? get currentFelicaSystems {
-    final snapshot = currentHistory?.latestCapture?.snapshot;
-    final decoded = app.recoveredCapture?.summary['decoded'];
-    if (decoded is Map) {
-      return decoded['systemResults'] ?? snapshot?.extensions['felicaSystems'];
+    if (app.recoveredCapture case final capture?) {
+      final payload = capture.snapshotJson;
+      final snapshot = payload == null
+          ? null
+          : CardSessionSnapshot.decode(payload);
+      final decoded = capture.summary['decoded'];
+      return snapshot?.extensions['felicaSystems'] ??
+          (decoded is Map ? decoded['systemResults'] : null);
     }
     if (app.felicaResult case final card?) return captureFelicaSystems(card);
-    return snapshot?.extensions['felicaSystems'];
+    return currentHistory?.latestCapture?.snapshot?.extensions['felicaSystems'];
   }
 
   ArchiveHistoryResult? historyFor(String id) =>
@@ -437,6 +529,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
           : '${pending.pendingSaveId}@${identityHashCode(pending)}';
       return _memoized(
         'read:${_readStamp(app)}'
+        '|octopus:${app.currentOctopusResult?.balanceMinor}'
         '|overdraft:${app.includeShanghaiOverdraft}'
         '|pending:$pendingKey'
         '|fingerprint:${app.lastCardFingerprint ?? '-'}',
@@ -575,13 +668,26 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         decoded['parserId'] == CardParserIds.localCard &&
         local is Map &&
         local['countWallet'] == true;
+    final capturedBalance = summary['balanceText'] as String?;
+    // A dual-application capture can also contain the TU-side CNY observation.
+    // Keep the card face bound to the Octopus HKD amount or its read status.
+    final octopusBalance =
+        capturedBalance != null &&
+        (capturedBalance.startsWith(r'HK$') ||
+            capturedBalance.startsWith('港币余额'));
     final rawBalance = countWallet
         ? local['remainingTrips'] is int
               ? '剩余 ${local['remainingTrips']} 次'
               : '剩余次数未知'
-        : summary['balanceText'] as String?;
+        : octopusBalance
+        ? capturedBalance.split(' (￥').first
+        : capturedBalance;
     final balanceFen = summary['balanceFen'] as int?;
-    final currency = countWallet ? null : summary['currencyCode'] as String?;
+    final currency = countWallet
+        ? null
+        : octopusBalance
+        ? 'HKD'
+        : summary['currencyCode'] as String?;
     final cardNumber = summary['cardNumber'] as String?;
     final productType = summary['productType'] as String?;
     final applications = switch (productType) {
@@ -589,6 +695,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       'amusementIc' => const <String>[],
       _ when summary['idm'] is String => const ['octopus'],
       _ => [
+        if (octopusBalance) 'octopus',
         for (final a in evidence)
           if (a.confirmed) a.appId,
       ],
@@ -799,7 +906,12 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     _error = null;
     notifyListeners();
     try {
-      await app.scanOnceForGallery();
+      await app.scanOnceForGallery(
+        chooseOctopusFormat: (purse, savedFormat) async {
+          if (_disposed || !identical(_attempt, attempt)) return null;
+          return chooseOctopusFormat(purse, savedFormat);
+        },
+      );
       if (_disposed || !identical(_attempt, attempt)) return;
       final result = app.lastResult;
       if (app.hasCompletedRead && result != null) {
@@ -882,10 +994,12 @@ class _LiveCardSummary {
     final String? balance;
     final String? currencyCode;
     if (app.isOctopusCard) {
-      final verified = app.currentOctopusResult?.balanceMinor;
-      balance = verified == null
-          ? '港币余额未读取'
-          : GalleryCurrency.hkd.format(verified);
+      final result = app.currentOctopusResult;
+      balance = switch (result?.balanceMinor) {
+        final minor? => GalleryCurrency.hkd.format(minor),
+        null when result?.purseValue != null => '港币余额待确认',
+        null => '港币余额未读取',
+      };
       currencyCode = 'HKD';
     } else if (felica != null && parsed == null) {
       balance = felica.cardProductType == FelicaCardType.amusementIc
@@ -1093,6 +1207,8 @@ class _LiveArchiveCard {
       balance: balance,
       currencyCode: importedBalance != null
           ? 'CNY'
+          : capturedBalance?.startsWith(r'HK$') == true
+          ? 'HKD'
           : saved.currencyCode ??
                 history.latestCapture?.snapshot?.context.currencyCode,
       city: saved.cityName ?? importedCity ?? '未知',
@@ -1111,7 +1227,9 @@ class _LiveArchiveCard {
         else
           for (final brand in const ['tu', 'cu', 'lingnan', 'shenzhen'])
             if (confirmedApplications.contains(brand)) brand,
-        if (saved.cardType == CardTypes.octopusTunion) 'octopus',
+        if (saved.cardType == CardTypes.octopusTunion ||
+            saved.cardType == CardTypes.octopus)
+          'octopus',
         ...tuReaderApplicationBrands(history.cardExtensions),
       }.toList(),
     );
@@ -1311,7 +1429,7 @@ List<String> _applicationsForCardType(
   String? officialName,
 }) => switch (cardType) {
   CardTypes.suica => const ['suica'],
-  CardTypes.octopusTunion => const ['octopus'],
+  CardTypes.octopus || CardTypes.octopusTunion => const ['octopus'],
   CardTypes.amusementIc => const [],
   CardTypes.cityUnion => const ['cu'],
   CardTypes.shanghaiTransitUnion ||
@@ -1968,7 +2086,12 @@ extension _GalleryLivePages on _GalleryViewState {
                 ApplicationEvidencePanel(
                   applications: live.currentApplications,
                 ),
-                ..._felicaSystemPanels(live.currentFelicaSystems),
+                ..._felicaSystemPanels(
+                  live.currentFelicaSystems,
+                  live.app.recoveredCapture == null
+                      ? live.app.currentOctopusResult
+                      : null,
+                ),
               ],
               _gap(),
               _text(
@@ -2109,7 +2232,10 @@ extension _GalleryLivePages on _GalleryViewState {
     return _liveTransitSections(app);
   }
 
-  List<Widget> _felicaSystemPanels(Object? systems) => [
+  List<Widget> _felicaSystemPanels(
+    Object? systems,
+    OctopusBalanceResult? octopus,
+  ) => [
     if (systems is Map)
       for (final entry in systems.entries)
         if (entry.value case final Map fields)
@@ -2128,10 +2254,16 @@ extension _GalleryLivePages on _GalleryViewState {
                           when code.isNotEmpty)
                         code,
                     ].join(' · '),
-                    (wallet['balanceText'] ??
-                            wallet['errorMessage'] ??
-                            wallet['note'] ??
-                            '余额未知')
+                    (entry.key == '8008' &&
+                                octopus?.balanceMinor != null &&
+                                fields['idm'] == octopus!.idmHex &&
+                                wallet['kind'] == 'octopusHkd' &&
+                                wallet['currency'] == 'HKD'
+                            ? GalleryCurrency.hkd.format(octopus.balanceMinor!)
+                            : wallet['balanceText'] ??
+                                  wallet['errorMessage'] ??
+                                  wallet['note'] ??
+                                  '余额未知')
                         .toString(),
                   ),
             ],

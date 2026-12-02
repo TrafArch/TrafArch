@@ -140,18 +140,14 @@ class OctopusBalanceController extends OwnedNotifier {
         expectedCardIdm: expectedIdm,
       ).timeout(operationTimeout);
       if (!_current(attempt)) return;
-      final idm = response.idmHex.toUpperCase();
+      final idm = response.idmHex;
       if (!_validIdm(idm) || (expectedIdm != null && idm != expectedIdm)) {
         throw const OctopusBalanceException(
           '返回余额与本次卡片身份不一致。',
           code: 'identity',
         );
       }
-      attempt.pendingResult = OctopusBalanceResult(
-        balanceMinor: response.balanceMinor,
-        idmHex: idm,
-        readAt: response.readAt,
-      );
+      attempt.pendingResult = response;
       attempt.outcome = DiagnosticOutcome.success;
       _record(attempt, 'protocol_stage', data: {'stage': 'complete'});
     } catch (failure) {

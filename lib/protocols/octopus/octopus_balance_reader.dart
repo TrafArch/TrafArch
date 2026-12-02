@@ -1,5 +1,7 @@
 library;
 
+import 'dart:typed_data';
+
 import '../felica/protocol/felica_command.dart';
 import '../felica/protocol/felica_response.dart';
 import 'octopus_balance.dart';
@@ -11,8 +13,8 @@ import 'octopus_balance.dart';
 ///
 /// 1. Poll FeliCa system `8008` (request code `01`, time slot `17`).
 /// 2. Read service `0117`, block list element `8000` without encryption.
-/// 3. The 16-byte block holds the balance in tenths of HKD at bytes 2..3;
-///    `(raw - 350) / 10` is the balance in HKD.
+/// 3. The first four block bytes encode tenths of HKD plus a reserve.
+///    Choosing the reserve requires the printed card-number format.
 ///
 /// This reader only sends the two observed read-only frames. It never writes,
 /// authenticates, or opens a network connection.
@@ -24,9 +26,6 @@ class OctopusBalanceReader {
   static const serviceCode = 0x0117;
   static const blockListElement = 0x8000;
   static const blockSize = 16;
-  static const balanceOffset = 2;
-  static const balanceExponent = 10;
-  static const balanceAdjustment = 350;
   static const blockDataLength = 2 + 1 + blockSize;
 
   Future<OctopusBalanceResult> execute({
@@ -104,8 +103,8 @@ class OctopusBalanceReader {
       );
     }
 
-    return OctopusBalanceResult(
-      balanceMinor: decodeBalanceBlock(data.sublist(3)),
+    return OctopusBalanceResult.fromPurse(
+      purseValue: decodeBalanceBlock(data.sublist(3)),
       idmHex: idm,
       readAt: DateTime.now(),
     );
@@ -114,15 +113,15 @@ class OctopusBalanceReader {
   static bool isValidIdm(String idm) =>
       RegExp(r'^[0-9A-F]{16}$').hasMatch(idm) && idm != '0000000000000000';
 
-  static int decodeBalanceBlock(List<int> block) {
+  static OctopusPurseValue decodeBalanceBlock(List<int> block) {
     if (block.length != blockSize) {
       throw const OctopusBalanceException(
         '八达通余额块长度无效。',
         code: 'invalid_response',
       );
     }
-    final raw = (block[balanceOffset] << 8) | block[balanceOffset + 1];
-    return (raw - balanceAdjustment) * balanceExponent;
+    final data = ByteData.sublistView(Uint8List.fromList(block));
+    return OctopusPurseValue(data.getUint32(0, Endian.big));
   }
 
   Future<List<int>> _exchange(

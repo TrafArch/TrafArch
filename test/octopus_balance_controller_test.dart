@@ -683,8 +683,9 @@ void main() {
     });
   }
 
-  test('默认读取器通过控制器完成实卡帧余额读取', () async {
+  test('默认读取器在会话关闭后提供两种卡号格式的实卡余额候选', () async {
     final nfc = _Nfc()
+      ..closeGate = Completer<void>()
       ..responses.addAll(const [
         [
           0x14, 0x01, //
@@ -705,11 +706,19 @@ void main() {
       execute: const OctopusBalanceReader().execute,
     );
     addTearDown(controller.dispose);
-    await controller.read(expectedCardIdm: realIdm);
+    final reading = controller.read(expectedCardIdm: realIdm);
+    await nfc.closeStarted.future;
+    expect(controller.result, isNull);
+    nfc.closeGate!.complete();
+    await reading;
 
     expect(controller.phase, OctopusBalancePhase.complete);
     expect(controller.result?.idmHex, realIdm);
-    expect(controller.result?.balanceMinor, 5000);
+    expect(controller.result!.balanceMinor, isNull);
+    final purse = controller.result!.purseValue!;
+    expect(purse.raw, 850);
+    expect(purse.minorFor(OctopusCardNumberFormat.eightDigits), 5000);
+    expect(purse.minorFor(OctopusCardNumberFormat.nineDigits), 3500);
     expect(nfc.frames.first, OctopusBalanceReader.pollingFrame);
     expect(nfc.frames.last, [
       0x10, 0x06, //
