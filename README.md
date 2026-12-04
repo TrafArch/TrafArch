@@ -161,6 +161,8 @@ TrafArch 是一款 Android 交通卡读取工具。将卡片贴近手机，即�
 
 ## 2.x 界面
 
+设计规范、开发指南和历史交接汇总在[文档索引](docs/README.md)。
+
 正式入口 `lib/main.dart` 从首次协议确认到首页、行程、专家、卡包和设置均只使用 2.x 界面。移除 1.x 界面不影响本机档案、同意记录或参考数据。
 
 `flutter run -t lib/main_gallery.dart` 可启动同一套 2.x 实卡界面进行测试。`lib/app/internal_preview_app.dart` 与内置场景用于组件测试和设计回归。详细运行、数据来源与构建说明见 [界面 Gallery](docs/GALLERY.md)。
