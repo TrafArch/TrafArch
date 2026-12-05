@@ -3,6 +3,8 @@ import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/trips/cu_trip_presenter.dart';
+import '../features/trips/local_card_trip_presenter.dart';
+import '../protocols/transit/local/cards/macau_pass_card.dart';
 import '../features/trips/trip_filters.dart';
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
@@ -140,6 +142,23 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       transaction.locationLabel,
     );
   }
+  for (final row in history.localCardRecords.where(
+    (r) => r.cardType == 'macauPass',
+  )) {
+    final record = restoreLocalTripRecord(
+      row.fields,
+      profile: LocalTripProfile.macau,
+    );
+    if (record == null) continue;
+    final delta = MacauPassCard.amountMinor(record);
+    if (delta == null || delta >= 0) continue;
+    final trip = describeLocalTrip(
+      record,
+      currencySymbol: r'MOP$',
+      profile: LocalTripProfile.macau,
+    );
+    addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
+  }
   for (final (index, row) in history.importedRecords.indexed) {
     if (mergedTuReaderIndexes.contains(index) ||
         row['tu_reader_wallet_transaction'] != true ||
@@ -175,5 +194,6 @@ GalleryCurrency? _currency(String code, int digits) => switch ((code, digits)) {
   ('CNY', 2) => GalleryCurrency.cny,
   ('JPY', 0) => GalleryCurrency.jpy,
   ('HKD', 2) => GalleryCurrency.hkd,
+  ('MOP', 2) => GalleryCurrency.mop,
   _ => null,
 };

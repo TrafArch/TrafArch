@@ -6,6 +6,7 @@ import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../../shared/diagnostics/raw_data_category.dart';
 import '../domain/card_read_outcome.dart';
+import 'macau_diagnostic_fields.dart';
 
 /// Freeze decoder-owned fields while the acquisition result is still alive.
 /// No current parser or reference data is consulted when an old log is exported.
@@ -244,6 +245,38 @@ Map<String, Object?>? _transit(
                 command.length > 3 && r.fileSelector == command[3]),
       )
       .toList();
+  if (local.info.isMacauPass) {
+    if (appId != 'macau') return null;
+    final slots = local.extras.slots;
+    if (records.length == 1 &&
+        command.length == 5 &&
+        command[1] == 0xB2 &&
+        command[3] == 0xC4) {
+      return _decoded('macau', macauTransactionFields(records.single));
+    }
+    if (command.length == 5 &&
+        _hex(command.sublist(0, 4)) == '805C0002' &&
+        _sameHex(
+          body,
+          (slots['macau.balanceUnitsHex'] ?? slots['macau.invalidBalanceHex'])
+              as String?,
+        )) {
+      return _decoded(
+        'macau',
+        macauBalanceFields(local),
+        state: local.info.observedBalance == null ? 'partial' : 'decoded',
+      );
+    }
+    if (command.length == 5 &&
+        command[1] == 0xB0 &&
+        command[2] == 0x95 &&
+        command[3] == 0 &&
+        local.info.rawInfo != null &&
+        _sameHex(body, _hex(local.info.rawInfo!))) {
+      return _decoded('macau', macauInfoFields(local));
+    }
+    return null;
+  }
   if (records.length == 1 && records.single.type == 2) {
     return _decoded(parser, _localRecord(records.single, local));
   }

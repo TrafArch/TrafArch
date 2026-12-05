@@ -1,6 +1,10 @@
 import 'dart:typed_data';
 
+import '../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
+import '../../protocols/transit/multiapp/local_application_capture.dart'
+    show restoreMacauPassApplicationRecord;
+import '../transit_analysis/tunion_analysis_models.dart' show Currency;
 import 'journey_presentation.dart';
 import 'trip_card_presentation.dart';
 import 'trip_entry_presenter.dart';
@@ -15,6 +19,7 @@ enum LocalTripSourceFilter {
   suxinTx,
   lingnan,
   shenzhen,
+  macau,
   suxin,
   cika,
   tft,
@@ -23,7 +28,16 @@ enum LocalTripSourceFilter {
 
 /// A local wallet can coexist with TU. Its SFI 0x18 alone does not prove
 /// rail travel; only the local parser's explicit mode flag can do that.
-enum LocalTripProfile { general, wuhan, lingnan, shenzhen, suxin, cika, tft }
+enum LocalTripProfile {
+  general,
+  wuhan,
+  lingnan,
+  shenzhen,
+  macau,
+  suxin,
+  cika,
+  tft,
+}
 
 const localTripSourceLabels = <LocalTripSourceFilter, String>{
   LocalTripSourceFilter.metro: '地铁流水',
@@ -32,6 +46,7 @@ const localTripSourceLabels = <LocalTripSourceFilter, String>{
   LocalTripSourceFilter.suxinTx: '通行流水',
   LocalTripSourceFilter.lingnan: '岭南通流水',
   LocalTripSourceFilter.shenzhen: '深圳通流水',
+  LocalTripSourceFilter.macau: '澳门通钱包流水',
   LocalTripSourceFilter.suxin: '$suzhouCitizenCardName流水',
   LocalTripSourceFilter.cika: '苏州计次卡流水',
   LocalTripSourceFilter.tft: '天府通流水',
@@ -51,6 +66,7 @@ LocalTripSourceFilter localTripSourceOf(
   if (profile == LocalTripProfile.shenzhen) {
     return LocalTripSourceFilter.shenzhen;
   }
+  if (profile == LocalTripProfile.macau) return LocalTripSourceFilter.macau;
   // These applications use the same SFI for different kinds of ledger.
   // A file selector alone does not identify a transport mode.
   if (profile == LocalTripProfile.suxin) return LocalTripSourceFilter.suxin;
@@ -82,6 +98,13 @@ String localTripKindLabel(
   ApduRecord record, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
+  if (profile == LocalTripProfile.macau) {
+    return switch (record.posType) {
+      0x02 => '充值',
+      0x06 || 0x09 => '消费',
+      _ => '交易',
+    };
+  }
   if (record.balanceDelta < 0) return '消费';
   // 武汉通也会保留未知类型的正金额。只有 0x02 证明这一笔是充值。
   if (record.balanceDelta > 0 &&
@@ -103,7 +126,9 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
   String? titlePrefix,
 }) {
   final source = localTripSourceOf(record, profile: profile);
-  final directoryLedger =
+  final macau = profile == LocalTripProfile.macau;
+  final hasLedgerSequence =
+      macau ||
       profile == LocalTripProfile.suxin ||
       profile == LocalTripProfile.cika ||
       profile == LocalTripProfile.tft;
@@ -116,17 +141,27 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       TripModeFilter.bus,
     _ => TripModeFilter.other,
   };
-  final amountFen = record.balanceDelta;
+  final amountFen = macau
+      ? MacauPassCard.amountMinor(record)
+      : record.balanceDelta;
+  final symbol = macau ? Currency.mop.symbol : currencySymbol;
   final tripDelta = record.tripDelta;
   final countText = tripDelta == null
       ? null
       : '${tripDelta > 0 ? '+' : ''}$tripDelta 次';
-  final amountText = tripDelta != null || amountFen == 0
+  final amountText =
+      tripDelta != null || amountFen == null || (!macau && amountFen == 0)
       ? null
-      : '${amountFen < 0 ? '-' : '+'}$currencySymbol'
+      : '${amountFen < 0
+                ? '-'
+                : amountFen > 0
+                ? '+'
+                : ''}$symbol'
             '${(amountFen.abs() / 100).toStringAsFixed(2)}';
   final time = _recordTime(
-    record.timestamp,
+    macau && record.timestamp.millisecondsSinceEpoch != 0
+        ? record.timestamp.toUtc().add(const Duration(hours: 8))
+        : record.timestamp,
     secondsKnown: profile != LocalTripProfile.lingnan,
   );
   // The LNT year is inferred; its minute must remain a display observation,
@@ -143,11 +178,14 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
             if (titlePrefix != null && titlePrefix.isNotEmpty) titlePrefix,
             kindLabel,
             ?countText,
-            '序号 ${record.recordNumber}',
+            if (macau)
+              '卡内交易序号 ${record.statusCode}'
+            else
+              '序号 ${record.recordNumber}',
           ].join(' · '),
     timeText: timeLabel,
     amountText: amountText,
-    isConsume: amountFen < 0,
+    isConsume: macau ? kindLabel == '消费' : record.balanceDelta < 0,
     isRecharge: isRecharge,
     subText: null,
     category: switch (mode) {
@@ -160,13 +198,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       ('记录类型', kindLabel),
       if (isRecharge && titlePrefix != null && titlePrefix.isNotEmpty)
         ('钱包', titlePrefix),
-      (directoryLedger ? '文件记录号' : '交易序号', '${record.recordNumber}'),
+      (hasLedgerSequence ? '文件记录号' : '交易序号', '${record.recordNumber}'),
       ('交易时间', timeLabel ?? '未知'),
       if (profile == LocalTripProfile.lingnan) ('时间精度', '年份推断，秒未知'),
       if (amountText != null) ('金额变化', amountText),
       if (countText != null) ('次数变化', countText),
       if (record.directory case final name?) ('目录', name),
-      if (directoryLedger) ...[
+      if (hasLedgerSequence) ...[
         ('卡内交易序号', '${record.statusCode}'),
         (
           '交易类型码',
@@ -229,10 +267,13 @@ ApduRecord? restoreLocalTripRecord(
   Map<String, dynamic> fields, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
+  if (profile == LocalTripProfile.macau) {
+    return restoreMacauPassApplicationRecord(fields);
+  }
   final recordNumber = fields['recordNumber'];
+  final raw = fields['rawBody'] ?? fields['response'];
   final timestamp = fields['timestamp'];
   if (recordNumber is! int || timestamp is! int) return null;
-  final raw = fields['rawBody'] ?? fields['response'];
   final record = ApduRecord()
     ..directory = fields['directory'] is String
         ? fields['directory'] as String
@@ -285,6 +326,7 @@ LocalTripProfile localTripProfileOf(
   'wuhan' => LocalTripProfile.wuhan,
   'lingnan' || 'lingnanTong' => LocalTripProfile.lingnan,
   'shenzhen' || 'shenzhenTong' => LocalTripProfile.shenzhen,
+  'macau' || 'macauPass' => LocalTripProfile.macau,
   'suzhou_suxin' => LocalTripProfile.suxin,
   'suzhou_cika' => LocalTripProfile.cika,
   'tft' => LocalTripProfile.tft,

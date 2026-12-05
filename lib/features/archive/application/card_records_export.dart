@@ -117,7 +117,8 @@ String buildArchiveHistoryExport(
           (record) =>
               record.cardType == 'localCardTrips' ||
               record.cardType == 'lingnanTong' ||
-              record.cardType == 'shenzhenTong',
+              record.cardType == 'shenzhenTong' ||
+              record.cardType == 'macauPass',
         )
         .toList();
     if (history.records.isEmpty &&
@@ -185,6 +186,18 @@ String buildArchiveHistoryExport(
           ..writeln(
             '    来源：${record.batchId}（本地卡 ${presentation.info.sourceLabel}）',
           );
+        if (profile == local_presenter.LocalTripProfile.macau) {
+          for (final field in presentation.info.fields) {
+            if (const {
+              '文件记录号',
+              '卡内交易序号',
+              '交易类型码',
+              '终端 HEX',
+            }.contains(field.$1)) {
+              buffer.writeln('    ${field.$1}：${field.$2}');
+            }
+          }
+        }
         if (presentation.info.rawHex case final raw?) {
           buffer.writeln('    原始记录：$raw');
         }

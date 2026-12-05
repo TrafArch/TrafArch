@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../data/app_database.dart';
 import 'card_session_snapshot.dart';
@@ -118,6 +119,24 @@ BalanceInterpretation? capturedBalanceInterpretation(
     return null;
   }
   return interpretation;
+}
+
+/// Old Macau wallet captures stored the unsigned counter under the same
+/// scalar name as the corrected minor-unit value. Use its owning capture.
+String? archivedMacauBalanceText(SavedCard card, CardSessionSnapshot? source) {
+  if (card.balanceFen == null) return null;
+  final wallet = source?.extensions['macauPass'];
+  if (wallet is! Map || wallet['balance'] != card.balanceFen) return '余额未知';
+  final minor = MacauPassCard.capturedBalanceMinor(
+    card.balanceFen!,
+    wallet['version'],
+  );
+  return minor == null
+      ? '余额未知'
+      : const ArchiveContext(
+          currencyCode: 'MOP',
+          minorUnitDigits: 2,
+        ).formatAmount(minor);
 }
 
 /// Legacy numbers remain untouched. Product identity only prevents the old

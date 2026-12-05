@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
@@ -247,7 +248,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
     for (final record in history.localCardRecords) {
       if (record.cardType != 'localCardTrips' &&
           record.cardType != 'lingnanTong' &&
-          record.cardType != 'shenzhenTong') {
+          record.cardType != 'shenzhenTong' &&
+          record.cardType != 'macauPass') {
         continue;
       }
       final profile = localTripProfileOf(
@@ -261,18 +263,32 @@ List<Map<String, dynamic>> projectArchiveRecords(
         currencySymbol: '¥',
         profile: profile,
       );
+      final macau = profile == LocalTripProfile.macau;
+      final kind = localTripKindLabel(trip, profile: profile);
+      final time = presentation.info.timeText;
+      final amount = macau
+          ? MacauPassCard.amountMinor(trip)
+          : trip.tripDelta ?? trip.balanceDelta;
       result.add({
         ..._base(card),
-        'record_type': localTripKindLabel(trip, profile: profile),
+        'record_type': macau && kind == '交易'
+            ? '$kind（0x${trip.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}）'
+            : kind,
         'source': presentation.info.sourceLabel,
-        'time': presentation.info.timeText,
-        'time_basis': profile == LocalTripProfile.lingnan
-            ? '年份推断，秒未知'
-            : '卡内时间，时区未核实',
+        'time': macau && time != null ? '$time+08:00' : time,
+        'time_basis': switch (profile) {
+          LocalTripProfile.macau => time == null ? 'unknown' : 'UTC+08:00',
+          LocalTripProfile.lingnan => '年份推断，秒未知',
+          _ => '卡内时间，时区未核实',
+        },
         'amount': presentation.info.amountText,
-        'amount_raw': (trip.tripDelta ?? trip.balanceDelta).toString(),
+        'amount_raw': amount?.toString(),
         'amount_unit': trip.tripDelta == null ? '分' : '次',
-        'currency': trip.tripDelta == null ? 'CNY' : null,
+        'currency': macau
+            ? 'MOP'
+            : trip.tripDelta == null
+            ? 'CNY'
+            : null,
         'terminal': trip.terminalHex,
       });
     }

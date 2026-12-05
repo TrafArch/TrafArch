@@ -5,6 +5,7 @@ import '../../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../../protocols/transit/local/cards/shenzhentong.dart';
 import '../../../protocols/transit/local/cards/wuhan_tong_card.dart';
 import '../../../protocols/transit/local/local_card_models.dart';
+import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/local/trips/trip_dedup.dart';
 import '../../../protocols/transit/local/trips/trip_records.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
@@ -161,6 +162,38 @@ class LocalCardReader {
         );
         return;
       }
+      if (id == 'macau') {
+        final decodedRow = records.any(
+          (row) =>
+              MacauPassCard.amountMinor(row) != null ||
+              row.timestamp.millisecondsSinceEpoch != 0,
+        );
+        if (info.cardNumber.isEmpty &&
+            info.observedBalance == null &&
+            !decodedRow) {
+          record(
+            ApplicationEvidence(
+              appId: id,
+              displayName: name,
+              state: ApplicationProbeState.confirmed,
+              probed: true,
+              confirmed: true,
+              records: List.unmodifiable(records),
+              payload: ReadResult(
+                info: info,
+                records: List.unmodifiable(records),
+                extras: extras,
+                readError: error,
+                transportFailure: failure,
+              ),
+              readError: error,
+              transportFailure: failure,
+            ),
+          );
+          return;
+        }
+        error ??= extras.slots['macau.recordIssue'];
+      }
       if (identityOnly) {
         if (info.cardNumber.isEmpty) error ??= '应用卡号未读取';
       } else if (info.observedBalance == null) {
@@ -246,11 +279,7 @@ class LocalCardReader {
     }
     callback.onProgress(55);
     final macau = MacauPassCard(exchange);
-    await local(
-      'macau',
-      (info, rows, _) => macau.select(info, rows),
-      (info, rows, _) => macau.readBalanceAndRecords(info, rows),
-    );
+    await local('macau', macau.select, macau.readBalanceAndRecords);
     final szt = Shenzhentong(exchange);
     await local('shenzhen', (info, rows, extras) async {
       extras.slots['szt.probed'] = true;
@@ -323,6 +352,7 @@ class LocalCardReader {
       'lingnan': ?lnt,
       for (final a in apps)
         if (a.confirmed &&
+            a.state != ApplicationProbeState.confirmed &&
             a.payload is ReadResult &&
             a.appId != 'lingnan_appy' &&
             a.appId != 'lingnan' &&
@@ -436,6 +466,9 @@ class LocalCardReader {
           balanceFen: info.observedBalance,
         ),
         transactions: const [],
+        selectedAidHex: info.isMacauPass
+            ? LocalHex.bytesToHex(MacauPassCard.walletName)
+            : '',
         localCard: data,
       );
     }

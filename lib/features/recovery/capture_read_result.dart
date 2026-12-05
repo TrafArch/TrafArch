@@ -65,6 +65,7 @@ Map<String, Object?> captureReadResult(CardReadOutcome result) =>
             'cardNumber': local.info.cardNumber,
             'displayCardNumber': ?local.info.displayCardNumber,
             if (local.info.isCika) 'countWallet': true,
+            if (local.info.isMacauPass) 'macauVersion': 2,
             'remainingTrips': ?local.info.observedRemainingTrips,
             'expiryDate': ?local.info.expiryDate?.toIso8601String(),
             'issuerCode': local.info.issuerCode,

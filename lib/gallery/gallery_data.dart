@@ -314,13 +314,15 @@ class GalleryCard {
 enum GalleryCurrency {
   cny(100, '元'),
   jpy(1, '日元'),
-  hkd(100, '港元');
+  hkd(100, '港元'),
+  mop(100, '澳门元');
 
   const GalleryCurrency(this.scale, this.unit);
   static GalleryCurrency? fromCode(String? code) => switch (code) {
     'CNY' => cny,
     'JPY' => jpy,
     'HKD' => hkd,
+    'MOP' => mop,
     _ => null,
   };
   final int scale;
@@ -330,6 +332,7 @@ enum GalleryCurrency {
     cny => '¥${formatGalleryMoney(amount)}',
     jpy => formatJpyAmount(amount),
     hkd => 'HK\$${formatGalleryMoney(amount)}',
+    mop => 'MOP\$${formatGalleryMoney(amount)}',
   };
 
   /// Only explicit debits in this sample's currency count as spending.
@@ -337,6 +340,7 @@ enum GalleryCurrency {
     final pattern = switch (this) {
       cny => r'^[−-]¥([\d,]+(?:\.\d{1,2})?)$',
       jpy => r'^[−-]([\d,]+) JPY$',
+      mop => r'^[−-]MOP\$([\d,]+(?:\.\d{1,2})?)$',
       hkd => r'^[−-]HK\$([\d,]+(?:\.\d{1,2})?)$',
     };
     final number = RegExp(pattern).firstMatch(value)?.group(1);

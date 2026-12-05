@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../features/archive/domain/archive_context.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 
@@ -18,8 +19,9 @@ List<String> applicationObservationText(ApplicationEvidence application) {
   // Parsing an explicit offset yields UTC. The counter belongs to the
   // calendar month on the Suzhou card, including at midnight on the first.
   final suzhouTime = switch (slots?['suxin.discountTime']) {
-    final String iso when iso.endsWith('+08:00') =>
-      DateTime.tryParse(iso)?.add(const Duration(hours: 8)),
+    final String iso when iso.endsWith('+08:00') => DateTime.tryParse(
+      iso,
+    )?.add(const Duration(hours: 8)),
     _ => null,
   };
   return [
@@ -30,6 +32,8 @@ List<String> applicationObservationText(ApplicationEvidence application) {
       info!.observedRemainingTrips == null
           ? '剩余次数未知'
           : '剩余 ${info.observedRemainingTrips} 次'
+    else if (application.appId == 'macau' && balance != null)
+      '余额 ${const ArchiveContext(currencyCode: 'MOP', minorUnitDigits: 2).formatAmount(balance)}'
     else if (isWallet && balance != null)
       '余额 $balance 分'
     else if (isWallet && application.confirmed)

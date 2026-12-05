@@ -675,7 +675,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         capturedBalance != null &&
         (capturedBalance.startsWith(r'HK$') ||
             capturedBalance.startsWith('港币余额'));
-    final rawBalance = countWallet
+    final macauPrimary =
+        decoded is Map &&
+        decoded['parserId'] == CardParserIds.localCard &&
+        local is Map &&
+        local['currencyCode'] == 'MOP';
+    final macauWallet = evidence.where((a) => a.appId == 'macau').firstOrNull;
+    final rawBalance = macauPrimary
+        ? _recoveredMacauBalance(local, macauWallet)
+        : countWallet
         ? local['remainingTrips'] is int
               ? '剩余 ${local['remainingTrips']} 次'
               : '剩余次数未知'
@@ -685,6 +693,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     final balanceFen = summary['balanceFen'] as int?;
     final currency = countWallet
         ? null
+        : macauPrimary
+        ? 'MOP'
         : octopusBalance
         ? 'HKD'
         : summary['currencyCode'] as String?;
@@ -958,6 +968,21 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 }
 
+String _recoveredMacauBalance(Map wallet, ApplicationEvidence? application) {
+  final stored = wallet['balance'];
+  final minor =
+      application?.balanceFen ??
+      (stored is int
+          ? MacauPassCard.capturedBalanceMinor(stored, wallet['macauVersion'])
+          : null);
+  return minor == null
+      ? '余额未知'
+      : const ArchiveContext(
+          currencyCode: 'MOP',
+          minorUnitDigits: 2,
+        ).formatAmount(minor);
+}
+
 String? _readStamp(AppDependencies app) {
   final result = app.lastResult;
   if (result == null) return null;
@@ -1041,7 +1066,10 @@ class _LiveCardSummary {
       } else if (GalleryBalancePresentation.observedCardBalanceMinor(parsed)
           case final observedBalance?) {
         balance = local?.isMacauPass == true
-            ? 'MOP \$${local!.balance}'
+            ? const ArchiveContext(
+                currencyCode: 'MOP',
+                minorUnitDigits: 2,
+              ).formatAmount(observedBalance)
             : '${app.cardCurrency.symbol}'
                   '${(observedBalance / 100).toStringAsFixed(2)}';
         currencyCode = local?.currencyCode ?? app.cardCurrency.code;
@@ -1583,7 +1611,7 @@ List<GalleryRecord> _galleryRecords(
       _recordFromPresentation(
         entry,
         infos: [entry.info],
-        event: entry.journeyEvent,
+        event: profile == LocalTripProfile.macau ? null : entry.journeyEvent,
       ),
     );
   }

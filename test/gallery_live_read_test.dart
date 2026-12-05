@@ -35,6 +35,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
+import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
@@ -243,6 +244,60 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets('澳门通卡面与流水使用同一 MOP 口径及澳门本地日期', (tester) async {
+    var selected = false;
+    final reader = _Reader(
+      _CardKind.tu,
+      replayApdu: (command) async {
+        final hex = LocalHex.bytesToHex(command);
+        if (command[1] == 0xA4) {
+          selected = hex == '00A404000AB0C4C3C5CDA8C7AEB0FC00';
+          if (selected) {
+            return [
+              0x6F,
+              0x3E,
+              0x84,
+              0x0A,
+              ...LocalHex.hexToBytes('B0C4C3C5CDA8C7AEB0FC'),
+              0xA5,
+              0x30,
+              0x9F,
+              0x0C,
+              0x2D,
+              ...List.filled(35, 0),
+              1,
+              0x23,
+              0x45,
+              0x67,
+              0x89,
+              ...List.filled(5, 0),
+              0x90,
+              0,
+            ];
+          }
+        }
+        if (!selected) return [0x6A, 0x82];
+        if (hex == '805C000204') return LocalHex.hexToBytes('000002F39000');
+        if (hex == '00B201C417') {
+          return LocalHex.hexToBytes(
+            '00150000000000019006100000000001202510020058129000',
+          );
+        }
+        return [0x6A, 0x83];
+      },
+    );
+    await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取');
+    expect(find.text('65.50'), findsWidgets);
+    final controller = _liveAdapter(tester).controller;
+    final row = controller.ledger(controller.current).single;
+    expect(row['amount'], r'-MOP$40.00');
+    expect(row['isoDate'], '2025-10-02');
+    expect(row['time'], contains('00:58'));
+    expect(row['kind'], 'other');
+    await _unmount(tester);
+  });
 
   for (final withExitClock in [true, false]) {
     testWidgets('青岛双应用卡片详情按 CU 进出站时刻配对：出站时刻 $withExitClock', (tester) async {
