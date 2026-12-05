@@ -33,6 +33,93 @@ void main() {
       expect(restored.recordCount, 3);
     });
 
+    test('澳门通旧余额恢复时换算一次，重新保存后仍为澳门分', () {
+      for (final (raw, expected) in [
+        (755, 6550),
+        (0, -1000),
+        (0x80000000, null),
+      ]) {
+        final old = {
+          'appId': 'macau',
+          'confirmed': true,
+          'balanceFen': raw,
+          'payload': {
+            'kind': 'read_result',
+            'profiles': ['macau'],
+            'currencyCode': 'MOP',
+            'balanceFen': raw,
+          },
+        };
+        final restored = ApplicationEvidence.tryParse(old)!;
+        final roundTrip = ApplicationEvidence.tryParse(restored.toJson())!;
+        for (final app in [restored, roundTrip]) {
+          expect(app.balanceFen, expected);
+          expect((app.payload! as ReadResult).info.observedBalance, expected);
+          if (expected == 6550) {
+            expect(applicationObservationText(app), contains('余额 MOP 65.50'));
+          }
+        }
+      }
+    });
+
+    test('澳门通旧应用证据从原文恢复流水，丢弃空槽并保留未知金额', () {
+      final raw = [
+        0,
+        21,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0x90,
+        0x77,
+        0x10,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0x20,
+        0x25,
+        0x10,
+        2,
+        0x10,
+        0x58,
+        0x12,
+      ];
+      final rows = [
+        for (final (i, body) in [raw, List.filled(23, 0)].indexed)
+          {
+            'label': '澳门通交易记录',
+            'recordNumber': i + 1,
+            'fileSelector': 0xC4,
+            'rawBody': body,
+            'timestamp': 0,
+            'balanceDelta': 0,
+          },
+      ];
+      final restored = ApplicationEvidence.tryParse({
+        'appId': 'macau',
+        'confirmed': true,
+        'recordCount': 2,
+        'payload': {
+          'kind': 'read_result',
+          'profiles': ['macau'],
+          'records': rows,
+        },
+      })!;
+      expect(restored.recordCount, 1);
+      expect(restored.records.single.statusCode, 21);
+      final row = (restored.payloadSummary()!['records'] as List).single as Map;
+      expect(row['balanceDelta'], isNull);
+      expect(row['cityCode'], isNull);
+      expect(
+        row['timestamp'],
+        DateTime.utc(2025, 10, 2, 2, 58, 12).millisecondsSinceEpoch,
+      );
+    });
+
     test('拒绝与失败证据保留原因和传输失败类型', () {
       final rejected = ApplicationEvidence.rejected(
         'macau',

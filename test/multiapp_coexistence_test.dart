@@ -1,5 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
+import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
+import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
+import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.dart';
@@ -29,7 +32,7 @@ void main() {
     final confirmed = result.applications.where((a) => a.confirmed);
     expect(confirmed.map((a) => a.appId), containsAll(['tu', 'cu', 'macau']));
     expect(confirmed.singleWhere((a) => a.appId == 'cu').balanceFen, 500);
-    expect(confirmed.singleWhere((a) => a.appId == 'macau').balanceFen, 165);
+    expect(confirmed.singleWhere((a) => a.appId == 'macau').balanceFen, 650);
     expect(result.parsedCard.info.balanceFen, 10000);
     _expectNoBankCommands(link);
   });
@@ -235,6 +238,7 @@ void main() {
     final card = result.parsedCard;
     expect(card.parserId, CardParserIds.tunion);
     expect(card.dualApplication, isFalse, reason: '澳门通不冒充 CU 双应用');
+    expect(card.selectedAidHex, _ChipLink._tuAid);
     expect(card.localCard, isNull);
 
     ApplicationEvidence app(String id) =>
@@ -244,9 +248,27 @@ void main() {
     final macau = app('macau');
     expect(macau.state, ApplicationProbeState.readSucceeded);
     expect(macau.confirmed, isTrue);
-    expect(macau.balanceFen, 165);
+    expect(macau.balanceFen, 650);
     expect(macau.recordCount, 1);
     expect(link.macauSelects, 1);
+    final outcome = TransitReadOutcome(card, applications: result.applications);
+    final ledger = captureParserRecords(outcome).singleWhere(
+      (record) =>
+          record['parserId'] == 'macau' &&
+          record['fieldCategory'] == 'localRecords',
+    );
+    expect((ledger['fields'] as Map)['sequence'], 23);
+    final frames = captureResponseFields(outcome, [
+      for (final aid in ['B0C4C3C5CDA8C7AEB0FC', _ChipLink._tuAid])
+        {
+          'index': 1,
+          'selectedApplication': aid,
+          'command': [0, 0xB2, 1, 0xC4, 0x17],
+          'response': _ChipLink._ok(_macauRecord),
+        },
+    ]).toList();
+    expect(frames.first['parserId'], 'macau');
+    expect(frames.last['state'], 'unparsed');
   });
 
   test('CU with a bank application only reads CU', () async {
@@ -402,7 +424,7 @@ class _ChipLink {
     }
     if (selected == 'macau') {
       if (apdu[1] == 0x5C) return _ok('000000A5');
-      if (hex == '00B201C400') return _ok(_macauRecord);
+      if (hex == '00B201C417') return _ok(_macauRecord);
       return [0x6A, 0x83];
     }
     return [0x6A, 0x82];

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import '../../transport/transport_failure.dart';
 
 import '../local/local_card_models.dart';
+import '../local/cards/macau_pass_card.dart';
 
 /// Capture the local wallet's own identity, observations and records. The
 /// raw application number stays separate from its human-facing number.
@@ -10,6 +11,7 @@ Map<String, dynamic> captureLocalApplication(ReadResult wallet) {
   final info = wallet.info;
   return {
     'kind': 'read_result',
+    if (info.isMacauPass) 'macauVersion': 2,
     'isLocalCard': info.isLocalCard,
     'profiles': [
       if (info.isSuzhou) 'suzhou',
@@ -36,7 +38,11 @@ Map<String, dynamic> captureLocalApplication(ReadResult wallet) {
     if (wallet.extras.slots.isNotEmpty)
       'observations': captureLocalObservations(wallet.extras.slots),
     'records': [
-      for (final record in wallet.records) captureLocalRecord(record),
+      for (final record in wallet.records)
+        if (info.isMacauPass)
+          captureMacauPassRecord(record)
+        else
+          captureLocalRecord(record),
     ],
   };
 }
@@ -53,6 +59,40 @@ Object? _freezeSlots(Object? value) => switch (value) {
   List values => [for (final v in values) _freezeSlots(v)],
   _ => value,
 };
+
+Map<String, dynamic> captureMacauPassRecord(ApduRecord record) => {
+  'profile': 'macau',
+  'label': record.label,
+  'recordNumber': record.recordNumber,
+  'fileSelector': record.fileSelector,
+  'statusCode': record.statusCode,
+  'posType': record.posType,
+  'terminalHex': record.terminalHex,
+  'balanceDelta': MacauPassCard.amountMinor(record),
+  'timestamp': record.timestamp.millisecondsSinceEpoch == 0
+      ? null
+      : record.timestamp.millisecondsSinceEpoch,
+  'utc': true,
+  'rawBody': ?record.rawBody?.toList(),
+};
+
+// Recompute old Macau captures from the file, including the card-local clock.
+ApduRecord? restoreMacauPassApplicationRecord(Map row) {
+  final slot = row['recordNumber'];
+  if (slot is! int || slot <= 0 || row['fileSelector'] != 0xC4) return null;
+  final body = macauPassRecordBody(row);
+  return body == null ? null : MacauPassCard.decodeRecord(body, slot);
+}
+
+List<int>? macauPassRecordBody(Map row) {
+  final body = row['rawBody'] ?? row['response'];
+  if (body is! List ||
+      body.length != 23 ||
+      !body.every((byte) => byte is int && byte >= 0 && byte <= 255)) {
+    return null;
+  }
+  return body.cast<int>();
+}
 
 Map<String, dynamic> captureLocalRecord(ApduRecord record) => {
   'directory': ?record.directory,
@@ -101,7 +141,7 @@ ReadResult? restoreLocalApplication(
   if (data['displayCardNumber'] case final String n) info.displayCardNumber = n;
   if (data['currencyCode'] case final String c) info.currencyCode = c;
   if (data['issuerCode'] case final String c) info.issuerCode = c;
-  if (data['balanceFen'] case final int n) info.balance = n;
+
   if (data['remainingTrips'] case final int n) info.remainingTrips = n;
   if (data['expiryDate'] case final String d) {
     info.expiryDate = DateTime.tryParse(d);
@@ -131,6 +171,12 @@ ReadResult? restoreLocalApplication(
       ..isWHCTC = profiles.contains('wuhan')
       ..isYCT = profiles.contains('yangcheng');
   }
+  if (data['balanceFen'] case final int stored) {
+    final minor = info.isMacauPass
+        ? MacauPassCard.capturedBalanceMinor(stored, data['macauVersion'])
+        : stored;
+    if (minor != null) info.balance = minor;
+  }
   return ReadResult(
     info: info,
     extras: extras,
@@ -138,7 +184,11 @@ ReadResult? restoreLocalApplication(
     transportFailure: transportFailure,
     records: [
       if (data['records'] case final List rows)
-        for (final row in rows.whereType<Map>()) restoreApplicationRecord(row),
+        for (final row in rows.whereType<Map>())
+          if (info.isMacauPass)
+            ?restoreMacauPassApplicationRecord(row)
+          else
+            restoreApplicationRecord(row),
     ],
   );
 }

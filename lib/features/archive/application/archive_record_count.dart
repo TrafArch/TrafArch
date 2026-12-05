@@ -9,6 +9,7 @@ import 'amusement_ic_archive_projection.dart';
 import 'archive_history.dart';
 import 'archive_records_json.dart';
 import 'cu_archive_projection.dart';
+import 'macau_pass_archive_record.dart';
 import 'suica_archive_projection.dart';
 
 /// Counts the same complete, deduplicated rows that the archive can export.
@@ -50,11 +51,7 @@ class ArchiveRecordCount {
           latestTransactionCount: history.card?.transactionCount,
         );
       }
-      rows =
-          projectArchiveRecords([history]).length +
-          history.localCardRecords
-              .where((record) => record.cardType == 'macauPass')
-              .length;
+      rows = projectArchiveRecords([history]).length;
     } on FormatException {
       return ArchiveRecordCount.unavailable(
         latestTransactionCount: history.card?.transactionCount,
@@ -65,6 +62,19 @@ class ArchiveRecordCount {
       );
     }
     final latest = history.card?.transactionCount;
+    // An old Macau capture may have counted initialized slots. Only complete
+    // file evidence or an explicitly observed empty file establishes zero.
+    if (rows == 0 &&
+        history.card?.cardType == CardTypes.macauPass &&
+        history.batches.isNotEmpty) {
+      final observed = history.batches.every(
+        (batch) => macauPassHistoryObserved(batch.decoded.snapshot),
+      );
+      return ArchiveRecordCount._(
+        savedRecordCount: observed ? 0 : null,
+        latestTransactionCount: latest,
+      );
+    }
     // A fully observed Suica history can now project to zero after removing
     // initialized slots from old captures. Its stale positive scalar must not
     // restore those slots as transactions. Observation-only captures still

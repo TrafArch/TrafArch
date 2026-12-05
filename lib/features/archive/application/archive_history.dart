@@ -12,8 +12,10 @@ import '../data/app_database.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
 import '../domain/archive_balance.dart';
+import '../domain/card_types.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../domain/captured_transaction_balance.dart';
+import 'macau_pass_archive_record.dart';
 
 enum ArchiveRecordKind { transaction, rail, bus, process }
 
@@ -212,6 +214,9 @@ class ArchiveHistoryResult {
   /// read may carry a different/unknown wallet context and must not relabel it.
   String? get balanceText {
     final saved = card;
+    if (saved != null && saved.cardType == CardTypes.macauPass) {
+      return archivedMacauBalanceText(saved, balanceSource?.snapshot);
+    }
     if (balanceInterpretation case final interpretation?) {
       return interpretation.accountBalanceText;
     }
@@ -403,20 +408,36 @@ class ArchiveHistory {
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
-      void add(String section, Map<String, dynamic> fields) {
+      void add(
+        String section,
+        Map<String, dynamic> fields, {
+        Object? walletNumber,
+      }) {
+        if (section == 'macauPass') {
+          final restored = restoreMacauPassRecord(fields);
+          if (restored == null) return;
+          fields = restored;
+          if (walletNumber is String && walletNumber.isNotEmpty) {
+            fields['walletCardNumber'] = walletNumber;
+          }
+        }
         final raw = fields['rawBody'];
-        final key = jsonEncode(
-          _canonical({
-            'type': section,
-            'profile': ?fields['profile'],
-            'directory': ?fields['directory'],
-            if (fields['directory'] != null)
-              'fileSelector': fields['fileSelector'],
-            'recordNumber': fields['recordNumber'],
-            'rawBody': raw,
-            if (raw == null) 'timestamp': fields['timestamp'],
-          }),
-        );
+        // The Macau file rotates physical slots. Its complete raw body keeps the
+        // on-card sequence, timestamp, terminal and evidence for other fields.
+        final key = section == 'macauPass'
+            ? jsonEncode([section, fields['walletCardNumber'], raw])
+            : jsonEncode(
+                _canonical({
+                  'type': section,
+                  'profile': ?fields['profile'],
+                  'directory': ?fields['directory'],
+                  if (fields['directory'] != null)
+                    'fileSelector': fields['fileSelector'],
+                  'recordNumber': fields['recordNumber'],
+                  'rawBody': raw,
+                  if (raw == null) 'timestamp': fields['timestamp'],
+                }),
+              );
         unique.putIfAbsent(
           key,
           () => LocalCardHistoryRecord(
@@ -445,7 +466,6 @@ class ArchiveHistory {
                   primaryLabel == '深圳通',
             'wuhan' => primaryLabel == '武汉通',
             'df1001' || 'beijing' => primaryLabel == '北京互通卡',
-            'macau' => snapshot.extensions['macauPass'] is Map,
             _ => false,
           }) {
             continue;
@@ -458,10 +478,14 @@ class ArchiveHistory {
           }
           projected.add(id);
           for (final row in (payload['records'] as List).whereType<Map>()) {
-            if (id == 'macau' &&
-                row['label'] == '澳门通交易记录' &&
-                row['recordNumber'] != 0) {
-              add('macauPass', Map<String, dynamic>.from(row));
+            if (id == 'macau') {
+              if (row['label'] == '澳门通交易记录') {
+                add(
+                  'macauPass',
+                  Map<String, dynamic>.from(row),
+                  walletNumber: payload['cardNumber'] ?? app['cardNumber'],
+                );
+              }
             } else if (row['type'] == 2) {
               add('localCardTrips', {
                 ...Map<String, dynamic>.from(row),
@@ -506,7 +530,7 @@ class ArchiveHistory {
                 fields['profile'] = 'wuhan';
             }
           }
-          add(section, fields);
+          add(section, fields, walletNumber: payload['cardNumber']);
         }
       }
     }

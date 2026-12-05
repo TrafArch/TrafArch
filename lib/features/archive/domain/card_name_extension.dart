@@ -46,6 +46,12 @@ extension SavedCardDisplayName on SavedCard {
 
   /// 余额快照展示文本（如「¥ 2.00」/「HK$ 2.00」）；未读到余额时为 null。
   String? get balanceText {
+    if (cardType == CardTypes.macauPass) {
+      return archivedMacauBalanceText(
+        this,
+        retainedBalanceSnapshot(this, sessionSnapshot),
+      );
+    }
     final interpretation = capturedBalanceInterpretation(this, sessionSnapshot);
     if (interpretation != null) return interpretation.accountBalanceText;
     if (isOctopusArchiveCard(this)) return unknownHistoricalOctopusBalance;

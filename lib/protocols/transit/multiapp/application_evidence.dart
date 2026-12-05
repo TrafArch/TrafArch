@@ -1,5 +1,6 @@
 import '../local/local_card_models.dart';
 import '../local/local_hex.dart';
+import '../local/cards/macau_pass_card.dart';
 import '../city_union/city_union_models.dart';
 import 'local_application_capture.dart';
 import '../tunion/tunion_cash_log.dart';
@@ -150,6 +151,7 @@ class ApplicationEvidence {
     final summary = payloadSummary();
     return {
       'appId': appId,
+      if (appId == 'macau') 'macauVersion': 2,
       'displayName': _capturedDisplayName,
       'state': state.name,
       'probed': probed,
@@ -159,7 +161,13 @@ class ApplicationEvidence {
       if (balanceFen != null) 'balanceFen': balanceFen,
       if (recordCount != 0) 'recordCount': recordCount,
       if (summary == null && records.isNotEmpty)
-        'records': [for (final record in records) captureLocalRecord(record)],
+        'records': [
+          for (final record in records)
+            if (appId == 'macau')
+              captureMacauPassRecord(record)
+            else
+              captureLocalRecord(record),
+        ],
       if (observations.isNotEmpty) 'observations': observations,
       if (notes.isNotEmpty) 'notes': notes,
       if (readError != null) 'readError': '$readError',
@@ -307,6 +315,25 @@ class ApplicationEvidence {
         transportFailure: transportFailure,
       );
     }
+    final macau = json['appId'] == 'macau';
+    final rows = payload is ReadResult
+        ? payload.records
+        : <ApduRecord>[
+            if (json['records'] case final List rawRows)
+              for (final row in rawRows.whereType<Map>())
+                if (macau)
+                  ?restoreMacauPassApplicationRecord(row)
+                else
+                  restoreApplicationRecord(row),
+          ];
+    final stored = json['balanceFen'];
+    final minor = macau && payload is ReadResult && payload.info.isMacauPass
+        ? payload.info.observedBalance
+        : stored is! int
+        ? null
+        : macau
+        ? MacauPassCard.capturedBalanceMinor(stored, json['macauVersion'])
+        : stored;
     return ApplicationEvidence(
       appId: json['appId']?.toString() ?? '',
       displayName: json['displayName']?.toString() ?? '',
@@ -315,18 +342,16 @@ class ApplicationEvidence {
       confirmed: json['confirmed'] == true,
       readSucceeded: json['readSucceeded'] == true,
       cardNumber: json['cardNumber']?.toString(),
-      balanceFen: json['balanceFen'] is int ? json['balanceFen'] as int : null,
-      recordCount: json['recordCount'] is int ? json['recordCount'] as int : 0,
+      balanceFen: minor,
+      recordCount: macau && (payload is ReadResult || json['records'] is List)
+          ? rows.length
+          : json['recordCount'] is int
+          ? json['recordCount'] as int
+          : 0,
       readError: json['readError']?.toString(),
       transportFailure: transportFailure,
       payload: payload,
-      records: payload is ReadResult
-          ? payload.records
-          : [
-              if (json['records'] case final List rows)
-                for (final row in rows.whereType<Map>())
-                  restoreApplicationRecord(row),
-            ],
+      records: rows,
       observations: {
         if (observations is Map)
           for (final entry in observations.entries)

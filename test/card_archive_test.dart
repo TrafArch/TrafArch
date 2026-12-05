@@ -167,6 +167,38 @@ void main() {
     });
   });
 
+  test('澳门通旧档案的原始余额和新档案的澳门分按来源分别展示', () {
+    for (final (version, stored, expected) in [
+      (null, 755, 'MOP 65.50'),
+      (2, 6550, 'MOP 65.50'),
+      (null, 0x80000000, '余额未知'),
+      (null, 0, 'MOP -10.00'),
+    ]) {
+      final snap = CardSessionSnapshot(
+        context: const ArchiveContext(
+          currencyCode: 'MOP',
+          minorUnitDigits: 2,
+          observedFields: {'balanceFen': true},
+        ),
+        extensions: {
+          'observations': {'balanceFen': stored, 'currencyCode': 'MOP'},
+          'macauPass': {
+            'balance': stored,
+            'currencyCode': 'MOP',
+            'version': ?version,
+          },
+        },
+      );
+      final card = _savedCard(
+        cardType: CardTypes.macauPass,
+        balanceFen: stored,
+        currencyCode: 'MOP',
+        sessionDataJson: snap.encode(),
+      );
+      expect(card.balanceText, expected);
+    }
+  });
+
   test('澳门通以已确认钱包卡号生成稳定档案身份', () {
     final localInfo = CardInfo()
       ..isMacauPass = true

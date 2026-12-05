@@ -14,6 +14,7 @@ import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import 'card_records_export.dart';
 import 'cu_archive_projection.dart';
+import 'macau_pass_archive_record.dart';
 import 'suica_archive_capture.dart';
 import 'amusement_ic_archive_capture.dart';
 import 'octopus_archive_capture.dart';
@@ -118,6 +119,9 @@ class ArchiveController extends OwnedNotifier {
       // identities keep the integer but cannot acquire a currency from metadata.
       final currency = separateObservation
           ? balance?.observedCurrency
+          : parsed.localCard?.info.isMacauPass == true &&
+                parsed.parserId == CardParserIds.localCard
+          ? 'MOP'
           : view.cardCurrency.code;
       final packages = <String, dynamic>{
         for (final e in view.knowledge.packageVersions.entries)
@@ -163,14 +167,25 @@ class ArchiveController extends OwnedNotifier {
           }
         }
       }
+      final localWallet = parsed.localCard;
+      final macauRecords = localWallet != null && localWallet.info.isMacauPass
+          ? [
+              for (final record in localWallet.records)
+                if (record.label == '澳门通交易记录' &&
+                    record.recordNumber > 0 &&
+                    record.rawBody != null)
+                  captureMacauPassRecord(record),
+            ]
+          : null;
+      final macauHistoryObserved =
+          macauRecords != null &&
+          (macauRecords.isNotEmpty ||
+              macauPassRecordsReadWithoutError(localWallet!.extras.slots));
       final transactionsObserved =
           parsed.transactionFileObserved ||
           parsed.transactions.isNotEmpty ||
           (parsed.localCard?.trips.isNotEmpty ?? false) ||
-          (parsed.localCard?.info.isMacauPass == true &&
-              parsed.localCard!.records.any(
-                (record) => record.label == '澳门通交易记录',
-              )) ||
+          macauHistoryObserved ||
           (parsed.parserId == CardParserIds.cityUnion &&
               view.cityUnionTransactions.isNotEmpty);
       final processPositions = buildProcessJourneyPositions(
@@ -181,13 +196,15 @@ class ArchiveController extends OwnedNotifier {
         applicationId: parsed.selectedAidHex,
         currencyCode: currency,
         minorUnitDigits: 2,
-        timeZoneOffsetMinutes: null,
+        timeZoneOffsetMinutes: macauRecords == null ? null : 480,
         extensions: {
           'captureDeviceOffsetMinutes': readAt.timeZoneOffset.inMinutes,
           'displayCardType': identity.identity.cardType,
           if (separateObservation) 'balanceInterpretation': balance!.toJson(),
         },
-        clockBasis: 'device-local-card-time-unverified',
+        clockBasis: macauRecords == null
+            ? 'device-local-card-time-unverified'
+            : 'Asia/Macau',
         referencePackages: Map.unmodifiable(packages),
         observedFields: {
           'cardNumber': identity.cardNumber != null,
@@ -239,24 +256,14 @@ class ArchiveController extends OwnedNotifier {
                   },
               ],
             },
-          if (parsed.localCard?.info.isMacauPass == true)
+          if (macauRecords != null)
             'macauPass': {
-              'cardNumber': parsed.localCard!.info.cardNumber,
-              'balance': parsed.localCard!.info.observedBalance,
-              'currencyCode': parsed.localCard!.info.currencyCode,
-              'records': [
-                for (final record in parsed.localCard!.records.where(
-                  (record) => record.label == '澳门通交易记录',
-                ))
-                  {
-                    'recordNumber': record.recordNumber,
-                    'fileSelector': record.fileSelector,
-                    'timestamp': record.timestamp.millisecondsSinceEpoch,
-                    'rawBody': record.rawBody == null
-                        ? null
-                        : List<int>.of(record.rawBody!),
-                  },
-              ],
+              'version': 2,
+              'cardNumber': localWallet!.info.cardNumber,
+              'balance': localWallet.info.observedBalance,
+              'currencyCode': localWallet.info.currencyCode,
+              'historyObserved': macauHistoryObserved,
+              'records': macauRecords,
             },
           // 通用地方卡（武汉通 / 北京互通卡 / 深圳通本地 / 苏州苏薪·计次 /
           // 天府通，parserId=localCard）：保存解析出的行程流水，历史详情与
@@ -424,10 +431,8 @@ class ArchiveController extends OwnedNotifier {
         balanceFen: observedBalanceFen,
         currencyCode: currency,
         transactionCount: transactionsObserved
-            ? (parsed.localCard?.info.isMacauPass == true
-                  ? parsed.localCard!.records
-                        .where((r) => r.label == '澳门通交易记录')
-                        .length
+            ? (macauRecords != null
+                  ? macauRecords.length
                   : parsed.parserId == CardParserIds.lingnanTong
                   ? parsed.localCard!.trips.length
                   : parsed.parserId == CardParserIds.lingnanTunion ||

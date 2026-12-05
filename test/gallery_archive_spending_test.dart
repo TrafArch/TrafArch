@@ -37,6 +37,53 @@ void main() {
     expect(ranged.dailyAverage, 125);
   });
 
+  test('澳门通已知消费按 MOP 统计，凌晨交易归澳门当地日期', () {
+    final fields = {
+      'recordNumber': 1,
+      'fileSelector': 0xC4,
+      'rawBody': [
+        0,
+        21,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0x90,
+        6,
+        0x10,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0x20,
+        0x25,
+        0x10,
+        2,
+        0,
+        0x58,
+        0x12,
+      ],
+    };
+    final history = ArchiveHistoryResult(
+      card: null,
+      localCardRecords: [
+        LocalCardHistoryRecord(
+          cardType: 'macauPass',
+          fields: fields,
+          batchId: 'sample',
+        ),
+      ],
+    );
+    final spending = projectGalleryArchiveSpending(history);
+    expect(spending.total, 4000);
+    expect(spending.format(spending.total), r'MOP$40.00');
+    expect(spending.daily, {DateTime.utc(2025, 10, 2): 4000});
+    expect(spending.rideCount, 0);
+  });
+
   test('totals do not mix independently captured currencies', () {
     final mixed = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
