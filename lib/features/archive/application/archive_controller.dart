@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show Value;
 
 import '../../../protocols/transit/card_parser.dart';
+import '../../../protocols/transit/multiapp/local_application_capture.dart';
 import '../../../protocols/octopus/octopus_balance.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
@@ -273,35 +274,41 @@ class ArchiveController extends OwnedNotifier {
           // 天府通，parserId=localCard）：保存解析出的行程流水，历史详情与
           // 恢复现场经同一票据式行程卡展示；澳门通 / BMAC 保留专属扩展。
           if (parsed.parserId == CardParserIds.localCard &&
-              parsed.localCard != null &&
-              !parsed.localCard!.info.isMacauPass)
+              localWallet != null &&
+              !localWallet.info.isMacauPass)
             'localCardTrips': {
-              'cardKindLabel': parsed.localCard!.info.cardKindLabel,
+              'cardKindLabel': localWallet.info.cardKindLabel,
+              if (localWallet.info.isTFT &&
+                  localWallet.info.cardNumber.isNotEmpty)
+                'cardNumber': localWallet.info.cardNumber,
               'version': 1,
               'records': [
-                for (final record in parsed.localCard!.trips)
-                  {
-                    if (parsed.localCard!.info.isSZT) 'profile': 'shenzhen',
-                    'recordNumber': record.recordNumber,
-                    'fileSelector': record.fileSelector,
-                    'statusCode': record.statusCode,
-                    'posType': record.posType,
-                    'timestamp': record.timestamp.millisecondsSinceEpoch,
-                    'balanceDelta': record.balanceDelta,
-                    'cityCode': record.cityCode,
-                    'isMetro': record.isMetro,
-                    'isBus': record.isBus,
-                    'isFerry': record.isFerry,
-                    'isOtherA': record.isOtherA,
-                    'isOtherB': record.isOtherB,
-                    'terminalHex': record.terminalHex,
-                    'label': record.label,
-                    // 原始字节：rawBody 缺失时回退 response（武汉通 /
-                    // TripRecordReader 行程仅写入 response）。
-                    'rawBody': (record.rawBody ?? record.response) == null
-                        ? null
-                        : List<int>.of(record.rawBody ?? record.response!),
-                  },
+                for (final record in localWallet.trips)
+                  if (localWallet.info.isTFT)
+                    captureLocalRecord(record)
+                  else
+                    {
+                      if (localWallet.info.isSZT) 'profile': 'shenzhen',
+                      'recordNumber': record.recordNumber,
+                      'fileSelector': record.fileSelector,
+                      'statusCode': record.statusCode,
+                      'posType': record.posType,
+                      'timestamp': record.timestamp.millisecondsSinceEpoch,
+                      'balanceDelta': record.balanceDelta,
+                      'cityCode': record.cityCode,
+                      'isMetro': record.isMetro,
+                      'isBus': record.isBus,
+                      'isFerry': record.isFerry,
+                      'isOtherA': record.isOtherA,
+                      'isOtherB': record.isOtherB,
+                      'terminalHex': record.terminalHex,
+                      'label': record.label,
+                      // 原始字节：rawBody 缺失时回退 response（武汉通 /
+                      // TripRecordReader 行程仅写入 response）。
+                      'rawBody': (record.rawBody ?? record.response) == null
+                          ? null
+                          : List<int>.of(record.rawBody ?? record.response!),
+                    },
               ],
             },
           if (parsed.parserId == CardParserIds.shenzhenTunion &&

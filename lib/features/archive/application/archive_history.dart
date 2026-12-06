@@ -462,20 +462,37 @@ class ArchiveHistory {
         final raw = fields['rawBody'];
         // The Macau file rotates physical slots. Its complete raw body keeps the
         // on-card sequence, timestamp, terminal and evidence for other fields.
-        final key = section == 'macauPass'
-            ? jsonEncode([section, fields['walletCardNumber'], raw])
-            : jsonEncode(
-                _canonical({
-                  'type': section,
-                  'profile': ?fields['profile'],
-                  'directory': ?fields['directory'],
-                  if (fields['directory'] != null)
-                    'fileSelector': fields['fileSelector'],
-                  'recordNumber': fields['recordNumber'],
-                  'rawBody': raw,
-                  if (raw == null) 'timestamp': fields['timestamp'],
-                }),
-              );
+        final tft = fields['profile'] == 'tft';
+        final directory = fields['directory'];
+        final String key;
+        if (section == 'macauPass') {
+          key = jsonEncode([section, fields['walletCardNumber'], raw]);
+        } else if (tft &&
+            walletNumber is String &&
+            walletNumber.isNotEmpty &&
+            (directory == 'TFT' || directory == '1002') &&
+            raw is List &&
+            raw.length == 23 &&
+            raw.every((b) => b is int && b >= 0 && b <= 255)) {
+          // Keep the sequence in the full body, even for otherwise identical
+          // purchases in the same second. A physical slot can move on reread.
+          key = jsonEncode(['tft', walletNumber, directory, raw]);
+        } else {
+          key = jsonEncode(
+            _canonical({
+              'type': section,
+              'profile': ?fields['profile'],
+              'directory': ?directory,
+              if (directory != null || tft)
+                'fileSelector': fields['fileSelector'],
+              if (tft) 'walletCardNumber': walletNumber,
+              if (tft && directory == null) 'tripDelta': ?fields['tripDelta'],
+              'recordNumber': fields['recordNumber'],
+              'rawBody': raw,
+              if (raw == null) 'timestamp': fields['timestamp'],
+            }),
+          );
+        }
         unique.putIfAbsent(
           key,
           () => LocalCardHistoryRecord(
@@ -528,7 +545,7 @@ class ArchiveHistory {
               add('localCardTrips', {
                 ...Map<String, dynamic>.from(row),
                 'profile': id,
-              });
+              }, walletNumber: payload['cardNumber'] ?? app['cardNumber']);
             }
           }
         }
@@ -566,6 +583,8 @@ class ArchiveHistory {
                 fields['profile'] = 'shenzhen';
               case '武汉通':
                 fields['profile'] = 'wuhan';
+              case '天府通':
+                fields['profile'] = 'tft';
             }
           }
           add(section, fields, walletNumber: payload['cardNumber']);

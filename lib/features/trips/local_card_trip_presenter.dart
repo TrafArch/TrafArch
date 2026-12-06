@@ -98,6 +98,14 @@ String localTripKindLabel(
   ApduRecord record, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
+  if (profile == LocalTripProfile.tft) {
+    final credit = record.posType == 0x02 || record.posType == 0x12;
+    if (record.tripDelta case final int count) {
+      if (credit || count > 0) return '充次';
+      return count < 0 ? '扣次' : '交易';
+    }
+    if (credit) return '充值';
+  }
   if (profile == LocalTripProfile.macau) {
     return switch (record.posType) {
       0x02 => '充值',
@@ -134,7 +142,22 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       profile == LocalTripProfile.tft;
   final kindLabel = localTripKindLabel(record, profile: profile);
   final isRecharge = kindLabel == '充值' && record.tripDelta == null;
+  final tft = profile == LocalTripProfile.tft;
+  final carrier = tft ? record.terminalCarrier : null;
+  final terminalType = switch (carrier) {
+    13 => '快速公交（BRT）',
+    1 => '公共汽电车',
+    2 => '轨道交通',
+    _ => null,
+  };
+  final station = terminalType == null ? null : record.terminalStation;
   final mode = switch (source) {
+    LocalTripSourceFilter.tft when !isRecharge && kindLabel != '充次' =>
+      switch (carrier) {
+        13 || 1 => TripModeFilter.bus,
+        2 => TripModeFilter.rail,
+        _ => TripModeFilter.other,
+      },
     LocalTripSourceFilter.metro when record.balanceDelta <= 0 =>
       TripModeFilter.rail,
     LocalTripSourceFilter.bus when record.balanceDelta <= 0 =>
@@ -159,7 +182,8 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
                 : ''}$symbol'
             '${(amountFen.abs() / 100).toStringAsFixed(2)}';
   final time = _recordTime(
-    macau && record.timestamp.millisecondsSinceEpoch != 0
+    (macau || (profile == LocalTripProfile.tft && record.timestamp.isUtc)) &&
+            record.timestamp.millisecondsSinceEpoch != 0
         ? record.timestamp.toUtc().add(const Duration(hours: 8))
         : record.timestamp,
     secondsKnown: profile != LocalTripProfile.lingnan,
@@ -176,6 +200,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
         ? '充值'
         : [
             if (titlePrefix != null && titlePrefix.isNotEmpty) titlePrefix,
+            if (mode != TripModeFilter.other) ?terminalType,
             kindLabel,
             ?countText,
             if (macau)
@@ -187,10 +212,10 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
     amountText: amountText,
     isConsume: macau ? kindLabel == '消费' : record.balanceDelta < 0,
     isRecharge: isRecharge,
-    subText: null,
+    subText: station ?? (tft && mode != TripModeFilter.other ? '站点未记录' : null),
     category: switch (mode) {
       TripModeFilter.rail => '轨道交通',
-      TripModeFilter.bus => '公共汽电车',
+      TripModeFilter.bus => terminalType ?? '公共汽电车',
       TripModeFilter.other => null,
     },
     rawHex: rawHex,
@@ -217,7 +242,10 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
         ),
       if (record.terminalHex != null && record.terminalHex!.isNotEmpty)
         ('终端 HEX', record.terminalHex!),
-      if (record.cityCode > 0) ('城市代码', record.cityCode.toString()),
+      if (terminalType != null) ('终端类型', terminalType),
+      if (station != null) ('站点', station),
+      if (record.cityCode > 0 && (!tft || terminalType != null))
+        ('城市代码', record.cityCode.toString()),
       ('来源文件', record.label ?? localTripSourceLabels[source]!),
       if (cityName != null && cityName.isNotEmpty) ('城市', cityName),
     ],
@@ -233,6 +261,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       mode: mode,
       role: JourneyEventRole.unknown,
       endpoint: JourneyEndpoint(
+        station: station,
         time:
             profile == LocalTripProfile.lingnan ||
                 record.timestamp.millisecondsSinceEpoch == 0
@@ -302,6 +331,12 @@ ApduRecord? restoreLocalTripRecord(
     ..isOtherB = fields['isOtherB'] == true
     ..terminalHex = fields['terminalHex'] is String
         ? fields['terminalHex'] as String
+        : null
+    ..terminalCarrier = fields['terminalCarrier'] is int
+        ? fields['terminalCarrier'] as int
+        : null
+    ..terminalStation = fields['terminalStation'] is String
+        ? fields['terminalStation'] as String
         : null
     ..label = fields['label'] is String ? fields['label'] as String : null;
   record.timestamp = DateTime.fromMillisecondsSinceEpoch(

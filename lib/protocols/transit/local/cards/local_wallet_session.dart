@@ -105,6 +105,16 @@ class LocalWalletSession {
 
   Future<void> readTransactions(TripFile file) async {
     final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+    // Each auxiliary file may mirror more than one purchase with identical
+    // amount, terminal and second. Match prior entries once per file, keeping
+    // the monetary and ride-count directories independent.
+    final priorTftEntries = [
+      if (info.isTFT)
+        for (final record in records)
+          if (record.directory == directory && record.identity != null)
+            LocalHex.bytesToHex(record.identity!),
+    ];
+    final seenBodies = <String>{};
     for (var number = 1; number <= 31; number++) {
       final data = await read(
         [0, 0xB2, number, file.p2, 0x17],
@@ -120,7 +130,14 @@ class LocalWalletSession {
         number,
         directory: directory,
       );
-      if (record != null) records.add(record);
+      if (record == null) continue;
+      if (info.isTFT) {
+        if (!seenBodies.add(LocalHex.bytesToHex(data))) continue;
+        if (priorTftEntries.remove(LocalHex.bytesToHex(record.identity!))) {
+          continue;
+        }
+      }
+      records.add(record);
     }
   }
 }

@@ -46,7 +46,7 @@ class TUnionCodec {
   }
 
   /// 7 字节 BCD 时间戳（YYYYMMDDhhmmss）转 DateTime，非法时返回 null。
-  static DateTime? parseBcdDateTime(List<int> bytes) {
+  static DateTime? parseBcdDateTime(List<int> bytes, {int? utcOffsetMinutes}) {
     if (bytes.length < 7 || !bytes.every(isBcdByte)) return null;
     final year = bcdToInt(bytes.sublist(0, 2));
     final month = bcdToInt(bytes.sublist(2, 3));
@@ -65,15 +65,22 @@ class TUnionCodec {
         second > 59) {
       return null;
     }
-    final time = DateTime(year, month, day, hour, minute, second);
-    return time.year == year &&
-            time.month == month &&
-            time.day == day &&
-            time.hour == hour &&
-            time.minute == minute &&
-            time.second == second
+    // A card with a known offset must also validate its civil clock outside
+    // the device time zone (including the device's daylight-saving gaps).
+    final time = utcOffsetMinutes == null
+        ? DateTime(year, month, day, hour, minute, second)
+        : DateTime.utc(year, month, day, hour, minute, second);
+    if (time.year != year ||
+        time.month != month ||
+        time.day != day ||
+        time.hour != hour ||
+        time.minute != minute ||
+        time.second != second) {
+      return null;
+    }
+    return utcOffsetMinutes == null
         ? time
-        : null;
+        : time.subtract(Duration(minutes: utcOffsetMinutes));
   }
 
   /// 大端无符号整数（最多 4 字节），超界自动截断。

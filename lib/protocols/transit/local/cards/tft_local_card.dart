@@ -18,7 +18,9 @@ class TftLocalCard implements LocalWalletReader {
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     final r = await _apdu(CardAid.tft, 'SELECT TFT', records: records);
     if (r == null) return false;
-    info.isTFT = true;
+    info
+      ..isTFT = true
+      ..timezoneOffsetMinutes = 8 * 60;
     return true;
   }
 

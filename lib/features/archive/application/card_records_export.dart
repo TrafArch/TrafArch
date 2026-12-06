@@ -177,22 +177,31 @@ String buildArchiveHistoryExport(
           currencySymbol: '¥',
           profile: profile,
         );
+        final tft = profile == local_presenter.LocalTripProfile.tft;
+        final count = tft ? trip.tripDelta : null;
+        final change = count == null
+            ? presentation.info.amountText ?? '金额未知'
+            : '次数变化 ${count > 0 ? '+' : ''}$count 次';
         buffer
           ..writeln('  · ${presentation.info.title}')
           ..writeln(
             '    ${presentation.info.timeText ?? '时间未知'}'
-            ' | ${presentation.info.amountText ?? '金额未知'}',
+            ' | $change',
           )
           ..writeln(
             '    来源：${record.batchId}（本地卡 ${presentation.info.sourceLabel}）',
           );
-        if (profile == local_presenter.LocalTripProfile.macau) {
+        if (profile == local_presenter.LocalTripProfile.macau || tft) {
           for (final field in presentation.info.fields) {
             if (const {
               '文件记录号',
               '卡内交易序号',
               '交易类型码',
               '终端 HEX',
+              '目录',
+              '终端类型',
+              '站点',
+              '城市代码',
             }.contains(field.$1)) {
               buffer.writeln('    ${field.$1}：${field.$2}');
             }

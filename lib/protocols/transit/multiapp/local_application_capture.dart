@@ -114,6 +114,8 @@ Map<String, dynamic> captureLocalRecord(ApduRecord record) => {
   if (record.timestamp.isUtc) 'utc': true,
   'cityCode': record.cityCode,
   'terminalHex': ?record.terminalHex,
+  'terminalCarrier': ?record.terminalCarrier,
+  'terminalStation': ?record.terminalStation,
   if (record.isMetro) 'isMetro': true,
   if (record.isBus) 'isBus': true,
   if (record.isFerry) 'isFerry': true,
@@ -211,6 +213,10 @@ ApduRecord restoreApplicationRecord(Map row) {
     ..tripDelta = row['tripDelta'] is int ? row['tripDelta'] as int : null
     ..cityCode = number('cityCode')
     ..terminalHex = text('terminalHex')
+    ..terminalCarrier = row['terminalCarrier'] is int
+        ? row['terminalCarrier'] as int
+        : null
+    ..terminalStation = text('terminalStation')
     ..isMetro = row['isMetro'] == true
     ..isBus = row['isBus'] == true
     ..isFerry = row['isFerry'] == true

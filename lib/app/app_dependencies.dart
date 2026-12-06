@@ -8,6 +8,7 @@ import 'app_info.dart';
 import '../features/updates/update_service.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
 import '../features/transit_analysis/cu_transaction_analysis.dart';
+import '../features/transit_analysis/tft_terminal_analysis.dart';
 import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
 import '../protocols/transit/card_parser.dart';
@@ -395,6 +396,9 @@ class AppDependencies extends OwnedNotifier {
     // SELECT/READ APDUs or requires an active card to remain in the field.
     await Future.wait([references.initialize(), settings.initialize()]);
     if (!isCurrent()) return;
+    if (result case TransitReadOutcome(:final applications)) {
+      identifyTftTerminals(applications, references.knowledge?.tuLookup);
+    }
     final view = ScanPresentation(
       result,
       references.knowledge ?? KnowledgeBase.empty(),

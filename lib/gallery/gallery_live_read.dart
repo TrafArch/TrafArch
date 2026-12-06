@@ -1616,13 +1616,27 @@ List<GalleryRecord> _galleryRecords(
       currencySymbol: '¥',
       profile: profile,
     );
-    records.add(
-      _recordFromPresentation(
+    final tft = profile == LocalTripProfile.tft;
+    records.add({
+      ..._recordFromPresentation(
         entry,
         infos: [entry.info],
-        event: profile == LocalTripProfile.macau ? null : entry.journeyEvent,
+        // TFT supplies one terminal with no entry/exit role. Its display
+        // clock carries the Chengdu civil date for grouping at midnight.
+        event: tft || profile == LocalTripProfile.macau
+            ? null
+            : entry.journeyEvent,
       ),
-    );
+      if (tft && entry.mode != TripModeFilter.other) ...{
+        'mode': entry.info.category,
+        'entryLine': '', // The terminal identifies the mode, not a route.
+      },
+      if (tft && trip.terminalCarrier != null && trip.cityCode == 6100)
+        'city': '成都',
+      if (tft)
+        if (trip.tripDelta case final int count)
+          'amount': '${count > 0 ? '+' : ''}$count 次',
+    });
   }
   _appendTuReaderRecords(records, history.importedRecords);
   final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
