@@ -38,6 +38,47 @@ void main() {
   });
   tearDown(() => referenceDatabase.close());
 
+  test('北京九龙山到丰台站的1A和1E只展示一段五元行程', () async {
+    // Only the reported journey is replayed. Omit the identity and unrelated
+    // trips, keeping the original 1E slots and the decoded 1A fields.
+    const rail =
+        '27017D0000000000000000000000021000100001011000FFFFFFFF01011000FFFFFFFF'
+        '10007513090014651000751309001667100075131F14652B100075131F166705'
+        '2026112321564420261123224640000003200E100000000000000218000001F4'
+        '0000000000000000000000000000000000000000000000000000000000';
+    const exit =
+        '0400003001690009060110004300380000000001F40000021820261123224640'
+        '100001011000FFFFFFFF000000000000';
+    const entry =
+        '030000300149000504010E004100360000000000000000021820261123215644'
+        '100001011000FFFFFFFF000000000000';
+    final card = await _readSample(
+      transactions: const [],
+      applications: const [rail],
+      cycles: [...List.filled(8, '00' * 48), exit, entry],
+    );
+    final journeys = _projectCard(
+      card,
+      stations,
+      AnalysisEngine(knowledge).analyze(card),
+    );
+
+    expect(journeys, hasLength(1));
+    final journey = journeys.single;
+    expect(journey.state, JourneyState.completed);
+    expect(journey.start?.time, DateTime(2026, 11, 23, 21, 56, 44));
+    expect(journey.start?.line, '14号线');
+    expect(journey.start?.station, '九龙山');
+    expect(journey.end?.time, DateTime(2026, 11, 23, 22, 46, 40));
+    expect(journey.end?.line, '16号线');
+    expect(journey.end?.station, '丰台站');
+    expect(journey.amountText, '-¥5.00');
+    expect(
+      journey.events.map((event) => event.payload.rawHex?.replaceAll(' ', '')),
+      unorderedEquals([rail, rail, entry, exit]),
+    );
+  });
+
   test('北京十笔交易窗口边界的独立1E进站与交易出站合成完整行程', () async {
     final replay = await _projectReplay(stations, knowledge);
     final related = replay.journeys
@@ -164,6 +205,23 @@ Future<({ParsedCard card, List<JourneyPresentation<TripEntryInfo>> journeys})>
 _projectReplay(StationCodeTable stations, KnowledgeBase knowledge) async {
   final card = await _readSample();
   final analysis = AnalysisEngine(knowledge).analyze(card);
+  final cycleRecords = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+  expect(card.transactions, hasLength(10));
+  expect(cycleRecords.where((r) => r.trip != null), hasLength(30));
+  expect(card.transactions.last.sequence, 0x21);
+  expect(
+    cycleRecords.map((r) => r.recordNumber),
+    List.generate(30, (i) => i + 1),
+  );
+  expect(analysis.trips.last.balanceAfterFen, 13850);
+  return (card: card, journeys: _projectCard(card, stations, analysis));
+}
+
+List<JourneyPresentation<TripEntryInfo>> _projectCard(
+  ParsedCard card,
+  StationCodeTable stations,
+  CardAnalysisResult analysis,
+) {
   final records = card.transitProcessRecords;
   final rails = [for (final record in records) ?record.railTransit];
   final buses = [for (final record in records) ?record.busTransit];
@@ -174,16 +232,6 @@ _projectReplay(StationCodeTable stations, KnowledgeBase knowledge) async {
     buses: buses,
     processTrips: cycles,
   );
-  expect(card.transactions, hasLength(10));
-  expect(cycles, hasLength(30));
-  expect(card.transactions.last.sequence, 0x21);
-  expect(
-    records
-        .where((record) => record.sfi == 0x1E)
-        .map((record) => record.recordNumber),
-    List.generate(30, (index) => index + 1),
-  );
-  expect(analysis.trips.last.balanceAfterFen, 13850);
   final display = _display(stations);
   final evidence = buildLiveJourneyEvidence(
     stream: stream,
@@ -191,20 +239,17 @@ _projectReplay(StationCodeTable stations, KnowledgeBase knowledge) async {
     rails: rails,
     buses: buses,
   );
-  return (
-    card: card,
-    journeys: projectJourneys([
-      for (final group in groupTripsByDate(stream))
-        for (final entry in group.entries)
-          describeJourneyEvent(
-            entry,
-            display,
-            describeTripEntry(entry, display, remote: false),
-            applicationRecordId: evidence[entry]?.applicationRecordId,
-            processPositions: evidence[entry]?.processPositions ?? const {},
-          ),
-    ]),
-  );
+  return projectJourneys([
+    for (final group in groupTripsByDate(stream))
+      for (final entry in group.entries)
+        describeJourneyEvent(
+          entry,
+          display,
+          describeTripEntry(entry, display, remote: false),
+          applicationRecordId: evidence[entry]?.applicationRecordId,
+          processPositions: evidence[entry]?.processPositions ?? const {},
+        ),
+  ]);
 }
 
 TripPresentationContext _display(StationCodeTable stations) =>
@@ -235,7 +280,11 @@ TripPresentationContext _display(StationCodeTable stations) =>
               ),
     );
 
-Future<ParsedCard> _readSample() async {
+Future<ParsedCard> _readSample({
+  List<String> transactions = _transactions,
+  List<String> applications = _applications,
+  List<String> cycles = _cycles,
+}) async {
   final public = List.filled(30, 0)
     ..setRange(10, 20, [0x03, 0x10, 0, 0, 0, 0, 0, 0, 0, 1]);
   final unit = CommonUnitTu(
@@ -248,9 +297,9 @@ Future<ParsedCard> _readSample() async {
         if (command[1] == 0x5C) return [0, 0, 0x2E, 0x4A, 0x90, 0];
         if (command[1] == 0xB2) {
           final rows = switch (command[3]) {
-            0xC4 => _transactions,
-            0xD4 => _applications,
-            0xF4 => _cycles,
+            0xC4 => transactions,
+            0xD4 => applications,
+            0xF4 => cycles,
             _ => const <String>[],
           };
           final number = command[2];

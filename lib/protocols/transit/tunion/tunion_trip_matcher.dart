@@ -59,7 +59,8 @@ bool matchesTunionJourneySide({
           : const {0x02, 0x04}.contains(cycle.journeyTypeCode)) &&
       (amountFen == null || amountFen == cycle.amountFen);
   if (!sameSide) return false;
-  if (terminal == normalize(cycle.terminalId)) return true;
+  final cycleTerminal = normalize(cycle.terminalId);
+  if (terminal == cycleTerminal) return true;
 
   // Beijing writes BCD line/station ordinals in its 1A station and terminal,
   // but binary ordinals and a different terminal namespace in 1E. This
@@ -74,7 +75,7 @@ bool matchesTunionJourneySide({
       amountFen == null ||
       !RegExp(r'^100075130900\d{4}$').hasMatch(station) ||
       !RegExp(r'^100075131F\d{4}[0-9A-F]{2}$').hasMatch(terminal) ||
-      !RegExp(r'^00003000[0-9A-F]{8}$').hasMatch(normalize(cycle.terminalId)) ||
+      !RegExp(r'^[0-9A-F]{16}$').hasMatch(cycleTerminal) ||
       terminal.substring(10, 14) != station.substring(12) ||
       !RegExp(r'^[0-9A-F]{14}$').hasMatch(field) ||
       !RegExp(r'^[0-9A-F]{16}$').hasMatch(agency) ||
@@ -82,7 +83,14 @@ bool matchesTunionJourneySide({
       agency != normalize(cycle.acquirerId)) {
     return false;
   }
-  final line = int.parse(station.substring(12, 14));
+  final lineBcd = station.substring(12, 14);
+  // Alongside the original 00003000 prefix, Beijing gates encode the line
+  // as 0000300 + two BCD digits + 9 (e.g. 0000300149 for line 14).
+  if (!cycleTerminal.startsWith('00003000') &&
+      !cycleTerminal.startsWith('0000300${lineBcd}9')) {
+    return false;
+  }
+  final line = int.parse(lineBcd);
   final stop = int.parse(station.substring(14));
   return line > 0 &&
       stop > 0 &&
