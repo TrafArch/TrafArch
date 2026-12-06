@@ -264,6 +264,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
         profile: profile,
       );
       final macau = profile == LocalTripProfile.macau;
+      final tft = profile == LocalTripProfile.tft;
+      final utc8 = macau || (tft && trip.timestamp.isUtc);
       final kind = localTripKindLabel(trip, profile: profile);
       final time = presentation.info.timeText;
       final amount = macau
@@ -271,13 +273,18 @@ List<Map<String, dynamic>> projectArchiveRecords(
           : trip.tripDelta ?? trip.balanceDelta;
       result.add({
         ..._base(card),
-        'record_type': macau && kind == '交易'
-            ? '$kind（0x${trip.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}）'
-            : kind,
+        'record_type': switch (profile) {
+          LocalTripProfile.macau when kind == '交易' =>
+            '$kind（0x${trip.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}）',
+          LocalTripProfile.tft when presentation.info.category != null =>
+            '${presentation.info.category} · $kind',
+          _ => kind,
+        },
         'source': presentation.info.sourceLabel,
-        'time': macau && time != null ? '$time+08:00' : time,
+        'time': utc8 && time != null ? '$time+08:00' : time,
         'time_basis': switch (profile) {
-          LocalTripProfile.macau => time == null ? 'unknown' : 'UTC+08:00',
+          _ when utc8 => time == null ? 'unknown' : 'UTC+08:00',
+          LocalTripProfile.tft when time == null => 'unknown',
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },
@@ -290,6 +297,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
             ? 'CNY'
             : null,
         'terminal': trip.terminalHex,
+        if (tft && trip.terminalCarrier != null) ...{
+          'station': presentation.journeyEvent?.endpoint.station,
+          if (trip.cityCode == 6100) 'city': '6100',
+        },
       });
     }
     for (final record in projectSuicaArchive(history).records) {

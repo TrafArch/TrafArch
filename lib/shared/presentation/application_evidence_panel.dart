@@ -47,15 +47,28 @@ List<String> applicationObservationText(ApplicationEvidence application) {
       '统计日期 ${date.split('T').first}',
       if (slots?['suxin.statsCount'] case final int count) '统计次数 $count 次',
     ],
-    if (slots?['tft.statsMonth'] case final int month) '统计月份 $month',
-    if (slots?['tft.statsCount'] case final int count) '统计次数 $count 次',
-    if (slots?['tft.statsAmountFen'] case final int amount) '统计金额 $amount 分',
+    if (slots?['tft.statsMonth'] case final int month) ...[
+      '${month ~/ 100}年${month % 100}月成都地铁优惠累计',
+      if (slots?['tft.statsCount'] case final int count) '使用次数 $count 次',
+      if (slots?['tft.statsAmountFen'] case final int amount)
+        '使用金额 ${const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2).formatAmount(amount)}',
+    ],
     if (slots?['tft.monthlyCounts'] case final Map counts)
-      for (final e in counts.entries) '${e.key} · ${e.value} 次',
+      ..._tftMonthlyTripBalances(counts),
     if (application.recordCount > 0) '${application.recordCount} 条记录',
     if (application.state == ApplicationProbeState.confirmed) '尚未读到应用数据',
     if (application.state == ApplicationProbeState.selectRejected) '选择被拒绝',
   ];
+}
+
+Iterable<String> _tftMonthlyTripBalances(Map counts) sync* {
+  final months = counts.keys.whereType<String>().toList()
+    ..sort((a, b) => b.compareTo(a));
+  for (final month in months) {
+    if (counts[month] case final int remaining) {
+      yield '$month 次卡剩余 $remaining 次（当月有效）';
+    }
+  }
 }
 
 /// 逐应用探测状态的中文标签（实时专家页与恢复现场共用）。

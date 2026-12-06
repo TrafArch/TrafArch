@@ -13,6 +13,8 @@ import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowle
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/home/presentation/result_labels.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
@@ -23,6 +25,38 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/shared/presentation/application_evidence_panel.dart';
 
 void main() {
+  test('天府通在实时和恢复现场分别展示地铁月累计和按月有效的次卡余额', () {
+    final extras = CardExtras()
+      ..slots.addAll({
+        'tft.statsMonth': 202611,
+        'tft.statsCount': 18,
+        'tft.statsAmountFen': 905,
+        'tft.monthlyCounts': {'2026-11': 0, '2026-12': 7},
+      });
+    final app = ApplicationEvidence.succeeded(
+      'tft',
+      '天府通',
+      payload: ReadResult(
+        info: CardInfo()..isTFT = true,
+        records: const [],
+        extras: extras,
+      ),
+    );
+    final restored = ApplicationEvidence.tryParse(
+      jsonDecode(jsonEncode(app.toJson())),
+    )!;
+    for (final evidence in [app, restored]) {
+      expect(applicationObservationText(evidence), [
+        '余额未知',
+        '2026年11月成都地铁优惠累计',
+        '使用次数 18 次',
+        '使用金额 ¥ 9.05',
+        '2026-12 次卡剩余 7 次（当月有效）',
+        '2026-11 次卡剩余 0 次（当月有效）',
+      ]);
+    }
+  });
+
   test('恢复苏州市民卡优惠次数时使用卡内年月，并保留旧统计口径', () {
     List<String> restoredDetails(Map<String, Object?> slots) {
       final wallet = ReadResult(
@@ -252,9 +286,18 @@ void main() {
     expect(frozen.toJson()['displayName'], '苏州·苏薪卡');
   });
 
-  test('苏州市民卡新旧档案名称均还原钱包流水，双份投影只显示一条', () {
-    const row = {'type': 2, 'recordNumber': 1, 'timestamp': 0};
-    for (final name in ['苏州·苏薪卡', '苏州市民卡']) {
+  test('苏州市民卡和天府通旧档案还原钱包流水，双份投影只显示一条', () {
+    const row = {
+      'type': 2,
+      'recordNumber': 1,
+      'fileSelector': 0xC4,
+      'timestamp': 0,
+    };
+    for (final (name, appId, expectedProfile, source) in [
+      ('苏州·苏薪卡', 'suzhou_suxin', LocalTripProfile.suxin, '苏州市民卡流水'),
+      ('苏州市民卡', 'suzhou_suxin', LocalTripProfile.suxin, '苏州市民卡流水'),
+      ('天府通', 'tft', LocalTripProfile.tft, '天府通流水'),
+    ]) {
       for (final hasEvidence in [false, true]) {
         final snapshot = CardSessionSnapshot(
           extensions: {
@@ -265,7 +308,7 @@ void main() {
             if (hasEvidence)
               'applicationEvidence': [
                 {
-                  'appId': 'suzhou_suxin',
+                  'appId': appId,
                   'confirmed': true,
                   'payload': {
                     'kind': 'read_result',
@@ -277,7 +320,7 @@ void main() {
         );
         final records = ArchiveHistory.projectLocalCardRecords([
           ArchiveBatchEvidence(
-            id: 'suzhou',
+            id: appId,
             readAt: 0,
             storedParseVersion: 1,
             origin: 'nfc',
@@ -288,13 +331,14 @@ void main() {
         ]);
         final fields = records.single.fields;
         final profile = localTripProfileOf(fields);
-        expect(profile, LocalTripProfile.suxin);
+        expect(profile, expectedProfile);
         final trip = describeLocalTrip(
           restoreLocalTripRecord(fields)!,
           profile: profile,
           currencySymbol: '¥',
         );
-        expect(trip.info.sourceLabel, '苏州市民卡流水');
+        expect(trip.info.sourceLabel, source);
+        expect(trip.mode, TripModeFilter.other);
       }
     }
   });
@@ -353,5 +397,75 @@ void main() {
     expect(trip.info.fields, contains(('次数变化', '-1 次')));
     expect(trip.mode, TripModeFilter.other);
     expect(trip.info.sourceLabel, contains('天府通'));
+  });
+
+  test('天府通终端可作为充值地点，只有乘车交易进入交通方式筛选', () {
+    final time = DateTime.utc(2026, 11, 24, 16, 1, 23).millisecondsSinceEpoch;
+    Map<String, dynamic> fields(Map<String, Object> values) => {
+      'profile': 'tft',
+      'recordNumber': 1,
+      'timestamp': time,
+      'utc': true,
+      'terminalCarrier': 13,
+      'terminalStation': '府南新区',
+      'cityCode': 6100,
+      ...values,
+    };
+    final rows = [
+      fields({'tripDelta': -1, 'posType': 9}),
+      fields({'tripDelta': 10, 'posType': 2}),
+      fields({'balanceDelta': 100, 'posType': 0x12}),
+      {'profile': 'tft', 'recordNumber': 2, 'timestamp': 0, 'cityCode': 1122},
+    ];
+    final history = ArchiveHistoryResult(
+      card: const SavedCard(
+        id: 'tft',
+        cardFingerprint: 'local_card::tft',
+        cardType: 'local_card',
+        identificationSource: 'parser_only',
+        createdAt: 0,
+        updatedAt: 0,
+      ),
+      localCardRecords: [
+        for (final row in rows)
+          LocalCardHistoryRecord(
+            cardType: 'localCardTrips',
+            fields: row,
+            batchId: 'read',
+          ),
+      ],
+    );
+    final trips = [
+      for (final row in rows)
+        describeLocalTrip(
+          restoreLocalTripRecord(row, profile: LocalTripProfile.tft)!,
+          profile: LocalTripProfile.tft,
+          currencySymbol: '¥',
+        ),
+    ];
+    expect(trips.map((t) => t.mode), [
+      TripModeFilter.bus,
+      TripModeFilter.other,
+      TripModeFilter.other,
+      TripModeFilter.other,
+    ]);
+    expect(trips.first.journeyEvent?.endpoint.station, '府南新区');
+    expect(trips[1].info.title, contains('充次'));
+    expect(trips.last.info.fields.any((f) => f.$1 == '城市代码'), isFalse);
+    final json = projectArchiveRecords([history]);
+    expect(json.first['amount_unit'], '次');
+    expect(json.first['amount_raw'], '-1');
+    expect(json.first['currency'], isNull);
+    expect(json.first['time'], '2026-11-25 00:01:23+08:00');
+    expect(json.first['time_basis'], 'UTC+08:00');
+    expect(json.first['station'], '府南新区');
+    expect(json.first['entry_station'], isNull);
+    expect(json[1]['record_type'], '充次');
+    expect(json[2]['record_type'], '充值');
+    expect(json.last['city'], isNull);
+    final exported = buildArchiveHistoryExport([history]);
+    expect(exported, contains('快速公交（BRT）'));
+    expect(exported, contains('府南新区'));
+    expect(exported, contains('次数变化 -1 次'));
   });
 }

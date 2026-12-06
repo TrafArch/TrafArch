@@ -42,6 +42,9 @@ class ApduRecord {
   int statusCode = 0;
   int posType = 0;
   String? terminalHex;
+  /// Offline terminal identification captured after the NFC session.
+  int? terminalCarrier;
+  String? terminalStation;
   List<int>? identity;
   bool isTransfer = false;
 }

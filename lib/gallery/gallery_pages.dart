@@ -685,7 +685,12 @@ extension _GalleryPages on _GalleryViewState {
                           ),
                         ),
                         _text(
-                          facility?.modeLabel ?? (rail ? '轨道交通' : '公交'),
+                          facility?.modeLabel ??
+                              (trip['mode'] == '快速公交（BRT）'
+                                  ? '快速公交（BRT）'
+                                  : rail
+                                  ? '轨道交通'
+                                  : '公交'),
                           role: GalleryJourneyTypography.mode,
                         ),
                         if (city.isNotEmpty) ...[
