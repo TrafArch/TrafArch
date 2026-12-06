@@ -3,6 +3,7 @@ import '../../../protocols/transit/city_union/city_union_reader.dart';
 import '../../../protocols/transit/local/apdu_exchange.dart';
 import '../../../protocols/transit/local/local_card_models.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
+import '../../../protocols/transit/tunion/tunion_cash_log.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../../protocols/transport/transport_failure.dart';
 
@@ -20,9 +21,14 @@ class TransitWalletRead {
 }
 
 class TuCuWalletScanResult {
-  const TuCuWalletScanResult(this.tu, this.cu);
+  const TuCuWalletScanResult({
+    required this.cu,
+    required this.cash,
+    required this.tu,
+  });
   final TransitWalletRead tu;
   final TransitWalletRead cu;
+  final ApplicationEvidence cash;
 }
 
 class TuCuWalletScan {
@@ -34,27 +40,64 @@ class TuCuWalletScan {
   Future<TuCuWalletScanResult> read() async {
     final tu = _WalletAttempt('tu', CommonUnitTu.moduleName);
     final cu = _WalletAttempt('cu', CommonUnitCu.moduleName);
-    final tuReader = CommonUnitTu(apdu);
     final cuReader = CommonUnitCu(apdu);
-
-    Future<void> readCu(ParsedCard? tuPrefix) async {
-      onStage?.call(cu.name);
-      cu.probed = true;
-      try {
-        cu.confirmed = await cuReader.select(cu.info, cu.records);
-        if (cu.confirmed) {
-          await cuReader.read(
-            cu.info,
-            cu.records,
-            readBalance: true,
-            tuWallet: tuPrefix,
-          );
-        }
-      } on Exception catch (error) {
-        cu.error = error;
+    onStage?.call(cu.name);
+    cu.probed = true;
+    try {
+      cu.confirmed = await cuReader.select(cu.info, cu.records);
+      if (cu.confirmed) {
+        await cuReader.readSelectedWallet(readBalance: true);
       }
-      cu.observations.addAll(cuReader.observations);
-      final parsed = cuReader.parsedCard;
+    } on Exception catch (error) {
+      cu.error = error;
+    }
+
+    const cashName = '交通联合电子现金';
+    var cash = const ApplicationEvidence(
+      appId: 'tuCash',
+      displayName: cashName,
+    );
+    if (cu.failure?.stopsSession != true) {
+      onStage?.call('交通联合电子现金（消费日志）');
+      final log = await TUnionCashLogReader(apdu).read();
+      cash = log.confirmed
+          ? ApplicationEvidence.succeeded(
+              'tuCash',
+              cashName,
+              recordCount: log.records.length,
+              readError: log.issue,
+              transportFailure: log.transportFailure,
+              payload: log,
+            )
+          : log.transportFailure != null
+          ? ApplicationEvidence.failed(
+              'tuCash',
+              cashName,
+              readError: log.issue,
+              transportFailure: log.transportFailure,
+            )
+          : ApplicationEvidence.rejected('tuCash', cashName);
+      if (cash.transportFailure?.stopsSession != true) {
+        final tuReader = CommonUnitTu(apdu);
+        onStage?.call(tu.name);
+        tu.probed = true;
+        try {
+          tu.confirmed = await tuReader.select(tu.info, tu.records);
+          if (tu.confirmed) await tuReader.read(tu.info, tu.records);
+        } on Exception catch (error) {
+          tu.error = error;
+        }
+        tu.observations.addAll(tuReader.observations);
+        tu.card = tuReader.parsedCard;
+      }
+    }
+
+    if (cu.confirmed) {
+      final parsed = cuReader.resolveWallet(
+        cu.info,
+        cu.records,
+        tuWallet: tu.card,
+      );
       if (parsed != null &&
           (parsed.cityUnionFiles.isNotEmpty ||
               parsed.info.balanceFen != null)) {
@@ -71,38 +114,11 @@ class TuCuWalletScan {
         }
       }
       if (cuReader.stalePublicFile) {
-        cu.notes.add('CU 公共文件仍返回同次 TU 身份，未认领钱包数据');
+        cu.notes.add('CU 公共文件与同次 TU 身份一致，未认领钱包数据');
       }
     }
-
-    onStage?.call(tu.name);
-    tu.probed = true;
-    try {
-      tu.confirmed = await tuReader.select(tu.info, tu.records);
-      if (tu.confirmed) {
-        await tuReader.read(
-          tu.info,
-          tu.records,
-          beforeProcessRecords: (prefix) async {
-            await readCu(prefix);
-            if (cu.failure?.stopsSession == true) {
-              return TuProcessReadAction.stopSession;
-            }
-            onStage?.call(tu.name);
-            return TuProcessReadAction.restoreApplication;
-          },
-        );
-      }
-    } on Exception catch (error) {
-      tu.error = error;
-    }
-    tu.observations.addAll(tuReader.observations);
-    tu.card = tuReader.parsedCard;
-    if (tuReader.processRecordsSkipped) {
-      tu.notes.add('CU 读取终止，TU 过程记录未读取');
-    }
-    if (!cu.probed && tu.failure?.stopsSession != true) await readCu(null);
-    return TuCuWalletScanResult(tu.finish(), cu.finish());
+    cu.observations.addAll(cuReader.observations);
+    return TuCuWalletScanResult(cu: cu.finish(), cash: cash, tu: tu.finish());
   }
 }
 

@@ -51,11 +51,11 @@ void main() {
       ).read();
       expect(scan.tu.evidence.toJson()['observations'], {'SFI 0x15': raw});
       expect(scan.tu.evidence.state, ApplicationProbeState.partial);
-      expect(scan.cu.evidence.state, ApplicationProbeState.notProbed);
+      expect(scan.cu.evidence.state, ApplicationProbeState.selectRejected);
     },
   );
 
-  test('TU purse scan cannot claim an electronic cash AID and CU remains independent', () async {
+  test('CU and electronic cash cannot be claimed by the rejected TU wallet', () async {
     final commands = <String>[];
     final scan = TuCuWalletScan(
       ApduExchange(
@@ -75,7 +75,7 @@ void main() {
       ),
     );
     final read = await scan.read();
-    expect(commands.where((cmd) => cmd.contains('A000000632010106')), isEmpty);
+    expect(commands.where((cmd) => cmd.contains('A000000632010106')), hasLength(1));
     expect(read.tu.evidence.state, ApplicationProbeState.selectRejected);
     expect(read.cu.evidence.balanceFen, 5);
     expect(read.cu.readResult.info.isTU, isFalse);
@@ -83,7 +83,7 @@ void main() {
   });
 
   test(
-    'terminal TU selection failure leaves CU unprobed and has no follow-up I/O',
+    'terminal CU selection failure leaves TU unprobed and has no follow-up I/O',
     () async {
       var sends = 0;
       final result = await TuCuWalletScan(
@@ -98,12 +98,12 @@ void main() {
         ),
       ).read();
       expect(sends, 1);
-      expect(result.tu.evidence.state, ApplicationProbeState.failed);
+      expect(result.cu.evidence.state, ApplicationProbeState.failed);
       expect(
-        result.tu.evidence.transportFailure?.kind,
+        result.cu.evidence.transportFailure?.kind,
         TransportFailureKind.timeout,
       );
-      expect(result.cu.evidence.state, ApplicationProbeState.notProbed);
+      expect(result.tu.evidence.state, ApplicationProbeState.notProbed);
     },
   );
 }

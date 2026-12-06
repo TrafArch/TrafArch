@@ -37,7 +37,7 @@ void main() {
     expect(card.parserId, CardParserIds.tunion);
     expect(
       presentation.applications.where((a) => a.confirmed).map((a) => a.appId),
-      ['tu', 'cu'],
+      ['cu', 'tu'],
     );
     expect(card.transactions.map((t) => t.rawHex), _sampleRows);
     expect(

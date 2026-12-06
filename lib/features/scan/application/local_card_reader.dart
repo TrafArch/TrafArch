@@ -9,7 +9,6 @@ import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/local/trips/trip_dedup.dart';
 import '../../../protocols/transit/local/trips/trip_records.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
-import '../../../protocols/transit/tunion/tunion_cash_log.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transport/transport_failure.dart';
 import 'beijing_df1001_scan.dart';
@@ -50,9 +49,6 @@ typedef IsoDepScan = ({
 const _walletNames = {
   'lingnan_appy': '岭南通资料（PAY.APPY）',
   'lingnan': '岭南通钱包（PAY.TICL）',
-  'tu': '交通联合',
-  'cu': '城市一卡通',
-  'tuCash': '交通联合电子现金',
   'macau': MacauPassCard.moduleName,
   'shenzhen': Shenzhentong.moduleName,
   'wuhan': '武汉通（AP1.WHCTC）',
@@ -61,6 +57,9 @@ const _walletNames = {
   'suzhou_suxin': suzhouCitizenCardName,
   'suzhou_cika': '苏州计次',
   'tft': '天府通',
+  'cu': '城市一卡通',
+  'tuCash': '交通联合电子现金',
+  'tu': '交通联合',
 };
 
 /// One serial pass over known read-only transport applications. Recognition of
@@ -247,37 +246,6 @@ class LocalCardReader {
     );
     callback.onProgress(10);
 
-    TuCuWalletScanResult? standard;
-    if (stopped == null) {
-      standard = await TuCuWalletScan(exchange, onStage: onStage).read();
-      record(standard.tu.evidence);
-      record(standard.cu.evidence);
-      if (stopped == null) {
-        onStage?.call('交通联合电子现金（消费日志）');
-        final log = await TUnionCashLogReader(exchange).read();
-        final name = _walletNames['tuCash']!;
-        record(
-          log.confirmed
-              ? ApplicationEvidence.succeeded(
-                  'tuCash',
-                  name,
-                  recordCount: log.records.length,
-                  readError: log.issue,
-                  transportFailure: log.transportFailure,
-                  payload: log,
-                )
-              : log.transportFailure != null
-              ? ApplicationEvidence.failed(
-                  'tuCash',
-                  name,
-                  readError: log.issue,
-                  transportFailure: log.transportFailure,
-                )
-              : ApplicationEvidence.rejected('tuCash', name),
-        );
-      }
-    }
-    callback.onProgress(55);
     final macau = MacauPassCard(exchange);
     await local('macau', macau.select, macau.readBalanceAndRecords);
     final szt = Shenzhentong(exchange);
@@ -311,7 +279,7 @@ class LocalCardReader {
       onStage?.call(MotBmacScan.name);
       record(await MotBmacScan(exchange).read());
     }
-    callback.onProgress(80);
+    callback.onProgress(40);
     if (stopped == null) {
       for (final ev in await readRegisteredLocalWallets(
         send,
@@ -319,6 +287,14 @@ class LocalCardReader {
       )) {
         record(ev);
       }
+    }
+    callback.onProgress(55);
+    TuCuWalletScanResult? standard;
+    if (stopped == null) {
+      standard = await TuCuWalletScan(exchange, onStage: onStage).read();
+      record(standard.cu.evidence);
+      record(standard.cash);
+      record(standard.tu.evidence);
     }
     final evidence = List<ApplicationEvidence>.unmodifiable([
       for (final entry in _walletNames.entries)
@@ -376,12 +352,11 @@ class LocalCardReader {
             ? standard!.cu.readResult
             : null);
     if (data == null) {
-      final app = apps
-          .where(
-            (a) =>
-                a.confirmed && (a.appId == 'tuCash' || a.appId == 'mot_bmac'),
-          )
-          .firstOrNull;
+      final app =
+          apps.where((a) => a.appId == 'tuCash' && a.confirmed).firstOrNull ??
+          apps
+              .where((a) => a.appId == MotBmacScan.id && a.confirmed)
+              .firstOrNull;
       if (app == null) return null;
       final cash = app.appId == 'tuCash';
       return LocalReadOutcome.transit(

@@ -10,6 +10,7 @@ import '../tunion/tunion_apdu.dart';
 import '../tunion/tunion_models.dart';
 import '../local/apdu_exchange.dart';
 import '../local/local_card_models.dart';
+import '../local/local_hex.dart';
 
 /// 城市一卡通通用单元（CU）：SELECT + CJ/T 331-2016 完整识读（新模块主体）。
 ///
@@ -61,6 +62,8 @@ class CommonUnitCu {
 
   List<int>? _selectedAid;
   bool _fciNamesWallet = false;
+  List<CityUnionFileView>? _capturedFiles;
+  int? _capturedBalance;
 
   /// 已选中的应用 AID；未选择时为 null。
   List<int>? get selectedAid => _selectedAid;
@@ -69,6 +72,7 @@ class CommonUnitCu {
     // 历史发现标记不能证明当前仍选中 CU，必须实际选择应用。
     _selectedAid = null;
     parsedCard = null;
+    _capturedFiles = null;
     observations.clear();
     _fciNamesWallet = false;
     balanceResponses.clear();
@@ -92,85 +96,145 @@ class CommonUnitCu {
     ParsedCard? tuWallet,
   }) async {
     if (_selectedAid == null) return null;
+    try {
+      await readSelectedWallet(readBalance: readBalance, tuWallet: tuWallet);
+    } finally {
+      resolveWallet(info, records, tuWallet: tuWallet);
+    }
+    return parsedCard;
+  }
+
+  /// Capture the selected CU files, including the prefix of an interrupted read.
+  /// [resolveWallet] can then check their ownership once the TU probe finishes.
+  Future<void> readSelectedWallet({
+    bool readBalance = false,
+    ParsedCard? tuWallet,
+  }) async {
+    if (_selectedAid == null) return;
     parsedCard = null;
     stalePublicFile = false;
     balanceResponses.clear();
-    final files = <CityUnionFileView>[];
-    int? balance;
-    try {
-      await _readPublicInfo(files);
-      final public = files.whereType<CjT331PublicInfo>().firstOrNull;
-      // Some cards acknowledge SELECT but continue serving the previous
-      // application's files. Compare the independently observed TU identity.
-      final tu = tuWallet?.info;
-      if (public != null &&
-          tu != null &&
-          tu.issuerId != null &&
-          tu.applicationSerial != null) {
-        final raw = public.rawHex.replaceAll(' ', '');
-        stalePublicFile =
-            raw.startsWith(tu.issuerId!) &&
-            raw.substring(20, 40) == tu.applicationSerial;
-        if (stalePublicFile) {
-          observations['SFI 0x15'] = raw;
-          files.clear();
-          return null;
-        }
-      }
-
-      if (readBalance) balance = await _readBalance();
-      final mirrors = <String, int>{};
-      final independentIdentity =
-          _fciNamesWallet &&
-          public?.issuerCode != null &&
-          public?.industryCode != null &&
-          public?.applicationSerialNumber != null &&
-          !public!.fields.any(
-            (f) => f.key == 'applicationStartDate' && f.hasError,
-          );
-      if (!independentIdentity && tuWallet != null) {
-        for (final record in tuWallet.transactions) {
-          final raw = record.rawHex?.replaceAll(' ', '').toUpperCase();
-          if (raw != null) {
-            mirrors.update(raw, (n) => n + 1, ifAbsent: () => 1);
-          }
-        }
-      }
-      for (final sfi in const [0x18, 0x10, 0x1A, 0x06, 0x19]) {
-        await _readRecords(sfi, files, mirrors);
-      }
-      final debits = files.whereType<CityUnionWalletTransaction>().where(
-        (r) => r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
-      );
-      if (debits.any((r) => r.amountRaw == 0) &&
-          debits.any((r) => r.amountRaw > 0)) {
-        for (final slot in const [3, 7]) {
-          final resp = await _exchange(
-            TUnionApdu.readRecord(0x19, slot, le: 0x20),
-          );
-          if (!_isSuccess(resp)) continue;
-          final data = _stripSw(resp);
-          final tap = QingdaoMetroTap(slot, data);
-          if (tap.clock != null) {
-            files.add(tap);
-          } else if (data.length != 23 && !_isBlankRecord(data)) {
-            files.add(
-              CityUnionRawFileView(
-                sfi: 0x19,
-                recordNumber: slot,
-                raw: data,
-                reason: '第 $slot 槽未确认时间布局',
-              ),
-            );
-          }
-        }
-      }
-      if (public != null) await _readDisplayNumber(public, files);
-      _report(1);
-    } finally {
-      if (!stalePublicFile) _publish(info, records, files, balance: balance);
+    final files = _capturedFiles = <CityUnionFileView>[];
+    _capturedBalance = null;
+    await _readPublicInfo(files);
+    final public = files.whereType<CjT331PublicInfo>().firstOrNull;
+    if (_matchesTuIdentity(public, tuWallet)) return;
+    if (readBalance) _capturedBalance = await _readBalance();
+    for (final sfi in const [0x18, 0x10, 0x1A, 0x06, 0x19]) {
+      await _readRecords(sfi, files);
     }
+    final debits = _resolveMirrors(files, public, tuWallet)
+        .whereType<CityUnionWalletTransaction>()
+        .where(
+          (r) =>
+              r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
+        );
+    if (debits.any((r) => r.amountRaw == 0) &&
+        debits.any((r) => r.amountRaw > 0)) {
+      for (final slot in const [3, 7]) {
+        final resp = await _exchange(
+          TUnionApdu.readRecord(0x19, slot, le: 0x20),
+        );
+        if (!_isSuccess(resp)) continue;
+        final data = _stripSw(resp);
+        final tap = QingdaoMetroTap(slot, data);
+        if (tap.clock != null) {
+          files.add(tap);
+        } else if (data.length != 23 && !_isBlankRecord(data)) {
+          files.add(
+            CityUnionRawFileView(
+              sfi: 0x19,
+              recordNumber: slot,
+              raw: data,
+              reason: '第 $slot 槽未确认时间布局',
+            ),
+          );
+        }
+      }
+    }
+    if (public != null) await _readDisplayNumber(public, files);
+    _report(1);
+  }
+
+  /// Publish one CU capture, using only bytes already read from the card.
+  ParsedCard? resolveWallet(
+    CardInfo info,
+    List<ApduRecord> records, {
+    ParsedCard? tuWallet,
+  }) {
+    final files = _capturedFiles;
+    if (files == null) return parsedCard;
+    _capturedFiles = null;
+    final public = files.whereType<CjT331PublicInfo>().firstOrNull;
+    stalePublicFile = _matchesTuIdentity(public, tuWallet);
+    if (stalePublicFile) {
+      for (final file in files) {
+        final slot = switch (file) {
+          CityUnionRawFileView(:final recordNumber) => recordNumber,
+          CityUnionWalletTransaction(:final recordNumber) => recordNumber,
+          _ => null,
+        };
+        final label = 'SFI ${CityUnionCodec.sfiLabel(file.sfi)}';
+        final key = slot == null ? label : '$label #$slot';
+        final raw = file.rawHex.replaceAll(' ', '');
+        if (observations.containsKey(key) && observations[key] != raw) {
+          observations['$key (${raw.length ~/ 2} B)'] = raw;
+        } else {
+          observations[key] = raw;
+        }
+      }
+      return null;
+    }
+    _publish(
+      info,
+      records,
+      _resolveMirrors(files, public, tuWallet),
+      balance: _capturedBalance,
+    );
     return parsedCard;
+  }
+
+  bool _matchesTuIdentity(CjT331PublicInfo? public, ParsedCard? tuWallet) {
+    final issuer = tuWallet?.info.issuerId;
+    final serial = tuWallet?.info.applicationSerial;
+    if (public == null || issuer == null || serial == null) return false;
+    final raw = public.rawHex.replaceAll(' ', '');
+    return raw.startsWith(issuer) && raw.substring(20, 40) == serial;
+  }
+
+  List<CityUnionFileView> _resolveMirrors(
+    List<CityUnionFileView> files,
+    CjT331PublicInfo? public,
+    ParsedCard? tuWallet,
+  ) {
+    if (tuWallet == null || tuWallet.transactions.isEmpty) return files;
+    final independentIdentity =
+        _fciNamesWallet &&
+        public?.issuerCode != null &&
+        public?.industryCode != null &&
+        public?.applicationSerialNumber != null &&
+        !public!.fields.any(
+          (f) => f.key == 'applicationStartDate' && f.hasError,
+        );
+    if (independentIdentity) return files;
+    final mirrors = <String, int>{};
+    for (final record in tuWallet.transactions) {
+      final raw = record.rawHex?.replaceAll(' ', '').toUpperCase();
+      if (raw != null) mirrors.update(raw, (n) => n + 1, ifAbsent: () => 1);
+    }
+    return files.map((file) {
+      if (file is! CityUnionWalletTransaction || file.sfi != 0x18) return file;
+      final raw = file.rawHex.replaceAll(' ', '');
+      final count = mirrors[raw] ?? 0;
+      if (count == 0) return file;
+      mirrors[raw] = count - 1;
+      return CityUnionRawFileView(
+        sfi: file.sfi,
+        recordNumber: file.recordNumber,
+        raw: LocalHex.hexToBytes(raw),
+        reason: '第 ${file.recordNumber} 槽 · 与同次读取的交通联合 0x18 交易原始字节一致',
+      );
+    }).toList();
   }
 
   void _publish(
@@ -279,11 +343,7 @@ class CommonUnitCu {
   /// 0x1A may hold standard recharge or a consumption channel. 0x19
   /// may hold foreign transactions or 32-byte statistics. A file number
   /// alone provides neither a transaction type nor a debit/credit sign.
-  Future<void> _readRecords(
-    int sfi,
-    List<CityUnionFileView> out,
-    Map<String, int> mirrors,
-  ) async {
+  Future<void> _readRecords(int sfi, List<CityUnionFileView> out) async {
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
       final resp = await _exchange(
@@ -313,13 +373,6 @@ class CommonUnitCu {
         if (verifyWalletFields &&
             !CityUnionFileParser.hasVerifiableWalletFields(record)) {
           reason = '交易日期、时间或金额无法核实';
-        } else if (sfi == 0x18) {
-          final raw = CityUnionCodec.hex(data);
-          final count = mirrors[raw] ?? 0;
-          if (count > 0) {
-            mirrors[raw] = count - 1;
-            reason = '与同次读取的交通联合 0x18 交易原始字节一致';
-          }
         }
       }
       out.add(

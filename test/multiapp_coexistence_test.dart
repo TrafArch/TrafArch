@@ -37,33 +37,54 @@ void main() {
     _expectNoBankCommands(link);
   });
 
-  test('Every registered transit application is physically selected when all reject', () async {
-    final names = <String>{};
-    final scan = await LocalCardReader((command) async {
-      if (command.length >= 5 && command[1] == 0xA4 && command[4] > 0) {
-        names.add(_hex(command.sublist(5, 5 + command[4])));
+  for (final walletsPresent in [false, true]) {
+    test('Every transit application is selected before TU finishes the scan '
+        '(wallets present: $walletsPresent)', () async {
+      final chip = _ChipLink(
+        tuPresent: walletsPresent,
+        cuPresent: walletsPresent,
+        macauPresent: walletsPresent,
+        cashPresent: walletsPresent,
+      );
+      final names = <String>[];
+      final scan = await LocalCardReader((command) async {
+        if (command.length >= 5 && command[1] == 0xA4 && command[4] > 0) {
+          names.add(_hex(command.sublist(5, 5 + command[4])));
+        }
+        return chip.call(command);
+      }).scan();
+      expect(names.toSet(), {
+        '3F00',
+        '5041592E41505059',
+        '5041592E5449434C',
+        _ChipLink._cuAid,
+        'A000000632010106',
+        'B0C4C3C5CDA8C7AEB0FC',
+        '5041592E535A54',
+        '4150312E5748435443',
+        '1001',
+        '91560000144D4F542E424D4143303031',
+        '535558494E2E4444463031',
+        '535A504B5F5A5959',
+        'D156000015B9ABB9B2D3A6D3C3',
+        _ChipLink._tuAid,
+      });
+      final probes = <String>[];
+      for (final name in names.where((name) => name != '3F00')) {
+        if (probes.lastOrNull != name) probes.add(name);
       }
-      return [0x6A, 0x82];
-    }).scan();
-    expect(names, {
-      '3F00',
-      '5041592E41505059',
-      '5041592E5449434C',
-      'A000000632010105',
-      'A00000000386980701',
-      'A000000632010106',
-      'B0C4C3C5CDA8C7AEB0FC',
-      '5041592E535A54',
-      '4150312E5748435443',
-      '1001',
-      '91560000144D4F542E424D4143303031',
-      '535558494E2E4444463031',
-      '535A504B5F5A5959',
-      'D156000015B9ABB9B2D3A6D3C3',
+      expect(probes.sublist(probes.length - 3), [
+        _ChipLink._cuAid,
+        'A000000632010106',
+        _ChipLink._tuAid,
+      ]);
+      expect(probes.where((name) => name == _ChipLink._tuAid), hasLength(1));
+      expect(scan.result != null, walletsPresent);
+      expect(scan.applications.every((a) => a.probed), isTrue);
+      expect(scan.applications.where((a) => a.confirmed).map((a) => a.appId),
+          unorderedEquals(walletsPresent ? ['tu', 'cu', 'tuCash', 'macau'] : []));
     });
-    expect(scan.result, isNull);
-    expect(scan.applications.every((a) => a.probed && !a.confirmed), isTrue);
-  });
+  }
 
   test('Only the bank app is available: transit detection never selects it or its directories', () async {
     final link = _ChipLink(tuPresent: false, bankInPse: true);
@@ -184,12 +205,14 @@ void main() {
         cashFci: '6F148408A000000632010106A508BF0C059F4D020B02',
         interruptCash: true,
       );
-      final result = (await LocalCardReader(link.call).read())!;
-      final cash = result.applications.singleWhere((a) => a.appId == 'tuCash');
+      final scan = await LocalCardReader(link.call).scan();
+      final cash = scan.applications.singleWhere((a) => a.appId == 'tuCash');
       expect(cash.state, ApplicationProbeState.partial);
       expect(cash.transportFailure?.kind, TransportFailureKind.tagLost);
       expect((cash.payload as TUnionCashLog).records.single.amountFen, 180);
-      expect(result.parsedCard.transactions, hasLength(1));
+      expect(scan.result!.parsedCard.parserId, CardParserIds.tunionCash);
+      expect(scan.applications.singleWhere((a) => a.appId == 'tu').state,
+          ApplicationProbeState.notProbed);
       expect(link.commands.last, _secondCashRecord);
       _expectNoBankCommands(link);
     },
@@ -222,11 +245,10 @@ void main() {
     expect(
       link.commands,
       containsAllInOrder([
-        '00A4040008A00000063201010500',
-        '00A4040009A0000000038698070100',
-        '00A4040008A00000063201010500',
-        _cashSelect,
         _ChipLink._macauSelect,
+        '00A4040009A0000000038698070100',
+        _cashSelect,
+        '00A4040008A00000063201010500',
       ]),
     );
   });
