@@ -610,7 +610,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       currencyCode: summary.currencyCode,
       city: summary.city,
       type: summary.type,
-      valid: summary.valid,
+      valid: sameSavedRead && summary.valid == '未知'
+          ? saved.card.valid
+          : summary.valid,
       readAt: summary.readAt,
       count: records.length,
       applications: {
@@ -662,7 +664,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
     final decoded = summary['decoded'];
+    final info = decoded is Map ? decoded['info'] : null;
     final local = decoded is Map ? decoded['localCard'] : null;
+    final primaryWalletExpiry = switch (decoded) {
+      {
+        'parserId': CardParserIds.cityUnion,
+        'cityUnionFiles': final List files,
+      } =>
+        capturedCityUnionExpiryDate(files.whereType<Map>()),
+      {'parserId': final String id, 'localCard': final Map wallet}
+          when CardParserIds.isLocalWalletPrimary(id) =>
+        parseCardExpiryDate(wallet['expiryDate']),
+      _ => null,
+    };
+    final expiryDate =
+        parseCardExpiryDate(info is Map ? info['expireDate'] : null) ??
+        primaryWalletExpiry ??
+        capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
     final countWallet =
         decoded is Map &&
         decoded['parserId'] == CardParserIds.localCard &&
@@ -734,10 +752,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       currencyCode: countWallet ? null : currency ?? saved?.card.currencyCode,
       city: saved?.card.city ?? '未知',
       type: saved?.card.type ?? '交通卡',
-      valid: local is Map && local['expiryDate'] is String
-          ? _LiveCardSummary._validity(
-              DateTime.tryParse(local['expiryDate'] as String),
-            )
+      valid: expiryDate != null
+          ? expertDate(expiryDate)
           : saved?.card.valid ?? '未知',
       readAt: readAt,
       count: records.length,
@@ -1123,9 +1139,7 @@ class _LiveCardSummary {
       currencyCode: currencyCode,
       fingerprint: app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint,
       applications: applications,
-      valid: _validity(
-        parsed?.info.expireDate ?? parsed?.localCard?.info.expiryDate,
-      ),
+      valid: expertDate(parsed?.expiryDate),
     );
   }
 
@@ -1139,11 +1153,6 @@ class _LiveCardSummary {
   final String? fingerprint;
   final List<String> applications;
   final String valid;
-
-  static String _validity(DateTime? date) {
-    if (date == null) return '未知';
-    return '${date.year}-${date.month.toString().padLeft(2, '0')}';
-  }
 }
 
 class _LiveReadCard {
@@ -1241,7 +1250,7 @@ class _LiveArchiveCard {
                 history.latestCapture?.snapshot?.context.currencyCode,
       city: saved.cityName ?? importedCity ?? '未知',
       type: cardTypeLabel(saved.cardType),
-      valid: '未知',
+      valid: expertDate(history.expiryDate),
       readAt: saved.lastReadAt == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(saved.lastReadAt!),

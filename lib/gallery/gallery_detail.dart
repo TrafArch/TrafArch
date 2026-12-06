@@ -308,7 +308,7 @@ extension _GalleryDetail on _GalleryViewState {
           for (final row in <(String, String)>[
             ('发卡地', card.city),
             ('卡种', card.type),
-            ('有效期', card.valid == '—' ? '未知' : '${card.valid}（未记录日）'),
+            ('有效期', card.validityLabel),
             ('当前余额', card.balance(c.includeOverdraft)),
             ('最近读取', card.when),
             ('协议', card.type),

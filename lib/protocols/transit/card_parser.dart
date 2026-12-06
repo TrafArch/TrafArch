@@ -32,6 +32,11 @@ abstract final class CardParserIds {
   /// 地方交通卡（北京 / 羊城通 / 深圳通 / 苏州 / 天府通等城市探测卡种）。
   static const String localCard = 'local_card';
 
+  static bool isLocalWalletPrimary(String? parserId) =>
+      parserId == localCard ||
+      parserId == beijingBmac ||
+      parserId == lingnanTong;
+
   /// 是否属于交通联合（JT/T 978.2）家族，供分析链路与展示层分派。
   static bool isTUnionFamily(String? parserId) =>
       parserId == tunion ||
@@ -95,6 +100,13 @@ class ParsedCard {
   /// 双应用卡上城市一卡通（CU）应用的电子钱包余额（分）；非双应用或未读到
   /// 余额时为 null。与 [info]（交通联合钱包余额）分属两套独立钱包。
   final int? cityUnionBalanceFen;
+
+  /// A TU card can also carry a separate local wallet with its own expiry.
+  DateTime? get expiryDate =>
+      info.expireDate ??
+      (CardParserIds.isLocalWalletPrimary(parserId)
+          ? localCard?.info.expiryDate
+          : null);
 
   /// The general TU and CU summaries follow their own wallet observation,
   /// including null and zero. Older branded summaries support a local balance

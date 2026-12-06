@@ -179,15 +179,15 @@ class CommonUnitCu {
     List<CityUnionFileView> files, {
     required int? balance,
   }) {
+    final expiryDate = _applyToCardInfo(info, files);
     parsedCard = ParsedCard(
       parserId: CardParserIds.cityUnion,
       parserName: moduleName,
-      info: const TUnionCardInfo().withBalance(balance),
+      info: TUnionCardInfo(expireDate: expiryDate, balanceFen: balance),
       transactions: const [],
       cityUnionFiles: List.unmodifiable(files),
       selectedAidHex: CityUnionCodec.hex(walletAid),
     );
-    _applyToCardInfo(info, files);
     if (balance != null) info.balance = balance;
     _appendRecords(info, records, files);
   }
@@ -393,18 +393,25 @@ class CommonUnitCu {
   // ---- 新架构回填（保持不变） ----
 
   /// 0x15 公共应用基本信息 → 新架构卡汇总（缺失字段不猜测、不覆盖）。
-  void _applyToCardInfo(CardInfo info, List<CityUnionFileView> files) {
+  DateTime? _applyToCardInfo(CardInfo info, List<CityUnionFileView> files) {
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
-    if (public == null) return;
+    if (public == null) return null;
     if (public.issuerCode != null) info.issuerCode = public.issuerCode!;
     final serial = public.cityCardNumber;
     if (serial != null && serial.isNotEmpty) info.cardNumber = serial;
     final city = public.displayCityCode ?? 0;
     if (city != 0) info.cityCode = city;
-    info.expiryDate =
-        _dateTimeOf(public.applicationExpiryDate, null) ?? info.expiryDate;
+    // The parser preserves invalid BCD dates as raw digits for diagnostics.
+    final expiry = public.fields
+        .where(
+          (field) => field.key == 'applicationExpiryDate' && !field.hasError,
+        )
+        .firstOrNull;
+    final expiryDate = _dateTimeOf(expiry?.decoded, null);
+    if (expiryDate != null) info.expiryDate = expiryDate;
     info.issueDate =
         _dateTimeOf(public.applicationStartDate, null) ?? info.issueDate;
+    return expiryDate;
   }
 
   /// CU 消费、充值、异地通道 → 新架构流水（type == 2）。

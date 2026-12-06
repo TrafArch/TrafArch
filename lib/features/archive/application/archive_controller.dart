@@ -217,6 +217,10 @@ class ArchiveController extends OwnedNotifier {
         context: context,
         extensions: {
           'captureAttemptId': attemptId,
+          if (parsed.expiryDate case final date?) ...{
+            'cardExpiryDate': date.toIso8601String().split('T').first,
+            'capturedAt': readAt.toUtc().toIso8601String(),
+          },
           if (view.applications.isNotEmpty)
             'applicationEvidence': [
               for (final application in view.applications) application.toJson(),

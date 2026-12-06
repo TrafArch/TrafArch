@@ -87,10 +87,14 @@ class _Replay {
   }
 }
 
-List<_Step> _tu({String serial = _serial, bool metroExit = false}) => [
+List<_Step> _tu({
+  String serial = _serial,
+  String expiry = '20291231',
+  bool metroExit = false,
+}) => [
   _Step(_mf),
   _Step(_tuSelect),
-  _Step('00B0950000', '02002900123456780101${serial}2024010120291231AABB'),
+  _Step('00B0950000', '02002900123456780101${serial}20240101${expiry}AABB'),
   _Step('00B0960000', _hex(List<int>.filled(55, 0)..[0] = 1)),
   _Step('00B0970000', _hex(List<int>.filled(60, 0)..[6] = 0x31)),
   _Step('805C000204', '00002710'),
@@ -186,6 +190,19 @@ void _expectLnt(ReadResult local) {
 }
 
 void main() {
+  test('交通联合主应用缺少有效期时不采用岭南通副钱包日期', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._tu(expiry: '00000000'),
+      ..._remainingWallets(),
+    ]);
+    final result = (await LocalCardReader(replay.call).read())!;
+    final card = result.parsedCard;
+    expect(card.parserId, CardParserIds.lingnanTunion);
+    expect(card.localCard?.info.expiryDate, DateTime.utc(2034, 12, 31));
+    expect(card.expiryDate, isNull);
+    replay.verify();
+  });
   for (final shenzhen in [false, true]) {
     final product = shenzhen ? '深圳通' : '岭南通';
     test('$product双应用逐应用探测区分 TU 地铁出站与地方钱包流水', () async {

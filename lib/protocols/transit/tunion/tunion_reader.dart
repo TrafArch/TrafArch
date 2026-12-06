@@ -256,7 +256,7 @@ class CommonUnitTu {
       if (fci.isNotEmpty) {
         observations['SELECT FCI'] = TUnionCodec.hexBytes(fci)!;
       }
-      _fciDiscretionary = _extractFciDiscretionary(fci);
+      _fciDiscretionary = extractFciDiscretionary(fci);
       return true;
     }
     return false;
@@ -720,7 +720,8 @@ class CommonUnitTu {
     return info;
   }
 
-  static List<int>? _extractFciDiscretionary(List<int> fci) {
+  /// Public information embedded in the selected TU application's FCI.
+  static List<int>? extractFciDiscretionary(List<int> fci) {
     if (fci.isEmpty) return null;
     return _findTlvValue(fci, 0x9F0C) ?? _findTlvValue(fci, 0xBF0C);
   }

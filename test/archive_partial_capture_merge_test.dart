@@ -4,10 +4,47 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 
 void main() {
+  test('部分重读沿用同一应用最近一次已读取的有效期', () {
+    String capture(String aid, [String? expiry, int? observedAt]) =>
+        CardSessionSnapshot(
+          context: ArchiveContext(systemId: 'tunion', applicationId: aid),
+          extensions: {
+            'cardExpiryDate': ?expiry,
+            if (observedAt != null)
+              'capturedAt': DateTime.fromMillisecondsSinceEpoch(
+                observedAt,
+                isUtc: true,
+              ).toIso8601String(),
+          },
+        ).encode();
+    final other = capture('other-wallet', '2040-01-01');
+    final partial = capture('wallet');
+    expect(_history([other, partial]).expiryDate, isNull);
+    expect(
+      _history([
+        capture('wallet', '2029-12-31'),
+        capture('wallet', '2032-03-04'),
+        other,
+        partial,
+      ]).expiryDate,
+      DateTime(2032, 3, 4),
+    );
+    // An equivalent re-read replaces its original batch in place.
+    expect(
+      _history([
+        capture('wallet', '2029-12-31', 3),
+        capture('wallet', '2032-03-04', 2),
+        partial,
+      ]).expiryDate,
+      DateTime(2029, 12, 31),
+    );
+  });
+
   test('哈尔滨重读补足同笔异地地铁的站名，旧流水与新批次共用一个展示条目', () {
     final old = _harbinRecord();
     final current = _harbinRecord(mirror: true);
