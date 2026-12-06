@@ -15,6 +15,7 @@ import '../domain/archive_balance.dart';
 import '../domain/card_types.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../domain/captured_transaction_balance.dart';
+import 'archive_card_expiry.dart';
 import 'macau_pass_archive_record.dart';
 
 enum ArchiveRecordKind { transaction, rail, bus, process }
@@ -130,6 +131,43 @@ class ArchiveHistoryResult {
   });
 
   bool get missing => card == null;
+
+  DateTime? get expiryDate {
+    // Batches include the saved summary and are ordered newest first.
+    final primary =
+        latestCapture?.snapshot ?? batches.firstOrNull?.decoded.snapshot;
+    if (primary == null) return null;
+    final date = capturedCardExpiryDate(primary);
+    if (date != null) return date;
+    final context = primary.context;
+    DateTime? lastDate;
+    int? lastObservedAt;
+    for (final batch in batches) {
+      final snapshot = batch.decoded.snapshot;
+      if (snapshot == null) continue;
+      final candidate = snapshot.context;
+      if (context.applicationId != candidate.applicationId) continue;
+      if (context.applicationId?.isNotEmpty != true &&
+          (context.systemId == null ||
+              context.systemId != candidate.systemId ||
+              context.displayCardType != candidate.displayCardType)) {
+        continue;
+      }
+      final observed = capturedCardExpiryDate(snapshot);
+      if (observed == null) continue;
+      // Equivalent reads replace a batch's payload but keep its original readAt.
+      final capturedAt = snapshot.extensions['capturedAt'];
+      final at = capturedAt is String
+          ? DateTime.tryParse(capturedAt)?.millisecondsSinceEpoch ??
+                batch.readAt
+          : batch.readAt;
+      if (lastObservedAt == null || at > lastObservedAt) {
+        lastObservedAt = at;
+        lastDate = observed;
+      }
+    }
+    return lastDate;
+  }
 
   /// Select by capture identity and observation time, never by equal amounts.
   /// A scalar match only validates a source already selected independently.

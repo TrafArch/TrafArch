@@ -9,6 +9,17 @@ void main() {
     jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
         as GalleryRecord,
   );
+  test('详情只给精确到月的有效期标注未记录日', () {
+    for (final (valid, label) in [
+      ('2029-12-31', '2029-12-31'),
+      ('2029-12', '2029-12（未记录日）'),
+      ('未知', '未知'),
+      ('—', '未知'),
+    ]) {
+      final card = GalleryCard.fromJson({...data.cards.first, 'valid': valid});
+      expect(card.validityLabel, label);
+    }
+  });
   test(
     'wallet read date removes clock precision without rewriting the source',
     () {

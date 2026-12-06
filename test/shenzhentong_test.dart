@@ -79,7 +79,7 @@ void main() {
   }
 
   for (final failSelect in [false, true]) {
-    test('TU 余额拒绝仍触发 PAY.SZT，地方选择失败保留 TU failSelect=$failSelect', () async {
+    test('PAY.SZT 选择后继续读取 TU，TU 余额被拒时两侧独立 failSelect=$failSelect', () async {
       final link = _TuLink(rejectTuBalance: true, failSztSelect: failSelect);
       final outcome = (await LocalCardReader(link.call).read())!;
       expect(
@@ -104,37 +104,31 @@ void main() {
     test('双应用中断保留独立部分结果且不继续 APDU at=$failAt', () async {
       final link = _TuLink(failAt: failAt);
       final outcome = (await LocalCardReader(link.call).read())!;
-      expect(
-        outcome.parsedCard.parserId,
-        failAt == '805C000204'
-            ? CardParserIds.tunion
-            : CardParserIds.shenzhenTunion,
-      );
+      expect(outcome.parsedCard.parserId, CardParserIds.localCard);
       expect(
         outcome.readResult.transportFailure!.kind,
         TransportFailureKind.tagLost,
       );
       expect(link.afterFailure, 0);
-      expect(link.sztSelects, failAt == '805C000204' ? 0 : 1);
-      expect(
-        outcome.applications.singleWhere((a) => a.appId == 'shenzhen').probed,
-        failAt != '805C000204',
-      );
-      if (failAt == '00B201C400') {
-        expect(outcome.parsedCard.info.balanceFen, 500);
-        expect(outcome.parsedCard.localCard!.info.observedBalance, 12345);
-      }
+      expect(link.sztSelects, 1);
+      final shenzhen = outcome.applications.singleWhere((a) => a.appId == 'shenzhen');
+      expect(shenzhen.state, ApplicationProbeState.partial);
+      expect(shenzhen.balanceFen, failAt == '805C000204' ? null : 12345);
+      expect(outcome.parsedCard.info.balanceFen, shenzhen.balanceFen);
+      expect(outcome.applications.singleWhere((a) => a.appId == 'tu').state,
+          ApplicationProbeState.notProbed);
     });
   }
 
-  test('尝试 PAY.SZT 时移卡保留已读的 TU 余额并停止 APDU', () async {
+  test('选择 PAY.SZT 时移卡，记录故障并停止后续钱包探测', () async {
     final link = _TuLink(failAt: '00A40400075041592E535A54');
-    final result = (await LocalCardReader(link.call).read())!;
-    expect(result.parsedCard.info.balanceFen, 500);
-    expect(
-      result.readResult.transportFailure!.kind,
-      TransportFailureKind.tagLost,
-    );
+    final scan = await LocalCardReader(link.call).scan();
+    expect(scan.result, isNull);
+    final shenzhen = scan.applications.singleWhere((a) => a.appId == 'shenzhen');
+    expect(shenzhen.transportFailure?.kind, TransportFailureKind.tagLost);
+    expect(shenzhen.confirmed, isFalse);
+    expect(scan.applications.singleWhere((a) => a.appId == 'tu').state,
+        ApplicationProbeState.notProbed);
     expect(link.afterFailure, 0);
   });
 

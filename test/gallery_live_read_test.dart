@@ -245,6 +245,52 @@ void main() {
     },
   );
 
+  testWidgets('恢复读卡现场只使用主应用的有效期', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    for (final (parserId, primaryDate, expected) in [
+      (CardParserIds.cityUnion, null, '2030-05-28'),
+      (CardParserIds.tunion, '2029-12-31T00:00:00.000', '2029-12-31'),
+      (CardParserIds.tunion, null, '未知'),
+      (CardParserIds.localCard, null, '2031-06-15'),
+      (null, null, '未知'),
+    ]) {
+      fixture.app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {
+          'decoded': {
+            'parserId': ?parserId,
+            'info': {'expireDate': primaryDate},
+            'localCard': {'expiryDate': '2031-06-15T00:00:00.000'},
+            'cityUnionFiles': [
+              {'sfi': '0x15', 'applicationExpiryDate': '2030-05-28'},
+            ],
+          },
+        },
+        frames: const [],
+      );
+      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await _settleIo(tester);
+      expect(_liveAdapter(tester).controller.current.valid, expected);
+    }
+    await _unmount(tester);
+  });
+
+  testWidgets('恢复现场缺少读卡摘要时仍可显示快照中的有效期', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    fixture.app.recoveredCapture = RecoveryCapture(
+      readAt: _readAt,
+      summary: const {},
+      frames: const [],
+      snapshotJson: const CardSessionSnapshot(
+        extensions: {'cardExpiryDate': '2029-12-31'},
+      ).encode(),
+    );
+    await fixture.app.setAutoSaveEnabled(false);
+    await _settleIo(tester);
+    expect(_liveAdapter(tester).controller.current.valid, '2029-12-31');
+    await _unmount(tester);
+  });
+
   testWidgets('澳门通卡面与流水使用同一 MOP 口径及澳门本地日期', (tester) async {
     var selected = false;
     final reader = _Reader(
@@ -722,6 +768,27 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final (year, expected) in [(0x28, '2028-02-29'), (0x29, null)]) {
+    testWidgets('CU 主应用只保存有效的闰日：20${year.toRadixString(16)}', (tester) async {
+      final reader = _Reader(_CardKind.cu)
+        ..cuPublic = (_Reader._cuPublic.toList()
+          ..setRange(24, 28, [0x20, year, 0x02, 0x29]));
+      final fixture = await _showGallery(tester, _CardKind.cu, reader: reader);
+      await _read(tester, '开始读取');
+      expect(fixture.app.parsedCard?.parserId, CardParserIds.cityUnion);
+      expect(
+        fixture.app.parsedCard?.info.expireDate,
+        expected == null ? isNull : DateTime(2028, 2, 29),
+      );
+      final saved = (await tester.runAsync(
+        fixture.app.cardRepository.getAllCards,
+      ))!.single;
+      final snapshot = CardSessionSnapshot.decode(saved.sessionDataJson!)!;
+      expect(snapshot.extensions['cardExpiryDate'], expected);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('2.x retains a CU recharge date when the card clock is invalid', (
     tester,
   ) async {
@@ -1129,6 +1196,45 @@ void main() {
       find.text('3104 8703 0000 0000 01\nLNP 1234 5678 90'),
       findsOneWidget,
     );
+    await _unmount(tester);
+  });
+
+  testWidgets('交通联合卡归档后重新打开详情保留完整有效期', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    expect(fixture.app.parsedCard?.info.expireDate, DateTime(2029, 12, 31));
+    final repository = fixture.app.cardRepository;
+    final saved = (await tester.runAsync(repository.getAllCards))!.single;
+    final snapshot = CardSessionSnapshot.decode(saved.sessionDataJson!)!;
+    expect(snapshot.extensions['cardExpiryDate'], '2029-12-31');
+    await _unmount(tester);
+
+    final reopened = AppDependencies(
+      database: repository.db,
+      bundle: MissingTestAssets(),
+      channel: fixture.native,
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(reopened.dispose);
+    await tester.runAsync(reopened.init);
+    expect(reopened.parsedCard, isNull);
+    await tester.pumpWidget(
+      GalleryApp(liveApp: reopened, preferences: fixture.preferences),
+    );
+    await _settleIo(tester);
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    for (var visit = 0; visit < 2; visit++) {
+      await tester.tap(find.text(saved.displayName));
+      await _settleIo(tester);
+      await tester.tap(find.text('卡片信息'));
+      await tester.pumpAndSettle();
+      expect(find.text('2029-12-31'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+    }
+    expect(fixture.native.discoveries, 1);
     await _unmount(tester);
   });
 

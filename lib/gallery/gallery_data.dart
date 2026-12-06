@@ -263,6 +263,11 @@ class GalleryCard {
        _currencyCode = other._currencyCode,
        _live = other._live;
 
+  String get validityLabel {
+    if (valid == '—') return '未知';
+    return RegExp(r'^\d{4}-\d{2}$').hasMatch(valid) ? '$valid（未记录日）' : valid;
+  }
+
   /// Display precision only; the original captured label remains unchanged.
   String get readDateLabel {
     final date = when

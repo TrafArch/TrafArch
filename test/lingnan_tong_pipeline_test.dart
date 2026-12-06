@@ -87,18 +87,19 @@ class _Replay {
   }
 }
 
-List<_Step> _tu({String serial = _serial, bool metroExit = false}) => [
+List<_Step> _tu({
+  String serial = _serial,
+  String expiry = '20291231',
+  bool metroExit = false,
+}) => [
   _Step(_mf),
   _Step(_tuSelect),
-  _Step('00B0950000', '02002900123456780101${serial}2024010120291231AABB'),
+  _Step('00B0950000', '02002900123456780101${serial}20240101${expiry}AABB'),
   _Step('00B0960000', _hex(List<int>.filled(55, 0)..[0] = 1)),
   _Step('00B0970000', _hex(List<int>.filled(60, 0)..[6] = 0x31)),
   _Step('805C000204', '00002710'),
   _Step('00B201C500', metroExit ? _tuCompositeFare : _tuFare),
   _Step.reject('00B202C400'),
-  ..._rejectCu(),
-  _Step(_mf),
-  _Step(_tuSelect),
   _Step.reject('00B201D400'),
   _Step.reject('00B201D500'),
   _Step.reject('00B201F500'),
@@ -127,8 +128,7 @@ List<_Step> _rejectCu() => [
   _Step.reject('80A4040009A00000000386980701'),
 ];
 
-List<_Step> _remainingWallets() => [
-  _Step.reject(_tuCashSelect),
+List<_Step> _beforeTuWallet() => [
   _Step.reject('00A404000AB0C4C3C5CDA8C7AEB0FC00'),
   _Step.reject('00A40400075041592E535A54'),
   _Step.reject('00A40000023F00'), // Wuhan MF
@@ -139,14 +139,14 @@ List<_Step> _remainingWallets() => [
   _Step.reject('00A404000B535558494E2E4444463031'),
   _Step.reject('00A4040008535A504B5F5A5959'),
   _Step.reject('00A404000DD156000015B9ABB9B2D3A6D3C3'),
+  ..._rejectCu(),
+  _Step.reject(_tuCashSelect),
 ];
 
-List<_Step> _noTuLocalPrefix() => [
+List<_Step> _rejectTuWallet() => [
   _Step(_mf),
   _Step.reject(_tuSelect),
   _Step.reject('80A4040008A00000063201010500'),
-  ..._rejectCu(),
-  ..._remainingWallets(),
 ];
 
 List<ApduRecord> _trips(ReadResult result) =>
@@ -186,16 +186,25 @@ void _expectLnt(ReadResult local) {
 }
 
 void main() {
+  test('交通联合主应用缺少有效期时不采用岭南通副钱包日期', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._beforeTuWallet(),
+      ..._tu(expiry: '00000000'),
+    ]);
+    final result = (await LocalCardReader(replay.call).read())!;
+    final card = result.parsedCard;
+    expect(card.parserId, CardParserIds.lingnanTunion);
+    expect(card.localCard?.info.expiryDate, DateTime.utc(2034, 12, 31));
+    expect(card.expiryDate, isNull);
+    replay.verify();
+  });
   for (final shenzhen in [false, true]) {
     final product = shenzhen ? '深圳通' : '岭南通';
     test('$product双应用逐应用探测区分 TU 地铁出站与地方钱包流水', () async {
       final replay = _Replay([
         if (shenzhen) ..._rejectAppy() else ..._lnt(fare: realFares[4]),
-        ..._tu(
-          serial: shenzhen ? '00310487040000000001' : _serial,
-          metroExit: true,
-        ),
-        for (final step in _remainingWallets())
+        for (final step in _beforeTuWallet())
           if (shenzhen && step.command == '00A40400075041592E535A54') ...[
             _Step(step.command),
             _Step.reject('00B0950020'),
@@ -207,6 +216,10 @@ void main() {
             _Step.reject('00B202C400'),
           ] else
             step,
+        ..._tu(
+          serial: shenzhen ? '00310487040000000001' : _serial,
+          metroExit: true,
+        ),
       ]);
       final scan = await LocalCardReader(replay.call).scan();
       final card = scan.result!.parsedCard;
@@ -284,18 +297,19 @@ void main() {
   test(
     'Shenzhen TU summary uses PAY.SZT even when both Lingnan directories exist',
     () async {
-      final suffix = _remainingWallets();
-      final sztIndex = suffix.indexWhere(
+      final beforeTu = _beforeTuWallet();
+      final sztIndex = beforeTu.indexWhere(
         (s) => s.command == '00A40400075041592E535A54',
       );
       final replay = _Replay([
         ..._lnt(),
-        ..._tu(serial: '00310487049534635882'),
-        ...suffix.take(sztIndex),
+        ...beforeTu.take(sztIndex),
         _Step('00A40400075041592E535A54'),
         _Step.reject('00B0950020'),
         _Step('805C000204', '0000000A'),
-        _Step.lost('00B201C400'),
+        _Step.reject('00B201C400'),
+        ...beforeTu.skip(sztIndex + 1),
+        ..._tu(serial: '00310487049534635882'),
       ]);
       final result = (await LocalCardReader(replay.call).scan()).result!;
       expect(result.parsedCard.parserId, CardParserIds.shenzhenTunion);
@@ -310,7 +324,7 @@ void main() {
   );
 
   test('stateful card locks APPY/TICL after MF or TU selection; early LNT survives', () async {
-    final replay = _Replay([..._lnt(), ..._tu(), ..._remainingWallets()]);
+    final replay = _Replay([..._lnt(), ..._beforeTuWallet(), ..._tu()]);
     var locked = false;
     Future<List<int>> call(List<int> command) async {
       final hex = _hex(command);
@@ -341,8 +355,8 @@ void main() {
         _Step.reject(_appy),
         _Step(_appy.substring(0, _appy.length - 2)),
         ..._lnt().skip(1),
+        ..._beforeTuWallet(),
         ..._tu(),
-        ..._remainingWallets(),
       ]);
       final result = (await LocalCardReader(replay.call).read())!;
       _expectLnt(result.parsedCard.localCard!);
@@ -361,8 +375,8 @@ void main() {
       _Step.reject(_ticl),
       _Step(_ticl.substring(0, _ticl.length - 2)),
       ...lnt.skip(4),
+      ..._beforeTuWallet(),
       ..._tu(),
-      ..._remainingWallets(),
     ]);
     final result = (await LocalCardReader(replay.call).read())!;
     _expectLnt(result.parsedCard.localCard!);
@@ -379,8 +393,8 @@ void main() {
       () async {
         final replay = _Replay([
           ..._lnt(),
+          ..._beforeTuWallet(),
           ..._tu(serial: serial),
-          ..._remainingWallets(),
         ]);
         final result = (await LocalCardReader(replay.call).read())!;
         expect(result.parsedCard.parserId, CardParserIds.tunion);
@@ -402,8 +416,8 @@ void main() {
         final serial = '00${prefix}9534635882';
         final replay = _Replay([
           ..._lnt(),
+          ..._beforeTuWallet(),
           ..._tu(serial: serial),
-          ..._remainingWallets(),
         ]);
         final result = (await LocalCardReader(replay.call).read())!;
         expect(result.parsedCard.parserId, CardParserIds.lingnanTunion);
@@ -424,12 +438,12 @@ void main() {
     '00310487999534635882',
   ]) {
     test(
-      'ordinary TU $serial rejects early APPY then probes CU/Macau and reuses TU',
+      'ordinary TU $serial is read after the local wallets and CU reject',
       () async {
         final replay = _Replay([
           ..._rejectAppy(),
+          ..._beforeTuWallet(),
           ..._tu(serial: serial),
-          ..._remainingWallets(),
         ]);
         final result = (await LocalCardReader(replay.call).read())!;
         expect(result.parsedCard.parserId, CardParserIds.tunion);
@@ -447,8 +461,8 @@ void main() {
   test('Shanghai TU uses the same physical sequence as ordinary TU', () async {
     final replay = _Replay([
       ..._rejectAppy(),
+      ..._beforeTuWallet(),
       ..._tu(serial: '00310477000000000001'),
-      ..._remainingWallets(),
     ]);
     final result = (await LocalCardReader(replay.call).read())!;
     expect(result.parsedCard.parserId, CardParserIds.tunion);
@@ -467,7 +481,7 @@ void main() {
       () async {
         final replay = _Replay([
           if (transportError) _Step.lost(_appy) else ..._rejectAppy(),
-          if (!transportError) ...[..._tu(), ..._remainingWallets()],
+          if (!transportError) ...[..._beforeTuWallet(), ..._tu()],
         ]);
         if (transportError) {
           await expectLater(
@@ -495,10 +509,11 @@ void main() {
   }
 
   test(
-    'late LNT terminal failure preserves both sides with zero subsequent I/O',
+    'loss during the final TU probe preserves both TU and LNT with no further I/O',
     () async {
       final replay = _Replay([
         ..._lnt(),
+        ..._beforeTuWallet(),
         ..._tu().takeWhile((step) => step.command != '00B201D400'),
         _Step.lost('00B201D400'),
       ]);
@@ -520,7 +535,7 @@ void main() {
       () async {
         final replay = _Replay([
           ..._lnt(lost: lost),
-          if (!lost) ..._noTuLocalPrefix(),
+          if (!lost) ...[..._beforeTuWallet(), ..._rejectTuWallet()],
         ]);
         final result = (await LocalCardReader(replay.call).read())!;
         expect(result.parsedCard.parserId, CardParserIds.lingnanTong);
@@ -544,7 +559,7 @@ void main() {
       final fingerprints = <String>[];
       for (final appyConfirmed in [false, true]) {
         final suffix = appyConfirmed ? _lnt() : _rejectAppy();
-        final replay = _Replay([...suffix, ..._tu(), ..._remainingWallets()]);
+        final replay = _Replay([...suffix, ..._beforeTuWallet(), ..._tu()]);
         final card = (await LocalCardReader(replay.call).read())!.parsedCard;
         final identified = service.identify(card)!;
         expect(

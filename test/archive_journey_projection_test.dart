@@ -315,6 +315,103 @@ void main() {
     expect(jsonEncode(records.map((record) => record.fields).toList()), before);
   });
 
+  test('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () {
+    // The reported metro sides and slots, with synthetic balances and no
+    // card identity, transaction counter or issuer-custom bytes.
+    const parser = TUnionProcessParser();
+    final rail = parser.parseRailTransit(
+      1,
+      _reportedBytes(
+        '02 10 00 10 00 01 01 10 00 FF FF FF FF 01 01 10 00 FF FF FF FF '
+        '10 00 75 13 09 00 14 65 10 00 75 13 09 00 16 67 '
+        '10 00 75 13 1F 14 65 2B 10 00 75 13 1F 16 67 05 '
+        '20 26 11 23 21 56 44 20 26 11 23 22 46 40 '
+        '00 00 03 20 0E 10 00 00 00 00 00 00 27 10 00 00 01 F4',
+      ),
+    )!;
+    final cycles = [
+      for (final raw in [
+        '04 00 00 30 01 69 00 09 06 01 10 00 43 00 38 00 00 00 00 01 F4 '
+            '00 00 27 10 20 26 11 23 22 46 40 10 00 01 01 10 00 FF FF FF FF 00 00 00 00 00 00',
+        '03 00 00 30 01 49 00 05 04 01 0E 00 41 00 36 00 00 00 00 00 00 '
+            '00 00 27 10 20 26 11 23 21 56 44 10 00 01 01 10 00 FF FF FF FF 00 00 00 00 00 00',
+      ])
+        parser.parseCycleTrip(_reportedBytes(raw))!,
+    ];
+    ArchiveBatchEvidence batch(
+      String id, {
+      bool hasRail = true,
+      bool hasCycles = true,
+    }) {
+      final snapshot = CardSessionSnapshot(
+        parseVersion: 9,
+        context: _context(),
+        rails: [if (hasRail) rail],
+        processTrips: hasCycles ? cycles : const [],
+        recordProvenance: {
+          if (hasCycles)
+            for (final (i, cycle) in cycles.indexed)
+              'cycle[$i]': {
+                'sfi': 0x1E,
+                'recordNumber': 9 + i,
+                'recordNumberIsReliable': true,
+                'rawHex': cycle.rawHex,
+                'capturedDisplay': {
+                  'line': i == 0 ? '16号线' : '14号线',
+                  'station': i == 0 ? '丰台站' : '九龙山',
+                },
+              },
+        },
+      );
+      final decoded = CardSessionSnapshot.decodeResult(snapshot.encode());
+      return ArchiveBatchEvidence(
+        id: id,
+        readAt: 0,
+        storedParseVersion: snapshot.parseVersion,
+        origin: 'test',
+        timeSource: 'captured',
+        decoded: decoded,
+        issues: decoded.issues,
+      );
+    }
+
+    ArchiveTripProjection project(List<ArchiveBatchEvidence> batches) =>
+        presentArchiveTrips(
+          ArchiveHistory.projectRecords(batches),
+          batches: batches,
+        );
+
+    final together = project([batch('together')]);
+    expect(together.journeys, hasLength(1));
+    final ride = together.journeys.single;
+    expect(ride.state, JourneyState.completed);
+    expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
+    expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
+    expect(ride.duration, const Duration(minutes: 49, seconds: 56));
+    expect(ride.amountText, '-¥ 5.00');
+    expect(
+      ride.events.map((event) => event.payload.source),
+      unorderedEquals([
+        ArchiveRecordKind.rail,
+        ArchiveRecordKind.rail,
+        ArchiveRecordKind.process,
+        ArchiveRecordKind.process,
+      ]),
+    );
+
+    final apart = project([
+      batch('rail', hasCycles: false),
+      batch('cycle', hasRail: false),
+    ]);
+    expect(apart.journeys, hasLength(2));
+    for (final ride in apart.journeys) {
+      expect(
+        ride.events.expand((event) => event.sourceIds).toSet(),
+        hasLength(1),
+      );
+    }
+  });
+
   test('归档独立1E公交以两端余额差校验下车后余额', () {
     final events = _project([
       _balanceProcessAt(

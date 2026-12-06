@@ -129,15 +129,21 @@ void main() {
       );
       final result = (await LocalCardReader(link.call).read())!;
       final cu = result.applications.singleWhere((a) => a.appId == 'cu');
-      final reachedCu = failure == '00B201C417' || failure == '00B201F500';
-      expect(result.parsedCard.info.applicationSerial, link.serial);
+      final stoppedInCu = failure == '805C000204' || failure == '00B201C417';
+      final tu = result.applications.singleWhere((a) => a.appId == 'tu');
+      expect(tu.probed, !stoppedInCu);
+      expect(result.parsedCard.parserId,
+          stoppedInCu ? CardParserIds.cityUnion : CardParserIds.tunion);
+      if (!stoppedInCu) {
+        expect(result.parsedCard.info.applicationSerial, link.serial);
+      }
       expect(result.readResult.transportFailure, same(_tagLost));
       expect(result.readResult.readError, isA<ApduTransportException>());
-      expect(cu.confirmed, reachedCu);
-      expect(cu.balanceFen, reachedCu ? 500 : null);
+      expect(cu.confirmed, isTrue);
+      expect(cu.balanceFen, failure == '805C000204' ? null : 500);
       expect(
         result.applications.singleWhere((a) => a.appId == 'macau').state,
-        ApplicationProbeState.notProbed,
+        ApplicationProbeState.selectRejected,
       );
       expect(link.callsAfterFailure, 0);
     });
@@ -566,7 +572,7 @@ void main() {
     }
   });
 
-  test('同一 APDU 通道先读 TU 成功再读 CU 成功，保留双应用独立数据', () async {
+  test('同一 APDU 通道先读 CU 再读 TU，保留双应用独立数据', () async {
     List<int> bytes(String hex) => [
       for (var i = 0; i < hex.length; i += 2)
         int.parse(hex.substring(i, i + 2), radix: 16),
@@ -634,22 +640,22 @@ void main() {
     expect(
       successfulReads,
       containsAllInOrder([
-        'TU:00B0950000',
-        'TU:00B0960000',
-        'TU:00B0970000',
-        'TU:805C000204',
-        'TU:00B201C500',
         'CU:00B095001E',
         'CU:805C000204',
         'CU:00B201C417',
         'CU:00B2018417',
         'CU:00B2013417',
+        'TU:00B0950000',
+        'TU:00B0960000',
+        'TU:00B0970000',
+        'TU:805C000204',
+        'TU:00B201C500',
       ]),
     );
     final cuStart = commands.indexOf(cuSelect);
-    expect(cuStart, greaterThan(commands.indexOf('00B201C500')));
     expect(commands[cuStart - 1], mf);
-    expect(commands.lastIndexOf(tuSelect), greaterThan(cuStart));
+    expect(commands.indexOf(tuSelect), greaterThan(cuStart));
+    expect(commands.where((cmd) => cmd == tuSelect), hasLength(1));
     final tuEvidence = result.applications.singleWhere((a) => a.appId == 'tu');
     final cuEvidence = result.applications.singleWhere((a) => a.appId == 'cu');
     final tu = tuEvidence.payload! as ParsedCard;
@@ -755,7 +761,7 @@ class _GateLink {
     }
     if (_contains(apdu, _cuAid)) {
       cuSelects++;
-      if (failCu) throw Exception('CU select failed');
+      if (failCu) return [0x6A, 0x82];
       selected = 'CU';
       return ok('');
     }

@@ -24,6 +24,8 @@ const _recharge = '000A000000000003E80200000000000020261114092739';
 const _validCuPublic =
     '019845200001000001014520019845200000000120240101203012310101';
 const _tuSelect = '00A4040008A00000063201010500';
+const _tuPublicBytes =
+    '01984520FFFFFFFF0101031049304000000000012024010120301231AABB';
 // The 2026-11-16 capture stops at TU 0x1E slot 24, before any CU probe.
 // This TU slot follows the captured layout without a card identifier. The CU
 // rows/clocks above are synthetic: they verify scheduling and retention, not
@@ -43,7 +45,8 @@ void main() {
         final chip = _Chip(processTail: true, interruptAt: '00B218F400');
         final result = (await LocalCardReader((apdu) async {
           final response = await chip.call(apdu);
-          if (apdu.length == 5 &&
+          if (chip._selected == 'tu' &&
+              apdu.length == 5 &&
               apdu[1] == 0xB0 &&
               apdu[2] == 0x95 &&
               apdu[4] == 0) {
@@ -52,6 +55,7 @@ void main() {
           return response;
         }).read())!;
         expect(result.parsedCard.transactions, hasLength(1));
+        expect(chip.commands.where((cmd) => cmd == _tuSelect), hasLength(1));
         expect(
           result.readResult.transportFailure?.kind,
           TransportFailureKind.tagLost,
@@ -121,7 +125,7 @@ void main() {
     );
   });
 
-  test('Qingdao resumes sparse TU process records after CU reading', () async {
+  test('Qingdao reads sparse TU process records after CU reading', () async {
     final chip = _Chip(metroPair: true, processTail: true);
     final result = (await LocalCardReader(chip.call).read())!;
     final cycles = result.parsedCard.transitProcessRecords.where(
@@ -146,28 +150,32 @@ void main() {
   });
 
   test(
-    'Qingdao TU restore rejection preserves CU and skips process reads',
+    'Qingdao TU selection rejection keeps the completed CU wallet',
     () async {
-      final chip = _Chip(metroPair: true, rejectTuRestore: true);
+      final chip = _Chip(metroPair: true, rejectTuSelection: true);
       final result = (await LocalCardReader(chip.call).read())!;
-      expect(result.parsedCard.transactions, hasLength(1));
+      expect(result.parsedCard.selectedAidHex, 'A00000000386980701');
+      expect(result.parsedCard.transactions, isEmpty);
       expect(
         result.parsedCard.cityUnionFiles
             .whereType<CityUnionWalletTransaction>(),
         hasLength(3),
       );
-      expect(result.readResult.readError, isNotNull);
+      expect(result.readResult.readError, isNull);
+      final tu = result.applications.singleWhere((app) => app.appId == 'tu');
+      expect(tu.state, ApplicationProbeState.selectRejected);
       expect(chip.commands, isNot(contains('00B201D400')));
       expect(chip.commands, isNot(contains('00B201F500')));
     },
   );
 
   test(
-    'Qingdao restore disconnect retains both wallets and stops APDUs',
+    'Qingdao TU selection disconnect retains CU and stops APDUs',
     () async {
-      final chip = _Chip(metroPair: true, loseOnTuRestore: true);
+      final chip = _Chip(metroPair: true, interruptAt: _tuSelect);
       final result = (await LocalCardReader(chip.call).read())!;
-      expect(result.parsedCard.transactions, hasLength(1));
+      expect(result.parsedCard.selectedAidHex, 'A00000000386980701');
+      expect(result.parsedCard.transactions, isEmpty);
       expect(
         result.parsedCard.cityUnionFiles
             .whereType<CityUnionWalletTransaction>(),
@@ -182,11 +190,14 @@ void main() {
       final cu = result.applications.where((a) => a.appId == 'cu').single;
       expect(cu.readError, isNull);
       expect(cu.recordCount, 3);
+      final tu = result.applications.singleWhere((app) => app.appId == 'tu');
+      expect(tu.state, ApplicationProbeState.failed);
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
     },
   );
 
   test(
-    'Qingdao rejected CU data still restores and finishes TU process scan',
+    'Qingdao rejected CU data still allows the full TU process scan',
     () async {
       final chip = _Chip(validPublic: false, processTail: true);
       final result = (await LocalCardReader(chip.call).read())!;
@@ -410,31 +421,31 @@ void main() {
     'Qingdao SELECT followed by stale TU public bytes creates no debits',
     () async {
       final chip = _Chip(validPublic: false);
-      final card = (await LocalCardReader(chip.call).read())!.parsedCard;
+      final result = (await LocalCardReader(chip.call).read())!;
+      final card = result.parsedCard;
       expect(card.transactions, hasLength(1));
       expect(card.cityUnionFiles, isEmpty);
       expect(chip.commands, contains(_cuPublic));
-      expect(chip.commands, isNot(contains(_cuFirstRecord)));
+      final cu = result.applications.singleWhere((app) => app.appId == 'cu');
+      expect(cu.observations['SFI 0x15'], _tuPublicBytes);
+      expect(cu.observations['SFI 0x18 #1'], _metroDebit);
+      expect(cu.records, isEmpty);
+      expect(cu.balanceFen, isNull);
     },
   );
 
   test(
-    'Qingdao fallback with card removed before CU data preserves TU',
+    'Qingdao loss before CU selection leaves the later TU wallet unprobed',
     () async {
       final chip = _Chip(interruptAt: _cuWithoutLe);
-      final result = (await LocalCardReader(chip.call).read())!;
-      expect(result.parsedCard.transactions, hasLength(1));
-      expect(
-        result.readResult.transportFailure?.kind,
-        TransportFailureKind.tagLost,
-      );
+      final scan = await LocalCardReader(chip.call).scan();
+      expect(scan.result, isNull);
       expect(chip.commands.last, _cuWithoutLe);
-      final tu = result.applications.where((a) => a.appId == 'tu').single;
-      final cu = result.applications.where((a) => a.appId == 'cu').single;
-      expect(tu.state, ApplicationProbeState.partial);
-      expect(tu.readError, isNull);
-      expect(tu.transportFailure, isNull);
-      expect(tu.notes, isNotEmpty);
+      expect(chip.commands, isNot(contains(_tuSelect)));
+      final tu = scan.applications.singleWhere((a) => a.appId == 'tu');
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      expect(tu.state, ApplicationProbeState.notProbed);
+      expect(cu.state, ApplicationProbeState.failed);
       expect(cu.transportFailure?.kind, TransportFailureKind.tagLost);
     },
   );
@@ -444,7 +455,7 @@ void main() {
     () async {
       final chip = _Chip(interruptAt: '00B202C417');
       final result = (await LocalCardReader(chip.call).read())!;
-      expect(result.parsedCard.transactions, hasLength(1));
+      expect(result.parsedCard.selectedAidHex, 'A00000000386980701');
       final debit = result.parsedCard.cityUnionFiles
           .whereType<CityUnionWalletTransaction>()
           .single;
@@ -456,9 +467,8 @@ void main() {
       expect(chip.commands.last, '00B202C417');
       final tu = result.applications.where((a) => a.appId == 'tu').single;
       final cu = result.applications.where((a) => a.appId == 'cu').single;
-      expect(tu.state, ApplicationProbeState.partial);
-      expect(tu.readError, isNull);
-      expect(tu.transportFailure, isNull);
+      expect(tu.state, ApplicationProbeState.notProbed);
+      expect(cu.state, ApplicationProbeState.partial);
       expect(cu.transportFailure?.kind, TransportFailureKind.tagLost);
     },
   );
@@ -492,8 +502,7 @@ class _Chip {
     this.withExitClock = true,
     this.cuFci = '',
     this.processTail = false,
-    this.rejectTuRestore = false,
-    this.loseOnTuRestore = false,
+    this.rejectTuSelection = false,
   });
 
   final String city;
@@ -503,10 +512,8 @@ class _Chip {
   final bool withExitClock;
   final String cuFci;
   final bool processTail;
-  final bool rejectTuRestore;
-  final bool loseOnTuRestore;
+  final bool rejectTuSelection;
   final commands = <String>[];
-  var _tuSelections = 0;
   var _selected = '';
 
   Future<List<int>> call(List<int> apdu) async {
@@ -521,18 +528,18 @@ class _Chip {
         message: 'fixture lost tag',
       );
     }
+    if (command == '00A40000023F0000' || command == _mfWithoutLe) {
+      _selected = '';
+      return [0x90, 0];
+    }
     if (command == _tuSelect || command == '80A4040008A00000063201010500') {
-      _tuSelections++;
-      if (loseOnTuRestore && _tuSelections > 1) {
-        throw const TransportFailure(
-          kind: TransportFailureKind.tagLost,
-          message: 'fixture lost tag restoring TU',
-        );
-      }
-      if (rejectTuRestore && _tuSelections > 1) return [0x6A, 0x82];
+      if (rejectTuSelection) return [0x6A, 0x82];
       _selected = 'tu';
-    } else if (command == _cuWithoutLe) {
+      return [0x90, 0];
+    }
+    if (command == _cuWithoutLe) {
       _selected = 'cu';
+      return _hex('${cuFci}9000');
     }
     if (apdu[1] == 0xB2 &&
         apdu[4] == 0 &&
@@ -550,18 +557,20 @@ class _Chip {
         );
       }
     }
+    if (_selected == 'tu') {
+      return _hex(switch (command) {
+        '00B0950000' => '${_tuPublicBytes}9000',
+        '00B0960000' => '01${'00' * 54}9000',
+        '00B0970000' => '000001564500$city${'00' * 52}9000',
+        '805C000204' => '000002089000',
+        '00B201C500' => '${_tuBus}9000',
+        _ => '6A82',
+      });
+    }
+    if (_selected != 'cu') return [0x6A, 0x82];
     final response = switch (command) {
-      '00A40000023F0000' || _mfWithoutLe => '9000',
-      '00A4040008A00000063201010500' => '9000',
-      '00B0950000' =>
-        '01984520FFFFFFFF0101031049304000000000012024010120301231AABB9000',
-      '00B0960000' => '01${'00' * 54}9000',
-      '00B0970000' => '000001564500$city${'00' * 52}9000',
       '805C000204' => '000002089000',
-      '00B201C500' => '${_tuBus}9000',
-      '80A4040009A0000000038698070100' => '6E00',
-      _cuWithoutLe => '${cuFci}9000',
-      _cuPublic => validPublic ? '${_validCuPublic}9000' : '01984520FFFFFFFF0101031049304000000000012024010120301231AABB9000',
+      _cuPublic => '${validPublic ? _validCuPublic : _tuPublicBytes}9000',
       _cuFirstRecord => '${_metroDebit}9000',
       '00B202C417' =>
         '${metroPair ? _zeroDebit.replaceFirst('0009', '0003') : _tuBus}9000',
