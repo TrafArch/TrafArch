@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 
@@ -26,6 +27,24 @@ Future<ApplicationEvidence> _scan(Map<(String, String), String> files) async {
   }).scan();
   return scan.applications.singleWhere((app) => app.appId == 'tft');
 }
+
+ArchiveBatchEvidence _batch(String id, CardSessionSnapshot snapshot) =>
+    ArchiveBatchEvidence(
+      id: id,
+      readAt: 0,
+      storedParseVersion: 1,
+      origin: 'nfc',
+      timeSource: 'captured',
+      issues: const [],
+      decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
+    );
+
+ArchiveHistoryResult _history(List<ArchiveBatchEvidence> batches) =>
+    ArchiveHistoryResult(
+      card: null,
+      batches: batches,
+      localCardRecords: ArchiveHistory.projectLocalCardRecords(batches),
+    );
 
 void main() {
   test('TFT history recognizes rotated slots by wallet, directory and complete body', () async {
@@ -55,25 +74,18 @@ void main() {
         ('old', first),
         ('other', otherWallet),
       ])
-        ArchiveBatchEvidence(
-          id: id,
-          readAt: 0,
-          storedParseVersion: 1,
-          origin: 'nfc',
-          timeSource: 'captured',
-          issues: const [],
-          decoded: CardSessionSnapshot.decodeResult(
-            CardSessionSnapshot(
-              extensions: {
-                'applicationEvidence': [app.toJson()],
-              },
-            ).encode(),
+        _batch(
+          id,
+          CardSessionSnapshot(
+            extensions: {
+              'applicationEvidence': [app.toJson()],
+            },
           ),
         ),
     ];
-    final rows = ArchiveHistory.projectLocalCardRecords(batches);
+    final history = _history(batches);
     expect(
-      rows.map(
+      history.localCardRecords.map(
         (r) => (r.batchId, r.fields['directory'], r.fields['statusCode']),
       ),
       unorderedEquals([
@@ -83,6 +95,91 @@ void main() {
         ('other', 'TFT', 1),
       ]),
     );
+    final spending = projectGalleryArchiveSpending(history);
+    expect(spending.format(spending.total), '¥8.73');
+    expect(spending.entries, hasLength(3));
+  });
+
+  test('天府通仅统计币种明确的主钱包扣款，并按成都当地日期归类', () async {
+    const midnight = '0001000000000000C80911223344556620261125000123';
+    const credit = '0002000000000003E80211223344556620261125000200';
+    final app = await _scan({
+      ('TFT', '00B201C417'): midnight,
+      ('TFT', '00B202C417'): credit,
+      ('1002', '00B201C417'): midnight,
+    });
+    final captured = app.toJson();
+    final payload = Map<String, dynamic>.from(captured['payload'] as Map)
+      ..remove('currencyCode');
+    ArchiveBatchEvidence capture(String? code) => _batch(
+      code ?? 'unknown',
+      CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        extensions: {
+          'applicationEvidence': [
+            {
+              ...captured,
+              'payload': {...payload, 'currencyCode': ?code},
+            },
+          ],
+        },
+      ),
+    );
+    for (final code in ['CNY', null, 'HKD']) {
+      final spending = projectGalleryArchiveSpending(_history([capture(code)]));
+      if (code == 'CNY') {
+        expect(spending.daily, {DateTime.utc(2026, 11, 25): 200});
+        expect(spending.total, 200);
+      } else {
+        expect(spending.entries, isEmpty);
+      }
+    }
+    expect(
+      projectGalleryArchiveSpending(_history([capture(null), capture('CNY')]))
+          .total,
+      200,
+    );
+    expect(
+      projectGalleryArchiveSpending(_history([capture('CNY'), capture('HKD')]))
+          .entries,
+      isEmpty,
+    );
+  });
+
+  test('旧天府通独立档案用原目录标签和同钱包币种识别人民币流水', () {
+    for (final system in ['local_card', 'tunion']) {
+      final batch = _batch(
+        'legacy',
+        CardSessionSnapshot(
+          context: ArchiveContext(
+            systemId: system,
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+          extensions: {
+            'localCardTrips': {
+              'cardKindLabel': '天府通',
+              'records': [
+                for (final (slot, label) in [
+                  (1, 'TFT / 0x18 #1'),
+                  (2, '1002 / 0x18 #2'),
+                  (3, '0x18 #3'),
+                ])
+                  {
+                    'recordNumber': slot,
+                    'fileSelector': 0xC4,
+                    'label': label,
+                    'balanceDelta': -300,
+                    'timestamp': 0,
+                  },
+              ],
+            },
+          },
+        ),
+      );
+      final spending = projectGalleryArchiveSpending(_history([batch]));
+      expect(spending.total, system == 'local_card' ? 300 : 0);
+    }
   });
 
   test(

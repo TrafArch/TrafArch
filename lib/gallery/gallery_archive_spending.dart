@@ -5,6 +5,8 @@ import '../features/archive/presentation/shanghai_archive_mirrored_records.dart'
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
+import '../protocols/transit/local/local_card_models.dart'
+    show ApduRecord, TripFile;
 import '../features/trips/trip_filters.dart';
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
@@ -176,22 +178,52 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       transaction.locationLabel,
     );
   }
-  for (final row in history.localCardRecords.where(
-    (r) => r.cardType == 'macauPass',
-  )) {
+  for (final row in history.localCardRecords) {
+    if (row.cardType == 'macauPass') {
+      final record = restoreLocalTripRecord(
+        row.fields,
+        profile: LocalTripProfile.macau,
+      );
+      if (record == null) continue;
+      final delta = MacauPassCard.amountMinor(record);
+      if (delta == null || delta >= 0) continue;
+      final trip = describeLocalTrip(
+        record,
+        currencySymbol: r'MOP$',
+        profile: LocalTripProfile.macau,
+      );
+      addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
+      continue;
+    }
+    if (row.walletCurrencyCode != 'CNY' ||
+        localTripProfileOf(row.fields, cardType: row.cardType) !=
+            LocalTripProfile.tft) {
+      continue;
+    }
     final record = restoreLocalTripRecord(
       row.fields,
-      profile: LocalTripProfile.macau,
+      profile: LocalTripProfile.tft,
     );
-    if (record == null) continue;
-    final delta = MacauPassCard.amountMinor(record);
-    if (delta == null || delta >= 0) continue;
+    if (record == null ||
+        record.balanceDelta >= 0 ||
+        record.tripDelta != null ||
+        !_isTftPurse(record)) {
+      continue;
+    }
     final trip = describeLocalTrip(
       record,
-      currencySymbol: r'MOP$',
-      profile: LocalTripProfile.macau,
+      currencySymbol: '¥',
+      profile: LocalTripProfile.tft,
     );
-    addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
+    if (trip.info.isRecharge) continue;
+    addDebit(
+      -record.balanceDelta,
+      'CNY',
+      2,
+      trip.info.timeText,
+      _spendingKind(trip.mode),
+      record.terminalStation ?? '消费',
+    );
   }
   for (final (index, row) in history.importedRecords.indexed) {
     if (mergedTuReaderIndexes.contains(index) ||
@@ -259,6 +291,17 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
       yield record;
     }
   }
+}
+
+bool _isTftPurse(ApduRecord record) {
+  if (record.directory != null) return record.directory == 'TFT';
+  // Old captures retained the selected directory only in the file/slot label.
+  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
+  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
+    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+    return record.fileSelector == file.p2 &&
+        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
+  });
 }
 
 String _spendingKind(TripModeFilter mode) => switch (mode) {

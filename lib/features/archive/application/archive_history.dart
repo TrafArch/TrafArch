@@ -98,11 +98,13 @@ class LocalCardHistoryRecord {
   final String cardType;
   final Map<String, dynamic> fields;
   final String batchId;
+  final String? walletCurrencyCode;
 
   const LocalCardHistoryRecord({
     required this.cardType,
     required this.fields,
     required this.batchId,
+    this.walletCurrencyCode,
   });
 }
 
@@ -446,6 +448,7 @@ class ArchiveHistory {
     Iterable<ArchiveBatchEvidence> batches,
   ) {
     final unique = <String, LocalCardHistoryRecord>{};
+    final walletCurrencies = <String, Set<String>>{};
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
@@ -453,6 +456,7 @@ class ArchiveHistory {
         String section,
         Map<String, dynamic> fields, {
         Object? walletNumber,
+        Object? walletCurrency,
       }) {
         if (section == 'macauPass') {
           final restored = restoreMacauPassRecord(fields);
@@ -496,14 +500,19 @@ class ArchiveHistory {
             }),
           );
         }
-        unique.putIfAbsent(
-          key,
-          () => LocalCardHistoryRecord(
+        if (tft && walletCurrency is String && walletCurrency.isNotEmpty) {
+          (walletCurrencies[key] ??= {}).add(walletCurrency);
+        }
+        final currency = walletCurrencies[key]?.singleOrNull;
+        final previous = unique[key];
+        if (previous == null || previous.walletCurrencyCode != currency) {
+          unique[key] = LocalCardHistoryRecord(
             cardType: section,
-            fields: Map.unmodifiable(fields),
-            batchId: batch.id,
-          ),
-        );
+            fields: previous?.fields ?? Map.unmodifiable(fields),
+            batchId: previous?.batchId ?? batch.id,
+            walletCurrencyCode: currency,
+          );
+        }
       }
 
       final evidence = snapshot.extensions['applicationEvidence'];
@@ -545,10 +554,12 @@ class ArchiveHistory {
                 );
               }
             } else if (row['type'] == 2) {
-              add('localCardTrips', {
-                ...Map<String, dynamic>.from(row),
-                'profile': id,
-              }, walletNumber: payload['cardNumber'] ?? app['cardNumber']);
+              add(
+                'localCardTrips',
+                {...Map<String, dynamic>.from(row), 'profile': id},
+                walletNumber: payload['cardNumber'] ?? app['cardNumber'],
+                walletCurrency: payload['currencyCode'],
+              );
             }
           }
         }
@@ -590,7 +601,19 @@ class ArchiveHistory {
                 fields['profile'] = 'tft';
             }
           }
-          add(section, fields, walletNumber: payload['cardNumber']);
+          // Older standalone TFT captures kept the monetary unit on the
+          // snapshot. A different primary application cannot supply it.
+          final primaryTft =
+              section == 'localCardTrips' &&
+              primaryLabel == '天府通' &&
+              snapshot.context.systemId == CardParserIds.localCard &&
+              snapshot.context.minorUnitDigits == 2;
+          add(
+            section,
+            fields,
+            walletNumber: payload['cardNumber'],
+            walletCurrency: primaryTft ? snapshot.context.currencyCode : null,
+          );
         }
       }
     }
