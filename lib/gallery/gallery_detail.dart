@@ -16,10 +16,32 @@ extension _GalleryDetail on _GalleryViewState {
   );
 
   Widget _detail() {
-    final card = _selectedCard;
+    final live = _GalleryLiveScope.of(context);
+    final target = c.cards
+        .where((card) => card.id == _entry.cardId)
+        .firstOrNull;
+    final archived = live != null && live._detailId == _entry.cardId;
+    final archiveUnavailable =
+        archived &&
+        (live._detailLoading ||
+            live._detailIssue != null ||
+            !live._detail.containsKey(_entry.cardId));
+    if (live != null && (target == null || archiveUnavailable)) {
+      return _list([
+        _header('卡片详情', back: true),
+        if (archived && live._detailLoading)
+          const Center(
+            child: CircularProgressIndicator(semanticsLabel: '正在加载卡片档案'),
+          )
+        else if (archived && live._detailIssue != null)
+          _empty('卡片档案加载失败', '请返回后重新打开卡片详情。', icon: Icons.error_outline)
+        else
+          _empty('未找到这张卡片', '请返回后重新选择卡片。'),
+      ]);
+    }
+    final card = target ?? _selectedCard;
     final ledger = c.ledger(card);
-    final tuReaderArchiveId = _GalleryLiveScope.of(context)
-        ?.tuReaderArchiveIdFor(card.id);
+    final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final body = switch (c.detailTab) {
       1 => _spendingChildren(card),
       2 => [_cardInformation(card)],
@@ -471,13 +493,10 @@ extension _GalleryDetail on _GalleryViewState {
               c.ledger(card),
               selection: _spendingSelection,
             )
-          : projectGalleryArchiveSpending(
+          : _archiveSpending.summary(
               history,
-              selection: _spendingSelection,
-              mergedTuReaderIndexes: {
-                for (final trip in c.ledger(card))
-                  ...?(trip['mergedTuReaderIndexes'] as List<int>?),
-              },
+              c.ledger(card),
+              _spendingSelection,
             ),
       now: live == null ? GalleryController.clock : DateTime.now(),
     );

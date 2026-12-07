@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,7 +6,33 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 
+class _TimedDebit extends MapView<String, dynamic> {
+  _TimedDebit(String time) : super({'kind': 'bus', 'time': time});
+  int timeReads = 0;
+  @override
+  dynamic operator [](Object? key) {
+    if (key == 'time') timeReads++;
+    return super[key];
+  }
+}
+
 void main() {
+  test('查看千笔消费的总额与趋势无需排序明细，展开明细时保持时间顺序', () {
+    final records = List.generate(
+      1000,
+      (i) => _TimedDebit(i.isEven ? '08:00' : '09:00'),
+    );
+    final day = DateTime.utc(2026, 12, 7);
+    final summary = GallerySpendingSummary.fromEntries(GalleryCurrency.cny, [
+      for (final (i, record) in records.indexed)
+        GallerySpendingEntry(record, day, 200, i),
+    ]);
+    expect(summary.total, 200000);
+    expect(summary.buckets.single.amount, 200000);
+    expect(records.fold<int>(0, (sum, r) => sum + r.timeReads), 0);
+    expect(summary.entries.first.record, same(records[1]));
+    expect(summary.entries.last.record, same(records[998]));
+  });
   GalleryRecord debit(
     String? day, {
     String amount = '−¥2.00',

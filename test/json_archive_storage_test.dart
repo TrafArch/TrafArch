@@ -39,7 +39,7 @@ void main() {
     expect(document['card']['customName'], '通勤 001');
     expect(document['batches'], hasLength(1));
     expect(stored.read<int>('dirty'), 0);
-    expect(db.schemaVersion, 7);
+    expect(db.schemaVersion, 8);
     await repository.deleteCard(card.id);
     expect(
       await db.customSelect('SELECT * FROM archive_documents').get(),

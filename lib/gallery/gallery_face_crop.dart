@@ -272,8 +272,12 @@ extension _GalleryFaceCropper on _GalleryViewState {
   /// The face overlay hosts both the change-face sheet and the cropper as
   /// internal states of one route (spec 2.4 §3.2); no second sheet is pushed.
   Widget _faceOverlay() {
+    final live = _GalleryLiveScope.of(context);
+    final archived = live != null && live._detailId == _entry.cardId;
+    final loading = archived && live._detailLoading;
+    final unavailable = archived && !live._detail.containsKey(_entry.cardId);
     final session = c.faceCrop;
-    final cropping = session?.editing ?? false;
+    final cropping = !unavailable && (session?.editing ?? false);
     return LayoutBuilder(
       builder: (context, constraints) {
         final available = math.max(
@@ -303,7 +307,14 @@ extension _GalleryFaceCropper on _GalleryViewState {
               ],
             ),
             _gap(12),
-            _faceSheet(),
+            if (loading)
+              const Center(
+                child: CircularProgressIndicator(semanticsLabel: '正在加载卡片档案'),
+              )
+            else if (unavailable)
+              _text(live._detailIssue == null ? '未找到这张卡片' : '卡片档案加载失败，请重新打开。')
+            else
+              _faceSheet(),
           ],
         );
 
@@ -594,7 +605,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
     c.back();
   }
 
-  Widget _walletAmount(GalleryCard card, {double? numberWidth}) {
+  Widget _walletAmount(GalleryCard card) {
     final value = _balancePresentation(card);
     final numberStyle = GalleryTypography.lead.copyWith(
       inherit: false,
@@ -605,24 +616,6 @@ extension _GalleryFaceCropper on _GalleryViewState {
       inherit: false,
       color: _walletForeground(card, secondary: true),
     );
-    double measure(String text, TextStyle style) {
-      final painter = TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-      )..layout();
-      final width = painter.width.ceilToDouble() + 2;
-      painter.dispose();
-      return width;
-    }
-
-    final unitWidth = value.currencyLabel.isEmpty
-        ? 0.0
-        : measure(value.currencyLabel, currencyStyle);
-    final resolvedNumberWidth =
-        numberWidth ?? measure(value.number, numberStyle);
-    final amountWidth =
-        resolvedNumberWidth + (unitWidth > 0 ? unitWidth + 4 : 0);
     return Semantics(
       label: '余额，${value.displayText}',
       excludeSemantics: true,
@@ -635,39 +628,31 @@ extension _GalleryFaceCropper on _GalleryViewState {
           : FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
-              child: SizedBox(
-                width: amountWidth,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    if (unitWidth > 0) ...[
-                      SizedBox(
-                        width: unitWidth,
-                        child: Text(
-                          value.currencyLabel,
-                          key: ValueKey('wallet-currency-${card.id}'),
-                          maxLines: 1,
-                          softWrap: false,
-                          textAlign: TextAlign.left,
-                          style: currencyStyle,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    SizedBox(
-                      width: resolvedNumberWidth,
-                      child: Text(
-                        value.number,
-                        key: ValueKey('wallet-number-${card.id}'),
-                        maxLines: 1,
-                        softWrap: false,
-                        textAlign: TextAlign.left,
-                        style: numberStyle,
-                      ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  if (value.currencyLabel.isNotEmpty) ...[
+                    Text(
+                      value.currencyLabel,
+                      key: ValueKey('wallet-currency-${card.id}'),
+                      maxLines: 1,
+                      softWrap: false,
+                      textAlign: TextAlign.left,
+                      style: currencyStyle,
                     ),
+                    const SizedBox(width: 4),
                   ],
-                ),
+                  Text(
+                    value.number,
+                    key: ValueKey('wallet-number-${card.id}'),
+                    maxLines: 1,
+                    softWrap: false,
+                    textAlign: TextAlign.left,
+                    style: numberStyle,
+                  ),
+                ],
               ),
             ),
     );
@@ -680,7 +665,6 @@ extension _GalleryFaceCropper on _GalleryViewState {
   Widget _walletCardSurface(
     GalleryCard card, {
     required String id,
-    double? numberWidth,
     Widget? trailing,
     VoidCallback? onTap,
   }) => Container(
@@ -727,7 +711,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                               color: _walletForeground(card),
                             ),
                             _gap(1),
-                            _walletAmount(card, numberWidth: numberWidth),
+                            _walletAmount(card),
                           ],
                         ),
                       ),

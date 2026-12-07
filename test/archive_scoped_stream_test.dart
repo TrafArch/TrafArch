@@ -1,0 +1,841 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+
+const _fingerprint = 'tunion:0200290000000000:3104770012345678901';
+const _public = '020029000000000001010310477001234567890120240828203111160000';
+
+class _RowsRead extends QueryInterceptor {
+  final values = <Object?>[];
+  Completer<void>? readSelected;
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    final rows = await executor.runSelect(statement, args);
+    values.addAll(rows.expand((row) => row.values));
+    if (rows.any((row) => row['card_fingerprint'] == 'felica:test')) {
+      readSelected?.complete();
+      readSelected = null;
+    }
+    return rows;
+  }
+}
+
+// Count SQLite evaluations of the payload column, including rows discarded
+// within a query. A query-local view also covers reads during database open
+// without shadowing the real table when migrations check its indexes.
+class _ObserveArchivePayload extends QueryInterceptor {
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    if (statement.contains('archive_documents')) {
+      const observed = '''
+        archive_documents AS NOT MATERIALIZED (
+          SELECT card_id, observe_archive_payload(card_id,payload_json) AS payload_json,dirty
+          FROM main.archive_documents
+        )
+      ''';
+      final query = statement
+          .replaceAll('main.archive_documents', 'archive_documents')
+          .trimLeft();
+      final withClause = RegExp(r'^WITH\b', caseSensitive: false);
+      statement = withClause.hasMatch(query)
+          ? query.replaceFirst(withClause, 'WITH $observed,')
+          : 'WITH $observed $query';
+    }
+    return executor.runSelect(statement, args);
+  }
+}
+
+Map<String, dynamic> _source(List<String> files) => {
+  'apps': [
+    {'app_id': 1, 'selected_aid': 'A000000632010105'},
+  ],
+  'raw': [
+    for (final file in files)
+      {'app_id': 1, 'sfi': '0x15', 'rec_no': 0, 'hex': file},
+  ],
+};
+
+CardArchiveDocument _document(
+  String id, {
+  String? fingerprint,
+  List<Object?>? snapshots,
+  String cardType = 'china_tunion',
+}) => CardArchiveDocument(
+  card: SavedCard(
+    id: id,
+    cardFingerprint: fingerprint ?? 'legacy-$id',
+    cardType: cardType,
+    identificationSource: 'unknown',
+    createdAt: 1,
+    updatedAt: 1,
+  ),
+  batches: const [],
+  fieldObservationTimes: const {},
+  cardExtensions: {
+    if (snapshots != null) 'tuReaderDatabase': {'source': snapshots},
+  },
+  importedRecords: [
+    {'note': 'private-ledger-$id'},
+  ],
+);
+
+// Seed a v7 file before the derived identity tables and triggers existed.
+// Writing its authoritative JSON directly also exercises imports from old apps.
+void _createV7Archive(File file, List<CardArchiveDocument> documents) {
+  final sql = sqlite.sqlite3.open(file.path);
+  try {
+    sql.execute('''
+      CREATE TABLE saved_cards (
+        id TEXT PRIMARY KEY NOT NULL, card_fingerprint TEXT NOT NULL UNIQUE,
+        card_type TEXT NOT NULL, official_name TEXT, custom_name TEXT,
+        issuer_name TEXT, city_name TEXT, identification_source TEXT NOT NULL DEFAULT 'unknown',
+        identification_confidence REAL, card_number TEXT, card_number_masked TEXT,
+        balance_fen INTEGER, currency_code TEXT, transaction_count INTEGER,
+        session_data_json TEXT, card_image_path TEXT, last_read_at INTEGER,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE card_read_batches (
+        id TEXT PRIMARY KEY NOT NULL, card_id TEXT NOT NULL, card_fingerprint TEXT NOT NULL,
+        read_at INTEGER NOT NULL, parse_version INTEGER NOT NULL DEFAULT 1, payload_json TEXT NOT NULL
+      );
+      CREATE INDEX archive_batches_card_read ON card_read_batches(card_id,read_at DESC,id DESC);
+      CREATE TABLE archive_field_observation_times (
+        card_id TEXT NOT NULL, field_name TEXT NOT NULL, observed_at INTEGER NOT NULL,
+        PRIMARY KEY(card_id,field_name)
+      );
+      CREATE TABLE archive_documents (
+        card_id TEXT PRIMARY KEY NOT NULL, payload_json TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0
+      );
+      PRAGMA user_version=7;
+    ''');
+    for (final document in documents) {
+      final card = document.card;
+      sql.execute(
+        'INSERT INTO saved_cards(id,card_fingerprint,card_type,created_at,updated_at,session_data_json) '
+        'VALUES(?,?,?,?,?,?)',
+        [
+          card.id,
+          card.cardFingerprint,
+          card.cardType,
+          card.createdAt,
+          card.updatedAt,
+          card.sessionDataJson,
+        ],
+      );
+      sql.execute(
+        'INSERT INTO archive_documents(card_id,payload_json) VALUES(?,?)',
+        [card.id, document.encode()],
+      );
+    }
+  } finally {
+    sql.close();
+  }
+}
+
+void main() {
+  late _RowsRead read;
+  late AppDatabase db;
+  late CardRepository repository;
+  late int documentReads;
+  setUp(() {
+    read = _RowsRead();
+    documentReads = 0;
+    db = AppDatabase(
+      NativeDatabase.memory(
+        setup: (sqlite) {
+          sqlite.createFunction(
+            functionName: 'observe_archive_payload',
+            directOnly: false,
+            function: (values) {
+              documentReads++;
+              return values.single;
+            },
+          );
+        },
+      ).interceptWith(read),
+    );
+    repository = CardRepository(db);
+    addTearDown(db.close);
+  });
+
+  for (final size in [301, 1000]) {
+    test(
+      'cold and repeated reads for new identities skip $size unrelated documents',
+      () async {
+        await repository.importDocuments([
+          for (var id = 0; id < size; id++)
+            _document(
+              'other-$id',
+              snapshots: [
+                _source([_public.replaceAll('23456789', '99999999')]),
+              ],
+            ),
+        ]);
+        // Observe actual payload evaluation inside SQLite, including values
+        // filtered out before the Drift query returns its first row.
+        await db.customStatement('''
+      CREATE TEMP VIEW archive_documents AS
+      SELECT card_id, observe_archive_payload(payload_json) AS payload_json, dirty
+      FROM main.archive_documents
+    ''');
+        for (final fingerprint in [
+          _fingerprint,
+          '${_fingerprint}1',
+          _fingerprint,
+        ]) {
+          final rows = await repository
+              .watchArchiveRowsForRead(
+                fingerprint: fingerprint,
+                tuReaderFingerprints: {},
+              )
+              .first;
+          expect(rows, isEmpty);
+          expect(
+            documentReads,
+            0,
+            reason: 'payloads inspected for $fingerprint',
+          );
+        }
+      },
+    );
+  }
+
+  test('reopened 1000-card wallet reads only matched and externally changed documents', () async {
+    final oldWarning = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    addTearDown(
+      () => driftRuntimeOptions.dontWarnAboutMultipleDatabases = oldWarning,
+    );
+    final dir = await Directory.systemTemp.createTemp(
+      'trafarch-durable-index-',
+    );
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/archive.sqlite');
+    final unrelated = _public.replaceAll('23456789', '99999999');
+    CardArchiveDocument document(int i, String hex) => _document(
+      'card-$i',
+      snapshots: [
+        _source([hex]),
+      ],
+    );
+    final setup = AppDatabase(NativeDatabase(file));
+    try {
+      final saved = CardRepository(setup);
+      await saved.importDocuments([
+        for (var i = 0; i < 1000; i++)
+          document(i, i == 0 ? _public : unrelated),
+      ]);
+      expect(
+        (await saved
+                .watchArchiveRowsForRead(
+                  fingerprint: _fingerprint,
+                  tuReaderFingerprints: {},
+                )
+                .first)
+            .single
+            .card!
+            .id,
+        'card-0',
+      );
+    } finally {
+      await setup.close();
+    }
+    final touched = <String>{};
+    AppDatabase reopen() => AppDatabase(
+      NativeDatabase(
+        file,
+        setup: (connection) {
+          connection.createFunction(
+            functionName: 'observe_archive_payload',
+            directOnly: false,
+            function: (args) {
+              touched.add(args.first! as String);
+              return args.last;
+            },
+          );
+        },
+      ).interceptWith(_ObserveArchivePayload()),
+    );
+    Future<List<String>> readCard(AppDatabase reader) async => [
+      for (final row
+          in await CardRepository(reader)
+              .watchArchiveRowsForRead(
+                fingerprint: _fingerprint,
+                tuReaderFingerprints: {},
+              )
+              .first)
+        row.card!.id,
+    ];
+    final reader = reopen();
+    try {
+      expect(await readCard(reader), ['card-0']);
+      expect(
+        touched.length,
+        1,
+        reason: 'distinct archive documents examined on first read after closing and reopening',
+      );
+      expect(touched, {'card-0'});
+      final writer = sqlite.sqlite3.open(file.path);
+      try {
+        void replace() => writer.execute(
+          'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+          [document(999, _public).encode(), 'card-999'],
+        );
+        writer.execute('BEGIN');
+        replace();
+        writer.execute('ROLLBACK');
+        touched.clear();
+        expect(await readCard(reader), ['card-0']);
+        expect(touched, {'card-0'});
+        replace();
+        touched.clear();
+        expect(await readCard(reader), unorderedEquals(['card-0', 'card-999']));
+        expect(touched, {'card-0', 'card-999'});
+      } finally {
+        writer.close();
+      }
+    } finally {
+      await reader.close();
+    }
+    final offline = sqlite.sqlite3.open(file.path);
+    try {
+      offline.execute(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [document(777, _public).encode(), 'card-777'],
+      );
+    } finally {
+      offline.close();
+    }
+    touched.clear();
+    final again = reopen();
+    try {
+      expect(
+        await readCard(again),
+        unorderedEquals(['card-0', 'card-777', 'card-999']),
+      );
+      expect(touched, {'card-0', 'card-777', 'card-999'});
+    } finally {
+      await again.close();
+    }
+    final damaged = sqlite.sqlite3.open(file.path);
+    try {
+      damaged.execute('DROP TRIGGER archive_identity_doc_update');
+      damaged.execute(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [document(999, unrelated).encode(), 'card-999'],
+      );
+    } finally {
+      damaged.close();
+    }
+    final repaired = reopen();
+    try {
+      expect(await readCard(repaired), unorderedEquals(['card-0', 'card-777']));
+      expect(
+        await repaired
+            .customSelect(
+              "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='archive_identity_doc_update'",
+            )
+            .get(),
+        hasLength(1),
+      );
+    } finally {
+      await repaired.close();
+    }
+    touched.clear();
+    final clean = reopen();
+    try {
+      expect(await readCard(clean), unorderedEquals(['card-0', 'card-777']));
+      expect(touched, {'card-0', 'card-777'});
+    } finally {
+      await clean.close();
+    }
+  });
+
+  test('committed replacement, rollback, deletion and undo keep exact import identities', () async {
+    final original = _document(
+      'replace',
+      snapshots: [
+        _source([_public]),
+      ],
+    );
+    final changed = _document(
+      'replace',
+      snapshots: [
+        _source([_public.replaceAll('23456789', '99999999')]),
+      ],
+    );
+    await repository.importDocuments([original]);
+    Future<List<String>> matches() async => [
+      for (final row
+          in await repository
+              .watchArchiveRowsForRead(
+                fingerprint: _fingerprint,
+                tuReaderFingerprints: {},
+              )
+              .first)
+        row.card!.id,
+    ];
+    Future<void> replace(CardArchiveDocument document) => db.customStatement(
+      'INSERT OR REPLACE INTO archive_documents(card_id,payload_json) VALUES(?,?)',
+      [document.card.id, document.encode()],
+    );
+    expect(await matches(), ['replace']);
+    await expectLater(
+      db.transaction(() async {
+        await replace(changed);
+        throw StateError('rollback');
+      }),
+      throwsStateError,
+    );
+    expect(await matches(), ['replace']);
+    await replace(changed);
+    expect(await matches(), isEmpty);
+    await replace(original);
+    expect(await matches(), ['replace']);
+    final deletion = (await repository.deleteCardWithUndo('replace'))!;
+    expect(await matches(), isEmpty);
+    expect(await repository.undoCardDeletion(deletion), isTrue);
+    expect(await matches(), ['replace']);
+  });
+
+  test('v7 upgrade preserves mixed CU imports, native reverse pairing and external changes', () async {
+    final oldWarning = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    addTearDown(
+      () => driftRuntimeOptions.dontWarnAboutMultipleDatabases = oldWarning,
+    );
+    final dir = await Directory.systemTemp.createTemp('trafarch-index-');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/archive.sqlite');
+    final original = _document(
+      'old',
+      snapshots: [
+        _source([_public]),
+      ],
+    );
+    final cu = _document('old-cu');
+    final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}';
+    final mixed = _document(
+      'mixed',
+      snapshots: [
+        _source([_public.replaceAll('23456789', '99999999')]),
+      ],
+    );
+    final documents = [
+      original,
+      _document(
+        'old-cu-import',
+        snapshots: [
+          {
+            'apps': [
+              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
+            ],
+            'raw': [
+              {'app_id': 7, 'rec_no': 0, 'sfi': 21, 'hex': raw},
+            ],
+          },
+        ],
+      ),
+      cu.copyWith(
+        card: cu.card.copyWith(
+          sessionDataJson: Value(
+            CardSessionSnapshot(
+              extensions: {
+                'applicationEvidence': [
+                  {
+                    'appId': 'cu',
+                    'confirmed': true,
+                    'payload': {
+                      'kind': 'parsed_card',
+                      'selectedAid': 'A00000000386980701',
+                      'records': [
+                        {'sfi': 21, 'rawHex': raw},
+                      ],
+                    },
+                  },
+                ],
+                'notes': 'private-capture-old-cu',
+              },
+            ).encode(),
+          ),
+        ),
+      ),
+    ];
+    final nativeScalar = documents.last.card.sessionDataJson!;
+    documents.add(
+      mixed.copyWith(
+        card: mixed.card.copyWith(sessionDataJson: Value(nativeScalar)),
+      ),
+    );
+    _createV7Archive(file, documents);
+    final reader = AppDatabase(NativeDatabase(file).interceptWith(read));
+    addTearDown(reader.close);
+    final reopened = CardRepository(reader);
+    Future<List<String>> matches() async => [
+      for (final row
+          in await reopened
+              .watchArchiveRowsForRead(
+                fingerprint: _fingerprint,
+                tuReaderFingerprints: {},
+              )
+              .first)
+        row.card!.id,
+    ];
+    expect(await matches(), ['old']);
+    expect(
+      read.values.whereType<String>().any(
+        (v) => v.contains('private-capture-old-cu'),
+      ),
+      isFalse,
+    );
+    Future<List<String>> reverse() async => [
+      for (final row
+          in await reopened.watchArchiveRowsForDetail('old-cu-import').first)
+        row.card!.id,
+    ];
+    expect(await reverse(), unorderedEquals(['old-cu-import', 'old-cu']));
+    expect(
+      (await reader.customSelect('PRAGMA user_version').getSingle()).read<int>(
+        'user_version',
+      ),
+      8,
+    );
+    final canonical = await reader
+        .customSelect('SELECT card_id,payload_json FROM archive_documents')
+        .get();
+    expect(
+      {
+        for (final row in canonical)
+          row.read<String>('card_id'): row.read<String>('payload_json'),
+      },
+      {for (final doc in documents) doc.card.id: doc.encode()},
+    );
+    final writer = AppDatabase(NativeDatabase(file));
+    addTearDown(writer.close);
+    await (writer.update(writer.savedCards)
+          ..where((row) => row.id.equals('mixed')))
+        .write(const SavedCardsCompanion(customName: Value('dirty mixed')));
+    expect(await reverse(), unorderedEquals(['old-cu-import', 'old-cu']));
+    await (writer.update(writer.savedCards)
+          ..where((row) => row.id.equals('old-cu')))
+        .write(const SavedCardsCompanion(sessionDataJson: Value(null)));
+    expect(await reverse(), ['old-cu-import']);
+    await writer.customStatement(
+      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+      [_document('old').encode(), 'old'],
+    );
+    expect(await matches(), isEmpty);
+    await writer.customStatement(
+      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+      [original.encode(), 'old'],
+    );
+    expect(await matches(), ['old']);
+  });
+
+  for (final ambiguous in [false, true]) {
+    test(
+      'first read looks up eligible imports without reading unrelated ledgers (ambiguous=$ambiguous)',
+      () async {
+        final other = _public.replaceAll('23456789', '99999999');
+        await repository.importDocuments([
+          for (final (id, hex) in [
+            ('eligible', _public),
+            ('other', other),
+            if (ambiguous) ('duplicate', _public),
+          ])
+            _document(
+              id,
+              fingerprint: 'tu-reader-$id',
+              cardType: CardTypes.importedTuReader,
+              snapshots: [
+                _source([hex]),
+              ],
+            ),
+          _document(
+            'ineligible',
+            snapshots: [
+              _source([_public]),
+            ],
+          ),
+        ]);
+        read.values.clear();
+        await repository.saveIdentity(
+          fingerprint: _fingerprint,
+          identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+        );
+        for (final id in ['other', 'ineligible']) {
+          expect(
+            read.values.whereType<String>().any(
+              (s) => s.contains('private-ledger-$id'),
+            ),
+            isFalse,
+          );
+        }
+        final cards = await repository.getAllCards();
+        final saved = cards.singleWhere(
+          (card) => card.cardFingerprint == _fingerprint,
+        );
+        if (ambiguous) {
+          expect(cards, hasLength(5));
+          expect(
+            cards.where(
+              (card) => card.cardFingerprint.startsWith('tu-reader-'),
+            ),
+            hasLength(3),
+          );
+        } else {
+          expect(cards, hasLength(3));
+          expect(saved.id, 'eligible');
+          expect(
+            (await repository.getArchiveRows(saved.id))
+                .importedRecords
+                .single['note'],
+            'private-ledger-eligible',
+          );
+        }
+      },
+    );
+  }
+
+  test('pairs the direct card using its stored CU evidence when this read contains only TU', () async {
+    final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}';
+    final snapshot = CardSessionSnapshot(
+      extensions: {
+        'applicationEvidence': [
+          {
+            'appId': 'cu',
+            'confirmed': true,
+            'payload': {
+              'kind': 'parsed_card',
+              'selectedAid': 'A00000000386980701',
+              'records': [
+                {'sfi': 21, 'rawHex': raw},
+              ],
+            },
+          },
+        ],
+      },
+    ).encode();
+    final direct = _document('saved', fingerprint: _fingerprint);
+    await repository.importDocuments([
+      direct.copyWith(
+        card: direct.card.copyWith(sessionDataJson: Value(snapshot)),
+      ),
+      _document(
+        'import-cu',
+        snapshots: [
+          {
+            'apps': [
+              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
+            ],
+            'raw': [
+              {'app_id': 7, 'rec_no': 0, 'sfi': 21, 'hex': raw},
+            ],
+          },
+        ],
+      ),
+      _document('unrelated'),
+    ]);
+    read.values.clear();
+    final events = StreamIterator(
+      repository.watchArchiveRowsForRead(
+        fingerprint: _fingerprint,
+        tuReaderFingerprints: {},
+      ),
+    );
+    addTearDown(events.cancel);
+    expect(await events.moveNext(), isTrue);
+    expect(
+      events.current.map((row) => row.card!.id),
+      unorderedEquals(['saved', 'import-cu']),
+    );
+    expect(
+      read.values.whereType<String>().any(
+        (s) => s.contains('private-ledger-unrelated'),
+      ),
+      isFalse,
+    );
+    await (db.update(db.savedCards)..where((card) => card.id.equals('saved')))
+        .write(const SavedCardsCompanion(sessionDataJson: Value(null)));
+    expect(await events.moveNext(), isTrue);
+    expect(events.current.single.card!.id, 'saved');
+  });
+
+  test(
+    'hydrates only the direct card and every independently matching import',
+    () async {
+      final other = _public.replaceAll('23456789', '99999999');
+      await repository.importDocuments([
+        _document('saved', fingerprint: _fingerprint),
+        _document(
+          'import-one',
+          snapshots: [
+            _source([_public]),
+          ],
+        ),
+        _document(
+          'import-two',
+          snapshots: [
+            _source([_public.toLowerCase().split('').join(' ')]),
+          ],
+        ),
+        _document(
+          'older',
+          snapshots: [
+            _source([_public]),
+            _source([other]),
+          ],
+        ),
+        _document(
+          'conflicting',
+          snapshots: [
+            _source([_public, other]),
+          ],
+        ),
+        _document(
+          'other',
+          snapshots: [
+            _source([other]),
+          ],
+        ),
+        _document('corrupt'),
+      ]);
+      await db.customStatement(
+        "UPDATE archive_documents SET payload_json='broken' WHERE card_id='corrupt'",
+      );
+      read.values.clear();
+      final rows = await repository
+          .watchArchiveRowsForRead(
+            fingerprint: _fingerprint,
+            tuReaderFingerprints: {},
+          )
+          .first;
+      expect(
+        rows.map((row) => row.card!.id),
+        unorderedEquals(['saved', 'import-one', 'import-two']),
+      );
+      for (final id in ['older', 'conflicting', 'other']) {
+        expect(
+          read.values.whereType<String>().any(
+            (s) => s.contains('private-ledger-$id'),
+          ),
+          isFalse,
+          reason: 'Unrelated archive payload crossed the SQLite boundary',
+        );
+      }
+      final broken = await repository
+          .watchArchiveRowsForRead(
+            fingerprint: 'legacy-corrupt',
+            tuReaderFingerprints: {},
+          )
+          .first;
+      expect(broken.single.documentReadIssue, isA<FormatException>());
+    },
+  );
+
+  test('ignores unrelated updates and publishes changed dirty and legacy batch indexes', () async {
+    await repository.importDocuments([
+      _document('selected', fingerprint: 'felica:test'),
+      _document('unrelated'),
+    ]);
+    final events = StreamIterator(
+      repository.watchArchiveRowsForRead(
+        fingerprint: 'felica:test',
+        tuReaderFingerprints: {},
+      ),
+    );
+    addTearDown(events.cancel);
+    expect(await events.moveNext(), isTrue);
+    expect(events.current.single.batches, isEmpty);
+    final next = events.moveNext();
+    final invalidation = read.readSelected = Completer<void>();
+    await repository.renameCard('unrelated', 'renamed');
+    await invalidation.future.timeout(const Duration(seconds: 5));
+    await db
+        .into(db.cardReadBatches)
+        .insert(
+          CardReadBatchesCompanion.insert(
+            id: 'first',
+            cardId: 'selected',
+            cardFingerprint: 'felica:test',
+            readAt: 2,
+            payloadJson: 'legacy',
+          ),
+        );
+    expect(await next.timeout(const Duration(seconds: 5)), isTrue);
+    expect(events.current.single.batches.single.id, 'first');
+    expect(
+      events.current.single.importedRecords.single['note'],
+      'private-ledger-selected',
+    );
+    await db.customStatement(
+      "DELETE FROM archive_documents WHERE card_id='selected'",
+    );
+    await (db.update(db.cardReadBatches)
+          ..where((row) => row.id.equals('first')))
+        .write(const CardReadBatchesCompanion(payloadJson: Value('changed')));
+    expect(await events.moveNext().timeout(const Duration(seconds: 5)), isTrue);
+    expect(events.current.single.batches.single.payloadJson, 'changed');
+    expect(events.current.single.importedRecords, isEmpty);
+  });
+
+  test('restores a raw CU identity without a primary fingerprint and accepts legacy escaped JSON keys', () async {
+    final raw = 'ABCD123400000000000000001234567890ABCDE0${'00' * 10}9000';
+    await repository.importDocuments([
+      _document(
+        'cu',
+        snapshots: [
+          {
+            'apps': [
+              {'app_id': 7, 'selected_aid': 'A00000000386980701'},
+            ],
+            'raw': [
+              {'app_id': 7, 'rec_no': 0, 'sfi': '21', 'hex': raw},
+            ],
+          },
+        ],
+      ),
+      _document(
+        'damaged-evidence',
+        snapshots: [
+          {
+            'apps': ['invalid', null],
+            'raw': [true, 'invalid'],
+          },
+        ],
+      ),
+    ]);
+    await db.customStatement(
+      r"""UPDATE archive_documents SET payload_json=replace(payload_json, '"tuReaderDatabase"', '"tuReader\u0044atabase"') WHERE card_id='cu'""",
+    );
+    final rows = await repository
+        .watchArchiveRowsForRead(
+          fingerprint: null,
+          tuReaderFingerprints: {
+            'city_union_raw_issuer:ABCD1234:1234567890ABCDE0',
+          },
+        )
+        .first;
+    expect(rows.single.card!.id, 'cu');
+    expect(rows.single.importedRecords.single['note'], 'private-ledger-cu');
+  });
+}

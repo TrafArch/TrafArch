@@ -9,6 +9,39 @@ import '../features/trips/trip_filters.dart';
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
 
+/// A detail view keeps the interpreted debits for its current immutable
+/// history and journey list. A merge or fresh capture replaces these inputs.
+class GalleryArchiveSpendingCache {
+  ArchiveHistoryResult? _history;
+  List<GalleryRecord>? _ledger;
+  GallerySpendingSummary? _all;
+  GallerySpendingSummary? _selected;
+
+  GallerySpendingSummary summary(
+    ArchiveHistoryResult history,
+    List<GalleryRecord> ledger,
+    GallerySpendingSelection selection,
+  ) {
+    if (!identical(history, _history) || !identical(ledger, _ledger)) {
+      final all = projectGalleryArchiveSpending(
+        history,
+        mergedTuReaderIndexes: {
+          for (final trip in ledger)
+            ...?(trip['mergedTuReaderIndexes'] as List<int>?),
+        },
+      );
+      _history = history;
+      _ledger = ledger;
+      _all = all;
+      _selected = null;
+    }
+    if (!identical(_selected?.selection, selection)) {
+      _selected = _all!.inRange(selection);
+    }
+    return _selected!;
+  }
+}
+
 GallerySpendingSummary projectGalleryArchiveSpending(
   ArchiveHistoryResult history, {
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),

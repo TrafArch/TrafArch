@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../../protocols/transit/multiapp/application_evidence.dart';
+import 'archive_identity_index.dart';
 import '../application/tu_reader_card_info.dart';
 import 'app_database.dart';
 import 'archive_observation_times.dart';
@@ -12,6 +12,7 @@ import '../domain/card_archive_document.dart';
 import '../domain/card_archive_identity.dart';
 import '../domain/card_fingerprint.dart';
 import '../domain/card_session_snapshot.dart';
+import '../domain/pending_card_save.dart';
 import '../domain/card_types.dart';
 import '../domain/suica_manual_number.dart';
 
@@ -23,6 +24,27 @@ class CardRepository {
   final AppDatabase db;
 
   CardRepository(this.db);
+
+  /// Import summaries have no relational rows. Read just this part of the
+  /// previous JSON while the capture transaction is updating the indexes.
+  Future<List<Map<String, dynamic>>> retainedSummariesForSave(String id) async {
+    final rows = await db
+        .customSelect(
+          "SELECT s.value AS summary FROM archive_documents d, "
+          "json_each(d.payload_json, '\$.retainedSummaries') s "
+          "WHERE d.card_id = ? AND s.type = 'object'",
+          variables: [Variable<String>(id)],
+        )
+        .get();
+    return [
+      for (final row in rows)
+        jsonDecode(row.read<String>('summary')) as Map<String, dynamic>,
+    ];
+  }
+
+  Future<SavedCard?> cardByFingerprint(String fingerprint) => (db.select(
+    db.savedCards,
+  )..where((row) => row.cardFingerprint.equals(fingerprint))).getSingleOrNull();
 
   /// 保存识别结果与读取快照：按 [fingerprint] 命中已有档案时更新识别字段、
   /// 读取快照（余额 / 货币 / 交易条数）与最近读取时间（不触碰
@@ -42,14 +64,51 @@ class CardRepository {
     int? parseVersion,
     DateTime? readAt,
     ArchiveContext? readContext,
+  }) {
+    final capture = PendingCardSave(
+      fingerprint: fingerprint,
+      identity: identity,
+      cardNumber: cardNumber,
+      balanceFen: balanceFen,
+      currencyCode: currencyCode,
+      transactionCount: transactionCount,
+      sessionDataJson: sessionDataJson,
+      readAt: readAt ?? DateTime.now(),
+    );
+    return db.transaction(() async {
+      await writeReadInTransaction(
+        capture,
+        existing: await cardByFingerprint(fingerprint),
+        parseVersion: parseVersion,
+        readContext: readContext,
+      );
+    });
+  }
+
+  /// The caller resolves the fingerprint and any conflict in this same
+  /// transaction. The complete JSON is rebuilt after all index changes.
+  Future<void> writeReadInTransaction(
+    PendingCardSave capture, {
+    required SavedCard? existing,
+    int? parseVersion,
+    ArchiveContext? readContext,
+    String? payloadWithRetainedBalance,
+    String? initialCustomName,
+    Future<void> Function(String cardId)? beforeDocumentRefresh,
   }) async {
-    final at = (readAt ?? DateTime.now()).millisecondsSinceEpoch;
+    final at = (capture.readAt ?? DateTime.now()).millisecondsSinceEpoch;
+    final identity = capture.identity;
+    final fingerprint = capture.fingerprint;
+    final cardNumber = capture.cardNumber;
+    final balanceFen = capture.balanceFen;
+    final currencyCode = capture.currencyCode;
+    final transactionCount = capture.transactionCount;
     final hasIdentityObservation =
         identity.officialName != null ||
         identity.issuerName != null ||
         identity.cityName != null;
     final payload = _capturePayload(
-      sessionDataJson,
+      payloadWithRetainedBalance ?? capture.sessionDataJson,
       readContext: readContext,
       cardNumber: cardNumber,
       balanceFen: balanceFen,
@@ -59,154 +118,153 @@ class CardRepository {
       identity: identity,
     );
 
-    await db.transaction(() async {
-      final existing =
-          await (db.select(db.savedCards)
-                ..where((t) => t.cardFingerprint.equals(fingerprint)))
-              .getSingleOrNull() ??
-          await _attachFirstReadToTuReaderCard(fingerprint, payload);
+    final newFingerprint = existing == null;
+    existing ??= await _attachFirstReadToTuReaderCard(fingerprint, payload);
+    final trimmedName = initialCustomName?.trim();
+    final name = trimmedName == null || trimmedName.isEmpty
+        ? null
+        : trimmedName;
 
-      final String cardId;
-      if (existing == null) {
-        cardId = const Uuid().v4();
-        await db
-            .into(db.savedCards)
-            .insert(
-              SavedCardsCompanion.insert(
-                id: cardId,
-                cardFingerprint: fingerprint,
-                cardType: identity.cardType,
-                officialName: Value(identity.officialName),
-                issuerName: Value(identity.issuerName),
-                cityName: Value(identity.cityName),
-                identificationSource: Value(identity.identificationSource),
-                identificationConfidence: Value(identity.confidence),
-                cardNumber: Value(cardNumber),
-                balanceFen: Value(balanceFen),
-                currencyCode: Value(currencyCode),
-                transactionCount: Value(transactionCount),
-                sessionDataJson: Value(payload),
-                lastReadAt: Value(at),
-                createdAt: at,
-                updatedAt: at,
-              ),
-            );
-      } else {
-        cardId = existing.id;
-        // Preserve the scalar BEFORE replacement, even when unrelated
-        // batches already exist or the legacy payload cannot be decoded.
-        await db.backfillLegacySnapshots(cardId: cardId);
-        // Retained summary fields are ordered by their own observation times.
-        // A newer partial capture does not erase the last known observation;
-        // a delayed intermediate capture may improve it without replacing the
-        // newest capture envelope or lastReadAt.
-        final previousBatches = await (db.select(
-          db.cardReadBatches,
-        )..where((t) => t.cardId.equals(cardId))).get();
-        final retainedTimes = await db
-            .customSelect(
-              'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
-              variables: [Variable<String>(cardId)],
-            )
-            .get();
-        final observedAt = archiveObservationTimes(
-          existing,
-          previousBatches,
-          retainedTimes: {
-            for (final row in retainedTimes)
-              row.read<String>('field_name'): row.read<int>('observed_at'),
-          },
-        );
-        await _rememberObservationTimes(cardId, observedAt);
-        bool newer(String field) =>
-            at >= (observedAt[field] ?? -8640000000000000);
-        Value<T> field<T>(String key, T? value) =>
-            value != null && newer(key) ? Value(value) : const Value.absent();
-        final latest =
-            existing.lastReadAt == null || at >= existing.lastReadAt!;
-        final updateBalance = balanceFen != null && newer('balanceFen');
-        await (db.update(
-          db.savedCards,
-        )..where((t) => t.id.equals(existing.id))).write(
-          SavedCardsCompanion(
-            cardType: latest ? Value(identity.cardType) : const Value.absent(),
-            officialName: field('officialName', identity.officialName),
-            issuerName: field('issuerName', identity.issuerName),
-            cityName: field('cityName', identity.cityName),
-            identificationSource:
-                !hasIdentityObservation ||
-                    identity.identificationSource == 'unknown' ||
-                    !newer('identity')
-                ? const Value.absent()
-                : Value(identity.identificationSource),
-            identificationConfidence:
-                hasIdentityObservation && newer('identity')
-                ? _observed(identity.confidence)
-                : const Value.absent(),
-            cardNumber: field('cardNumber', cardNumber),
-            balanceFen: updateBalance
-                ? Value(balanceFen)
-                : const Value.absent(),
-            currencyCode: updateBalance
-                ? Value(currencyCode)
-                : const Value.absent(),
-            transactionCount: field('transactionCount', transactionCount),
-            sessionDataJson: latest ? Value(payload) : const Value.absent(),
-            lastReadAt: latest ? Value(at) : const Value.absent(),
-            updatedAt: Value(at > existing.updatedAt ? at : existing.updatedAt),
-          ),
-        );
-      }
-      await _rememberObservationTimes(cardId, {
-        if (cardNumber != null) 'cardNumber': at,
-        if (balanceFen != null) 'balanceFen': at,
-        if (transactionCount != null) 'transactionCount': at,
-        if (identity.officialName != null) 'officialName': at,
-        if (identity.issuerName != null) 'issuerName': at,
-        if (identity.cityName != null) 'cityName': at,
-        if (hasIdentityObservation) 'identity': at,
-      });
-      // 读取批次按稳定捕获内容去重。重复读取会替换旧的等价批次，
-      // 但不同记录、余额、应用或解析上下文仍保留为独立批次。
-      {
-        final duplicates = await _equivalentBatches(cardId, payload);
-        final parser =
-            parseVersion ??
-            CardSessionSnapshot.decodeResult(payload).snapshot?.parseVersion ??
-            1;
-        if (duplicates.isEmpty) {
-          await _insertBatch(
-            id: const Uuid().v4(),
-            cardId: cardId,
-            fingerprint: fingerprint,
-            readAt: at,
-            parseVersion: parser,
-            payload: payload,
+    final String cardId;
+    if (existing == null) {
+      cardId = const Uuid().v4();
+      await db
+          .into(db.savedCards)
+          .insert(
+            SavedCardsCompanion.insert(
+              id: cardId,
+              cardFingerprint: fingerprint,
+              cardType: identity.cardType,
+              customName: Value(name),
+              officialName: Value(identity.officialName),
+              issuerName: Value(identity.issuerName),
+              cityName: Value(identity.cityName),
+              identificationSource: Value(identity.identificationSource),
+              identificationConfidence: Value(identity.confidence),
+              cardNumber: Value(cardNumber),
+              balanceFen: Value(balanceFen),
+              currencyCode: Value(currencyCode),
+              transactionCount: Value(transactionCount),
+              sessionDataJson: Value(payload),
+              lastReadAt: Value(at),
+              createdAt: at,
+              updatedAt: at,
+            ),
           );
-        } else if (at > duplicates.first.readAt &&
-            (existing?.lastReadAt == null || at >= existing!.lastReadAt!)) {
-          // Keep the newest existing ID and its original capture time so
-          // retained balance sources and JSON batch extensions continue to
-          // point at the replaced capture. SavedCards.lastReadAt carries the
-          // newer observation time; the immutable batch chronology does not
-          // get relabelled by a replay.
-          for (final duplicate in duplicates) {
-            await (db.delete(
-              db.cardReadBatches,
-            )..where((t) => t.id.equals(duplicate.id))).go();
-          }
-          await _insertBatch(
-            id: duplicates.first.id,
-            cardId: cardId,
-            fingerprint: fingerprint,
-            readAt: duplicates.first.readAt,
-            parseVersion: parser,
-            payload: payload,
-          );
-        }
-      }
-      await ArchiveDocumentStore(db).refresh(cardId);
+    } else {
+      cardId = existing.id;
+      // Preserve the scalar BEFORE replacement, even when unrelated
+      // batches already exist or the legacy payload cannot be decoded.
+      await db.backfillLegacySnapshots(cardId: cardId);
+      // Retained summary fields are ordered by their own observation times.
+      // A newer partial capture does not erase the last known observation;
+      // a delayed intermediate capture may improve it without replacing the
+      // newest capture envelope or lastReadAt.
+      final previousBatches = await (db.select(
+        db.cardReadBatches,
+      )..where((t) => t.cardId.equals(cardId))).get();
+      final retainedTimes = await db
+          .customSelect(
+            'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
+            variables: [Variable<String>(cardId)],
+          )
+          .get();
+      final observedAt = archiveObservationTimes(
+        existing,
+        previousBatches,
+        retainedTimes: {
+          for (final row in retainedTimes)
+            row.read<String>('field_name'): row.read<int>('observed_at'),
+        },
+      );
+      await _rememberObservationTimes(cardId, observedAt);
+      bool newer(String field) =>
+          at >= (observedAt[field] ?? -8640000000000000);
+      Value<T> field<T>(String key, T? value) =>
+          value != null && newer(key) ? Value(value) : const Value.absent();
+      final latest = existing.lastReadAt == null || at >= existing.lastReadAt!;
+      final updateBalance = balanceFen != null && newer('balanceFen');
+      await (db.update(db.savedCards)..where((t) => t.id.equals(cardId))).write(
+        SavedCardsCompanion(
+          customName:
+              newFingerprint && existing.customName == null && name != null
+              ? Value(name)
+              : const Value.absent(),
+          cardType: latest ? Value(identity.cardType) : const Value.absent(),
+          officialName: field('officialName', identity.officialName),
+          issuerName: field('issuerName', identity.issuerName),
+          cityName: field('cityName', identity.cityName),
+          identificationSource:
+              !hasIdentityObservation ||
+                  identity.identificationSource == 'unknown' ||
+                  !newer('identity')
+              ? const Value.absent()
+              : Value(identity.identificationSource),
+          identificationConfidence: hasIdentityObservation && newer('identity')
+              ? _observed(identity.confidence)
+              : const Value.absent(),
+          cardNumber: field('cardNumber', cardNumber),
+          balanceFen: updateBalance ? Value(balanceFen) : const Value.absent(),
+          currencyCode: updateBalance
+              ? Value(currencyCode)
+              : const Value.absent(),
+          transactionCount: field('transactionCount', transactionCount),
+          sessionDataJson: latest ? Value(payload) : const Value.absent(),
+          lastReadAt: latest ? Value(at) : const Value.absent(),
+          updatedAt: Value(at > existing.updatedAt ? at : existing.updatedAt),
+        ),
+      );
+    }
+    await _rememberObservationTimes(cardId, {
+      if (cardNumber != null) 'cardNumber': at,
+      if (balanceFen != null) 'balanceFen': at,
+      if (transactionCount != null) 'transactionCount': at,
+      if (identity.officialName != null) 'officialName': at,
+      if (identity.issuerName != null) 'issuerName': at,
+      if (identity.cityName != null) 'cityName': at,
+      if (hasIdentityObservation) 'identity': at,
     });
+    // 读取批次按稳定捕获内容去重。重复读取会替换旧的等价批次，
+    // 但不同记录、余额、应用或解析上下文仍保留为独立批次。
+    {
+      final duplicates = await _equivalentBatches(cardId, payload);
+      final parser =
+          parseVersion ??
+          CardSessionSnapshot.decodeResult(payload).snapshot?.parseVersion ??
+          1;
+      if (duplicates.isEmpty) {
+        await _insertBatch(
+          id: const Uuid().v4(),
+          cardId: cardId,
+          fingerprint: fingerprint,
+          readAt: at,
+          parseVersion: parser,
+          payload: payload,
+        );
+      } else if (at > duplicates.first.readAt &&
+          (existing?.lastReadAt == null || at >= existing!.lastReadAt!)) {
+        // Keep the newest existing ID and its original capture time so
+        // retained balance sources and JSON batch extensions continue to
+        // point at the replaced capture. SavedCards.lastReadAt carries the
+        // newer observation time; the immutable batch chronology does not
+        // get relabelled by a replay.
+        for (final duplicate in duplicates) {
+          await (db.delete(
+            db.cardReadBatches,
+          )..where((t) => t.id.equals(duplicate.id))).go();
+        }
+        await _insertBatch(
+          id: duplicates.first.id,
+          cardId: cardId,
+          fingerprint: fingerprint,
+          readAt: duplicates.first.readAt,
+          parseVersion: parser,
+          payload: payload,
+        );
+      }
+    }
+    if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
+    await ArchiveDocumentStore(db).refresh(cardId);
   }
 
   Future<SavedCard?> _attachFirstReadToTuReaderCard(
@@ -218,22 +276,21 @@ class CardRepository {
         !fingerprint.startsWith('lingnan_tong:')) {
       return null;
     }
-    final capture = CardSessionSnapshot.decodeResult(payload).snapshot;
-    final fingerprints = {
-      fingerprint,
-      ...tuReaderCuCaptureFingerprints(
-        ApplicationEvidence.parseList(
-          capture?.extensions['applicationEvidence'],
-        ),
-      ),
-    };
+    final fingerprints = {fingerprint, ...storedCuFingerprints(payload)};
+    final ids = await _matchingTuReaderIds(
+      fingerprints.where(_tuReaderIdentity.hasMatch).toSet(),
+    );
+    if (ids.isEmpty) return null;
     final payloads = await db
         .customSelect(
-          "SELECT d.payload_json FROM archive_documents d "
-          "JOIN saved_cards c ON c.id = d.card_id "
-          "WHERE c.card_type = ? AND c.card_fingerprint LIKE 'tu-reader-%' "
-          "AND c.last_read_at IS NULL AND d.payload_json LIKE '%\"tuReaderDatabase\"%'",
-          variables: [Variable<String>(CardTypes.importedTuReader)],
+          'SELECT d.card_id, d.payload_json, s.card_fingerprint '
+          'FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id '
+          'WHERE s.id IN (SELECT value FROM json_each(?)) AND s.card_type=? '
+          "AND s.card_fingerprint LIKE 'tu-reader-%' AND s.last_read_at IS NULL",
+          variables: [
+            Variable(jsonEncode(ids.toList())),
+            Variable(CardTypes.importedTuReader),
+          ],
         )
         .get();
     CardArchiveDocument? matched;
@@ -244,7 +301,11 @@ class CardRepository {
       } on FormatException {
         continue;
       }
-      if (document.batches.isNotEmpty ||
+      final id = row.read<String>('card_id');
+      if (document.card.id != id ||
+          document.card.cardFingerprint !=
+              row.read<String>('card_fingerprint') ||
+          document.batches.isNotEmpty ||
           document.card.sessionDataJson != null ||
           !tuReaderCardFingerprints(document.cardExtensions)
               .any(fingerprints.contains)) {
@@ -513,95 +574,318 @@ class CardRepository {
         .watch();
   }
 
-  /// A single joined query gives history a consistent card + batches view and
-  /// propagates database errors. Null card is a loaded deletion, not loading.
-  JoinedSelectStatement<HasResultSet, dynamic> _historyQuery(String cardId) =>
-      (db.select(db.savedCards)..where((t) => t.id.equals(cardId))).join([
-        leftOuterJoin(
-          db.cardReadBatches,
-          db.cardReadBatches.cardId.equalsExp(db.savedCards.id),
-        ),
-      ])..orderBy([
-        OrderingTerm.desc(db.cardReadBatches.readAt),
-        OrderingTerm.desc(db.cardReadBatches.id),
-      ]);
+  // Drift invalidates by table. Watching a constant avoids transferring card
+  // and batch payloads just to trigger the consistent read transaction.
+  Stream<List<QueryRow>> get _archiveChanges => db
+      .customSelect('SELECT 1', readsFrom: {db.savedCards, db.cardReadBatches})
+      .watch();
 
   Stream<ArchiveRows> watchArchiveRows(String cardId) =>
-      _historyQuery(cardId).watch().asyncMap((_) => getArchiveRows(cardId));
+      _archiveChanges.asyncMap((_) => getArchiveRows(cardId));
 
-  JoinedSelectStatement<HasResultSet, dynamic> _allHistoryQuery() =>
-      db.select(db.savedCards).join([
-        leftOuterJoin(
-          db.cardReadBatches,
-          db.cardReadBatches.cardId.equalsExp(db.savedCards.id),
-        ),
-      ])..orderBy([
-        OrderingTerm(
-          expression: db.savedCards.lastReadAt,
-          mode: OrderingMode.desc,
-          nulls: NullsOrder.last,
-        ),
-        OrderingTerm.desc(db.savedCards.updatedAt),
-        OrderingTerm.asc(db.savedCards.id),
-        OrderingTerm.desc(db.cardReadBatches.readAt),
-        OrderingTerm.desc(db.cardReadBatches.id),
-      ]);
+  /// Wallet ordering and identity only. Session JSON, documents and read
+  /// batches may each contain thousands of records.
+  static const _walletColumns =
+      'id, card_fingerprint, card_type, identification_source, '
+      'official_name, custom_name, city_name, card_number, last_read_at, created_at, updated_at';
 
-  /// A single subscription tracks both indexes. Re-read the joined rows and
-  /// JSON-only fields in one transaction so imports and batch-only writes cannot
-  /// mix observations. Bulk reads avoid a separate history query per list tile.
-  Stream<List<ArchiveRows>> watchAllArchiveRows() =>
-      _allHistoryQuery().watch().asyncMap(
-        (_) => db.transaction(() async {
-          final joined = await _allHistoryQuery().get();
-          final cards = <String, SavedCard>{};
-          final batches = <String, List<CardReadBatch>>{};
-          for (final row in joined) {
-            final card = row.readTable(db.savedCards);
-            cards.putIfAbsent(card.id, () => card);
-            final batch = row.readTableOrNull(db.cardReadBatches);
-            if (batch != null) {
-              batches.putIfAbsent(card.id, () => []).add(batch);
+  Stream<List<SavedCard>> watchWalletIndex() => db
+      .customSelect(
+        'SELECT $_walletColumns FROM saved_cards '
+        'ORDER BY last_read_at DESC, updated_at DESC, id ASC',
+        readsFrom: {db.savedCards, db.cardReadBatches},
+      )
+      .watch()
+      .map((rows) => [for (final row in rows) db.savedCards.map(row.data)]);
+
+  /// The visible wallet row needs the last capture and the imported
+  /// application headers, independently of the size of the imported ledger.
+  Future<({SavedCard card, Map<String, dynamic> extensions})?> walletPreview(
+    String id,
+  ) => db.transaction(() async {
+    // Transfer only header evidence to Dart. Construct a transient display
+    // snapshot so balance and application rules stay owned by their decoders.
+    final summary = await db
+        .customSelect(
+          'SELECT $_walletColumns, balance_fen, currency_code, '
+          r'''
+        CASE WHEN json_valid(j) THEN CASE WHEN json_type(j,'$.trips')='array'
+        THEN json_object(
+          'v', coalesce(j -> '$.v', 1), 'parseVersion', j -> '$.parseVersion',
+          'context', j -> '$.context', 'observations', j -> '$.observations',
+          'macauPass', CASE WHEN json_type(j, '$.macauPass')='object' THEN
+             json_object('version', j -> '$.macauPass.version', 'balance', j -> '$.macauPass.balance') END,
+          'recordProvenance', j -> '$.recordProvenance',
+          'applicationEvidence', CASE WHEN json_type(j, '$.applicationEvidence')='array'
+            THEN (SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
+              'appId', e.value -> '$.appId', 'displayName', e.value -> '$.displayName',
+              'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber'
+            ) END) FROM json_each(j,'$.applicationEvidence') e) END,
+          'trips', json('[]'), 'rails', json('[]'), 'buses', json('[]'),
+          'cycle', json('[]'), 'rawEvidence', json('[]')
+        ) END END AS session_data_json
+      FROM (SELECT *, session_data_json AS j FROM saved_cards WHERE id=?)
+      ''',
+          variables: [Variable(id)],
+        )
+        .getSingleOrNull();
+    if (summary == null) return null;
+    final card = db.savedCards.map(summary.data);
+    final source = await db
+        .customSelect(
+          r'''
+      WITH document AS (
+        SELECT CASE WHEN instr(payload_json, '"tuReader') OR instr(payload_json, '\u')
+                    THEN CASE WHEN json_valid(payload_json) THEN payload_json END END AS j
+        FROM archive_documents WHERE card_id=?
+      )
+      SELECT json_extract(j, '$.card.tuReaderCardInfo') AS info,
+        (SELECT json_group_object(s.key, json_array(json_object(
+           'card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps'
+         ))) FROM json_each(j, '$.card.tuReaderDatabase') s
+          WHERE s.type='array') AS sources
+      FROM document
+      WHERE json_extract(j, '$.format')='trafarch.card' AND json_extract(j, '$.version')=1
+        AND json_extract(j, '$.card.id')=? AND json_extract(j, '$.card.cardFingerprint')=?
+      ''',
+          variables: [
+            Variable(id),
+            Variable(id),
+            Variable(card.cardFingerprint),
+          ],
+        )
+        .getSingleOrNull();
+    final info = source?.readNullable<String>('info');
+    final sources = source?.readNullable<String>('sources');
+    return (
+      card: card,
+      extensions: <String, dynamic>{
+        if (info != null) 'tuReaderCardInfo': jsonDecode(info),
+        if (sources != null && sources != '{}')
+          'tuReaderDatabase': jsonDecode(sources),
+      },
+    );
+  });
+
+  /// Include competing imports as well as reverse matches when opening an old
+  /// standalone import. Ambiguous identities must remain separate in detail.
+  Stream<List<ArchiveRows>> watchArchiveRowsForDetail(String id) {
+    List<_ArchiveListInput> previous = const [];
+    ArchiveRows? selectedRow;
+    Set<String> selectedIdentities = const {};
+    Set<String> importIdentities = const {};
+    return _archiveChanges
+        .asyncMap(
+          (_) => db.transaction(() async {
+            final selected = await _listInputs(cardIds: {id});
+            if (!_sameArchiveListInputs(previous, selected)) {
+              previous = selected;
+              selectedRow = selected.isEmpty
+                  ? null
+                  : _archiveRowsForList(selected.single);
+              final card = selectedRow?.card;
+              selectedIdentities = card == null
+                  ? const {}
+                  : {
+                      card.cardFingerprint,
+                      ...storedCuFingerprints(card.sessionDataJson),
+                    };
+              importIdentities = tuReaderCardFingerprints(
+                selectedRow?.cardExtensions ?? const {},
+              );
             }
-          }
-          final documents = await db.customSelect('''
-            SELECT d.card_id,d.payload_json,d.dirty FROM archive_documents d
-            INNER JOIN saved_cards s ON s.id=d.card_id
-          ''').get();
-          final stored = <String, QueryRow>{
-            for (final row in documents) row.read<String>('card_id'): row,
-          };
-          return List<ArchiveRows>.unmodifiable([
-            for (final card in cards.values)
-              _archiveRowsForList(
-                card,
-                List<CardReadBatch>.unmodifiable(batches[card.id] ?? const []),
-                stored[card.id],
-              ),
-          ]);
-        }),
-      );
+            final reverse = importIdentities.isEmpty
+                ? <String>{}
+                : await _matchingCapturedIds(importIdentities);
+            reverse.remove(id);
+            final candidates = await _listInputs(cardIds: reverse);
+            final identities = {
+              ...selectedIdentities,
+              for (final candidate in candidates)
+                if (_archiveRowsForList(candidate).card case final card?) ...[
+                  card.cardFingerprint,
+                  ...storedCuFingerprints(card.sessionDataJson),
+                ],
+            };
+            final related = await _matchingTuReaderIds(
+              identities.where(_tuReaderIdentity.hasMatch).toSet(),
+            );
+            related.removeAll({id, ...reverse});
+            return (
+              inputs: [
+                ...selected,
+                ...candidates,
+                ...await _listInputs(cardIds: related),
+              ],
+              direct: selectedRow,
+            );
+          }),
+        )
+        .distinct((a, b) => _sameArchiveListInputs(a.inputs, b.inputs))
+        .map((data) => _listRows(data.inputs, direct: data.direct));
+  }
 
-  ArchiveRows _archiveRowsForList(
-    SavedCard indexedCard,
-    List<CardReadBatch> indexedBatches,
-    QueryRow? stored,
-  ) {
-    if (stored == null) {
+  Stream<List<ArchiveRows>> watchAllArchiveRows() => _archiveChanges
+      .asyncMap((_) => db.transaction(() => _listInputs()))
+      .map((entries) => _listRows(entries));
+
+  /// Observe the saved card and every imported card whose application evidence
+  /// matches this read. The caller can still reject ambiguous import matches.
+  Stream<List<ArchiveRows>> watchArchiveRowsForRead({
+    required String? fingerprint,
+    required Set<String> tuReaderFingerprints,
+  }) {
+    final identities = {
+      ?fingerprint,
+      ...tuReaderFingerprints,
+    }.where((id) => _tuReaderIdentity.hasMatch(id)).toSet();
+    if (fingerprint == null && identities.isEmpty) {
+      return Stream.value(const []);
+    }
+    List<_ArchiveListInput> previousDirect = const [];
+    ArchiveRows? directRow;
+    String? previousCapture;
+    Set<String> storedCu = const {};
+    return _archiveChanges
+        .asyncMap(
+          (_) => db.transaction(() async {
+            final direct = fingerprint == null
+                ? const <_ArchiveListInput>[]
+                : await _listInputs(fingerprint: fingerprint);
+            if (!_sameArchiveListInputs(previousDirect, direct)) {
+              previousDirect = direct;
+              directRow = direct.isEmpty
+                  ? null
+                  : _archiveRowsForList(direct.single);
+            }
+            // ArchiveHistory.latestCapture is the saved scalar. A delayed TU
+            // read may omit the secondary CU evidence used to pair its ledger.
+            final scalar =
+                directRow?.cardExtensions.containsKey('tuReaderDatabase') ==
+                    true
+                ? null
+                : directRow?.card?.sessionDataJson;
+            if (scalar != previousCapture) {
+              previousCapture = scalar;
+              storedCu = storedCuFingerprints(scalar);
+            }
+            final ids = await _matchingTuReaderIds({
+              ...identities,
+              ...storedCu,
+            });
+            ids.remove(directRow?.card?.id);
+            final imported = await _listInputs(cardIds: ids);
+            return (inputs: [...direct, ...imported], direct: directRow);
+          }),
+        )
+        .distinct((a, b) => _sameArchiveListInputs(a.inputs, b.inputs))
+        .map(
+          (data) => _listRows(data.inputs, scoped: true, direct: data.direct),
+        );
+  }
+
+  static final _tuReaderIdentity = RegExp(
+    r'^(tunion|city_union|city_union_raw_issuer|lingnan_tong):[0-9A-F]+:[0-9A-F]{1,20}$',
+  );
+
+  Future<Set<String>> _matchingTuReaderIds(Set<String> identities) =>
+      ArchiveIdentityIndex(db).matching(identities, captured: false);
+
+  Future<void> prepareReadArchiveIndex() =>
+      db.transaction(() => ArchiveIdentityIndex(db).prepare(captured: false));
+
+  Future<Set<String>> _matchingCapturedIds(Set<String> identities) =>
+      ArchiveIdentityIndex(db).matching(identities, captured: true);
+
+  /// One row per card with the authoritative JSON. Only missing and dirty
+  /// documents require relational batch payloads, regardless of archive size.
+  Future<List<_ArchiveListInput>> _listInputs({
+    Set<String>? cardIds,
+    String? fingerprint,
+  }) async {
+    if (cardIds != null && cardIds.isEmpty) return const [];
+    final filter = fingerprint != null
+        ? 'WHERE s.card_fingerprint = ?'
+        : cardIds != null
+        ? 'WHERE s.id IN (SELECT value FROM json_each(?))'
+        : '';
+    final rows = await db
+        .customSelect(
+          '''
+      SELECT s.*, d.payload_json, d.dirty
+      FROM saved_cards s LEFT JOIN archive_documents d ON d.card_id=s.id
+      $filter
+      ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
+    ''',
+          variables: [
+            if (cardIds != null) Variable(jsonEncode(cardIds.toList())),
+            if (fingerprint != null) Variable(fingerprint),
+          ],
+        )
+        .get();
+    final fallbackIds = [
+      for (final row in rows)
+        if (row.readNullable<int>('dirty') != 0) row.read<String>('id'),
+    ];
+    final batches = <String, List<CardReadBatch>>{};
+    if (fallbackIds.isNotEmpty) {
+      final batchRows = await db
+          .customSelect(
+            '''
+        SELECT * FROM card_read_batches
+        WHERE card_id IN (SELECT value FROM json_each(?))
+        ORDER BY card_id, read_at DESC, id DESC
+      ''',
+            variables: [Variable(jsonEncode(fallbackIds))],
+          )
+          .get();
+      for (final row in batchRows) {
+        final batch = db.cardReadBatches.map(row.data);
+        (batches[batch.cardId] ??= []).add(batch);
+      }
+    }
+    return [
+      for (final row in rows)
+        (
+          card: db.savedCards.map(row.data),
+          payload: row.readNullable<String>('payload_json'),
+          dirty: row.readNullable<int>('dirty'),
+          batches: List<CardReadBatch>.unmodifiable(
+            batches[row.read<String>('id')] ?? const [],
+          ),
+        ),
+    ];
+  }
+
+  List<ArchiveRows> _listRows(
+    List<_ArchiveListInput> entries, {
+    bool scoped = false,
+    ArchiveRows? direct,
+  }) => List.unmodifiable([
+    for (final entry in entries)
+      if (direct != null && entry.card.id == direct.card?.id)
+        direct
+      else if (_archiveRowsForList(entry) case final row
+          when !scoped || row.documentReadIssue == null)
+        row,
+  ]);
+
+  ArchiveRows _archiveRowsForList(_ArchiveListInput entry) {
+    final indexedCard = entry.card;
+    final indexedBatches = entry.batches;
+    final payload = entry.payload;
+    if (payload == null) {
       return ArchiveRows(card: indexedCard, batches: indexedBatches);
     }
     try {
-      final document = CardArchiveDocument.decode(
-        stored.read<String>('payload_json'),
-      );
+      final document = CardArchiveDocument.decode(payload);
       if (document.card.id != indexedCard.id ||
           document.card.cardFingerprint != indexedCard.cardFingerprint) {
         throw const FormatException('卡片 JSON 档案与索引身份不一致');
       }
-      // Mirror ArchiveDocumentStore.read: a clean complete document is
-      // authoritative. A dirty document preserves JSON-only fields while its
-      // current card/batch indexes supply the same rows refresh would expose.
-      final clean = stored.read<int>('dirty') == 0;
+      // A dirty document preserves JSON-only fields while current index rows
+      // supply the latest card and batches, as ArchiveDocumentStore.read does.
+      final clean = entry.dirty == 0;
       return ArchiveRows(
         card: clean ? document.card : indexedCard,
         batches: clean ? document.batches : indexedBatches,
@@ -610,8 +894,6 @@ class CardRepository {
         cardExtensions: document.cardExtensions,
       );
     } on FormatException catch (issue) {
-      // Keep this card reachable (including its delete action) and let other
-      // cards load. Never present an incomplete index count as the full count.
       return ArchiveRows(
         card: indexedCard,
         batches: const [],
@@ -635,16 +917,19 @@ class CardRepository {
     await ArchiveDocumentStore(db).refresh(cardId);
   });
 
-  Future<List<CardArchiveDocument>> exportDocuments({Set<String>? cardIds}) =>
+  Future<List<String>> exportDocumentPayloads({Set<String>? cardIds}) =>
       db.transaction(() async {
-        final documents = <CardArchiveDocument>[];
-        for (final card in await getAllCards()) {
-          if (cardIds != null && !cardIds.contains(card.id)) continue;
-          final document = await ArchiveDocumentStore(db).read(card.id);
-          if (document != null) documents.add(document);
-        }
-        return List.unmodifiable(documents);
+        final documents = await ArchiveDocumentStore(db)
+            .readJsons(cardIds: cardIds);
+        return List.unmodifiable(documents.values);
       });
+
+  Future<List<CardArchiveDocument>> exportDocuments({
+    Set<String>? cardIds,
+  }) async {
+    final payloads = await exportDocumentPayloads(cardIds: cardIds);
+    return List.unmodifiable(payloads.map(CardArchiveDocument.decode));
+  }
 
   Future<ArchiveImportResult> previewImportDocuments(
     List<CardArchiveDocument> documents,
@@ -660,10 +945,17 @@ class CardRepository {
     Map<String, String?> expected,
   ) => db.transaction(() async {
     final store = ArchiveDocumentStore(db);
+    final originals = await store.readJsons(
+      cardIds: {for (final doc in documents) doc.card.id},
+    );
     for (final document in documents) {
       final id = document.card.id;
+      final original = originals[id];
+      final before = expected[id];
       if (!expected.containsKey(id) ||
-          (await store.read(id))?.encode() != expected[id]) {
+          original != before &&
+              (original == null ||
+                  CardArchiveDocument.decode(original).encode() != before)) {
         throw StateError('卡片档案已变化，请重新预览');
       }
     }
@@ -676,14 +968,12 @@ class CardRepository {
         throw StateError('卡片档案已变化，请重新预览');
       }
     }
-    for (final document in documents) {
-      final before = expected[document.card.id];
-      if (before != null && before != document.encode()) {
-        // The card update notifies the stream and marks the JSON index dirty.
-        await db.update(db.savedCards).replace(document.card);
-        await store.put(document);
-      }
-    }
+    await store.replaceImportedRecords([
+      for (final document in documents)
+        if (expected[document.card.id] case final before?
+            when before != document.encode())
+          document,
+    ]);
   });
 
   /// Captured parser versions are immutable. Re-parsing must produce a separate
@@ -694,6 +984,36 @@ class CardRepository {
           'Store a separate projection; captured batch parser versions are immutable',
         ),
       );
+}
+
+typedef _ArchiveListInput = ({
+  SavedCard card,
+  String? payload,
+  int? dirty,
+  List<CardReadBatch> batches,
+});
+
+// Compare before decoding the document or projecting trips. Raw payload
+// equality also detects imports or legacy writes with identical timestamps.
+bool _sameArchiveListInputs(
+  List<_ArchiveListInput> a,
+  List<_ArchiveListInput> b,
+) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final left = a[i];
+    final right = b[i];
+    if (left.card != right.card ||
+        left.payload != right.payload ||
+        left.dirty != right.dirty ||
+        left.batches.length != right.batches.length) {
+      return false;
+    }
+    for (var j = 0; j < left.batches.length; j++) {
+      if (left.batches[j] != right.batches[j]) return false;
+    }
+  }
+  return true;
 }
 
 class ArchiveCardDeletion {

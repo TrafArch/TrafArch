@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
+import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,11 +21,12 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart'
-    show GalleryRecord;
+    show GalleryFaceCrop, GalleryRecord;
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
@@ -47,6 +51,25 @@ import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/test_database.dart';
 
+class _BlockedArchiveRead extends QueryInterceptor {
+  bool armed = false;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (armed && !entered.isCompleted) {
+      entered.complete();
+      await release.future;
+    }
+    return executor.runSelect(statement, args);
+  }
+}
+
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
 
@@ -63,6 +86,133 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  test('ISO-DEP 首次档案匹配准备与逐应用 APDU 同时进行', () async {
+    final gate = _BlockedArchiveRead();
+    final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+    addTearDown(db.close);
+    final apdu = Completer<void>();
+    final releaseRadio = Completer<void>();
+    final tag = _Reader(_CardKind.tu);
+    final reader = _Reader(
+      _CardKind.tu,
+      replayApdu: (frame) async {
+        if (!apdu.isCompleted) {
+          apdu.complete();
+          await releaseRadio.future;
+        }
+        return tag.transceive(frame);
+      },
+    );
+    final fixture = _Fixture(
+      _CardKind.tu,
+      reader: reader,
+      autoSave: false,
+      database: db,
+    );
+    addTearDown(fixture.app.dispose);
+    await fixture.app.init();
+    await db.customSelect('SELECT 1').get();
+    gate.armed = true;
+    final scan = fixture.app.scanOnceForGallery();
+    try {
+      await Future.wait([apdu.future, gate.entered.future])
+          .timeout(const Duration(seconds: 3));
+    } finally {
+      gate.release.complete();
+      releaseRadio.complete();
+      await scan;
+    }
+    expect(fixture.app.hasCompletedRead, isTrue);
+  });
+
+  for (final count in [301, 1000]) {
+    testWidgets('已有 $count 张卡时首页和逐应用读卡只准备本次卡片的账单', (tester) async {
+      _size(tester);
+      final fixture = _Fixture(_CardKind.tu);
+      final repo = fixture.app.cardRepository;
+      final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+      addTearDown(preferences.dispose);
+      addTearDown(fixture.app.dispose);
+      final snapshot = CardSessionSnapshot(
+        trips: [
+          for (var i = 0; i < 10; i++)
+            TransitTrip(
+              time: DateTime.utc(2026, 1, 1, 8, i),
+              amountFen: 100,
+              overdraftLimitFen: 0,
+              isConsume: true,
+              typeName: '消费',
+              sequence: i + 1,
+              terminalId: '000001',
+            ),
+        ],
+      ).encode();
+      await tester.runAsync(() async {
+        await fixture.app.init();
+        await repo.importDocuments([
+          for (var i = 0; i < count; i++)
+            CardArchiveDocument(
+              card: SavedCard(
+                id: 'unrelated-$i',
+                cardFingerprint: 'fixture-$i',
+                cardType: CardTypes.chinaTunion,
+                identificationSource: 'unknown',
+                createdAt: 1,
+                updatedAt: 1,
+                lastReadAt: 1,
+                sessionDataJson: snapshot,
+              ),
+              batches: [
+                CardReadBatch(
+                  id: 'batch-$i',
+                  cardId: 'unrelated-$i',
+                  cardFingerprint: 'fixture-$i',
+                  readAt: 1,
+                  parseVersion: 1,
+                  payloadJson: snapshot,
+                ),
+              ],
+              fieldObservationTimes: const {},
+            ),
+        ]);
+      });
+      await tester.pumpWidget(
+        GalleryApp(
+          liveApp: fixture.app,
+          preferences: preferences,
+          railLineCatalog: GalleryRailLineCatalog.empty(),
+        ),
+      );
+      await _settleIo(tester);
+      final controller = _liveAdapter(tester).controller;
+      expect(controller.liveLedgers, isEmpty);
+      await _read(tester, '开始读取');
+      await _settleIo(tester);
+      expect(controller.current.saved, isTrue);
+      expect(controller.ledger(controller.current), isNotEmpty);
+      expect(controller.liveLedgers.keys, [controller.current.id]);
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      expect(controller.savedCards, hasLength(count + 1));
+      expect(controller.liveLedgers.keys, [controller.current.id]);
+      controller.openCardId('unrelated-0');
+      await _settleIo(tester);
+      expect(controller.selectedCard.id, 'unrelated-0');
+      expect(controller.ledger(controller.selectedCard), hasLength(10));
+      expect(
+        controller.liveLedgers.keys,
+        unorderedEquals(['unrelated-0', controller.current.id]),
+      );
+      controller.back();
+      await _settleIo(tester);
+      expect(controller.liveLedgers.keys, [controller.current.id]);
+      await _navigate(tester, 'home');
+      await _settleIo(tester);
+      expect(controller.liveLedgers.keys, [controller.current.id]);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('live settings use and persist wallpaper Monet before reading', (
     tester,
   ) async {
@@ -458,7 +608,8 @@ void main() {
     const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
     final catalog = await tester.runAsync(() async {
       await const SvgAssetLoader(asset).loadBytes(null);
-      return GalleryRailLineCatalog.load(rootBundle);
+      // A bundle future cached by an earlier widget test belongs to its clock.
+      return GalleryRailLineCatalog.load(PlatformAssetBundle());
     });
     final fixture = await _showGallery(
       tester,
@@ -873,6 +1024,121 @@ void main() {
     },
   );
 
+  testWidgets('冷启动卡包使用本次观察的标志，卡面保留早期批次中的副应用卡号', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repo = fixture.app.cardRepository;
+    const id = 'mixed-history';
+    const tu = '3104770000000000001';
+    const cu = '43286773214';
+    String snapshot(String application, String number) => CardSessionSnapshot(
+      context: const ArchiveContext(
+        currencyCode: 'CNY',
+        minorUnitDigits: 2,
+        observedFields: {'balanceFen': true},
+      ),
+      extensions: {
+        'observations': {'balanceFen': 2345, 'currencyCode': 'CNY'},
+        'applicationEvidence': [
+          ApplicationEvidence.succeeded(
+            application,
+            application,
+            cardNumber: number,
+          ).toJson(),
+        ],
+      },
+    ).encode();
+    final latest = snapshot('tu', tu);
+    final icon = (await tester.runAsync(
+      () => rootBundle.load('assets/icon/app_icon.png'),
+    ))!;
+    final artwork = icon.buffer.asUint8List(
+      icon.offsetInBytes,
+      icon.lengthInBytes,
+    );
+    await fixture.preferences.faceStore.write(
+      id,
+      GalleryFaceSnapshot(
+        image: artwork,
+        width: 512,
+        height: 512,
+        detail: const GalleryFaceCrop(),
+        list: const GalleryFaceCrop(),
+      ),
+    );
+    await tester.runAsync(
+      () => repo.importDocuments([
+        CardArchiveDocument(
+          card: SavedCard(
+            id: id,
+            cardFingerprint: id,
+            cardType: CardTypes.chinaTunion,
+            identificationSource: 'unknown',
+            createdAt: 1,
+            updatedAt: 2,
+            lastReadAt: 2,
+            balanceFen: 2345,
+            currencyCode: 'CNY',
+            sessionDataJson: latest,
+          ),
+          batches: [
+            for (final (at, payload) in [(1, snapshot('cu', cu)), (2, latest)])
+              CardReadBatch(
+                id: '$id-$at',
+                cardId: id,
+                cardFingerprint: id,
+                readAt: at,
+                parseVersion: 1,
+                payloadJson: payload,
+              ),
+          ],
+          fieldObservationTimes: const {},
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.liveLedgers, isEmpty);
+    final row = find.byKey(const ValueKey('wallet-card-$id'));
+    expect(
+      controller.savedCards.single.image,
+      isNull,
+      reason: 'archive index rows stay lightweight when their previews request an image',
+    );
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Image &&
+              widget.image is MemoryImage &&
+              identical((widget.image as MemoryImage).bytes, artwork),
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('wallet-tunion-$id')), findsOneWidget);
+    expect(find.byKey(const ValueKey('wallet-cu-$id')), findsNothing);
+    expect(
+      find.descendant(of: row, matching: find.text('23.45')),
+      findsOneWidget,
+    );
+    final rect = tester.getRect(row);
+    await tester.dragFrom(
+      Offset(rect.center.dx, rect.top + 24),
+      const Offset(-280, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('wallet-face-$id')));
+    await _settleIo(tester);
+    expect(controller.selectedCard.applicationNumbers, {'TU': tu, 'CU': cu});
+    expect(
+      find.text('3104 7700 0000 0000 001\nCU 4328 6773 214'),
+      findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
   testWidgets(
     'probing an imported TU card combines both ledgers before and after saving',
     (tester) async {
@@ -990,6 +1256,28 @@ void main() {
       expect(nativeLedger, hasLength(2));
       expect(controller.liveLedgers[imported.card.id], nativeLedger);
       expect(controller.trips, nativeLedger);
+
+      // On a fresh launch neither half is the current NFC read. Opening
+      // either archive still resolves the same unambiguous pair.
+      final documents = (await tester.runAsync(repository.exportDocuments))!;
+      await _unmount(tester);
+      final cold = await _showGallery(tester, _CardKind.tu);
+      await tester.runAsync(
+        () => cold.app.cardRepository.importDocuments(documents),
+      );
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      final wallet = _liveAdapter(tester).controller;
+      expect(wallet.liveLedgers, isEmpty);
+      for (final id in [imported.card.id, saved.id]) {
+        wallet.openCardId(id);
+        await _settleIo(tester);
+        expect(wallet.selectedCard.id, id);
+        expect(wallet.ledger(wallet.selectedCard), nativeLedger);
+        wallet.back();
+        await _settleIo(tester);
+        expect(wallet.liveLedgers, isEmpty);
+      }
       await _unmount(tester);
     },
   );
@@ -2333,6 +2621,51 @@ void main() {
       await _unmount(tester);
     });
   });
+
+  testWidgets('归档详情等候指定卡片，缺失时保留返回操作', (tester) async {
+    await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    final current = controller.current.id;
+    controller.openCardId('missing-card');
+    await tester.pump();
+    expect(find.byKey(ValueKey('detail-face-$current')), findsNothing);
+    expect(find.byTooltip('导出本卡记录'), findsNothing);
+    await _settleIo(tester);
+    expect(controller.selectedCardId, 'missing-card');
+    expect(find.text('未找到这张卡片'), findsOneWidget);
+    expect(find.byTooltip('导出本卡记录'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.home);
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包查询失败时详情和卡包均不展示上一次读取的档案', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.current.saved, isTrue);
+    // Only this in-memory connection sees the incomplete archive view.
+    await tester.runAsync(
+      () => fixture.app.cardRepository.db.customStatement(
+        'CREATE TEMP VIEW saved_cards AS SELECT id FROM main.saved_cards',
+      ),
+    );
+    controller.openCardId('other-card');
+    await _settleIo(tester);
+    expect(find.text('卡片档案加载失败'), findsOneWidget);
+    expect(find.byTooltip('导出本卡记录'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    controller.navigate(GalleryPage.cards);
+    await _settleIo(tester);
+    expect(find.text('卡包加载失败'), findsOneWidget);
+    expect(find.text('还没有保存的卡片'), findsNothing);
+    await _unmount(tester);
+  });
 }
 
 /// The live shell is created inside [GalleryApp]; its adapter exposes the
@@ -2550,6 +2883,7 @@ class _Fixture {
     _Reader? reader,
     bool shenzhen = false,
     bool tuWallet = true,
+    AppDatabase? database,
     UpdateService? updateService,
     SettingsStore? settingsStore,
     Stream<NfcAdapterState>? nfcAdapterStates,
@@ -2558,7 +2892,7 @@ class _Fixture {
            reader ??
            (shenzhen ? _ShenzhenReader(withTu: tuWallet) : _Reader(kind)) {
     app = AppDependencies(
-      database: testDatabase(),
+      database: database ?? testDatabase(),
       bundle: MissingTestAssets(),
       channel: native,
       nfcAdapterStates: nfcAdapterStates,

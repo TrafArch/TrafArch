@@ -131,6 +131,7 @@ class GallerySpendingSummary {
     Iterable<GallerySpendingEntry> debits, {
     this.selection = const GallerySpendingSelection.all(),
   }) {
+    DateTime? earliest, latest;
     for (final entry in debits) {
       final record = entry.record;
       final date = entry.date;
@@ -138,7 +139,7 @@ class GallerySpendingSummary {
       if (currency == null || amount <= 0) continue;
       if (date == null) undatedCount++;
       if (!selection.contains(date)) continue;
-      entries.add(entry);
+      _debits.add(entry);
       total += amount;
       if (const {'rail', 'bus', 'facility'}.contains(record['kind'])) {
         rideCount++;
@@ -149,11 +150,20 @@ class GallerySpendingSummary {
         ifAbsent: () => amount,
       );
       if (date != null) {
+        if (earliest == null || date.isBefore(earliest)) earliest = date;
+        if (latest == null || date.isAfter(latest)) latest = date;
         datedTotal += amount;
         daily.update(date, (sum) => sum + amount, ifAbsent: () => amount);
       }
     }
-    entries.sort((a, b) {
+    firstDay = selection.start ?? earliest;
+    lastDay = selection.end ?? latest;
+  }
+
+  final _debits = <GallerySpendingEntry>[];
+  // Totals, charts and date filtering do not need a chronological list.
+  late final List<GallerySpendingEntry> entries = _debits
+    ..sort((a, b) {
       if (a.date == null && b.date != null) return 1;
       if (a.date != null && b.date == null) return -1;
       final date = a.date == null ? 0 : b.date!.compareTo(a.date!);
@@ -166,9 +176,17 @@ class GallerySpendingSummary {
       }
       return a.index.compareTo(b.index);
     });
-    final dates = daily.keys.toList()..sort();
-    firstDay = selection.start ?? (dates.isEmpty ? null : dates.first);
-    lastDay = selection.end ?? (dates.isEmpty ? null : dates.last);
+
+  /// Apply a date filter to the already interpreted debits of the entire card.
+  GallerySpendingSummary inRange(GallerySpendingSelection range) {
+    assert(selection.period == GallerySpendingPeriod.all);
+    return range.period == GallerySpendingPeriod.all
+        ? this
+        : GallerySpendingSummary.fromEntries(
+            currency,
+            _debits,
+            selection: range,
+          );
   }
 
   static Iterable<GallerySpendingEntry> _sampleEntries(
@@ -192,7 +210,6 @@ class GallerySpendingSummary {
 
   final GalleryCurrency? currency;
   final GallerySpendingSelection selection;
-  final entries = <GallerySpendingEntry>[];
   final categories = <String, int>{};
   final daily = <DateTime, int>{};
   int total = 0, datedTotal = 0, rideCount = 0, undatedCount = 0;

@@ -101,12 +101,7 @@ extension _GalleryOctopusPrompt on _GalleryAppState {
 }
 
 class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
-  _GalleryLiveRead(
-    this.app,
-    this.navigation,
-    this.restoreFaceImages,
-    this.chooseOctopusFormat,
-  ) {
+  _GalleryLiveRead(this.app, this.navigation, this.chooseOctopusFormat) {
     final result = app.lastResult;
     if (app.hasCompletedRead && result != null) {
       lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
@@ -115,23 +110,32 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     navigation.attachLive(this);
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
-    _archiveSubscription = app.cardRepository.watchAllArchiveRows().listen(
-      _archiveChanged,
-      onError: (Object error) {
-        _archiveIssue = '$error';
-        _syncController();
-        notifyListeners();
-      },
-    );
     _restoreRoutes();
     _syncController();
   }
 
   final AppDependencies app;
   final GalleryController navigation;
-  final Future<void> Function(Iterable<GalleryCard>) restoreFaceImages;
   final OctopusFormatPrompt chooseOctopusFormat;
   StreamSubscription<List<ArchiveRows>>? _archiveSubscription;
+  StreamSubscription<List<SavedCard>>? _walletSubscription;
+  StreamSubscription<List<ArchiveRows>>? _detailSubscription;
+  List<GalleryCard> _walletCards = const [];
+  List<GalleryCard>? _syncedWallet;
+  Map<String, _LiveArchiveCard> _detail = const {};
+  Map<String, _LiveArchiveCard>? _syncedDetail;
+  String? _detailId;
+  bool _detailLoading = false;
+  String? _detailIssue;
+  String? _walletIssue;
+  final _facePresets = <String, String>{};
+  bool _watchingWallet = false;
+  bool _walletLoading = false;
+  String? _watchedFingerprint;
+  List<ApplicationEvidence> _watchedApplications = const [];
+  Set<String> _watchedCuFingerprints = const {};
+  int _archiveRequest = 0;
+  bool? _archiveOverdraft;
   List<_LiveArchiveCard> _archive = const [];
   Map<String, _LiveArchiveCard> _archiveById = const {};
   Map<String, List<_LiveArchiveCard>> _tuReaderByFingerprint = const {};
@@ -166,15 +170,26 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   List<GalleryCard> get savedCards => [for (final item in _archive) item.card];
   List<GalleryRecord> get trips => _current?.records ?? const [];
   ArchiveHistoryResult? get currentHistory => _current?.history;
-  String? get archiveIssue => _archiveIssue;
-  SavedCard? savedCardFor(String id) => _archiveById[id]?.saved;
+  String? get archiveIssue => _detailIssue ?? _archiveIssue;
+  _LiveArchiveCard? _savedArchive(String id) => _detail[id] ?? _archiveById[id];
+  SavedCard? savedCardFor(String id) => _savedArchive(id)?.saved;
   String? tuReaderArchiveIdFor(String id) =>
-      _archiveById[id]?.tuReaderArchiveId;
+      _savedArchive(id)?.tuReaderArchiveId;
+
+  void setFacePreset(GalleryCard card, String face) {
+    _facePresets[card.id] = face;
+    card.face = face;
+  }
+
+  GalleryCard _withFacePreset(GalleryCard card) {
+    if (_facePresets[card.id] case final face?) card.face = face;
+    return card;
+  }
 
   // The wallet may show a current read in place of its same-ID archive card.
   // Use the saved row, not the current read, for editable archive metadata.
   _LiveArchiveCard? suicaArchiveFor(String id) {
-    final archive = _archiveById[id];
+    final archive = _savedArchive(id);
     return archive?.saved.cardType == CardTypes.suica ? archive : null;
   }
 
@@ -207,7 +222,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       id == _current?.card.id ||
           (_freshCurrent && id == _current?.relatedArchiveId)
       ? _current?.history
-      : _archiveById[id]?.history;
+      : _savedArchive(id)?.history;
   List<ApplicationEvidence> get currentApplications =>
       _current?.applications ?? const [];
 
@@ -294,7 +309,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     notifyListeners();
   }
 
-  void _archiveChanged(List<ArchiveRows> rows) {
+  List<_LiveArchiveCard> _projectArchives(List<ArchiveRows> rows) {
     final archive = <_LiveArchiveCard>[];
     for (final row in rows) {
       final card = row.card;
@@ -313,14 +328,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         (byFingerprint[fingerprint] ??= []).add(item);
       }
     }
-    _tuReaderByFingerprint = byFingerprint;
+
     // Show the same ledger from either archive when both were saved before
     // NFC captures could attach to an imported card.
     final paired = <String, List<_LiveArchiveCard>>{};
     final histories = <String, ArchiveHistoryResult>{};
     final sources = <String, String>{};
     for (final item in archive) {
-      final imported = _matchingTuReaderArchive(
+      final imported = _matchTuReader(
+        byFingerprint,
         item.saved.cardFingerprint,
         _snapshotApplications(item.history.latestCapture),
       );
@@ -336,7 +352,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         imported.history,
       );
     }
-    _archive = List.unmodifiable([
+    return List.unmodifiable([
       for (final item in archive)
         if ((histories[item.saved.id] ??
                 histories[paired[item.saved.id]?.singleOrNull?.saved.id])
@@ -349,6 +365,20 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         else
           item,
     ]);
+  }
+
+  void _archiveChanged(List<ArchiveRows> rows) {
+    _archiveOverdraft = app.includeShanghaiOverdraft;
+    _archive = _projectArchives(rows);
+    _tuReaderByFingerprint = {};
+    for (final item in _archive) {
+      if (item.tuReaderArchiveId != item.saved.id) continue;
+      for (final fingerprint in tuReaderCardFingerprints(
+        item.history.cardExtensions,
+      )) {
+        (_tuReaderByFingerprint[fingerprint] ??= []).add(item);
+      }
+    }
     _archiveById = Map.unmodifiable({
       for (final item in _archive) item.card.id: item,
     });
@@ -359,13 +389,131 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     notifyListeners();
   }
 
+  // The read UI needs only the saved identity and matching imported evidence.
+  // The wallet's index and the selected card have independent subscriptions.
+  void _watchArchives() {
+    _watchWallet(navigation.mainPage == GalleryPage.cards);
+    final selected =
+        navigation.page == GalleryPage.detail ||
+            navigation.overlay == GalleryOverlay.face
+        ? navigation.selectedCardId
+        : null;
+    _watchDetail(selected == _current?.card.id ? null : selected);
+    final fingerprint = _freshCurrent ? _current?.fingerprint : null;
+    final applications = _freshCurrent
+        ? _current?.applications ?? const <ApplicationEvidence>[]
+        : const <ApplicationEvidence>[];
+    final cu = identical(applications, _watchedApplications)
+        ? _watchedCuFingerprints
+        : tuReaderCuCaptureFingerprints(applications);
+    _watchedApplications = applications;
+    if (_watchedFingerprint == fingerprint &&
+        setEquals(_watchedCuFingerprints, cu)) {
+      return;
+    }
+    _watchedFingerprint = fingerprint;
+    _watchedCuFingerprints = cu;
+    _archiveIssue = null;
+    final request = ++_archiveRequest;
+    unawaited(_archiveSubscription?.cancel());
+    final repository = app.cardRepository;
+    final stream = repository.watchArchiveRowsForRead(
+      fingerprint: fingerprint,
+      tuReaderFingerprints: cu,
+    );
+    _archiveSubscription = stream.listen(
+      (rows) {
+        if (_disposed || request != _archiveRequest) return;
+        _archiveChanged(rows);
+      },
+      onError: (Object error) {
+        if (_disposed || request != _archiveRequest) return;
+        _archive = const [];
+        _archiveById = const {};
+        _tuReaderByFingerprint = const {};
+        _currentKey = null;
+        _archiveIssue = '$error';
+        _syncController(publish: true);
+        notifyListeners();
+      },
+    );
+  }
+
+  void _watchWallet(bool enabled) {
+    if (_watchingWallet == enabled) return;
+    _watchingWallet = enabled;
+    _walletIssue = null;
+    _walletLoading = enabled;
+    _walletCards = const [];
+    unawaited(_walletSubscription?.cancel());
+    _walletSubscription = null;
+    if (!enabled) return;
+    _walletSubscription = app.cardRepository.watchWalletIndex().listen(
+      (rows) {
+        if (_disposed || !_watchingWallet) return;
+        _walletLoading = false;
+        _walletIssue = null;
+        _walletCards = [for (final row in rows) _WalletIndexCard(row)];
+        _syncController();
+        notifyListeners();
+      },
+      onError: (Object error) {
+        if (_disposed || !_watchingWallet) return;
+        _walletCards = const [];
+        _walletLoading = false;
+        _walletIssue = '$error';
+        _syncController(publish: true);
+        notifyListeners();
+      },
+    );
+  }
+
+  void _watchDetail(String? id) {
+    if (_detailId == id) return;
+    _detailId = id;
+    _detailLoading = id != null;
+    _detailIssue = null;
+    _detail = const {};
+    unawaited(_detailSubscription?.cancel());
+    _detailSubscription = null;
+    if (id == null) return;
+    _detailSubscription = app.cardRepository
+        .watchArchiveRowsForDetail(id)
+        .listen(
+          (rows) {
+            if (_disposed || id != _detailId) return;
+            _detailLoading = false;
+            _detailIssue = null;
+            _detail = {
+              for (final item in _projectArchives(rows)) item.card.id: item,
+            };
+            _syncController(publish: true);
+            notifyListeners();
+          },
+          onError: (Object error) {
+            if (_disposed || id != _detailId) return;
+            _detailLoading = false;
+            _detailIssue = '$error';
+            _detail = const {};
+            _syncController(publish: true);
+            notifyListeners();
+          },
+        );
+  }
+
   _LiveArchiveCard? _matchingTuReaderArchive(
     String? fingerprint,
     Iterable<ApplicationEvidence> applications,
+  ) => _matchTuReader(_tuReaderByFingerprint, fingerprint, applications);
+
+  _LiveArchiveCard? _matchTuReader(
+    Map<String, List<_LiveArchiveCard>> byFingerprint,
+    String? fingerprint,
+    Iterable<ApplicationEvidence> applications,
   ) => {
-    ...?_tuReaderByFingerprint[fingerprint],
+    ...?byFingerprint[fingerprint],
     for (final raw in tuReaderCuCaptureFingerprints(applications))
-      ...?_tuReaderByFingerprint[raw],
+      ...?byFingerprint[raw],
   }.singleOrNull;
 
   /// [publish] forces a controller notification for callers that mutated the
@@ -380,33 +528,47 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     final dataChanged =
         !identical(live, _current) ||
         !identical(_archive, _syncedArchive) ||
+        !identical(_walletCards, _syncedWallet) ||
+        !identical(_detail, _syncedDetail) ||
         !identical(navigation.cards, _syncedCards) ||
         _freshCurrent != _syncedFresh;
     _current = live;
+    _watchArchives();
     var changed = dataChanged;
     if (dataChanged) {
-      final saved = savedCards;
-      final currentCard = live?.card ?? _placeholderCard;
+      final saved = _watchingWallet ? _walletCards : savedCards;
+      final detailCard = _detail[_detailId]?.card;
+      final currentCard = _withFacePreset(live?.card ?? _placeholderCard);
+      if (detailCard != null) _withFacePreset(detailCard);
       final cards = <GalleryCard>[
         currentCard,
         for (final card in saved)
-          if (card.id != currentCard.id) card,
+          if (card.id != currentCard.id)
+            _detail[card.id]?.card ?? _archiveById[card.id]?.card ?? card,
+        if (detailCard != null &&
+            detailCard.id != currentCard.id &&
+            !saved.any((card) => card.id == detailCard.id))
+          detailCard,
       ];
       navigation.cards = cards;
-      unawaited(restoreFaceImages(cards));
       navigation.currentCardId = currentCard.id;
-      if (!cards.any((card) => card.id == navigation.selectedCardId)) {
+      if (navigation.page != GalleryPage.detail &&
+          !_walletLoading &&
+          !cards.any((card) => card.id == navigation.selectedCardId)) {
         navigation.selectedCardId = currentCard.id;
       }
       final fresh = _freshCurrent && live != null;
       navigation.trips = fresh ? live.records : const [];
       navigation.hasRead = live != null;
       navigation.liveLedgers = {
-        for (final item in _archive) item.card.id: item.records,
+        for (final item in [..._archive, ..._detail.values])
+          item.card.id: item.records,
         if (live != null) live.card.id: live.records,
         if (fresh) ?live.relatedArchiveId: live.records,
       };
       _syncedArchive = _archive;
+      _syncedWallet = _walletCards;
+      _syncedDetail = _detail;
       _syncedCards = cards;
       _syncedFresh = _freshCurrent;
       if (!sources.contains(navigation.source)) {
@@ -466,6 +628,11 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       : GalleryReadState.unread;
 
   void _navigationChanged() {
+    _watchArchives();
+    if (!identical(_detail, _syncedDetail) ||
+        !identical(_walletCards, _syncedWallet)) {
+      _syncController();
+    }
     app.recoveryTab = switch (navigation.mainPage) {
       GalleryPage.trips => 1,
       GalleryPage.cards => 2,
@@ -595,7 +762,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     final history = imported == null || sameSavedRead
         ? capturedHistory
         : _includeTuReaderHistory(capturedHistory, imported.history);
-    final records = history == null
+    final records =
+        sameSavedRead && _archiveOverdraft == app.includeShanghaiOverdraft
+        ? saved.records
+        : history == null
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
     final card = _liveCard(
@@ -624,6 +794,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     );
     return _LiveReadCard(
       card: card,
+      fingerprint: fingerprint,
       history: history,
       records: records,
       applications: app.applications,
@@ -775,6 +946,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     );
     return _LiveReadCard(
       card: card,
+      fingerprint: fingerprint,
       history: history,
       records: records,
       applications: evidence,
@@ -796,40 +968,28 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     } else {
       final pending = app.pendingCardSave;
       if (pending == null) return;
-      var policy = app.archiveConflictPolicy;
-      final exists = await app.archiveCardExists(pending.fingerprint);
-      if (exists && policy == ArchiveConflictPolicy.ask && !_disposed) {
+      Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) =>
+          app.savePendingCard(
+            pending.pendingSaveId,
+            conflictPolicy: policy,
+            initialCustomName: name,
+          );
+      var result = await saveWith(app.archiveConflictPolicy);
+      if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
         final chosen = await conflictResolver?.call();
         if (chosen == null) {
           lastSaveSucceeded = false;
           lastSaveMessage = '已取消保存';
           return;
         }
-        policy = chosen;
+        result = await saveWith(chosen);
       }
-      if (exists && policy == ArchiveConflictPolicy.skip) {
-        app.declinePendingSave(pending.pendingSaveId);
-        lastSaveSucceeded = true;
-        lastSaveMessage = '已跳过已存在的记录';
-        navigation.overlay = null;
-        _syncController(publish: true);
-        notifyListeners();
-        return;
-      }
-      ok = await app.acceptPendingSave(
-        pending.pendingSaveId,
-        conflictPolicy: policy,
-      );
-      if (ok && !exists && name.trim().isNotEmpty) {
-        final cards = await app.cardRepository.getAllCards();
-        final saved = cards
-            .where((card) => card.cardFingerprint == pending.fingerprint)
-            .firstOrNull;
-        if (saved != null && saved.customName == null) {
-          await app.cardRepository.renameCard(saved.id, name.trim());
-        }
-      }
-      lastSaveMessage = ok ? '已保存到卡包' : '卡片保存失败';
+      ok = result.succeeded;
+      lastSaveMessage = result == ArchiveSaveResult.skipped
+          ? '已跳过已存在的记录'
+          : ok
+          ? '已保存到卡包'
+          : '卡片保存失败';
     }
     if (_disposed) return;
     navigation.overlay = null;
@@ -977,6 +1137,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_walletSubscription?.cancel());
+    unawaited(_detailSubscription?.cancel());
     unawaited(_archiveSubscription?.cancel());
     app.removeListener(_appChanged);
     navigation.removeListener(_navigationChanged);
@@ -1158,6 +1320,7 @@ class _LiveCardSummary {
 class _LiveReadCard {
   const _LiveReadCard({
     required this.card,
+    required this.fingerprint,
     required this.history,
     required this.records,
     required this.applications,
@@ -1165,10 +1328,103 @@ class _LiveReadCard {
   });
 
   final GalleryCard card;
+  final String? fingerprint;
   final String? relatedArchiveId;
   final ArchiveHistoryResult? history;
   final List<GalleryRecord> records;
   final List<ApplicationEvidence> applications;
+}
+
+/// Index rows allow scrolling and navigation immediately. Only mounted wallet
+/// rows request their capture's balance interpretation and imported brands.
+class _WalletIndexCard extends GalleryCard {
+  _WalletIndexCard(SavedCard row)
+    : super.live(
+        id: row.id,
+        saved: true,
+        name: row.displayName,
+        pan: row.cardNumber ?? '未提供',
+        tail: _tail(row.cardNumber),
+        rawBalance: '——',
+        currencyCode: null,
+        city: row.cityName ?? '未知',
+        type: cardTypeLabel(row.cardType),
+        valid: '未知',
+        when: _readTime(
+          row.lastReadAt == null
+              ? null
+              : DateTime.fromMillisecondsSinceEpoch(row.lastReadAt!),
+        ),
+        count: '未加载',
+        applications: const [],
+        face: 'blue',
+      );
+}
+
+class _WalletCardPreview extends StatefulWidget {
+  const _WalletCardPreview({
+    super.key,
+    required this.card,
+    required this.builder,
+  });
+
+  final GalleryCard card;
+  final Widget Function(GalleryCard) builder;
+
+  @override
+  State<_WalletCardPreview> createState() => _WalletCardPreviewState();
+}
+
+class _WalletCardPreviewState extends State<_WalletCardPreview> {
+  Future<GalleryCard?>? _future;
+  GalleryCard? _placeholder;
+  (AppDependencies, GalleryCard, bool)? _input;
+
+  Future<GalleryCard?> _load(AppDependencies app, String id) async {
+    final repo = app.cardRepository;
+    final row = await repo.walletPreview(id);
+    if (row == null) return null;
+    final saved = row.card;
+    final scalar = saved.sessionDataJson;
+    final latest = scalar == null
+        ? null
+        : CardSessionSnapshot.decodeResult(scalar);
+    // A partial capture may rely on an older observed balance. Resolve the
+    // original source for this visible card using the same archive rules.
+    final needsEarlierBalance =
+        saved.balanceFen != null &&
+        latest?.snapshot?.context.observedFields['balanceFen'] != true;
+    final history = needsEarlierBalance
+        ? ArchiveHistory.project(
+            await repo.getArchiveRows(id),
+            includeRecords: false,
+          )
+        : ArchiveHistoryResult(
+            card: saved,
+            latestCapture: latest,
+            cardExtensions: row.extensions,
+          );
+    return _LiveArchiveCard.header(app, history.card ?? saved, history, null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final live = _GalleryLiveScope.of(context);
+    final card = widget.card;
+    if (live == null || card is! _WalletIndexCard) return widget.builder(card);
+    final input = (live.app, card, live.app.includeShanghaiOverdraft);
+    if (_input != input) {
+      _input = input;
+      _placeholder = GalleryCard.preview(card);
+      _future = _load(live.app, card.id);
+    }
+    return FutureBuilder<GalleryCard?>(
+      key: ObjectKey(_future),
+      future: _future,
+      builder: (context, result) =>
+          widget.builder(live._withFacePreset(result.data ?? _placeholder!)),
+    );
+  }
 }
 
 class _LiveArchiveCard {
@@ -1188,6 +1444,29 @@ class _LiveArchiveCard {
     final history = ArchiveHistory.project(row);
     final records = _galleryRecords(history, app.includeShanghaiOverdraft);
     final count = ArchiveRecordCount.fromHistory(history);
+    final card = header(
+      app,
+      saved,
+      history,
+      count.savedRecordCount ?? records.length,
+    );
+    return _LiveArchiveCard(
+      saved: saved,
+      history: history,
+      card: card,
+      records: records,
+      tuReaderArchiveId: history.cardExtensions['tuReaderDatabase'] is Map
+          ? saved.id
+          : null,
+    );
+  }
+
+  static GalleryCard header(
+    AppDependencies app,
+    SavedCard saved,
+    ArchiveHistoryResult history,
+    int? count,
+  ) {
     final confirmedApplications = _archivedConfirmedApplications(history);
     final observedNumbers = _observedApplicationNumbers([
       ..._snapshotApplications(history.latestCapture),
@@ -1230,7 +1509,7 @@ class _LiveArchiveCard {
     final balance = importedBalance == null
         ? capturedBalance ?? '余额未知'
         : GalleryCurrency.cny.format(importedBalance);
-    final card = _liveCard(
+    return _liveCard(
       id: saved.id,
       saved: true,
       name: tuReaderText(saved.customName) ?? importedName ?? saved.displayName,
@@ -1254,7 +1533,7 @@ class _LiveArchiveCard {
       readAt: saved.lastReadAt == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(saved.lastReadAt!),
-      count: count.savedRecordCount ?? records.length,
+      count: count,
       applications: {
         if (confirmedApplications == null)
           ..._applicationsForCardType(
@@ -1269,15 +1548,6 @@ class _LiveArchiveCard {
           'octopus',
         ...tuReaderApplicationBrands(history.cardExtensions),
       }.toList(),
-    );
-    return _LiveArchiveCard(
-      saved: saved,
-      history: history,
-      card: card,
-      records: records,
-      tuReaderArchiveId: history.cardExtensions['tuReaderDatabase'] is Map
-          ? saved.id
-          : null,
     );
   }
 
@@ -1340,7 +1610,7 @@ GalleryCard _liveCard({
   required String type,
   required String valid,
   required DateTime? readAt,
-  required int count,
+  required int? count,
   required List<String> applications,
   String? face,
 }) => GalleryCard.live(
@@ -1355,7 +1625,7 @@ GalleryCard _liveCard({
   type: type,
   valid: valid,
   when: _readTime(readAt),
-  count: count <= 0 ? '0 条' : '$count 条',
+  count: count == null ? '未加载' : '$count 条',
   face: face ?? _faceFor(type, applications),
   applications: applications,
   currencyCode: currencyCode,

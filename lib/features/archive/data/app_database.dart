@@ -6,6 +6,7 @@ import 'package:drift_flutter/drift_flutter.dart';
 import 'tables/card_read_batches.dart';
 import 'tables/saved_cards.dart';
 import 'archive_document_store.dart';
+import 'archive_identity_index.dart';
 
 part 'app_database.g.dart';
 
@@ -21,26 +22,24 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) => m.createAll(),
-    onUpgrade: (m, from, to) async {
-      await transaction(() async {
-        await _repairArchiveSchema();
-        await backfillLegacySnapshots(onlyWithoutDocument: true);
-        await ArchiveDocumentStore(this).backfill();
-      });
-    },
+    onUpgrade: (m, from, to) => _prepareArchive(),
     // Also repairs files whose user_version was advanced by an older,
     // incomplete migration. Failure aborts opening; never replace the DB.
-    beforeOpen: (_) => transaction(() async {
-      await _repairArchiveSchema();
-      await backfillLegacySnapshots(onlyWithoutDocument: true);
-      await ArchiveDocumentStore(this).backfill();
-    }),
+    beforeOpen: (details) async {
+      if (!details.hadUpgrade) await _prepareArchive();
+    },
   );
+
+  Future<void> _prepareArchive() => transaction(() async {
+    await _repairArchiveSchema();
+    await ArchiveIdentityIndex(this).ensureInstalled();
+    await ArchiveDocumentStore(this).backfill();
+  });
 
   Future<void> _repairArchiveSchema() async {
     final columns = await customSelect('PRAGMA table_info(saved_cards)').get();
@@ -91,6 +90,10 @@ class AppDatabase extends _$AppDatabase {
         payload_json TEXT NOT NULL,
         dirty INTEGER NOT NULL DEFAULT 0
       )
+    ''');
+    await customStatement('''
+      CREATE INDEX IF NOT EXISTS archive_dirty_documents
+      ON archive_documents(card_id) WHERE dirty=1
     ''');
     // A few legacy paths update the indexes directly. Mark their complete JSON
     // document dirty in that same SQLite transaction; reads materialize it

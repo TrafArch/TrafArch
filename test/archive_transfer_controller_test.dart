@@ -100,6 +100,40 @@ void main() {
     }
   });
 
+  test('large offline files keep all 1000 rows through preview, field export and backup', () async {
+    final input = jsonDecode(_rows()) as Map<String, dynamic>;
+    input['records'] = [
+      for (var i = 0; i < 1000; i++)
+        {
+          'card_number': '0088',
+          'entry_station': '测试换乘站第$i站（原始记录）',
+          'amount': '2.50',
+        },
+    ];
+    final content = jsonEncode(input);
+    expect(utf8.encode(content).length, greaterThan(65536));
+    store.next = PickedArchiveDocument(name: 'volume.json', content: content);
+    final preview = (await controller.pickImport())!;
+    expect(preview.recordCount, 1000);
+    await controller.confirmImport(preview);
+    await controller.export(
+      options: ArchiveExportOptions(fields: {ArchiveExportField.entryStation}),
+    );
+    final rows = (jsonDecode(store.saved!) as Map)['records'] as List;
+    expect(rows, hasLength(1000));
+    expect(rows.last, {'entry_station': '测试换乘站第999站（原始记录）'});
+    await controller.export(
+      options: ArchiveExportOptions(mode: ArchiveExportMode.fullBackup),
+    );
+    store.next = PickedArchiveDocument(
+      name: 'complete.json',
+      content: store.saved!,
+    );
+    final full = (await controller.pickImport())!;
+    expect(full.result.skippedRecords, 1000);
+    expect(full.isPartial, isFalse);
+  });
+
   test(
     'cancel, malformed JSON, future version and stale preview never write',
     () async {
@@ -191,6 +225,28 @@ void main() {
       expect((await repository.getAllCards()).single.cardFingerprint, 'source');
     },
   );
+
+  test('大文件中最后一条记录损坏时保留原档案且不产生可确认的预览', () async {
+    await repository.saveIdentity(
+      fingerprint: 'untouched',
+      identity: const CardArchiveIdentity(cardType: 'test'),
+    );
+    final input = jsonDecode(_rows()) as Map<String, dynamic>;
+    input['records'] = [
+      {'card_number': '123', 'entry_station': '长' * 24000, 'amount': '2.50'},
+      {'card_number': '456', 'amount': 12},
+    ];
+    store.next = PickedArchiveDocument(
+      name: 'invalid.json',
+      content: jsonEncode(input),
+    );
+    await expectLater(controller.pickImport(), throwsFormatException);
+    expect(
+      (await repository.getAllCards()).single.cardFingerprint,
+      'untouched',
+    );
+    expect(controller.busy, isFalse);
+  });
 }
 
 String _rows() => jsonEncode({

@@ -6,6 +6,49 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 
 void main() {
+  test('切换日期复用扣款，重新配对行旅录或获取新快照时更新统计', () {
+    final cache = GalleryArchiveSpendingCache();
+    final history = ArchiveHistoryResult(
+      card: null,
+      records: [_record(amount: 300, civil: '2026-12-07T08:00:00')],
+      importedRecords: const [
+        {
+          'tu_reader_wallet_transaction': true,
+          'tu_reader_amount_fen': -150,
+          'currency': 'CNY',
+        },
+      ],
+    );
+    const ledger = <GalleryRecord>[];
+    const all = GallerySpendingSelection.all();
+    final today = GallerySpendingSelection.between(
+      DateTime(2026, 12, 7),
+      DateTime(2026, 12, 7),
+    );
+    final original = cache.summary(history, ledger, all);
+    expect(original.total, 450);
+    final period = cache.summary(history, ledger, today);
+    expect(period.total, 300);
+    expect(period.undatedCount, 1);
+    expect(cache.summary(history, ledger, today), same(period));
+    expect(cache.summary(history, ledger, all), same(original));
+    final merged = <GalleryRecord>[
+      {
+        'mergedTuReaderIndexes': <int>[0],
+      },
+    ];
+    expect(cache.summary(history, merged, all).total, 300);
+    expect(
+      cache
+          .summary(
+            ArchiveHistoryResult(card: null, records: [_record(amount: 120)]),
+            merged,
+            all,
+          )
+          .total,
+      120,
+    );
+  });
   test('only captured debits count, and missing dates cannot enter trends', () {
     final history = ArchiveHistoryResult(
       card: null,

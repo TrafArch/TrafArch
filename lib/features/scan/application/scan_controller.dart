@@ -46,6 +46,7 @@ class ScanController extends OwnedNotifier {
   Future<void> Function(CardReadOutcome, String, DateTime, bool Function())?
   onCompleted;
   void Function()? onStarted;
+  void Function(NfcScanResult tag)? onTagDiscovered;
   ScanPhase phase = ScanPhase.idle;
   String? _session;
   NfcScanResult? tag;
@@ -157,6 +158,7 @@ class ScanController extends OwnedNotifier {
       }
       autoScanConsumed = true;
       phase = ScanPhase.reading;
+      onTagDiscovered?.call(found);
       notifyListeners();
       final result = await coordinator.read(
         found,

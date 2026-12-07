@@ -124,6 +124,16 @@ class GalleryPreferences extends ChangeNotifier {
   final GalleryFaceStore faceStore;
   String? faceError;
   final Map<String, Future<GalleryFaceSnapshot?>> _faceReads = {};
+  // Mounted cards hold their own image. Keep recently used persisted images
+  // within both bounds, independent of how far the user scrolls.
+  static const _faceCacheBytes = 16 * 1024 * 1024;
+  static const _faceCacheEntries = 64;
+  final _cachedFaceSizes = <String, int>{};
+  int _cachedBytes = 0;
+  final _faceRevisions = <String, int>{};
+  final _appliedFaceRevision = Expando<int>();
+  final _unpersisted = <String>{};
+  final _faceWrites = <String, Future<bool>>{};
   bool enabled = true;
   bool loading = false;
   String? error;
@@ -178,62 +188,118 @@ class GalleryPreferences extends ChangeNotifier {
   }
 
   Future<void> restoreFaceImages(Iterable<GalleryCard> cards) async {
-    try {
-      for (final card in cards) {
-        if (card.image != null) continue;
-        final read = _faceReads[card.id] ??= faceStore.read(card.id);
-        final saved = await read;
-        if (saved == null ||
-            card.image != null ||
-            !identical(_faceReads[card.id], read)) {
-          continue;
-        }
-        card.image = saved.image;
-        card.imageSize = Size(saved.width, saved.height);
-        card.detailCrop = saved.detail;
-        card.listCrop = saved.list;
-      }
-      faceError = null;
-    } catch (_) {
-      faceError = '无法恢复已保存的卡面图片。';
+    for (final card in cards) {
+      await restoreFaceImage(card);
     }
-    if (!_disposed) notifyListeners();
   }
 
-  Future<bool> saveFaceImage(GalleryCard card) async {
-    final bytes = card.image;
-    final size = card.imageSize;
-    if (bytes == null || size == null) {
-      await clearFaceImage(card.id);
-      return faceError == null;
+  void _forgetCachedSize(String id) {
+    _cachedBytes -= _cachedFaceSizes.remove(id) ?? 0;
+  }
+
+  void _cacheFace(String id, GalleryFaceSnapshot? saved) {
+    _forgetCachedSize(id);
+    final size = saved?.image.lengthInBytes ?? 0;
+    _cachedFaceSizes[id] = size;
+    _cachedBytes += size;
+    while (_cachedBytes > _faceCacheBytes ||
+        _cachedFaceSizes.length > _faceCacheEntries) {
+      final oldest = _cachedFaceSizes.keys.first;
+      _forgetCachedSize(oldest);
+      _faceReads.remove(oldest);
     }
-    final snapshot = GalleryFaceSnapshot(
-      image: bytes,
-      width: size.width,
-      height: size.height,
-      detail: card.detailCrop,
-      list: card.listCrop,
-    );
-    _faceReads[card.id] = Future.value(snapshot);
+  }
+
+  Future<void> restoreFaceImage(GalleryCard card) async {
+    final id = card.id;
+    final revision = _faceRevisions[id] ?? 0;
+    if (_disposed ||
+        _appliedFaceRevision[card] == revision ||
+        revision == 0 && card.image != null) {
+      return;
+    }
+    _appliedFaceRevision[card] = revision;
+    final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
     try {
-      await faceStore.write(card.id, snapshot);
+      final saved = await read;
+      if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
+      if (identical(_faceReads[id], read) && !_unpersisted.contains(id)) {
+        _cacheFace(id, saved);
+      }
+      if (saved == null && card.image == null ||
+          card.image != null && revision == 0) {
+        return;
+      }
+      card.image = saved?.image;
+      card.imageSize = saved == null ? null : Size(saved.width, saved.height);
+      card.detailCrop = saved?.detail ?? const GalleryFaceCrop();
+      card.listCrop = saved?.list ?? const GalleryFaceCrop();
       faceError = null;
     } catch (_) {
-      faceError = '卡面图片未能保存到本机。';
+      if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
+      if (identical(_faceReads[id], read)) _faceReads.remove(id);
+      if (faceError == '无法恢复已保存的卡面图片。') return;
+      faceError = '无法恢复已保存的卡面图片。';
     }
-    if (!_disposed) notifyListeners();
-    return faceError == null;
+    notifyListeners();
+  }
+
+  Future<bool> saveFaceImage(GalleryCard card) {
+    final bytes = card.image;
+    final size = card.imageSize;
+    final snapshot = bytes == null || size == null
+        ? null
+        : GalleryFaceSnapshot(
+            image: bytes,
+            width: size.width,
+            height: size.height,
+            detail: card.detailCrop,
+            list: card.listCrop,
+          );
+    final write = _persistFace(card.id, snapshot);
+    _appliedFaceRevision[card] = _faceRevisions[card.id];
+    return write;
   }
 
   Future<void> clearFaceImage(String cardId) async {
-    _faceReads[cardId] = Future.value();
-    try {
-      await faceStore.delete(cardId);
-      faceError = null;
-    } catch (_) {
-      faceError = '已更换卡面，但旧图片未能从本机清除。';
-    }
-    if (!_disposed) notifyListeners();
+    await _persistFace(cardId, null);
+  }
+
+  Future<bool> _persistFace(String id, GalleryFaceSnapshot? snapshot) {
+    final revision = (_faceRevisions[id] ?? 0) + 1;
+    _faceRevisions[id] = revision;
+    _forgetCachedSize(id);
+    _unpersisted.add(id);
+    _faceReads[id] = Future.value(snapshot);
+    // Serialize writes for one card so a late replacement cannot undo a clear.
+    return _faceWrites[id] = (_faceWrites[id] ?? Future.value(true)).then((
+      _,
+    ) async {
+      try {
+        if (snapshot == null) {
+          await faceStore.delete(id);
+        } else {
+          await faceStore.write(id, snapshot);
+        }
+        if (!_disposed && _faceRevisions[id] == revision) {
+          _unpersisted.remove(id);
+          _cacheFace(id, snapshot);
+          faceError = null;
+        }
+        return true;
+      } catch (_) {
+        // Keep the chosen bytes (or the clear) for this session on failure.
+        if (!_disposed && _faceRevisions[id] == revision) {
+          faceError = snapshot == null ? '已更换卡面，但旧图片未能从本机清除。' : '卡面图片未能保存到本机。';
+        }
+        return false;
+      } finally {
+        if (_faceRevisions[id] == revision) {
+          _faceWrites.remove(id);
+          if (!_disposed) notifyListeners();
+        }
+      }
+    });
   }
 
   Future<void> retry() => _readFailed ? load() : setEnabled(enabled);
@@ -241,6 +307,8 @@ class GalleryPreferences extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _faceReads.clear();
+    _cachedFaceSizes.clear();
     super.dispose();
   }
 }

@@ -38,26 +38,37 @@ class TuReaderImportPlan {
 
 class TuReaderImport {
   TuReaderImport(this.cards, List<CardArchiveDocument> existing)
-    : _existing = {for (final document in existing) document.card.id: document};
+    : _existing = {
+        for (final document in existing) document.card.id: document,
+      } {
+    final names = <String, String>{};
+    for (final document in _existing.values) {
+      final id = document.card.id;
+      final evidence = document.cardExtensions['tuReaderDatabase'];
+      if (evidence == null) {
+        names[id] = document.card.displayName;
+      } else if (evidence is Map) {
+        for (final source in evidence.keys.whereType<String>()) {
+          if (_owners.containsKey(source)) _ambiguous.add(source);
+          _owners[source] = id;
+        }
+      }
+    }
+    cardNames = Map.unmodifiable(names);
+  }
 
   final List<TuReaderCard> cards;
   final Map<String, CardArchiveDocument> _existing;
 
-  Map<String, String> get cardNames => {
-    for (final document in _existing.values)
-      if (document.cardExtensions['tuReaderDatabase'] == null)
-        document.card.id: document.card.displayName,
-  };
+  final _owners = <String, String>{};
+  final _ambiguous = <String>{};
+  late final Map<String, String> cardNames;
 
   String? existingTarget(String sourceId) {
-    final owners = _existing.values.where((document) {
-      final evidence = document.cardExtensions['tuReaderDatabase'];
-      return evidence is Map && evidence.containsKey(sourceId);
-    }).toList();
-    if (owners.length > 1) {
+    if (_ambiguous.contains(sourceId)) {
       throw const FormatException('行旅录卡片已关联多个档案');
     }
-    return owners.singleOrNull?.card.id;
+    return _owners[sourceId];
   }
 
   TuReaderImportPlan plan(

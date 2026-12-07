@@ -4,11 +4,11 @@
 
 正式入口 `lib/main.dart` 和实卡测试入口 `lib/main_gallery.dart` 均通过 `LegalConsentGate` 显示 2.x 协议确认页，由 `TransitCardAnalyzerApp` 创建并管理 `AppDependencies` 后直接进入 2.x 实卡界面。实卡测试入口关闭自动更新检查。`InternalPreviewApp` 直接打开 2.x 样例，与实卡会话及真实档案隔离。
 
-2.x 的主题、四项导航和读取交互位于 `lib/gallery/`。实卡模式不加载 fixtures，而是通过 `_GalleryLiveRead` 适配真实 `AppDependencies`：订阅 `watchAllArchiveRows` 生成卡包和历史，把当前 `CardSessionSnapshot` 投影成原预览的首页、行程与专家记录，并把保存、改名、删除、冲突策略、导入导出、诊断和设置动作委托给既有业务层。专家的「交通数据解析」直接消费业务层解析结果：余额、币种、卡种与机构字段并入固定展开的「交通应用信息」；0x1A 轨道／公交保留各自原有展开卡，全部 0x1E 记录合并到一张卡并按记录分组，交易明细也合并到一张卡并按交易分组，两类记录整体保持过程记录在前。CU 文件字段继续按 2.x 展开卡片展示。未知值不补猜。失败重读可在首页保留上次摘要，但本次行程和专家不展示旧证据；关闭失败、取消和迟到响应仍由现有会话屏障隔离。
+2.x 的主题、四项导航和读取交互位于 `lib/gallery/`。`_GalleryLiveRead` 连接实卡界面与 `AppDependencies`。首页首次启动时按需订阅档案。读卡或恢复现场后，`watchArchiveRowsForRead` 仅向界面返回当前指纹和行旅录应用证据匹配的档案。卡包通过 `watchWalletIndex` 读取排序和标识字段，已挂载的列表行另外读取展示所需的摘要和卡面。查看某张卡的详情时，`watchArchiveRowsForDetail` 加载所选卡及其配对档案。首页、行程和专家记录展示当前 `CardSessionSnapshot` 的投影。保存、改名、删除、冲突策略、导入导出、诊断和设置仍交给既有业务层。专家的「交通数据解析」直接消费业务层解析结果：余额、币种、卡种与机构字段并入固定展开的「交通应用信息」；0x1A 轨道／公交保留各自原有展开卡，全部 0x1E 记录合并到一张卡并按记录分组，交易明细也合并到一张卡并按交易分组，两类记录整体保持过程记录在前。CU 文件字段继续按 2.x 展开卡片展示。未知值不补猜。失败重读可在首页保留上次摘要，但本次行程和专家不展示旧证据；关闭失败、取消和迟到响应仍由现有会话屏障隔离。
 
 行程卡片的两端线路标识由 `gallery_rail_line_badge.dart` 统一显示。实时读取时，`gallery_live_read.dart` 把已确认的端点城市系统、城市代码和名称写入展示记录；历史快照仍从已保存的端点证据恢复，不在查看时重查数据库。线路外观优先读取 `assets/Line_Icon/icons.json` 指向的本地 SVG，目前已登记北京 `1000`、福州 `3910`、厦门 `3930` 和广州 `5810`；索引中的宽高必须与 SVG `viewBox` 一致，再由资源回归逐个校验。其次使用同一配置中的明确色号，再使用 `third_party/railmapgen_palette/tu_colors.json` 的离线 RMG Palette 色号，最后保留通用徽章。该文件包含固定版本的 RMG 中国大陆线路色，并通过 TU 城市编码映射供行程使用；当前没有 TU 编码映射的城市和线路仍按 RMG 城市 ID 与线路 ID 保留。Flutter 的 SVG 解析器不应用素材内部通过 `<style>` 类选择器声明的填充色，新增 SVG 必须先用 `dev/gallery/normalize_rail_line_svgs.py` 把简单 CSS 颜色转为内联属性，并以 `--check` 确认不存在 CSS 类着色。`dev/gallery/build_rail_line_palette.py` 只以固定版本 RMG 源目录和 TU/CU 包的只读连接生成色板，不修改发布数据库或 manifest；线路名会去除括号别名，同名线路通过明确 RMG 身份消歧，每个城市保留源色板 SHA256。RMG 数据及其 GPL v3 许可作为独立资源随应用许可列表登记。
 
-实卡卡包与详情沿用原预览的卡面、列表、统计和冻结交易组件，档案来源是 `SavedCard` 与 `ArchiveHistory` 投影。删除走现有确认流程，导出按当前卡或完整档案写入用户选择的 SAF 位置；消费统计按整数最小单位汇总明确的同币种扣款，CU 复用冻结金额与镜像过滤，不估算未知时间、币种或 Suica 余额差。业务设置同用 `SettingsController`，不写参考包或改档案 schema；卡面与排序持久化未接入。
+实卡卡包与详情沿用原预览的卡面、列表、统计和冻结交易组件，档案来源是 `SavedCard` 与 `ArchiveHistory` 投影。删除走现有确认流程，导出按当前卡或完整档案写入用户选择的 SAF 位置。消费统计按整数最小单位汇总明确的同币种扣款，同一份历史在详情内复用扣款投影。CU 复用冻结金额与镜像过滤，未知时间、币种和 Suica 余额差保留原义。行程按日期分组，同一组内的票据随滚动构建。业务设置使用 `SettingsController`。自定义卡面和裁切参数保存在应用私有目录，已持久化的卡面缓存最多保留 64 项、合计 16 MiB。手动排序在本次会话生效。
 
 专家页的“芯片提供机构”和“IC卡提供机构”由 `assets/data/card_provider_registry.json`
 提供名称。该 JSON 保留源工作簿 SHA256、149 条来源行和重复备案码；运行时由
@@ -170,15 +170,17 @@ Suica 的公开 IDm 与卡面 IDi（例如 JE 开头编号）分开显示。卡�
 
 ## JSON 档案与文件交换
 
-`CardArchiveDocument` v1 是按卡片保存的完整 JSON 表示；数据库 v7 的 `archive_documents` 保存文档，原摘要、批次和观察时间表继续承担索引及事务写入。升级在同一事务内补齐旧档案，保留读取快照 v1/v2/v3 原文；文档格式版本、SQLite schema 与解析版本分别演进。旧调用方直接写索引时由触发器标记文档过期，仓库读取前事务刷新，保留导入行和未知扩展。
+`CardArchiveDocument` v1 是按卡片保存的完整 JSON 表示。自数据库 v7 起，`archive_documents` 保存文档，原摘要、批次和观察时间表承担索引及事务写入。升级在同一事务内补齐旧档案，保留读取快照 v1/v2/v3 原文。文档格式版本、SQLite schema 与解析版本分别演进。旧调用方直接写索引时由触发器标记文档过期，仓库读取前事务刷新，保留导入行和未知扩展。
 
-UI → `AppDependencies.archiveTransfer` → `ArchiveTransferController` → `CardRepository` / `ArchiveDocumentStore`（平台）负责导入导出。文件通道 `transit_card_analyzer/archive_documents` 的 `openJson` / `saveJson` 调用 Android SAF，读取和写入严格 UTF-8，32 MiB 上限；取消返回 null，错误不报告成功。应用关闭等待已开始的操作，选择器迟到结果不能启动导入。
+数据库 v8 持久化行旅录和本机 CU 的配对键，以及各自待核对的卡片 ID。持久触发器在档案写入的同一事务中维护这些状态，对独立 SQLite 连接的写入同样生效。旧库升级时登记已有 ID，首次发现 ISO-DEP 卡即可在射频通信期间处理待核对的行旅录证据，需要反向匹配时再处理 CU 捕获证据。已处理的卡在下次开库后直接复用结果，含行旅录来源的档案继续按导入方处理。开库只通过索引定位缺失或标脏的文档，完整备份仍使用原始档案 JSON。
+
+UI → `AppDependencies.archiveTransfer` → `ArchiveTransferController` → `CardRepository` / `ArchiveDocumentStore`（平台）负责导入导出。文件通道 `transit_card_analyzer/archive_documents` 的 `openJson` / `saveJson` 调用 Android SAF，读取和写入严格 UTF-8，上限为 32 MiB。取消返回 null，错误向调用方报告。应用关闭等待已开始的操作，选择器迟到结果不能启动导入。导出在同一事务内按所选 ID 批量取完整 JSON，缺失或标脏的文档沿用档案修复流程。导入预览和确认分别批量核对卡片及批次归属，写入请求按 64 张卡分组并共用一个事务。大文件的 JSON 解码、记录投影与编码在后台 isolate 执行。
 
 完整备份以 `trafarch.archive` 封装完整卡片文档；字段导出使用独立 `trafarch.records` 平铺投影，不调用快照原文的 encode 来裁剪。TU/CU 各用冻结数据生成记录，只有已保存的确定关联才合并。字段文件导入在独立身份命名空间保存，不推断 NFC 身份、币种或缺失的字段。格式、字段和示例见 [JSON_ARCHIVE_FORMAT.md](JSON_ARCHIVE_FORMAT.md)。
 
 合并时被替换的原始摘要保存在 `retainedSummaries`，按稳定身份进入历史与字段导出投影，来源为 `imported_summary`；不写成 NFC 读取批次，也不作为余额来源的批次证明。摘要字段与其观察时间一起选取，完整导入显式写入 null 并同步观察时间索引，避免刷新复活旧币种或旧时钟。
 
-卡片列表与详情的 `ArchiveRecordCount` 复用 `projectArchiveRecords` 的去重记录行计数，不修改 `SavedCard.transactionCount`（最近一次交易文件观察数量）。计数包含 TU、CU、字段导入及保留摘要；上海 CU 镜像保留独立来源行，不等于票卡数量。旧数字摘要无明细时明确回退“最近读取交易”。`watchArchiveCardSummaries` 使用仓库单个 joined 订阅监听卡片与批次，在事务中批量读取文档与索引；clean 文档为权威，dirty 文档采用当前索引并保留 JSON 独有字段。每卡文档或输入投影错误只令该卡记录数待核实。列表 state 保存流，重建不重复订阅。
+卡片列表与详情的 `ArchiveRecordCount` 复用 `projectArchiveRecords` 的去重记录行计数，不修改 `SavedCard.transactionCount`（最近一次交易文件观察数量）。计数包含 TU、CU、字段导入及保留摘要；上海 CU 镜像保留独立来源行，不等于票卡数量。旧数字摘要无明细时明确回退“最近读取交易”。`watchArchiveCardSummaries` 监听卡片表和读取批次表的变动，在一个读事务中批量取档案文档。完整且干净的文档直接提供历史，只有缺少文档或标脏的卡需要再查询批次索引。标脏的文档仍提供 JSON 独有字段。每卡文档或输入投影错误只令该卡记录数待核实。列表 state 保存流，重建不重复订阅。
 
 日期：2026-10-21。批准设计见 `superpowers/specs/2026-10-20-project-refactor-design.md`，实施基线 `8a4818e7d4dc848432a3e39a69195255138a3b95`。本文件描述当前源码；更早的审计 / 合并报告是带日期的历史证据。
 
@@ -338,7 +340,7 @@ CU 从同一会话收集到零金额与正金额的消费时，可核对 19 文�
 
 ## 参考数据和档案
 
-行旅录导入经系统文档选择器读取 SQLite 备份。SQLite 输入以只读方式打开临时副本，按 `cards.card_id → card_app.app_id → raw_records / transactions_archive` 归档。卡号、钱包余额和读取时间保留在原应用行，`read_at=0` 表示无读取时间，`resolved_date` 仅提供归档日期。导入把行旅录原资料保存在档案文档中，经预览和确认后事务提交。地点匹配复用当前 TU/CU 参考数据，保留匹配依据、原值及参考包版本。卡包可重新解析行旅录档案。导入和重解析沿应用行及其公共信息、管理信息和余额响应重建卡片资料，再用 TA 卡种目录与发卡机构数据识别。应用资料的派生结果随档案文档保存，保留行旅录原值和既有本机读卡摘要。
+行旅录导入经系统文档选择器读取 SQLite 备份。SQLite 输入以只读方式打开临时副本，按 `cards.card_id → card_app.app_id → raw_records / transactions_archive` 归档。卡号、钱包余额和读取时间保留在原应用行，`read_at=0` 表示无读取时间，`resolved_date` 仅提供归档日期。选择弹窗为当前备份建立来源归属与目标名称索引，来源与目标列表各自按视口构建。未更改选择时沿用首次匹配结果。确认时批量复核所选档案，原资料保存在档案文档中，经同一事务提交。地点匹配复用当前 TU/CU 参考数据，保留匹配依据、原值及参考包版本。卡包可重新解析行旅录档案。导入和重解析沿应用行及其公共信息、管理信息和余额响应重建卡片资料，再用 TA 卡种目录与发卡机构数据识别。应用资料的派生结果随档案文档保存，保留行旅录原值和既有本机读卡摘要。
 
 发布包在构建时完成来源合并，运行时校验 manifest、大小、SHA256、元数据和必需列，并按内容哈希文件名安装、以只读模式打开。TU / CU 分别加载，任一失败不会阻断另一包。TU 与 CU 的城市命名空间独立，CU 受约束规则必须有对应上下文。歧义、未知、不可用分别表达。
 

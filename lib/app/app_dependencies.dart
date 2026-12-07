@@ -62,6 +62,9 @@ import '../platform/nfc/octopus_channel.dart';
 import '../protocols/octopus/octopus_balance_reader.dart';
 import '../protocols/octopus/octopus_balance.dart';
 
+export '../features/archive/application/archive_controller.dart'
+    show ArchiveSaveResult;
+
 typedef OctopusFormatPrompt = Future<OctopusCardNumberFormat?> Function(
   OctopusPurseValue purse,
   OctopusCardNumberFormat? savedFormat,
@@ -143,6 +146,16 @@ class AppDependencies extends OwnedNotifier {
       recoveryNotice = null;
       archive.clearSession();
     };
+    scan.onTagDiscovered = (tag) {
+      if (!tag.isoDepConnected || _archiveIndexPreparation != null) return;
+      // Prepare an existing archive during radio I/O. Reading a card does
+      // not depend on this optimisation succeeding; the lookup can retry.
+      _archiveIndexPreparation = cardRepository
+          .prepareReadArchiveIndex()
+          .catchError((Object _) {
+            _archiveIndexPreparation = null;
+          });
+    };
     scan.onCompleted = _complete;
     _children = [
       settings,
@@ -180,6 +193,7 @@ class AppDependencies extends OwnedNotifier {
   late final List<OwnedNotifier> _children;
   ScanPresentation? _view;
   Future<void>? _initializing;
+  Future<void>? _archiveIndexPreparation;
   int _scanRequest = 0;
   int? _unifiedScanRequest;
   int? _completedScanRequest;
@@ -1019,10 +1033,21 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> acceptPendingSave(
     String id, {
     ArchiveConflictPolicy? conflictPolicy,
+  }) async =>
+      (await savePendingCard(id, conflictPolicy: conflictPolicy)).succeeded;
+
+  Future<ArchiveSaveResult> savePendingCard(
+    String id, {
+    ArchiveConflictPolicy? conflictPolicy,
+    String? initialCustomName,
   }) {
-    _discardRecoveryFile();
     final policy = conflictPolicy ?? settings.archiveConflictPolicy;
-    return archive.accept(id, conflictPolicy: policy);
+    return archive.savePending(
+      id,
+      conflictPolicy: policy,
+      initialCustomName: initialCustomName,
+      onClaim: _discardRecoveryFile,
+    );
   }
 
   Future<bool> archiveCardExists(String fingerprint) =>
@@ -1040,6 +1065,7 @@ class AppDependencies extends OwnedNotifier {
     await octopus.finishPending();
     await archive.finishWrites();
     await archiveTransfer.finishWrites();
+    await _archiveIndexPreparation;
     if (_ownsDatabase) await _database.close();
     await _logger.close();
   }

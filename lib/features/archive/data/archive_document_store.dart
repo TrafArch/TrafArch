@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 
 import 'app_database.dart';
+import '../application/tu_reader_card_info.dart';
+import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
 import '../domain/card_archive_document.dart';
 
@@ -14,10 +17,18 @@ class ArchiveDocumentStore {
   final AppDatabase db;
 
   Future<void> backfill() async {
+    // On a clean reopen both arms only touch small indexes. Keep the legacy
+    // scalar-to-batch repair ahead of document creation for missing documents.
     final ids = await db.customSelect('''
-      SELECT s.id FROM saved_cards s LEFT JOIN archive_documents d ON d.card_id=s.id
-      WHERE d.card_id IS NULL OR d.dirty=1
+      SELECT s.id, 1 AS missing FROM saved_cards s
+      WHERE NOT EXISTS (SELECT 1 FROM archive_documents d WHERE d.card_id=s.id)
+      UNION ALL
+      SELECT d.card_id, 0 FROM archive_documents d WHERE d.dirty=1
+        AND EXISTS (SELECT 1 FROM saved_cards s WHERE s.id=d.card_id)
     ''').get();
+    if (ids.any((row) => row.read<bool>('missing'))) {
+      await db.backfillLegacySnapshots(onlyWithoutDocument: true);
+    }
     for (final row in ids) {
       await refresh(row.read<String>('id'));
     }
@@ -34,6 +45,37 @@ class ArchiveDocumentStore {
       return refresh(cardId);
     }
     return CardArchiveDocument.decode(stored.read<String>('payload_json'));
+  }
+
+  /// Called inside the caller's transaction. Clean documents are the complete
+  /// archive, so exporting them needs neither the scalar snapshot nor a second
+  /// query per card. A legacy or dirty row still goes through normal repair.
+  Future<Map<String, String>> readJsons({Set<String>? cardIds}) async {
+    if (cardIds != null && cardIds.isEmpty) return const {};
+    final rows = await db
+        .customSelect(
+          '''
+      SELECT s.id, d.payload_json, d.dirty FROM saved_cards s
+      LEFT JOIN archive_documents d ON d.card_id=s.id
+      ${cardIds == null ? '' : 'WHERE s.id IN (SELECT value FROM json_each(?))'}
+      ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
+      ''',
+          variables: [
+            if (cardIds != null) Variable(jsonEncode(cardIds.toList())),
+          ],
+        )
+        .get();
+    final payloads = <String, String>{};
+    for (final row in rows) {
+      final id = row.read<String>('id');
+      if (row.readNullable<int>('dirty') == 0) {
+        payloads[id] = row.read<String>('payload_json');
+      } else {
+        final document = await refresh(id);
+        if (document != null) payloads[id] = document.encode();
+      }
+    }
+    return payloads;
   }
 
   Future<CardArchiveDocument?> refresh(String cardId) async {
@@ -97,41 +139,98 @@ class ArchiveDocumentStore {
     return document;
   }
 
-  Future<void> put(CardArchiveDocument document) => db.customStatement(
-    'INSERT INTO archive_documents(card_id,payload_json,dirty) VALUES(?,?,0) '
-    'ON CONFLICT(card_id) DO UPDATE SET payload_json=excluded.payload_json,dirty=0',
-    [document.card.id, document.encode()],
+  static const _upsert =
+      'INSERT INTO archive_documents(card_id,payload_json,dirty) VALUES(?,?,0) '
+      'ON CONFLICT(card_id) DO UPDATE SET payload_json=excluded.payload_json,dirty=0';
+
+  static ({Set<String> imports, Set<String> captures}) _identityKeys(
+    CardArchiveDocument document,
+  ) => (
+    imports: tuReaderCardFingerprints(document.cardExtensions),
+    captures: document.cardExtensions.containsKey('tuReaderDatabase')
+        ? const <String>{}
+        : storedCuFingerprints(document.card.sessionDataJson),
   );
+
+  Future<void> put(CardArchiveDocument document) {
+    final keys = _identityKeys(document);
+    if (keys.imports.isEmpty && keys.captures.isEmpty) {
+      return db.customStatement(_upsert, [document.card.id, document.encode()]);
+    }
+    return db.batch((batch) => _enqueueDocument(batch, document, keys));
+  }
+
+  void _enqueueDocument(
+    Batch batch,
+    CardArchiveDocument document,
+    ({Set<String> imports, Set<String> captures}) keys,
+  ) {
+    final id = document.card.id;
+    batch.customStatement(_upsert, [id, document.encode()]);
+    if (keys.imports.isEmpty && keys.captures.isEmpty) return;
+    // Use evidence already in memory. The document trigger invalidates old keys.
+    batch.customStatement(
+      'DELETE FROM archive_import_pending WHERE card_id=?',
+      [id],
+    );
+    batch.customStatement(
+      'DELETE FROM archive_capture_pending WHERE card_id=?',
+      [id],
+    );
+    ArchiveIdentityIndex.addKeys(batch, 'import', id, keys.imports);
+    ArchiveIdentityIndex.addKeys(batch, 'capture', id, keys.captures);
+  }
 
   Future<ArchiveImportResult> preview(List<CardArchiveDocument> input) async =>
       (await _plan(input)).result;
 
   Future<ArchiveImportResult> import(List<CardArchiveDocument> input) async {
     final plan = await _plan(input);
-    for (final document in plan.documents) {
+    await _writeImportBatches(plan.documents, (writes, document) {
       // This is the complete merged summary, so null means unknown rather than
       // an absent update. Keep the SQL index identical to the canonical JSON.
-      await db
-          .into(db.savedCards)
-          .insertOnConflictUpdate(document.card.toCompanion(false));
-      for (final batch in document.batches) {
-        await db
-            .into(db.cardReadBatches)
-            .insert(batch, mode: InsertMode.insertOrIgnore);
-      }
-      await db.customStatement(
+      final card = document.card.toCompanion(false);
+      writes.insert(db.savedCards, card, onConflict: DoUpdate((_) => card));
+      writes.insertAll(
+        db.cardReadBatches,
+        document.batches,
+        mode: InsertMode.insertOrIgnore,
+      );
+      writes.customStatement(
         'DELETE FROM archive_field_observation_times WHERE card_id=?',
         [document.card.id],
       );
       for (final entry in document.fieldObservationTimes.entries) {
-        await db.customStatement(
+        writes.customStatement(
           'INSERT INTO archive_field_observation_times(card_id,field_name,observed_at) VALUES(?,?,?)',
           [document.card.id, entry.key, entry.value],
         );
       }
-      await put(document);
-    }
+    });
     return plan.result;
+  }
+
+  Future<void> replaceImportedRecords(List<CardArchiveDocument> documents) =>
+      _writeImportBatches(documents, (writes, document) {
+        writes.replace(db.savedCards, document.card);
+      });
+
+  // The repository owns the transaction across every chunk. Bound the queued
+  // SQL parameters while avoiding an isolate round trip per row or field.
+  Future<void> _writeImportBatches(
+    List<CardArchiveDocument> documents,
+    void Function(Batch, CardArchiveDocument) enqueueIndexes,
+  ) async {
+    const batchSize = 64;
+    for (var start = 0; start < documents.length; start += batchSize) {
+      final end = math.min(start + batchSize, documents.length);
+      await db.batch((writes) {
+        for (final document in documents.getRange(start, end)) {
+          enqueueIndexes(writes, document);
+          _enqueueDocument(writes, document, _identityKeys(document));
+        }
+      });
+    }
   }
 
   Future<_ImportPlan> _plan(List<CardArchiveDocument> input) async {
@@ -141,6 +240,57 @@ class ArchiveDocumentStore {
         exportedAt: DateTime.now().toUtc(),
       ).toJson(),
     ).cards;
+    if (checked.isEmpty) return _ImportPlan([], const ArchiveImportResult());
+    // Resolve both kinds of identity on the indexes before fetching snapshots.
+    // json_each keeps this within SQLite's bind-variable limit on large files.
+    final fingerprints = {for (final doc in checked) doc.card.cardFingerprint};
+    final owners = await db
+        .customSelect(
+          'SELECT id, card_fingerprint FROM saved_cards WHERE '
+          'card_fingerprint IN (SELECT value FROM json_each(?)) '
+          'OR id IN (SELECT value FROM json_each(?))',
+          variables: [
+            Variable(jsonEncode(fingerprints.toList())),
+            Variable(jsonEncode([for (final doc in checked) doc.card.id])),
+          ],
+        )
+        .get();
+    final ownerById = {
+      for (final row in owners)
+        row.read<String>('id'): row.read<String>('card_fingerprint'),
+    };
+    final existingByFingerprint = <String, CardArchiveDocument>{};
+    final matching = await readJsons(
+      cardIds: {
+        for (final owner in ownerById.entries)
+          if (fingerprints.contains(owner.value)) owner.key,
+      },
+    );
+    for (final entry in matching.entries) {
+      final document = CardArchiveDocument.decode(entry.value);
+      if (entry.key != document.card.id ||
+          ownerById[entry.key] != document.card.cardFingerprint) {
+        throw const FormatException('卡片 JSON 档案与索引身份不一致');
+      }
+      existingByFingerprint[document.card.cardFingerprint] = document;
+    }
+    final batchIds = [
+      for (final doc in checked)
+        for (final batch in doc.batches) batch.id,
+    ];
+    final storedBatches = <String, CardReadBatch>{};
+    if (batchIds.isNotEmpty) {
+      final rows = await db
+          .customSelect(
+            'SELECT * FROM card_read_batches WHERE id IN (SELECT value FROM json_each(?))',
+            variables: [Variable(jsonEncode(batchIds))],
+          )
+          .get();
+      for (final row in rows) {
+        final batch = db.cardReadBatches.map(row.data);
+        storedBatches[batch.id] = batch;
+      }
+    }
     final planned = <CardArchiveDocument>[];
     var inserted = 0;
     var merged = 0;
@@ -149,18 +299,10 @@ class ArchiveDocumentStore {
     var skippedBatches = 0;
     var skippedRecords = 0;
     for (final source in checked) {
-      final index =
-          await (db.select(db.savedCards)..where(
-                (t) => t.cardFingerprint.equals(source.card.cardFingerprint),
-              ))
-              .getSingleOrNull();
-      final existing = index == null ? null : await read(index.id);
+      final existing = existingByFingerprint[source.card.cardFingerprint];
       final targetId = existing?.card.id ?? source.card.id;
-      final idOwner = await (db.select(
-        db.savedCards,
-      )..where((t) => t.id.equals(targetId))).getSingleOrNull();
-      if (idOwner != null &&
-          idOwner.cardFingerprint != source.card.cardFingerprint) {
+      final idOwner = ownerById[targetId];
+      if (idOwner != null && idOwner != source.card.cardFingerprint) {
         throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
       }
       final combinedBatches = <String, CardReadBatch>{
@@ -172,9 +314,7 @@ class ArchiveDocumentStore {
       };
       for (final sourceBatch in source.batches) {
         final incoming = sourceBatch.copyWith(cardId: targetId);
-        final stored = await (db.select(
-          db.cardReadBatches,
-        )..where((t) => t.id.equals(incoming.id))).getSingleOrNull();
+        final stored = storedBatches[incoming.id];
         if (stored != null) {
           if (stored != incoming) {
             throw FormatException('批次 ${incoming.id} 的内容冲突，未导入任何数据');
