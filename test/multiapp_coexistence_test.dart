@@ -237,6 +237,65 @@ void main() {
     });
   }
 
+  final firstFare = '7017${_tuFare.substring(4)}';
+  final secondFare = '7016${_tuFare.substring(4)}';
+  for (final (name, bulk, individual, expectedSlots) in [
+    ('平铺流水', '$firstFare$secondFare', <int, String>{}, [3]),
+    ('逐槽返回多笔', null, {1: '$firstFare$secondFare'}, [1, 3]),
+    ('平铺流水及残缺尾槽', '$firstFare${secondFare.substring(0, 4)}', {
+      2: secondFare,
+    }, [2, 3]),
+    ('全文件模板', '702E$firstFare$secondFare', <int, String>{}, [3]),
+    ('连续单笔模板', '7017${firstFare}7017$secondFare', <int, String>{}, [3]),
+    ('连续模板及残缺尾槽', '7017${firstFare}7017${secondFare.substring(0, 44)}', {
+      2: secondFare,
+    }, [2, 3]),
+  ]) {
+    test('TU 0x18 $name 保留 0x7017 流水及物理记录号', () async {
+      final link = _ChipLink();
+      final slots = <int>[];
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) {
+            return bulk == null ? [0x6A, 0x83] : _ChipLink._ok(bulk);
+          }
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            final row = individual[command[2]];
+            return row == null ? [0x6A, 0x83] : _ChipLink._ok(row);
+          }
+        }
+        return link.call(command);
+      }).read())!;
+      final fares = result.parsedCard.transactions;
+      expect(fares.map((r) => r.rawHex), [firstFare, secondFare]);
+      expect(fares.map((r) => r.recordNumber), [1, 2]);
+      expect(slots, expectedSlots);
+    });
+  }
+
+  test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
+    // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
+    // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
+    const ambiguous = '7081170001000000000000C80612345620240520201215083000';
+    final firstSlot = ambiguous.substring(0, 46);
+    for (final single in [firstSlot, ambiguous]) {
+      final link = _ChipLink();
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu') {
+          if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
+          if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
+        }
+        return link.call(command);
+      }).read())!;
+      final card = result.parsedCard;
+      expect(card.transactions.map((r) => r.rawHex), [
+        if (single == firstSlot) firstSlot,
+      ]);
+      expect(card.transactionFileObserved, single == firstSlot);
+    }
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
