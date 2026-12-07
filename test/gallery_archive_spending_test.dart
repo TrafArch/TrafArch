@@ -142,6 +142,22 @@ void main() {
     expect(mixed.format(mixed.total), '暂不可用');
   });
 
+  test('消费分类沿用行程的应用类型和站点类型，缺少站名的地铁仍计乘车', () {
+    final history = ArchiveHistoryResult(
+      card: null,
+      records: [
+        _record(amount: 400, stationType: null, appType: '城市轨道交通'),
+        _record(amount: 125, stationType: 'BRT'),
+        _record(amount: 200, stationType: '城际铁路'),
+        _record(amount: 50, stationType: null),
+        _record(amount: 500, typeName: '充值', appType: '公共汽电车'),
+      ],
+    );
+    final spending = projectGalleryArchiveSpending(history);
+    expect(spending.categories, {'轨道交通': 600, '公共汽电车': 125, '其他': 50});
+    expect(spending.rideCount, 3);
+  });
+
   test('重庆一票制设施的三笔扣款各计一次乘行并显示设施名称', () {
     final summary = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
@@ -190,6 +206,9 @@ ArchiveHistoryRecord _record({
   int? digits = 2,
   String? civil,
   String? busLine,
+  String? stationType = '地铁',
+  String? appType,
+  String? typeName,
   bool consume = true,
   bool entry = false,
   ArchiveRecordKind kind = ArchiveRecordKind.transaction,
@@ -199,8 +218,10 @@ ArchiveHistoryRecord _record({
     'amountFen': amount,
     'consume': consume,
     'isEntry': entry,
+    'typeName': ?typeName,
+    'appTypeName': ?appType,
     if (busLine == null)
-      'stationType': '地铁'
+      'stationType': stationType
     else ...{
       'cityCode': '6900',
       'appTypeName': '公共汽电车',

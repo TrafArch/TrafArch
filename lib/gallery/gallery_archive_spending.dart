@@ -95,7 +95,8 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     final amount = fields['amountFen'];
     final code = record.context.currencyCode;
     final digits = record.context.minorUnitDigits;
-    if (fields['consume'] != true ||
+    if (record.isTunionRecharge ||
+        fields['consume'] != true ||
         amount is! int ||
         amount <= 0 ||
         code == null ||
@@ -134,13 +135,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       code,
       digits,
       displayTime,
-      facility != null
-          ? 'facility'
-          : switch (fields['stationType']) {
-              '地铁' || '轨道' || '轨道交通' || '城市轨道交通' => 'rail',
-              '公交' || '公共汽电车' => 'bus',
-              _ => 'other',
-            },
+      facility != null ? 'facility' : _spendingKind(archiveRecordMode(record)),
       facility?.nameLabel ??
           (fields['stationLabel'] is String
               ? fields['stationLabel'] as String
@@ -177,11 +172,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       'CNY',
       2,
       trip.journeyEvent?.endpoint.time?.toIso8601String(),
-      switch (trip.mode) {
-        TripModeFilter.rail => 'rail',
-        TripModeFilter.bus => 'bus',
-        _ => 'other',
-      },
+      _spendingKind(trip.mode),
       transaction.locationLabel,
     );
   }
@@ -269,6 +260,12 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
     }
   }
 }
+
+String _spendingKind(TripModeFilter mode) => switch (mode) {
+  TripModeFilter.rail => 'rail',
+  TripModeFilter.bus => 'bus',
+  TripModeFilter.other => 'other',
+};
 
 GalleryCurrency? _currency(String code, int digits) => switch ((code, digits)) {
   ('CNY', 2) => GalleryCurrency.cny,

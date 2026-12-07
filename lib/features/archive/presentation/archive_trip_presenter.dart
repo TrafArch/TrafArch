@@ -29,6 +29,9 @@ const archiveTripSourceLabels = {
   ArchiveRecordKind.bus: '0x1A 公交',
 };
 
+TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
+    _ArchiveEvent(record).mode;
+
 /// Shared by saved journey cards and the spending summary, including legacy
 /// snapshots that retain a numeric bus label without the matched cycle.
 TuTransitFacility? archiveTransactionFacility(ArchiveHistoryRecord record) {
@@ -855,7 +858,15 @@ class _ArchiveEvent {
       '公共汽电车' || 2 => TripModeFilter.bus,
       _ => switch (fields['stationType']) {
         '公交' || 'BRT' || '公共汽电车' || 'bus' || 'brt' => TripModeFilter.bus,
-        '地铁' || '城市轨道交通' || 'metro' || 'rail' => TripModeFilter.rail,
+        '地铁' ||
+        '轨道' ||
+        '轨道交通' ||
+        '城市轨道交通' ||
+        '城际铁路' ||
+        '市郊铁路' ||
+        'metro' ||
+        'rail' ||
+        'intercity_rail' => TripModeFilter.rail,
         _ => TripModeFilter.other,
       },
     };
