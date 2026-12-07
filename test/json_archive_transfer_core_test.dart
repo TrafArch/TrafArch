@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -42,6 +43,147 @@ void main() {
       expect(repeated.insertedCards, 0);
       expect(repeated.addedBatches, 0);
       expect(await target.select(target.cardReadBatches).get(), hasLength(1));
+    },
+  );
+
+  for (final newerFirst in [false, true]) {
+    test(
+      'full backups merge a replayed batch, newer first: $newerFirst',
+      () async {
+        final db = AppDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        final source = CardRepository(db);
+        Future<CardArchiveDocument> capture(int time) async {
+          await source.saveIdentity(
+            fingerprint: 'test-wallet',
+            identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+            readAt: DateTime.fromMillisecondsSinceEpoch(time, isUtc: true),
+            sessionDataJson: CardSessionSnapshot(
+              extensions: {'captureAttemptId': 'read-$time'},
+              rawEvidence: [
+                {
+                  'kind': 'physical_frame',
+                  'sessionId': 'read-$time',
+                  'capturedAt': DateTime.utc(2026)
+                      .add(Duration(milliseconds: time))
+                      .toIso8601String(),
+                  'response': [144, 0],
+                },
+              ],
+            ).encode(),
+          );
+          return (await source.exportDocuments()).single;
+        }
+
+        final old = await capture(100);
+        final recent = await capture(200);
+        expect(recent.batches.single.id, old.batches.single.id);
+        final target = AppDatabase(NativeDatabase.memory());
+        addTearDown(target.close);
+        final repo = CardRepository(target);
+        final first = newerFirst ? recent : old;
+        final second = newerFirst ? old : recent;
+        await repo.importDocuments([first]);
+        final other = _document('other', 'other-batch');
+        final input = [second, other];
+        expect((await repo.previewImportDocuments(input)).skippedBatches, 1);
+        expect((await repo.importDocuments(input)).insertedCards, 1);
+        await repo.renameCard(first.card.id, 'refresh from relational batches');
+        final restored = (await repo.exportDocuments(cardIds: {first.card.id}))
+            .single;
+        expect(restored.batches.single, recent.batches.single);
+        expect(restored.card.sessionDataJson, recent.card.sessionDataJson);
+        expect(restored.card.lastReadAt, 200);
+        expect(restored.encode(), contains('read-100'));
+        expect((await repo.importDocuments(input)).addedBatches, 0);
+        expect(
+          (await repo.exportDocuments(cardIds: {first.card.id})).single
+              .encode(),
+          restored.encode(),
+        );
+      },
+    );
+  }
+
+  test(
+    'full backup keeps replay envelopes after the wallet has changed',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = CardRepository(db);
+      final base = _document('card', 'batch');
+      CardArchiveDocument backup(String attempt, int lastReadAt) {
+        final replay = CardSessionSnapshot(
+          extensions: {'captureAttemptId': attempt},
+        ).encode();
+        return base.copyWith(
+          card: base.card.copyWith(lastReadAt: Value(lastReadAt)),
+          batches: [base.batches.single.copyWith(payloadJson: replay)],
+          batchExtensions: {
+            'batch': {'future': 'kept'},
+          },
+        );
+      }
+
+      final older = backup('first envelope', 200);
+      final newer = backup('second envelope', 300);
+      await repo.importDocuments([older]);
+      await repo.importDocuments([newer]);
+      await repo.renameCard(base.card.id, 'refresh');
+      final restored = (await repo.exportDocuments()).single;
+      expect(restored.batches.single, newer.batches.single);
+      expect(
+        restored.batchExtensions['batch']!.values,
+        contains(older.batches.single.payloadJson),
+      );
+      expect(restored.batchExtensions['batch']!['future'], 'kept');
+      await repo.importDocuments([older]);
+      expect((await repo.exportDocuments()).single.encode(), restored.encode());
+    },
+  );
+
+  test(
+    'full backup rejects changes outside known replay metadata atomically',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = CardRepository(db);
+      String raw({String clock = 'a', int response = 144}) =>
+          CardSessionSnapshot(
+            extensions: {
+              'future': {'capturedAt': clock},
+            },
+            rawEvidence: [
+              {
+                'kind': 'physical_frame',
+                'response': [response, 0],
+              },
+            ],
+          ).encode();
+      final first = _document('card', 'batch', payload: raw());
+      final batch = first.batches.single;
+      await repo.importDocuments([first]);
+      for (final conflicting in [
+        first.copyWith(
+          batches: [batch.copyWith(payloadJson: raw(clock: 'b'))],
+        ),
+        first.copyWith(
+          batches: [batch.copyWith(payloadJson: raw(response: 106))],
+        ),
+        first.copyWith(batches: [batch.copyWith(readAt: batch.readAt + 1)]),
+        first.copyWith(
+          batches: [batch.copyWith(parseVersion: batch.parseVersion + 1)],
+        ),
+        _document('foreign-card', batch.id, payload: raw()),
+      ]) {
+        final input = [_document('other', 'other-batch'), conflicting];
+        await expectLater(
+          repo.previewImportDocuments(input),
+          throwsFormatException,
+        );
+        await expectLater(repo.importDocuments(input), throwsFormatException);
+        expect((await repo.exportDocuments()).single.encode(), first.encode());
+      }
     },
   );
 

@@ -328,7 +328,29 @@ class CardSessionSnapshot {
     }
     try {
       final value = jsonDecode(json);
-      if (value is! Map) return null;
+      if (value is! Map<String, dynamic>) return null;
+      // Only the known envelope and physical evidence carry reader clocks.
+      // Identically named fields in protocol data or unknown extensions may
+      // identify different card observations and must compare in full.
+      void ignoreText(Map<String, dynamic> fields, String key) {
+        if (fields[key] is String) fields.remove(key);
+      }
+
+      ignoreText(value, 'captureAttemptId');
+      ignoreText(value, 'capturedAt');
+      if (value['octopusPurse'] case final Map<String, dynamic> purse) {
+        ignoreText(purse, 'capturedAt');
+      }
+      if (value['rawEvidence'] case final List evidence) {
+        for (final frame in evidence.whereType<Map<String, dynamic>>()) {
+          if (frame['kind'] == 'physical_frame') {
+            ignoreText(frame, 'capturedAt');
+            ignoreText(frame, 'sessionId');
+          } else if (frame['kind'] == 'native_metadata_issue') {
+            ignoreText(frame, 'sessionId');
+          }
+        }
+      }
       return jsonEncode(_stableContent(value));
     } on FormatException {
       return null;
@@ -337,23 +359,12 @@ class CardSessionSnapshot {
 
   static Object? _stableContent(Object? value) {
     if (value is Map) {
-      final keys =
-          value.keys
-              .whereType<String>()
-              .where((key) => !_volatileCaptureFields.contains(key))
-              .toList()
-            ..sort();
+      final keys = value.keys.cast<String>().toList()..sort();
       return {for (final key in keys) key: _stableContent(value[key])};
     }
     if (value is List) return [for (final item in value) _stableContent(item)];
     return value;
   }
-
-  static const _volatileCaptureFields = {
-    'captureAttemptId',
-    'sessionId',
-    'capturedAt',
-  };
 
   /// 历史批次合并：多份快照按记录身份累积去重（交易按 序号+时间+金额+
   /// 终端，0x1A 按 时间+站点+终端，0x1E 按 原始 HEX / 四要素），
