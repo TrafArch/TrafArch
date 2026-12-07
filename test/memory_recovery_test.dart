@@ -317,6 +317,43 @@ void main() {
     },
   );
 
+  testWidgets('cold start preserves the checkpoint tab until settings are ready', (
+    tester,
+  ) async {
+    final state = _state();
+    final memory = _Memory()
+      ..text = RecoveryState(
+        savedAt: state.savedAt,
+        tab: 3,
+        capture: state.capture,
+      ).encode();
+    final settings = _DelayedSettings();
+    final app = appFor(memory, settings: settings);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(
+        createDependencies: () => app,
+        enableUpdateChecks: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(app.pendingRecoveryNavigation, isTrue);
+    expect(app.recoveryReady, isFalse);
+    settings.ready.complete();
+    // Initialization crosses both the asset I/O loop and the widget test clock.
+    for (var attempt = 0; !app.recoveryReady && attempt < 100; attempt++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(app.recoveryReady, isTrue);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    expect(app.recoveryTab, 3);
+    expect(find.text('交通数据解析'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('settings route survives the initial root route notification', (
     tester,
   ) async {
@@ -539,6 +576,16 @@ RecoveryState _state({DateTime? savedAt}) {
       ),
     ),
   );
+}
+
+class _DelayedSettings extends MemorySettingsStore {
+  final ready = Completer<void>();
+
+  @override
+  Future<String?> read(String key) async {
+    await ready.future;
+    return super.read(key);
+  }
 }
 
 class _Memory implements MemoryPlatform {

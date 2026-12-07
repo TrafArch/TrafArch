@@ -639,19 +639,22 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         !identical(_walletCards, _syncedWallet)) {
       _syncController();
     }
-    app.recoveryTab = switch (navigation.mainPage) {
-      GalleryPage.trips => 1,
-      GalleryPage.cards => 2,
-      GalleryPage.expert => 3,
-      _ => 0,
-    };
-    app.recoveryRoute = switch (navigation.page) {
-      GalleryPage.qr => '/qr',
-      GalleryPage.settings => '/settings',
-      GalleryPage.detail =>
-        '/card/${Uri.encodeComponent(navigation.selectedCardId)}',
-      _ => null,
-    };
+    // The initial home projection can notify before the checkpoint is applied.
+    if (!app.pendingRecoveryNavigation) {
+      app.recoveryTab = switch (navigation.mainPage) {
+        GalleryPage.trips => 1,
+        GalleryPage.cards => 2,
+        GalleryPage.expert => 3,
+        _ => 0,
+      };
+      app.recoveryRoute = switch (navigation.page) {
+        GalleryPage.qr => '/qr',
+        GalleryPage.settings => '/settings',
+        GalleryPage.detail =>
+          '/card/${Uri.encodeComponent(navigation.selectedCardId)}',
+        _ => null,
+      };
+    }
     if (navigation.page != GalleryPage.home && _attempt != null) {
       unawaited(cancel());
     }
