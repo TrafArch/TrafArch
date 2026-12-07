@@ -41,7 +41,7 @@ class RecoveryCapture {
   );
 
   Map<String, Object?> toJson() => {
-    'readAt': readAt.toIso8601String(),
+    'readAt': readAt.toUtc().toIso8601String(),
     'summary': summary,
     'frames': frames,
     'snapshotJson': snapshotJson,
@@ -55,7 +55,7 @@ class RecoveryCapture {
         'balanceFen': item.balanceFen,
         'currencyCode': item.currencyCode,
         'transactionCount': item.transactionCount,
-        'readAt': item.readAt?.toIso8601String(),
+        'readAt': item.readAt?.toUtc().toIso8601String(),
         'snapshot': item.sessionDataJson,
         'identity': {
           'cardType': item.identity.cardType,
@@ -80,7 +80,7 @@ class RecoveryCapture {
         : PendingCardSave(
             pendingSaveId: p['id'] as String,
             fingerprint: p['fingerprint'] as String,
-            readAt: DateTime.tryParse(p['readAt'] as String? ?? ''),
+            readAt: DateTime.tryParse(p['readAt'] as String? ?? '')?.toLocal(),
             cardNumber: p['cardNumber'] as String?,
             balanceFen: p['balanceFen'] as int?,
             currencyCode: p['currencyCode'] as String?,
@@ -100,7 +100,7 @@ class RecoveryCapture {
       throw const FormatException('Mismatched recovery capture');
     }
     return RecoveryCapture(
-      readAt: DateTime.parse(json['readAt'] as String),
+      readAt: DateTime.parse(json['readAt'] as String).toLocal(),
       summary: Map<String, Object?>.from(json['summary'] as Map),
       frames: [
         for (final frame in json['frames'] as List)

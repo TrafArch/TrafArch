@@ -69,6 +69,25 @@ void main() {
     expect(RecoveryState.decode(memory.text!).capture!.canSave, isFalse);
   });
 
+  test('checkpoint timestamps unambiguously identify the read instant', () {
+    final capture = _state().capture!;
+    final wire = capture.toJson();
+    final pending = wire['pending'] as Map<String, Object?>;
+    final instant = capture.readAt.toUtc();
+    expect(wire['readAt'], instant.toIso8601String());
+    expect(pending['readAt'], instant.toIso8601String());
+
+    // An older checkpoint without an offset still has local-time semantics.
+    wire['readAt'] = pending['readAt'] = capture.readAt.toIso8601String();
+    final legacy = RecoveryCapture.fromJson(wire);
+    expect(legacy.readAt, capture.readAt);
+    expect(legacy.pending!.readAt, capture.readAt);
+    wire['readAt'] = pending['readAt'] = '2026-12-07T10:00:00+08:00';
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.readAt.toUtc(), DateTime.utc(2026, 12, 7, 2));
+    expect(restored.pending!.readAt!.toUtc(), restored.readAt.toUtc());
+  });
+
   test('KILL does not wait for ten-second NFC close and stale discovery cannot publish', () async {
     final memory = _Memory();
     final nfc = _Nfc()..blockClose = true;
