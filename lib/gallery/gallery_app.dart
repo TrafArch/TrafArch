@@ -32,6 +32,7 @@ import '../features/archive/domain/archive_export_options.dart';
 import '../features/archive/domain/card_name_extension.dart';
 import '../features/archive/domain/card_session_snapshot.dart';
 import '../features/archive/domain/card_types.dart';
+import '../features/archive/domain/pending_card_save.dart';
 import '../features/archive/domain/suica_archive_identity.dart';
 import '../features/archive/domain/suica_manual_number.dart';
 import '../features/archive/presentation/archive_balance_display.dart';

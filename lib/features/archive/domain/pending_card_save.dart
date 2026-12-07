@@ -1,6 +1,9 @@
 import 'card_archive_identity.dart';
 import 'card_types.dart';
 
+/// Final archive decision for one read, retained across a recovery checkpoint.
+enum CaptureSaveDisposition { saved, autoSaved, skipped, discarded }
+
 /// 待用户确认保存的卡片档案（读取解析成功后的会话态）。
 ///
 /// 首页「是否保存卡片」确认对话框展示其中的名称与卡号；用户确认后由

@@ -54,6 +54,7 @@ class ArchiveController extends OwnedNotifier {
   IdentifiedCard? identified;
   String? fingerprint;
   String? autoSaveNotice;
+  CaptureSaveDisposition? saveDisposition;
   int _generation = 0;
   final Set<Future<void>> _writes = {};
 
@@ -63,6 +64,7 @@ class ArchiveController extends OwnedNotifier {
     identified = null;
     fingerprint = null;
     autoSaveNotice = null;
+    saveDisposition = null;
     notifyListeners();
   }
 
@@ -491,6 +493,7 @@ class ArchiveController extends OwnedNotifier {
     ArchiveConflictPolicy conflictPolicy = ArchiveConflictPolicy.overwrite,
     String? initialCustomName,
     void Function()? onClaim,
+    bool automatic = false,
   }) async {
     final staged = pending;
     if (disposed || staged == null || staged.pendingSaveId != id) {
@@ -525,6 +528,11 @@ class ArchiveController extends OwnedNotifier {
             : ArchiveSaveResult.updated;
       });
       if (claimed != null && !disposed && generation == _generation) {
+        saveDisposition = result == ArchiveSaveResult.skipped
+            ? CaptureSaveDisposition.skipped
+            : automatic
+            ? CaptureSaveDisposition.autoSaved
+            : CaptureSaveDisposition.saved;
         if (result == ArchiveSaveResult.skipped) {
           autoSaveNotice = '已跳过：${staged.displayName}（记录已存在）';
         }
@@ -807,6 +815,7 @@ class ArchiveController extends OwnedNotifier {
   void decline(String id) {
     if (pending?.pendingSaveId != id) return;
     pending = null;
+    saveDisposition = CaptureSaveDisposition.discarded;
     notifyListeners();
   }
 
@@ -819,6 +828,7 @@ class ArchiveController extends OwnedNotifier {
     final result = await savePending(
       item.pendingSaveId,
       conflictPolicy: policy,
+      automatic: true,
     );
     if (disposed || generation != _generation) return;
     switch (result) {

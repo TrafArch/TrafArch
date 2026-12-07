@@ -833,6 +833,22 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             id: capture.pending?.pendingSaveId ?? 'recovery',
             readAt: readAt,
           );
+    final attempt = capture.pending?.pendingSaveId;
+    final sameSavedRead =
+        saved != null &&
+        !capture.canSave &&
+        !capture.interrupted &&
+        switch (capture.saveDisposition) {
+          CaptureSaveDisposition.saved || CaptureSaveDisposition.autoSaved => true,
+          CaptureSaveDisposition.skipped || CaptureSaveDisposition.discarded => false,
+          null =>
+            attempt != null &&
+            attempt.isNotEmpty &&
+            saved.history.batches.any(
+              (batch) =>
+                  batch.decoded.snapshot?.extensions['captureAttemptId'] == attempt,
+            ),
+        };
     // Saved trips may supplement the ledger. Read status belongs to this capture.
     final evidence = capture.applications(
       capturedHistory?.latestCapture?.snapshot,
@@ -841,10 +857,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         ? _currentApplicationHistory(evidence, readAt) ?? saved?.history
         : capturedHistory;
     final imported = _matchingTuReaderArchive(fingerprint, evidence);
-    final history = imported == null
+    final history = sameSavedRead
+        ? saved.history
+        : imported == null
         ? baseHistory
         : _includeTuReaderHistory(baseHistory, imported.history);
-    final records = history == null
+    final records =
+        sameSavedRead && _archiveOverdraft == app.includeShanghaiOverdraft
+        ? saved.records
+        : history == null
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
     final decoded = summary['decoded'];
@@ -913,17 +934,20 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       ],
     };
     final card = _liveCard(
-      id: fingerprint == null ? 'live-recovery' : 'live:$fingerprint',
-      saved: false,
-      name:
-          officialCardDisplayName(
-            summary['cardType']?.toString() ??
-                capture.pending?.identity.cardType ??
-                '',
-            summary['cardName']?.toString(),
-          ) ??
-          saved?.card.name ??
-          '上次读取的交通卡',
+      id: sameSavedRead
+          ? saved.card.id
+          : (fingerprint == null ? 'live-recovery' : 'live:$fingerprint'),
+      saved: sameSavedRead,
+      name: sameSavedRead
+          ? saved.card.name
+          : officialCardDisplayName(
+                  summary['cardType']?.toString() ??
+                      capture.pending?.identity.cardType ??
+                      '',
+                  summary['cardName']?.toString(),
+                ) ??
+                saved?.card.name ??
+                '上次读取的交通卡',
       cardNumber: cardNumber,
       applicationNumbers: _observedApplicationNumbers(evidence),
       balance:

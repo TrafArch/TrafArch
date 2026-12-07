@@ -254,7 +254,13 @@ class AppDependencies extends OwnedNotifier {
         onClaim: _discardRecoveryFile,
       );
       if (identical(capture, recoveredCapture)) {
-        if (result.succeeded) recoveredCapture = capture.withoutPendingSave();
+        if (result.succeeded) {
+          recoveredCapture = capture.withoutPendingSave(
+            result == ArchiveSaveResult.skipped
+                ? CaptureSaveDisposition.skipped
+                : CaptureSaveDisposition.saved,
+          );
+        }
         recoveryNotice = switch (result) {
           ArchiveSaveResult.created || ArchiveSaveResult.updated => '这次读取已保存。',
           ArchiveSaveResult.skipped => '已跳过已存在的记录。',
@@ -272,9 +278,15 @@ class AppDependencies extends OwnedNotifier {
   }
 
   void declineRecoveredCapture() {
-    if (savingRecoveredCapture || _preparingRecovery) return;
+    if (savingRecoveredCapture ||
+        _preparingRecovery ||
+        recoveredCapture?.canSave != true) {
+      return;
+    }
     _discardRecoveryFile();
-    recoveredCapture = recoveredCapture?.withoutPendingSave();
+    recoveredCapture = recoveredCapture?.withoutPendingSave(
+      CaptureSaveDisposition.discarded,
+    );
     archive.clearSession();
     notifyListeners();
   }
@@ -392,6 +404,9 @@ class AppDependencies extends OwnedNotifier {
                   snapshotJson: _completedCapture?.sessionDataJson,
                   pending: archive.pending ?? _completedCapture,
                   canSave: !interrupted && archive.pending != null,
+                  saveDisposition: archive.pending == null && !interrupted
+                      ? archive.saveDisposition
+                      : null,
                   interrupted: interrupted,
                 )
               : null);
