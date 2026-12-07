@@ -436,7 +436,7 @@ class LocalCardReader {
         info: TUnionCardInfo(
           applicationSerial: info.cardNumber.isEmpty ? null : info.cardNumber,
           issuerId: info.issuerCode.isEmpty ? null : info.issuerCode,
-          effectiveDate: info.issueDate,
+          effectiveDate: info.startDate ?? info.issueDate,
           expireDate: info.expiryDate,
           balanceFen: info.observedBalance,
         ),

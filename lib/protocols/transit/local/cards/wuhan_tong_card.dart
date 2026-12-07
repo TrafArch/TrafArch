@@ -56,7 +56,7 @@ class WuhanTongCard {
     }
     if (infoFile != null && infoFile.length >= 24) {
       info.expiryDate = _bcdDate(infoFile.sublist(16, 20));
-      info.startDate = _bcdDate(infoFile.sublist(20, 24));
+      info.startDate = startDateFromInfoFile(infoFile);
     }
 
     final balance = await _apdu(
@@ -136,6 +136,10 @@ class WuhanTongCard {
 
   static int _signed32(int raw) =>
       (raw & 0x80000000) != 0 ? raw - 0x100000000 : raw;
+
+  /// Validity start in the Wuhan MF / SFI 5 file, including archived bytes.
+  static DateTime? startDateFromInfoFile(List<int>? file) =>
+      file != null && file.length >= 24 ? _bcdDate(file.sublist(20, 24)) : null;
 
   static DateTime? _bcdDate(List<int> bytes) {
     if (bytes.length != 4 || !bytes.every(TUnionCodec.isBcdByte)) return null;

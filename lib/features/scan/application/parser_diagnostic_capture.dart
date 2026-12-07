@@ -71,6 +71,7 @@ Iterable<Map<String, Object?>> captureParserRecords(
           'cardTypeCode': local.info.cardTypeCode,
           'subtypeCode': local.info.subtypeCode,
           'issueDate': local.info.issueDate?.toIso8601String(),
+          'startDate': ?local.info.startDate?.toIso8601String(),
           'expiryDate': local.info.expiryDate?.toIso8601String(),
           'rawInfo': local.info.rawInfo,
           'displayCardNumber': ?local.info.displayCardNumber,
