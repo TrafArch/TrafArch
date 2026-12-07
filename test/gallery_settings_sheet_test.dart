@@ -90,7 +90,8 @@ void main() {
   testWidgets('settings keeps the 2.3 information architecture inline', (
     tester,
   ) async {
-    await mount(tester);
+    final links = <String>[];
+    await mount(tester, links: links);
     expect(find.text('样例管理'), findsNothing);
     expect(find.text('内置场景'), findsNothing);
     expect(find.text('恢复初始样例'), findsNothing);
@@ -132,6 +133,16 @@ void main() {
       await reveal(item);
     }
     await reveal(AppInfo.copyright);
+    const filingLabel = 'ICP备案号：闽ICP备2026045944号-2A';
+    await reveal(filingLabel);
+    final filing = find.text(filingLabel);
+    expect(
+      tester.getTopLeft(filing).dy,
+      greaterThan(tester.getBottomLeft(find.text(AppInfo.copyright)).dy),
+    );
+    await tester.tap(filing);
+    await tester.pumpAndSettle();
+    expect(links, ['https://beian.miit.gov.cn/']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
