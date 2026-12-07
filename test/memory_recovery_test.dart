@@ -152,6 +152,34 @@ void main() {
     },
   );
 
+  testWidgets('interrupted discovery returns to a retry prompt after recovery', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final memory = _Memory()
+      ..text = RecoveryState(
+        savedAt: now,
+        tab: 0,
+        capture: RecoveryCapture(
+          readAt: now,
+          summary: const {},
+          frames: const [],
+          interrupted: true,
+        ),
+      ).encode();
+    final restored = appFor(memory);
+    await tester.runAsync(restored.init);
+    expect(restored.recoveredCapture!.interrupted, isTrue);
+    await tester.pumpWidget(GalleryApp(liveApp: restored));
+    await tester.pumpAndSettle();
+    expect(find.text('重新读取'), findsOneWidget);
+    expect(find.textContaining('上次读取已中断'), findsOneWidget);
+    expect(find.textContaining('读取完成'), findsNothing);
+    expect(find.text('上次读取的交通卡'), findsNothing);
+    expect(find.text('保存卡片'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('TRIM keeps current evidence and unsaved capture', () async {
     final memory = _Memory()..text = _state().encode();
     final app = appFor(memory);

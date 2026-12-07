@@ -598,7 +598,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       navigation.monet = app.monetEnabled;
       changed = true;
     }
-    final readState = _error != null || app.nfcReleaseFailed
+    final readState = error != null
         ? GalleryReadState.failed
         : busy
         ? GalleryReadState.reading
@@ -618,7 +618,13 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     notifyListeners();
   }
 
-  String? get error => app.nfcReleaseFailed ? 'NFC 连接未确认关闭，请重试。' : _error;
+  String? get error {
+    if (app.nfcReleaseFailed) return 'NFC 连接未确认关闭，请重试。';
+    if (!busy && app.recoveredCapture?.interrupted == true) {
+      return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
+    }
+    return _error;
+  }
   GalleryReadState get state => busy
       ? GalleryReadState.reading
       : error != null
@@ -677,6 +683,13 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _buildCurrent() {
     final recovery = app.recoveredCapture;
     if (recovery != null) {
+      if (recovery.interrupted &&
+          recovery.summary.isEmpty &&
+          recovery.frames.isEmpty &&
+          recovery.snapshotJson == null) {
+        _freshCurrent = false;
+        return null;
+      }
       _freshCurrent = true;
       // The overdraft flag changes how the captured records are projected, so
       // it is part of the signature. Archive changes reset [_currentKey].
