@@ -49,6 +49,24 @@ void main() {
       expect(trip.timestamp.minute, 30);
     });
 
+    test('到期日须为真实 BCD 日期，非法原文仍保留', () async {
+      for (final (bytes, expected) in [
+        ([0x20, 0x30, 0x02, 0x31], null),
+        ([0x20, 0x30, 0x0A, 0x01], null),
+        ([0x00, 0x00, 0x01, 0x01], null),
+        ([0x20, 0x28, 0x02, 0x29], DateTime(2028, 2, 29)),
+      ]) {
+        final file = List.of(_infoFile)..setRange(16, 20, bytes);
+        final link = _CardLink((command) => _hex(command) == '00B0850000'
+            ? _ok(file)
+            : _whctcResponse(command));
+        final result = (await LocalCardReader(link.call).read())!;
+        expect(result.parsedCard.info.expireDate, expected);
+        expect(result.readResult.info.rawInfo, file);
+        expect(result.readResult.info.startDate, DateTime(2024, 1, 1));
+      }
+    });
+
     test('MF 或其文件拒绝时仍选择 AP1.WHCTC；余额只来自选中的应用', () async {
       for (final allowMf in [false, true]) {
         var selected = false;

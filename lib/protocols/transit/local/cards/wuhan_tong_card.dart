@@ -4,6 +4,7 @@ import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
 import '../local_hex.dart';
+import '../../tunion/tunion_codec.dart';
 
 /// 老版武汉通（WHCTC，非接触 CPU 卡）。
 ///
@@ -137,13 +138,18 @@ class WuhanTongCard {
       (raw & 0x80000000) != 0 ? raw - 0x100000000 : raw;
 
   static DateTime? _bcdDate(List<int> bytes) {
-    if (bytes.length < 4) return null;
+    if (bytes.length != 4 || !bytes.every(TUnionCodec.isBcdByte)) return null;
     final year =
         LocalHex.bcdToInt(bytes[0]) * 100 + LocalHex.bcdToInt(bytes[1]);
     final month = LocalHex.bcdToInt(bytes[2]);
     final day = LocalHex.bcdToInt(bytes[3]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-    return DateTime(year, month, day);
+    final date = DateTime(year, month, day);
+    return year > 0 &&
+            date.year == year &&
+            date.month == month &&
+            date.day == day
+        ? date
+        : null;
   }
 
   static DateTime? _bcdDateTime(List<int> bytes) {
