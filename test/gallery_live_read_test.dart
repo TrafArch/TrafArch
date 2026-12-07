@@ -30,6 +30,7 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart'
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -68,6 +69,16 @@ class _BlockedArchiveRead extends QueryInterceptor {
     }
     return executor.runSelect(statement, args);
   }
+}
+
+class _RecoveryMemory extends NoopMemoryPlatform {
+  String? checkpoint;
+
+  @override
+  Future<void> clearRecovery() async => checkpoint = null;
+
+  @override
+  Future<void> writeRecovery(String content) async => checkpoint = content;
 }
 
 class _MemoryFaceStore implements GalleryFaceStore {
@@ -394,6 +405,134 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  for (final outcome in ['created', 'skipped', 'failed', 'timeout']) {
+    test('恢复保存期间的二次 KILL 等待最终结果 $outcome', () async {
+      final gate = _BlockedArchiveRead();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      final app = _Fixture(
+        _CardKind.tu,
+        autoSave: false,
+        database: db,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      app.archive.clearSession();
+      app.recoveredCapture = RecoveryCapture(
+        readAt: item.readAt!,
+        summary: const {},
+        frames: const [],
+        pending: item,
+        snapshotJson: item.sessionDataJson,
+        canSave: true,
+      );
+      if (outcome == 'skipped') {
+        await app.cardRepository.saveIdentity(
+          fingerprint: item.fingerprint,
+          identity: item.identity,
+          readAt: item.readAt!,
+        );
+      }
+      gate.armed = true;
+      final save = app.saveRecoveredCapture(
+        conflictPolicy: ArchiveConflictPolicy.skip,
+      );
+      await gate.entered.future;
+      final kill = app.handleMemoryPressure(true);
+      if (outcome == 'timeout') {
+        try {
+          expect(await kill.timeout(const Duration(seconds: 3)), isFalse);
+          expect(memory.checkpoint == null, isTrue);
+        } finally {
+          gate.release.complete();
+          await save;
+        }
+        expect(memory.checkpoint, isNull);
+        return;
+      }
+      if (outcome == 'failed') {
+        gate.release.completeError(StateError('archive read failed'));
+      } else {
+        gate.release.complete();
+      }
+      expect((await save).name, outcome);
+      expect(await kill, isTrue);
+      expect(memory.checkpoint, isNotNull);
+      final capture = RecoveryState.decode(memory.checkpoint!).capture!;
+      expect(capture.pending!.pendingSaveId, item.pendingSaveId);
+      expect(capture.canSave, outcome == 'failed');
+      if (capture.canSave) {
+        expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      }
+    });
+  }
+
+  for (final policy in [
+    ArchiveConflictPolicy.overwrite,
+    ArchiveConflictPolicy.skip,
+    ArchiveConflictPolicy.ask,
+  ]) {
+    testWidgets('恢复现场保存遵循名称与冲突设置 ${policy.name}', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final app = fixture.app;
+      await _read(tester, '开始读取');
+      final item = app.pendingCardSave!;
+      if (policy != ArchiveConflictPolicy.overwrite) {
+        await tester.runAsync(
+          () => app.cardRepository.saveIdentity(
+            fingerprint: item.fingerprint,
+            identity: item.identity,
+            balanceFen: 123,
+            readAt: item.readAt!.subtract(const Duration(days: 1)),
+          ),
+        );
+      }
+      final capture = RecoveryCapture(
+        readAt: item.readAt!,
+        summary: {'cardName': item.displayName},
+        frames: const [],
+        pending: item,
+        snapshotJson: item.sessionDataJson,
+        canSave: true,
+      );
+      app.archive.clearSession();
+      app.recoveredCapture = capture;
+      await app.setArchiveConflictPolicy(policy);
+      await _settleIo(tester);
+      await tester.tap(find.text('保存卡片'));
+      await _settleIo(tester);
+      if (policy == ArchiveConflictPolicy.ask) {
+        expect(find.text('记录已存在'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(app.recoveredCapture!.canSave, isTrue);
+        await tester.tap(find.text('保存卡片'));
+        await _settleIo(tester);
+        await tester.tap(find.text('覆盖'));
+        await _settleIo(tester);
+      } else if (policy == ArchiveConflictPolicy.overwrite) {
+        await tester.enterText(find.byType(TextField), '恢复后的通勤卡');
+        await tester.tap(find.widgetWithText(FilledButton, '确认'));
+        await _settleIo(tester);
+      }
+      final saved =
+          (await tester.runAsync(app.cardRepository.getAllCards))!.single;
+      expect(
+        saved.balanceFen,
+        policy == ArchiveConflictPolicy.skip ? 123 : item.balanceFen,
+      );
+      if (policy == ArchiveConflictPolicy.overwrite) {
+        expect(saved.customName, '恢复后的通勤卡');
+      }
+      expect(app.recoveredCapture!.canSave, isFalse);
+      await _unmount(tester);
+    });
+  }
 
   testWidgets('恢复读卡现场只使用主应用的有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
@@ -2973,6 +3112,7 @@ class _Fixture {
     bool shenzhen = false,
     bool tuWallet = true,
     AppDatabase? database,
+    MemoryPlatform? memoryPlatform,
     UpdateService? updateService,
     SettingsStore? settingsStore,
     Stream<NfcAdapterState>? nfcAdapterStates,
@@ -2982,6 +3122,7 @@ class _Fixture {
            (shenzhen ? _ShenzhenReader(withTu: tuWallet) : _Reader(kind)) {
     app = AppDependencies(
       database: database ?? testDatabase(),
+      memoryPlatform: memoryPlatform,
       bundle: MissingTestAssets(),
       channel: native,
       nfcAdapterStates: nfcAdapterStates,

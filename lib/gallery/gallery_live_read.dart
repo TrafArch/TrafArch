@@ -960,40 +960,41 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   Future<void> save(String name) async {
     if (_closing) return;
     final recovery = app.recoveredCapture;
-    bool ok;
-    if (recovery != null) {
-      await app.saveRecoveredCapture();
-      ok = app.recoveryNotice == '这次读取已保存。';
-      lastSaveMessage = ok ? '本次读取已保存' : '卡片保存未完成';
-    } else {
-      final pending = app.pendingCardSave;
-      if (pending == null) return;
-      Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) =>
-          app.savePendingCard(
-            pending.pendingSaveId,
-            conflictPolicy: policy,
-            initialCustomName: name,
-          );
-      var result = await saveWith(app.archiveConflictPolicy);
-      if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
-        final chosen = await conflictResolver?.call();
-        if (chosen == null) {
-          lastSaveSucceeded = false;
-          lastSaveMessage = '已取消保存';
-          return;
-        }
-        result = await saveWith(chosen);
+    final pending = recovery?.pending ?? app.pendingCardSave;
+    if (pending == null) return;
+    Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) async {
+      if (!identical(recovery, app.recoveredCapture)) {
+        return ArchiveSaveResult.stale;
       }
-      ok = result.succeeded;
-      lastSaveMessage = result == ArchiveSaveResult.skipped
-          ? '已跳过已存在的记录'
-          : ok
-          ? '已保存到卡包'
-          : '卡片保存失败';
+      return recovery == null
+          ? app.savePendingCard(
+              pending.pendingSaveId,
+              conflictPolicy: policy,
+              initialCustomName: name,
+            )
+          : app.saveRecoveredCapture(
+              conflictPolicy: policy,
+              initialCustomName: name,
+            );
+    }
+    var result = await saveWith(app.archiveConflictPolicy);
+    if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
+      final chosen = await conflictResolver?.call();
+      if (chosen == null) {
+        lastSaveSucceeded = false;
+        lastSaveMessage = '已取消保存';
+        return;
+      }
+      result = await saveWith(chosen);
     }
     if (_disposed) return;
+    lastSaveMessage = result == ArchiveSaveResult.skipped
+        ? '已跳过已存在的记录'
+        : result.succeeded
+        ? '已保存到卡包'
+        : '卡片保存失败';
     navigation.overlay = null;
-    lastSaveSucceeded = ok;
+    lastSaveSucceeded = result.succeeded;
     _syncController(publish: true);
     notifyListeners();
   }
