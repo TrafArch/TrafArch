@@ -3,6 +3,9 @@ part of 'gallery_app.dart';
 const _knowledgeHint = '搜索城市、线路、站点或编码';
 const _knowledgeCapsule = BorderRadius.all(Radius.circular(26));
 
+String _knowledgeStationCountLabel(int count) =>
+    count == 0 ? '站点未知' : '$count 站';
+
 extension _GalleryKnowledgeKindLabel on GalleryKnowledgeKind {
   String get label => switch (this) {
     GalleryKnowledgeKind.city => '城市',
@@ -321,7 +324,8 @@ class _GalleryKnowledgeResultTile extends StatelessWidget {
         cityLines == null
             ? '线路数量未知 · ${city.codeCount} 条编码'
             : '$cityLines 条线路 · ${city.codeCount} 条编码',
-      GalleryKnowledgeKind.line => '${city.name} · ${line!.stations.length} 站',
+      GalleryKnowledgeKind.line =>
+        '${city.name} · ${_knowledgeStationCountLabel(line!.stations.length)}',
       GalleryKnowledgeKind.station => '${city.name} · ${line!.name}',
       GalleryKnowledgeKind.code => [
         city.name,
@@ -565,8 +569,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                     ),
                     const SizedBox(width: 10),
                     _text(
-                      stationsKnown && line.stations.isNotEmpty
-                          ? '${line.stations.length} 站'
+                      stationsKnown
+                          ? _knowledgeStationCountLabel(line.stations.length)
                           : '站点未知',
                       role: GalleryTypography.caption,
                       color: t.muted,
