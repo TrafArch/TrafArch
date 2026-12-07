@@ -1833,14 +1833,16 @@ List<GalleryRecord> _galleryRecords(
   for (final journey in tu.journeys) {
     final first = journey.events.first.payload;
     final infos = [for (final event in journey.events) event.payload.info];
-    records.add(
-      _recordFromPresentation(
+    final repeated = tu.repeatedTransactionSources(journey);
+    records.add({
+      ..._recordFromPresentation(
         first,
         infos: infos,
         journey: journey,
         citySystem: 'tu',
       ),
-    );
+      if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
+    });
   }
   final suica = projectSuicaArchive(history);
   final suicaRecords = <GalleryRecord>[];

@@ -25,6 +25,13 @@ class GalleryArchiveSpendingCache {
     if (!identical(history, _history) || !identical(ledger, _ledger)) {
       final all = projectGalleryArchiveSpending(
         history,
+        repeatedTransactionSources: ledger.isEmpty
+            ? null
+            : {
+                for (final trip in ledger)
+                  ...?(trip['repeatedTransactionSources']
+                      as Set<(String, String)>?),
+              },
         mergedTuReaderIndexes: {
           for (final trip in ledger)
             ...?(trip['mergedTuReaderIndexes'] as List<int>?),
@@ -46,6 +53,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   ArchiveHistoryResult history, {
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),
   Set<int> mergedTuReaderIndexes = const {},
+  Set<(String, String)>? repeatedTransactionSources,
 }) {
   final currencies = <(String, int)>{};
   final entries = <GallerySpendingEntry>[];
@@ -79,13 +87,15 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     );
   }
 
-  for (final record in history.records) {
+  for (final record in _spendingTransactions(
+    history,
+    repeatedTransactionSources,
+  )) {
     final fields = record.fields;
     final amount = fields['amountFen'];
     final code = record.context.currencyCode;
     final digits = record.context.minorUnitDigits;
-    if (record.kind != ArchiveRecordKind.transaction ||
-        fields['consume'] != true ||
+    if (fields['consume'] != true ||
         amount is! int ||
         amount <= 0 ||
         code == null ||
@@ -221,6 +231,43 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     entries,
     selection: selection,
   );
+}
+
+Iterable<ArchiveHistoryRecord> _spendingTransactions(
+  ArchiveHistoryResult history,
+  Set<(String, String)>? repeated,
+) sync* {
+  if (repeated == null && history.batches.length > 1) {
+    final projection = presentArchiveTrips(
+      history.records,
+      batches: history.batches,
+      cardType: history.card?.cardType,
+    );
+    repeated = {
+      for (final journey in projection.journeys)
+        ...projection.repeatedTransactionSources(journey),
+    };
+  }
+  for (final record in history.records) {
+    if (record.kind != ArchiveRecordKind.transaction) continue;
+    if (record.sources.isEmpty) {
+      yield record;
+      continue;
+    }
+    // Exact aggregate records may contain two slots in a single capture.
+    // Preserve that multiplicity while counting identical rereads only once.
+    final byBatch = <String, int>{};
+    var count = 0;
+    for (final source in record.sources) {
+      if (repeated?.contains((source.batchId, source.path)) == true) continue;
+      final n = (byBatch[source.batchId] ?? 0) + 1;
+      byBatch[source.batchId] = n;
+      if (n > count) count = n;
+    }
+    for (var i = 0; i < count; i++) {
+      yield record;
+    }
+  }
 }
 
 GalleryCurrency? _currency(String code, int digits) => switch ((code, digits)) {

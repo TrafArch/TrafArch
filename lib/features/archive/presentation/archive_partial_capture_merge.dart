@@ -10,6 +10,7 @@ typedef _Event = JourneyEvent<_Entry>;
 /// Captured transaction facts, excluding display/classification annotations.
 class ArchiveTransactionObservation {
   const ArchiveTransactionObservation({
+    required this.sources,
     required this.occurrenceIdentity,
     required this.identity,
     required this.balanceFen,
@@ -17,6 +18,7 @@ class ArchiveTransactionObservation {
     required this.hasWalletMirror,
   });
 
+  final List<ArchiveRecordSource> sources;
   final String occurrenceIdentity;
   final String identity;
   final int? balanceFen;

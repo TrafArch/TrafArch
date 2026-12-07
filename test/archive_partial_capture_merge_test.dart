@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 
 void main() {
   test('部分重读沿用同一应用最近一次已读取的有效期', () {
@@ -88,6 +89,27 @@ void main() {
       events: 3,
       completed: 0,
     );
+  });
+
+  test('哈尔滨补足站名后同一扣款只统计一次，冲突和同批重复仍保留', () {
+    final enriched = _harbinRecord(mirror: true);
+    for (final captures in [
+      [_harbinRecord(), enriched],
+      [enriched, _harbinRecord()],
+    ]) {
+      final spending = projectGalleryArchiveSpending(_history(captures));
+      expect(spending.total, 400);
+      expect(spending.entries.single.record['title'], '上海火车站');
+    }
+    for (final (other, total) in [
+      (_harbinRecord(balance: 8800), 800),
+      (_harbinRecord(duplicate: true), 1200),
+    ]) {
+      final spending = projectGalleryArchiveSpending(
+        _history([other, enriched]),
+      );
+      expect(spending.total, total);
+    }
   });
 
   test('分类缺失的重复交易由唯一完整行程吸收且保留原事件来源及快照', () {
