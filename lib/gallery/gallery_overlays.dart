@@ -506,6 +506,21 @@ extension _GalleryOverlays on _GalleryViewState {
   Widget _tripSheet() {
     final trip = _entry.trip;
     if (trip == null) return _text('暂无可用行程信息', color: t.muted);
+    if (trip['fieldJson'] case final Map<String, dynamic> fields) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _trip(trip, interactive: false),
+          const Divider(),
+          _kv('导入来源', 'TrafArch 字段 JSON'),
+          for (final field in fields.entries)
+            _kv(
+              ArchiveExportField.fromKey(field.key)?.label ?? field.key,
+              field.value?.toString(),
+            ),
+        ],
+      );
+    }
     final sources = (trip['sources'] as List?) ?? [trip['source'] ?? '未记录'];
     final terminals =
         trip['terminalNumbers'] as List<_GalleryTripTerminal>? ?? const [];

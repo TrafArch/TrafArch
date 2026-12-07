@@ -932,6 +932,14 @@ extension _GalleryPages on _GalleryViewState {
           color: t.muted,
         ),
       ],
+      if (record['fieldJson'] != null && record['sub'] != '') ...[
+        _gap(4),
+        _text(
+          record['sub'] as String,
+          role: GalleryTypography.caption,
+          color: t.muted,
+        ),
+      ],
     ],
   );
 

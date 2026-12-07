@@ -1908,7 +1908,7 @@ List<GalleryRecord> _galleryRecords(
           'amount': '${count > 0 ? '+' : ''}$count 次',
     });
   }
-  _appendTuReaderRecords(records, history.importedRecords);
+  _appendImportedRecords(records, history);
   final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
   String sortKey(GalleryRecord record) {
     final time = clockTime.stringMatch(record['time'] as String? ?? '');
@@ -1933,9 +1933,49 @@ List<GalleryRecord> _galleryRecords(
   return List.unmodifiable(records);
 }
 
-void _appendTuReaderRecords(
+GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
+  String? text(String key) {
+    final value = fields[key];
+    return value is String && value.trim().isNotEmpty ? value : null;
+  }
+
+  final clock = text('time') ?? text('exit_time') ?? text('entry_time');
+  final datePrefix = RegExp(
+    r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)',
+  ).firstMatch(clock ?? '')?.group(1);
+  final day = galleryRecordedDate({'isoDate': datePrefix});
+  final time = day == null
+      ? clock
+      : clock!.substring(10).replaceFirst(RegExp(r'^[ T]'), '');
+  final source = text('source');
+  final amount = text('amount');
+  final currency = text('currency');
+  final entry = [?text('entry_line'), ?text('entry_station')].join(' · ');
+  final exit = [?text('exit_line'), ?text('exit_station')].join(' · ');
+  final location = [
+    if (entry.isNotEmpty) '进入 $entry',
+    if (exit.isNotEmpty) '离开 $exit',
+    ?text('line'),
+    ?text('station'),
+  ].join(' · ');
+  return {
+    'kind': text('record_type') == '充值' ? 'recharge' : 'other',
+    'title': text('record_type') ?? '导入记录',
+    'sub': location.isNotEmpty ? location : source ?? '',
+    'amount': amount != null && currency != null && !amount.contains(currency)
+        ? '$amount $currency'
+        : amount ?? '未知',
+    if (day != null) 'isoDate': datePrefix,
+    'date': day == null ? '日期未记录' : _dateLabel(day),
+    'time': time == null || time.isEmpty ? '未记录' : time,
+    'source': source ?? '字段 JSON 导入',
+    'fieldJson': fields,
+  };
+}
+
+void _appendImportedRecords(
   List<GalleryRecord> records,
-  List<Map<String, dynamic>> imported,
+  ArchiveHistoryResult history,
 ) {
   final native = <(String, int, String), List<int>>{};
   for (final (index, row) in records.indexed) {
@@ -1947,9 +1987,15 @@ void _appendTuReaderRecords(
   }
   final importedKeys = <(String, int, String), int>{};
   final candidates = <(int, GalleryRecord, (String, int, String)?)>[];
-  for (final (sourceIndex, row) in imported.indexed) {
+  for (final (sourceIndex, row) in history.importedRecords.indexed) {
     final originals = tuReaderOriginals(row);
-    if (originals.isEmpty) continue;
+    if (originals.isEmpty) {
+      if (history.card?.cardType == CardTypes.importedJson &&
+          !row.containsKey('tu_reader_originals')) {
+        records.add(_fieldJsonGalleryRecord(row));
+      }
+      continue;
+    }
     final keys = {
       for (final source in originals)
         if ((

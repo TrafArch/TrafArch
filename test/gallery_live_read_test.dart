@@ -2171,6 +2171,95 @@ void main() {
     },
   );
 
+  testWidgets('字段 JSON 导入后卡包逐条展示记录并可查看原始字段', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final rows = [
+      {
+        'source': 'TU 0x1A',
+        'exit_station': '出口甲',
+        'exit_time': '2026-01-15T23:45:00-05:00',
+        'amount_raw': '00050',
+        'amount_unit': null,
+      },
+      {'amount': '-1.75'},
+      {'amount': '-1.75'},
+      {'source': '另一来源'},
+      {'amount': '-2.75', 'currency': 'HKD'},
+    ];
+    fixture.documents.file = PickedArchiveDocument(
+      name: 'rows.json',
+      content: jsonEncode({
+        'format': 'trafarch.records',
+        'version': 1,
+        'exportedAt': '2026-03-02T00:00:00Z',
+        'fields': [
+          'source',
+          'exit_station',
+          'exit_time',
+          'amount',
+          'currency',
+          'amount_raw',
+          'amount_unit',
+        ],
+        'records': rows,
+      }),
+    );
+    final app = fixture.app;
+    final id = await tester.runAsync(() async {
+      final preview = (await app.archiveTransfer.pickImport())!;
+      expect(preview.recordCount, 5);
+      await app.archiveTransfer.confirmImport(preview);
+      return (await app.cardRepository.getAllCards()).single.id;
+    });
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final ledger = live.ledger(live.selectedCard);
+    expect(ledger, hasLength(5));
+    expect(ledger.where((row) => row['amount'] == '-1.75'), hasLength(2));
+    expect(ledger.where((row) => row['amount'] == '-2.75 HKD'), hasLength(1));
+    expect(ledger.first['isoDate'], '2026-01-15');
+    expect(ledger.skip(1).every((row) => row['isoDate'] == null), isTrue);
+    expect(ledger.first['amount'], '未知');
+    expect(ledger.where((row) => row['source'] == '另一来源'), hasLength(1));
+    expect(find.text('暂无交易记录'), findsNothing);
+    final station = find.textContaining('出口甲');
+    await tester.scrollUntilVisible(
+      station,
+      150,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.tap(station.first);
+    await tester.pumpAndSettle();
+    expect(find.text('离开站点'), findsOneWidget);
+    expect(find.text('出口甲'), findsWidgets);
+    expect(find.text('2026-01-15T23:45:00-05:00'), findsOneWidget);
+    expect(find.text('00050'), findsOneWidget);
+    expect(find.text('原始金额单位'), findsOneWidget);
+    expect(find.text('进入站点'), findsNothing);
+    expect(find.text('币种'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // A field-import card can also be chosen as a TU-Reader import target.
+    await tester.runAsync(() async {
+      final doc = (await app.cardRepository.exportDocuments()).single;
+      await app.cardRepository.importDocuments([
+        doc.copyWith(importedRecords: [
+          ...doc.importedRecords,
+          _tuReaderArchive().importedRecords.first,
+        ]),
+      ]);
+    });
+    await _settleIo(tester);
+    final mixed = live.ledger(live.selectedCard);
+    expect(mixed, hasLength(6));
+    expect(mixed.where((row) => row['tuReaderRaw'] != null), hasLength(1));
+    await _unmount(tester);
+  });
+
   testWidgets('2.x local backup supports export and import cancel/confirm', (
     tester,
   ) async {
