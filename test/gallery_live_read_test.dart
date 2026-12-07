@@ -2051,7 +2051,7 @@ void main() {
       final originalRows = await tester.runAsync(
         () => app.cardRepository.getArchiveRows(card.id),
       );
-      await tester.tap(find.text('确定'));
+      await tester.tap(find.text('删除卡片'));
       await _settleIo(tester);
       expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
       expect(find.text('还没有保存的卡片'), findsOneWidget);

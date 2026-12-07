@@ -1,3 +1,4 @@
+import '../features/trips/trip_filters.dart';
 import 'gallery_calendar.dart';
 import 'gallery_data.dart';
 
@@ -101,11 +102,12 @@ class GallerySpendingEntry {
   final GalleryRecord record;
   final DateTime? date;
   final int amount, index;
-  String get category => switch (record['kind']) {
-    'rail' => '轨道交通',
-    'bus' => '公共汽电车',
-    _ => '其他',
-  };
+  String get category =>
+      tripModeLabels[switch (record['kind']) {
+        'rail' => TripModeFilter.rail,
+        'bus' => TripModeFilter.bus,
+        _ => TripModeFilter.other,
+      }]!;
 }
 
 typedef GallerySpendingBucket = ({DateTime date, String label, int amount});

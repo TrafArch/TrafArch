@@ -267,6 +267,50 @@ void main() {
     expect(spending.rideCount, 3);
   });
 
+  test('已保存的 TU 应用关联和 CU 终端可恢复公交费用分类', () {
+    const cuDebit = {
+      'tu_reader_wallet_transaction': true,
+      'tu_reader_protocol': 'CU',
+      'record_type': '消费',
+      'currency': 'CNY',
+    };
+    final spending = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        records: [
+          _record(
+            amount: 100,
+            stationType: null,
+            applicationKey: '1A-bus-false|1793664000000|000000000001|null|null',
+          ),
+          _record(amount: 350, appType: '城市轨道交通'),
+          _record(amount: 240, stationType: null),
+          _record(
+            amount: 500,
+            stationType: null,
+            applicationKey: '1A-bus-true|1793664000000|000000000001|null|null',
+            entry: true,
+          ),
+        ],
+        importedRecords: const [
+          {
+            ...cuDebit,
+            'tu_reader_terminal_hex': '518020000001',
+            'tu_reader_amount_fen': -200,
+          },
+          {
+            ...cuDebit,
+            'tu_reader_terminal_hex': 'FFFF20000001',
+            'tu_reader_amount_fen': -60,
+          },
+        ],
+      ),
+    );
+    expect(spending.categories, {'公共汽电车': 300, '轨道交通': 350, '其他': 300});
+    expect(spending.total, 950);
+    expect(spending.rideCount, 3);
+  });
+
   test('重庆一票制设施的三笔扣款各计一次乘行并显示设施名称', () {
     final summary = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
@@ -331,6 +375,7 @@ ArchiveHistoryRecord _record({
   String? stationType = '地铁',
   String? appType,
   String? typeName,
+  String? applicationKey,
   bool consume = true,
   bool entry = false,
   ArchiveRecordKind kind = ArchiveRecordKind.transaction,
@@ -342,6 +387,7 @@ ArchiveHistoryRecord _record({
     'isEntry': entry,
     'typeName': ?typeName,
     'appTypeName': ?appType,
+    'displayApplicationKey': ?applicationKey,
     if (busLine == null)
       'stationType': stationType
     else ...{

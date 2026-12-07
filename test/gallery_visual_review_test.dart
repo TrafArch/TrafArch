@@ -113,6 +113,9 @@ void main() {
         await tester.tap(find.byTooltip('${firstSavedCard.name} 管理'));
         await capture('$mode-card-menu');
         c.back();
+        c.showOverlay(GalleryOverlay.delete, card: firstSavedCard);
+        await capture('$mode-card-delete');
+        c.back();
         c.navigate(GalleryPage.trips);
         await capture('$mode-trips');
         final tripsScroll = tester

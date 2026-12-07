@@ -70,61 +70,67 @@ extension _GalleryOverlays on _GalleryViewState {
                           namesRoute: true,
                           label: _overlayTitle(type),
                           explicitChildNodes: true,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.vertical(
-                                top: const Radius.circular(24),
-                                bottom: Radius.circular(sheet ? 0 : 24),
-                              ),
-                              boxShadow: t.shadows(GalleryElevation.modal),
-                            ),
-                            child: Material(
-                              key: const ValueKey('gallery-modal-surface'),
-                              color: t.raised,
-                              shape: RoundedRectangleBorder(
-                                side: BorderSide(color: t.line),
+                          child: _overlaySurfaceTransition(
+                            type,
+                            DecoratedBox(
+                              decoration: BoxDecoration(
                                 borderRadius: BorderRadius.vertical(
                                   top: const Radius.circular(24),
                                   bottom: Radius.circular(sheet ? 0 : 24),
                                 ),
+                                boxShadow: t.shadows(GalleryElevation.modal),
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child: SafeArea(
-                                top: false,
-                                left: false,
-                                right: false,
-                                child: SingleChildScrollView(
-                                  padding: EdgeInsets.all(nameForm ? 18 : 22),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: _text(
-                                              _overlayTitle(type),
-                                              role: GalleryTypography.section,
-                                              weight: FontWeight.w600,
+                              child: Material(
+                                key: const ValueKey('gallery-modal-surface'),
+                                color: t.raised,
+                                shape: RoundedRectangleBorder(
+                                  side: BorderSide(color: t.line),
+                                  borderRadius: BorderRadius.vertical(
+                                    top: const Radius.circular(24),
+                                    bottom: Radius.circular(sheet ? 0 : 24),
+                                  ),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: SafeArea(
+                                  top: false,
+                                  left: false,
+                                  right: false,
+                                  child: SingleChildScrollView(
+                                    padding: EdgeInsets.all(nameForm ? 18 : 22),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: _text(
+                                                _overlayTitle(type),
+                                                role: GalleryTypography.section,
+                                                weight: FontWeight.w600,
+                                              ),
                                             ),
-                                          ),
-                                          IconButton(
-                                            autofocus:
-                                                type != GalleryOverlay.save &&
-                                                type != GalleryOverlay.rename,
-                                            tooltip: '关闭',
-                                            onPressed: c.back,
-                                            icon: const Icon(
-                                              Icons.close_rounded,
-                                              size: 21,
+                                            IconButton(
+                                              autofocus:
+                                                  type != GalleryOverlay.save &&
+                                                  type != GalleryOverlay.rename,
+                                              tooltip: '关闭',
+                                              onPressed: c.back,
+                                              icon: const Icon(
+                                                Icons.close_rounded,
+                                                size: 21,
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                      _gap(nameForm ? 8 : 12),
-                                      _overlayBody(type),
-                                    ],
+                                          ],
+                                        ),
+                                        if (type == GalleryOverlay.delete)
+                                          Divider(height: 17, color: t.line)
+                                        else
+                                          _gap(nameForm ? 8 : 12),
+                                        _overlayBody(type),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -141,6 +147,21 @@ extension _GalleryOverlays on _GalleryViewState {
         },
       ),
     ];
+  }
+
+  Widget _overlaySurfaceTransition(GalleryOverlay type, Widget child) {
+    if (type != GalleryOverlay.delete || _reduceMotion) return child;
+    final route = ModalRoute.of(context);
+    if (route is! _GalleryPopupRoute) return child;
+    final progress = route.animation!.drive(_ConfirmationProgress(route));
+    return FadeTransition(
+      opacity: progress,
+      child: ClipRect(
+        key: const ValueKey('gallery-confirmation-viewport'),
+        clipper: _ConfirmationClipper(progress),
+        child: RepaintBoundary(child: child),
+      ),
+    );
   }
 
   String _overlayTitle(GalleryOverlay type) => switch (type) {
@@ -194,32 +215,7 @@ extension _GalleryOverlays on _GalleryViewState {
         _toast('已更新卡片名称');
       },
     ),
-    GalleryOverlay.delete => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _text('删除“${_selectedCard.name}”及其全部读取记录？', size: 14),
-        _gap(8),
-        _text(
-          _GalleryLiveScope.of(context) == null
-              ? '仅影响当前内存样例。'
-              : '确认后将删除本机档案和行程记录。可通过顶部消息撤回。',
-          role: GalleryTypography.caption,
-          color: t.muted,
-        ),
-        _gap(22),
-        Row(
-          children: [
-            Expanded(child: _button('取消', c.back)),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _button('确定', () {
-                unawaited(_confirmDeleteWalletCard(_entry.cardId));
-              }, danger: true),
-            ),
-          ],
-        ),
-      ],
-    ),
+    GalleryOverlay.delete => _deleteConfirmation(),
     GalleryOverlay.cardMenu ||
     GalleryOverlay.source ||
     GalleryOverlay.mode => Column(children: _dropdownItems(type)),
@@ -248,6 +244,51 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.contributors => _contributorSheetBody(scrollController!),
     GalleryOverlay.licenseDetail => _licenseDetailSheetBody(scrollController!),
   };
+
+  Widget _deleteConfirmation() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: t.tone,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.credit_card_rounded, color: t.onTone),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _text(
+                _selectedCard.name,
+                role: GalleryTypography.card,
+                color: t.onTone,
+              ),
+            ),
+          ],
+        ),
+      ),
+      _gap(12),
+      _text(
+        '将删除本卡及其读取记录。删除后可通过顶部消息撤回。',
+        role: GalleryTypography.body,
+        color: t.muted,
+      ),
+      _gap(20),
+      Row(
+        children: [
+          Expanded(child: _button('取消', c.back)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: _button('删除卡片', () {
+              unawaited(_confirmDeleteWalletCard(_entry.cardId));
+            }, dangerFilled: true),
+          ),
+        ],
+      ),
+    ],
+  );
 
   Widget _gallerySheet(GalleryOverlay type) => _GallerySheet(
     key: ValueKey('gallery-sheet-${_entry.id}'),
@@ -704,6 +745,40 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 }
 
+class _ConfirmationProgress extends Animatable<double> {
+  _ConfirmationProgress(this.route);
+
+  final _GalleryPopupRoute route;
+
+  @override
+  double transform(double t) => route.motionProgress(route.animation!);
+}
+
+/// Reveal the already-laid-out surface without rebuilding or relaying out
+/// the dialog content on the route ticker.
+class _ConfirmationClipper extends CustomClipper<Rect> {
+  _ConfirmationClipper(this.progress) : super(reclip: progress);
+
+  final Animation<double> progress;
+
+  @override
+  Rect getClip(Size size) {
+    final value = progress.value;
+    if (value == 1) return Rect.largest; // Preserve the full modal shadow.
+    return Rect.fromCenter(
+      center: size.center(Offset.zero),
+      width: size.width,
+      height:
+          size.height *
+          lerpDouble(GalleryMotion.confirmationClosedHeight, 1, value)!,
+    );
+  }
+
+  @override
+  bool shouldReclip(_ConfirmationClipper oldClipper) =>
+      oldClipper.progress != progress;
+}
+
 /// Shared modal sheet used by the settings contributor list and license detail.
 /// Medium ~57%, expanded ~90%, 24dp top corners, centred drag handle and an
 /// independent scrollable body. Dragging to the minimum extent dismisses the
@@ -735,10 +810,88 @@ class _GallerySheetState extends State<_GallerySheet> {
   static const medium = .57;
   static const minimum = .42;
   static const expanded = .9;
+  static const _stops = [minimum, medium, expanded];
 
+  final _sheetController = DraggableScrollableController();
+  VelocityTracker? _velocity;
+  int? _pointer;
+  double? _target;
+  bool _resized = false;
   bool _closing = false;
 
+  void _onPointerDown(PointerDownEvent event) {
+    if (_pointer != null || !_sheetController.isAttached || _closing) return;
+    if (_target != null) {
+      _target = null;
+      _sheetController.jumpTo(_sheetController.size);
+    }
+    _pointer = event.pointer;
+    _resized = false;
+    _velocity = VelocityTracker.withKind(event.kind)
+      ..addPosition(event.timeStamp, event.position);
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer == _pointer) {
+      _velocity?.addPosition(event.timeStamp, event.position);
+    }
+  }
+
+  void _releasePointer(PointerEvent event) {
+    if (event.pointer != _pointer) return;
+    final resized = _resized;
+    final tracker = _velocity!..addPosition(event.timeStamp, event.position);
+    final velocity = event is PointerUpEvent
+        ? tracker.getVelocity().pixelsPerSecond.dy
+        : 0.0;
+    _pointer = null;
+    _velocity = null;
+    if (!resized || !_sheetController.isAttached || _closing) return;
+    final extent = _sheetController.size;
+    if (extent == expanded && velocity <= 0) return;
+    final projectionSeconds =
+        GalleryMotion.sheetSnapProjection.inMilliseconds / 1000;
+    final projected =
+        extent - _sheetController.pixelsToSize(velocity * projectionSeconds);
+    final stop = _stops.reduce(
+      (a, b) => (projected - a).abs() <= (projected - b).abs() ? a : b,
+    );
+    // Let Scrollable release its drag before taking over the settling motion.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_sheetController.isAttached ||
+          _pointer != null ||
+          _closing ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (widget.reduceMotion || _sheetController.size == stop) {
+        _sheetController.jumpTo(stop);
+        return;
+      }
+      _target = stop;
+      unawaited(
+        _sheetController.animateTo(
+          stop,
+          duration: GalleryMotion.sheetSnap,
+          curve: GalleryMotion.sheetSnapCurve,
+        ),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _dragHandle(DragUpdateDetails details) {
+    if (!_sheetController.isAttached || _closing) return;
+    _sheetController.jumpTo(
+      (_sheetController.size - _sheetController.pixelsToSize(details.delta.dy))
+          .clamp(minimum, expanded),
+    );
+  }
+
   bool _onExtent(DraggableScrollableNotification notification) {
+    if (_pointer != null) _resized = true;
+    if (_target == notification.extent) _target = null;
     final route = ModalRoute.of(context);
     if (route is _GalleryPopupRoute && !_closing) {
       route._dragVisibility.value = (notification.extent / medium).clamp(
@@ -751,77 +904,93 @@ class _GallerySheetState extends State<_GallerySheet> {
     }
     _closing = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onCollapse();
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        widget.onCollapse();
+      }
     });
     return false;
+  }
+
+  @override
+  void dispose() {
+    _sheetController.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final t = widget.tokens;
     const radius = Radius.circular(24);
-    return NotificationListener<DraggableScrollableNotification>(
-      onNotification: _onExtent,
-      child: DraggableScrollableSheet(
-        key: const ValueKey('gallery-sheet'),
-        expand: false,
-        initialChildSize: medium,
-        minChildSize: minimum,
-        maxChildSize: expanded,
-        snap: !widget.reduceMotion,
-        snapAnimationDuration: GalleryMotion.normal,
-        snapSizes: const [medium, expanded],
-        builder: (context, scrollController) => DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: const BorderRadius.vertical(top: radius),
-            boxShadow: t.shadows(GalleryElevation.modal),
-          ),
-          child: Material(
-            color: t.raised,
-            shape: const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: radius),
+    return Listener(
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _releasePointer,
+      onPointerCancel: _releasePointer,
+      child: NotificationListener<DraggableScrollableNotification>(
+        onNotification: _onExtent,
+        child: DraggableScrollableSheet(
+          key: const ValueKey('gallery-sheet'),
+          controller: _sheetController,
+          expand: false,
+          initialChildSize: medium,
+          minChildSize: minimum,
+          maxChildSize: expanded,
+          builder: (context, scrollController) => DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: const BorderRadius.vertical(top: radius),
+              boxShadow: t.shadows(GalleryElevation.modal),
             ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 10, bottom: 8),
-                  child: Center(
-                    child: Container(
-                      key: const ValueKey('gallery-sheet-handle'),
-                      width: 40,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: t.muted.withValues(alpha: .4),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          widget.title,
-                          style: GalleryTypography.section.copyWith(
-                            color: t.text,
-                            fontWeight: FontWeight.w600,
+            child: Material(
+              color: t.raised,
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: radius),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onVerticalDragUpdate: _dragHandle,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 10, bottom: 8),
+                      child: Center(
+                        child: Container(
+                          key: const ValueKey('gallery-sheet-handle'),
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: t.muted.withValues(alpha: .4),
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: '关闭',
-                        onPressed: widget.onClose,
-                        icon: const Icon(Icons.close_rounded, size: 21),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-                Divider(height: 1, color: t.line),
-                Expanded(child: widget.content(scrollController)),
-              ],
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: GalleryTypography.section.copyWith(
+                              color: t.text,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '关闭',
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close_rounded, size: 21),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: t.line),
+                  Expanded(child: widget.content(scrollController)),
+                ],
+              ),
             ),
           ),
         ),

@@ -42,37 +42,24 @@ node dev/gallery/extract_demo.cjs '<TrafArch-UI-Redesign 目录>'
 flutter build apk --release -t lib/main_gallery.dart --target-platform android-arm64 --split-per-abi
 ```
 
-该 target 现在构建 2.x 实卡界面，协议确认后直接进入真实 NFC；不再需要先开启预览开关，也不加载样例。需要按手机 ABI 自动拆包时沿用用户指定的 `--split-per-abi` 形式。内部 target 默认应用 Google Services 并包含 Firebase Analytics，可在确实需要离线构建时通过 `--android-project-arg galleryAnalytics=false` 显式关闭。入口关闭自动更新检查。名称固定 TrafArch，包名固定 `com.kajolno.TrafArch`，主版本名沿用源码，每次生成安装包预留下一构建号；当前 Gradle 使用 `force-version-code-ignoring-abi=true`，Android versionCode 与源码本次构建号一致，不叠加 ABI 偏移。最终仍核验 AAB/APK 实际清单、证书、对齐和 SHA256。
+实卡测试入口在提供 Firebase 配置时默认包含 Analytics，可通过 `--android-project-arg galleryAnalytics=false` 关闭。签名配置和构建号规则见 [迁移与接手说明](MIGRATION.md#外部签名配置)。每件产物需核验实际清单、证书、对齐和 SHA256。
 
-打包前检查各分支已消耗的构建号及可用交付／设备记录，选择尚未使用的新号。核验时明确传入本次源码构建号与最新已消耗 Android 版本码基线，不以历史固定版本码代替升级比较：
+打包前核对各分支的交付记录和设备上的版本码，选用尚未使用的构建号。以下核验命令适用于启用了 Firebase 的 arm64 Release APK。
 
 ```powershell
-python -X utf8 dev/gallery/verify_apk.py '<APK路径>' --build-tools '<Android build-tools目录>' --output '<核验输出目录>' --expected-build-number <本次构建号> --min-version-code <已消耗版本码基线>
+python -X utf8 dev/gallery/verify_apk.py '<APK路径>' --build-tools '<Android build-tools目录>' --output '<核验输出目录>' --expected-version-name '<本次版本名>' --expected-build-number '<本次构建号>' --min-version-code '<已消耗版本码基线>'
 ```
 
-脚本核验版本名、名称、包名、arm64 ABI、构建号与实际 versionCode 一致、原签名、Release 标记、Gallery 资产、Firebase 自动初始化与 Analytics 组件存在、ZIP CRC／16KiB 对齐及每个原生库的 ELF LOAD 对齐。调用时通过 `--expected-version-name` 传入当前版本名。输出 `apk-verification.json` 与 `SHA256SUMS.txt`，任一检查失败均以非零状态退出；核验报告不代表已完成设备安装。
+脚本核验应用身份、版本名和实际 versionCode、开发者原签名、arm64 ABI、Release 标记、Gallery 资产、Firebase 组件、ZIP CRC 和 16 KiB ZIP／ELF 对齐，输出 `apk-verification.json` 和 `SHA256SUMS.txt`。关闭 Analytics 的产物需按实际配置核验清单。
 
 ```powershell
 flutter test
 flutter analyze
 ```
 
-### Windows Flutter 3.47.x 测试进程访问冲突（历史）
+Windows Flutter 3.47.1–3.47.7 曾出现 `flutter_tester.exe` 间歇性以 `0xC0000005` 退出。升级至 Flutter 3.50.0／Dart 3.14.0 后恢复标准 `flutter test`。旧 SDK 的受影响版本、对照实验和临时脚本见 [测试退出排查记录](GALLERY_TEST_DIAGNOSIS_20261101.md)。
 
-2026-11-15 本机已升级至 Flutter 3.50.0／Dart 3.14.0，标准 `flutter test` 恢复正常，下列临时入口仅保留为 3.47.x 历史对照，勿在 3.50 上使用。
-
-Flutter 3.47.7／Dart 3.13.5 的 `flutter_tester.exe` 会间歇性以 `-1073741819`（`0xC0000005`）退出，剩余用例显示 `did not complete`。默认测试启动的 Dart CPU 性能采样器与官方问题 [dart-lang/sdk#64627](https://github.com/dart-lang/sdk/issues/64627) 的受影响版本一致；当前对照实验支持该原因，尚未捕获本机崩溃栈。不要把这一现象直接描述为 Android 应用闪退，也不要通过跳过断言或删除测试规避。
-
-在仓库根目录，可用下列临时入口执行相同测试：
-
-```powershell
-./dev/gallery/test_windows.ps1 --concurrency=2 --reporter expanded
-./dev/gallery/test_windows.ps1 test/gallery_controller_test.dart test/gallery_ui_test.dart test/internal_preview_app_test.dart --concurrency=1 --reporter expanded
-```
-
-脚本从 PATH 定位 Flutter，将 SDK 专用启动器模板复制到 `build/gallery/`，使用 SDK 自身的包配置，只移除 Windows `flutter_tester` 的 `--enable-dart-profiling`。Flutter 引擎在该开关缺席时关闭 CPU 采样；测试发现、断言、超时与结果退出码保持原流程。脚本不修改 SDK 或应用构建，使用私有 Flutter 工具接口并限定于 Windows Flutter 3.47.1–3.47.7。本次证据见 [测试退出排查记录](GALLERY_TEST_DIAGNOSIS_20261101.md)。
-
-回归覆盖 52 个场景状态、模拟读取／保存／编辑／删除、余额设置、筛选、二维码取消和重置隔离、正式入口与样例直接启动、触摸交互与大字体布局；另覆盖页面与弹层动画中间帧、底栏深浅色像素、快速反向切页覆盖、折叠、页签滚动恢复、预测性返回取消／提交、偏好跨宿主恢复及读写失败重试。设置页专项覆盖 spec 2.3 信息架构、About 内联、样例管理移除、贡献者收起／展开与外链可用性、许可类型识别与长正文弹层、半模态 57%／90% 上下限、下滑关闭和预测性返回取消后的高度与滚动位置保留。自动化验证不代表 Android 真机视觉与系统手势验收；本轮未连接设备；安装包核验结果及实际构建号以交付报告为准。
+组件回归覆盖冻结场景、读卡与扫码的取消及重置、档案操作、弹层与导航、滚动恢复、大字体和预测性返回。帧耗时、输入法和系统手势另在 Android 真机验收。
 
 ### 本地截图复核
 

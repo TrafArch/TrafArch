@@ -173,11 +173,13 @@
 固定高度与可拖动两种形态：
 
 - **固定高度**：高度由内容与设计规格确定，不允许拖动改高。
-- **可拖动**：如贡献者与许可详情，中位 57%、展开 90%、低于 42% 触发关闭；吸附时长取 `normal` 220ms，减少动态效果时不吸附。拖动时弹窗跟随手指，遮罩透明度随位置同步变化；松手按速度与位移决定关闭或恢复，恢复从当前位置继续，不重置起点。拖动与程序触发的打开/关闭共用同一位置状态。
+- **可拖动**：贡献者与许可详情共用中位 57%、展开位 90% 和关闭位 42%。拖动时跟随手指，遮罩随高度调整。松手时用 `sheetSnapProjection` 估算移动趋势，取最接近的停靠位，用 `sheetSnap` 与 `sheetSnapCurve` 平滑收束。重新按下从当前高度接手，减少动态效果时立即到达目标位。
 
 关闭方式按场景配置，不要求所有半模态一致：关闭按钮、点击遮罩、下滑、系统返回、Android 预测性返回。拖动关闭不能是唯一方式。图片裁切在存在未提交修改时由业务层拦截关闭并给出确认；卡面裁切属于「返回先退出编辑，再次返回才关闭弹窗」。
 
 实现：`_GallerySheet`（`gallery_overlays.dart`，`DraggableScrollableSheet`，比例常量 0.57／0.42／0.90）；路由时长与遮罩取 `_GalleryPopupRoute` 的 `sheet`/`sheetBack`/`sheetScrim`。
+
+居中删除确认保持内容宽度，以中心为轴从 `confirmationClosedHeight` 展开到实际高度。进入用 `confirmationEnter`，退出用 `confirmationExit` 并同步淡出。返回手势使用同一进度，减少动态效果时直接显示目标态。
 
 ### 3.3 锚点菜单
 
@@ -273,8 +275,8 @@
 | 属性 | 插入／左滑揭示 | 移除／回弹 |
 | --- | --- | --- |
 | 时长 | `insert` 260ms／`swipe` 200ms | `remove` 220ms／`swipe` 200ms |
-| 缓动 | `decelerate`（easeOutCubic） | `standard`（easeInOutCubic） |
-| 尺寸与透明度 | 高度 0 → 实际高度，透明度同步 | 高度 → 0 |
+| 缓动 | `decelerate`（easeOutCubic） | `removalCurve`（easeInCubic）／回弹沿用左滑曲线 |
+| 尺寸与透明度 | 高度 0 → 实际高度，透明度同步 | 高度与透明度同步归零 |
 | 位移 | 左滑跟手全程线性，松手用 `swipe` 吸附 | 松手回弹同 `swipe` |
 
 - 左滑只揭示操作托盘，动作必须二次点击；跟手位移始终线性，只有程序吸附用曲线。
@@ -282,7 +284,7 @@
 - 轻量局部高亮（如裁切框激活描边）用 `highlight` 180ms。
 - 减少动态效果时尺寸与位移直达目标态，删除回调不等待动画。
 
-实现：`_GalleryWalletItem`／`_GallerySwipeReveal`（`gallery_wallet_item.dart`）、裁切框（`gallery_face_crop.dart`）。
+实现：`_GalleryWalletItem`／`_WalletDeparture`／`_GallerySwipeReveal`（`gallery_wallet_item.dart`）、裁切框（`gallery_face_crop.dart`）。
 
 ## 4. 中断、反向与连续操作
 
@@ -395,6 +397,8 @@
 | 读卡示意循环（装饰） | `readLoop` | 2800ms | 3.7 |
 | 列表项插入 | `insert`（= `expand`） | 260ms | 3.9 |
 | 列表项移除 | `remove`（= `collapse`） | 220ms | 3.9 |
+| 可拖半模态吸附／速度投影 | `sheetSnap`／`sheetSnapProjection` | 260／100ms | 3.2 |
+| 删除确认展开／收缩 | `confirmationEnter`／`confirmationExit` | 260／220ms | 3.2 |
 | 左滑揭示与回弹 | `swipe` | 200ms | 3.9 |
 | 局部高亮／描边 | `highlight` | 180ms | 3.7 |
 
