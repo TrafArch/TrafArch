@@ -335,6 +335,7 @@ class ArchiveHistory {
   static ArchiveHistoryResult project(
     ArchiveRows rows, {
     int? balanceObservedAt,
+    bool includeRecords = true,
   }) {
     final card = rows.card;
     if (card == null) return const ArchiveHistoryResult(card: null);
@@ -427,8 +428,10 @@ class ArchiveHistory {
     return ArchiveHistoryResult(
       card: card,
       batches: List.unmodifiable(batches),
-      records: projectRecords(batches),
-      localCardRecords: projectLocalCardRecords(batches),
+      records: includeRecords ? projectRecords(batches) : const [],
+      localCardRecords: includeRecords
+          ? projectLocalCardRecords(batches)
+          : const [],
       importedRecords: rows.importedRecords,
       cardExtensions: rows.cardExtensions,
       latestCapture: scalar == null

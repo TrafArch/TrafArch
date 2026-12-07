@@ -597,7 +597,11 @@ extension _GalleryOverlays on _GalleryViewState {
                           onPressed: () {
                             final card = _selectedCard;
                             c.update(() {
-                              card.face = pair.$1;
+                              if (c.live case final _GalleryLiveRead live) {
+                                live.setFacePreset(card, pair.$1);
+                              } else {
+                                card.face = pair.$1;
+                              }
                               card.image = null;
                               card.imageSize = null;
                               card.detailCrop = const GalleryFaceCrop();

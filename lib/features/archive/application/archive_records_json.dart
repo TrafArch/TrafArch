@@ -68,6 +68,10 @@ ArchiveRecordsDocument decodeArchiveRecords(String content) {
   final decoded = jsonDecode(
     content.startsWith('\uFEFF') ? content.substring(1) : content,
   );
+  return archiveRecordsFromJson(decoded);
+}
+
+ArchiveRecordsDocument archiveRecordsFromJson(Object? decoded) {
   if (decoded is! Map<String, dynamic> ||
       decoded['format'] != ArchiveRecordsDocument.format ||
       decoded['version'] != ArchiveRecordsDocument.version) {

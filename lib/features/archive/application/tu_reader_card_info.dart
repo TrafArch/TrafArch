@@ -108,9 +108,12 @@ int? _decodeWalletBalance(String? wallet, String? balance) {
 
 /// Use the same application identity as the NFC capture. The card name,
 /// displayed number and imported SQLite ID do not establish this match.
-Set<String> tuReaderCardFingerprints(TuReaderFields extensions) {
+Set<String> tuReaderCardFingerprints(TuReaderFields extensions) =>
+    tuReaderSnapshotFingerprints(tuReaderStoredCards(extensions));
+
+Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
   final fingerprints = <String>{};
-  for (final snapshot in tuReaderStoredCards(extensions)) {
+  for (final snapshot in snapshots) {
     final apps = snapshot['apps'];
     if (apps is! List) continue;
     final files = _binaryFiles(snapshot['raw']);

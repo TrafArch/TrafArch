@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 
 import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
@@ -116,19 +117,19 @@ class ArchiveTransferController extends OwnedNotifier {
       _tuReaderName = file.name;
       return _previewTuReader();
     }
-    final text = utf8
-        .decode(file.bytes)
-        .trimLeft()
-        .replaceFirst('\uFEFF', '')
-        .trimLeft();
-    if (!text.startsWith('{')) {
-      throw const FormatException('请选择行旅录 SQLite 数据库或 TrafArch JSON 备份');
-    }
-    final value = jsonDecode(text);
-    if (value is! Map<String, dynamic>) {
-      throw const FormatException('无法识别 TrafArch JSON 备份');
-    }
-    return _previewNative(file.name, text, value);
+    final parsed = file.bytes.length >= _backgroundJsonSize
+        ? await compute(_parseBackup, file.bytes)
+        : _parseBackup(file.bytes);
+    _ensureAlive();
+    final result = await repository.previewImportDocuments(parsed.cards);
+    _ensureAlive();
+    return _pending = ArchiveImportPreview._(
+      name: file.name,
+      isPartial: parsed.partial,
+      recordCount: parsed.records,
+      documents: parsed.cards,
+      result: result,
+    );
   });
 
   Future<ArchiveImportPreview> previewTuReader({
@@ -218,53 +219,6 @@ class ArchiveTransferController extends OwnedNotifier {
         );
       });
 
-  Future<ArchiveImportPreview> _previewNative(
-    String name,
-    String text,
-    Map<String, dynamic> decoded,
-  ) async {
-    final List<CardArchiveDocument> cards;
-    final bool partial;
-    switch (decoded['format']) {
-      case 'trafarch.archive':
-        final bundle = CardArchiveBundle.decode(text);
-        // Card-scoped extensions survive merges. Bundle-scoped metadata has no
-        // lossless home when selecting or combining cards, so never discard it.
-        if (bundle.extensions.isNotEmpty) {
-          throw const FormatException('备份包含尚不支持的顶层扩展，无法完整恢复；未导入任何数据');
-        }
-        cards = bundle.cards;
-        partial = false;
-      case 'trafarch.records':
-        cards = _documentsForRecords(decodeArchiveRecords(text));
-        partial = true;
-      default:
-        throw const FormatException('无法识别卡片 JSON 文件格式');
-    }
-    if (cards.isEmpty) throw const FormatException('文件没有可导入的卡片记录');
-    final result = await repository.previewImportDocuments(cards);
-    _ensureAlive();
-    final rows = projectArchiveRecords([
-      for (final card in cards)
-        ArchiveHistory.project(
-          ArchiveRows(
-            card: card.card,
-            batches: card.batches,
-            importedRecords: card.importedRecords,
-            retainedSummaries: card.retainedSummaries,
-          ),
-          balanceObservedAt: card.fieldObservationTimes['balanceFen'],
-        ),
-    ]);
-    return _pending = ArchiveImportPreview._(
-      name: name,
-      isPartial: partial,
-      recordCount: rows.length,
-      documents: cards,
-      result: result,
-    );
-  }
-
   Future<ArchiveImportResult> confirmImport(ArchiveImportPreview preview) =>
       _run(() async {
         if (!identical(preview, _pending)) {
@@ -296,41 +250,20 @@ class ArchiveTransferController extends OwnedNotifier {
     if (cardIds != null && cardIds.isEmpty) {
       throw const FormatException('请至少选择一张卡片');
     }
-    final cards = await repository.exportDocuments(cardIds: cardIds);
+    final payloads = await repository.exportDocumentPayloads(cardIds: cardIds);
     _ensureAlive();
-    if (cards.isEmpty) throw const FormatException('暂无卡片记录可导出');
+    if (payloads.isEmpty) throw const FormatException('暂无卡片记录可导出');
     final now = DateTime.now().toUtc();
-    final String content;
-    final String prefix;
-    if (options.mode == ArchiveExportMode.fullBackup) {
-      content = CardArchiveBundle(cards: cards, exportedAt: now).encode();
-      prefix = 'trafarch_backup';
-    } else {
-      final rows = projectArchiveRecords([
-        for (final card in cards)
-          ArchiveHistory.project(
-            ArchiveRows(
-              card: card.card,
-              batches: card.batches,
-              importedRecords: card.importedRecords,
-              retainedSummaries: card.retainedSummaries,
-            ),
-            balanceObservedAt: card.fieldObservationTimes['balanceFen'],
-          ),
-      ]);
-      if (rows.isEmpty) {
-        throw const FormatException('所选卡片没有可导出的记录，请选择完整备份');
-      }
-      content = encodeArchiveRecords(
-        rows,
-        fields: options.fields,
-        exportedAt: now,
-      );
-      prefix = 'trafarch_records';
-    }
-    if (utf8.encode(content).length > maxFileBytes) {
-      throw const FormatException('JSON 文件超过 32 MiB，请分卡片导出');
-    }
+    final input = (payloads: payloads, options: options, time: now);
+    final large =
+        payloads.fold<int>(0, (sum, json) => sum + json.length) >=
+        _backgroundJsonSize;
+    final content = large
+        ? await compute(_encodeBackup, input)
+        : _encodeBackup(input);
+    final prefix = options.mode == ArchiveExportMode.fullBackup
+        ? 'trafarch_backup'
+        : 'trafarch_records';
     _ensureAlive();
     final stamp = now.toIso8601String().replaceAll(RegExp(r'[^0-9]'), '');
     return documents.saveJson('${prefix}_$stamp.json', content);
@@ -348,6 +281,86 @@ class ArchiveTransferController extends OwnedNotifier {
     tuReaderSelection = null;
     super.dispose();
   }
+}
+
+// Keep large JSON validation, record projection and UTF-8 size checks off the
+// UI isolate. The database and platform picker always remain with their owner.
+const _backgroundJsonSize = 64 * 1024;
+
+List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
+    projectArchiveRecords([
+      ArchiveHistory.project(
+        ArchiveRows(
+          card: card.card,
+          batches: card.batches,
+          importedRecords: card.importedRecords,
+          retainedSummaries: card.retainedSummaries,
+        ),
+        balanceObservedAt: card.fieldObservationTimes['balanceFen'],
+      ),
+    ]);
+
+({List<CardArchiveDocument> cards, bool partial, int records}) _parseBackup(
+  Uint8List bytes,
+) {
+  final text = utf8
+      .decode(bytes)
+      .trimLeft()
+      .replaceFirst('\uFEFF', '')
+      .trimLeft();
+  if (!text.startsWith('{')) {
+    throw const FormatException('请选择行旅录 SQLite 数据库或 TrafArch JSON 备份');
+  }
+  final decoded = jsonDecode(text);
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('无法识别 TrafArch JSON 备份');
+  }
+  final List<CardArchiveDocument> cards;
+  final bool partial;
+  switch (decoded['format']) {
+    case CardArchiveBundle.format:
+      final bundle = CardArchiveBundle.fromJson(decoded);
+      // Bundle-level metadata has no lossless home in a per-card merge.
+      if (bundle.extensions.isNotEmpty) {
+        throw const FormatException('备份包含尚不支持的顶层扩展，无法完整恢复；未导入任何数据');
+      }
+      cards = bundle.cards;
+      partial = false;
+    case ArchiveRecordsDocument.format:
+      cards = _documentsForRecords(archiveRecordsFromJson(decoded));
+      partial = true;
+    default:
+      throw const FormatException('无法识别卡片 JSON 文件格式');
+  }
+  if (cards.isEmpty) throw const FormatException('文件没有可导入的卡片记录');
+  return (
+    cards: cards,
+    partial: partial,
+    records: cards.fold<int>(0, (sum, card) => sum + _exportRows(card).length),
+  );
+}
+
+String _encodeBackup(
+  ({List<String> payloads, ArchiveExportOptions options, DateTime time}) input,
+) {
+  final cards = input.payloads.map(CardArchiveDocument.decode);
+  if (input.options.mode == ArchiveExportMode.fullBackup) {
+    final content = CardArchiveBundle(
+      cards: cards.toList(),
+      exportedAt: input.time,
+    ).encode();
+    if (utf8.encode(content).length > ArchiveTransferController.maxFileBytes) {
+      throw const FormatException('JSON 文件超过 32 MiB，请分卡片导出');
+    }
+    return content;
+  }
+  final rows = [for (final card in cards) ..._exportRows(card)];
+  if (rows.isEmpty) throw const FormatException('所选卡片没有可导出的记录，请选择完整备份');
+  return encodeArchiveRecords(
+    rows,
+    fields: input.options.fields,
+    exportedAt: input.time,
+  );
 }
 
 List<CardArchiveDocument> _documentsForRecords(ArchiveRecordsDocument file) {

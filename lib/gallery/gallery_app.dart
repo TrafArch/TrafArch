@@ -20,6 +20,7 @@ import '../app/app_dependencies.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/tu_reader_card_info.dart';
+import '../features/archive/application/tu_reader_import.dart';
 import '../features/archive/application/tu_reader_location.dart';
 import '../features/archive/data/tu_reader_backup.dart';
 import '../features/archive/application/archive_record_count.dart';
@@ -215,16 +216,8 @@ class _GalleryAppState extends State<GalleryApp> {
     _preferences = widget.preferences ?? GalleryPreferences();
     if (widget.liveApp case final app?) {
       final controller = _owned = GalleryController(GalleryData.live());
-      _liveRead = _GalleryLiveRead(
-        app,
-        controller,
-        _preferences.restoreFaceImages,
-        _chooseOctopusFormat,
-      );
-      // Keep the live shell available while app-private image storage resolves.
-      // A slow or temporarily unavailable filesystem must not block tab startup.
+      _liveRead = _GalleryLiveRead(app, controller, _chooseOctopusFormat);
       _ready = Future.value(controller);
-      unawaited(_restoreFaceImages(controller));
       return;
     }
     _ready = widget.controller != null
@@ -235,21 +228,9 @@ class _GalleryAppState extends State<GalleryApp> {
               controller.dispose();
             } else {
               _owned = controller;
-              unawaited(_restoreFaceImages(controller));
             }
             return controller;
           });
-    if (widget.controller != null && widget.preferences != null) {
-      unawaited(_restoreFaceImages(widget.controller!));
-    }
-  }
-
-  Future<GalleryController> _restoreFaceImages(
-    GalleryController controller,
-  ) async {
-    await _preferences.restoreFaceImages(controller.cards);
-    if (mounted) controller.notifyListeners();
-    return controller;
   }
 
   Future<void> _refreshSystemMonet() async {
@@ -433,6 +414,7 @@ class _GalleryViewState extends State<_GalleryView> {
       GalleryNavigationLayout(MediaQuery.of(context), docked: c.docked);
 
   Widget _mainPage(GalleryPage page) {
+    if (page != GalleryPage.cards) _previousWalletCards = null;
     _buildingMainPage = page;
     try {
       return _page(page);
@@ -459,10 +441,11 @@ class _GalleryViewState extends State<_GalleryView> {
   bool _confirmingCardDeletion = false;
   String? _faceImageError;
   Widget? _cachedLayout;
-  Set<String>? _walletCardIds;
-  final Set<String> _walletArrivals = {};
+  List<GalleryCard>? _previousWalletCards;
+  String? _walletArrival;
   GallerySpendingSelection _spendingSelection =
       const GallerySpendingSelection.all();
+  final _archiveSpending = GalleryArchiveSpendingCache();
   Future<GalleryKnowledgeIndex>? _liveKnowledgeBrowse;
   KnowledgeBase? _browsedKnowledge;
 
@@ -697,6 +680,14 @@ class _GalleryViewState extends State<_GalleryView> {
       _bucket = PageStorageBucket();
     }
     widget.anchors.scheduleMeasure();
+    if (widget.visible &&
+        (_entry.overlay == GalleryOverlay.face ||
+            _viewPage == GalleryPage.detail)) {
+      final card = _selectedCard;
+      if (card.id == _entry.cardId) {
+        unawaited(_preferences.restoreFaceImage(card));
+      }
+    }
     if (_entry.overlay != null) {
       final sheet = _entry.overlay!.isBottomSheet;
       return AnnotatedRegion<SystemUiOverlayStyle>(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,13 @@ import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
+  final reads = <String>[];
 
   @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => values[cardId];
+  Future<GalleryFaceSnapshot?> read(String cardId) async {
+    reads.add(cardId);
+    return values[cardId];
+  }
 
   @override
   Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {
@@ -20,7 +25,90 @@ class _MemoryFaceStore implements GalleryFaceStore {
   Future<void> delete(String cardId) async => values.remove(cardId);
 }
 
+class _DelayedFaceStore extends _MemoryFaceStore {
+  final writing = Completer<void>();
+  final release = Completer<void>();
+  bool failWrites = false;
+
+  @override
+  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {
+    if (!writing.isCompleted) writing.complete();
+    await release.future;
+    if (failWrites) throw StateError('storage unavailable');
+    await super.write(cardId, snapshot);
+  }
+}
+
+GalleryCard _photoCard(String id) => GalleryCard.live(
+  id: id,
+  saved: true,
+  name: id,
+  tail: '',
+  pan: '',
+  rawBalance: '',
+  city: '',
+  type: '',
+  valid: '',
+  when: '',
+  count: '',
+  face: 'blue',
+  applications: const [],
+  currencyCode: null,
+);
+
 void main() {
+  test(
+    'scrolled image faces release the byte cache for a new projection',
+    () async {
+      final store = _MemoryFaceStore();
+      final prefs = GalleryPreferences(faceStore: store);
+      addTearDown(prefs.dispose);
+      for (var i = 0; i < 10; i++) {
+        final visible = _photoCard('photo-$i');
+        store.values[visible.id] = GalleryFaceSnapshot(
+          image: Uint8List(2 * 1024 * 1024),
+          width: 1024,
+          height: 512,
+          detail: const GalleryFaceCrop(),
+          list: const GalleryFaceCrop(),
+        );
+        await prefs.restoreFaceImage(visible);
+        expect(visible.image, same(store.values[visible.id]!.image));
+      }
+      final first = _photoCard('photo-0');
+      await prefs.restoreFaceImage(first);
+      expect(first.image, same(store.values[first.id]!.image));
+      expect(store.reads.where((id) => id == first.id), hasLength(2));
+    },
+  );
+
+  test('pending and failed face edits survive projection changes', () async {
+    final store = _DelayedFaceStore();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final editor = _photoCard('editing')
+      ..image = Uint8List.fromList([17])
+      ..imageSize = const Size(1, 1);
+    final saving = prefs.saveFaceImage(editor);
+    await store.writing.future;
+    final row = _photoCard(editor.id);
+    await prefs.restoreFaceImage(row);
+    expect(row.image, same(editor.image));
+
+    final clearing = prefs.clearFaceImage(editor.id);
+    await prefs.restoreFaceImage(row);
+    expect(row.image, isNull);
+    store.release.complete();
+    expect(await saving, isTrue);
+    await clearing;
+    expect(await store.read(editor.id), isNull);
+
+    store.failWrites = true;
+    expect(await prefs.saveFaceImage(editor), isFalse);
+    await prefs.restoreFaceImage(row);
+    expect(row.image, same(editor.image));
+  });
+
   test('restores, replaces and clears card images with crop geometry', () async {
     final store = _MemoryFaceStore();
     final first = GalleryPreferences(faceStore: store);
@@ -106,13 +194,20 @@ void main() {
       reason: 'image must remain associated by card id',
     );
 
+    // A mounted wallet preview and the detail editor can have distinct
+    // projections of the same archive while sharing the same chosen face.
+    final walletPreview = GalleryCard.preview(restored);
     restored.image = Uint8List.fromList([5, 6, 7, 8]);
     await nextLaunch.saveFaceImage(restored);
+    await nextLaunch.restoreFaceImage(walletPreview);
+    expect(walletPreview.image, same(restored.image));
     final projected = GalleryCard.preview(restored)..image = null;
     await nextLaunch.restoreFaceImages([projected]);
     expect(projected.image, [5, 6, 7, 8]);
 
     await nextLaunch.clearFaceImage('card-a');
+    await nextLaunch.restoreFaceImage(walletPreview);
+    expect(walletPreview.image, isNull);
     projected.image = null;
     await nextLaunch.restoreFaceImages([projected]);
     expect(projected.image, isNull);

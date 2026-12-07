@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show Value, Variable;
 
 import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/multiapp/local_application_capture.dart';
@@ -31,6 +32,17 @@ import '../../../shared/application/owned_notifier.dart';
 import '../../scan/domain/captured_frame.dart';
 import '../../scan/domain/scan_presentation.dart';
 
+enum ArchiveSaveResult {
+  created,
+  updated,
+  skipped,
+  needsConfirmation,
+  stale,
+  failed;
+
+  bool get succeeded => this == created || this == updated || this == skipped;
+}
+
 /// Owns pending-save identity and archive side effects. A dialog can only act
 /// on the exact read that was shown, even after the next NFC session starts.
 class ArchiveController extends OwnedNotifier {
@@ -43,7 +55,7 @@ class ArchiveController extends OwnedNotifier {
   String? fingerprint;
   String? autoSaveNotice;
   int _generation = 0;
-  final Set<Future<bool>> _writes = {};
+  final Set<Future<void>> _writes = {};
 
   void clearSession() {
     ++_generation;
@@ -467,41 +479,72 @@ class ArchiveController extends OwnedNotifier {
     String id, {
     int? capturedParseVersion,
     ArchiveConflictPolicy conflictPolicy = ArchiveConflictPolicy.overwrite,
+  }) async => (await savePending(
+    id,
+    capturedParseVersion: capturedParseVersion,
+    conflictPolicy: conflictPolicy,
+  )).succeeded;
+
+  Future<ArchiveSaveResult> savePending(
+    String id, {
+    int? capturedParseVersion,
+    ArchiveConflictPolicy conflictPolicy = ArchiveConflictPolicy.overwrite,
+    String? initialCustomName,
+    void Function()? onClaim,
   }) async {
-    var item = pending;
-    if (disposed || item == null || item.pendingSaveId != id) return false;
+    final staged = pending;
+    if (disposed || staged == null || staged.pendingSaveId != id) {
+      return ArchiveSaveResult.stale;
+    }
     final generation = _generation;
-    final exists = await cardExists(item.fingerprint);
-    item = pending;
-    if (disposed ||
-        generation != _generation ||
-        item == null ||
-        item.pendingSaveId != id) {
-      return false;
-    }
-    if (exists) {
-      if (conflictPolicy == ArchiveConflictPolicy.skip) {
+    PendingCardSave? claimed;
+    final done = Completer<void>();
+    _writes.add(done.future);
+    try {
+      final result = await repository.db.transaction(() async {
+        final existing = await repository.cardByFingerprint(staged.fingerprint);
+        final item = pending;
+        if (disposed ||
+            generation != _generation ||
+            item == null ||
+            item.pendingSaveId != id) {
+          return ArchiveSaveResult.stale;
+        }
+        if (existing != null && conflictPolicy == ArchiveConflictPolicy.ask) {
+          return ArchiveSaveResult.needsConfirmation;
+        }
+        claimed = item;
         pending = null;
-        autoSaveNotice = '已跳过：${item.displayName}（记录已存在）';
+        onClaim?.call();
+        if (existing != null && conflictPolicy == ArchiveConflictPolicy.skip) {
+          return ArchiveSaveResult.skipped;
+        }
+        await _save(item, existing, capturedParseVersion, initialCustomName);
+        return existing == null
+            ? ArchiveSaveResult.created
+            : ArchiveSaveResult.updated;
+      });
+      if (claimed != null && !disposed && generation == _generation) {
+        if (result == ArchiveSaveResult.skipped) {
+          autoSaveNotice = '已跳过：${staged.displayName}（记录已存在）';
+        }
         notifyListeners();
-        return true;
       }
-      if (conflictPolicy == ArchiveConflictPolicy.ask) {
-        // The UI must resolve the conflict before storing.
-        return false;
+      return result;
+    } catch (e) {
+      log('卡片档案保存失败：$e');
+      if (claimed != null &&
+          !disposed &&
+          generation == _generation &&
+          pending == null) {
+        pending = claimed;
+        notifyListeners();
       }
+      return ArchiveSaveResult.failed;
+    } finally {
+      _writes.remove(done.future);
+      done.complete();
     }
-    pending = null;
-    notifyListeners();
-    final operation = _save(item, parseVersion: capturedParseVersion);
-    _writes.add(operation);
-    final ok = await operation;
-    _writes.remove(operation);
-    if (!ok && !disposed && generation == _generation && pending == null) {
-      pending = item; // Allow retry without losing the captured read.
-      notifyListeners();
-    }
-    return ok;
   }
 
   bool stageOctopusBalance({
@@ -644,96 +687,120 @@ class ArchiveController extends OwnedNotifier {
 
   Future<bool> cardExists(String fingerprint) async {
     try {
-      final existing = await (repository.db.select(
-        repository.db.savedCards,
-      )..where((t) => t.cardFingerprint.equals(fingerprint))).getSingleOrNull();
-      return existing != null;
+      final match = await repository.db
+          .customSelect(
+            'SELECT 1 FROM saved_cards WHERE card_fingerprint = ? LIMIT 1',
+            variables: [Variable<String>(fingerprint)],
+          )
+          .getSingleOrNull();
+      return match != null;
     } catch (e) {
       log('卡片档案存在性检查失败：$e');
       return false;
     }
   }
 
-  Future<bool> _save(PendingCardSave item, {int? parseVersion}) async {
-    try {
-      await repository.db.transaction(() async {
-        final existing =
-            await (repository.db.select(repository.db.savedCards)
-                  ..where((t) => t.cardFingerprint.equals(item.fingerprint)))
-                .getSingleOrNull();
-        final previousSource = existing == null
-            ? null
-            : (await ArchiveHistory(repository).load(existing.id))
-                  .balanceSource;
-        var payload = item.sessionDataJson;
-        if (item.balanceFen == null &&
-            previousSource != null &&
-            payload != null) {
-          payload = withRetainedBalanceSource(payload, previousSource);
-        }
-        await repository.saveIdentity(
-          fingerprint: item.fingerprint,
-          identity: item.identity,
-          cardNumber: item.cardNumber,
-          balanceFen: item.balanceFen,
-          currencyCode: item.currencyCode,
-          transactionCount: item.transactionCount,
-          sessionDataJson: payload,
-          parseVersion: parseVersion ?? kTripParseVersion,
-          readAt: item.readAt,
+  Future<void> _save(
+    PendingCardSave item,
+    SavedCard? existing,
+    int? parseVersion,
+    String? initialCustomName,
+  ) async {
+    var payload = item.sessionDataJson;
+    if (item.balanceFen == null &&
+        existing?.balanceFen != null &&
+        payload != null) {
+      final source = (await ArchiveHistory(repository).load(existing!.id))
+          .balanceSource;
+      if (source != null) payload = withRetainedBalanceSource(payload, source);
+    }
+    final at = item.readAt?.millisecondsSinceEpoch;
+    final mayKeepPartialEnvelope =
+        item.balanceFen == null ||
+        (at != null &&
+            existing?.lastReadAt != null &&
+            at < existing!.lastReadAt!);
+    await repository.writeReadInTransaction(
+      item,
+      existing: existing,
+      payloadWithRetainedBalance: payload,
+      parseVersion: parseVersion ?? kTripParseVersion,
+      initialCustomName: initialCustomName,
+      beforeDocumentRefresh: mayKeepPartialEnvelope
+          ? (id) => _updateRetainedBalanceSource(id, item)
+          : null,
+    );
+  }
+
+  // A late full observation may update the retained balance while the newest
+  // envelope remains partial. Resolve from the indexes inside the pending
+  // transaction, before materializing its complete archive document.
+  Future<void> _updateRetainedBalanceSource(
+    String id,
+    PendingCardSave item,
+  ) async {
+    final db = repository.db;
+    final saved = await (db.select(
+      db.savedCards,
+    )..where((row) => row.id.equals(id))).getSingle();
+    final latest = saved.sessionDataJson;
+    if (latest == null) return;
+    final snapshot = CardSessionSnapshot.decode(latest);
+    if (snapshot?.formatVersion != 3 || snapshotObservesBalance(snapshot)) {
+      return;
+    }
+
+    ArchiveBalanceSource? source;
+    if (saved.balanceFen != null) {
+      final batches = await (db.select(
+        db.cardReadBatches,
+      )..where((row) => row.cardId.equals(id))).get();
+      final time = await db
+          .customSelect(
+            "SELECT observed_at FROM archive_field_observation_times WHERE card_id=? AND field_name='balanceFen'",
+            variables: [Variable<String>(id)],
+          )
+          .getSingleOrNull();
+      final readAt = item.readAt?.millisecondsSinceEpoch;
+      final balanceObservedAt = time?.read<int>('observed_at');
+      // Ordinary balance resolution excludes imported summaries. When selecting
+      // by attempt, a matching displaced import also makes that link ambiguous.
+      final matchAttempt = item.balanceFen != null &&
+          readAt != null &&
+          balanceObservedAt == readAt;
+      final history = ArchiveHistory.project(
+        ArchiveRows(
+          card: saved,
+          batches: batches,
+          retainedSummaries: matchAttempt
+              ? await repository.retainedSummariesForSave(id)
+              : const [],
+        ),
+        balanceObservedAt: balanceObservedAt,
+      );
+      source = history.balanceSource;
+      if (matchAttempt) {
+        final captures = history.batches.where(
+          (batch) =>
+              batch.decoded.snapshot?.extensions['captureAttemptId'] ==
+                  item.pendingSaveId &&
+              snapshotBalanceMatches(saved, batch.decoded.snapshot),
         );
-        // A late full observation may update the retained balance while the
-        // newest envelope remains partial. Refresh only its source extension;
-        // original capture batches and their timestamps remain immutable.
-        final saved =
-            await (repository.db.select(repository.db.savedCards)
-                  ..where((t) => t.cardFingerprint.equals(item.fingerprint)))
-                .getSingle();
-        final latest = saved.sessionDataJson;
-        final snapshot = latest == null
+        final capture = captures.length == 1 ? captures.single : null;
+        source = capture == null
             ? null
-            : CardSessionSnapshot.decode(latest);
-        if (latest != null &&
-            snapshot?.formatVersion == 3 &&
-            !snapshotObservesBalance(snapshot)) {
-          final history = await ArchiveHistory(repository).load(saved.id);
-          var source = history.balanceSource;
-          final readAt = item.readAt?.millisecondsSinceEpoch;
-          // Equal timestamps are accepted by the repository. The just-saved
-          // attempt identifies the winner even when the old scalar was equal.
-          if (item.balanceFen != null &&
-              readAt != null &&
-              history.balanceObservedAt == readAt) {
-            final captures = history.batches.where(
-              (batch) =>
-                  batch.decoded.snapshot?.extensions['captureAttemptId'] ==
-                      item.pendingSaveId &&
-                  snapshotBalanceMatches(saved, batch.decoded.snapshot),
-            );
-            if (captures.length == 1) {
-              final capture = captures.single;
-              source = ArchiveBalanceSource(
+            : ArchiveBalanceSource(
                 payloadJson: capture.decoded.rawJson,
                 batchId: capture.id,
                 observedAt: readAt,
               );
-            } else {
-              source = null;
-            }
-          }
-          final updated = withRetainedBalanceSource(latest, source);
-          if (updated != latest) {
-            await (repository.db.update(repository.db.savedCards)
-                  ..where((t) => t.id.equals(saved.id)))
-                .write(SavedCardsCompanion(sessionDataJson: Value(updated)));
-          }
-        }
-        await repository.refreshDocument(saved.id);
-      });
-      return true;
-    } catch (e) {
-      log('卡片档案保存失败：$e');
-      return false;
+      }
+    }
+    final updated = withRetainedBalanceSource(latest, source);
+    if (updated != latest) {
+      await (db.update(db.savedCards)..where((row) => row.id.equals(id))).write(
+        SavedCardsCompanion(sessionDataJson: Value(updated)),
+      );
     }
   }
 
@@ -749,35 +816,24 @@ class ArchiveController extends OwnedNotifier {
     final item = pending;
     if (item == null) return;
     final generation = _generation;
-    final exists = await cardExists(item.fingerprint);
-    if (disposed ||
-        generation != _generation ||
-        pending?.pendingSaveId != item.pendingSaveId) {
-      return;
-    }
-    if (exists) {
-      if (policy == ArchiveConflictPolicy.ask) {
-        // Leave the pending capture in place; the home presenter will ask.
-        notifyListeners();
-        return;
-      }
-      if (policy == ArchiveConflictPolicy.skip) {
-        decline(item.pendingSaveId);
-        autoSaveNotice = '已跳过：${item.displayName}（记录已存在）';
-        notifyListeners();
-        return;
-      }
-    }
-    final ok = await accept(
+    final result = await savePending(
       item.pendingSaveId,
-      conflictPolicy: ArchiveConflictPolicy.overwrite,
+      conflictPolicy: policy,
     );
     if (disposed || generation != _generation) return;
-    autoSaveNotice = ok
-        ? exists
-              ? '已更新保存：${item.displayName}（历史记录已保留）'
-              : '已自动保存：${item.displayName}'
-        : '自动保存失败：${item.displayName}';
+    switch (result) {
+      case ArchiveSaveResult.stale:
+      case ArchiveSaveResult.skipped:
+        return;
+      case ArchiveSaveResult.needsConfirmation:
+        break;
+      case ArchiveSaveResult.created:
+        autoSaveNotice = '已自动保存：${item.displayName}';
+      case ArchiveSaveResult.updated:
+        autoSaveNotice = '已更新保存：${item.displayName}（历史记录已保留）';
+      case ArchiveSaveResult.failed:
+        autoSaveNotice = '自动保存失败：${item.displayName}';
+    }
     notifyListeners();
   }
 

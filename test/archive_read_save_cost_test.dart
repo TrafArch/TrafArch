@@ -1,0 +1,239 @@
+import 'package:drift/drift.dart' hide isNull;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
+import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
+import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
+
+class _SaveTrace extends QueryInterceptor {
+  int documentWrites = 0;
+  int transactions = 0;
+  bool failNextDocumentWrite = false;
+  final selects = <String>[];
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    selects.add(statement);
+    return super.runSelect(executor, statement, args);
+  }
+
+  @override
+  TransactionExecutor beginTransaction(QueryExecutor parent) {
+    transactions++;
+    return super.beginTransaction(parent);
+  }
+
+  @override
+  Future<void> runCustom(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    if (statement.startsWith('INSERT INTO archive_documents(')) {
+      documentWrites++;
+      if (failNextDocumentWrite) {
+        failNextDocumentWrite = false;
+        throw StateError('simulated storage failure');
+      }
+    }
+    return super.runCustom(executor, statement, args);
+  }
+}
+
+PendingCardSave _read(String id, int balance) => PendingCardSave(
+  pendingSaveId: id,
+  readAt: DateTime.fromMillisecondsSinceEpoch(balance),
+  fingerprint: 'test:commuter-card',
+  identity: const CardArchiveIdentity(cardType: 'test'),
+  balanceFen: balance,
+  currencyCode: 'CNY',
+);
+
+void main() {
+  late _SaveTrace trace;
+  late AppDatabase db;
+  late CardRepository repository;
+
+  ArchiveController controller() {
+    final archive = ArchiveController(
+      repository,
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(archive.dispose);
+    return archive;
+  }
+
+  setUp(() async {
+    trace = _SaveTrace();
+    db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(trace),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    repository = CardRepository(db);
+    await db.customSelect('SELECT 1').get();
+    trace.transactions = 0;
+  });
+
+  test(
+    'each full automatic read commits one complete archive document',
+    () async {
+      final archive = controller();
+      for (final balance in [100, 200]) {
+        trace.documentWrites = 0;
+        trace.transactions = 0;
+        archive.pending = _read('auto-$balance', balance);
+        await archive.autoSave();
+        expect(archive.pending, isNull);
+        expect(
+          trace.documentWrites,
+          1,
+          reason: 'complete JSON writes for $balance',
+        );
+        expect(trace.transactions, 1, reason: 'transactions for $balance');
+      }
+      final document = (await repository.exportDocuments()).single;
+      expect(document.card.balanceFen, 200);
+      expect(document.batches, hasLength(2));
+    },
+  );
+
+  test('concurrent skip decisions insert only the winning capture', () async {
+    final first = controller()..pending = _read('first', 100);
+    final second = controller()..pending = _read('second', 200);
+    await Future.wait([
+      first.autoSave(policy: ArchiveConflictPolicy.skip),
+      second.autoSave(policy: ArchiveConflictPolicy.skip),
+    ]);
+    final document = (await repository.exportDocuments()).single;
+    expect(document.batches, hasLength(1));
+    final notices = [first.autoSaveNotice, second.autoSaveNotice];
+    expect(notices.where((notice) => notice!.startsWith('已跳过')), hasLength(1));
+  });
+
+  test(
+    'the save dialog checks the fingerprint without fetching capture JSON',
+    () async {
+      final archive = controller()..pending = _read('first', 100);
+      await archive.autoSave();
+      trace.selects.clear();
+      expect(await archive.cardExists('test:commuter-card'), isTrue);
+      final query = trace.selects.single.toLowerCase();
+      expect(query, startsWith('select 1 from saved_cards'));
+      expect(query, contains('card_fingerprint'));
+      expect(await archive.cardExists('test:other-card'), isFalse);
+    },
+  );
+
+  test('a named capture rolls back and can be retried as one write', () async {
+    final archive = controller()..pending = _read('named', 100);
+    trace.failNextDocumentWrite = true;
+    final first = archive.savePending('named', initialCustomName: '  通勤  ');
+    final draining = archive.finishWrites();
+    expect(await first, ArchiveSaveResult.failed);
+    await draining;
+    expect(archive.pending?.pendingSaveId, 'named');
+    expect(await repository.getAllCards(), isEmpty);
+    trace.transactions = trace.documentWrites = 0;
+    expect(
+      await archive.savePending('named', initialCustomName: '  通勤  '),
+      ArchiveSaveResult.created,
+    );
+    expect(trace.transactions, 1);
+    expect(trace.documentWrites, 1);
+    expect((await repository.exportDocuments()).single.card.customName, '通勤');
+
+    archive.pending = _read('repeat', 200);
+    expect(
+      await archive.savePending('repeat', initialCustomName: '第二个名字'),
+      ArchiveSaveResult.updated,
+    );
+    final document = (await repository.exportDocuments()).single;
+    expect(document.card.customName, '通勤');
+    expect(document.card.balanceFen, 200);
+  });
+
+  test('a late balance also checks matching retained import summaries before linking its source', () async {
+    final archive = controller();
+    final card = _read('late', 200);
+    archive.pending = PendingCardSave(
+      pendingSaveId: 'partial',
+      readAt: DateTime.fromMillisecondsSinceEpoch(300),
+      fingerprint: card.fingerprint,
+      identity: card.identity,
+      sessionDataJson: const CardSessionSnapshot().encode(),
+    );
+    expect(await archive.accept('partial'), isTrue);
+    final base = (await repository.exportDocuments()).single;
+    final imported = {
+      'format': 'trafarch.card-summary',
+      'version': 1,
+      'card': {
+        ...base.card.toJson(),
+        'lastReadAt': 200,
+        'balanceFen': 200,
+        'currencyCode': 'CNY',
+        'sessionDataJson': const CardSessionSnapshot(
+          context: ArchiveContext(observedFields: {'balanceFen': true}),
+          extensions: {
+            'captureAttemptId': 'late',
+            'observations': {'balanceFen': 200, 'currencyCode': 'CNY'},
+          },
+        ).encode(),
+      },
+      'fieldObservationTimes': {'balanceFen': 200},
+    };
+    await repository.importDocuments([
+      base.copyWith(retainedSummaries: [imported]),
+    ]);
+    archive.pending = PendingCardSave(
+      pendingSaveId: 'late',
+      readAt: card.readAt,
+      fingerprint: card.fingerprint,
+      identity: card.identity,
+      balanceFen: 200,
+      currencyCode: 'CNY',
+      sessionDataJson: const CardSessionSnapshot(
+        extensions: {'captureAttemptId': 'late'},
+      ).encode(),
+    );
+    trace.documentWrites = 0;
+    expect(await archive.accept('late'), isTrue);
+    expect(trace.documentWrites, 1);
+    final document = (await repository.exportDocuments()).single;
+    final envelope = CardSessionSnapshot.decode(
+      document.card.sessionDataJson!,
+    )!;
+    expect(document.card.lastReadAt, 300);
+    expect(document.card.balanceFen, 200);
+    expect(document.retainedSummaries.single, imported);
+    expect(envelope.extensions.containsKey('retainedBalanceSource'), isFalse);
+  });
+
+  test('direct saveIdentity callers receive storage errors and retain the previous document', () async {
+    final first = _read('first', 100);
+    Future<void> save(int balance) => repository.saveIdentity(
+      fingerprint: first.fingerprint,
+      identity: first.identity,
+      balanceFen: balance,
+    );
+    await save(100);
+    final previous = (await repository.exportDocuments()).single.encode();
+    trace.failNextDocumentWrite = true;
+    await expectLater(save(200), throwsStateError);
+    expect((await repository.getAllCards()).single.balanceFen, 100);
+    expect((await repository.exportDocuments()).single.encode(), previous);
+  });
+}

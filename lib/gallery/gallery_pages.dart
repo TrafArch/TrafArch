@@ -28,6 +28,7 @@ extension _GalleryPages on _GalleryViewState {
         state == GalleryReadState.failed ||
         (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
+    if (hasRead && !reading) unawaited(_preferences.restoreFaceImage(card));
     final partial =
         showResult &&
         live != null &&
@@ -232,6 +233,15 @@ extension _GalleryPages on _GalleryViewState {
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
     final trips = c.filteredTrips;
+    final rows = [
+      for (final day in _tripsByDate(trips).entries)
+        for (final (index, trip) in day.value.indexed)
+          (
+            heading: index == 0 ? day.key : null,
+            trip: trip,
+            last: index == day.value.length - 1,
+          ),
+    ];
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth - 32;
@@ -283,7 +293,12 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ),
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(16, 6, 16, _navLayout.listBottom),
+              padding: EdgeInsets.fromLTRB(
+                16,
+                6,
+                16,
+                rows.isEmpty ? _navLayout.listBottom : 0,
+              ),
               sliver: SliverList.list(
                 children: [
                   _gap(14),
@@ -324,48 +339,113 @@ extension _GalleryPages on _GalleryViewState {
                           : '当前筛选下没有记录',
                       c.trips.isEmpty ? '卡内记录可能不完整' : '试试其他来源或交通方式',
                       icon: Icons.route_outlined,
-                    )
-                  else
-                    for (final group in _tripsByDate(trips).entries) ...[
-                      _tripDateHeading(group.key),
-                      _panel(
-                        Column(
-                          children: [
-                            for (final (index, trip)
-                                in group.value.indexed) ...[
-                              if (index > 0) Divider(height: 1, color: t.line),
-                              _trip(trip),
-                            ],
-                          ],
-                        ),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        radius: 24,
-                      ),
-                    ],
+                    ),
                 ],
               ),
             ),
+            if (rows.isNotEmpty)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, _navLayout.listBottom),
+                sliver: SliverList.builder(
+                  itemCount: rows.length,
+                  itemBuilder: (context, index) {
+                    final row = rows[index];
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (row.heading case final heading?)
+                          _tripDateHeading(heading),
+                        _tripGroupRow(
+                          row.trip,
+                          first: row.heading != null,
+                          last: row.last,
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
           ],
         );
       },
     );
   }
 
+  Widget _tripGroupRow(
+    GalleryRecord trip, {
+    required bool first,
+    required bool last,
+  }) {
+    const padding = EdgeInsets.symmetric(horizontal: 14);
+    if (first && last) return _panel(_trip(trip), padding: padding, radius: 24);
+    const radius = Radius.circular(24);
+    // The background extends past adjoining rows so only the ends of the
+    // date group paint a rounded edge and an end shadow.
+    return ClipRect(
+      clipper: _TripGroupClip(first: first, last: last),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            top: first ? 0 : -_TripGroupClip.outset,
+            bottom: last ? 0 : -_TripGroupClip.outset,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: t.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  side: BorderSide(color: t.line),
+                ),
+                shadows: t.shadows(GalleryElevation.card),
+              ),
+            ),
+          ),
+          Material(
+            type: MaterialType.transparency,
+            borderRadius: BorderRadius.vertical(
+              top: first ? radius : Radius.zero,
+              bottom: last ? radius : Radius.zero,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: padding,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!first) Divider(height: 1, color: t.line),
+                  _trip(trip),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Map<String, List<GalleryRecord>> _tripsByDate(Iterable<GalleryRecord> trips) {
+    final parsed = <String, DateTime?>{};
+    DateTime? dayOf(GalleryRecord trip) {
+      final iso = trip['isoDate'];
+      return iso is String
+          ? parsed.putIfAbsent(iso, () => galleryRecordedDate(trip))
+          : null;
+    }
+
     final labelsByDay = <DateTime, String>{};
     final daysByLabel = <String, Set<DateTime>>{};
     for (final trip in trips) {
-      final day = galleryRecordedDate(trip);
+      final day = dayOf(trip);
       if (day == null) continue;
-      final label = labelsByDay.putIfAbsent(
-        day,
-        () => trip['date'] as String? ?? _dateLabel(day),
-      );
-      daysByLabel.putIfAbsent(label, () => {}).add(day);
+      labelsByDay.putIfAbsent(day, () {
+        final label = trip['date'] as String? ?? _dateLabel(day);
+        daysByLabel.putIfAbsent(label, () => {}).add(day);
+        return label;
+      });
     }
     final grouped = <String, List<GalleryRecord>>{};
     for (final trip in trips) {
-      final day = galleryRecordedDate(trip);
+      final day = dayOf(trip);
       final label = labelsByDay[day] ?? trip['date'] as String? ?? '日期未记录';
       // Keep undated legacy rows under their recorded label if the year is ambiguous.
       final title = day != null && daysByLabel[label]!.length > 1
@@ -856,49 +936,37 @@ extension _GalleryPages on _GalleryViewState {
   );
 
   Widget _cards() {
-    final cards = c.savedCards;
-    final ids = cards.map((card) => card.id).toSet();
-    if (_walletCardIds != null) {
-      _walletArrivals.addAll(ids.difference(_walletCardIds!));
+    final live = c.live;
+    if (live is _GalleryLiveRead && live._walletLoading) {
+      return const Center(
+        child: CircularProgressIndicator(semanticsLabel: '正在加载卡包'),
+      );
     }
-    _walletCardIds = ids;
-    if (_walletArrivals.isNotEmpty) {
+    if (live is _GalleryLiveRead &&
+        live._watchingWallet &&
+        live._walletIssue != null) {
+      return _list([
+        _header('我的卡片'),
+        _empty('卡包加载失败', '请重新打开卡包。', icon: Icons.error_outline),
+      ]);
+    }
+    final cards = c.savedCards;
+    final previous = _previousWalletCards;
+    _previousWalletCards = cards;
+    // Animate individual saves/undo. Zero-height rows for an entire import
+    // would make the sliver build every card to try to fill the viewport.
+    if (previous != null && cards.length == previous.length + 1) {
+      final existing = {for (final card in previous) card.id};
+      _walletArrival = cards
+          .where((card) => !existing.contains(card.id))
+          .singleOrNull
+          ?.id;
       WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _walletArrivals.clear(),
+        (_) => _walletArrival = null,
       );
     }
     Color foreground(GalleryCard card, {bool secondary = false}) =>
         _walletForeground(card, secondary: secondary);
-    final numberStyle = GalleryTypography.lead.copyWith(
-      inherit: false,
-      color: t.cardTextPrimary,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    final parts = {
-      for (final card in cards) card.id: _balancePresentation(card),
-    };
-    double measure(String value, TextStyle style) {
-      final painter = TextPainter(
-        text: TextSpan(
-          text: value,
-          style: style.copyWith(
-            fontFamily: 'sans-serif',
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-      )..layout();
-      final width = painter.width.ceilToDouble() + 2;
-      painter.dispose();
-      return width;
-    }
-
-    var numberWidth = 0.0;
-    for (final value in parts.values) {
-      if (!value.known) continue;
-      numberWidth = math.max(numberWidth, measure(value.number, numberStyle));
-    }
     Widget handle(GalleryCard card, int index) => Semantics(
       container: true,
       excludeSemantics: true,
@@ -1033,29 +1101,39 @@ extension _GalleryPages on _GalleryViewState {
                           ),
                       itemBuilder: (context, index) {
                         final card = cards[index];
-                        return _GalleryWalletItem(
-                          key: ValueKey('wallet-item-${card.id}'),
-                          id: card.id,
-                          name: card.name,
-                          reduceMotion: _reduceMotion,
-                          inserted: _walletArrivals.contains(card.id),
-                          onFace: () =>
-                              c.showOverlay(GalleryOverlay.face, card: card),
-                          onDelete: () =>
-                              c.showOverlay(GalleryOverlay.delete, card: card),
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(24),
-                              boxShadow: t.shadows(GalleryElevation.card),
-                            ),
-                            child: _walletCardSurface(
-                              card,
-                              id: 'wallet',
-                              numberWidth: numberWidth,
-                              trailing: handle(card, index),
-                              onTap: () => c.openCard(card),
-                            ),
-                          ),
+                        return _WalletCardPreview(
+                          key: ValueKey(card.id),
+                          card: card,
+                          builder: (card) {
+                            unawaited(_preferences.restoreFaceImage(card));
+                            return _GalleryWalletItem(
+                              key: ValueKey('wallet-item-${card.id}'),
+                              id: card.id,
+                              name: card.name,
+                              reduceMotion: _reduceMotion,
+                              inserted: _walletArrival == card.id,
+                              onFace: () => c.showOverlay(
+                                GalleryOverlay.face,
+                                card: card,
+                              ),
+                              onDelete: () => c.showOverlay(
+                                GalleryOverlay.delete,
+                                card: card,
+                              ),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(24),
+                                  boxShadow: t.shadows(GalleryElevation.card),
+                                ),
+                                child: _walletCardSurface(
+                                  card,
+                                  id: 'wallet',
+                                  trailing: handle(card, index),
+                                  onTap: () => c.openCard(card),
+                                ),
+                              ),
+                            );
+                          },
                         );
                       },
                     ),
@@ -1674,84 +1752,15 @@ extension _GalleryPages on _GalleryViewState {
       if (!mounted || preview == null) return;
       final selection = transfer.tuReaderSelection;
       if (selection != null) {
-        final excluded = <String>{};
-        final targets = <String, String>{};
-        final configured = await showDialog<bool>(
-          context: context,
-          builder: (context) => StatefulBuilder(
-            builder: (context, update) => AlertDialog(
-              title: const Text('选择行旅录卡片'),
-              scrollable: true,
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final card in selection.cards) ...[
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(card.name),
-                      subtitle: Text('${card.records.length} 条交易'),
-                      value: !excluded.contains(card.id),
-                      onChanged: (enabled) => update(() {
-                        if (enabled == true) {
-                          excluded.remove(card.id);
-                        } else {
-                          excluded.add(card.id);
-                        }
-                      }),
-                    ),
-                    if (!excluded.contains(card.id) &&
-                        selection.existingTarget(card.id) == null &&
-                        selection.cardNames.isNotEmpty)
-                      DropdownButtonFormField<String>(
-                        initialValue: targets[card.id] ?? '',
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: '导入到'),
-                        items: [
-                          const DropdownMenuItem(
-                            value: '',
-                            child: Text('新建行旅录档案'),
-                          ),
-                          for (final item in selection.cardNames.entries)
-                            DropdownMenuItem(
-                              value: item.key,
-                              child: Text(
-                                item.value,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: (value) => update(() {
-                          if (value == null || value.isEmpty) {
-                            targets.remove(card.id);
-                          } else {
-                            targets[card.id] = value;
-                          }
-                        }),
-                      ),
-                  ],
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: excluded.length == selection.cards.length
-                      ? null
-                      : () => Navigator.pop(context, true),
-                  child: const Text('匹配并预览'),
-                ),
-              ],
-            ),
-          ),
-        );
-        if (!mounted || configured != true) return;
-        preview = await transfer.previewTuReader(
-          excluded: excluded,
-          targets: targets,
-        );
-        if (!mounted) return;
+        final configured = await showTuReaderCardSelection(context, selection);
+        if (!mounted || configured == null) return;
+        if (configured.excluded.isNotEmpty || configured.targets.isNotEmpty) {
+          preview = await transfer.previewTuReader(
+            excluded: configured.excluded,
+            targets: configured.targets,
+          );
+          if (!mounted) return;
+        }
       }
       final ready = preview;
       final confirmed = await showDialog<bool>(
@@ -1976,6 +1985,141 @@ extension _GalleryPages on _GalleryViewState {
       ),
     );
   }
+}
+
+typedef TuReaderCardChoices = ({
+  Set<String> excluded,
+  Map<String, String> targets,
+});
+
+Future<TuReaderCardChoices?> showTuReaderCardSelection(
+  BuildContext context,
+  TuReaderImport selection,
+) {
+  final excluded = <String>{};
+  final targets = <String, String>{};
+  late final destinations = selection.cardNames.entries.toList(growable: false);
+
+  Future<String?> pickTarget(BuildContext context, String? selected) =>
+      showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('导入到'),
+          content: _importChoiceList(destinations.length + 1, (context, index) {
+            final entry = index == 0 ? null : destinations[index - 1];
+            return ListTile(
+              title: Text(entry?.value ?? '新建行旅录档案'),
+              selected: entry?.key == selected,
+              onTap: () => Navigator.pop(context, entry?.key ?? ''),
+            );
+          }),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      );
+
+  return showDialog<TuReaderCardChoices>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, update) => AlertDialog(
+        title: const Text('选择行旅录卡片'),
+        content: _importChoiceList(selection.cards.length, (_, index) {
+          final card = selection.cards[index];
+          final included = !excluded.contains(card.id);
+          return Column(
+            children: [
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(card.name),
+                subtitle: Text('${card.records.length} 条交易'),
+                value: included,
+                onChanged: (enabled) => update(() {
+                  if (enabled == true) {
+                    excluded.remove(card.id);
+                  } else {
+                    excluded.add(card.id);
+                  }
+                }),
+              ),
+              if (included &&
+                  selection.cardNames.isNotEmpty &&
+                  selection.existingTarget(card.id) == null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('导入到'),
+                  subtitle: Text(
+                    selection.cardNames[targets[card.id]] ?? '新建行旅录档案',
+                  ),
+                  trailing: const Icon(Icons.arrow_drop_down),
+                  onTap: () async {
+                    final id = await pickTarget(context, targets[card.id]);
+                    if (id == null || !context.mounted) return;
+                    update(() {
+                      if (id.isEmpty) {
+                        targets.remove(card.id);
+                      } else {
+                        targets[card.id] = id;
+                      }
+                    });
+                  },
+                ),
+            ],
+          );
+        }),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: excluded.length == selection.cards.length
+                ? null
+                : () => Navigator.pop(context, (
+                    excluded: excluded,
+                    targets: targets,
+                  )),
+            child: const Text('匹配并预览'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+Widget _importChoiceList(int count, IndexedWidgetBuilder builder) => SizedBox(
+  width: 440,
+  child: ConstrainedBox(
+    constraints: const BoxConstraints(maxHeight: 480),
+    child: ListView.builder(
+      shrinkWrap: true,
+      itemCount: count,
+      itemBuilder: builder,
+    ),
+  ),
+);
+
+class _TripGroupClip extends CustomClipper<Rect> {
+  const _TripGroupClip({required this.first, required this.last});
+
+  final bool first, last;
+  // Leave room for the 24dp corner and the card's soft shadow.
+  static const outset = 48.0;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+    -outset,
+    first ? -outset : 0,
+    size.width + outset,
+    size.height + (last ? outset : 0),
+  );
+
+  @override
+  bool shouldReclip(_TripGroupClip old) =>
+      first != old.first || last != old.last;
 }
 
 class _GalleryCollapsingHeaderDelegate extends SliverPersistentHeaderDelegate {
