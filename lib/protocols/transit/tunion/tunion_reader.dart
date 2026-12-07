@@ -742,7 +742,9 @@ class CommonUnitTu {
       issuerId = TUnionCodec.hexBytes(_sub(public, 0, 8));
       appTypeId = public.length > 8 ? TUnionCodec.hexByte(public[8]) : null;
       appVersion = public.length > 9 ? TUnionCodec.hexByte(public[9]) : null;
-      applicationSerial = TUnionCodec.hexBytes(_sub(public, 10, 10));
+      if (public.length >= 20) {
+        applicationSerial = TUnionCodec.hexBytes(public.sublist(10, 20));
+      }
       effectiveDate = TUnionCodec.parseBcdDate(_sub(public, 20, 4));
       expireDate = TUnionCodec.parseBcdDate(_sub(public, 24, 4));
       issuerFci = TUnionCodec.hexBytes(_sub(public, 28, 2));

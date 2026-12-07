@@ -218,6 +218,25 @@ void main() {
     },
   );
 
+  for (final length in [15, 19, 20]) {
+    test('TU 身份文件返回 $length 字节时只接受完整序列号', () async {
+      final public = _ChipLink._tuPublic.substring(0, length * 2);
+      final link = _ChipLink(tuPublic: public);
+      final result = (await LocalCardReader(link.call).scan()).result!;
+      final tu = result.applications.firstWhere((app) => app.appId == 'tu');
+      expect(tu.confirmed, isTrue);
+      expect(tu.observations['SFI 0x15'], public);
+      if (length < 20) {
+        expect(tu.cardNumber, isNull);
+        expect(result.parsedCard.info.applicationSerial, isNull);
+        expect(tu.state, ApplicationProbeState.confirmed);
+      } else {
+        expect(result.parsedCard.info.applicationSerial, _ChipLink._serial);
+        expect(tu.state, ApplicationProbeState.readSucceeded);
+      }
+    });
+  }
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
@@ -332,6 +351,7 @@ void _expectNoBankCommands(_ChipLink link) {
 class _ChipLink {
   _ChipLink({
     this.tuPresent = true,
+    this.tuPublic = _tuPublic,
     this.cuPresent = false,
     this.macauPresent = false,
     this.cashPresent = false,
@@ -342,6 +362,7 @@ class _ChipLink {
   });
 
   final bool tuPresent;
+  final String tuPublic;
   final bool cuPresent;
   final bool macauPresent;
   final bool cashPresent;
@@ -364,6 +385,7 @@ class _ChipLink {
   static const _ppse = '00A404000E325041592E5359532E444446303100';
   static const _pse = '00A404000E315041592E5359532E444446303100';
   static const _serial = '03100000000000000001';
+  static const _tuPublic = '02002900123456780101${_serial}2024010120291231AABB';
 
   Future<List<int>> call(List<int> apdu) async {
     final hex = _hex(apdu);
@@ -425,7 +447,7 @@ class _ChipLink {
     }
     if (selected == 'tu') {
       if (hex == '00B0950000') {
-        return _ok('02002900123456780101${_serial}2024010120291231AABB');
+        return _ok(tuPublic);
       }
       if (hex == '00B0960000') {
         return _ok(_hex(List<int>.filled(55, 0)..[0] = 1));
