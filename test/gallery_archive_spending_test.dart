@@ -1,11 +1,70 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 
 void main() {
+  test('字段扣款保留重复行、原币精度和日期，排除进站、充值、次卡及独立过程记录', () {
+    const sale = {
+      'source': 'TU 0x18',
+      'record_type': '消费',
+      'amount': '-1.25',
+      'currency': 'CNY',
+    };
+    final rows = <Map<String, dynamic>>[
+      {...sale, 'time': '2026-12-01'},
+      {...sale, 'time': '2026-12-01'},
+      {'record_type': '消费', 'amount': '-0.01', 'currency': 'CNY'},
+      {...sale, 'record_type': '进站'},
+      {...sale, 'record_type': '充值'},
+      {...sale, 'source': 'TU 0x1E'},
+      {...sale, 'source': 'TU 0x1A'},
+      {...sale, 'source': 'Suica 090F 历史'},
+      {...sale, 'record_type': '余额差'},
+      {...sale, 'record_type': '公共汽电车 · 扣次'},
+      {...sale, 'amount_unit': '次'},
+      {...sale, 'amount_unit': '日元（交易后余额）'},
+      {...sale, 'amount': null, 'amount_raw': '125'},
+      {...sale, 'currency': null},
+      {...sale, 'amount': '1.25'},
+      {...sale, 'amount': '-1.251'},
+      {'amount': '-8.00', 'currency': 'CNY'},
+    ];
+    final spending = projectGalleryArchiveSpending(_fieldHistory(rows));
+    expect(spending.total, 1051);
+    expect(spending.undatedCount, 2);
+    expect(spending.daily, {DateTime.utc(2026, 12, 1): 250});
+    expect(spending.rideCount, 0);
+    expect(
+      projectGalleryArchiveSpending(
+        ArchiveHistoryResult(card: null, importedRecords: rows),
+      ).entries,
+      isEmpty,
+    );
+    expect(
+      projectGalleryArchiveSpending(
+        _fieldHistory([
+          sale,
+          {...sale, 'amount': '-100', 'currency': 'JPY'},
+        ]),
+      ).currency,
+      isNull,
+    );
+    expect(
+      projectGalleryArchiveSpending(
+        _fieldHistory([
+          {...sale, 'amount': '-100', 'currency': 'JPY'},
+        ]),
+      ).total,
+      100,
+    );
+  });
+
   test('切换日期复用扣款，重新配对行旅录或获取新快照时更新统计', () {
     final cache = GalleryArchiveSpendingCache();
     final history = ArchiveHistoryResult(
@@ -111,7 +170,7 @@ void main() {
       ],
     };
     final history = ArchiveHistoryResult(
-      card: null,
+      card: _fieldHistory([]).card!.copyWith(cardType: CardTypes.macauPass),
       localCardRecords: [
         LocalCardHistoryRecord(
           cardType: 'macauPass',
@@ -125,6 +184,21 @@ void main() {
     expect(spending.format(spending.total), r'MOP$40.00');
     expect(spending.daily, {DateTime.utc(2025, 10, 2): 4000});
     expect(spending.rideCount, 0);
+    final exported = projectArchiveRecords([history]).single;
+    expect(exported['amount'], r'-MOP$40.00');
+    expect(exported['source'], '澳门通钱包流水');
+    for (final keepSource in [false, true]) {
+      for (final keepType in [false, true]) {
+        final row = {
+          for (final entry in exported.entries)
+            if ((keepSource || entry.key != 'source') &&
+                (keepType || entry.key != 'record_type'))
+              entry.key: entry.value,
+        };
+        final imported = projectGalleryArchiveSpending(_fieldHistory([row]));
+        expect(imported.format(imported.total), r'MOP$40.00');
+      }
+    }
   });
 
   test('totals do not mix independently captured currencies', () {
@@ -140,6 +214,41 @@ void main() {
     expect(mixed.currency, isNull);
     expect(mixed.entries, isEmpty);
     expect(mixed.format(mixed.total), '暂不可用');
+  });
+
+  test('天府通原生导出的人民币扣款可裁剪来源与类型，扣次仍不产生金额', () {
+    final rows = projectArchiveRecords([
+      ArchiveHistoryResult(
+        card: _fieldHistory([]).card!.copyWith(cardType: CardTypes.localCard),
+        localCardRecords: [
+          for (final purse in ['TFT', '1002'])
+            LocalCardHistoryRecord(
+              cardType: 'localCardTrips',
+              batchId: 'sample',
+              fields: {
+                'profile': 'tft',
+                'directory': purse,
+                'recordNumber': 1,
+                'timestamp': 0,
+                'posType': 0x09,
+                'terminalCarrier': 13,
+                'balanceDelta': purse == 'TFT' ? -200 : 0,
+                if (purse == '1002') 'tripDelta': -1,
+              },
+            ),
+        ],
+      ),
+    ]);
+    expect(rows.map((row) => row['amount']), ['-¥2.00', null]);
+    final complete = projectGalleryArchiveSpending(_fieldHistory(rows));
+    expect(complete.categories, {'公共汽电车': 200});
+    final selected = [
+      for (final row in rows)
+        {'amount': row['amount'], 'currency': row['currency']},
+    ];
+    final cropped = projectGalleryArchiveSpending(_fieldHistory(selected));
+    expect(cropped.categories, {'其他': 200});
+    expect(cropped.entries, hasLength(1));
   });
 
   test('消费分类沿用行程的应用类型和站点类型，缺少站名的地铁仍计乘车', () {
@@ -199,6 +308,19 @@ void main() {
     expect(summary.entries.single.record['title'], '长江索道');
   });
 }
+
+ArchiveHistoryResult _fieldHistory(List<Map<String, dynamic>> rows) =>
+    ArchiveHistoryResult(
+      card: const SavedCard(
+        id: 'fields',
+        cardFingerprint: 'json-import:fields',
+        cardType: CardTypes.importedJson,
+        identificationSource: 'json_import',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      importedRecords: rows,
+    );
 
 ArchiveHistoryRecord _record({
   required int amount,

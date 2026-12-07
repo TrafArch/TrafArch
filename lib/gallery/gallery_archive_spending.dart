@@ -1,5 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/cu_archive_projection.dart';
+import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/trips/cu_trip_presenter.dart';
@@ -76,6 +77,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     final presentation = <String, dynamic>{
       'kind': kind,
       'title': title,
+      if (displayTime?.length == 10) 'isoDate': displayTime,
       if (displayTime != null && displayTime.length >= 16) ...{
         'isoDate': displayTime.substring(0, 10),
         'time': displayTime.substring(11, 16),
@@ -226,8 +228,27 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     );
   }
   for (final (index, row) in history.importedRecords.indexed) {
-    if (mergedTuReaderIndexes.contains(index) ||
-        row['tu_reader_wallet_transaction'] != true ||
+    if (mergedTuReaderIndexes.contains(index)) continue;
+    if (history.card?.cardType == CardTypes.importedJson &&
+        !row.containsKey('tu_reader_originals') &&
+        !row.containsKey('tu_reader_wallet_transaction')) {
+      final debit = _fieldDebit(row);
+      if (debit != null) {
+        final time = row['time'] ?? row['exit_time'] ?? row['entry_time'];
+        final title =
+            row['station'] ?? row['exit_station'] ?? row['record_type'];
+        addDebit(
+          debit.amount,
+          debit.code,
+          debit.digits,
+          time is String ? time : null,
+          debit.kind,
+          title is String ? title : '消费',
+        );
+      }
+      continue;
+    }
+    if (row['tu_reader_wallet_transaction'] != true ||
         row['currency'] != 'CNY') {
       continue;
     }
@@ -254,6 +275,77 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     entries,
     selection: selection,
   );
+}
+
+/// A field export's signed amount retains its meaning when source and type
+/// columns are omitted. Explicit process, balance and count evidence still
+/// excludes a row from monetary spending.
+({int amount, String code, int digits, String kind})? _fieldDebit(
+  Map<String, dynamic> row,
+) {
+  final code = row['currency'];
+  final text = row['amount'];
+  if (code is! String || text is! String) return null;
+  final source = row['source'];
+  final type = row['record_type'];
+  final wallet =
+      source is String &&
+      RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
+          .hasMatch(source);
+  if (source == 'Suica 090F 历史' ||
+      source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
+      (source is String &&
+          (source.startsWith('TU ') || source.startsWith('CU ')) &&
+          !wallet)) {
+    return null;
+  }
+  final operation = type is String ? type.split(' · ').last : null;
+  if (const {
+        '进站',
+        '进闸',
+        '上车',
+        '充值',
+        '充次',
+        '扣次',
+        '过程记录',
+        '轨道进出站',
+        '公交上下车',
+      }.contains(operation) ||
+      (operation != null && operation.contains('余额'))) {
+    return null;
+  }
+  final kind = switch (type) {
+    '轨道交通 · 消费' || '地铁' || '轨道交通' => 'rail',
+    '公共汽电车 · 消费' || '快速公交（BRT） · 消费' || '公交' => 'bus',
+    _ => 'other',
+  };
+  final unit = row['amount_unit'];
+  if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
+  final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
+      .firstMatch(text);
+  if (match == null) return null;
+  final symbol = match.group(1);
+  if (symbol != null &&
+      symbol != const {'CNY': '¥', 'MOP': r'MOP$', 'HKD': r'HK$'}[code]) {
+    return null;
+  }
+  final fraction = match.group(3) ?? '';
+  final digits = switch (GalleryCurrency.fromCode(code)) {
+    GalleryCurrency.jpy => 0,
+    GalleryCurrency.cny || GalleryCurrency.hkd || GalleryCurrency.mop => 2,
+    null => fraction.length,
+  };
+  if (fraction.length > digits) return null;
+  if (unit is String &&
+      unit.startsWith('10^-') &&
+      unit != '10^-$digits $code') {
+    return null;
+  }
+  final amount = int.tryParse(
+    '${match.group(2)}${fraction.padRight(digits, '0')}',
+  );
+  if (amount == null || amount <= 0) return null;
+  return (amount: amount, code: code, digits: digits, kind: kind);
 }
 
 Iterable<ArchiveHistoryRecord> _spendingTransactions(

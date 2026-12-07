@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
 void main() {
@@ -26,6 +28,55 @@ void main() {
     if (!controller.disposed) controller.dispose();
     await controller.finishWrites();
     await db.close();
+  });
+
+  test('字段导入示例仅将通勤卡的一笔确定扣款计入消费统计', () async {
+    final sample = await File('docs/examples/trafarch-records.example.json')
+        .readAsString();
+    for (var i = 0; i < 2; i++) {
+      store.next = PickedArchiveDocument(name: 'example.json', content: sample);
+      await controller.confirmImport((await controller.pickImport())!);
+    }
+    final cards = await repository.getAllCards();
+    expect(cards, hasLength(2));
+    for (final card in cards) {
+      final spending = projectGalleryArchiveSpending(
+        await ArchiveHistory(repository).load(card.id),
+      );
+      if (card.officialName == '示例通勤卡') {
+        expect(spending.format(spending.total), '¥3.00');
+        expect(spending.entries, hasLength(1));
+        expect(spending.daily, {DateTime.utc(2026, 10, 26): 300});
+      } else {
+        expect(card.officialName, '示例城市一卡通');
+        expect(spending.entries, isEmpty);
+      }
+    }
+  });
+
+  test('格式文档中的五字段示例不含来源和记录类型，导入后仍统计三元扣款', () async {
+    final formatGuide = await File('docs/JSON_ARCHIVE_FORMAT.md')
+        .readAsString();
+    final example = RegExp(r'```json\s*([\s\S]*?)\s*```')
+        .firstMatch(formatGuide)!
+        .group(1)!;
+    store.next = PickedArchiveDocument(
+      name: 'five-fields.json',
+      content: example,
+    );
+    await controller.confirmImport((await controller.pickImport())!);
+    final card = (await repository.getAllCards()).single;
+    final history = await ArchiveHistory(repository).load(card.id);
+    expect(history.importedRecords.single.keys.toSet(), {
+      'time',
+      'entry_station',
+      'exit_station',
+      'amount',
+      'currency',
+    });
+    final spending = projectGalleryArchiveSpending(history);
+    expect(spending.format(spending.total), '¥3.00');
+    expect(spending.daily, {DateTime.utc(2026, 10, 26): 300});
   });
 
   test('selected JSON previews without writing, imports and reexports only selected fields', () async {
