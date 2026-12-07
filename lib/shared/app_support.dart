@@ -10,6 +10,8 @@ class AppSupport {
   static const privacy = 'https://www.trafarch.top/privacy.html';
   static const eula = 'https://www.trafarch.top/eula.html';
   static const eulaLabel = '最终用户许可协议（EULA）';
+  static const icpFiling = 'https://beian.miit.gov.cn/';
+  static const icpFilingLabel = 'ICP备案号：闽ICP备2026045944号-2A';
   static const tripReader = 'https://github.com/domosekai/tripreader-data';
   static const community = 'https://github.com/HaoTian22/tripreader-data';
 }

@@ -1742,6 +1742,22 @@ extension _GalleryPages on _GalleryViewState {
         color: t.muted,
         align: TextAlign.center,
       ),
+      TextButton.icon(
+        onPressed: _openingLink == null
+            ? () => _openContact(AppSupport.icpFiling)
+            : null,
+        style: TextButton.styleFrom(
+          foregroundColor: t.muted,
+          textStyle: GalleryTypography.caption,
+          iconAlignment: IconAlignment.end,
+        ),
+        icon: const Icon(Icons.chevron_right_rounded, size: 16),
+        label: const Text(
+          AppSupport.icpFilingLabel,
+          textAlign: TextAlign.center,
+        ),
+      ),
+      ..._contactError(),
     ]);
   }
 
