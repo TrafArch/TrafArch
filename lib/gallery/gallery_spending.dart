@@ -1,10 +1,9 @@
+import 'gallery_calendar.dart';
 import 'gallery_data.dart';
 
-enum GallerySpendingPeriod { all, week, month, year, custom }
+export 'gallery_calendar.dart';
 
-/// Calendar days are UTC values, so DST never changes a range's day count.
-DateTime galleryCalendarDay(DateTime date) =>
-    DateTime.utc(date.year, date.month, date.day);
+enum GallerySpendingPeriod { all, week, month, year, custom }
 
 DateTime? galleryRecordedDate(GalleryRecord record) {
   final text = record['isoDate'];

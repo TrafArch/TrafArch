@@ -2428,16 +2428,7 @@ _clockFor({
 
 bool _looksTime(String text) => RegExp(r'\d{2}:\d{2}').hasMatch(text);
 
-String _dateLabel(DateTime date) {
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(date.year, date.month, date.day);
-  final delta = today.difference(day).inDays;
-  if (delta == 0) return '今天';
-  if (delta == 1) return '昨天';
-  if (date.year == now.year) return '${date.month}月${date.day}日';
-  return '${date.year}年${date.month}月${date.day}日';
-}
+String _dateLabel(DateTime date) => galleryTripDateLabel(date, DateTime.now());
 
 String _hhmm(DateTime date) =>
     '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
