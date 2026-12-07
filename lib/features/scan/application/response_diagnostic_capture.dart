@@ -355,6 +355,7 @@ Map<String, Object?>? _transit(
       'cardKind': info.cardKindLabel,
       'issuerCode': info.issuerCode,
       'issueDate': info.issueDate?.toIso8601String(),
+      'startDate': ?info.startDate?.toIso8601String(),
       'expiryDate': info.expiryDate?.toIso8601String(),
     });
   }

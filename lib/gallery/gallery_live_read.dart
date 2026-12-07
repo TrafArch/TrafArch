@@ -598,7 +598,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       navigation.monet = app.monetEnabled;
       changed = true;
     }
-    final readState = _error != null || app.nfcReleaseFailed
+    final readState = error != null
         ? GalleryReadState.failed
         : busy
         ? GalleryReadState.reading
@@ -618,7 +618,13 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     notifyListeners();
   }
 
-  String? get error => app.nfcReleaseFailed ? 'NFC 连接未确认关闭，请重试。' : _error;
+  String? get error {
+    if (app.nfcReleaseFailed) return 'NFC 连接未确认关闭，请重试。';
+    if (!busy && app.recoveredCapture?.interrupted == true) {
+      return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
+    }
+    return _error;
+  }
   GalleryReadState get state => busy
       ? GalleryReadState.reading
       : error != null
@@ -633,19 +639,22 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         !identical(_walletCards, _syncedWallet)) {
       _syncController();
     }
-    app.recoveryTab = switch (navigation.mainPage) {
-      GalleryPage.trips => 1,
-      GalleryPage.cards => 2,
-      GalleryPage.expert => 3,
-      _ => 0,
-    };
-    app.recoveryRoute = switch (navigation.page) {
-      GalleryPage.qr => '/qr',
-      GalleryPage.settings => '/settings',
-      GalleryPage.detail =>
-        '/card/${Uri.encodeComponent(navigation.selectedCardId)}',
-      _ => null,
-    };
+    // The initial home projection can notify before the checkpoint is applied.
+    if (!app.pendingRecoveryNavigation) {
+      app.recoveryTab = switch (navigation.mainPage) {
+        GalleryPage.trips => 1,
+        GalleryPage.cards => 2,
+        GalleryPage.expert => 3,
+        _ => 0,
+      };
+      app.recoveryRoute = switch (navigation.page) {
+        GalleryPage.qr => '/qr',
+        GalleryPage.settings => '/settings',
+        GalleryPage.detail =>
+          '/card/${Uri.encodeComponent(navigation.selectedCardId)}',
+        _ => null,
+      };
+    }
     if (navigation.page != GalleryPage.home && _attempt != null) {
       unawaited(cancel());
     }
@@ -677,6 +686,13 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _buildCurrent() {
     final recovery = app.recoveredCapture;
     if (recovery != null) {
+      if (recovery.interrupted &&
+          recovery.summary.isEmpty &&
+          recovery.frames.isEmpty &&
+          recovery.snapshotJson == null) {
+        _freshCurrent = false;
+        return null;
+      }
       _freshCurrent = true;
       // The overdraft flag changes how the captured records are projected, so
       // it is part of the signature. Archive changes reset [_currentKey].
@@ -820,6 +836,22 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             id: capture.pending?.pendingSaveId ?? 'recovery',
             readAt: readAt,
           );
+    final attempt = capture.pending?.pendingSaveId;
+    final sameSavedRead =
+        saved != null &&
+        !capture.canSave &&
+        !capture.interrupted &&
+        switch (capture.saveDisposition) {
+          CaptureSaveDisposition.saved || CaptureSaveDisposition.autoSaved => true,
+          CaptureSaveDisposition.skipped || CaptureSaveDisposition.discarded => false,
+          null =>
+            attempt != null &&
+            attempt.isNotEmpty &&
+            saved.history.batches.any(
+              (batch) =>
+                  batch.decoded.snapshot?.extensions['captureAttemptId'] == attempt,
+            ),
+        };
     // Saved trips may supplement the ledger. Read status belongs to this capture.
     final evidence = capture.applications(
       capturedHistory?.latestCapture?.snapshot,
@@ -828,10 +860,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         ? _currentApplicationHistory(evidence, readAt) ?? saved?.history
         : capturedHistory;
     final imported = _matchingTuReaderArchive(fingerprint, evidence);
-    final history = imported == null
+    final history = sameSavedRead
+        ? saved.history
+        : imported == null
         ? baseHistory
         : _includeTuReaderHistory(baseHistory, imported.history);
-    final records = history == null
+    final records =
+        sameSavedRead && _archiveOverdraft == app.includeShanghaiOverdraft
+        ? saved.records
+        : history == null
         ? const <GalleryRecord>[]
         : _galleryRecords(history, app.includeShanghaiOverdraft);
     final decoded = summary['decoded'];
@@ -900,17 +937,20 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       ],
     };
     final card = _liveCard(
-      id: fingerprint == null ? 'live-recovery' : 'live:$fingerprint',
-      saved: false,
-      name:
-          officialCardDisplayName(
-            summary['cardType']?.toString() ??
-                capture.pending?.identity.cardType ??
-                '',
-            summary['cardName']?.toString(),
-          ) ??
-          saved?.card.name ??
-          '上次读取的交通卡',
+      id: sameSavedRead
+          ? saved.card.id
+          : (fingerprint == null ? 'live-recovery' : 'live:$fingerprint'),
+      saved: sameSavedRead,
+      name: sameSavedRead
+          ? saved.card.name
+          : officialCardDisplayName(
+                  summary['cardType']?.toString() ??
+                      capture.pending?.identity.cardType ??
+                      '',
+                  summary['cardName']?.toString(),
+                ) ??
+                saved?.card.name ??
+                '上次读取的交通卡',
       cardNumber: cardNumber,
       applicationNumbers: _observedApplicationNumbers(evidence),
       balance:
@@ -960,40 +1000,41 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   Future<void> save(String name) async {
     if (_closing) return;
     final recovery = app.recoveredCapture;
-    bool ok;
-    if (recovery != null) {
-      await app.saveRecoveredCapture();
-      ok = app.recoveryNotice == '这次读取已保存。';
-      lastSaveMessage = ok ? '本次读取已保存' : '卡片保存未完成';
-    } else {
-      final pending = app.pendingCardSave;
-      if (pending == null) return;
-      Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) =>
-          app.savePendingCard(
-            pending.pendingSaveId,
-            conflictPolicy: policy,
-            initialCustomName: name,
-          );
-      var result = await saveWith(app.archiveConflictPolicy);
-      if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
-        final chosen = await conflictResolver?.call();
-        if (chosen == null) {
-          lastSaveSucceeded = false;
-          lastSaveMessage = '已取消保存';
-          return;
-        }
-        result = await saveWith(chosen);
+    final pending = recovery?.pending ?? app.pendingCardSave;
+    if (pending == null) return;
+    Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) async {
+      if (!identical(recovery, app.recoveredCapture)) {
+        return ArchiveSaveResult.stale;
       }
-      ok = result.succeeded;
-      lastSaveMessage = result == ArchiveSaveResult.skipped
-          ? '已跳过已存在的记录'
-          : ok
-          ? '已保存到卡包'
-          : '卡片保存失败';
+      return recovery == null
+          ? app.savePendingCard(
+              pending.pendingSaveId,
+              conflictPolicy: policy,
+              initialCustomName: name,
+            )
+          : app.saveRecoveredCapture(
+              conflictPolicy: policy,
+              initialCustomName: name,
+            );
+    }
+    var result = await saveWith(app.archiveConflictPolicy);
+    if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
+      final chosen = await conflictResolver?.call();
+      if (chosen == null) {
+        lastSaveSucceeded = false;
+        lastSaveMessage = '已取消保存';
+        return;
+      }
+      result = await saveWith(chosen);
     }
     if (_disposed) return;
+    lastSaveMessage = result == ArchiveSaveResult.skipped
+        ? '已跳过已存在的记录'
+        : result.succeeded
+        ? '已保存到卡包'
+        : '卡片保存失败';
     navigation.overlay = null;
-    lastSaveSucceeded = ok;
+    lastSaveSucceeded = result.succeeded;
     _syncController(publish: true);
     notifyListeners();
   }
@@ -1833,14 +1874,16 @@ List<GalleryRecord> _galleryRecords(
   for (final journey in tu.journeys) {
     final first = journey.events.first.payload;
     final infos = [for (final event in journey.events) event.payload.info];
-    records.add(
-      _recordFromPresentation(
+    final repeated = tu.repeatedTransactionSources(journey);
+    records.add({
+      ..._recordFromPresentation(
         first,
         infos: infos,
         journey: journey,
         citySystem: 'tu',
       ),
-    );
+      if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
+    });
   }
   final suica = projectSuicaArchive(history);
   final suicaRecords = <GalleryRecord>[];
@@ -1908,7 +1951,7 @@ List<GalleryRecord> _galleryRecords(
           'amount': '${count > 0 ? '+' : ''}$count 次',
     });
   }
-  _appendTuReaderRecords(records, history.importedRecords);
+  _appendImportedRecords(records, history);
   final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
   String sortKey(GalleryRecord record) {
     final time = clockTime.stringMatch(record['time'] as String? ?? '');
@@ -1933,9 +1976,49 @@ List<GalleryRecord> _galleryRecords(
   return List.unmodifiable(records);
 }
 
-void _appendTuReaderRecords(
+GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
+  String? text(String key) {
+    final value = fields[key];
+    return value is String && value.trim().isNotEmpty ? value : null;
+  }
+
+  final clock = text('time') ?? text('exit_time') ?? text('entry_time');
+  final datePrefix = RegExp(
+    r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)',
+  ).firstMatch(clock ?? '')?.group(1);
+  final day = galleryRecordedDate({'isoDate': datePrefix});
+  final time = day == null
+      ? clock
+      : clock!.substring(10).replaceFirst(RegExp(r'^[ T]'), '');
+  final source = text('source');
+  final amount = text('amount');
+  final currency = text('currency');
+  final entry = [?text('entry_line'), ?text('entry_station')].join(' · ');
+  final exit = [?text('exit_line'), ?text('exit_station')].join(' · ');
+  final location = [
+    if (entry.isNotEmpty) '进入 $entry',
+    if (exit.isNotEmpty) '离开 $exit',
+    ?text('line'),
+    ?text('station'),
+  ].join(' · ');
+  return {
+    'kind': text('record_type') == '充值' ? 'recharge' : 'other',
+    'title': text('record_type') ?? '导入记录',
+    'sub': location.isNotEmpty ? location : source ?? '',
+    'amount': amount != null && currency != null && !amount.contains(currency)
+        ? '$amount $currency'
+        : amount ?? '未知',
+    if (day != null) 'isoDate': datePrefix,
+    'date': day == null ? '日期未记录' : _dateLabel(day),
+    'time': time == null || time.isEmpty ? '未记录' : time,
+    'source': source ?? '字段 JSON 导入',
+    'fieldJson': fields,
+  };
+}
+
+void _appendImportedRecords(
   List<GalleryRecord> records,
-  List<Map<String, dynamic>> imported,
+  ArchiveHistoryResult history,
 ) {
   final native = <(String, int, String), List<int>>{};
   for (final (index, row) in records.indexed) {
@@ -1947,9 +2030,15 @@ void _appendTuReaderRecords(
   }
   final importedKeys = <(String, int, String), int>{};
   final candidates = <(int, GalleryRecord, (String, int, String)?)>[];
-  for (final (sourceIndex, row) in imported.indexed) {
+  for (final (sourceIndex, row) in history.importedRecords.indexed) {
     final originals = tuReaderOriginals(row);
-    if (originals.isEmpty) continue;
+    if (originals.isEmpty) {
+      if (history.card?.cardType == CardTypes.importedJson &&
+          !row.containsKey('tu_reader_originals')) {
+        records.add(_fieldJsonGalleryRecord(row));
+      }
+      continue;
+    }
     final keys = {
       for (final source in originals)
         if ((
@@ -2339,16 +2428,7 @@ _clockFor({
 
 bool _looksTime(String text) => RegExp(r'\d{2}:\d{2}').hasMatch(text);
 
-String _dateLabel(DateTime date) {
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(date.year, date.month, date.day);
-  final delta = today.difference(day).inDays;
-  if (delta == 0) return '今天';
-  if (delta == 1) return '昨天';
-  if (date.year == now.year) return '${date.month}月${date.day}日';
-  return '${date.year}年${date.month}月${date.day}日';
-}
+String _dateLabel(DateTime date) => galleryTripDateLabel(date, DateTime.now());
 
 String _hhmm(DateTime date) =>
     '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';

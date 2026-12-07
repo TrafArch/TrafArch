@@ -69,6 +69,25 @@ void main() {
     expect(RecoveryState.decode(memory.text!).capture!.canSave, isFalse);
   });
 
+  test('checkpoint timestamps unambiguously identify the read instant', () {
+    final capture = _state().capture!;
+    final wire = capture.toJson();
+    final pending = wire['pending'] as Map<String, Object?>;
+    final instant = capture.readAt.toUtc();
+    expect(wire['readAt'], instant.toIso8601String());
+    expect(pending['readAt'], instant.toIso8601String());
+
+    // An older checkpoint without an offset still has local-time semantics.
+    wire['readAt'] = pending['readAt'] = capture.readAt.toIso8601String();
+    final legacy = RecoveryCapture.fromJson(wire);
+    expect(legacy.readAt, capture.readAt);
+    expect(legacy.pending!.readAt, capture.readAt);
+    wire['readAt'] = pending['readAt'] = '2026-12-07T10:00:00+08:00';
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.readAt.toUtc(), DateTime.utc(2026, 12, 7, 2));
+    expect(restored.pending!.readAt!.toUtc(), restored.readAt.toUtc());
+  });
+
   test('KILL does not wait for ten-second NFC close and stale discovery cannot publish', () async {
     final memory = _Memory();
     final nfc = _Nfc()..blockClose = true;
@@ -132,6 +151,34 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('interrupted discovery returns to a retry prompt after recovery', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final memory = _Memory()
+      ..text = RecoveryState(
+        savedAt: now,
+        tab: 0,
+        capture: RecoveryCapture(
+          readAt: now,
+          summary: const {},
+          frames: const [],
+          interrupted: true,
+        ),
+      ).encode();
+    final restored = appFor(memory);
+    await tester.runAsync(restored.init);
+    expect(restored.recoveredCapture!.interrupted, isTrue);
+    await tester.pumpWidget(GalleryApp(liveApp: restored));
+    await tester.pumpAndSettle();
+    expect(find.text('重新读取'), findsOneWidget);
+    expect(find.textContaining('上次读取已中断'), findsOneWidget);
+    expect(find.textContaining('读取完成'), findsNothing);
+    expect(find.text('上次读取的交通卡'), findsNothing);
+    expect(find.text('保存卡片'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   test('TRIM keeps current evidence and unsaved capture', () async {
     final memory = _Memory()..text = _state().encode();
@@ -269,6 +316,43 @@ void main() {
       expect(memory.text, isNotNull);
     },
   );
+
+  testWidgets('cold start preserves the checkpoint tab until settings are ready', (
+    tester,
+  ) async {
+    final state = _state();
+    final memory = _Memory()
+      ..text = RecoveryState(
+        savedAt: state.savedAt,
+        tab: 3,
+        capture: state.capture,
+      ).encode();
+    final settings = _DelayedSettings();
+    final app = appFor(memory, settings: settings);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(
+        createDependencies: () => app,
+        enableUpdateChecks: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(app.pendingRecoveryNavigation, isTrue);
+    expect(app.recoveryReady, isFalse);
+    settings.ready.complete();
+    // Initialization crosses both the asset I/O loop and the widget test clock.
+    for (var attempt = 0; !app.recoveryReady && attempt < 100; attempt++) {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(app.recoveryReady, isTrue);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    expect(app.recoveryTab, 3);
+    expect(find.text('交通数据解析'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('settings route survives the initial root route notification', (
     tester,
@@ -492,6 +576,16 @@ RecoveryState _state({DateTime? savedAt}) {
       ),
     ),
   );
+}
+
+class _DelayedSettings extends MemorySettingsStore {
+  final ready = Completer<void>();
+
+  @override
+  Future<String?> read(String key) async {
+    await ready.future;
+    return super.read(key);
+  }
 }
 
 class _Memory implements MemoryPlatform {

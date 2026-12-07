@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
 import 'app_database.dart';
@@ -8,6 +9,7 @@ import '../application/tu_reader_card_info.dart';
 import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
 import '../domain/card_archive_document.dart';
+import '../domain/card_session_snapshot.dart';
 
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
@@ -194,7 +196,12 @@ class ArchiveDocumentStore {
       writes.insertAll(
         db.cardReadBatches,
         document.batches,
-        mode: InsertMode.insertOrIgnore,
+        onConflict: DoUpdate<$CardReadBatchesTable, CardReadBatch>.withExcluded(
+          (_, next) =>
+              CardReadBatchesCompanion.custom(payloadJson: next.payloadJson),
+          where: (old, next) =>
+              old.payloadJson.equalsExp(next.payloadJson).not(),
+        ),
       );
       writes.customStatement(
         'DELETE FROM archive_field_observation_times WHERE card_id=?',
@@ -316,14 +323,42 @@ class ArchiveDocumentStore {
         final incoming = sourceBatch.copyWith(cardId: targetId);
         final stored = storedBatches[incoming.id];
         if (stored != null) {
-          if (stored != incoming) {
-            throw FormatException('批次 ${incoming.id} 的内容冲突，未导入任何数据');
-          }
-          batchExtras[incoming.id] = _mergeExtras(
+          final extras = _mergeExtras(
             batchExtras[incoming.id] ?? {},
             source.batchExtensions[incoming.id] ?? {},
             '批次扩展',
           );
+          if (stored != incoming) {
+            final stable = CardSessionSnapshot.contentIdentity(
+              stored.payloadJson,
+            );
+            if (stored.copyWith(payloadJson: incoming.payloadJson) !=
+                    incoming ||
+                stable == null ||
+                stable !=
+                    CardSessionSnapshot.contentIdentity(incoming.payloadJson)) {
+              throw FormatException('批次 ${incoming.id} 的内容冲突，未导入任何数据');
+            }
+            // A replay keeps the batch ID and original readAt. Prefer the
+            // version accompanying the newer archive; keep the other exact
+            // frame envelope even if neither is the current card summary.
+            final newer =
+                (source.card.lastReadAt ?? -8640000000000000) >
+                (existing?.card.lastReadAt ?? -8640000000000000);
+            final retained = newer ? stored.payloadJson : incoming.payloadJson;
+            combinedBatches[incoming.id] = newer ? incoming : stored;
+            // _mergeSummaries already preserves both scalar envelopes.
+            if (retained != existing?.card.sessionDataJson &&
+                retained != source.card.sessionDataJson) {
+              final key =
+                  'replayPayload:${sha256.convert(utf8.encode(retained))}';
+              if (extras.containsKey(key) && extras[key] != retained) {
+                throw FormatException('批次扩展 $key 内容冲突，原始数据未覆盖');
+              }
+              extras[key] = retained;
+            }
+          }
+          batchExtras[incoming.id] = extras;
           skippedBatches++;
         } else {
           combinedBatches[incoming.id] = incoming;

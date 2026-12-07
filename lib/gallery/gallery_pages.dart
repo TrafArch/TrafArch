@@ -15,6 +15,15 @@ extension _GalleryPages on _GalleryViewState {
   Widget _homeContent(GalleryReadState state, bool hasRead) {
     final live = _GalleryLiveScope.of(context);
     final card = c.current;
+    final recovery = live?.app.recoveredCapture;
+    final saveBadge = switch (recovery?.saveDisposition) {
+      CaptureSaveDisposition.skipped => '已跳过',
+      CaptureSaveDisposition.discarded => '已放弃',
+      _ when !card.saved => '未保存',
+      CaptureSaveDisposition.autoSaved => '已自动保存',
+      _ when recovery == null && c.autoSave => '已自动保存',
+      _ => '已保存',
+    };
     final noNfc = live?.app.nfcHardwareUnavailable == true;
     final nfcMessage = noNfc ? '该手机不支持NFC识别' : live?.app.nfcUnavailableMessage;
     final readAction =
@@ -91,13 +100,7 @@ extension _GalleryPages on _GalleryViewState {
                   ),
                 ),
               ),
-              _chip(
-                card.saved
-                    ? c.autoSave
-                          ? '已自动保存'
-                          : '已保存'
-                    : '未保存',
-              ),
+              _chip(saveBadge),
             ],
           ),
         ],
@@ -121,6 +124,8 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ),
             )
+          else if (recovery != null && !recovery.canSave && !card.saved)
+            _button('再次读取', readAction, primary: true, icon: Icons.refresh_rounded)
           else
             Row(
               children: [
@@ -928,6 +933,14 @@ extension _GalleryPages on _GalleryViewState {
         _gap(4),
         _text(
           [record['city'], record['sub']].whereType<String>().join(' · '),
+          role: GalleryTypography.caption,
+          color: t.muted,
+        ),
+      ],
+      if (record['fieldJson'] != null && record['sub'] != '') ...[
+        _gap(4),
+        _text(
+          record['sub'] as String,
           role: GalleryTypography.caption,
           color: t.muted,
         ),

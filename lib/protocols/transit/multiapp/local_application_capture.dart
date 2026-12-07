@@ -4,6 +4,7 @@ import '../../transport/transport_failure.dart';
 
 import '../local/local_card_models.dart';
 import '../local/cards/macau_pass_card.dart';
+import '../local/cards/wuhan_tong_card.dart';
 
 /// Capture the local wallet's own identity, observations and records. The
 /// raw application number stays separate from its human-facing number.
@@ -33,6 +34,7 @@ Map<String, dynamic> captureLocalApplication(ReadResult wallet) {
     if (info.issuerCode.isNotEmpty) 'issuerCode': info.issuerCode,
     'remainingTrips': ?info.observedRemainingTrips,
     'issueDate': ?info.issueDate?.toIso8601String(),
+    'startDate': ?info.startDate?.toIso8601String(),
     'expiryDate': ?info.expiryDate?.toIso8601String(),
     'rawInfo': ?info.rawInfo,
     if (wallet.extras.slots.isNotEmpty)
@@ -172,6 +174,11 @@ ReadResult? restoreLocalApplication(
       ..isMacauPass = profiles.contains('macau')
       ..isWHCTC = profiles.contains('wuhan')
       ..isYCT = profiles.contains('yangcheng');
+  }
+  if (data['startDate'] case final String date) {
+    info.startDate = DateTime.tryParse(date);
+  } else if (info.isWHCTC && !data.containsKey('startDate')) {
+    info.startDate = WuhanTongCard.startDateFromInfoFile(info.rawInfo);
   }
   if (data['balanceFen'] case final int stored) {
     final minor = info.isMacauPass

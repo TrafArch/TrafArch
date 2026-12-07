@@ -16,6 +16,7 @@ class RecoveryCapture {
     this.snapshotJson,
     this.canSave = false,
     this.interrupted = false,
+    this.saveDisposition,
   });
   final DateTime readAt;
   final Map<String, Object?> summary;
@@ -24,6 +25,7 @@ class RecoveryCapture {
   final String? snapshotJson;
   final bool canSave;
   final bool interrupted;
+  final CaptureSaveDisposition? saveDisposition;
 
   List<ApplicationEvidence> applications(CardSessionSnapshot? snapshot) {
     return ApplicationEvidence.parseList(
@@ -31,22 +33,25 @@ class RecoveryCapture {
     );
   }
 
-  RecoveryCapture withoutPendingSave() => RecoveryCapture(
-    readAt: readAt,
-    summary: summary,
-    frames: frames,
-    pending: pending,
-    snapshotJson: snapshotJson,
-    interrupted: interrupted,
-  );
+  RecoveryCapture withoutPendingSave(CaptureSaveDisposition disposition) =>
+      RecoveryCapture(
+        readAt: readAt,
+        summary: summary,
+        frames: frames,
+        pending: pending,
+        snapshotJson: snapshotJson,
+        interrupted: interrupted,
+        saveDisposition: disposition,
+      );
 
   Map<String, Object?> toJson() => {
-    'readAt': readAt.toIso8601String(),
+    'readAt': readAt.toUtc().toIso8601String(),
     'summary': summary,
     'frames': frames,
     'snapshotJson': snapshotJson,
     'interrupted': interrupted,
     'canSave': canSave,
+    if (saveDisposition != null) 'saveDisposition': saveDisposition!.name,
     if (pending case final item?)
       'pending': {
         'id': item.pendingSaveId,
@@ -55,7 +60,7 @@ class RecoveryCapture {
         'balanceFen': item.balanceFen,
         'currencyCode': item.currencyCode,
         'transactionCount': item.transactionCount,
-        'readAt': item.readAt?.toIso8601String(),
+        'readAt': item.readAt?.toUtc().toIso8601String(),
         'snapshot': item.sessionDataJson,
         'identity': {
           'cardType': item.identity.cardType,
@@ -80,7 +85,7 @@ class RecoveryCapture {
         : PendingCardSave(
             pendingSaveId: p['id'] as String,
             fingerprint: p['fingerprint'] as String,
-            readAt: DateTime.tryParse(p['readAt'] as String? ?? ''),
+            readAt: DateTime.tryParse(p['readAt'] as String? ?? '')?.toLocal(),
             cardNumber: p['cardNumber'] as String?,
             balanceFen: p['balanceFen'] as int?,
             currencyCode: p['currencyCode'] as String?,
@@ -99,8 +104,11 @@ class RecoveryCapture {
         pending!.sessionDataJson != snapshot) {
       throw const FormatException('Mismatched recovery capture');
     }
+    final disposition = CaptureSaveDisposition.values
+        .where((value) => value.name == json['saveDisposition'])
+        .firstOrNull;
     return RecoveryCapture(
-      readAt: DateTime.parse(json['readAt'] as String),
+      readAt: DateTime.parse(json['readAt'] as String).toLocal(),
       summary: Map<String, Object?>.from(json['summary'] as Map),
       frames: [
         for (final frame in json['frames'] as List)
@@ -110,9 +118,11 @@ class RecoveryCapture {
       pending: pending,
       canSave:
           json['canSave'] == true &&
+          disposition == null &&
           pending != null &&
           json['interrupted'] != true,
       interrupted: json['interrupted'] == true,
+      saveDisposition: disposition,
     );
   }
 }

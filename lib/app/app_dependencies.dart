@@ -220,46 +220,73 @@ class AppDependencies extends OwnedNotifier {
   String? pendingRecoveryRoute;
   bool pendingRecoveryNavigation = false;
   final Map<String, List<String>> recoveryFilters = {};
-  bool savingRecoveredCapture = false;
+  Completer<void>? _recoveredSave;
+  bool get savingRecoveredCapture => _recoveredSave != null;
 
   void _discardRecoveryFile() {
     unawaited(_memory.clearRecovery().catchError((Object _) {}));
   }
 
-  Future<void> saveRecoveredCapture() async {
+  Future<ArchiveSaveResult> saveRecoveredCapture({
+    ArchiveConflictPolicy? conflictPolicy,
+    String? initialCustomName,
+  }) async {
     final capture = recoveredCapture;
+    final item = capture?.pending;
     if (savingRecoveredCapture ||
-        capture?.canSave != true ||
-        capture?.interrupted == true ||
-        capture?.pending == null ||
+        capture == null ||
+        !capture.canSave ||
+        capture.interrupted ||
+        item == null ||
         _preparingRecovery) {
-      return;
+      return ArchiveSaveResult.stale;
     }
-    savingRecoveredCapture = true;
-    _discardRecoveryFile();
-    recoveredCapture = capture!.withoutPendingSave();
-    notifyListeners();
-    // Explicit user action uses the existing archive save path. Recovery itself
-    // never touches the archive or changes its automatic-save preference.
-    archive.pending = capture.pending;
-    final capturedVersion = capture.snapshotJson == null
-        ? null
-        : CardSessionSnapshot.decode(capture.snapshotJson!)?.parseVersion;
-    final ok = await archive.accept(
-      capture.pending!.pendingSaveId,
-      capturedParseVersion: capturedVersion,
-    );
-    if (!ok && recoveredCapture != null) recoveredCapture = capture;
-    archive.pending = null;
-    recoveryNotice = ok ? '这次读取已保存。' : '保存失败，请重试。';
-    savingRecoveredCapture = false;
-    notifyListeners();
+    final done = _recoveredSave = Completer<void>();
+    archive.pending = item;
+    try {
+      final result = await archive.savePending(
+        item.pendingSaveId,
+        capturedParseVersion: capture.snapshotJson == null
+            ? null
+            : CardSessionSnapshot.decode(capture.snapshotJson!)?.parseVersion,
+        conflictPolicy: conflictPolicy ?? settings.archiveConflictPolicy,
+        initialCustomName: initialCustomName,
+        onClaim: _discardRecoveryFile,
+      );
+      if (identical(capture, recoveredCapture)) {
+        if (result.succeeded) {
+          recoveredCapture = capture.withoutPendingSave(
+            result == ArchiveSaveResult.skipped
+                ? CaptureSaveDisposition.skipped
+                : CaptureSaveDisposition.saved,
+          );
+        }
+        recoveryNotice = switch (result) {
+          ArchiveSaveResult.created || ArchiveSaveResult.updated => '这次读取已保存。',
+          ArchiveSaveResult.skipped => '已跳过已存在的记录。',
+          ArchiveSaveResult.failed => '保存失败，请重试。',
+          _ => recoveryNotice,
+        };
+      }
+      return result;
+    } finally {
+      if (identical(archive.pending, item)) archive.pending = null;
+      _recoveredSave = null;
+      done.complete();
+      notifyListeners();
+    }
   }
 
   void declineRecoveredCapture() {
-    if (savingRecoveredCapture || _preparingRecovery) return;
+    if (savingRecoveredCapture ||
+        _preparingRecovery ||
+        recoveredCapture?.canSave != true) {
+      return;
+    }
     _discardRecoveryFile();
-    recoveredCapture = recoveredCapture?.withoutPendingSave();
+    recoveredCapture = recoveredCapture?.withoutPendingSave(
+      CaptureSaveDisposition.discarded,
+    );
     archive.clearSession();
     notifyListeners();
   }
@@ -331,7 +358,14 @@ class AppDependencies extends OwnedNotifier {
     if (!recoveryReady) return false;
     _preparingRecovery = true;
     _qrAcquisitionRevision++;
+    const budget = Duration(milliseconds: 1800);
+    final elapsed = Stopwatch()..start();
     try {
+      // The save may clear the old checkpoint when it claims the pending read.
+      // Only encode the retry flag once the transaction has settled.
+      if (_recoveredSave case final save?) {
+        await save.future.timeout(budget);
+      }
       final interrupted =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
       final capture =
@@ -370,6 +404,9 @@ class AppDependencies extends OwnedNotifier {
                   snapshotJson: _completedCapture?.sessionDataJson,
                   pending: archive.pending ?? _completedCapture,
                   canSave: !interrupted && archive.pending != null,
+                  saveDisposition: archive.pending == null && !interrupted
+                      ? archive.saveDisposition
+                      : null,
                   interrupted: interrupted,
                 )
               : null);
@@ -391,7 +428,7 @@ class AppDependencies extends OwnedNotifier {
         flushDiagnostics(),
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
-      ]).timeout(const Duration(milliseconds: 1800));
+      ]).timeout(budget - elapsed.elapsed);
       return _logger.storageIssue == null;
     } catch (_) {
       return false;

@@ -218,6 +218,84 @@ void main() {
     },
   );
 
+  for (final length in [15, 19, 20]) {
+    test('TU 身份文件返回 $length 字节时只接受完整序列号', () async {
+      final public = _ChipLink._tuPublic.substring(0, length * 2);
+      final link = _ChipLink(tuPublic: public);
+      final result = (await LocalCardReader(link.call).scan()).result!;
+      final tu = result.applications.firstWhere((app) => app.appId == 'tu');
+      expect(tu.confirmed, isTrue);
+      expect(tu.observations['SFI 0x15'], public);
+      if (length < 20) {
+        expect(tu.cardNumber, isNull);
+        expect(result.parsedCard.info.applicationSerial, isNull);
+        expect(tu.state, ApplicationProbeState.confirmed);
+      } else {
+        expect(result.parsedCard.info.applicationSerial, _ChipLink._serial);
+        expect(tu.state, ApplicationProbeState.readSucceeded);
+      }
+    });
+  }
+
+  final firstFare = '7017${_tuFare.substring(4)}';
+  final secondFare = '7016${_tuFare.substring(4)}';
+  for (final (name, bulk, individual, expectedSlots) in [
+    ('平铺流水', '$firstFare$secondFare', <int, String>{}, [3]),
+    ('逐槽返回多笔', null, {1: '$firstFare$secondFare'}, [1, 3]),
+    ('平铺流水及残缺尾槽', '$firstFare${secondFare.substring(0, 4)}', {
+      2: secondFare,
+    }, [2, 3]),
+    ('全文件模板', '702E$firstFare$secondFare', <int, String>{}, [3]),
+    ('连续单笔模板', '7017${firstFare}7017$secondFare', <int, String>{}, [3]),
+    ('连续模板及残缺尾槽', '7017${firstFare}7017${secondFare.substring(0, 44)}', {
+      2: secondFare,
+    }, [2, 3]),
+  ]) {
+    test('TU 0x18 $name 保留 0x7017 流水及物理记录号', () async {
+      final link = _ChipLink();
+      final slots = <int>[];
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) {
+            return bulk == null ? [0x6A, 0x83] : _ChipLink._ok(bulk);
+          }
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            final row = individual[command[2]];
+            return row == null ? [0x6A, 0x83] : _ChipLink._ok(row);
+          }
+        }
+        return link.call(command);
+      }).read())!;
+      final fares = result.parsedCard.transactions;
+      expect(fares.map((r) => r.rawHex), [firstFare, secondFare]);
+      expect(fares.map((r) => r.recordNumber), [1, 2]);
+      expect(slots, expectedSlots);
+    });
+  }
+
+  test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
+    // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
+    // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
+    const ambiguous = '7081170001000000000000C80612345620240520201215083000';
+    final firstSlot = ambiguous.substring(0, 46);
+    for (final single in [firstSlot, ambiguous]) {
+      final link = _ChipLink();
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu') {
+          if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
+          if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
+        }
+        return link.call(command);
+      }).read())!;
+      final card = result.parsedCard;
+      expect(card.transactions.map((r) => r.rawHex), [
+        if (single == firstSlot) firstSlot,
+      ]);
+      expect(card.transactionFileObserved, single == firstSlot);
+    }
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
@@ -332,6 +410,7 @@ void _expectNoBankCommands(_ChipLink link) {
 class _ChipLink {
   _ChipLink({
     this.tuPresent = true,
+    this.tuPublic = _tuPublic,
     this.cuPresent = false,
     this.macauPresent = false,
     this.cashPresent = false,
@@ -342,6 +421,7 @@ class _ChipLink {
   });
 
   final bool tuPresent;
+  final String tuPublic;
   final bool cuPresent;
   final bool macauPresent;
   final bool cashPresent;
@@ -364,6 +444,7 @@ class _ChipLink {
   static const _ppse = '00A404000E325041592E5359532E444446303100';
   static const _pse = '00A404000E315041592E5359532E444446303100';
   static const _serial = '03100000000000000001';
+  static const _tuPublic = '02002900123456780101${_serial}2024010120291231AABB';
 
   Future<List<int>> call(List<int> apdu) async {
     final hex = _hex(apdu);
@@ -425,7 +506,7 @@ class _ChipLink {
     }
     if (selected == 'tu') {
       if (hex == '00B0950000') {
-        return _ok('02002900123456780101${_serial}2024010120291231AABB');
+        return _ok(tuPublic);
       }
       if (hex == '00B0960000') {
         return _ok(_hex(List<int>.filled(55, 0)..[0] = 1));

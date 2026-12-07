@@ -1,9 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
+import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
+import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/cards/wuhan_tong_card.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
 const _selectWhctc = '00A40400094150312E5748435443';
@@ -47,6 +50,61 @@ void main() {
       expect(trip.timestamp.day, 21);
       expect(trip.timestamp.hour, 12);
       expect(trip.timestamp.minute, 30);
+    });
+
+    test('到期日须为真实 BCD 日期，非法原文仍保留', () async {
+      for (final (bytes, expected) in [
+        ([0x20, 0x30, 0x02, 0x31], null),
+        ([0x20, 0x30, 0x0A, 0x01], null),
+        ([0x00, 0x00, 0x01, 0x01], null),
+        ([0x20, 0x28, 0x02, 0x29], DateTime(2028, 2, 29)),
+      ]) {
+        final file = List.of(_infoFile)..setRange(16, 20, bytes);
+        final link = _CardLink((command) => _hex(command) == '00B0850000'
+            ? _ok(file)
+            : _whctcResponse(command));
+        final result = (await LocalCardReader(link.call).read())!;
+        expect(result.parsedCard.info.expireDate, expected);
+        expect(result.readResult.info.rawInfo, file);
+        expect(result.readResult.info.startDate, DateTime(2024, 1, 1));
+      }
+    });
+
+    test('起始日在归档和诊断保留，旧钱包只从本应用有效原文恢复', () async {
+      final link = _CardLink(_whctcResponse);
+      final result = (await LocalCardReader(link.call).read())!;
+      final start = DateTime(2024, 1, 1);
+      expect(result.parsedCard.info.effectiveDate, start);
+      expect(result.readResult.info.issueDate, isNull);
+
+      final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+      final capture = app.toJson();
+      final payload = Map<String, dynamic>.from(capture['payload'] as Map);
+      CardInfo restore(Map<String, dynamic> data) {
+        final value = ApplicationEvidence.tryParse({...capture, 'payload': data});
+        return (value!.payload as ReadResult).info;
+      }
+
+      expect(payload['startDate'], start.toIso8601String());
+      expect(restore({...payload, 'rawInfo': null}).startDate, start);
+
+      final legacy = Map.of(payload)..remove('startDate');
+      expect(restore(legacy).startDate, start);
+      final truncated = _infoFile.take(23).toList();
+      expect(restore({...legacy, 'rawInfo': truncated}).startDate, isNull);
+      final invalid = List.of(_infoFile)
+        ..setRange(20, 24, [0x20, 0x30, 2, 0x31]);
+      expect(restore({...legacy, 'rawInfo': invalid}).startDate, isNull);
+      expect(restore({...legacy, 'profiles': ['shenzhen']}).startDate, isNull);
+
+      final outcome = TransitReadOutcome(
+        result.parsedCard,
+        applications: result.applications,
+      );
+      expect(
+        captureParserRecords(outcome).map((row) => row['fields']),
+        contains(containsPair('startDate', start.toIso8601String())),
+      );
     });
 
     test('MF 或其文件拒绝时仍选择 AP1.WHCTC；余额只来自选中的应用', () async {

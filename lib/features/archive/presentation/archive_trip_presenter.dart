@@ -29,6 +29,9 @@ const archiveTripSourceLabels = {
   ArchiveRecordKind.bus: '0x1A 公交',
 };
 
+TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
+    _ArchiveEvent(record).mode;
+
 /// Shared by saved journey cards and the spending summary, including legacy
 /// snapshots that retain a numeric bus label without the matched cycle.
 TuTransitFacility? archiveTransactionFacility(ArchiveHistoryRecord record) {
@@ -61,6 +64,7 @@ class ArchiveTripProjection {
     required this.processRecordCount,
     required this.mergedRecordCount,
     this.journeys = const [],
+    this._observations = const {},
   });
 
   final List<TripCardPresentation<ArchiveRecordKind>> entries;
@@ -68,6 +72,26 @@ class ArchiveTripProjection {
   final int processRecordCount;
   final int mergedRecordCount;
   final List<ArchiveJourney> journeys;
+  final Map<ArchiveJourneyEntry, ArchiveTransactionObservation> _observations;
+
+  /// Within an already merged journey, an entry and exit are still separate
+  /// operations. Count a repeat only for the same captured transaction facts
+  /// across distinct batches. The merge orders the preferred capture first.
+  Set<(String, String)> repeatedTransactionSources(ArchiveJourney journey) {
+    final operations = <String, List<ArchiveRecordSource>>{};
+    for (final event in journey.events) {
+      final observation = _observations[event.payload];
+      if (observation != null) {
+        (operations[observation.identity] ??= []).addAll(observation.sources);
+      }
+    }
+    return {
+      for (final sources in operations.values)
+        if (sources.length > 1 &&
+            sources.map((s) => s.batchId).toSet().length == sources.length)
+          for (final source in sources.skip(1)) (source.batchId, source.path),
+    };
+  }
 
   String get summaryText =>
       '交易 $transactionCount 条 · 过程及应用记录 $processRecordCount 条'
@@ -126,6 +150,7 @@ ArchiveTripProjection presentArchiveTrips(
     transactionCount: aggregate.transactionCount,
     processRecordCount: aggregate.processRecordCount,
     mergedRecordCount: aggregate.mergedRecordCount,
+    observations: transactionObservations,
     journeys: mergeArchiveJourneys(
       captures,
       keys,
@@ -833,7 +858,15 @@ class _ArchiveEvent {
       '公共汽电车' || 2 => TripModeFilter.bus,
       _ => switch (fields['stationType']) {
         '公交' || 'BRT' || '公共汽电车' || 'bus' || 'brt' => TripModeFilter.bus,
-        '地铁' || '城市轨道交通' || 'metro' || 'rail' => TripModeFilter.rail,
+        '地铁' ||
+        '轨道' ||
+        '轨道交通' ||
+        '城市轨道交通' ||
+        '城际铁路' ||
+        '市郊铁路' ||
+        'metro' ||
+        'rail' ||
+        'intercity_rail' => TripModeFilter.rail,
         _ => TripModeFilter.other,
       },
     };

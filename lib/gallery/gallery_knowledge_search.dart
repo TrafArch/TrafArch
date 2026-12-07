@@ -3,6 +3,9 @@ part of 'gallery_app.dart';
 const _knowledgeHint = '搜索城市、线路、站点或编码';
 const _knowledgeCapsule = BorderRadius.all(Radius.circular(26));
 
+String _knowledgeStationCountLabel(int count) =>
+    count == 0 ? '站点未知' : '$count 站';
+
 extension _GalleryKnowledgeKindLabel on GalleryKnowledgeKind {
   String get label => switch (this) {
     GalleryKnowledgeKind.city => '城市',
@@ -321,7 +324,8 @@ class _GalleryKnowledgeResultTile extends StatelessWidget {
         cityLines == null
             ? '线路数量未知 · ${city.codeCount} 条编码'
             : '$cityLines 条线路 · ${city.codeCount} 条编码',
-      GalleryKnowledgeKind.line => '${city.name} · ${line!.stations.length} 站',
+      GalleryKnowledgeKind.line =>
+        '${city.name} · ${_knowledgeStationCountLabel(line!.stations.length)}',
       GalleryKnowledgeKind.station => '${city.name} · ${line!.name}',
       GalleryKnowledgeKind.code => [
         city.name,
@@ -418,6 +422,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 城市页内容 sliver：调用方（[_knowledgeCityPage]）负责吸顶搜索头与外层
   /// 滚动视图，这里只产出城市信息与按需构建的线路卡。
   Widget _knowledgeCityBody(GalleryKnowledgeCityView city) {
+    final cityCodeMatch = c.knowledgeCityLine == null
+        ? c.knowledgeCityCode
+        : null;
     final targetIndex = c.knowledgeCityLine == null
         ? -1
         : city.lines.indexWhere((line) => line.name == c.knowledgeCityLine);
@@ -425,7 +432,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     // 两个 widget 共用同一个 GlobalKey。
     if (c.knowledgeCityReveal != _knowledgeRevealToken) {
       _knowledgeRevealToken = c.knowledgeCityReveal;
-      _knowledgeRevealKey = targetIndex < 0
+      _knowledgeRevealKey = targetIndex < 0 && cityCodeMatch == null
           ? null
           : GlobalKey(debugLabel: 'knowledge-city-target');
       _scheduleKnowledgeReveal();
@@ -446,6 +453,11 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         Column(
           children: [
             _kv('城市编码', city.code),
+            if (cityCodeMatch != null)
+              KeyedSubtree(
+                key: _knowledgeRevealKey,
+                child: _kv('匹配编码', cityCodeMatch, mono: true),
+              ),
             _kv('线路', city.lineCount == null ? '未知' : '${city.lineCount}'),
             _kv(
               '站点',
@@ -557,8 +569,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                     ),
                     const SizedBox(width: 10),
                     _text(
-                      stationsKnown && line.stations.isNotEmpty
-                          ? '${line.stations.length} 站'
+                      stationsKnown
+                          ? _knowledgeStationCountLabel(line.stations.length)
                           : '站点未知',
                       role: GalleryTypography.caption,
                       color: t.muted,
@@ -672,7 +684,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 从搜索结果定位到线路：目标线路已在进入前展开，这里只负责滚动。列表
   /// 按需构建，目标卡片还没建出来时逐屏前进，直到它的 GlobalKey 出现。
   void _scheduleKnowledgeReveal() {
-    if (c.knowledgeCityLine == null || _knowledgeRevealKey == null) return;
+    if (_knowledgeRevealKey == null) return;
     final token = c.knowledgeCityReveal;
     // 在同步阶段取好时长与顶栏高度，避免在异步回调里跨 gap 使用 context。
     final duration = GalleryMotion.duration(context, GalleryMotion.medium);

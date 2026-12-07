@@ -1,10 +1,13 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/cu_archive_projection.dart';
+import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
+import '../protocols/transit/local/local_card_models.dart'
+    show ApduRecord, TripFile;
 import '../features/trips/trip_filters.dart';
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
@@ -25,6 +28,13 @@ class GalleryArchiveSpendingCache {
     if (!identical(history, _history) || !identical(ledger, _ledger)) {
       final all = projectGalleryArchiveSpending(
         history,
+        repeatedTransactionSources: ledger.isEmpty
+            ? null
+            : {
+                for (final trip in ledger)
+                  ...?(trip['repeatedTransactionSources']
+                      as Set<(String, String)>?),
+              },
         mergedTuReaderIndexes: {
           for (final trip in ledger)
             ...?(trip['mergedTuReaderIndexes'] as List<int>?),
@@ -46,6 +56,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   ArchiveHistoryResult history, {
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),
   Set<int> mergedTuReaderIndexes = const {},
+  Set<(String, String)>? repeatedTransactionSources,
 }) {
   final currencies = <(String, int)>{};
   final entries = <GallerySpendingEntry>[];
@@ -66,6 +77,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     final presentation = <String, dynamic>{
       'kind': kind,
       'title': title,
+      if (displayTime?.length == 10) 'isoDate': displayTime,
       if (displayTime != null && displayTime.length >= 16) ...{
         'isoDate': displayTime.substring(0, 10),
         'time': displayTime.substring(11, 16),
@@ -79,12 +91,15 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     );
   }
 
-  for (final record in history.records) {
+  for (final record in _spendingTransactions(
+    history,
+    repeatedTransactionSources,
+  )) {
     final fields = record.fields;
     final amount = fields['amountFen'];
     final code = record.context.currencyCode;
     final digits = record.context.minorUnitDigits;
-    if (record.kind != ArchiveRecordKind.transaction ||
+    if (record.isTunionRecharge ||
         fields['consume'] != true ||
         amount is! int ||
         amount <= 0 ||
@@ -124,13 +139,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       code,
       digits,
       displayTime,
-      facility != null
-          ? 'facility'
-          : switch (fields['stationType']) {
-              '地铁' || '轨道' || '轨道交通' || '城市轨道交通' => 'rail',
-              '公交' || '公共汽电车' => 'bus',
-              _ => 'other',
-            },
+      facility != null ? 'facility' : _spendingKind(archiveRecordMode(record)),
       facility?.nameLabel ??
           (fields['stationLabel'] is String
               ? fields['stationLabel'] as String
@@ -167,34 +176,79 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       'CNY',
       2,
       trip.journeyEvent?.endpoint.time?.toIso8601String(),
-      switch (trip.mode) {
-        TripModeFilter.rail => 'rail',
-        TripModeFilter.bus => 'bus',
-        _ => 'other',
-      },
+      _spendingKind(trip.mode),
       transaction.locationLabel,
     );
   }
-  for (final row in history.localCardRecords.where(
-    (r) => r.cardType == 'macauPass',
-  )) {
+  for (final row in history.localCardRecords) {
+    if (row.cardType == 'macauPass') {
+      final record = restoreLocalTripRecord(
+        row.fields,
+        profile: LocalTripProfile.macau,
+      );
+      if (record == null) continue;
+      final delta = MacauPassCard.amountMinor(record);
+      if (delta == null || delta >= 0) continue;
+      final trip = describeLocalTrip(
+        record,
+        currencySymbol: r'MOP$',
+        profile: LocalTripProfile.macau,
+      );
+      addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
+      continue;
+    }
+    if (row.walletCurrencyCode != 'CNY' ||
+        localTripProfileOf(row.fields, cardType: row.cardType) !=
+            LocalTripProfile.tft) {
+      continue;
+    }
     final record = restoreLocalTripRecord(
       row.fields,
-      profile: LocalTripProfile.macau,
+      profile: LocalTripProfile.tft,
     );
-    if (record == null) continue;
-    final delta = MacauPassCard.amountMinor(record);
-    if (delta == null || delta >= 0) continue;
+    if (record == null ||
+        record.balanceDelta >= 0 ||
+        record.tripDelta != null ||
+        !_isTftPurse(record)) {
+      continue;
+    }
     final trip = describeLocalTrip(
       record,
-      currencySymbol: r'MOP$',
-      profile: LocalTripProfile.macau,
+      currencySymbol: '¥',
+      profile: LocalTripProfile.tft,
     );
-    addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
+    if (trip.info.isRecharge) continue;
+    addDebit(
+      -record.balanceDelta,
+      'CNY',
+      2,
+      trip.info.timeText,
+      _spendingKind(trip.mode),
+      record.terminalStation ?? '消费',
+    );
   }
   for (final (index, row) in history.importedRecords.indexed) {
-    if (mergedTuReaderIndexes.contains(index) ||
-        row['tu_reader_wallet_transaction'] != true ||
+    if (mergedTuReaderIndexes.contains(index)) continue;
+    if (history.card?.cardType == CardTypes.importedJson &&
+        !row.containsKey('tu_reader_originals') &&
+        !row.containsKey('tu_reader_wallet_transaction')) {
+      final debit = _fieldDebit(row);
+      if (debit != null) {
+        final time = row['time'] ?? row['exit_time'] ?? row['entry_time'];
+        final title =
+            row['station'] ?? row['exit_station'] ?? row['record_type'];
+        addDebit(
+          debit.amount,
+          debit.code,
+          debit.digits,
+          time is String ? time : null,
+          debit.kind,
+          title is String ? title : '消费',
+        );
+      }
+      continue;
+    }
+    if (row['tu_reader_wallet_transaction'] != true ||
         row['currency'] != 'CNY') {
       continue;
     }
@@ -222,6 +276,131 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     selection: selection,
   );
 }
+
+/// A field export's signed amount retains its meaning when source and type
+/// columns are omitted. Explicit process, balance and count evidence still
+/// excludes a row from monetary spending.
+({int amount, String code, int digits, String kind})? _fieldDebit(
+  Map<String, dynamic> row,
+) {
+  final code = row['currency'];
+  final text = row['amount'];
+  if (code is! String || text is! String) return null;
+  final source = row['source'];
+  final type = row['record_type'];
+  final wallet =
+      source is String &&
+      RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
+          .hasMatch(source);
+  if (source == 'Suica 090F 历史' ||
+      source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
+      (source is String &&
+          (source.startsWith('TU ') || source.startsWith('CU ')) &&
+          !wallet)) {
+    return null;
+  }
+  final operation = type is String ? type.split(' · ').last : null;
+  if (const {
+        '进站',
+        '进闸',
+        '上车',
+        '充值',
+        '充次',
+        '扣次',
+        '过程记录',
+        '轨道进出站',
+        '公交上下车',
+      }.contains(operation) ||
+      (operation != null && operation.contains('余额'))) {
+    return null;
+  }
+  final kind = switch (type) {
+    '轨道交通 · 消费' || '地铁' || '轨道交通' => 'rail',
+    '公共汽电车 · 消费' || '快速公交（BRT） · 消费' || '公交' => 'bus',
+    _ => 'other',
+  };
+  final unit = row['amount_unit'];
+  if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
+  final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
+      .firstMatch(text);
+  if (match == null) return null;
+  final symbol = match.group(1);
+  if (symbol != null &&
+      symbol != const {'CNY': '¥', 'MOP': r'MOP$', 'HKD': r'HK$'}[code]) {
+    return null;
+  }
+  final fraction = match.group(3) ?? '';
+  final digits = switch (GalleryCurrency.fromCode(code)) {
+    GalleryCurrency.jpy => 0,
+    GalleryCurrency.cny || GalleryCurrency.hkd || GalleryCurrency.mop => 2,
+    null => fraction.length,
+  };
+  if (fraction.length > digits) return null;
+  if (unit is String &&
+      unit.startsWith('10^-') &&
+      unit != '10^-$digits $code') {
+    return null;
+  }
+  final amount = int.tryParse(
+    '${match.group(2)}${fraction.padRight(digits, '0')}',
+  );
+  if (amount == null || amount <= 0) return null;
+  return (amount: amount, code: code, digits: digits, kind: kind);
+}
+
+Iterable<ArchiveHistoryRecord> _spendingTransactions(
+  ArchiveHistoryResult history,
+  Set<(String, String)>? repeated,
+) sync* {
+  if (repeated == null && history.batches.length > 1) {
+    final projection = presentArchiveTrips(
+      history.records,
+      batches: history.batches,
+      cardType: history.card?.cardType,
+    );
+    repeated = {
+      for (final journey in projection.journeys)
+        ...projection.repeatedTransactionSources(journey),
+    };
+  }
+  for (final record in history.records) {
+    if (record.kind != ArchiveRecordKind.transaction) continue;
+    if (record.sources.isEmpty) {
+      yield record;
+      continue;
+    }
+    // Exact aggregate records may contain two slots in a single capture.
+    // Preserve that multiplicity while counting identical rereads only once.
+    final byBatch = <String, int>{};
+    var count = 0;
+    for (final source in record.sources) {
+      if (repeated?.contains((source.batchId, source.path)) == true) continue;
+      final n = (byBatch[source.batchId] ?? 0) + 1;
+      byBatch[source.batchId] = n;
+      if (n > count) count = n;
+    }
+    for (var i = 0; i < count; i++) {
+      yield record;
+    }
+  }
+}
+
+bool _isTftPurse(ApduRecord record) {
+  if (record.directory != null) return record.directory == 'TFT';
+  // Old captures retained the selected directory only in the file/slot label.
+  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
+  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
+    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+    return record.fileSelector == file.p2 &&
+        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
+  });
+}
+
+String _spendingKind(TripModeFilter mode) => switch (mode) {
+  TripModeFilter.rail => 'rail',
+  TripModeFilter.bus => 'bus',
+  TripModeFilter.other => 'other',
+};
 
 GalleryCurrency? _currency(String code, int digits) => switch ((code, digits)) {
   ('CNY', 2) => GalleryCurrency.cny,

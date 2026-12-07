@@ -55,6 +55,8 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 
 字段 JSON 导入为独立来源的记录，允许缺列与 null，不据卡号或名称与 NFC 实卡自动合并。规范化内容生成稳定身份，同一文件换名再次导入幂等；同一文件内相同的行仍保留其出现次数。不同内容文件不会被当成完整备份覆盖原卡。只有完整备份能恢复原来的 NFC 捕获及全部上下文。
 
+卡包详情逐行显示字段 JSON 中的记录。点开记录可查看文件所含的列和值，包括原始金额、单位及时间依据。仅有一侧站点时保留进出方向，缺少日期的记录归在「日期未记录」。
+
 合成示例见 [trafarch-records.example.json](examples/trafarch-records.example.json)，不含真实用户卡号或行程。
 
 ## 完整备份：trafarch.archive v1
@@ -62,7 +64,7 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 外层为 `format, version, exportedAt, cards`。cards 每项是 `trafarch.card` v1：
 
 - `card`：完整卡片摘要、用户名称及时间。内部标识作为字符串。
-- `batches`：不可变读取批次，含 `id/cardId/cardFingerprint/readAt/parseVersion/payloadJson`。`payloadJson` 保留完整原文，包括旧版本、未知扩展或原本损坏的快照。
+- `batches` 保存读取批次的 `id/cardId/cardFingerprint/readAt/parseVersion/payloadJson`。相同内容的重读会复用批次 ID 和首次读取时间。`payloadJson` 保留完整原文，包括旧版本、未知扩展或原本损坏的快照。
 - `fieldObservationTimes`：摘要每字段的观察时间，用于部分/迟到读取后的新鲜度判断。
 - `importedRecords`：从按字段文件导入的平铺记录；不补造 NFC 证据。
 - `retainedSummaries`：合并后被替换的原始摘要证据，使用 `trafarch.card-summary` v1 封套，保存原 `card` 与 `fieldObservationTimes`，包括原卡片 ID 和未改写的 `sessionDataJson`。摘要中的有效记录继续参与历史展示和按字段导出，并明确标为保留摘要，不伪造 NFC 读取批次。
@@ -71,3 +73,5 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 完整备份包含所有字段，不使用字段裁剪；用户在导出对话框中明确选择此模式。卡面路径是元数据，备份不打包手机本地图片或任意外部文件。导入不执行 JSON 中的内容，也不重新查询当前站名库。
 
 导入先完整校验和预览，再在单一事务中重新检查冲突后写入。相同卡指纹合并；本机自定义名和较新观察保留。批次 ID 不重编号，同 ID 不同证据拒绝整批，确保余额来源引用不失效。任何失败都不能留下半张卡或部分批次。顶层格式、字段文件、卡片文档、SQLite schema 和解析口径各自独立版本化。
+
+合并重读备份时，同一批次必须属于同一卡片，首次读取时间、解析版本和卡内数据均须一致。已知采集位置的会话号和采集时间允许变化，其他位置的同名字段仍参与校验。主批次采用最近读卡时间较新的档案所携带的原文。另一份原文随卡片摘要保留，若两份摘要均未携带该原文，则保存到批次扩展 `replayPayload:<原文 UTF-8 的 SHA256>` 中。再次导入可复用该扩展。

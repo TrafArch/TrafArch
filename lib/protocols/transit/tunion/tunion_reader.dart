@@ -286,13 +286,13 @@ class CommonUnitTu {
       TUnionApdu.readRecord(_transactionFileSfi, 1, mode: 0x05, le: 0x00),
     );
     if (_isSuccess(bulk)) {
-      final data = _stripSw(bulk);
-      final payload = _unwrapRecordTemplate(data) ?? data;
-      _transactionFileObserved = payload.length % _transactionRecordSize == 0;
-      records.addAll(_decodeRecords(data));
-      // READ RECORD(S) can return only a response-sized prefix. Empty and
-      // invalid records still occupy slots; an incomplete tail needs rereading.
-      nextRecord = payload.length ~/ _transactionRecordSize + 1;
+      final payload = _transactionPayload(_stripSw(bulk));
+      if (payload != null) {
+        _transactionFileObserved = payload.length % _transactionRecordSize == 0;
+        records.addAll(_decodeRecords(payload));
+        // Empty and invalid rows occupy slots; reread an incomplete tail.
+        nextRecord = payload.length ~/ _transactionRecordSize + 1;
+      }
     }
 
     final firstRaw = records.firstOrNull?.rawHex;
@@ -302,8 +302,8 @@ class CommonUnitTu {
         TUnionApdu.readRecord(_transactionFileSfi, i, le: 0x00),
       );
       if (!_isSuccess(resp)) break;
-      final data = _stripSw(resp);
-      final payload = _unwrapRecordTemplate(data) ?? data;
+      final payload = _transactionPayload(_stripSw(resp));
+      if (payload == null) break;
       final slots = payload.length ~/ _transactionRecordSize;
       if (slots == 0) break;
       if (payload.length % _transactionRecordSize == 0) {
@@ -311,7 +311,7 @@ class CommonUnitTu {
       }
       // Keep the existing compatibility with cards returning several records
       // even for a single-record request, including their physical slot stride.
-      for (final record in _decodeRecords(data, firstRecordNumber: i)) {
+      for (final record in _decodeRecords(payload, firstRecordNumber: i)) {
         // Some cards wrap or ignore P1. Compare the complete record, never just
         // its sequence, so distinct transactions with equal sequences survive.
         if (record.rawHex == firstRaw || record.rawHex == firstIndividualRaw) {
@@ -595,11 +595,9 @@ class CommonUnitTu {
   }
 
   List<TUnionTransaction> _decodeRecords(
-    List<int> data, {
+    List<int> payload, {
     int firstRecordNumber = 1,
   }) {
-    if (data.isEmpty) return const [];
-    final payload = _unwrapRecordTemplate(data) ?? data;
     final out = <TUnionTransaction>[];
     for (
       var s = 0;
@@ -742,7 +740,9 @@ class CommonUnitTu {
       issuerId = TUnionCodec.hexBytes(_sub(public, 0, 8));
       appTypeId = public.length > 8 ? TUnionCodec.hexByte(public[8]) : null;
       appVersion = public.length > 9 ? TUnionCodec.hexByte(public[9]) : null;
-      applicationSerial = TUnionCodec.hexBytes(_sub(public, 10, 10));
+      if (public.length >= 20) {
+        applicationSerial = TUnionCodec.hexBytes(public.sublist(10, 20));
+      }
       effectiveDate = TUnionCodec.parseBcdDate(_sub(public, 20, 4));
       expireDate = TUnionCodec.parseBcdDate(_sub(public, 24, 4));
       issuerFci = TUnionCodec.hexBytes(_sub(public, 28, 2));
@@ -793,8 +793,8 @@ class CommonUnitTu {
     List<int> data, {
     required int recordNumber,
   }) {
-    final payload = _unwrapRecordTemplate(data) ?? data;
-    if (payload.length < _transactionRecordSize) return null;
+    final payload = _transactionPayload(data);
+    if (payload == null || payload.length < _transactionRecordSize) return null;
     if (payload.every((b) => b == 0x00)) return null;
     final time = TUnionCodec.parseBcdDateTime(payload.sublist(16, 23));
     if (time == null) return null;
@@ -818,18 +818,48 @@ class CommonUnitTu {
     );
   }
 
-  static List<int>? _unwrapRecordTemplate(List<int> data) {
-    if (data.length < 3 || data[0] != 0x70) return null;
-    var pos = 1;
-    var len = data[pos++];
-    if (len == 0x81 && pos < data.length) {
-      len = data[pos++];
-    } else if (len == 0x82 && pos + 1 < data.length) {
-      len = (data[pos] << 8) | data[pos + 1];
-      pos += 2;
+  static List<int>? _transactionPayload(List<int> data) {
+    if (data.length <= _transactionRecordSize || data.first != 0x70) {
+      return data;
     }
-    if (len < _transactionRecordSize || pos + len > data.length) return null;
-    return data.sublist(pos, pos + len);
+    // Both a sequence number and a record template can start with 70.
+    bool hasClock(int start) =>
+        TUnionCodec.parseBcdDateTime(data.sublist(start + 16, start + 23)) !=
+        null;
+    final payload = <int>[];
+    var pos = 0;
+    while (pos < data.length) {
+      final template = _templateLengthInfo(data, pos);
+      if (template == null) break;
+      final (header, length) = template;
+      if (length % _transactionRecordSize != 0) break;
+      final start = pos + header;
+      final end = start + length;
+      final rawClock = data.length - pos >= _transactionRecordSize &&
+          hasClock(pos);
+      if (end > data.length) {
+        // A partial template after a complete one contributes body bytes only.
+        if (payload.isNotEmpty && !rawClock) pos = start;
+        break;
+      }
+      final wrappedClock = hasClock(start);
+      if (rawClock) {
+        // Two valid alignments need a separate physical-slot response. Retain
+        // the preceding slots and let the caller reread from this position.
+        if (wrappedClock) return payload.isEmpty ? null : payload;
+        break;
+      }
+      if (!wrappedClock &&
+          end < data.length &&
+          _templateLengthInfo(data, end) == null) {
+        break;
+      }
+      payload.addAll(data.getRange(start, end));
+      pos = end;
+    }
+    if (payload.isEmpty) return data;
+    payload.addAll(data.getRange(pos, data.length));
+    return payload;
   }
 
   /// 收发 APDU：自动处理 6CXX 重发与 61XX 链式响应（支持多段，段数上限 32）。

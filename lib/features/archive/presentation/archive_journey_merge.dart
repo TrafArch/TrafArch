@@ -43,6 +43,7 @@ ArchiveTransactionObservation? archiveTransactionObservation(
     'rawHex': raw,
   };
   return ArchiveTransactionObservation(
+    sources: record.sources,
     hasWalletMirror: switch (record.fields['location']) {
       {'ruleId': TerminalLocation.cuWalletMirrorRule} => true,
       _ => false,

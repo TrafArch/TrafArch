@@ -498,31 +498,24 @@ class GalleryController extends ChangeNotifier {
   }
 
   void openKnowledgeResult(GalleryKnowledgeResult result) {
-    if (result.kind == GalleryKnowledgeKind.city) {
-      selectedKnowledgeCity = GalleryKnowledgeCityView.fromCity(result.city);
-      knowledgeCityLine = null;
-      knowledgeCityStation = null;
-      knowledgeCityCode = null;
-      _openKnowledgeCityRoute();
-      return;
-    }
     // spec §7.1／§12：线路、站点、编码结果一律定位到二级城市详情页。
     // 编码详情并入城市页：预先展开含该编码的线路卡，并在站点行原样展示
     // 匹配编码，不再创建站点详情路由（spec §2.1）。
     final line = result.line;
-    if (line == null) return;
     final city = GalleryKnowledgeCityView.fromCity(result.city);
     selectedKnowledgeCity = city;
-    knowledgeCityLine = line.name;
+    knowledgeCityLine = line?.name;
     knowledgeCityStation = result.kind == GalleryKnowledgeKind.line
         ? null
         : result.station?.name;
     knowledgeCityCode = result.kind == GalleryKnowledgeKind.code
         ? result.code
         : null;
-    knowledgeExpanded.add(
-      GalleryKnowledgeLineView.idFor(city.system, city.code, line.name),
-    );
+    if (line != null) {
+      knowledgeExpanded.add(
+        GalleryKnowledgeLineView.idFor(city.system, city.code, line.name),
+      );
+    }
     knowledgeCityReveal++;
     _openKnowledgeCityRoute();
   }

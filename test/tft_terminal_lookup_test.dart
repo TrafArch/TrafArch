@@ -9,6 +9,7 @@ import 'package:transit_card_analyzer/features/scan/application/local_card_reade
 import 'package:transit_card_analyzer/features/transit_analysis/tft_terminal_analysis.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -78,6 +79,7 @@ void main() {
     final standalone = snapshot.extensions['localCardTrips'] as Map;
     expect(standalone['cardNumber'], '12345678901234567890');
     final compatibilitySnapshot = CardSessionSnapshot(
+      context: snapshot.context,
       extensions: {'localCardTrips': standalone},
     );
     final history = ArchiveHistory.projectLocalCardRecords([
@@ -94,6 +96,11 @@ void main() {
       ),
     ]);
     expect(history, hasLength(3));
+    final spending = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(card: null, localCardRecords: history),
+    );
+    expect(spending.categories, {'公共汽电车': 336, '其他': 256});
+    expect(spending.rideCount, 1);
     final brt = history.singleWhere((r) => r.fields['terminalCarrier'] == 13);
     expect(brt.fields['directory'], 'TFT');
     expect(brt.fields['terminalStation'], '府南新区');

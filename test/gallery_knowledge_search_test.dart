@@ -162,6 +162,42 @@ void main() {
   final entry = find.byKey(const ValueKey('knowledge-search-entry'));
   final input = find.byKey(const ValueKey('knowledge-search-input'));
 
+  testWidgets('a route without station data shows an unknown count in search', (
+    tester,
+  ) async {
+    await openKnowledge(tester, () async => index);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '100030010');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    final line = find.text('线路 · CU\n北京市 · 站点未知');
+    expect(line, findsOneWidget);
+    await tester.tap(line);
+    await tester.pumpAndSettle();
+    expect(find.text('站点未知').hitTestable(), findsWidgets);
+  });
+
+  testWidgets('a code without a line opens its city and shows the matched code', (
+    tester,
+  ) async {
+    final controller = await openKnowledge(tester, () async => index);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '51802');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '51802'));
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.knowledgeCity);
+    expect(controller.selectedKnowledgeCity?.code, '5840');
+    expect(controller.knowledgeCityLine, isNull);
+    expect(find.text('51802').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '51802');
+  });
+
   testWidgets(
     'search debounces, preserves focus on theme changes and routes to the exact station',
     (tester) async {
