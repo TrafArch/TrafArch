@@ -47,12 +47,12 @@ void main() {
 
   for (final archived in [false, true]) {
     final page = archived ? '卡片详情' : '行程';
-    for (final (kind, oneWay, sub, balance) in const [
-      ('有余额的单端公交', true, '交易后余额 ¥61.39', '¥61.39'),
-      ('有余额的双端公交', false, '延安东路 → 静安寺', '¥64.27'),
-      ('仅有记录余额的单端公交', true, '记录余额 ¥57.88', null),
+    for (final (kind, oneWay, sub, balance, fare) in const [
+      ('零元的单端公交', true, '交易后余额 ¥61.39', '¥61.39', '¥0.00'),
+      ('有余额的双端公交', false, '延安东路 → 静安寺', '¥64.27', '−¥2.47'),
+      ('扣款未知的单端公交', true, '记录余额 ¥57.88', null, '—'),
     ]) {
-      testWidgets('$page：$kind 仅在半模态展示交易后余额', (tester) async {
+      testWidgets('$page：$kind 票面显示扣款，详情显示交易后余额', (tester) async {
         await mount(tester, {
           'kind': 'bus',
           'title': '公交 71 路',
@@ -65,7 +65,7 @@ void main() {
           'source': '0x18 交易',
           'sub': sub,
           'oneWay': oneWay,
-          'amount': '−¥2.47',
+          'amount': fare,
           'balanceAfter': ?balance,
         }, archived: archived);
 
@@ -80,12 +80,13 @@ void main() {
             findsOneWidget,
           );
         }
-        final expectedSummary = '公交 71 路，${expectedStops.join(' → ')}';
+        expect(find.text(fare), findsOneWidget);
+        final expectedSummary = '公交 71 路，${expectedStops.join(' → ')}，$fare';
         expect(
           find.bySemanticsLabel(RegExp(RegExp.escape(expectedSummary))),
           findsOneWidget,
         );
-        for (final amount in ['¥2.47', '¥61.39', '¥64.27', '¥57.88']) {
+        for (final amount in ['¥61.39', '¥64.27', '¥57.88']) {
           expect(find.textContaining(amount), findsNothing);
           expect(
             find.bySemanticsLabel(RegExp(RegExp.escape(amount))),
@@ -108,7 +109,7 @@ void main() {
         await tester.pumpAndSettle();
         final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
         expect(sheet, findsOneWidget);
-        for (final value in ['交易后余额', balance ?? '未知', '−¥2.47']) {
+        for (final value in ['交易后余额', balance ?? '未知', fare]) {
           expect(
             find.descendant(of: sheet, matching: find.text(value)),
             findsOneWidget,
@@ -118,6 +119,30 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  }
+
+  for (final fare in ['−¥3.25', null]) {
+    testWidgets('其他消费按本笔记录展示金额 ${fare ?? '未知'}', (tester) async {
+      await mount(tester, {
+        'kind': 'other',
+        'title': '其他消费',
+        'time': '12:30',
+        'date': '今天',
+        'isoDate': '2026-10-27',
+        'sub': '交易后余额 ¥63.00',
+        'amount': ?fare,
+        'balanceAfter': '¥63.00',
+      }, archived: true);
+      final row = find.byKey(const ValueKey('gallery-transaction'));
+      expect(
+        find.descendant(of: row, matching: find.text(fare ?? '—')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: row, matching: find.text('¥63.00')),
+        findsNothing,
+      );
+    });
   }
 
   testWidgets('轨道票面保留扣款，半模态保留对应余额', (tester) async {

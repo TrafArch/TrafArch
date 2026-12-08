@@ -1,10 +1,20 @@
+import 'dart:io';
+
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_bus_location.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
+import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
@@ -12,6 +22,9 @@ import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
@@ -37,6 +50,116 @@ void main() {
     knowledge = KnowledgeBase.fromJsonStrings(stationCodes: stations);
   });
   tearDown(() => referenceDatabase.close());
+
+  test('11月24日北京读卡保存重开后，十月13笔实扣共108元', () async {
+    final card = await _readSample(
+      transactions: _novemberTransactions,
+      applications: _novemberApplications,
+      cycles: [..._novemberCycles, ..._cycles.take(18)],
+      balanceFen: 9050,
+    );
+    expect(card.transactions, hasLength(10));
+    expect(
+      card.transitProcessRecords.where((r) => r.trip != null),
+      hasLength(30),
+    );
+    // Only three October debits remain inside this capture's wallet window.
+    expect(
+      [
+        for (final tx in card.transactions)
+          if (tx.time.month == 10 && tx.isConsume && tx.amountFen > 0)
+            tx.amountFen,
+      ],
+      [600, 600, 700],
+    );
+
+    final dir = Directory.systemTemp.createTempSync('trafarch-october-fares-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/archive.sqlite');
+    final writer = AppDatabase(NativeDatabase(file));
+    final repository = CardRepository(writer);
+    final archive = ArchiveController(
+      repository,
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    late String id;
+    try {
+      archive.stage(
+        ScanPresentation(TransitReadOutcome(card), knowledge),
+        'november-read',
+        DateTime(2026, 11, 24),
+        const [],
+      );
+      expect(await archive.accept('november-read'), isTrue);
+      id = (await repository.getAllCards()).single.id;
+    } finally {
+      archive.dispose();
+      await writer.close();
+    }
+
+    final reader = AppDatabase(NativeDatabase(file));
+    addTearDown(reader.close);
+    final history = await ArchiveHistory(CardRepository(reader)).load(id);
+    final projection = presentArchiveTrips(
+      history.records,
+      batches: history.batches,
+      cardType: history.card!.cardType,
+    );
+    final fares = projection.independentFares(history.records);
+    final october = GalleryArchiveSpendingCache().summary(
+      history,
+      [
+        for (final journey in projection.journeys)
+          {
+            'independentTuFares':
+                fares[journey] ?? const <ArchiveJourneyFare>[],
+            'repeatedTransactionSources': projection.repeatedTransactionSources(
+              journey,
+            ),
+          },
+      ],
+      GallerySpendingSelection.forPeriod(
+        GallerySpendingPeriod.month,
+        DateTime(2026, 10),
+      ),
+    );
+    expect(october.total, 10800);
+    expect(october.rideCount, 13);
+    expect(october.categories, {'轨道交通': 10400, '公共汽电车': 400});
+    expect(october.daily, {
+      DateTime.utc(2026, 10, 7): 600,
+      DateTime.utc(2026, 10, 18): 1200,
+      DateTime.utc(2026, 10, 23): 5700,
+      DateTime.utc(2026, 10, 26): 700,
+      DateTime.utc(2026, 10, 31): 2600,
+    });
+    expect(
+      [
+        for (final entry in october.entries)
+          if (entry.record['isoDate'] == '2026-10-18')
+            (entry.record['time'], entry.amount),
+      ],
+      unorderedEquals([
+        ('09:00', 100),
+        ('10:23', 200),
+        ('10:36', 300),
+        ('17:16', 600),
+      ]),
+    );
+    expect(
+      [
+        for (final entry in october.entries)
+          if (entry.record['kind'] == 'bus')
+            (entry.record['isoDate'], entry.record['time'], entry.amount),
+      ],
+      [
+        ('2026-10-18', '10:23', 200), // 345路
+        ('2026-10-18', '09:00', 100), // 专70
+        ('2026-10-07', '12:04', 100), // 945路
+      ],
+    );
+  });
 
   test('北京九龙山到丰台站的1A和1E只展示一段五元行程', () async {
     // Only the reported journey is replayed. Omit the identity and unrelated
@@ -284,6 +407,7 @@ Future<ParsedCard> _readSample({
   List<String> transactions = _transactions,
   List<String> applications = _applications,
   List<String> cycles = _cycles,
+  int balanceFen = 0x2E4A,
 }) async {
   final public = List.filled(30, 0)
     ..setRange(10, 20, [0x03, 0x10, 0, 0, 0, 0, 0, 0, 0, 1]);
@@ -294,7 +418,9 @@ Future<ParsedCard> _readSample({
         if (command[1] == 0xB0 && command[2] == 0x95) {
           return [...public, 0x90, 0];
         }
-        if (command[1] == 0x5C) return [0, 0, 0x2E, 0x4A, 0x90, 0];
+        if (command[1] == 0x5C) {
+          return [0, 0, balanceFen >> 8, balanceFen & 0xFF, 0x90, 0];
+        }
         if (command[1] == 0xB2) {
           final rows = switch (command[3]) {
             0xC4 => transactions,
@@ -371,4 +497,40 @@ const _cycles = [
   '040000300089000344010800190030000000000258000042FE20260920131930100001011000FFFFFFFF000000000000',
   '030000300949000227015E0021004A000000000000000042FE20260920123400100001011000FFFFFFFF000000000000',
   '040000300949000226015E0021004A0000000002580000455620260919171640100001011000FFFFFFFF000000000000',
+];
+
+// 2026-11-24 05:14:58 export. The public identity is synthetic. The 1A
+// sequence, vehicle and issuer-private data are cleared. The oldest 18 cycle
+// records are byte-identical to the October capture above.
+const _novemberTransactions = [
+  '0035000000000000640904301900049220261121151156',
+  '0034000000000000000904301900159820261121145430',
+  '0033000000000000640904301900151620261121143139',
+  '0032000000000000000904301900012520261121141116',
+  '0031000000000002580930094900022220261031195320',
+  '0030000000000000000930008900030320261031190952',
+  '002F000000000002580930008900030620261031165253',
+  '002E000000000000000930093900002620261031153805',
+  '002D000000000002BC0930093900003620261031151945',
+  '002C000000000000000930011900001020261031140229',
+];
+
+const _novemberApplications = [
+  '27017D0101000000000000000000021000100001011000FFFFFFFF01011000FFFFFFFF10007513090008251000751309009433100075131F082509100075131F943361202610311909522026103119532000000320085E000000000000267A000002580000000000000000000000000000000000000000000000000000000000',
+  '27027D010100000000000000000002100011011000FFFFFFFF002103FB0C00000000000000000000043019001598202611211454300000012CAB100011011000FFFFFFFF002103FB0600000000000000000000043019000492202611211511560000006401CC0000000000000000000000000000000000000000000000000000',
+];
+
+const _novemberCycles = [
+  '0400000430190004920203FB0006002100000000640000235A20261121151156100011011000FFFFFFFF000000000000',
+  '0300000430190015980203FB000C00210000000000000023BE20261121145430100011011000FFFFFFFF000000000000',
+  '0400000430190015160203FB000C00210000000064000023BE20261121143139100011011000FFFFFFFF000000000000',
+  '0300000430190001250203FB0006002100000000000000242220261121141116100011011000FFFFFFFF000000000000',
+  '040000300949000222015E0021004A0000000002580000267A20261031195320100001011000FFFFFFFF000000000000',
+  '0300003000890003030108001900300000000000000000267A20261031190952100001011000FFFFFFFF000000000000',
+  '040000300089000306010800190030000000000258000028D220261031165253100001011000FFFFFFFF000000000000',
+  '030000300939000026015D00170049000000000000000028D220261031153805100001011000FFFFFFFF000000000000',
+  '040000300939000036015D001700490000000002BC00002B8E20261031151945100001011000FFFFFFFF000000000000',
+  '030000300119000010010B0017003300000000000000002B8E20261031140229100001011000FFFFFFFF000000000000',
+  '040000300119000003010B001700330000000002BC00002E4A20261031102214100001011000FFFFFFFF000000000000',
+  '030000300949000215015E0021004A00000000000000002E4A20261031084937100001011000FFFFFFFF000000000000',
 ];

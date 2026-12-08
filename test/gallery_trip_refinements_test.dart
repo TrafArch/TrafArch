@@ -682,7 +682,7 @@ void main() {
     },
   );
 
-  testWidgets('one-way bus keeps money in its half-modal, not the ticket', (
+  testWidgets('one-way bus shows fare on ticket and balance in sheet', (
     tester,
   ) async {
     final index = controller.trips.indexWhere(
@@ -692,7 +692,7 @@ void main() {
     controller.trips = [
       for (final (i, record) in controller.trips.indexed)
         if (i == index)
-          {...record, 'amount': '¥2.47', 'balanceAfter': '¥61.39'}
+          {...record, 'amount': '−¥2.47', 'balanceAfter': '¥61.39'}
         else
           record,
     ];
@@ -720,14 +720,14 @@ void main() {
     expect(time.style!.fontWeight, FontWeight.w400);
     expect(find.text('公交'), findsWidgets);
     expect(find.text('上海'), findsWidgets);
-    expect(find.text('¥2.47'), findsNothing);
+    expect(find.text('−¥2.47'), findsOneWidget);
     expect(find.text('¥61.39'), findsNothing);
     await tester.ensureVisible(row);
     await tester.tap(row);
     await tester.pumpAndSettle();
     final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
     expect(
-      find.descendant(of: sheet, matching: find.text('¥2.47')),
+      find.descendant(of: sheet, matching: find.text('−¥2.47')),
       findsOneWidget,
     );
     expect(

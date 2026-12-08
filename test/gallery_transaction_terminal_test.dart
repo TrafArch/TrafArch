@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
+import 'support/gallery_async.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -30,6 +31,16 @@ void main() {
       );
       expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
       await tester.tap(find.byKey(const ValueKey('nav-trips')));
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            find
+                .byKey(const ValueKey('gallery-transaction'))
+                .evaluate()
+                .length ==
+            3,
+        '现场行程应有三条可查看终端编号的交易',
+      );
       await tester.pumpAndSettle();
       await _checkThreeTransactions(tester, first, last);
 
@@ -44,9 +55,19 @@ void main() {
           .single;
       final archivedCard = find.byKey(ValueKey('wallet-card-${saved.id}'));
       await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await _waitFor(tester, () => archivedCard.evaluate().isNotEmpty);
+      await pumpUntilGalleryReady(
+        tester,
+        () => archivedCard.evaluate().isNotEmpty,
+        '已保存的卡片应出现在卡包',
+      );
+      await tester.pumpAndSettle();
       expect(archivedCard, findsOneWidget);
       await tester.tap(archivedCard);
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('最近交易').evaluate().isNotEmpty,
+        '已保存的卡片应显示最近交易',
+      );
       await tester.pumpAndSettle();
       expect(find.text('最近交易'), findsOneWidget);
       await _checkThreeTransactions(tester, first, last);
@@ -61,6 +82,11 @@ void main() {
       _TerminalReader(qingdaoMetroReplay(withExitClock: true)),
     );
     await tester.tap(find.byKey(const ValueKey('nav-trips')));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('trip-endpoints')).evaluate().isNotEmpty,
+      '现场行程应显示可展开的进出站记录',
+    );
     await tester.pumpAndSettle();
     const entry = '123456780003';
     const exit = '123456780001';
@@ -145,7 +171,10 @@ Future<void> _checkThreeTransactions(
     expect(find.text('终端编号'), findsNothing);
     expect(find.text(first), findsNothing);
     expect(find.text(last), findsNothing);
-    await _openTicket(tester, tickets.at(index));
+    final button = find
+        .ancestor(of: tickets.at(index), matching: find.byType(InkWell))
+        .first;
+    await _openTicket(tester, button);
     expect(_sheetText('交易详情'), findsOneWidget);
     _expectField('终端编号', expected);
     for (final other in [
@@ -191,21 +220,15 @@ Future<AppDependencies> _readCard(
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
   await tester.pumpAndSettle();
   await tester.tap(find.widgetWithText(TextButton, '开始读取'));
-  await _waitFor(tester, () => app.hasCompletedRead && !app.scanning);
+  await pumpUntilGalleryReady(
+    tester,
+    () => app.hasCompletedRead && !app.scanning,
+    '模拟 NFC 会话应完成',
+  );
+  await tester.pumpAndSettle();
   expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
   expect(app.scanning, isFalse);
   return app;
-}
-
-Future<void> _waitFor(WidgetTester tester, bool Function() ready) async {
-  await tester.pump();
-  for (var attempt = 0; attempt < 50 && !ready(); attempt++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-  }
-  await tester.pumpAndSettle();
 }
 
 class _NoFaces implements GalleryFaceStore {

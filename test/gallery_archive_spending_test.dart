@@ -2,13 +2,186 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 void main() {
+  test('明确捕获的 UTC 钱包交易能归月，时钟证据冲突保留为日期未知', () {
+    final time = DateTime.utc(2026, 10, 31, 23, 59);
+    ArchiveHistoryRecord captured(bool utc) => ArchiveHistoryRecord(
+      kind: ArchiveRecordKind.transaction,
+      context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+      sources: const [],
+      fields: {
+        'amountFen': 600,
+        'consume': true,
+        'time': time.millisecondsSinceEpoch,
+        'capturedTimes': {
+          'time': {'civil': time.toIso8601String(), 'isUtc': utc},
+        },
+      },
+    );
+    final all = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        records: [captured(true), captured(false)],
+      ),
+    );
+    expect(all.total, 1200);
+    expect(all.daily, {DateTime.utc(2026, 10, 31): 600});
+    expect(all.undatedCount, 1);
+  });
+
+  test('旧档同一笔过程扣款的重读只计一次，同批两个相同槽位各自计费', () {
+    final debit = TUnionTripRecord(
+      typeCode: 6,
+      terminalId: '0000300000000001',
+      appTypeCode: 2,
+      lineStationCode: '00010002000300',
+      amountFen: 200,
+      balanceFen: 9000,
+      time: DateTime.utc(2026, 10, 1, 8),
+    );
+    final card = _fieldHistory([]).card!.copyWith(cardType: 'china_tunion');
+    TransitTrip wallet(Currency currency, bool consume) => TransitTrip(
+      sequence: 2,
+      time: debit.time,
+      terminalId: debit.terminalId,
+      amountFen: 200,
+      overdraftLimitFen: 0,
+      isConsume: consume,
+      typeName: consume ? '消费' : '未知',
+      currency: currency,
+      matchedProcessTrip: debit,
+    );
+    ArchiveHistoryResult captures(TransitTrip? transaction) =>
+        ArchiveHistory.project(
+          ArchiveRows(
+            card: card,
+            batches: [
+              for (final (i, trips) in [
+                [debit, debit],
+                [debit],
+              ].indexed)
+                CardReadBatch(
+                  id: 'read-$i',
+                  cardId: card.id,
+                  cardFingerprint: card.cardFingerprint,
+                  readAt: i + 1,
+                  parseVersion: 1,
+                  payloadJson: CardSessionSnapshot(
+                    processTrips: trips,
+                    trips: [if (i == 1) ?transaction],
+                    context: const ArchiveContext(
+                      currencyCode: 'CNY',
+                      minorUnitDigits: 2,
+                    ),
+                  ).encode(),
+                ),
+            ],
+          ),
+        );
+    const unidentified = Currency(code: 'XXX', symbol: '', unit: '');
+    for (final transaction in [
+      null,
+      wallet(Currency.cny, true),
+      wallet(unidentified, true),
+      wallet(Currency.cny, false),
+    ]) {
+      final history = captures(transaction);
+      expect(
+        history.records
+            .where((r) => r.kind == ArchiveRecordKind.process)
+            .single
+            .sources,
+        hasLength(3),
+      );
+      final stats = projectGalleryArchiveSpending(history);
+      expect(
+        stats.total,
+        400,
+        reason:
+            'wallet=${transaction?.currency.code}, consume=${transaction?.isConsume}',
+      );
+      expect(stats.rideCount, 2);
+    }
+  });
+
+  test('十月统计纳入交易窗口以外的明确车费，按扣款日期归月', () {
+    final time = DateTime.utc(2026, 10, 1).millisecondsSinceEpoch;
+    const context = ArchiveContext(
+      systemId: 'tunion',
+      applicationId: 'A000000632010105',
+      currencyCode: 'CNY',
+      minorUnitDigits: 2,
+      timeZoneOffsetMinutes: 480,
+      clockBasis: 'fixed-offset',
+    );
+    ArchiveHistoryRecord cycle(
+      int type,
+      int fare,
+      int epoch, {
+      ArchiveContext wallet = context,
+    }) => ArchiveHistoryRecord(
+      kind: ArchiveRecordKind.process,
+      context: wallet,
+      sources: const [],
+      fields: {
+        'typeCode': type,
+        'terminalId': '0000300000000001',
+        'appTypeCode': 2,
+        'lineStationCode': '00010002000300',
+        'time': epoch,
+        'amountFen': fare,
+        'balanceFen': 13000,
+      },
+    );
+    ArchiveHistoryRecord rail(int status, int fare) => ArchiveHistoryRecord(
+      kind: ArchiveRecordKind.rail,
+      context: context,
+      sources: const [ArchiveRecordSource('read', 'rails[0]', 8, null)],
+      fields: {
+        'status': status,
+        // The September entry and its annotated value are not a debit.
+        'entryTime': time - const Duration(hours: 9).inMilliseconds,
+        'entryAmountFen': 2000,
+        'exitTime': time,
+        'exitAmountFen': fare,
+        'entryCityCode': '1000',
+        'exitCityCode': '1000',
+      },
+    );
+    final history = ArchiveHistoryResult(
+      card: null,
+      records: [
+        _record(amount: 600, civil: '2026-10-26T07:00:00'),
+        _record(amount: 600, civil: '2026-10-27T07:00:00'),
+        rail(2, 400),
+        rail(1, 900), // The previous exit retained on an in-progress record.
+        cycle(6, 200, time),
+        cycle(3, 1000, time),
+        cycle(9, 2000, time),
+        cycle(6, 900, time, wallet: const ArchiveContext(minorUnitDigits: 2)),
+        cycle(6, 500, DateTime.utc(2026, 10, 31, 16).millisecondsSinceEpoch),
+      ],
+    );
+    final october = GallerySpendingSelection.forPeriod(
+      GallerySpendingPeriod.month,
+      DateTime(2026, 10),
+    );
+    final stats = GalleryArchiveSpendingCache().summary(history, [], october);
+    expect(stats.total, 1800);
+    expect(stats.rideCount, 4);
+    expect(stats.categories, {'轨道交通': 1600, '公共汽电车': 200});
+    expect(stats.daily[DateTime.utc(2026, 10, 1)], 600);
+  });
+
   test('字段扣款保留重复行、原币精度和日期，排除进站、充值、次卡及独立过程记录', () {
     const sale = {
       'source': 'TU 0x18',

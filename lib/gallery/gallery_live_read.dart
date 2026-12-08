@@ -117,14 +117,15 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final AppDependencies app;
   final GalleryController navigation;
   final OctopusFormatPrompt chooseOctopusFormat;
-  StreamSubscription<List<ArchiveRows>>? _archiveSubscription;
+  StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
-  StreamSubscription<List<ArchiveRows>>? _detailSubscription;
+  StreamSubscription<List<_LiveArchiveCard>>? _detailSubscription;
   List<GalleryCard> _walletCards = const [];
   List<GalleryCard>? _syncedWallet;
   Map<String, _LiveArchiveCard> _detail = const {};
   Map<String, _LiveArchiveCard>? _syncedDetail;
   String? _detailId;
+  bool? _detailOverdraft;
   bool _detailLoading = false;
   String? _detailIssue;
   String? _walletIssue;
@@ -135,6 +136,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   List<ApplicationEvidence> _watchedApplications = const [];
   Set<String> _watchedCuFingerprints = const {};
   int _archiveRequest = 0;
+  bool? _watchedOverdraft;
   bool? _archiveOverdraft;
   List<_LiveArchiveCard> _archive = const [];
   Map<String, _LiveArchiveCard> _archiveById = const {};
@@ -145,6 +147,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   /// (auto-save, overdraft, logs) leaves all of them untouched, so the live
   /// projection is reused instead of being rebuilt from the snapshot.
   String? _currentKey;
+  _ReadLedgerInput? _ledgerInput;
+  AsyncSnapshot<_ReadLedger>? _readLedger;
   List<_LiveArchiveCard>? _syncedArchive;
   List<GalleryCard>? _syncedCards;
   bool _syncedFresh = false;
@@ -267,7 +271,16 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         : navigation.cards.first;
   }
 
-  bool get busy => _attempt != null || (app.scanning && !app.nfcReleaseFailed);
+  bool get _preparingLedger =>
+      app.recoveredCapture == null &&
+      _hasCompletedCurrentRead &&
+      !_freshCurrent &&
+      _readLedger?.connectionState == ConnectionState.waiting;
+
+  bool get busy =>
+      _attempt != null ||
+      (app.scanning && !app.nfcReleaseFailed) ||
+      _preparingLedger;
   bool get closing => _closing;
 
   /// Reader percentage (0–100) of the attempt in flight, or null while the tag
@@ -309,22 +322,53 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     notifyListeners();
   }
 
-  List<_LiveArchiveCard> _projectArchives(List<ArchiveRows> rows) {
+  // Only immutable query results and the monetary display option cross into
+  // the worker. NFC, SQLite, controllers and the selected route stay on the UI.
+  static Stream<List<_LiveArchiveCard>> _projectArchives(
+    Stream<List<ArchiveRows>> source,
+    bool includeOverdraft,
+  ) => source.asyncMap((rows) {
+    if (rows.isEmpty) return const <_LiveArchiveCard>[];
+    final input = (rows, includeOverdraft);
+    if (rows.length == 1) {
+      final row = rows.single;
+      // A small scalar without imports or retained history costs less than
+      // spawning an isolate. Count every capture in the same budget.
+      if (row.importedRecords.isEmpty &&
+          row.retainedSummaries.isEmpty &&
+          row.cardExtensions.isEmpty) {
+        var budget = 8 * 1024 - (row.card?.sessionDataJson?.length ?? 0);
+        for (final batch in row.batches) {
+          budget -= batch.payloadJson.length;
+          if (budget < 0) break;
+        }
+        if (budget >= 0) return _projectArchiveRows(input);
+      }
+    }
+    return compute(
+      _projectArchiveRows,
+      input,
+      debugLabel: 'TrafArch archive journeys',
+    );
+  });
+
+  static List<_LiveArchiveCard> _projectArchiveRows(
+    (List<ArchiveRows>, bool) input,
+  ) {
+    final (rows, includeOverdraft) = input;
     final archive = <_LiveArchiveCard>[];
     for (final row in rows) {
       final card = row.card;
       if (card == null) continue;
       try {
-        archive.add(_LiveArchiveCard.fromArchive(app, card, row));
+        archive.add(_LiveArchiveCard.fromArchive(includeOverdraft, card, row));
       } catch (_) {
         continue;
       }
     }
     final byFingerprint = <String, List<_LiveArchiveCard>>{};
     for (final item in archive) {
-      for (final fingerprint in tuReaderCardFingerprints(
-        item.history.cardExtensions,
-      )) {
+      for (final fingerprint in item.importedFingerprints) {
         (byFingerprint[fingerprint] ??= []).add(item);
       }
     }
@@ -359,7 +403,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             case final history?)
           item.withHistory(
             history,
-            app.includeShanghaiOverdraft,
+            includeOverdraft,
             sources[item.saved.id] ?? item.saved.id,
           )
         else
@@ -367,15 +411,16 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     ]);
   }
 
-  void _archiveChanged(List<ArchiveRows> rows) {
-    _archiveOverdraft = app.includeShanghaiOverdraft;
-    _archive = _projectArchives(rows);
+  void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
+    _archiveOverdraft = includeOverdraft;
+    // A new query can confirm the same absence of a saved card, e.g. after
+    // changing overdraft display. The current read already used this setting.
+    if (archive.isEmpty && _archive.isEmpty && _archiveIssue == null) return;
+    _archive = archive;
     _tuReaderByFingerprint = {};
     for (final item in _archive) {
       if (item.tuReaderArchiveId != item.saved.id) continue;
-      for (final fingerprint in tuReaderCardFingerprints(
-        item.history.cardExtensions,
-      )) {
+      for (final fingerprint in item.importedFingerprints) {
         (_tuReaderByFingerprint[fingerprint] ??= []).add(item);
       }
     }
@@ -399,18 +444,29 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         ? navigation.selectedCardId
         : null;
     _watchDetail(selected == _current?.card.id ? null : selected);
-    final fingerprint = _freshCurrent ? _current?.fingerprint : null;
-    final applications = _freshCurrent
+    final preparing = _preparingLedger;
+    final fingerprint = preparing
+        ? app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint
+        : _freshCurrent
+        ? _current?.fingerprint
+        : null;
+    final applications = preparing
+        ? app.applications
+        : _freshCurrent
         ? _current?.applications ?? const <ApplicationEvidence>[]
         : const <ApplicationEvidence>[];
     final cu = identical(applications, _watchedApplications)
         ? _watchedCuFingerprints
         : tuReaderCuCaptureFingerprints(applications);
     _watchedApplications = applications;
+    final includeOverdraft = app.includeShanghaiOverdraft;
     if (_watchedFingerprint == fingerprint &&
-        setEquals(_watchedCuFingerprints, cu)) {
+        setEquals(_watchedCuFingerprints, cu) &&
+        (fingerprint == null && cu.isEmpty ||
+            _watchedOverdraft == includeOverdraft)) {
       return;
     }
+    _watchedOverdraft = includeOverdraft;
     _watchedFingerprint = fingerprint;
     _watchedCuFingerprints = cu;
     _archiveIssue = null;
@@ -421,10 +477,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       fingerprint: fingerprint,
       tuReaderFingerprints: cu,
     );
-    _archiveSubscription = stream.listen(
-      (rows) {
+    _archiveSubscription = _projectArchives(stream, includeOverdraft).listen(
+      (archive) {
         if (_disposed || request != _archiveRequest) return;
-        _archiveChanged(rows);
+        _archiveChanged(archive, includeOverdraft);
       },
       onError: (Object error) {
         if (_disposed || request != _archiveRequest) return;
@@ -469,24 +525,29 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   void _watchDetail(String? id) {
-    if (_detailId == id) return;
+    final includeOverdraft = app.includeShanghaiOverdraft;
+    if (_detailId == id &&
+        (id == null || _detailOverdraft == includeOverdraft)) {
+      return;
+    }
     _detailId = id;
+    _detailOverdraft = includeOverdraft;
     _detailLoading = id != null;
     _detailIssue = null;
     _detail = const {};
     unawaited(_detailSubscription?.cancel());
     _detailSubscription = null;
     if (id == null) return;
-    _detailSubscription = app.cardRepository
-        .watchArchiveRowsForDetail(id)
-        .listen(
-          (rows) {
+    _detailSubscription =
+        _projectArchives(
+          app.cardRepository.watchArchiveRowsForDetail(id),
+          includeOverdraft,
+        ).listen(
+          (archive) {
             if (_disposed || id != _detailId) return;
             _detailLoading = false;
             _detailIssue = null;
-            _detail = {
-              for (final item in _projectArchives(rows)) item.card.id: item,
-            };
+            _detail = {for (final item in archive) item.card.id: item};
             _syncController(publish: true);
             notifyListeners();
           },
@@ -506,7 +567,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     Iterable<ApplicationEvidence> applications,
   ) => _matchTuReader(_tuReaderByFingerprint, fingerprint, applications);
 
-  _LiveArchiveCard? _matchTuReader(
+  static _LiveArchiveCard? _matchTuReader(
     Map<String, List<_LiveArchiveCard>> byFingerprint,
     String? fingerprint,
     Iterable<ApplicationEvidence> applications,
@@ -620,11 +681,18 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
 
   String? get error {
     if (app.nfcReleaseFailed) return 'NFC 连接未确认关闭，请重试。';
+    if (app.recoveredCapture == null &&
+        _hasCompletedCurrentRead &&
+        !_freshCurrent &&
+        _readLedger?.hasError == true) {
+      return '本次读取的行程整理失败，请重新读取。';
+    }
     if (!busy && app.recoveredCapture?.interrupted == true) {
       return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
     }
     return _error;
   }
+
   GalleryReadState get state => busy
       ? GalleryReadState.reading
       : error != null
@@ -732,7 +800,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _memoized(String key, _LiveReadCard? Function() build) {
     if (key == _currentKey && _current != null) return _current;
     final built = build();
-    _currentKey = key;
+    if (_freshCurrent) _currentKey = key;
     return built;
   }
 
@@ -765,25 +833,43 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
                   batch.decoded.snapshot?.extensions['captureAttemptId'] ==
                   capture.pendingSaveId,
             ));
-    final capturedHistory = sameSavedRead
-        ? saved.history
-        : capture?.sessionDataJson != null
-        ? _historyFromSnapshot(
-            capture!.sessionDataJson!,
-            id: capture.pendingSaveId,
-            readAt: capture.readAt ?? summary.readAt,
-          )
-        : _currentApplicationHistory(app.applications, summary.readAt);
     final imported = _matchingTuReaderArchive(fingerprint, app.applications);
-    final history = imported == null || sameSavedRead
-        ? capturedHistory
-        : _includeTuReaderHistory(capturedHistory, imported.history);
-    final records =
-        sameSavedRead && _archiveOverdraft == app.includeShanghaiOverdraft
-        ? saved.records
-        : history == null
-        ? const <GalleryRecord>[]
-        : _galleryRecords(history, app.includeShanghaiOverdraft);
+    final overdraft = app.includeShanghaiOverdraft;
+    final ArchiveHistoryResult? history;
+    final List<GalleryRecord> records;
+    if (sameSavedRead) {
+      _ledgerInput = null;
+      _readLedger = null;
+      history = saved.history;
+      records = _archiveOverdraft == overdraft
+          ? saved.records
+          : _galleryRecords(history, overdraft);
+    } else if (capture?.sessionDataJson case final String json) {
+      final ledger = _ledgerFor((
+        json: json,
+        id: capture!.pendingSaveId,
+        readAt: capture.readAt ?? summary.readAt,
+        overdraft: overdraft,
+        imported: imported?.history,
+      ));
+      if (ledger == null) {
+        _freshCurrent = false;
+        return _current;
+      }
+      history = ledger.history;
+      records = ledger.records;
+    } else {
+      final current = _currentApplicationHistory(
+        app.applications,
+        summary.readAt,
+      );
+      history = imported == null
+          ? current
+          : _includeTuReaderHistory(current, imported.history);
+      records = history == null
+          ? const []
+          : _galleryRecords(history, overdraft);
+    }
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -820,6 +906,43 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     );
   }
 
+  // Archive matches and save notifications can change the card header while
+  // the NFC snapshot and its journey evidence are still exactly the same.
+  _ReadLedger? _ledgerFor(_ReadLedgerInput input) {
+    if (_ledgerInput != input) {
+      _ledgerInput = input;
+      if (input.json.length < 32 * 1024 && input.imported == null) {
+        _readLedger = AsyncSnapshot.withData(
+          ConnectionState.done,
+          _projectReadLedger(input),
+        );
+      } else {
+        _readLedger = const AsyncSnapshot.waiting();
+        unawaited(_loadReadLedger(input));
+      }
+    }
+    return _readLedger?.data;
+  }
+
+  Future<void> _loadReadLedger(_ReadLedgerInput input) async {
+    late AsyncSnapshot<_ReadLedger> result;
+    try {
+      final ledger = await compute(
+        _projectReadLedger,
+        input,
+        debugLabel: 'TrafArch NFC journeys',
+      );
+      result = AsyncSnapshot.withData(ConnectionState.done, ledger);
+    } catch (error, stack) {
+      result = AsyncSnapshot.withError(ConnectionState.done, error, stack);
+    }
+    if (_disposed || _ledgerInput != input) return;
+    _readLedger = result;
+    _currentKey = null;
+    _syncController();
+    notifyListeners();
+  }
+
   _LiveReadCard? _fromRecovery(RecoveryCapture capture) {
     final summary = capture.summary;
     final readAt = capture.readAt;
@@ -842,15 +965,18 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         !capture.canSave &&
         !capture.interrupted &&
         switch (capture.saveDisposition) {
-          CaptureSaveDisposition.saved || CaptureSaveDisposition.autoSaved => true,
-          CaptureSaveDisposition.skipped || CaptureSaveDisposition.discarded => false,
+          CaptureSaveDisposition.saved ||
+          CaptureSaveDisposition.autoSaved => true,
+          CaptureSaveDisposition.skipped ||
+          CaptureSaveDisposition.discarded => false,
           null =>
             attempt != null &&
-            attempt.isNotEmpty &&
-            saved.history.batches.any(
-              (batch) =>
-                  batch.decoded.snapshot?.extensions['captureAttemptId'] == attempt,
-            ),
+                attempt.isNotEmpty &&
+                saved.history.batches.any(
+                  (batch) =>
+                      batch.decoded.snapshot?.extensions['captureAttemptId'] ==
+                      attempt,
+                ),
         };
     // Saved trips may supplement the ledger. Read status belongs to this capture.
     final evidence = capture.applications(
@@ -1017,6 +1143,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
               initialCustomName: name,
             );
     }
+
     var result = await saveWith(app.archiveConflictPolicy);
     if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
       final chosen = await conflictResolver?.call();
@@ -1128,6 +1255,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       return;
     }
     final attempt = _attempt = Object();
+    _ledgerInput = null;
+    _readLedger = null;
     _attemptStartedWith = _readStamp(app);
     _freshCurrent = false;
     _error = null;
@@ -1185,6 +1314,35 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     navigation.removeListener(_navigationChanged);
     super.dispose();
   }
+}
+
+typedef _ReadLedgerInput = ({
+  String json,
+  String id,
+  DateTime readAt,
+  bool overdraft,
+  ArchiveHistoryResult? imported,
+});
+typedef _ReadLedger = ({
+  ArchiveHistoryResult? history,
+  List<GalleryRecord> records,
+});
+
+_ReadLedger _projectReadLedger(_ReadLedgerInput input) {
+  final captured = _historyFromSnapshot(
+    input.json,
+    id: input.id,
+    readAt: input.readAt,
+  );
+  final history = input.imported == null
+      ? captured
+      : _includeTuReaderHistory(captured, input.imported!);
+  return (
+    history: history,
+    records: history == null
+        ? const []
+        : _galleryRecords(history, input.overdraft),
+  );
 }
 
 String _recoveredMacauBalance(Map wallet, ApplicationEvidence? application) {
@@ -1445,7 +1603,12 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
             latestCapture: latest,
             cardExtensions: row.extensions,
           );
-    return _LiveArchiveCard.header(app, history.card ?? saved, history, null);
+    return _LiveArchiveCard.header(
+      app.includeShanghaiOverdraft,
+      history.card ?? saved,
+      history,
+      null,
+    );
   }
 
   @override
@@ -1475,18 +1638,19 @@ class _LiveArchiveCard {
     required this.card,
     required this.records,
     required this.tuReaderArchiveId,
+    required this.importedFingerprints,
   });
 
   factory _LiveArchiveCard.fromArchive(
-    AppDependencies app,
+    bool includeOverdraft,
     SavedCard saved,
     ArchiveRows row,
   ) {
     final history = ArchiveHistory.project(row);
-    final records = _galleryRecords(history, app.includeShanghaiOverdraft);
+    final records = _galleryRecords(history, includeOverdraft);
     final count = ArchiveRecordCount.fromHistory(history);
     final card = header(
-      app,
+      includeOverdraft,
       saved,
       history,
       count.savedRecordCount ?? records.length,
@@ -1499,11 +1663,12 @@ class _LiveArchiveCard {
       tuReaderArchiveId: history.cardExtensions['tuReaderDatabase'] is Map
           ? saved.id
           : null,
+      importedFingerprints: tuReaderCardFingerprints(history.cardExtensions),
     );
   }
 
   static GalleryCard header(
-    AppDependencies app,
+    bool includeOverdraft,
     SavedCard saved,
     ArchiveHistoryResult history,
     int? count,
@@ -1540,7 +1705,7 @@ class _LiveArchiveCard {
         .singleOrNull;
     final capturedBalance = archiveCardBalanceText(
       saved,
-      includeShanghaiOverdraft: app.includeShanghaiOverdraft,
+      includeShanghaiOverdraft: includeOverdraft,
       balanceSnapshot: history.balanceSource?.snapshot,
       capturedText: history.balanceText,
     );
@@ -1597,6 +1762,7 @@ class _LiveArchiveCard {
   final GalleryCard card;
   final List<GalleryRecord> records;
   final String? tuReaderArchiveId;
+  final Set<String> importedFingerprints;
 
   _LiveArchiveCard withHistory(
     ArchiveHistoryResult combined,
@@ -1608,6 +1774,7 @@ class _LiveArchiveCard {
     card: card,
     records: _galleryRecords(combined, includeOverdraft),
     tuReaderArchiveId: sourceArchiveId,
+    importedFingerprints: importedFingerprints,
   );
 
   Object? get _manualNumberJson => history.cardExtensions['suicaManualNumber'];
@@ -1871,6 +2038,7 @@ List<GalleryRecord> _galleryRecords(
     includeShanghaiOverdraft: includeOverdraft,
     cardType: cardType,
   );
+  final fares = tu.independentFares(history.records);
   for (final journey in tu.journeys) {
     final first = journey.events.first.payload;
     final infos = [for (final event in journey.events) event.payload.info];
@@ -1883,6 +2051,7 @@ List<GalleryRecord> _galleryRecords(
         citySystem: 'tu',
       ),
       if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
+      'independentTuFares': fares[journey] ?? const <ArchiveJourneyFare>[],
     });
   }
   final suica = projectSuicaArchive(history);
@@ -1983,9 +2152,9 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
   }
 
   final clock = text('time') ?? text('exit_time') ?? text('entry_time');
-  final datePrefix = RegExp(
-    r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)',
-  ).firstMatch(clock ?? '')?.group(1);
+  final datePrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)')
+      .firstMatch(clock ?? '')
+      ?.group(1);
   final day = galleryRecordedDate({'isoDate': datePrefix});
   final time = day == null
       ? clock
