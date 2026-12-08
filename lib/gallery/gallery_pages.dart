@@ -125,7 +125,12 @@ extension _GalleryPages on _GalleryViewState {
               ),
             )
           else if (recovery != null && !recovery.canSave && !card.saved)
-            _button('再次读取', readAction, primary: true, icon: Icons.refresh_rounded)
+            _button(
+              '再次读取',
+              readAction,
+              primary: true,
+              icon: Icons.refresh_rounded,
+            )
           else
             Row(
               children: [
@@ -238,15 +243,7 @@ extension _GalleryPages on _GalleryViewState {
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
     final trips = c.filteredTrips;
-    final rows = [
-      for (final day in _tripsByDate(trips).entries)
-        for (final (index, trip) in day.value.indexed)
-          (
-            heading: index == 0 ? day.key : null,
-            trip: trip,
-            last: index == day.value.length - 1,
-          ),
-    ];
+    final rows = _tripGroupRows(trips);
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth - 32;
@@ -353,21 +350,7 @@ extension _GalleryPages on _GalleryViewState {
                 padding: EdgeInsets.fromLTRB(16, 0, 16, _navLayout.listBottom),
                 sliver: SliverList.builder(
                   itemCount: rows.length,
-                  itemBuilder: (context, index) {
-                    final row = rows[index];
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (row.heading case final heading?)
-                          _tripDateHeading(heading),
-                        _tripGroupRow(
-                          row.trip,
-                          first: row.heading != null,
-                          last: row.last,
-                        ),
-                      ],
-                    );
-                  },
+                  itemBuilder: (context, index) => _tripGroupItem(rows[index]),
                 ),
               ),
           ],
@@ -375,6 +358,28 @@ extension _GalleryPages on _GalleryViewState {
       },
     );
   }
+
+  List<({String? heading, GalleryRecord trip, bool last})> _tripGroupRows(
+    Iterable<GalleryRecord> trips,
+  ) => [
+    for (final day in _tripsByDate(trips).entries)
+      for (final (index, trip) in day.value.indexed)
+        (
+          heading: index == 0 ? day.key : null,
+          trip: trip,
+          last: index == day.value.length - 1,
+        ),
+  ];
+
+  Widget _tripGroupItem(
+    ({String? heading, GalleryRecord trip, bool last}) row,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (row.heading case final heading?) _tripDateHeading(heading),
+      _tripGroupRow(row.trip, first: row.heading != null, last: row.last),
+    ],
+  );
 
   Widget _tripGroupRow(
     GalleryRecord trip, {
@@ -966,6 +971,8 @@ extension _GalleryPages on _GalleryViewState {
     final cards = c.savedCards;
     final previous = _previousWalletCards;
     _previousWalletCards = cards;
+    final rows = _walletRows(cards, previous);
+    final canReorder = _walletDepartures.isEmpty;
     // Animate individual saves/undo. Zero-height rows for an entire import
     // would make the sliver build every card to try to fill the viewport.
     if (previous != null && cards.length == previous.length + 1) {
@@ -985,10 +992,10 @@ extension _GalleryPages on _GalleryViewState {
       excludeSemantics: true,
       label: '${card.name}，长按拖动排序',
       customSemanticsActions: {
-        if (index > 0)
+        if (canReorder && index > 0)
           CustomSemanticsAction(label: '上移'): () =>
               c.reorderSavedCards(index, index - 1),
-        if (index < cards.length - 1)
+        if (canReorder && index < cards.length - 1)
           CustomSemanticsAction(label: '下移'): () =>
               c.reorderSavedCards(index, index + 1),
       },
@@ -1052,7 +1059,7 @@ extension _GalleryPages on _GalleryViewState {
         return CustomScrollView(
           key: PageStorageKey('gallery-${c.generation}-cards'),
           slivers: [
-            if (cards.isNotEmpty)
+            if (rows.isNotEmpty)
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverPersistentHeader(
@@ -1070,11 +1077,11 @@ extension _GalleryPages on _GalleryViewState {
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
                 16,
-                cards.isEmpty ? 6 : 20,
+                rows.isEmpty ? 6 : 20,
                 16,
                 _navLayout.listBottom,
               ),
-              sliver: cards.isEmpty
+              sliver: rows.isEmpty
                   ? SliverToBoxAdapter(
                       child: _empty(
                         '还没有保存的卡片',
@@ -1087,8 +1094,16 @@ extension _GalleryPages on _GalleryViewState {
                       ),
                     )
                   : SliverReorderableList(
-                      itemCount: cards.length,
-                      onReorderItem: c.reorderSavedCards,
+                      itemCount: rows.length,
+                      findChildIndexCallback: (key) {
+                        final index = rows.indexWhere(
+                          (card) => ValueKey(card.id) == key,
+                        );
+                        return index == -1 ? null : index;
+                      },
+                      onReorderItem: (from, to) {
+                        if (canReorder) c.reorderSavedCards(from, to);
+                      },
                       proxyDecorator: (child, index, animation) =>
                           AnimatedBuilder(
                             animation: animation,
@@ -1113,7 +1128,14 @@ extension _GalleryPages on _GalleryViewState {
                             ),
                           ),
                       itemBuilder: (context, index) {
-                        final card = cards[index];
+                        final card = rows[index];
+                        final departure = _walletDepartures[card.id];
+                        if (departure != null) {
+                          return KeyedSubtree(
+                            key: ValueKey(card.id),
+                            child: _departingWalletCard(departure),
+                          );
+                        }
                         return _WalletCardPreview(
                           key: ValueKey(card.id),
                           card: card,
@@ -1141,7 +1163,9 @@ extension _GalleryPages on _GalleryViewState {
                                 child: _walletCardSurface(
                                   card,
                                   id: 'wallet',
-                                  trailing: handle(card, index),
+                                  trailing: canReorder
+                                      ? handle(card, index)
+                                      : const SizedBox(width: 44, height: 48),
                                   onTap: () => c.openCard(card),
                                 ),
                               ),
@@ -1156,6 +1180,76 @@ extension _GalleryPages on _GalleryViewState {
       },
     );
   }
+
+  List<GalleryCard> _walletRows(
+    List<GalleryCard> cards,
+    List<GalleryCard>? previous,
+  ) {
+    if (_reduceMotion) {
+      _clearWalletDepartures();
+      return cards;
+    }
+    if (previous == null) return cards;
+    final ids = {for (final card in cards) card.id};
+    for (final id in _walletDepartures.keys.where(ids.contains).toList()) {
+      _walletDepartures.remove(id)!.dispose();
+    }
+    // Single removals animate without retaining a whole wallet during reloads.
+    if (previous.length == cards.length + 1) {
+      final index = previous.indexWhere((card) => !ids.contains(card.id));
+      if (index != -1) {
+        final card = previous[index];
+        final departure = _WalletDeparture(card, index, this);
+        _walletDepartures[card.id] = departure;
+        departure.controller.reverse().whenCompleteOrCancel(
+          () => _finishWalletDeparture(departure),
+        );
+      }
+    }
+    if (_walletDepartures.isEmpty) return cards;
+    final rows = [...cards];
+    for (final departure in _walletDepartures.values.toList().reversed) {
+      rows.insert(math.min(departure.index, rows.length), departure.card);
+    }
+    return rows;
+  }
+
+  void _clearWalletDepartures() {
+    final departures = _walletDepartures.values.toList();
+    _walletDepartures.clear();
+    for (final departure in departures) {
+      departure.dispose();
+    }
+  }
+
+  Widget _departingWalletCard(_WalletDeparture departure) => SizeTransition(
+    key: ValueKey('wallet-departure-${departure.card.id}'),
+    sizeFactor: departure.progress,
+    alignment: Alignment.topCenter,
+    child: FadeTransition(
+      opacity: departure.progress,
+      child: ExcludeSemantics(
+        child: IgnorePointer(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: RepaintBoundary(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  boxShadow: t.shadows(GalleryElevation.card),
+                ),
+                child: _walletCardSurface(
+                  departure.card,
+                  id: 'wallet',
+                  trailing: const SizedBox(width: 44, height: 48),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   /// The wallet summary contracts into a pinned capsule while scrolling,
   /// mirroring the trips summary animation.

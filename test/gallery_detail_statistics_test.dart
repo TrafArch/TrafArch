@@ -48,10 +48,13 @@ void main() {
       );
       await mount(tester);
       expect(find.textContaining('上次读取'), findsNothing);
-      final face = find.byKey(const ValueKey('card-face-shanghai'));
+      final face = find.byKey(const ValueKey('detail-card-face-shanghai'));
       final tabs = find.byKey(const ValueKey('segments-detail-tabs-indicator'));
       final faceElement = tester.element(face);
       final tabsElement = tester.element(tabs);
+      final faceTitleElement = tester.element(
+        find.byKey(const ValueKey('face-title-shanghai')),
+      );
       final expanded = tester.getRect(face);
       final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
       var previousHeight = expanded.height;
@@ -64,6 +67,10 @@ void main() {
         previousHeight = rect.height;
         expect(tester.element(face), same(faceElement));
         expect(tester.element(tabs), same(tabsElement));
+        expect(
+          tester.element(find.byKey(const ValueKey('face-title-shanghai'))),
+          same(faceTitleElement),
+        );
         expect(find.text('最近交易').hitTestable(), findsOneWidget);
         expect(tester.takeException(), isNull);
       }
@@ -77,6 +84,10 @@ void main() {
       await tester.pump();
       expect(tester.getSize(face).height, greaterThan(previousHeight));
       expect(tester.element(face), same(faceElement));
+      expect(
+        tester.element(find.byKey(const ValueKey('face-title-shanghai'))),
+        same(faceTitleElement),
+      );
     },
   );
 
@@ -157,7 +168,7 @@ void main() {
     await mount(tester);
 
     final overview = find.byKey(const ValueKey('spending-overview'));
-    final tail = find.textContaining('仅统计本卡已保留且币种明确的扣款');
+    final categoryEnd = find.text('总开销');
     final scrollable = galleryVerticalScroll();
     Future<void> expectNoDetails() async {
       void expectAbsent() {
@@ -173,9 +184,10 @@ void main() {
       }
 
       expectAbsent();
-      await tester.scrollUntilVisible(tail, 120, scrollable: scrollable);
+      await tester.scrollUntilVisible(categoryEnd, 120, scrollable: scrollable);
       await tester.pumpAndSettle();
-      expect(tail, findsOneWidget);
+      expect(categoryEnd, findsOneWidget);
+      expect(find.textContaining('仅统计本卡已保留且币种明确的扣款'), findsNothing);
       expectAbsent();
       tester.state<ScrollableState>(scrollable).position.jumpTo(0);
       await tester.pumpAndSettle();
@@ -189,6 +201,14 @@ void main() {
     expect(find.byKey(const ValueKey('spending-bar-0')), findsOneWidget);
     expect(find.text('分类开销'), findsOneWidget);
     await expectNoDetails();
+    await tester.scrollUntilVisible(
+      find.text('其他'),
+      120,
+      scrollable: scrollable,
+    );
+    expect(find.text('轨道交通'), findsOneWidget);
+    expect(find.text('公共汽电车'), findsOneWidget);
+    expect(find.text('其他'), findsOneWidget);
 
     await tester.tap(find.text('最近交易'));
     await tester.pumpAndSettle();
@@ -206,6 +226,73 @@ void main() {
     await expectNoDetails();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('recent transactions join consecutive rows for the same date', (
+    tester,
+  ) async {
+    c.liveLedgers = {
+      c.current.id: [
+        for (final (day, title) in [
+          (26, '同日第一笔'),
+          (26, '同日第二笔'),
+          (25, '前一日交易'),
+        ])
+          {
+            'kind': 'other',
+            'title': title,
+            'amount': '−¥1.00',
+            'date': '10月$day日',
+            'isoDate': '2026-10-$day',
+            'time': '10:04',
+          },
+      ],
+    };
+    await mount(tester);
+    expect(find.byKey(const ValueKey('trip-date-10月26日')), findsOneWidget);
+    final sameDayDividers = find.byWidgetPredicate(
+      (widget) => widget is Divider && widget.height == 1,
+    );
+    expect(sameDayDividers, findsOneWidget);
+    expect(
+      tester.getTopLeft(sameDayDividers).dy,
+      inExclusiveRange(
+        tester.getBottomLeft(find.text('同日第一笔')).dy,
+        tester.getTopLeft(find.text('同日第二笔')).dy,
+      ),
+    );
+    expect(find.byKey(const ValueKey('trip-date-10月25日')), findsOneWidget);
+  });
+
+  testWidgets(
+    'spending period controls stay fully visible as the face closes',
+    (tester) async {
+      c.detailTab = 1;
+      await mount(tester);
+      final header = find.byKey(const ValueKey('detail-pinned-header'));
+      final periods = find.byKey(const ValueKey('spending-periods'));
+      final scroll = galleryVerticalScroll();
+      final position = tester.state<ScrollableState>(scroll).position;
+      expect(tester.getRect(header).left, tester.getRect(scroll).left);
+      expect(tester.getRect(header).right, tester.getRect(scroll).right);
+      expect(find.descendant(of: header, matching: periods), findsOneWidget);
+      final original = tester.element(periods);
+      for (final offset in [100.0, 230.0, 270.0, 350.0]) {
+        position.jumpTo(offset.clamp(0, position.maxScrollExtent).toDouble());
+        await tester.pump();
+        expect(tester.element(periods), same(original));
+        expect(tester.getRect(periods).bottom, tester.getRect(header).bottom);
+        expect(
+          find.byKey(const ValueKey('spending-period-week')).hitTestable(),
+          findsOneWidget,
+        );
+      }
+      expect(position.pixels, greaterThan(0));
+      expect(
+        find.text('${c.current.name} · ${c.current.tail}').hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'custom date picker cancels without changes and applies both inclusive dates',
@@ -335,6 +422,7 @@ void main() {
             .whereType<MemoryImage>()
             .firstOrNull;
       }
+
       expect(faceImage(), isNull);
       await setImage(Colors.red);
       final red = faceImage();
@@ -345,7 +433,11 @@ void main() {
       scroll.position.jumpTo(350);
       await tester.pumpAndSettle();
       expect(
-        tester.getSize(find.byKey(const ValueKey('card-face-shanghai'))).height,
+        tester
+            .getSize(
+              find.byKey(const ValueKey('detail-card-face-shanghai')),
+            )
+            .height,
         lessThan(80),
       );
       expect(
