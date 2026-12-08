@@ -177,6 +177,22 @@ void main() {
     addTearDown(db.close);
   });
 
+  test('大档案解码期间可改名，详情返回重新核对过的读取结果', () async {
+    final document = _document('selected', fingerprint: 'felica:test').copyWith(
+      importedRecords: [
+        {'note': 'x' * (128 * 1024)},
+      ],
+    );
+    await repository.importDocuments([document]);
+    final readStarted = read.readSelected = Completer<void>();
+    final first = repository.watchArchiveRowsForDetail('selected').first;
+    await readStarted.future.timeout(const Duration(seconds: 5));
+    await repository.renameCard('selected', '更新后的卡名');
+    final rows = await first.timeout(const Duration(seconds: 5));
+    expect(rows.single.card?.customName, '更新后的卡名');
+    expect(rows.single.importedRecords, document.importedRecords);
+  });
+
   for (final size in [301, 1000]) {
     test(
       'cold and repeated reads for new identities skip $size unrelated documents',

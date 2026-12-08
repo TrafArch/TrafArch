@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_async.dart';
 import 'support/test_database.dart';
 import 'support/gallery_scroll.dart';
 
@@ -80,6 +81,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('nav-cards')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('示例通勤卡'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+      '选择的卡片加载后应可导出本卡记录',
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('导出本卡记录'));
     await tester.pumpAndSettle();

@@ -586,6 +586,7 @@ extension _GalleryPages on _GalleryViewState {
     final facility = trip['facility'] as TuTransitFacility?;
     final event = trip['kind'] == 'event';
     final oneWay = trip['oneWay'] == true;
+    final amount = galleryDisplayAmount(trip['amount'] as String? ?? '—');
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
     String stationFallback(String label) {
@@ -724,7 +725,7 @@ extension _GalleryPages on _GalleryViewState {
               ],
             )
           : !rail && !bus
-          ? _transactionRow(trip)
+          ? _transactionRow(trip, amount)
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -798,11 +799,8 @@ extension _GalleryPages on _GalleryViewState {
                           _chip('异地用卡', weight: FontWeight.w400),
                       ],
                     ),
-                    if (rail)
-                      _text(
-                        galleryDisplayAmount(trip['amount'] as String),
-                        role: GalleryJourneyTypography.amount,
-                      ),
+                    if (interactive || rail)
+                      _text(amount, role: GalleryJourneyTypography.amount),
                   ],
                 ),
                 _gap(12),
@@ -881,11 +879,10 @@ extension _GalleryPages on _GalleryViewState {
         ? Semantics(
             button: true,
             label: facility != null
-                ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}'
+                ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
                 : bus
-                ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}'
-                : '${trip['title']}，${trip['sub']}，'
-                      '${galleryDisplayAmount(trip['amount'] as String)}',
+                ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
+                : '${trip['title']}，${trip['sub']}，$amount',
             child: InkWell(
               onTap: () => c.showOverlay(GalleryOverlay.trip, trip: trip),
               child: body,
@@ -894,7 +891,7 @@ extension _GalleryPages on _GalleryViewState {
         : body;
   }
 
-  Widget _transactionRow(GalleryRecord record) => Column(
+  Widget _transactionRow(GalleryRecord record, String amount) => Column(
     key: const ValueKey('gallery-transaction'),
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -922,10 +919,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
             ],
           ),
-          _text(
-            galleryDisplayAmount(record['amount'] as String),
-            role: GalleryJourneyTypography.amount,
-          ),
+          _text(amount, role: GalleryJourneyTypography.amount),
         ],
       ),
       _gap(6),

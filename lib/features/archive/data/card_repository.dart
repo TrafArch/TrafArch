@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
@@ -676,37 +678,38 @@ class CardRepository {
     Set<String> importIdentities = const {};
     return _archiveChanges
         .asyncMap(
-          (_) => db.transaction(() async {
+          (_) => _withArchiveLookups((lookup) async {
             final selected = await _listInputs(cardIds: {id});
             if (!_sameArchiveListInputs(previous, selected)) {
-              previous = selected;
-              selectedRow = selected.isEmpty
+              final selection = selected.isEmpty
                   ? null
-                  : _archiveRowsForList(selected.single);
-              final card = selectedRow?.card;
-              selectedIdentities = card == null
+                  : lookup(selected.single);
+              if (selected.isNotEmpty && selection == null) return null;
+              previous = selected;
+              selectedRow = selection?.row;
+              selectedIdentities = selection == null
                   ? const {}
-                  : {
-                      card.cardFingerprint,
-                      ...storedCuFingerprints(card.sessionDataJson),
-                    };
-              importIdentities = tuReaderCardFingerprints(
-                selectedRow?.cardExtensions ?? const {},
-              );
+                  : {selection.row.card!.cardFingerprint, ...selection.cu};
+              importIdentities = selection?.imported ?? const {};
             }
             final reverse = importIdentities.isEmpty
                 ? <String>{}
                 : await _matchingCapturedIds(importIdentities);
             reverse.remove(id);
             final candidates = await _listInputs(cardIds: reverse);
-            final identities = {
-              ...selectedIdentities,
-              for (final candidate in candidates)
-                if (_archiveRowsForList(candidate).card case final card?) ...[
-                  card.cardFingerprint,
-                  ...storedCuFingerprints(card.sessionDataJson),
-                ],
-            };
+            final identities = {...selectedIdentities};
+            final decoded = <String, ArchiveRows>{id: ?selectedRow};
+            for (final candidate in candidates) {
+              final match = lookup(candidate);
+              if (match == null) continue;
+              decoded[candidate.card.id] = match.row;
+              identities.addAll([match.row.card!.cardFingerprint, ...match.cu]);
+            }
+            if (candidates.any(
+              (entry) => !decoded.containsKey(entry.card.id),
+            )) {
+              return null;
+            }
             final related = await _matchingTuReaderIds(
               identities.where(_tuReaderIdentity.hasMatch).toSet(),
             );
@@ -717,17 +720,17 @@ class CardRepository {
                 ...candidates,
                 ...await _listInputs(cardIds: related),
               ],
-              direct: selectedRow,
+              decoded: decoded,
             );
           }),
         )
         .distinct((a, b) => _sameArchiveListInputs(a.inputs, b.inputs))
-        .map((data) => _listRows(data.inputs, direct: data.direct));
+        .asyncMap((data) => _listRows(data.inputs, decoded: data.decoded));
   }
 
   Stream<List<ArchiveRows>> watchAllArchiveRows() => _archiveChanges
       .asyncMap((_) => db.transaction(() => _listInputs()))
-      .map((entries) => _listRows(entries));
+      .asyncMap((entries) => _listRows(entries));
 
   /// Observe the saved card and every imported card whose application evidence
   /// matches this read. The caller can still reject ambiguous import matches.
@@ -744,30 +747,25 @@ class CardRepository {
     }
     List<_ArchiveListInput> previousDirect = const [];
     ArchiveRows? directRow;
-    String? previousCapture;
     Set<String> storedCu = const {};
     return _archiveChanges
         .asyncMap(
-          (_) => db.transaction(() async {
+          (_) => _withArchiveLookups((lookup) async {
             final direct = fingerprint == null
                 ? const <_ArchiveListInput>[]
                 : await _listInputs(fingerprint: fingerprint);
             if (!_sameArchiveListInputs(previousDirect, direct)) {
+              final selection = direct.isEmpty ? null : lookup(direct.single);
+              if (direct.isNotEmpty && selection == null) return null;
               previousDirect = direct;
-              directRow = direct.isEmpty
-                  ? null
-                  : _archiveRowsForList(direct.single);
-            }
-            // ArchiveHistory.latestCapture is the saved scalar. A delayed TU
-            // read may omit the secondary CU evidence used to pair its ledger.
-            final scalar =
-                directRow?.cardExtensions.containsKey('tuReaderDatabase') ==
-                    true
-                ? null
-                : directRow?.card?.sessionDataJson;
-            if (scalar != previousCapture) {
-              previousCapture = scalar;
-              storedCu = storedCuFingerprints(scalar);
+              directRow = selection?.row;
+              // A delayed TU read may omit the secondary CU identity. Only a
+              // native archive's saved scalar can supply that evidence.
+              storedCu =
+                  directRow?.cardExtensions.containsKey('tuReaderDatabase') ==
+                      true
+                  ? const {}
+                  : selection?.cu ?? const {};
             }
             final ids = await _matchingTuReaderIds({
               ...identities,
@@ -779,8 +777,12 @@ class CardRepository {
           }),
         )
         .distinct((a, b) => _sameArchiveListInputs(a.inputs, b.inputs))
-        .map(
-          (data) => _listRows(data.inputs, scoped: true, direct: data.direct),
+        .asyncMap(
+          (data) => _listRows(
+            data.inputs,
+            scoped: true,
+            decoded: {?data.direct?.card?.id: ?data.direct},
+          ),
         );
   }
 
@@ -857,20 +859,80 @@ class CardRepository {
     ];
   }
 
-  List<ArchiveRows> _listRows(
+  Future<List<ArchiveRows>> _listRows(
     List<_ArchiveListInput> entries, {
     bool scoped = false,
-    ArchiveRows? direct,
-  }) => List.unmodifiable([
+    Map<String, ArchiveRows> decoded = const {},
+  }) async => List.unmodifiable([
     for (final entry in entries)
-      if (direct != null && entry.card.id == direct.card?.id)
-        direct
-      else if (_archiveRowsForList(entry) case final row
+      if (decoded[entry.card.id] case final known?)
+        known
+      else if (await _readListInput(entry, _archiveRowsForList) case final row
           when !scoped || row.documentReadIssue == null)
         row,
   ]);
 
-  ArchiveRows _archiveRowsForList(_ArchiveListInput entry) {
+  // SQLite has already returned this card's immutable strings. Parsing the
+  // full envelope (and any CU evidence inside the scalar) can take multiple
+  // frames for a large saved capture. Small headers can be read directly.
+  static bool _largeListInput(_ArchiveListInput entry) =>
+      (entry.payload?.length ?? 0) >= 64 * 1024 ||
+      (entry.card.sessionDataJson?.length ?? 0) >= 64 * 1024;
+
+  static FutureOr<T> _readListInput<T>(
+    _ArchiveListInput entry,
+    T Function(_ArchiveListInput) decode,
+  ) {
+    if (_largeListInput(entry)) {
+      return Isolate.run(
+        () => decode(entry),
+        debugName: 'TrafArch archive JSON',
+      );
+    }
+    return decode(entry);
+  }
+
+  // A large card's identity can determine which other cards belong to the
+  // query. Release the read transaction while parsing its JSON, then check
+  // the exact input again before including those identities in a result.
+  Future<T> _withArchiveLookups<T extends Object>(
+    Future<T?> Function(_ArchiveListIdentity? Function(_ArchiveListInput)) read,
+  ) async {
+    final ready = <String, (_ArchiveListInput, _ArchiveListIdentity)>{};
+    final pending = <_ArchiveListInput>[];
+    _ArchiveListIdentity? lookup(_ArchiveListInput entry) {
+      if (!_largeListInput(entry)) return _archiveListIdentity(entry);
+      final known = ready[entry.card.id];
+      if (known != null && _sameArchiveListInputs([entry], [known.$1])) {
+        return known.$2;
+      }
+      pending.add(entry);
+      return null;
+    }
+
+    while (true) {
+      final result = await db.transaction(() => read(lookup));
+      if (result != null) return result;
+      for (final entry in pending) {
+        ready[entry.card.id] = (
+          entry,
+          await _readListInput(entry, _archiveListIdentity),
+        );
+      }
+      pending.clear();
+    }
+  }
+
+  static _ArchiveListIdentity _archiveListIdentity(_ArchiveListInput entry) {
+    final row = _archiveRowsForList(entry);
+    return (
+      row: row,
+      cu: storedCuFingerprints(row.card?.sessionDataJson),
+      imported: tuReaderCardFingerprints(row.cardExtensions),
+    );
+  }
+
+  static ArchiveRows _archiveRowsForList(_ArchiveListInput entry) {
     final indexedCard = entry.card;
     final indexedBatches = entry.batches;
     final payload = entry.payload;
@@ -991,6 +1053,12 @@ typedef _ArchiveListInput = ({
   String? payload,
   int? dirty,
   List<CardReadBatch> batches,
+});
+
+typedef _ArchiveListIdentity = ({
+  ArchiveRows row,
+  Set<String> cu,
+  Set<String> imported,
 });
 
 // Compare before decoding the document or projecting trips. Raw payload

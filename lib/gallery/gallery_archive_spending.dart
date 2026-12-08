@@ -36,6 +36,13 @@ class GalleryArchiveSpendingCache {
                   ...?(trip['repeatedTransactionSources']
                       as Set<(String, String)>?),
               },
+        independentTuFares:
+            ledger.any((trip) => trip.containsKey('independentTuFares'))
+            ? [
+                for (final trip in ledger)
+                  ...?(trip['independentTuFares'] as List<ArchiveJourneyFare>?),
+              ]
+            : null,
         mergedTuReaderIndexes: {
           for (final trip in ledger)
             ...?(trip['mergedTuReaderIndexes'] as List<int>?),
@@ -58,6 +65,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),
   Set<int> mergedTuReaderIndexes = const {},
   Set<(String, String)>? repeatedTransactionSources,
+  List<ArchiveJourneyFare>? independentTuFares,
 }) {
   final currencies = <(String, int)>{};
   final entries = <GallerySpendingEntry>[];
@@ -92,6 +100,43 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     );
   }
 
+  final needsFares =
+      independentTuFares == null &&
+      history.records.any(
+        (record) =>
+            record.kind == ArchiveRecordKind.process &&
+                record.fields['typeCode'] is int ||
+            (record.kind == ArchiveRecordKind.rail ||
+                    record.kind == ArchiveRecordKind.bus) &&
+                record.fields['exitTime'] is int,
+      );
+  if (needsFares ||
+      (repeatedTransactionSources == null && history.batches.length > 1)) {
+    final projection = presentArchiveTrips(
+      history.records,
+      batches: history.batches,
+      cardType: history.card?.cardType,
+    );
+    repeatedTransactionSources ??= {
+      for (final journey in projection.journeys)
+        ...projection.repeatedTransactionSources(journey),
+    };
+    independentTuFares ??= projection
+        .independentFares(history.records)
+        .values
+        .expand((fares) => fares)
+        .toList();
+  }
+  for (final fare in independentTuFares ?? const <ArchiveJourneyFare>[]) {
+    addDebit(
+      fare.amount,
+      fare.currency,
+      fare.digits,
+      fare.time?.toIso8601String(),
+      fare.facility ? 'facility' : _spendingKind(fare.mode),
+      fare.title,
+    );
+  }
   for (final record in _spendingTransactions(
     history,
     repeatedTransactionSources,
@@ -110,36 +155,11 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     }
     final facility = archiveTransactionFacility(record);
     if (fields['isEntry'] == true && facility == null) continue;
-    final times = fields['capturedTimes'];
-    final capturedTime = times is Map ? times['time'] : null;
-    final civil = capturedTime is Map ? capturedTime['civil'] : null;
-    final timestamp = fields['time'];
-    final offset = record.context.timeZoneOffsetMinutes;
-    final String? displayTime;
-    if (civil is String &&
-        RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$').hasMatch(civil)) {
-      displayTime = civil;
-    } else if (timestamp is int &&
-        timestamp != 0 &&
-        offset != null &&
-        offset.abs() <= 1440 &&
-        timestamp >= -8640000000000000 + 86400000 &&
-        timestamp <= 8640000000000000 - 86400000) {
-      final time = DateTime.fromMillisecondsSinceEpoch(
-        timestamp + offset * 60000,
-        isUtc: true,
-      );
-      displayTime = time.year > 0 && time.year <= 9999
-          ? time.toIso8601String()
-          : null;
-    } else {
-      displayTime = null;
-    }
     addDebit(
       amount,
       code,
       digits,
-      displayTime,
+      archiveTransactionCivilTime(record)?.toIso8601String(),
       facility != null ? 'facility' : _spendingKind(_archiveDebitMode(record)),
       facility?.nameLabel ??
           (fields['stationLabel'] is String
@@ -385,17 +405,6 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
   ArchiveHistoryResult history,
   Set<(String, String)>? repeated,
 ) sync* {
-  if (repeated == null && history.batches.length > 1) {
-    final projection = presentArchiveTrips(
-      history.records,
-      batches: history.batches,
-      cardType: history.card?.cardType,
-    );
-    repeated = {
-      for (final journey in projection.journeys)
-        ...projection.repeatedTransactionSources(journey),
-    };
-  }
   for (final record in history.records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
     if (record.sources.isEmpty) {

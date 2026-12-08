@@ -32,6 +32,19 @@ const archiveTripSourceLabels = {
 TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
     _ArchiveEvent(record).mode;
 
+/// Calendar coordinate used by archived wallet debits and journey endpoints.
+/// A zero legacy timestamp alone does not establish a transaction date.
+DateTime? archiveTransactionCivilTime(ArchiveHistoryRecord record) {
+  final fields = record.fields;
+  final captured = fields['capturedTimes'];
+  final clock = captured is Map ? captured['time'] : null;
+  if (fields['time'] == 0 && !(clock is Map && clock['civil'] is String)) {
+    return null;
+  }
+  final time = _archiveClock(fields, 'time', record.context).time;
+  return time != null && time.year >= 1 && time.year <= 9999 ? time : null;
+}
+
 /// Shared by saved journey cards and the spending summary, including legacy
 /// snapshots that retain a numeric bus label without the matched cycle.
 TuTransitFacility? archiveTransactionFacility(ArchiveHistoryRecord record) {
@@ -54,6 +67,18 @@ TuTransitFacility? archiveTransactionFacility(ArchiveHistoryRecord record) {
   );
 }
 
+/// A charge captured independently of a wallet transaction.
+typedef ArchiveJourneyFare = ({
+  int amount,
+  String currency,
+  int digits,
+  DateTime? time,
+  TripModeFilter mode,
+  String title,
+  bool facility,
+  List<ArchiveRecordSource> sources,
+});
+
 /// Saved-history projection plus the visible record counts. Captured display
 /// links merge individual 1E/1A sides into 0x18. Independent 1E/1A payloads remain
 /// available for evidence-backed journey folding; raw history stays untouched.
@@ -65,6 +90,8 @@ class ArchiveTripProjection {
     required this.mergedRecordCount,
     this.journeys = const [],
     this._observations = const {},
+    this._fareEvidence = const {},
+    this._walletFareSources = const {},
   });
 
   final List<TripCardPresentation<ArchiveRecordKind>> entries;
@@ -73,6 +100,146 @@ class ArchiveTripProjection {
   final int mergedRecordCount;
   final List<ArchiveJourney> journeys;
   final Map<ArchiveJourneyEntry, ArchiveTransactionObservation> _observations;
+  final Map<
+    ArchiveJourneyEntry,
+    (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
+  >
+  _fareEvidence;
+  final Set<(String, String)> _walletFareSources;
+
+  Map<ArchiveJourney, List<ArchiveJourneyFare>> independentFares(
+    List<ArchiveHistoryRecord> records,
+  ) {
+    final covered = {..._walletFareSources};
+    final candidates = [
+      for (final journey in journeys)
+        for (final fare in _journeyFares(journey, covered)) (journey, fare),
+    ];
+    final result = <ArchiveJourney, List<ArchiveJourneyFare>>{};
+    if (candidates.isEmpty) return result;
+    // The archive already groups exact repeated records. Preserve two identical
+    // slots in one capture by aligning each occurrence separately across reads.
+    final occurrence = <(String, String), (ArchiveHistoryRecord, int)>{};
+    for (final record in records) {
+      if (record.sources.length < 2 ||
+          record.kind == ArchiveRecordKind.transaction) {
+        continue;
+      }
+      final byBatch = <String, int>{};
+      for (final source in record.sources) {
+        final ordinal = byBatch.update(
+          source.batchId,
+          (n) => n + 1,
+          ifAbsent: () => 1,
+        );
+        occurrence[(source.batchId, source.path)] = (record, ordinal);
+      }
+    }
+    final keys = [
+      for (final (_, fare) in candidates)
+        {
+          for (final source in fare.sources)
+            ?occurrence[(source.batchId, source.path)],
+        },
+    ];
+    final byOccurrence = <(ArchiveHistoryRecord, int), List<int>>{};
+    for (final (i, facts) in keys.indexed) {
+      for (final fact in facts) {
+        (byOccurrence[fact] ??= []).add(i);
+      }
+    }
+    final paid = {for (final source in covered) ?occurrence[source]};
+    final visited = <int>{};
+    for (final (i, (journey, fare)) in candidates.indexed) {
+      if (!visited.add(i)) continue;
+      // Different captures may retain different aliases of the same charge.
+      final group = [i];
+      var wallet = false;
+      for (var n = 0; n < group.length; n++) {
+        for (final fact in keys[group[n]]) {
+          wallet |= paid.contains(fact);
+          group.addAll(
+            (byOccurrence.remove(fact) ?? const <int>[]).where(visited.add),
+          );
+        }
+      }
+      if (!wallet) (result[journey] ??= []).add(fare);
+    }
+    return result;
+  }
+
+  /// A merged operation can retain its wallet, cycle and application
+  /// observations, plus rereads. A wallet operation is counted by the wallet
+  /// ledger. For other operations, use the captured monetary fields once.
+  List<ArchiveJourneyFare> _journeyFares(
+    ArchiveJourney journey,
+    Set<(String, String)> covered,
+  ) {
+    final fares = <ArchiveJourneyFare>[];
+    final evidence = [
+      for (final event in journey.events) ?_fareEvidence[event.payload],
+    ];
+    for (final role in evidence.map((item) => item.$2.role).toSet()) {
+      if (role == JourneyEventRole.entry) continue;
+      final operation = evidence.where((item) => item.$2.role == role);
+      if (operation.any(
+        (item) => item.$1.kind == ArchiveRecordKind.transaction,
+      )) {
+        for (final (record, _) in operation) {
+          if (record.kind != ArchiveRecordKind.transaction) {
+            covered.addAll(record.sources.map((s) => (s.batchId, s.path)));
+          }
+        }
+        continue;
+      }
+      ArchiveJourneyFare? fare;
+      var conflict = false;
+      final sources = <ArchiveRecordSource>[];
+      for (final (record, event) in operation) {
+        if (!event.payload.isConsume) continue;
+        final fields = record.fields;
+        final amount = switch (record.kind) {
+          ArchiveRecordKind.process =>
+            verifiedArchivedCycleMoney(fields, record.context)?.amountFen ??
+                fields['amountFen'],
+          ArchiveRecordKind.rail when role == JourneyEventRole.exit =>
+            fields['exitAmountFen'],
+          ArchiveRecordKind.bus
+              when role == JourneyEventRole.exit ||
+                  role == JourneyEventRole.single =>
+            fields['amountFen'],
+          _ => null,
+        };
+        final currency = record.context.currencyCode;
+        final digits = record.context.minorUnitDigits;
+        if (amount is! int || amount <= 0 || currency == null || digits == null) {
+          continue;
+        }
+        sources.addAll(record.sources);
+        if (fare != null) {
+          if (fare.amount != amount ||
+              fare.currency != currency ||
+              fare.digits != digits) {
+            conflict = true;
+          }
+          continue;
+        }
+        final facility = event.payload.facility;
+        fare = (
+          amount: amount,
+          currency: currency,
+          digits: digits,
+          time: event.endpoint.time,
+          mode: event.mode,
+          title: facility?.nameLabel ?? event.endpoint.station ?? '消费',
+          facility: facility != null,
+          sources: sources,
+        );
+      }
+      if (!conflict && fare != null) fares.add(fare);
+    }
+    return fares;
+  }
 
   /// Within an already merged journey, an entry and exit are still separate
   /// operations. Count a repeat only for the same captured transaction facts
@@ -119,12 +286,23 @@ ArchiveTripProjection presentArchiveTrips(
   final transactionObservations =
       <ArchiveJourneyEntry, ArchiveTransactionObservation>{};
   final captures = <ArchiveJourney>[];
+  final fareEvidence =
+      <
+        ArchiveJourneyEntry,
+        (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
+      >{};
+  final walletFareSources = <(String, String)>{};
   for (final batch in batches) {
     final projection = _presentArchiveRecords(
       ArchiveHistory.projectRecords([batch], preserveOccurrences: true),
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
+      onWalletFare: (record) {
+        for (final source in record.sources) {
+          walletFareSources.add((source.batchId, source.path));
+        }
+      },
       onEvent: (entry, sources) {
         if (entry.source == ArchiveRecordKind.transaction) {
           final observation = archiveTransactionObservation(
@@ -144,6 +322,7 @@ ArchiveTripProjection presentArchiveTrips(
       },
     );
     captures.addAll(projection.journeys);
+    fareEvidence.addAll(projection._fareEvidence);
   }
   return ArchiveTripProjection(
     entries: aggregate.entries,
@@ -151,6 +330,8 @@ ArchiveTripProjection presentArchiveTrips(
     processRecordCount: aggregate.processRecordCount,
     mergedRecordCount: aggregate.mergedRecordCount,
     observations: transactionObservations,
+    fareEvidence: fareEvidence,
+    walletFareSources: walletFareSources,
     journeys: mergeArchiveJourneys(
       captures,
       keys,
@@ -165,6 +346,7 @@ ArchiveTripProjection _presentArchiveRecords(
   required bool includeShanghaiOverdraft,
   required String? cardType,
   void Function(ArchiveJourneyEntry, List<_ArchiveEvent>)? onEvent,
+  void Function(ArchiveHistoryRecord)? onWalletFare,
 }) {
   final transactionProcesses = _archiveTransactionProcessLinks(records);
   _ArchiveEvent eventFor(ArchiveHistoryRecord record, {String? side}) {
@@ -200,7 +382,8 @@ ArchiveTripProjection _presentArchiveRecords(
   }
 
   // 保存时生成的关联按来源批次消费；不跨批次重新按 POS 配对。
-  final links = <String, List<(String, int?, bool)>>{};
+  final links = <String, List<(String, int?, ArchiveHistoryRecord)>>{};
+  final fallbackCycles = <ArchiveHistoryRecord, _ArchiveEvent>{};
   for (final record in records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
     final appType = eventFor(record).railAppTypeCode;
@@ -208,24 +391,24 @@ ArchiveTripProjection _presentArchiveRecords(
       final keys = links.putIfAbsent(source.batchId, () => []);
       for (final field in ['displayProcessKey', 'displayApplicationKey']) {
         final key = record.fields[field];
-        if (key is String) keys.add((key, appType, record.isTunionRecharge));
+        if (key is String) keys.add((key, appType, record));
       }
       if (record.fields['displayProcessKey'] == null) {
         final matched = record.fields['matchedProcess'];
         if (matched is Map<String, dynamic>) {
           final process = _processFromFields(matched);
           if (process != null) {
-            keys.add((
-              cycleDisplayKey(process),
-              appType,
-              record.isTunionRecharge,
-            ));
+            keys.add((cycleDisplayKey(process), appType, record));
           }
         }
       }
     }
   }
-  bool consume(ArchiveHistoryRecord record, String key) {
+  bool consume(
+    ArchiveHistoryRecord record,
+    String key, {
+    bool fareSide = false,
+  }) {
     final batches = record.sources.map((s) => s.batchId).toSet();
     // An intercity 1A alias may already be folded into this 1E operation.
     // Only an exact, unique transaction witness can also hide the 1E side.
@@ -242,16 +425,22 @@ ArchiveTripProjection _presentArchiveRecords(
       return false;
     }
     final appType = eventFor(record).railAppTypeCode;
-    bool matches((String, int?, bool) link) =>
+    bool matches((String, int?, ArchiveHistoryRecord) link) =>
         link.$1 == key &&
-        link.$3 == record.isTunionRecharge &&
+        link.$3.isTunionRecharge == record.isTunionRecharge &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||
         !batches.every((b) => links[b]?.any(matches) == true)) {
       return false;
     }
     for (final batch in batches) {
-      links[batch]!.removeAt(links[batch]!.indexWhere(matches));
+      final keys = links[batch]!;
+      final wallet = keys.removeAt(keys.indexWhere(matches)).$3;
+      if (fareSide && _useIndependentCycleFare(wallet, record)) {
+        fallbackCycles[wallet] = eventFor(record);
+      } else if (fareSide) {
+        onWalletFare?.call(record);
+      }
     }
     return true;
   }
@@ -264,7 +453,8 @@ ArchiveTripProjection _presentArchiveRecords(
   for (final record in records) {
     if (record.kind == ArchiveRecordKind.process) {
       final process = _processFromFields(record.fields);
-      if (process != null && consume(record, cycleDisplayKey(process))) {
+      if (process != null &&
+          consume(record, cycleDisplayKey(process), fareSide: true)) {
         mergedRecordCount++;
         continue;
       }
@@ -284,13 +474,17 @@ ArchiveTripProjection _presentArchiveRecords(
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
-        final visible = sides
-            .where(
-              (side) =>
-                  !intercityAliases.contains((record, side)) &&
-                  !consume(record, _archiveApplicationKey(record, side)),
-            )
-            .toList();
+        final visible = sides.where((side) {
+          if (intercityAliases.contains((record, side))) return false;
+          if (!consume(
+            record,
+            _archiveApplicationKey(record, side),
+            fareSide: side == 'exit',
+          )) {
+            return true;
+          }
+          return false;
+        }).toList();
         if (visible.isEmpty) {
           processRecordCount--;
           mergedRecordCount++;
@@ -321,6 +515,11 @@ ArchiveTripProjection _presentArchiveRecords(
     });
   }
   final entries = <ArchiveJourneyEntry>[];
+  final fareEvidence =
+      <
+        ArchiveJourneyEntry,
+        (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
+      >{};
   for (final (_, event) in indexed) {
     final entry = event.present(
       onDiagnostics,
@@ -328,6 +527,10 @@ ArchiveTripProjection _presentArchiveRecords(
       processPositions: processPositions[event.record] ?? const {},
     );
     entries.add(entry);
+    final fallback = fallbackCycles[event.record];
+    fareEvidence[entry] = fallback == null
+        ? (event.record, entry.journeyEvent!)
+        : (fallback.record, fallback.journeyEvent(fallback.info));
     if (onEvent != null) {
       final witnesses = <_ArchiveEvent>[event];
       final operation = entry.journeyEvent!;
@@ -360,6 +563,7 @@ ArchiveTripProjection _presentArchiveRecords(
   }
   return ArchiveTripProjection(
     entries: entries,
+    fareEvidence: fareEvidence,
     journeys: projectJourneys([
       for (final entry in entries) entry.journeyEvent!.withPayload(entry),
     ]),
@@ -484,6 +688,43 @@ TUnionTripRecord? _processFromFields(
     acquirerId: _text(fields['acquirerId']),
     rawHex: _text(fields['rawHex']),
   );
+}
+
+/// A display link may hide a real debited cycle behind a wallet row that
+/// has lost its currency or transaction type. Take the cycle's own facts only
+/// when the wallet actually retained that same process and agrees on the fare.
+bool _useIndependentCycleFare(
+  ArchiveHistoryRecord wallet,
+  ArchiveHistoryRecord cycle,
+) {
+  if (cycle.kind != ArchiveRecordKind.process ||
+      wallet.isTunionRecharge ||
+      wallet.fields['isEntry'] == true) {
+    return false;
+  }
+  final currency = wallet.context.currencyCode;
+  final unknownCurrency = currency == null || currency == 'XXX';
+  if (!unknownCurrency && wallet.fields['consume'] == true) return false;
+  final match = wallet.fields['matchedProcess'];
+  if (match is! Map<String, dynamic>) return false;
+  final retained = _processFromFields(match);
+  final captured = _processFromFields(cycle.fields);
+  return retained != null &&
+      captured != null &&
+      captured.isConsume &&
+      captured.amountFen > 0 &&
+      captured.amountFen == wallet.fields['amountFen'] &&
+      cycle.context.currencyCode != null &&
+      (unknownCurrency || currency == cycle.context.currencyCode) &&
+      cycle.context.minorUnitDigits != null &&
+      (wallet.context.minorUnitDigits == null ||
+          wallet.context.minorUnitDigits == cycle.context.minorUnitDigits) &&
+      retained.rawHex == captured.rawHex &&
+      retained.cityCode == captured.cityCode &&
+      retained.acquirerId == captured.acquirerId &&
+      retained.appTypeCode == captured.appTypeCode &&
+      retained.balanceFen == captured.balanceFen &&
+      cycleDisplayKey(retained) == cycleDisplayKey(captured);
 }
 
 String? _text(Object? value) =>
@@ -1428,7 +1669,6 @@ _ArchiveClock _archiveClock(
   ArchiveContext context,
 ) {
   final epoch = fields[key];
-  if (epoch is! int) return (time: null, text: null, scope: null);
   final captured = fields['capturedTimes'];
   final representation = captured is Map ? captured[key] : null;
   final civil = representation is Map ? representation['civil'] : null;
@@ -1488,6 +1728,7 @@ _ArchiveClock _archiveClock(
     }
     return (time: null, text: civil, scope: null);
   }
+  if (epoch is! int) return (time: null, text: null, scope: null);
   final offset = context.timeZoneOffsetMinutes;
   if (epoch < -8640000000000000 ||
       epoch > 8640000000000000 ||

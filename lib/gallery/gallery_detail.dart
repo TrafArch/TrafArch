@@ -1022,7 +1022,6 @@ class _DetailCardLayout {
 /// (spec 2.2 §13–14, user mock); there is no separate compact capsule.
 class _GalleryDetailFace extends StatelessWidget {
   const _GalleryDetailFace({
-    super.key,
     required this.card,
     required this.balance,
     required this.layout,

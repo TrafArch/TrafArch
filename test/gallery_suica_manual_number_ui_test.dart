@@ -16,6 +16,7 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_async.dart';
 import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
@@ -51,10 +52,14 @@ void main() {
     final firstApp = await _mount(tester, database);
     final repository = firstApp.cardRepository;
     await tester.tap(find.widgetWithText(TextButton, '开始读取'));
-    await _waitFor(tester, () => !firstApp.scanning, 'NFC read did not finish');
+    await pumpUntilGalleryReady(
+      tester,
+      () => !firstApp.scanning,
+      'NFC read did not finish',
+    );
     expect(firstApp.hasCompletedRead, isTrue, reason: '${firstApp.error}');
     expect(firstApp.pendingCardSave, isNull);
-    await _waitFor(
+    await pumpUntilGalleryReady(
       tester,
       () => find.text('已自动保存').evaluate().isNotEmpty,
       'the home result did not receive the saved archive projection',
@@ -253,7 +258,7 @@ Future<AppDependencies> _mount(
   });
   expect(app.autoSaveEnabled, isTrue);
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
-  await _waitFor(
+  await pumpUntilGalleryReady(
     tester,
     () => find.byKey(const ValueKey('nav-cards')).evaluate().isNotEmpty,
     'Gallery did not mount',
@@ -286,22 +291,6 @@ Future<ArchiveRows> _archiveRows(
   () => repository.getArchiveRows(card.id),
 );
 
-Future<void> _waitFor(
-  WidgetTester tester,
-  bool Function() ready,
-  String reason,
-) async {
-  const step = Duration(milliseconds: 20);
-  await tester.pump();
-  // Give real async work a turn and advance the widget clock separately. In
-  // particular, do not pumpAndSettle while the NFC progress UI can keep ticking.
-  for (var attempt = 0; attempt < 100 && !ready(); attempt++) {
-    await tester.runAsync(() => Future<void>.delayed(step));
-    await tester.pump(step);
-  }
-  expect(ready(), isTrue, reason: reason);
-}
-
 Future<void> _unmount(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());
   await tester.pump();
@@ -315,7 +304,7 @@ Future<void> _navigateWallet(
   Iterable<SavedCard> cards,
 ) async {
   await tester.tap(find.byKey(const ValueKey('nav-cards')));
-  await _waitFor(
+  await pumpUntilGalleryReady(
     tester,
     () => cards.any((card) => _walletCard(card).evaluate().isNotEmpty),
     'the wallet did not receive its archive projection',
@@ -334,6 +323,11 @@ Future<void> _openInformation(WidgetTester tester, SavedCard card) async {
     await tester.pumpAndSettle();
   }
   await tester.tap(walletCard);
+  await pumpUntilGalleryReady(
+    tester,
+    () => find.text('卡片信息').evaluate().isNotEmpty,
+    '卡片详情应显示卡片信息选项卡',
+  );
   await tester.pumpAndSettle();
   await tester.tap(find.text('卡片信息'));
   await tester.pumpAndSettle();
@@ -348,7 +342,7 @@ Future<void> _openEditor(WidgetTester tester, String label) async {
 
 Future<void> _saveNumber(WidgetTester tester, String projectedNumber) async {
   await tester.tap(find.widgetWithText(FilledButton, '保存'));
-  await _waitFor(
+  await pumpUntilGalleryReady(
     tester,
     () =>
         find.byType(AlertDialog).evaluate().isEmpty &&
