@@ -110,6 +110,8 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get danger => scheme.error;
   Color get dangerContainer => scheme.errorContainer;
   Color get onDangerContainer => scheme.onErrorContainer;
+  Color get dangerFill => GallerySemantic.error;
+  Color get onDangerFill => Colors.white;
   Color get ok =>
       success ??
       GalleryColorEngine.readable(GallerySemantic.success, _textSurface);

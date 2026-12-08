@@ -361,22 +361,33 @@ extension _GalleryComponents on _GalleryViewState {
     IconData? icon,
     bool primary = false,
     bool danger = false,
+    bool dangerFilled = false,
   }) {
     final style = ButtonStyle(
       minimumSize: const WidgetStatePropertyAll(Size(0, 48)),
       padding: const WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),
-      backgroundColor: WidgetStatePropertyAll(primary ? t.action : t.surface),
+      backgroundColor: WidgetStatePropertyAll(
+        dangerFilled
+            ? t.dangerFill
+            : primary
+            ? t.action
+            : t.surface,
+      ),
       foregroundColor: WidgetStatePropertyAll(
-        danger
+        dangerFilled
+            ? t.onDangerFill
+            : danger
             ? t.danger
             : primary
             ? t.onAction
             : t.onTone,
       ),
       side: WidgetStatePropertyAll(
-        BorderSide(color: primary ? Colors.transparent : t.outline),
+        BorderSide(
+          color: primary || dangerFilled ? Colors.transparent : t.outline,
+        ),
       ),
       shape: const WidgetStatePropertyAll(GalleryGeometry.buttonShape),
       textStyle: const WidgetStatePropertyAll(GalleryTypography.button),

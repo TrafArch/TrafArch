@@ -341,6 +341,29 @@ void main() {
       expect(find.text('MIT'), findsOneWidget);
       expect(find.text('许可证原文链接'), findsOneWidget);
 
+      final handle = find.byKey(const ValueKey('gallery-sheet-handle'));
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      for (var step = 1; step <= 3; step++) {
+        final elapsed = Duration(milliseconds: 100 * step);
+        await gesture.moveBy(const Offset(0, -75), timeStamp: elapsed);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final releasedAt = fraction();
+      expect(releasedAt, inExclusiveRange(.74, .9));
+      await gesture.up(timeStamp: const Duration(milliseconds: 450));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 65));
+      final settlingAt = fraction();
+      expect(settlingAt, inExclusiveRange(releasedAt, .9));
+      expect(settlingAt - releasedAt, greaterThan((.9 - releasedAt) / 4));
+      await tester.pumpAndSettle();
+      expect(fraction(), closeTo(.9, .01));
+
+      await tester.drag(handle, const Offset(0, 240));
+      await tester.pumpAndSettle();
+      expect(fraction(), closeTo(.57, .02));
+
       final scrollable = find.descendant(
         of: sheet,
         matching: find.byType(Scrollable),

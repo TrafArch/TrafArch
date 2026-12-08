@@ -359,7 +359,7 @@ void main() {
     await tester.tap(find.text('删除本卡'));
     await tester.pumpAndSettle();
     expect(c.selectedCard.saved, isTrue);
-    await tester.tap(find.text('确定'));
+    await tester.tap(find.text('删除卡片'));
     await tester.pumpAndSettle();
     expect(c.savedCards.map((card) => card.id), isNot(contains('shenzhen')));
     expect(find.text('撤回'), findsOneWidget);

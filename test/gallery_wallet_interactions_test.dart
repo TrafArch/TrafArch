@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 void main() {
   late GalleryController c;
@@ -204,9 +205,78 @@ void main() {
       expect(c.savedCards, hasLength(3));
       await reveal(tester, card.id);
       await tester.tap(find.byKey(ValueKey('wallet-delete-${card.id}')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      final dialog = find.byKey(
+        const ValueKey('gallery-confirmation-viewport'),
+      );
+      final openingSize = tester.getSize(dialog);
+      double visibleHeight() =>
+          tester.widget<ClipRect>(dialog).clipper!.getClip(openingSize).height;
+      final openingHeight = visibleHeight();
+      final dialogBody = tester.element(find.textContaining('将删除本卡'));
+      final previousRebuildHook = debugOnRebuildDirtyWidget;
+      var bodyRebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtBefore) {
+        previousRebuildHook?.call(element, builtBefore);
+        if (identical(element, dialogBody)) bodyRebuilds++;
+      };
+      try {
+        await tester.pump(const Duration(milliseconds: 70));
+        expect(visibleHeight(), greaterThan(openingHeight));
+      } finally {
+        debugOnRebuildDirtyWidget = previousRebuildHook;
+      }
+      expect(bodyRebuilds, 0);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('确定'));
+      final openSize = tester.getSize(dialog);
+      expect(openingSize, openSize);
+      expect(openingHeight, lessThan(openSize.height));
+      final deleteButton = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, '删除卡片'),
+      );
+      expect(
+        deleteButton.style!.backgroundColor!.resolve({}),
+        Theme.of(tester.element(find.text('删除卡片')))
+            .extension<GalleryTokens>()!
+            .dangerFill,
+      );
+      expect(
+        deleteButton.style!.foregroundColor!.resolve({}),
+        Theme.of(tester.element(find.text('删除卡片')))
+            .extension<GalleryTokens>()!
+            .onDangerFill,
+      );
+      await tester.tap(find.text('删除卡片'));
+      await tester.pump();
+      final departure = find.byKey(ValueKey('wallet-departure-${card.id}'));
+      final neighbor = tester.element(next);
+      var neighborRebuilds = 0;
+      debugOnRebuildDirtyWidget = (element, builtBefore) {
+        previousRebuildHook?.call(element, builtBefore);
+        if (identical(element, neighbor)) neighborRebuilds++;
+      };
+      try {
+        await tester.pump(const Duration(milliseconds: 55));
+        await tester.pump(const Duration(milliseconds: 55));
+      } finally {
+        debugOnRebuildDirtyWidget = previousRebuildHook;
+      }
+      expect(neighborRebuilds, 0);
+      expect(visibleHeight(), lessThan(openSize.height));
+      expect(
+        tester.getSize(departure).height,
+        inExclusiveRange(0, originalHeight),
+      );
+      final fade = tester.widget<FadeTransition>(
+        find
+            .descendant(of: departure, matching: find.byType(FadeTransition))
+            .first,
+      );
+      expect(fade.opacity.value, inExclusiveRange(0, 1));
+      expect(tester.getTopLeft(next).dy, lessThan(nextY));
       await tester.pumpAndSettle();
+      expect(departure, findsNothing);
       expect(c.savedCards, hasLength(2));
       expect(find.byKey(const ValueKey('gallery-feedback')), findsOneWidget);
       expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
@@ -243,7 +313,7 @@ void main() {
       await reveal(tester, 'shenzhen');
       await tester.tap(find.byKey(const ValueKey('wallet-delete-shenzhen')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('确定'));
+      await tester.tap(find.text('删除卡片'));
       await tester.pumpAndSettle();
       c.navigate(GalleryPage.trips);
       await tester.pumpAndSettle();
@@ -264,7 +334,7 @@ void main() {
         await reveal(tester, id);
         await tester.tap(find.byKey(ValueKey('wallet-delete-$id')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('确定'));
+        await tester.tap(find.text('删除卡片'));
         await tester.pumpAndSettle();
       }
       expect(c.savedCards.map((card) => card.id), ['octopus']);
@@ -342,7 +412,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('wallet-delete-shenzhen')));
       await tester.pumpAndSettle();
       expect(c.savedCards, hasLength(3));
-      await tester.tap(find.text('确定'));
+      await tester.tap(find.text('删除卡片'));
       await tester.pump();
       expect(c.savedCards, hasLength(2));
       expect(find.text('撤回'), findsOneWidget);

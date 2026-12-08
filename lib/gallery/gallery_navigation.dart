@@ -611,6 +611,8 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
     GalleryOverlay.mode,
   ].contains(configuration.entry.overlay);
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
+  bool get _confirmation =>
+      configuration.entry.overlay == GalleryOverlay.delete;
   @override
   bool get barrierDismissible => true;
   @override
@@ -652,6 +654,8 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       ? _GalleryMotion.menu
       : _sheet
       ? _GalleryMotion.sheet
+      : _confirmation
+      ? GalleryMotion.confirmationEnter
       : GalleryDialogMotion.enter;
   @override
   Duration get reverseTransitionDuration => configuration.reduceMotion
@@ -660,6 +664,8 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       ? _GalleryMotion.menuBack
       : _sheet
       ? _GalleryMotion.sheetBack
+      : _confirmation
+      ? GalleryMotion.confirmationExit
       : GalleryDialogMotion.exit;
   @override
   Widget buildPage(
@@ -691,6 +697,7 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       );
     }
     if (_menu) return content;
+    if (_confirmation) return content;
     return Opacity(
       opacity: value,
       child: Transform.scale(

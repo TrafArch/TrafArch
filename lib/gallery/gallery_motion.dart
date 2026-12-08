@@ -55,6 +55,17 @@ abstract final class GalleryMotion {
   /// 列表项插入／移除；沿用折叠的等值档位，语义与展开收起区分。
   static const insert = back;
   static const remove = normal;
+  static const removalCurve = accelerate;
+
+  /// The confirmation surface opens vertically and keeps its width stable.
+  static const confirmationEnter = expand;
+  static const confirmationExit = collapse;
+  static const confirmationClosedHeight = .72;
+
+  /// Project the release a short distance before choosing a sheet stop.
+  static const sheetSnapProjection = instant;
+  static const sheetSnap = back;
+  static const sheetSnapCurve = emphasized;
 
   /// 读卡示意：形变与失败徽标用项目补充值，循环进度是纯装饰。
   static const readMorph = readResult;

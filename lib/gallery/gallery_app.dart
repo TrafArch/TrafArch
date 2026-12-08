@@ -404,7 +404,8 @@ class _GalleryView extends StatefulWidget {
   State<_GalleryView> createState() => _GalleryViewState();
 }
 
-class _GalleryViewState extends State<_GalleryView> {
+class _GalleryViewState extends State<_GalleryView>
+    with TickerProviderStateMixin {
   GalleryController get c => widget.controller;
   GalleryTokens get t => Theme.of(context).extension<GalleryTokens>()!;
   GalleryRouteEntry get _entry => widget.entry;
@@ -445,6 +446,7 @@ class _GalleryViewState extends State<_GalleryView> {
   Widget? _cachedLayout;
   List<GalleryCard>? _previousWalletCards;
   String? _walletArrival;
+  final _walletDepartures = <String, _WalletDeparture>{};
   GallerySpendingSelection _spendingSelection =
       const GallerySpendingSelection.all();
   final _archiveSpending = GalleryArchiveSpendingCache();
@@ -459,8 +461,16 @@ class _GalleryViewState extends State<_GalleryView> {
 
   @override
   void dispose() {
+    _clearWalletDepartures();
     _knowledgeScroll.dispose();
     super.dispose();
+  }
+
+  void _finishWalletDeparture(_WalletDeparture departure) {
+    final id = departure.card.id;
+    if (!mounted || !identical(_walletDepartures[id], departure)) return;
+    setState(() => _walletDepartures.remove(id));
+    departure.dispose();
   }
 
   void _updateDetail(VoidCallback update) => setState(update);
@@ -680,6 +690,9 @@ class _GalleryViewState extends State<_GalleryView> {
     if (_generation != c.generation) {
       _generation = c.generation;
       _bucket = PageStorageBucket();
+      _previousWalletCards = null;
+      _walletArrival = null;
+      _clearWalletDepartures();
     }
     widget.anchors.scheduleMeasure();
     if (widget.visible &&

@@ -3,12 +3,13 @@ import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
+import '../features/reference_data/data/city_union_lookup_rules.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
+import '../features/trips/trip_filters.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
 import '../protocols/transit/local/local_card_models.dart'
     show ApduRecord, TripFile;
-import '../features/trips/trip_filters.dart';
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
 
@@ -139,7 +140,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       code,
       digits,
       displayTime,
-      facility != null ? 'facility' : _spendingKind(archiveRecordMode(record)),
+      facility != null ? 'facility' : _spendingKind(_archiveDebitMode(record)),
       facility?.nameLabel ??
           (fields['stationLabel'] is String
               ? fields['stationLabel'] as String
@@ -259,11 +260,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       'CNY',
       2,
       row['time'] as String?,
-      switch (row['record_type']) {
-        '公交' => 'bus',
-        '地铁' || '轨道' => 'rail',
-        _ => 'other',
-      },
+      _spendingKind(_tuReaderDebitMode(row)),
       (row['station'] ?? row['line'] ?? row['record_type'] ?? '消费') as String,
     );
   }
@@ -276,6 +273,46 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     selection: selection,
   );
 }
+
+TripModeFilter _archiveDebitMode(ArchiveHistoryRecord record) {
+  final mode = archiveRecordMode(record);
+  if (mode != TripModeFilter.other) return mode;
+  // Older captures can retain the matched application side without copying
+  // its application type into the wallet transaction.
+  final source = record.fields['displayApplicationKey'];
+  return switch (source is String ? source.split('|').first : null) {
+    '1A-bus-false' || '1A-bus-true' => TripModeFilter.bus,
+    '1A-rail-false' || '1A-rail-true' => TripModeFilter.rail,
+    _ => TripModeFilter.other,
+  };
+}
+
+TripModeFilter _tuReaderDebitMode(Map<String, dynamic> row) {
+  final type = _retainedDebitMode(row['record_type']);
+  if (type != TripModeFilter.other || row['tu_reader_protocol'] != 'CU') {
+    return type;
+  }
+  final terminal = row['tu_reader_terminal_hex'] ?? row['terminal'];
+  final identity = CityUnionLookupRules.identifyTerminal(
+    terminal is String ? terminal : null,
+  );
+  return switch (CityUnionLookupRules.presentation(identity?.carrier)?.$1) {
+    'bus' || 'custom_bus' || 'brt' => TripModeFilter.bus,
+    'metro' || 'rail' || 'maglev' || 'tram' => TripModeFilter.rail,
+    _ => TripModeFilter.other,
+  };
+}
+
+TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
+  '轨道交通 · 消费' || '地铁' || '轨道' || '轨道交通' => TripModeFilter.rail,
+  '公共汽电车 · 消费' ||
+  '快速公交（BRT） · 消费' ||
+  '公共汽电车' ||
+  'BRT' ||
+  '公交' ||
+  '公交车' => TripModeFilter.bus,
+  _ => TripModeFilter.other,
+};
 
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
@@ -314,11 +351,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       (operation != null && operation.contains('余额'))) {
     return null;
   }
-  final kind = switch (type) {
-    '轨道交通 · 消费' || '地铁' || '轨道交通' => 'rail',
-    '公共汽电车 · 消费' || '快速公交（BRT） · 消费' || '公交' => 'bus',
-    _ => 'other',
-  };
+  final kind = _spendingKind(_retainedDebitMode(type));
   final unit = row['amount_unit'];
   if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
   final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')

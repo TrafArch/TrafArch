@@ -249,7 +249,7 @@ void main() {
     (tester) async {
       c.openCard(c.cards.firstWhere((card) => card.id == 'suica'));
       await mount(tester);
-      final face = find.byKey(const ValueKey('card-face-suica'));
+      final face = find.byKey(const ValueKey('detail-card-face-suica'));
       final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
       // 记录较短也补足滚动距离，滚到底时卡面完整收为胶囊，内容随之上移。
       expect(scroll.position.maxScrollExtent, greaterThan(0));
