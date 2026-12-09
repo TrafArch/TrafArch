@@ -12,6 +12,41 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('公交旧零下车时间只在独立民用时钟确证时才作为扣款依据', () async {
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        buses: [
+          BusTransitRecord(
+            statusCode: 0,
+            entryTime: DateTime.utc(2026, 12, 9),
+            exitTime: epoch,
+            transactionAmountFen: 560,
+          ),
+          BusTransitRecord(
+            statusCode: 0,
+            exitTime: epoch,
+            transactionAmountFen: 200,
+          ),
+        ],
+      ).encode(),
+    ) as Map<String, dynamic>;
+    (data['buses'][0]['capturedTimes'] as Map).remove('exitTime');
+    final raw = jsonEncode(data);
+    final stored = await reimportArchiveFields(raw);
+    final unknown = stored.importedRecords.singleWhere(
+      (r) => r['amount_raw'] == '560',
+    );
+    expect(unknown['exit_time'], isNull);
+    expect(unknown['amount'], isNull);
+    final cropped = await reimportArchiveFields(
+      raw,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(projectGalleryArchiveSpending(cropped).total, 200);
+  });
+
   test('天府通旧目录与子钱包币种证据决定按字段回导的人民币金额', () async {
     Future<List<Map<String, dynamic>>> amounts(String system) async {
       final snapshot = CardSessionSnapshot(

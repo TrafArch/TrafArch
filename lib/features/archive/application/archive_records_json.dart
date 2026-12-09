@@ -180,12 +180,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
         result.add(_tuRow(card, record));
         continue;
       }
+      final original = _tuRow(card, record);
       final sides = <String>[
         for (final side in ['entry', 'exit'])
-          if (record.fields['${side}Time'] is int) side,
+          if (original['${side}_time'] != null &&
+              record.fields['${side}Time'] is int)
+            side,
       ];
       final remaining = sides.toSet();
-      final original = _tuRow(card, record);
       for (final side in sides) {
         final key = tunionDisplayKey(
           '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
@@ -486,6 +488,9 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
+  final exitTime = isRecharge
+      ? null
+      : _time(fields, 'exitTime', record.context);
   final bool? debit = switch (record.kind) {
     ArchiveRecordKind.transaction =>
       isRecharge
@@ -503,7 +508,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     ArchiveRecordKind.rail when fields['status'] == 1 => null,
     ArchiveRecordKind.rail when fields['status'] == 2 => true,
     ArchiveRecordKind.rail ||
-    ArchiveRecordKind.bus => fields['exitTime'] is int ? true : null,
+    ArchiveRecordKind.bus => exitTime != null ? true : null,
   };
   final amount = displayedAmount is int && debit != null
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
@@ -513,9 +518,6 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   final entryTime = isRecharge
       ? null
       : _time(fields, 'entryTime', record.context);
-  final exitTime = isRecharge
-      ? null
-      : _time(fields, 'exitTime', record.context);
   final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
