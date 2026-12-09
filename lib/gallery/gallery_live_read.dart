@@ -709,6 +709,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
     // The initial home projection can notify before the checkpoint is applied.
     if (!app.pendingRecoveryNavigation) {
+      app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
       app.recoveryTab = switch (navigation.mainPage) {
         GalleryPage.trips => 1,
         GalleryPage.cards => 2,
@@ -733,6 +734,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     _routesRestored = true;
     if (!app.pendingRecoveryNavigation) return;
     final route = app.pendingRecoveryRoute;
+    if (app.recoveryFilters['gallery:trips'] case [final source, final mode]) {
+      navigation.source = source;
+      navigation.mode = mode;
+    }
     app.pendingRecoveryNavigation = false;
     app.pendingRecoveryRoute = null;
     navigation.navigate(switch (app.recoveryTab) {

@@ -98,6 +98,9 @@ class _RecoveryMemory extends NoopMemoryPlatform {
   String? checkpoint;
 
   @override
+  Future<String?> readRecovery() async => checkpoint;
+
+  @override
   Future<void> clearRecovery() async => checkpoint = null;
 
   @override
@@ -838,6 +841,49 @@ void main() {
     await _settleIo(tester);
     expect(find.text('已放弃'), findsOneWidget);
     expect(find.text('保存卡片'), findsNothing);
+    await _unmount(tester);
+  });
+
+  testWidgets('行程来源和方式筛选随真实读取现场恢复', (tester) async {
+    _size(tester);
+    final memory = _RecoveryMemory();
+    AppDependencies create() {
+      final app = _Fixture(
+        _CardKind.tu,
+        memoryPlatform: memory,
+        autoSave: false,
+      ).app;
+      addTearDown(app.dispose);
+      return app;
+    }
+
+    final app = create();
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await _read(tester, '开始读取');
+    await _navigate(tester, 'trips');
+    final navigation = _liveAdapter(tester).controller;
+    final row = navigation.trips.first;
+    final source = (row['sources'] as List).first as String;
+    final mode = row['mode'] as String;
+    for (final (control, value) in [('source', source), ('mode', mode)]) {
+      await tester.tap(find.byKey(ValueKey('filter-$control')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(value).last);
+      await tester.pumpAndSettle();
+    }
+    expect((navigation.source, navigation.mode), (source, mode));
+    expect(await tester.runAsync(() => app.handleMemoryPressure(true)), isTrue);
+    await _unmount(tester);
+    final restarted = create();
+    await tester.runAsync(restarted.init);
+    await tester.pumpWidget(GalleryApp(liveApp: restarted));
+    await tester.pumpAndSettle();
+    final restored = _liveAdapter(tester).controller;
+    expect(restored.page, GalleryPage.trips);
+    expect((restored.source, restored.mode), (source, mode));
+    expect(restored.filteredTrips, isNotEmpty);
     await _unmount(tester);
   });
 
