@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
@@ -9,6 +12,66 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('旧快照的零时间戳保持日期未知，明确捕获的纪元日期可回导', () async {
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final clocks = <Map<String, dynamic>?>[
+      null,
+      {'civil': '   '},
+      {'civil': 'invalid'},
+      {'civil': '1970-02-30T00:00:00'},
+      {'civil': '1970-01-01T00:00:00+24:90'},
+      {'civil': '1970-01-01T00:00:00Z', 'isUtc': false},
+      {'civil': '1970-01-01T00:00:00Z', 'conversionOffsetMinutes': 480},
+      {'civil': '1970-01-01T01:00:00Z'},
+      {'civil': epoch.toIso8601String(), 'basis': 'utc'},
+      {'civil': '1969-12-31T19:00:00-05:00'},
+      {'civil': '1970-01-01T08:00:00', 'basis': 'parser-local-unverified'},
+    ];
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, _) in clocks.indexed)
+          TransitTrip(
+            sequence: sequence,
+            time: epoch,
+            terminalId: '000102030405',
+            amountFen: 200,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            typeName: '消费',
+          ),
+      ],
+    );
+    final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    for (final (i, clock) in clocks.indexed) {
+      final trip = data['trips'][i] as Map;
+      if (clock == null) {
+        trip.remove('capturedTimes');
+      } else {
+        trip['capturedTimes'] = {'time': clock};
+      }
+    }
+    final history = await reimportArchiveFields(jsonEncode(data));
+    final rows = history.importedRecords;
+    final undated = rows.where((row) => row['time'] == null);
+    expect(undated, hasLength(8));
+    expect(undated.every((row) => row['time_basis'] == 'unknown'), isTrue);
+    expect(
+      {
+        for (final row in rows.where((r) => r['time'] != null))
+          row['time']: row['time_basis'],
+      },
+      {
+        epoch.toIso8601String(): 'UTC+00:00',
+        '1969-12-31T19:00:00-05:00': 'UTC-05:00',
+        '1970-01-01T08:00:00': 'card_local_unverified',
+      },
+    );
+    final stats = projectGalleryArchiveSpending(history);
+    expect(stats.undatedCount, 8);
+    expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
+  });
+
   test('仅进站的轨道和公交应用记录不导出扣款，保留已完成票价', () async {
     final yesterday = DateTime.utc(2026, 10, 1);
     final today = DateTime.utc(2026, 10, 2);

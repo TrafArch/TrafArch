@@ -486,6 +486,13 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       : null;
   final knownSide = isRecharge ? null : _knownSide(record, process);
   final time = _time(fields, 'time', record.context);
+  final entryTime = isRecharge
+      ? null
+      : _time(fields, 'entryTime', record.context);
+  final exitTime = isRecharge
+      ? null
+      : _time(fields, 'exitTime', record.context);
+  final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
     'record_type': isRecharge
@@ -504,11 +511,11 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
         : record.kind == ArchiveRecordKind.process
         ? 'TU 0x1E'
         : 'TU 0x1A',
-    'time': time,
-    'time_basis': _timeBasis(fields, record.context),
+    'time': time?.text,
+    'time_basis': bases.singleOrNull ?? 'unknown',
     if (!isRecharge) ...{
-      'entry_time': _time(fields, 'entryTime', record.context),
-      'exit_time': _time(fields, 'exitTime', record.context),
+      'entry_time': entryTime?.text,
+      'exit_time': exitTime?.text,
       'entry_station': _text(fields['entryStationName']),
       'exit_station': _text(fields['exitStationName']),
       'entry_station_code': _identifier(
@@ -544,7 +551,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'terminal': _text(fields['terminalId']),
   };
   if (knownSide != null) {
-    row['${knownSide}_time'] ??= time;
+    row['${knownSide}_time'] ??= time?.text;
     row['${knownSide}_station'] ??= row['station'];
     row['${knownSide}_station_code'] ??= row['station_code'];
     row['${knownSide}_line'] ??= row['line'];
@@ -566,40 +573,76 @@ String? _knownSide(ArchiveHistoryRecord record, TUnionTripRecord? process) {
   };
 }
 
-String? _time(Map<String, dynamic> fields, String key, ArchiveContext context) {
-  final captured = fields['capturedTimes'];
-  final representation = captured is Map ? captured[key] : null;
-  final civil = representation is Map ? representation['civil'] : null;
-  if (civil is String &&
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$')
-          .hasMatch(civil)) {
-    return civil;
+typedef _ExportTime = ({String text, String basis});
+
+final _civilIso = RegExp(
+  r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?'
+  r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
+);
+
+_ExportTime? _capturedTime(Object? representation, Object? epoch) {
+  if (representation is! Map) return null;
+  final civil = representation['civil'];
+  if (civil is! String) return null;
+  final match = _civilIso.firstMatch(civil);
+  if (match == null) return null;
+  // DateTime.tryParse normalizes invalid dates such as February 30.
+  final wall = match[1]!;
+  final date = DateTime.tryParse('${wall}Z');
+  if (date == null || _civilText(date) != wall) return null;
+  final zone = match[2];
+  final utc =
+      representation['basis'] == 'utc' || representation['isUtc'] == true;
+  final local =
+      representation['basis'] == 'parser-local-unverified' ||
+      representation['isUtc'] == false;
+  if ((utc || zone == 'Z') && local) return null;
+  if (zone == null && !utc) {
+    return (text: civil, basis: 'card_local_unverified');
   }
+
+  final offset = zone == null || zone == 'Z' ? '+00:00' : zone;
+  if (utc && offset != '+00:00') return null;
+  final capturedOffset = representation['conversionOffsetMinutes'];
+  if (capturedOffset != null &&
+      (capturedOffset is! int || _offset(capturedOffset) != offset)) {
+    return null;
+  }
+  final text = zone == null ? '${civil}Z' : civil;
+  final instant = DateTime.tryParse(text);
+  if (instant == null ||
+      (epoch is int && instant.millisecondsSinceEpoch != epoch)) {
+    return null;
+  }
+  return (text: text, basis: 'UTC$offset');
+}
+
+_ExportTime? _time(
+  Map<String, dynamic> fields,
+  String key,
+  ArchiveContext context,
+) {
+  final captured = fields['capturedTimes'];
   final epoch = fields[key];
-  if (epoch is! int || epoch < -8640000000000000 || epoch > 8640000000000000) {
+  final clock = _capturedTime(captured is Map ? captured[key] : null, epoch);
+  if (clock != null) return clock;
+  if (epoch is! int ||
+      epoch == 0 ||
+      epoch < -8640000000000000 ||
+      epoch > 8640000000000000) {
     return null;
   }
   final utc = DateTime.fromMillisecondsSinceEpoch(epoch, isUtc: true);
   final offset = context.timeZoneOffsetMinutes;
-  if (offset == null) return utc.toIso8601String();
+  if (offset == null) {
+    return (text: utc.toIso8601String(), basis: 'stored_epoch_unverified');
+  }
   if (offset < -1440 || offset > 1440) return null;
   final shifted = epoch + offset * 60000;
   if (shifted < -8640000000000000 || shifted > 8640000000000000) return null;
   final local = DateTime.fromMillisecondsSinceEpoch(shifted, isUtc: true);
-  return '${_civilText(local)}${_offset(offset)}';
-}
-
-String _timeBasis(Map<String, dynamic> fields, ArchiveContext context) {
-  final captured = fields['capturedTimes'];
-  if (captured is Map &&
-      captured.values.any((v) => v is Map && v['civil'] is String)) {
-    return 'card_local_unverified';
-  }
-  if (!['time', 'entryTime', 'exitTime'].any((key) => fields[key] is int)) {
-    return 'unknown';
-  }
-  final offset = context.timeZoneOffsetMinutes;
-  return offset == null ? 'stored_epoch_unverified' : 'UTC${_offset(offset)}';
+  final suffix = _offset(offset);
+  return (text: '${_civilText(local)}$suffix', basis: 'UTC$suffix');
 }
 
 String _decimal(int value, int digits) {
