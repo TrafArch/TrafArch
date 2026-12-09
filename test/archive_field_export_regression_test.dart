@@ -12,6 +12,53 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('轨道进闸回导只呈现本次进站日期和站点', () async {
+    final current = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [
+        TransitRecord(
+          statusCode: 1,
+          entryTime: current,
+          entryStationId: '01',
+          entryStationName: '本次进站',
+          entryLineCode: 7,
+          exitTime: current.subtract(const Duration(days: 1)),
+          exitStationId: '02',
+          exitStationName: '上次出站',
+          exitLineCode: 9,
+          exitAmountFen: 900,
+        ),
+      ],
+      recordProvenance: const {
+        'rails[0]': {
+          'capturedDisplay': {
+            'exit': {'line': '旧线路', 'station': '上次出站'},
+          },
+        },
+      },
+    );
+    final history = await reimportArchiveFields(
+      snapshot.encode(),
+      fields: ArchiveExportField.values.toSet(),
+    );
+    final row = history.importedRecords.single;
+    expect(row['entry_time'], current.toIso8601String());
+    expect(row['entry_station'], '本次进站');
+    expect(row['entry_station_code'], '01');
+    expect(row['amount_raw'], '900');
+    for (final field in [
+      'exit_time',
+      'exit_station',
+      'exit_station_code',
+      'exit_line',
+      'exit_line_code',
+      'amount',
+    ]) {
+      expect(row[field], isNull, reason: field);
+    }
+  });
+
   test('公交旧零下车时间只在独立民用时钟确证时才作为扣款依据', () async {
     final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
     final data = jsonDecode(

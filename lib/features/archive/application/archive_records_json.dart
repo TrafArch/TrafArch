@@ -488,7 +488,9 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
-  final exitTime = isRecharge
+  final staleRailExit =
+      record.kind == ArchiveRecordKind.rail && fields['status'] == 1;
+  final exitTime = isRecharge || staleRailExit
       ? null
       : _time(fields, 'exitTime', record.context);
   final bool? debit = switch (record.kind) {
@@ -542,26 +544,18 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
-      'entry_station':
-          record.capturedDisplay('station', side: 'entry') ??
-          _text(fields['entryStationName']),
-      'exit_station':
-          record.capturedDisplay('station', side: 'exit') ??
-          _text(fields['exitStationName']),
-      'entry_station_code': _identifier(
-        fields['entryStationId'] ?? fields['entryStationCode'],
-      ),
-      'exit_station_code': _identifier(
-        fields['exitStationId'] ?? fields['exitStationCode'],
-      ),
-      'entry_line':
-          record.capturedDisplay('line', side: 'entry') ??
-          _text(fields['entryLineName']),
-      'exit_line':
-          record.capturedDisplay('line', side: 'exit') ??
-          _text(fields['exitLineName']),
-      'entry_line_code': _identifier(fields['entryLineCode']),
-      'exit_line_code': _identifier(fields['exitLineCode']),
+      for (final side in ['entry', if (!staleRailExit) 'exit']) ...{
+        '${side}_station':
+            record.capturedDisplay('station', side: side) ??
+            _text(fields['${side}StationName']),
+        '${side}_station_code': _identifier(
+          fields['${side}StationId'] ?? fields['${side}StationCode'],
+        ),
+        '${side}_line':
+            record.capturedDisplay('line', side: side) ??
+            _text(fields['${side}LineName']),
+        '${side}_line_code': _identifier(fields['${side}LineCode']),
+      },
       'station':
           record.capturedDisplay('station') ?? _text(fields['stationLabel']),
       'station_code':
@@ -588,7 +582,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'city': _text(fields['cityName']) ?? _text(fields['cityCode']),
     'terminal': _text(fields['terminalId']),
   };
-  if (knownSide != null) {
+  if (knownSide != null && !(knownSide == 'exit' && staleRailExit)) {
     row['${knownSide}_time'] ??= time?.text;
     row['${knownSide}_station'] ??= row['station'];
     row['${knownSide}_station_code'] ??= row['station_code'];
