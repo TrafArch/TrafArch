@@ -2081,6 +2081,40 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('卡包同一次会话返回后保留手动顺序和新增卡片', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repo = fixture.app.cardRepository;
+    CardArchiveDocument card(String id) => CardArchiveDocument(
+      card: SavedCard(
+        id: id,
+        cardFingerprint: id,
+        cardType: CardTypes.chinaTunion,
+        officialName: 'card-$id',
+        identificationSource: 'unknown',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      batches: [],
+      fieldObservationTimes: {},
+    );
+    await tester.runAsync(() => repo.importDocuments([card('a'), card('b')]));
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    List<String> ids() => [for (final card in c.savedCards) card.id];
+    expect(ids(), ['a', 'b']);
+    tester
+        .widget<SliverReorderableList>(find.byType(SliverReorderableList))
+        .onReorderItem!(0, 1);
+    await tester.pumpAndSettle();
+    expect(ids(), ['b', 'a']);
+    await _navigate(tester, 'home');
+    await tester.runAsync(() => repo.importDocuments([card('c')]));
+    await _navigate(tester, 'cards');
+    expect(ids().where((id) => id != 'c'), ['b', 'a']);
+    expect(ids(), contains('c'));
+    await _unmount(tester);
+  });
+
   testWidgets(
     'saved card information omits captured frame JSON and raw actions',
     (tester) async {

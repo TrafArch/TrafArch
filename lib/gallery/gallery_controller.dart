@@ -222,7 +222,26 @@ class GalleryController extends ChangeNotifier {
   GalleryCard get selectedCard =>
       cards.firstWhere((c) => c.id == selectedCardId, orElse: () => current);
 
-  List<GalleryCard> get savedCards => cards.where((c) => c.saved).toList();
+  List<String> _walletOrder = const [];
+
+  List<GalleryCard> get savedCards {
+    final saved = cards.where((c) => c.saved).toList();
+    if (_walletOrder.isEmpty) return saved;
+    final remaining = {for (final card in saved) card.id: card};
+    final ranked = [
+      for (final id in _walletOrder) ?remaining.remove(id),
+    ].iterator;
+    // New cards retain their positions in the live index. Previously arranged
+    // cards fill the other positions in the user's session order.
+    return [
+      for (final card in saved)
+        if (remaining.containsKey(card.id))
+          card
+        else
+          (ranked..moveNext()).current,
+    ];
+  }
+
   List<GalleryScene> get visibleScenes => data.scenes
       .where((scene) => scene.query['screen'] != 'footprints')
       .toList(growable: false);
@@ -403,6 +422,7 @@ class GalleryController extends ChangeNotifier {
     selectedLicense = null;
     licenseParagraphs.clear();
     _removedCards.clear();
+    _walletOrder = const [];
     sceneId = null;
     generation++;
   }
@@ -602,6 +622,13 @@ class GalleryController extends ChangeNotifier {
     }
     if (oldIndex == newIndex) return;
     ordered.insert(newIndex, ordered.removeAt(oldIndex));
+    if (live != null) {
+      update(
+        () => _walletOrder = [for (final card in ordered) card.id],
+        '调整卡包顺序',
+      );
+      return;
+    }
     final saved = ordered.iterator;
     update(() {
       cards = [
