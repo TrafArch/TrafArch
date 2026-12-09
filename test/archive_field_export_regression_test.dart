@@ -186,6 +186,34 @@ void main() {
       isFalse,
     );
   });
+  test('轨道已出站记录的本地钟与旧毫秒时间在默认字段回导后仍可比较', () async {
+    final start = DateTime.utc(2026, 10, 2);
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            entryTime: start,
+            exitTime: start.add(const Duration(minutes: 30)),
+            exitAmountFen: 300,
+          ),
+        ],
+      ).encode(),
+    );
+    data['rails'][0]['capturedTimes'] = {
+      'exitTime': {
+        'civil': '2026-10-02T08:30:00.000',
+        'basis': 'parser-local-unverified',
+        'conversionOffsetMinutes': 480,
+      },
+    };
+    final history = await reimportArchiveFields(jsonEncode(data));
+    final row = history.importedRecords.single;
+    expect(row['exit_time'], '2026-10-02T08:30:00.000+08:00');
+    expect(row['amount'], '-3.00');
+    expect(projectGalleryArchiveSpending(history).total, 300);
+  });
 
   test('轨道进闸回导只呈现本次进站日期和站点', () async {
     final current = DateTime.utc(2026, 10, 2, 8);

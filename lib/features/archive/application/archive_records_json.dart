@@ -500,7 +500,8 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   var exitTime = isRecharge || staleRailExit
       ? null
       : _time(fields, 'exitTime', record.context);
-  if (record.kind == ArchiveRecordKind.bus &&
+  if ((record.kind == ArchiveRecordKind.bus ||
+          record.kind == ArchiveRecordKind.rail) &&
       entryTime != null &&
       exitTime != null &&
       entryTime.basis != exitTime.basis) {
