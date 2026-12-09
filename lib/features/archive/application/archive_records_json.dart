@@ -44,7 +44,10 @@ String encodeArchiveRecords(
   final ordered = ArchiveExportField.values.where(fields.contains).toList();
   final selected = [
     for (final record in records)
-      {for (final field in ordered) field.key: record[field.key]},
+      {
+        for (final field in ordered)
+          if (record.containsKey(field.key)) field.key: record[field.key],
+      },
   ];
   // Validate field types before encoding; no fallback stringifies an object
   // that could carry private evidence through a selected, seemingly scalar key.
