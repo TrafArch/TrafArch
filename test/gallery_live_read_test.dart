@@ -1383,6 +1383,9 @@ void main() {
       final existing = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
       expect(existing.sessionDataJson, saved.sessionDataJson);
+      expect(find.text('已跳过'), findsOneWidget);
+      expect(find.text('保存卡片'), findsNothing);
+      expect(find.text('再次读取'), findsOneWidget);
 
       await _navigate(tester, 'trips');
       final controller = _liveAdapter(tester).controller;

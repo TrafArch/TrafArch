@@ -388,14 +388,13 @@ extension _GalleryOverlays on _GalleryViewState {
 
   Future<void> _requestLiveSave(_GalleryLiveRead live) async {
     if (_checkingLiveSave) return;
-    _checkingLiveSave = true;
     final pending = live.app.pendingCardSave;
     final recovery = live.app.recoveredCapture;
     final capture = recovery?.pending ?? pending;
+    if (capture == null || recovery?.canSave == false) return;
+    _checkingLiveSave = true;
     try {
-      final exists =
-          capture != null &&
-          await live.app.archiveCardExists(capture.fingerprint);
+      final exists = await live.app.archiveCardExists(capture.fingerprint);
       if (!mounted ||
           c.page != GalleryPage.home ||
           c.overlay != null ||

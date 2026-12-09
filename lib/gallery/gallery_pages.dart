@@ -16,11 +16,17 @@ extension _GalleryPages on _GalleryViewState {
     final live = _GalleryLiveScope.of(context);
     final card = c.current;
     final recovery = live?.app.recoveredCapture;
-    final saveBadge = switch (recovery?.saveDisposition) {
+    final disposition = recovery != null
+        ? recovery.saveDisposition
+        : live?.app.archive.saveDisposition;
+    final canSave = live == null ||
+        (recovery?.canSave ?? (live.app.pendingCardSave != null));
+    final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
       _ when !card.saved => '未保存',
       CaptureSaveDisposition.autoSaved => '已自动保存',
+      CaptureSaveDisposition.saved => '已保存',
       _ when recovery == null && c.autoSave => '已自动保存',
       _ => '已保存',
     };
@@ -124,7 +130,7 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ),
             )
-          else if (recovery != null && !recovery.canSave && !card.saved)
+          else if (!canSave && !card.saved)
             _button(
               '再次读取',
               readAction,
