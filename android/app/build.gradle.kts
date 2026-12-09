@@ -245,14 +245,14 @@ flutter {
 }
 
 dependencies {
-    // Match url_launcher_android's version; the application directly uses this API.
-    implementation("androidx.browser:browser:1.9.0")
+    // The application uses the Custom Tabs API directly.
+    implementation("androidx.browser:browser:1.10.0")
     testImplementation("junit:junit:4.13.2")
 
     // Import the Firebase BoM for production and gallery builds. The gallery
     // preview can opt out with -PgalleryAnalytics=false.
     if (!galleryBuild || galleryAnalyticsEnabled) {
-        implementation(platform("com.google.firebase:firebase-bom:35.0.0"))
+        implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
 
         // TODO: Add the dependencies for Firebase products you want to use
         // When using the BoM, don't specify versions in Firebase dependencies

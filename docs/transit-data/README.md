@@ -35,7 +35,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | Flutter SDK | `>=3.44.0` | [pubspec.lock](../../pubspec.lock) |
 | drift | `2.35.4` | [pubspec.lock](../../pubspec.lock) |
 | drift_flutter | `0.3.1` | [pubspec.lock](../../pubspec.lock) |
-| sqlite3 | `3.9.1` | [pubspec.lock](../../pubspec.lock) |
+| sqlite3 | `3.9.3` | [pubspec.lock](../../pubspec.lock) |
 | dynamic_color | `1.9.0` | [pubspec.lock](../../pubspec.lock) |
 | mobile_scanner | `7.5.0` | [pubspec.lock](../../pubspec.lock) |
 | Android Gradle Plugin | `9.4.0` | [android/settings.gradle.kts](../../android/settings.gradle.kts) |
