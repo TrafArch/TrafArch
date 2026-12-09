@@ -1,0 +1,23 @@
+[Unit]
+Description=TrafArch GitHub and Feishu notifications for WeCom
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=trafarch-wecom
+StateDirectoryMode=0700
+LoadCredential=github.secret:/etc/trafarch-wecom/github.secret
+LoadCredential=survey.token:/etc/trafarch-wecom/survey.token
+LoadCredential=application.json:/etc/trafarch-wecom/application.json
+WorkingDirectory=/var/lib/trafarch-wecom
+ExecStart=/usr/bin/python3 -B /opt/trafarch/wecom/service.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
