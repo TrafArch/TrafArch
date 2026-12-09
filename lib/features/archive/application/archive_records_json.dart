@@ -138,16 +138,20 @@ List<Map<String, dynamic>> projectArchiveRecords(
   for (final history in histories) {
     final card = history.card;
     if (card == null) continue;
-    final transactions = <ArchiveHistoryRecord, _TransactionRow>{};
+    final transactions = <ArchiveHistoryRecord, List<_TransactionRow>>{
+      for (final record in history.records)
+        if (record.kind == ArchiveRecordKind.transaction)
+          record: [
+            for (final batches in _slotBatches(record.sources))
+              _TransactionRow(record, _tuRow(card, record), batches),
+          ],
+    };
+    final links = _SavedLinks(transactions.values.expand((rows) => rows));
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
-        transactions[record] = _TransactionRow(record, _tuRow(card, record));
-      }
-    }
-    final links = _SavedLinks(transactions.values);
-    for (final record in history.records) {
-      if (record.kind == ArchiveRecordKind.transaction) {
-        result.add(transactions[record]!.row);
+        result.addAll(
+          transactions[record]!.map((transaction) => transaction.row),
+        );
         continue;
       }
       if (record.kind == ArchiveRecordKind.process) {
@@ -249,7 +253,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
-      result.add({
+      final row = <String, dynamic>{
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
@@ -272,7 +276,13 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'currency': cny ? 'CNY' : null,
         'city': view.regionCode,
         'terminal': record.terminalHex,
-      });
+      };
+      result.add(row);
+      if (mirrored) {
+        for (final _ in _slotBatches(cu.sources[view] ?? const []).skip(1)) {
+          result.add(Map.of(row));
+        }
+      }
     }
     for (final record in history.localCardRecords) {
       if (record.cardType != 'localCardTrips' &&
@@ -722,8 +732,23 @@ void _copyMissing(
   }
 }
 
+// Each ordinal is one physical occurrence within a read. The same ordinal in
+// another batch is a reread and shares a row, with links scoped to its batches.
+List<List<String>> _slotBatches(List<ArchiveRecordSource> sources) {
+  final slots = <List<String>>[[]];
+  final counts = <String, int>{};
+  for (final source in sources) {
+    final index = counts[source.batchId] ?? 0;
+    if (index == slots.length) slots.add([]);
+    slots[index].add(source.batchId);
+    counts[source.batchId] = index + 1;
+  }
+  return slots;
+}
+
 class _TransactionRow {
-  _TransactionRow(this.record, this.row);
+  _TransactionRow(this.record, this.row, this.batches);
+  final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
   final linked = <String>{};
@@ -748,10 +773,7 @@ class _SavedLinks {
       if (fields['displayProcessKey'] == null && matched != null) {
         keys.add(cycleDisplayKey(matched));
       }
-      for (final batch
-          in transaction.record.sources
-              .map((source) => source.batchId)
-              .toSet()) {
+      for (final batch in transaction.batches) {
         final applicationKey = fields['displayApplicationKey'];
         if (!isRecharge && applicationKey is String) {
           _uniqueApplicationLinks.update(

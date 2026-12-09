@@ -19,6 +19,29 @@ import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('上海相同扣款按同批独立槽位计数，重读不会再增加金额', () async {
+    final batch = _batch('one', duplicateCu: true);
+    final data = jsonDecode(batch.decoded.rawJson) as Map<String, dynamic>;
+    final trips = data['trips'] as List;
+    trips.add(trips.first);
+    final older = jsonEncode(data);
+    data['captureAttemptId'] = 'next-read';
+    final history = await reimportArchiveFields(
+      jsonEncode(data),
+      previousSnapshots: [older],
+    );
+    final rows = history.importedRecords;
+    expect(
+      rows.where((r) => r['source'] == 'TU 0x18').map((r) => r['amount']),
+      ['-4.00', '-4.00'],
+    );
+    expect(
+      rows.where((r) => r['source'] == 'CU 0x18').map((r) => r['amount']),
+      [null, null],
+    );
+    expect(projectGalleryArchiveSpending(history).total, 800);
+  });
+
   test('字段回导保留上海镜像原始记录，一笔消费只计一次', () async {
     for (final matched in [true, false]) {
       final batch = _batch('one', mode: matched ? null : 'wrong-amount');
