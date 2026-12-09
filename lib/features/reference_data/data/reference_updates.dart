@@ -42,13 +42,19 @@ class ReferenceUpdates {
     return _OverlayBundle(builtin, files);
   }
 
-  Future<void> restore() async {
+  /// False when a stored activation could not be verified. Its files may be
+  /// needed again even if the built-in packages let this launch continue.
+  Future<bool> restore() async {
     final directory = await _directory();
+    var complete = true;
     for (final protocol in ['TU', 'CU']) {
       try {
         final record = File('${directory.path}/$protocol.json');
         if (!await record.exists()) continue;
-        if (await record.length() > 256 * 1024) continue;
+        if (await record.length() > 256 * 1024) {
+          complete = false;
+          continue;
+        }
         final update = ReferenceUpdate.fromJson(
           jsonDecode(await record.readAsString()) as Map<String, dynamic>,
         );
@@ -58,8 +64,10 @@ class ReferenceUpdates {
         active[protocol] = update;
       } catch (_) {
         // Corrupt or incompatible installed package: use built-in independently.
+        complete = false;
       }
     }
+    return complete;
   }
 
   Future<AssetBundle> stage(

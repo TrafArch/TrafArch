@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'reference_cache.dart';
+
 /// A published, validated package. The owning controller closes this handle.
 class ReferencePackage {
   ReferencePackage._(
@@ -40,6 +42,7 @@ class ReferencePackage {
     if (_closed) return;
     _closed = true;
     db.close();
+    ReferenceCache.release(path);
   }
 
   static Future<ReferencePackage> open(
@@ -69,7 +72,15 @@ class ReferencePackage {
         sha256.convert(bytes).toString() != hash) {
       throw FormatException('$protocol asset digest mismatch');
     }
-    return _install(protocol, spec, hash, bytes);
+    final support = await getApplicationSupportDirectory();
+    final installed = File(
+      '${support.path}/${ReferenceCache.packagesDirectory}/'
+      '${protocol.toLowerCase()}-$hash.sqlite',
+    );
+    return ReferenceCache.open(
+      installed,
+      () => _install(protocol, spec, hash, bytes, installed),
+    );
   }
 
   static Future<ReferencePackage> _install(
@@ -77,13 +88,10 @@ class ReferencePackage {
     Map spec,
     String hash,
     Uint8List bytes,
+    File installed,
   ) async {
-    final support = await getApplicationSupportDirectory();
-    final directory = Directory('${support.path}/trafarch_reference');
+    final directory = installed.parent;
     await directory.create(recursive: true);
-    final installed = File(
-      '${directory.path}/${protocol.toLowerCase()}-$hash.sqlite',
-    );
     if (!await installed.exists() ||
         sha256.convert(await installed.readAsBytes()).toString() != hash) {
       // Never replace the old mutable legacy database. A unique staging file
