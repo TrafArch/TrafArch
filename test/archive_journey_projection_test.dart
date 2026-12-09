@@ -13,6 +13,31 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_pa
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
 void main() {
+  test('公交旧下车早于本次上车时卡包保留上车但不计旧票价', () {
+    final start = DateTime.utc(2026, 10, 2, 10).millisecondsSinceEpoch;
+    final previousExit = DateTime.utc(2026, 10, 1, 18).millisecondsSinceEpoch;
+    for (final end in [previousExit, start, start + 60000]) {
+      final record = _record(ArchiveRecordKind.bus, {
+        'status': 0,
+        'entryTime': start,
+        'exitTime': end,
+        'amountFen': 560,
+      });
+      final projection = presentArchiveTrips([record]);
+      final fares = projection.independentFares([record]).values.expand(
+        (values) => values,
+      );
+      if (end < start) {
+        expect(fares, isEmpty);
+        expect(_events(projection.entries).single.role, JourneyEventRole.entry);
+        expect(projection.entries.single.info.amountText, isNull);
+        expect(record.fields['amountFen'], 560);
+      } else {
+        expect(fares.single.amount, 560);
+      }
+    }
+  });
+
   test('旧档案钱包充值不能沿陈旧关联隐藏同批次的公交乘车记录', () {
     final process = _reportedProcess(11);
     final recharge = _reportedTransaction(

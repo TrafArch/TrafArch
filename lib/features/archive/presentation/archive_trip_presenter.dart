@@ -492,11 +492,7 @@ ArchiveTripProjection _presentArchiveRecords(
     }
     if (record.kind == ArchiveRecordKind.rail ||
         record.kind == ArchiveRecordKind.bus) {
-      final sides = [
-        for (final side in ['entry', 'exit'])
-          // Amount/code defaults alone do not establish an entry/exit event.
-          if (record.fields['${side}Time'] is int) side,
-      ];
+      final sides = _archiveApplicationSides(record);
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
@@ -756,6 +752,21 @@ bool _useIndependentCycleFare(
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 
+List<String> _archiveApplicationSides(ArchiveHistoryRecord record) {
+  final entry = record.fields['entryTime'];
+  final exit = record.fields['exitTime'];
+  // A bus can retain the previous ride's exit and fare after the next boarding.
+  final staleExit =
+      record.kind == ArchiveRecordKind.bus &&
+      entry is int &&
+      exit is int &&
+      exit < entry;
+  return [
+    if (entry is int) 'entry',
+    if (exit is int && !staleExit) 'exit',
+  ];
+}
+
 String _archiveApplicationKey(ArchiveHistoryRecord record, String side) {
   final fields = record.fields;
   final time = fields['${side}Time'];
@@ -883,8 +894,7 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
         record.kind != ArchiveRecordKind.bus) {
       continue;
     }
-    for (final side in ['entry', 'exit']) {
-      if (record.fields['${side}Time'] is! int) continue;
+    for (final side in _archiveApplicationSides(record)) {
       final source = _ArchiveEvent(record, side: side);
       final event = source.journeyEvent(source.info);
       if (event.applicationRecordId == null ||
