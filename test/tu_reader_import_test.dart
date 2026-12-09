@@ -11,6 +11,8 @@ import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
@@ -107,6 +109,56 @@ void main() {
     );
     expect(repeated.card.customName, '自定义名称');
     expect(repeated.importedRecords, hasLength(3));
+  });
+
+  test('restores a two-card backup on either side of a first physical read', () async {
+    picker.file = _createFixture(temp, cardInfo: true);
+    await transfer.confirmImport((await transfer.pickImport())!);
+    Future<List<CardArchiveDocument>> backup() async =>
+        CardArchiveBundle.decode(CardArchiveBundle(
+          exportedAt: DateTime.utc(2026),
+          cards: await repository.exportDocuments(),
+        ).encode()).cards;
+    final before = await backup();
+    final pending = before.singleWhere((doc) => doc.importedRecords.isEmpty);
+    final other = before.singleWhere((doc) => doc.card.id != pending.card.id);
+    final physical = tuReaderCardFingerprints(pending.cardExtensions).single;
+    await repository.saveIdentity(
+      fingerprint: physical,
+      identity: const CardArchiveIdentity(
+        cardType: CardTypes.chinaTunion,
+        officialName: '实卡名称',
+        identificationSource: 'catalog',
+      ),
+      balanceFen: 350,
+    );
+    final after = await backup();
+    final captured = after.singleWhere((doc) => doc.card.cardFingerprint == physical);
+    expect(captured.card.id, pending.card.id);
+    expect(captured.card.officialName, '实卡名称');
+    await repository.deleteCard(other.card.id);
+    final preview = await repository.previewImportDocuments(before);
+    expect(preview.insertedCards, 1);
+    expect(preview.mergedCards, 1);
+    await repository.importDocuments(before);
+    final restored = await backup();
+    expect(restored.singleWhere((d) => d.card.id == other.card.id).toJson(), other.toJson());
+    final merged = restored.singleWhere((d) => d.card.id == captured.card.id);
+    expect(merged.card, captured.card);
+    expect(merged.batches, captured.batches);
+    expect((await repository.importDocuments(before)).insertedCards, 0);
+
+    await repository.deleteCard(captured.card.id);
+    await repository.importDocuments([pending]);
+    expect((await repository.previewImportDocuments(after)).mergedCards, 2);
+    await repository.importDocuments(after);
+    final upgraded = (await backup()).singleWhere((d) => d.card.id == pending.card.id);
+    expect(upgraded.card, captured.card);
+    expect(upgraded.batches, captured.batches);
+
+    final conflict = pending.copyWith(cardExtensions: const {});
+    await expectLater(repository.previewImportDocuments([conflict]), throwsFormatException);
+    await expectLater(repository.importDocuments([conflict]), throwsFormatException);
   });
 
   test('uses the published CU terminal index, then applies a rematch on confirmation', () async {

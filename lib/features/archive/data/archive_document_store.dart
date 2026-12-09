@@ -10,6 +10,7 @@ import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
+import '../domain/card_types.dart';
 
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
@@ -267,12 +268,7 @@ class ArchiveDocumentStore {
         row.read<String>('id'): row.read<String>('card_fingerprint'),
     };
     final existingByFingerprint = <String, CardArchiveDocument>{};
-    final matching = await readJsons(
-      cardIds: {
-        for (final owner in ownerById.entries)
-          if (fingerprints.contains(owner.value)) owner.key,
-      },
-    );
+    final matching = await readJsons(cardIds: ownerById.keys.toSet());
     for (final entry in matching.entries) {
       final document = CardArchiveDocument.decode(entry.value);
       if (entry.key != document.card.id ||
@@ -299,6 +295,7 @@ class ArchiveDocumentStore {
       }
     }
     final planned = <CardArchiveDocument>[];
+    final targetIds = <String>{};
     var inserted = 0;
     var merged = 0;
     var addedBatches = 0;
@@ -306,10 +303,16 @@ class ArchiveDocumentStore {
     var skippedBatches = 0;
     var skippedRecords = 0;
     for (final source in checked) {
-      final existing = existingByFingerprint[source.card.cardFingerprint];
+      final existing =
+          existingByFingerprint[source.card.cardFingerprint] ??
+          existingByFingerprint[ownerById[source.card.id]];
       final targetId = existing?.card.id ?? source.card.id;
-      final idOwner = ownerById[targetId];
-      if (idOwner != null && idOwner != source.card.cardFingerprint) {
+      final changedFingerprint =
+          existing != null &&
+          existing.card.cardFingerprint != source.card.cardFingerprint;
+      if (!targetIds.add(targetId) ||
+          changedFingerprint &&
+              !_isFirstTuReaderCapturePair(existing, source)) {
         throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
       }
       final combinedBatches = <String, CardReadBatch>{
@@ -398,7 +401,11 @@ class ArchiveDocumentStore {
         merged++;
         final summary = _mergeCard(existing, source);
         document = existing.copyWith(
-          card: summary.card,
+          card: changedFingerprint && source.card.lastReadAt != null
+              ? summary.card.copyWith(
+                  cardFingerprint: source.card.cardFingerprint,
+                )
+              : summary.card,
           batches: combinedBatches.values.toList(),
           fieldObservationTimes: summary.times,
           importedRecords: rows,
@@ -430,6 +437,38 @@ class ArchiveDocumentStore {
       ),
     );
   }
+}
+
+bool _isFirstTuReaderCapturePair(
+  CardArchiveDocument local,
+  CardArchiveDocument incoming,
+) {
+  if (local.card.id != incoming.card.id) return false;
+  final pending = local.card.lastReadAt == null ? local : incoming;
+  final captured = identical(pending, local) ? incoming : local;
+  final fingerprint = captured.card.cardFingerprint;
+  if (pending.card.cardType != CardTypes.importedTuReader ||
+      pending.card.cardFingerprint != pending.card.id ||
+      !pending.card.id.startsWith('tu-reader-') ||
+      pending.card.lastReadAt != null ||
+      pending.card.sessionDataJson != null ||
+      pending.batches.isNotEmpty ||
+      pending.retainedSummaries.isNotEmpty ||
+      captured.card.lastReadAt == null ||
+      captured.batches.isEmpty ||
+      !(fingerprint.startsWith('tunion:') ||
+          fingerprint.startsWith('city_union:') ||
+          fingerprint.startsWith('lingnan_tong:'))) {
+    return false;
+  }
+  final keys = tuReaderCardFingerprints(pending.cardExtensions);
+  if (keys.contains(fingerprint)) return true;
+  // A multi-application capture may have been attached by its CU file while
+  // the primary card fingerprint belongs to a different wallet.
+  if (keys.isEmpty) return false;
+  return captured.batches.any(
+    (batch) => storedCuFingerprints(batch.payloadJson).any(keys.contains),
+  );
 }
 
 List<Map<String, dynamic>> _mergeSummaries(
