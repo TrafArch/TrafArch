@@ -1,0 +1,92 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+// The platform interface lets this test exercise real files in a private temporary directory.
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
+
+class _Documents extends PathProviderPlatform {
+  _Documents(this.directory);
+  final Directory directory;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => directory.path;
+}
+
+GalleryFaceSnapshot _snapshot(int value) => GalleryFaceSnapshot(
+  image: Uint8List.fromList([value]),
+  width: value.toDouble(),
+  height: 1,
+  detail: GalleryFaceCrop(scale: value.toDouble()),
+  list: const GalleryFaceCrop(),
+);
+
+void main() {
+  late Directory root;
+  late String base;
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('trafarch_face_');
+    final original = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Documents(root);
+    addTearDown(() async {
+      PathProviderPlatform.instance = original;
+      await root.delete(recursive: true);
+    });
+    final dir = await Directory('${root.path}/gallery_faces').create();
+    base = '${dir.path}/Y2FyZA';
+  });
+
+  test('failed replacement leaves a readable, complete legacy face', () async {
+    final crop = {'scale': 1, 'x': 0, 'y': 0, 'rotation': 0};
+    await File('$base.img').writeAsBytes([1]);
+    await File('$base.json').writeAsString(
+      jsonEncode({'width': 1, 'height': 1, 'detail': crop, 'list': crop}),
+    );
+    final store = FileGalleryFaceStore();
+    expect((await store.read('card'))!.image.single, 1);
+    // A staging write must fail before changing either published value.
+    final blocked = await Directory('$base.face.tmp').create();
+    await expectLater(
+      store.write('card', _snapshot(2)),
+      throwsA(isA<FileSystemException>()),
+    );
+    final old = (await FileGalleryFaceStore().read('card'))!;
+    expect((old.image.single, old.width, old.detail.scale), (1, 1.0, 1.0));
+    await blocked.delete();
+    await store.write('card', _snapshot(2));
+    final saved = (await store.read('card'))!;
+    expect(
+      (saved.image.single, saved.width, saved.detail.scale),
+      (2, 2.0, 2.0),
+    );
+    // A process can stop before the atomic publication. Reopening ignores its partial output.
+    await File('$base.face.tmp').writeAsBytes([0]);
+    expect((await FileGalleryFaceStore().read('card'))!.width, 2);
+    await store.delete('card');
+    expect(await FileGalleryFaceStore().read('card'), isNull);
+  });
+
+  test(
+    'concurrent card face reads and replacements keep image and crop together',
+    () async {
+      await FileGalleryFaceStore().write('card', _snapshot(1));
+      final requests = <Future<void>>[];
+      for (var i = 2; i <= 8; i++) {
+        requests.add(FileGalleryFaceStore().write('card', _snapshot(i)));
+        requests.add(
+          FileGalleryFaceStore().read('card').then((face) {
+            expect(face, isNotNull);
+            expect(face!.width, face.image.single.toDouble());
+            expect(face.detail.scale, face.width);
+          }),
+        );
+      }
+      await Future.wait(requests);
+      expect((await FileGalleryFaceStore().read('card'))!.image.single, 8);
+    },
+  );
+}

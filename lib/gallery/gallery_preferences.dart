@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,8 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'gallery_data.dart';
 
-/// Persistence for user-selected card faces. Image bytes are kept in separate
-/// app-private files; only small crop and size metadata is serialized inline.
+/// App-private persistence for a card's image and both crop regions.
 abstract interface class GalleryFaceStore {
   Future<GalleryFaceSnapshot?> read(String cardId);
   Future<void> write(String cardId, GalleryFaceSnapshot snapshot);
@@ -49,65 +49,124 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   String _path(Directory dir, String id, String extension) =>
       '${dir.path}${Platform.pathSeparator}${_key(id)}.$extension';
 
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async {
-    final dir = await _directory();
-    final metadata = File(_path(dir, cardId, 'json'));
-    final image = File(_path(dir, cardId, 'img'));
-    if (!await metadata.exists() || !await image.exists()) return null;
-    final data =
-        jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
-    GalleryFaceCrop crop(String key) {
-      final values = data[key] as Map<String, dynamic>;
-      return GalleryFaceCrop(
-        scale: (values['scale'] as num).toDouble(),
-        offsetX: (values['x'] as num).toDouble(),
-        offsetY: (values['y'] as num).toDouble(),
-        rotation: (values['rotation'] as num).toDouble(),
-      );
-    }
+  // The live projection can read while an edit or deletion is being saved.
+  // Stores in this isolate share the staging path for a given card.
+  static final _pending = <String, Future<void>>{};
 
-    return GalleryFaceSnapshot(
-      image: await image.readAsBytes(),
-      width: (data['width'] as num).toDouble(),
-      height: (data['height'] as num).toDouble(),
-      detail: crop('detail'),
-      list: crop('list'),
-    );
+  Future<T> _withCard<T>(String id, Future<T> Function() action) async {
+    final previous = _pending[id];
+    final done = Completer<void>();
+    _pending[id] = done.future;
+    try {
+      await previous;
+      return await action();
+    } finally {
+      if (identical(_pending[id], done.future)) _pending.remove(id);
+      done.complete();
+    }
   }
 
   @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {
+  Future<GalleryFaceSnapshot?> read(String cardId) =>
+      _withCard(cardId, () async {
+        final dir = await _directory();
+        final file = File(_path(dir, cardId, 'face'));
+        late final String header;
+        late final Uint8List bytes;
+        if (await file.exists()) {
+          final contents = await file.readAsBytes();
+          final end = contents.indexOf(0x0a);
+          if (end < 0) throw const FormatException('Invalid card face header');
+          header = utf8.decode(Uint8List.sublistView(contents, 0, end));
+          bytes = Uint8List.sublistView(contents, end + 1);
+        } else {
+          final metadata = File(_path(dir, cardId, 'json'));
+          final image = File(_path(dir, cardId, 'img'));
+          if (!await metadata.exists() || !await image.exists()) return null;
+          header = await metadata.readAsString();
+          bytes = await image.readAsBytes();
+        }
+        final data = jsonDecode(header) as Map<String, dynamic>;
+        GalleryFaceCrop crop(String key) {
+          final values = data[key] as Map<String, dynamic>;
+          return GalleryFaceCrop(
+            scale: (values['scale'] as num).toDouble(),
+            offsetX: (values['x'] as num).toDouble(),
+            offsetY: (values['y'] as num).toDouble(),
+            rotation: (values['rotation'] as num).toDouble(),
+          );
+        }
+
+        return GalleryFaceSnapshot(
+          image: bytes,
+          width: (data['width'] as num).toDouble(),
+          height: (data['height'] as num).toDouble(),
+          detail: crop('detail'),
+          list: crop('list'),
+        );
+      });
+
+  @override
+  Future<void> write(
+    String cardId,
+    GalleryFaceSnapshot snapshot,
+  ) => _withCard(cardId, () async {
     final dir = await _directory();
-    final image = File(_path(dir, cardId, 'img'));
-    final metadata = File(_path(dir, cardId, 'json'));
     Map<String, double> encodedCrop(GalleryFaceCrop crop) => {
       'scale': crop.scale,
       'x': crop.offsetX,
       'y': crop.offsetY,
       'rotation': crop.rotation,
     };
-    final json = jsonEncode({
+    final header = jsonEncode({
       'width': snapshot.width,
       'height': snapshot.height,
       'detail': encodedCrop(snapshot.detail),
       'list': encodedCrop(snapshot.list),
     });
-    final temp = File('${image.path}.tmp');
-    await temp.writeAsBytes(snapshot.image, flush: true);
-    if (await image.exists()) await image.delete();
-    await temp.rename(image.path);
-    await metadata.writeAsString(json, flush: true);
-  }
+    // A single rename publishes the UTF-8 metadata line and raw image together.
+    // A partial staging file is ignored on restart and truncated by the next save.
+    final file = File(_path(dir, cardId, 'face'));
+    final staging = File('${file.path}.tmp');
+    final output = await staging.open(mode: FileMode.write);
+    try {
+      await output.writeString('$header\n');
+      await output.writeFrom(snapshot.image);
+      await output.flush();
+    } finally {
+      await output.close();
+    }
+    await staging.rename(file.path);
+    try {
+      await _remove(dir, cardId, const ['json', 'img', 'img.tmp']);
+    } on FileSystemException {
+      // The new snapshot is already committed. Deletion retries legacy cleanup.
+    }
+  });
 
-  @override
-  Future<void> delete(String cardId) async {
-    final dir = await _directory();
-    for (final extension in ['img', 'img.tmp', 'json']) {
-      final file = File(_path(dir, cardId, extension));
+  Future<void> _remove(
+    Directory dir,
+    String id,
+    List<String> extensions,
+  ) async {
+    for (final extension in extensions) {
+      final file = File(_path(dir, id, extension));
       if (await file.exists()) await file.delete();
     }
   }
+
+  @override
+  Future<void> delete(String cardId) => _withCard(cardId, () async {
+    final dir = await _directory();
+    // Remove legacy data first so clearing the committed face cannot revive it.
+    await _remove(dir, cardId, const [
+      'json',
+      'img',
+      'img.tmp',
+      'face.tmp',
+      'face',
+    ]);
+  });
 }
 
 /// The host supplies preference persistence; card-face persistence defaults to
