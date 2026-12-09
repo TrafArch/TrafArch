@@ -50,6 +50,58 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   bool busy = false;
   String? error;
 
+  final _refreshing = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.app.diagnostics.addListener(_refreshEndedSessions);
+    // A session may have ended while the opening snapshot was being read.
+    _refreshEndedSessions();
+  }
+
+  void _refreshEndedSessions() {
+    final diagnostics = widget.app.diagnostics;
+    final ended = {
+      for (final session in sessions)
+        if (session.running &&
+            !diagnostics.isRecording(session.id) &&
+            !_refreshing.contains(session.id))
+          session.id,
+    };
+    if (ended.isNotEmpty) _reload(ended);
+  }
+
+  Future<void> _reload(Set<String> ids) async {
+    _refreshing.addAll(ids);
+    try {
+      final latest = {
+        for (final s in await widget.app.diagnostics.sessions(ids: ids))
+          s.id: s,
+      };
+      if (!mounted) return;
+      setState(() {
+        sessions = [
+          for (final s in sessions)
+            if (ids.contains(s.id)) ?latest[s.id] else s,
+        ];
+        selected.removeWhere(
+          (id) => ids.contains(id) && !latest.containsKey(id),
+        );
+      });
+    } catch (_) {
+      if (mounted) setState(() => error = '日志状态刷新失败，请重新打开日志管理器。');
+    } finally {
+      _refreshing.removeAll(ids);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.app.diagnostics.removeListener(_refreshEndedSessions);
+    super.dispose();
+  }
+
   Future<void> _export() async {
     setState(() {
       busy = true;

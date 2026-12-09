@@ -32,6 +32,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   final int maxSessionBytes;
   final DateTime Function() _now;
   final _active = <String, _SessionSink>{};
+  bool isRecording(String id) => _active.containsKey(id);
   final _incomplete = <String>{};
   final _pending = <(String, String, int)>[];
   final _writesBySession = <String, int>{};
@@ -352,6 +353,7 @@ class _SessionSink implements DiagnosticSessionSink {
     ended = true;
     _clock.stop();
     owner._active.remove(id);
+    owner.notifyListeners();
     unawaited(owner.prune().catchError((Object _) {}));
   }
 }

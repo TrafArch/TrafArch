@@ -98,6 +98,33 @@ void main() {
     expect(find.byType(AlertDialog), findsOneWidget);
   });
 
+  for (final endsDuringOpen in [false, true]) {
+    testWidgets('录制结束后管理器更新记录并启用清理 duringOpen=$endsDuringOpen', (tester) async {
+      final store = _DelayedEntries();
+      final logger = AppLogger(store: store)..enabled = true;
+      final recording = logger.startSession('live');
+      await _showManagerButton(tester, logger);
+      await tester.tap(find.text('打开日志'));
+      await tester.pump();
+      if (endsDuringOpen) recording.end(DiagnosticOutcome.success);
+      store.gate.complete();
+      await tester.pumpAndSettle();
+      final clear = find.widgetWithText(TextButton, '清理所选');
+      if (!endsDuringOpen) {
+        expect(tester.widget<TextButton>(clear).onPressed, isNull);
+        recording.end(DiagnosticOutcome.success);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
+      expect(find.textContaining('读取完成'), findsOneWidget);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '清理'));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无日志记录'), findsOneWidget);
+    });
+  }
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
