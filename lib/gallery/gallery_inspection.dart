@@ -1055,7 +1055,13 @@ extension _GalleryInspection on _GalleryViewState {
         _gap(12),
         _button(
           '清除解析结果',
-          app.qrAcquiring ? null : app.clearQr,
+          app.qrAcquiring
+              ? null
+              : () async {
+                  if (!await app.clearQr() && mounted) {
+                    _toast('清除乘车码失败，请重试。', type: GalleryFeedbackType.error);
+                  }
+                },
           icon: Icons.delete_outline_rounded,
         ),
       ] else if (app.qrRaw != null)

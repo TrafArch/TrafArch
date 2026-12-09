@@ -75,8 +75,30 @@ class _BlockedArchiveRead extends QueryInterceptor {
   }
 }
 
+class _BlockedCardInsert extends QueryInterceptor {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool armed = false;
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (armed && !entered.isCompleted) {
+      entered.complete();
+      await release.future;
+    }
+    return executor.runInsert(statement, args);
+  }
+}
+
 class _RecoveryMemory extends NoopMemoryPlatform {
   String? checkpoint;
+
+  @override
+  Future<String?> readRecovery() async => checkpoint;
 
   @override
   Future<void> clearRecovery() async => checkpoint = null;
@@ -135,6 +157,20 @@ class _ObservedDetailApp extends AppDependencies {
 
   @override
   final CardRepository cardRepository;
+}
+
+class _DelayedRenameRepository extends CardRepository {
+  _DelayedRenameRepository(super.db);
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> renameCard(String id, String? customName) async {
+    entered.complete();
+    await release.future;
+    await super.renameCard(id, customName);
+  }
 }
 
 class _MemoryFaceStore implements GalleryFaceStore {
@@ -462,6 +498,80 @@ void main() {
     },
   );
 
+  test('上一张卡保存中遇到 KILL 会立即中止下一次 NFC 发现', () async {
+    final gate = _BlockedCardInsert();
+    final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+    addTearDown(db.close);
+    final fixture = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      database: db,
+      memoryPlatform: _RecoveryMemory(),
+    );
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.scanOnceForGallery();
+    gate.armed = true;
+    final save = app.savePendingCard(app.pendingCardSave!.pendingSaveId);
+    await gate.entered.future;
+    final discovery = fixture.native.response = Completer<NfcScanResult?>();
+    final read = app.scanOnceForGallery();
+    expect(app.scan.scanning, isTrue);
+    final kill = app.handleMemoryPressure(true);
+    try {
+      expect(app.scan.scanning, isFalse);
+    } finally {
+      gate.release.complete();
+      discovery.complete(null);
+      await read;
+      await save;
+      await kill;
+    }
+  });
+
+  for (final failed in [true, false]) {
+    test('普通保存过程中 KILL 保留最终保存状态 failed=$failed', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      final app = _Fixture(
+        _CardKind.tu,
+        autoSave: false,
+        database: db,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      gate.armed = true;
+      final save = app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      expect(app.pendingCardSave, isNull);
+      final kill = app.handleMemoryPressure(true);
+      if (failed) {
+        gate.release.completeError(StateError('archive insert failed'));
+      } else {
+        gate.release.complete();
+      }
+      expect(await save,
+          failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created);
+      expect(await kill, isTrue);
+      final restored = RecoveryState.decode(memory.checkpoint!).capture!;
+      expect(restored.canSave, failed);
+      expect(restored.saveDisposition?.name, failed ? isNull : 'saved');
+      expect(restored.pending!.pendingSaveId, item.pendingSaveId);
+      expect(await app.cardRepository.getAllCards(), failed ? isEmpty : hasLength(1));
+      if (failed) {
+        app.archive.clearSession();
+        app.recoveredCapture = restored;
+        expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      }
+    });
+  }
+
   for (final outcome in ['created', 'skipped', 'failed', 'timeout']) {
     test('恢复保存期间的二次 KILL 等待最终结果 $outcome', () async {
       final gate = _BlockedArchiveRead();
@@ -731,6 +841,49 @@ void main() {
     await _settleIo(tester);
     expect(find.text('已放弃'), findsOneWidget);
     expect(find.text('保存卡片'), findsNothing);
+    await _unmount(tester);
+  });
+
+  testWidgets('行程来源和方式筛选随真实读取现场恢复', (tester) async {
+    _size(tester);
+    final memory = _RecoveryMemory();
+    AppDependencies create() {
+      final app = _Fixture(
+        _CardKind.tu,
+        memoryPlatform: memory,
+        autoSave: false,
+      ).app;
+      addTearDown(app.dispose);
+      return app;
+    }
+
+    final app = create();
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await _read(tester, '开始读取');
+    await _navigate(tester, 'trips');
+    final navigation = _liveAdapter(tester).controller;
+    final row = navigation.trips.first;
+    final source = (row['sources'] as List).first as String;
+    final mode = row['mode'] as String;
+    for (final (control, value) in [('source', source), ('mode', mode)]) {
+      await tester.tap(find.byKey(ValueKey('filter-$control')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(value).last);
+      await tester.pumpAndSettle();
+    }
+    expect((navigation.source, navigation.mode), (source, mode));
+    expect(await tester.runAsync(() => app.handleMemoryPressure(true)), isTrue);
+    await _unmount(tester);
+    final restarted = create();
+    await tester.runAsync(restarted.init);
+    await tester.pumpWidget(GalleryApp(liveApp: restarted));
+    await tester.pumpAndSettle();
+    final restored = _liveAdapter(tester).controller;
+    expect(restored.page, GalleryPage.trips);
+    expect((restored.source, restored.mode), (source, mode));
+    expect(restored.filteredTrips, isNotEmpty);
     await _unmount(tester);
   });
 
@@ -1882,6 +2035,59 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('改名完成后保留后来打开的卡面编辑', (tester) async {
+    _size(tester);
+    final repo = _DelayedRenameRepository(testDatabase());
+    final app = _ObservedDetailApp(repo);
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        for (final id in ['a', 'b'])
+          CardArchiveDocument(
+            card: SavedCard(
+              id: id,
+              cardFingerprint: id,
+              cardType: CardTypes.chinaTunion,
+              officialName: 'card-$id',
+              identificationSource: 'unknown',
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+            batches: [],
+            fieldObservationTimes: {},
+          ),
+      ]),
+    );
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    c.showOverlay(GalleryOverlay.rename, card: c.savedCards.first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新名称');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await repo.entered.future;
+    c.back();
+    await tester.pumpAndSettle();
+    c.showOverlay(GalleryOverlay.face, card: c.savedCards.last);
+    await _settleIo(tester);
+    repo.release.complete();
+    await tester.runAsync(repo.getAllCards);
+    await _settleIo(tester);
+    expect(c.overlay, GalleryOverlay.face);
+    expect(find.text('已更新卡片名称'), findsNothing);
+    expect(
+      (await tester.runAsync(repo.getAllCards))!
+          .singleWhere((card) => card.id == 'a')
+          .customName,
+      '新名称',
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('交通联合卡归档后重新打开详情保留完整有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     await _read(tester, '开始读取');
@@ -1918,6 +2124,40 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(fixture.native.discoveries, 1);
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包同一次会话返回后保留手动顺序和新增卡片', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repo = fixture.app.cardRepository;
+    CardArchiveDocument card(String id) => CardArchiveDocument(
+      card: SavedCard(
+        id: id,
+        cardFingerprint: id,
+        cardType: CardTypes.chinaTunion,
+        officialName: 'card-$id',
+        identificationSource: 'unknown',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      batches: [],
+      fieldObservationTimes: {},
+    );
+    await tester.runAsync(() => repo.importDocuments([card('a'), card('b')]));
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    List<String> ids() => [for (final card in c.savedCards) card.id];
+    expect(ids(), ['a', 'b']);
+    tester
+        .widget<SliverReorderableList>(find.byType(SliverReorderableList))
+        .onReorderItem!(0, 1);
+    await tester.pumpAndSettle();
+    expect(ids(), ['b', 'a']);
+    await _navigate(tester, 'home');
+    await tester.runAsync(() => repo.importDocuments([card('c')]));
+    await _navigate(tester, 'cards');
+    expect(ids().where((id) => id != 'c'), ['b', 'a']);
+    expect(ids(), contains('c'));
     await _unmount(tester);
   });
 

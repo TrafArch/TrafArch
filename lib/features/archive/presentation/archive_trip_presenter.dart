@@ -1045,14 +1045,7 @@ class _ArchiveEvent {
     return value == null || value == '' ? null : value.toString();
   }
 
-  String? capturedDisplay(String key) {
-    final display = fields['capturedDisplay'];
-    final endpoint = display is Map
-        ? (side == null ? display : display[side])
-        : null;
-    final value = endpoint is Map ? endpoint[key] : null;
-    return value is String && value.trim().isNotEmpty ? value.trim() : null;
-  }
+  String? capturedDisplay(String key) => record.capturedDisplay(key, side: side);
 
   /// Journey headings and record details share the captured accepting city.
   /// Application records use their own entry/exit side, never the station

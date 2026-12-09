@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'dart:io';
@@ -15,6 +16,9 @@ import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.da
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/settings/application/diagnostic_export.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 
 import 'support/test_database.dart';
 
@@ -154,6 +158,55 @@ void main() {
       expect(app.qrError, contains('二维码'));
     });
 
+    for (final duringWrite in [false, true]) {
+      test('清除乘车码后冷启动保留现场页面但不会恢复二维码 duringWrite=$duringWrite', () async {
+        final memory = _QrMemory();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryTab = 3;
+        app.recoveryRoute = '/qr';
+        expect(app.parseQrBytes(_sampleQr()), isTrue);
+        final checkpoint = app.handleMemoryPressure(true);
+        await memory.entered.future;
+        if (!duringWrite) {
+          memory.release.complete();
+          expect(await checkpoint, isTrue);
+        }
+        final clear = Future.sync(app.clearQr);
+        expect(app.qrRaw, isNull);
+        if (duringWrite) memory.release.complete();
+        await clear;
+        expect(await checkpoint, isTrue);
+
+        final state = RecoveryState.decode(memory.text!);
+        expect(state.qrBytes, isNull);
+        expect(state.tab, 3);
+        expect(state.route, '/qr');
+        final restarted = _newApp(memory: memory);
+        await restarted.init();
+        expect(restarted.hasQrData, isFalse);
+        expect(restarted.qrRaw, isNull);
+        expect(restarted.recoveryTab, 3);
+      });
+    }
+
+    test('现场写入失败时保留乘车码以便重试，重试只清除二维码', () async {
+      final memory = _QrMemory()..release.complete();
+      final app = _newApp(memory: memory);
+      await app.init();
+      expect(app.parseQrBytes(_sampleQr()), isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final saved = jsonDecode(memory.text!) as Map<String, dynamic>;
+      saved['futureField'] = {'keep': true};
+      memory.text = jsonEncode(saved);
+      memory.failWrite = true;
+      expect(await app.clearQr(), isFalse);
+      expect(app.qrRaw, _sampleQr());
+      memory.failWrite = false;
+      expect(await app.clearQr(), isTrue);
+      expect(jsonDecode(memory.text!), {...saved, 'qrBytes': null});
+    });
+
     test('clearQr：清空全部二维码状态', () {
       final app = _newApp();
       expect(app.parseQrBytes(_sampleQr()), isTrue);
@@ -165,10 +218,33 @@ void main() {
   });
 }
 
-AppDependencies _newApp({NfcChannel? channel}) {
+class _QrMemory extends NoopMemoryPlatform {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  String? text;
+  bool failWrite = false;
+
+  @override
+  Future<String?> readRecovery() async => text;
+
+  @override
+  Future<void> clearRecovery() async => text = null;
+
+  @override
+  Future<void> writeRecovery(String content) async {
+    if (!entered.isCompleted) entered.complete();
+    await release.future;
+    if (failWrite) throw StateError('recovery write failed');
+    text = content;
+  }
+}
+
+AppDependencies _newApp({NfcChannel? channel, MemoryPlatform? memory}) {
   final app = AppDependencies(
     database: testDatabase(),
     channel: channel ?? _NoopNfcChannel(),
+    memoryPlatform: memory,
+    logger: AppLogger(store: MemoryLogStore()),
     bundle: _FakeBundle(_assets),
     settingsStore: MemorySettingsStore(),
   );

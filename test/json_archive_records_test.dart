@@ -192,7 +192,7 @@ void main() {
     'unknown TU side stays unsided and unknown currency never becomes CNY',
     () {
       final record = _record(ArchiveRecordKind.transaction, {
-        'time': 0,
+        'time': 1000,
         'amountFen': 100,
         'consume': true,
         'isEntry': false,
@@ -206,7 +206,7 @@ void main() {
       expect(row['station'], '记录站点');
       expect(row['entry_station'], isNull);
       expect(row['exit_station'], isNull);
-      expect(row['time'], '1970-01-01T00:00:00.000Z');
+      expect(row['time'], '1970-01-01T00:00:01.000Z');
       expect(row['time_basis'], 'stored_epoch_unverified');
       expect(row['amount'], isNull);
       expect(row['currency'], isNull);

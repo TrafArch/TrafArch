@@ -114,7 +114,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                   ? '读卡'
                   : session.isQr
                   ? '二维码'
-                  : '应用'} · ${time == null ? '时间未知' : AppLogger.formatTimestamp(time.toLocal())}',
+                  : '类型未知'} · ${time == null ? '时间未知' : AppLogger.formatTimestamp(time.toLocal())}',
       ),
       subtitle: Text(
         '${session.statusText} · ${(session.bytes / 1024).toStringAsFixed(1)} KiB'

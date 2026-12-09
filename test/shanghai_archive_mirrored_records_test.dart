@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -13,7 +14,30 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+
+import 'support/archive_field_round_trip.dart';
+
 void main() {
+  test('字段回导保留上海镜像原始记录，一笔消费只计一次', () async {
+    for (final matched in [true, false]) {
+      final batch = _batch('one', mode: matched ? null : 'wrong-amount');
+      final history = await reimportArchiveFields(batch.decoded.rawJson);
+      final rows = history.importedRecords;
+      expect(rows, hasLength(2));
+      final cu = rows.singleWhere((row) => row['source'] == 'CU 0x18');
+      expect(cu['amount_raw'], '400');
+      expect(cu['amount'], matched ? isNull : '-4.00');
+      expect(cu['record_type'].contains('镜像记录'), matched);
+      expect(projectGalleryArchiveSpending(history).total, matched ? 400 : 900);
+      final minimal = await reimportArchiveFields(
+        batch.decoded.rawJson,
+        fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+      );
+      expect(projectGalleryArchiveSpending(minimal).total, matched ? 400 : 900);
+    }
+  });
+
   const aid = 'A000000632010105';
   for (final testCase in [
     (credit: true, newAid: aid, expected: 1),

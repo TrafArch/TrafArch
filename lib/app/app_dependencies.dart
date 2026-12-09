@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/painting.dart';
@@ -223,8 +224,23 @@ class AppDependencies extends OwnedNotifier {
   Completer<void>? _recoveredSave;
   bool get savingRecoveredCapture => _recoveredSave != null;
 
+  Future<void> _recoveryIo = Future.value();
+
+  // A QR-only update reads and rewrites the same file used by KILL and NFC.
+  // Serialize whole operations so a late write cannot resurrect cleared data.
+  Future<T> _withRecoveryStore<T>(Future<T> Function() operation) {
+    final result = _recoveryIo.then((_) => operation());
+    _recoveryIo = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
   void _discardRecoveryFile() {
-    unawaited(_memory.clearRecovery().catchError((Object _) {}));
+    unawaited(
+      _withRecoveryStore(_memory.clearRecovery).catchError((Object _) {}),
+    );
   }
 
   Future<ArchiveSaveResult> saveRecoveredCapture({
@@ -303,21 +319,23 @@ class AppDependencies extends OwnedNotifier {
   }();
 
   Future<void> _restoreRecovery() async {
+    final qrRevision = _qrAcquisitionRevision;
     try {
-      final text = await _memory.readRecovery();
+      final text = await _withRecoveryStore(() async {
+        final saved = await _memory.readRecovery();
+        if (saved != null && !disposed) await _memory.clearRecovery();
+        return saved;
+      });
       if (text == null || disposed) return;
       final state = RecoveryState.decode(text);
-      // Consume before exposing pending confirmation: an old file cannot
-      // resurrect a capture after the user later saves or dismisses it.
-      await _memory.clearRecovery();
-      if (disposed) return;
       recoveredCapture = state.capture;
       recoveryTab = state.tab;
       recoveryRoute = state.route;
       pendingRecoveryRoute = state.route;
       pendingRecoveryNavigation = true;
       recoveryFilters.addAll(state.filters);
-      if (state.qrBytes case final bytes?) {
+      if (state.qrBytes case final bytes?
+          when qrRevision == _qrAcquisitionRevision) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
       scan.autoScanConsumed = true;
@@ -328,7 +346,7 @@ class AppDependencies extends OwnedNotifier {
       // Non-Android hosts and unit tests have no native recovery store.
     } catch (_) {
       try {
-        await _memory.clearRecovery();
+        await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
       if (!disposed) recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
     }
@@ -368,6 +386,11 @@ class AppDependencies extends OwnedNotifier {
       }
       final interrupted =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
+      // Only a completed capture can regain a save action. An active radio
+      // session must stop immediately even while an older archive write settles.
+      if (!interrupted && archive.saving) {
+        await archive.finishWrites().timeout(budget - elapsed.elapsed);
+      }
       final capture =
           recoveredCapture ??
           (scan.tag != null || scan.outcome != null || interrupted
@@ -424,7 +447,7 @@ class AppDependencies extends OwnedNotifier {
         filters: Map.of(recoveryFilters),
       );
       await Future.wait([
-        _memory.writeRecovery(state.encode()),
+        _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
         flushDiagnostics(),
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
@@ -809,7 +832,30 @@ class AppDependencies extends OwnedNotifier {
   bool parseQrText(String input) => qr.parseQrText(input);
   static List<int>? decodeQrText(String input) =>
       QrController.decodeQrText(input);
-  void clearQr() => qr.clearQr();
+  Future<bool> clearQr() async {
+    final previous = qr.qrRaw;
+    final revision = ++_qrAcquisitionRevision;
+    qr.clearQr();
+    try {
+      await _withRecoveryStore(() async {
+        final text = await _memory.readRecovery();
+        if (text == null) return;
+        final checkpoint = jsonDecode(text) as Map<String, dynamic>;
+        if (checkpoint['qrBytes'] == null) return;
+        checkpoint['qrBytes'] = null;
+        await _memory.writeRecovery(jsonEncode(checkpoint));
+      });
+      return true;
+    } catch (_) {
+      if (!disposed &&
+          revision == _qrAcquisitionRevision &&
+          previous != null &&
+          qr.qrRaw == null) {
+        qr.parseQrBytes(previous, recordDiagnostics: false);
+      }
+      return false;
+    }
+  }
   Future<void> setLoggingEnabled(bool enabled) {
     final write = settings.setLoggingEnabled(enabled);
     if (enabled) scan.refreshWaitingDiagnostics();
@@ -1078,6 +1124,7 @@ class AppDependencies extends OwnedNotifier {
     ArchiveConflictPolicy? conflictPolicy,
     String? initialCustomName,
   }) {
+    if (_preparingRecovery) return Future.value(ArchiveSaveResult.stale);
     final policy = conflictPolicy ?? settings.archiveConflictPolicy;
     return archive.savePending(
       id,

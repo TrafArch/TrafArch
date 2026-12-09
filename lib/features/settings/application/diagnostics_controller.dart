@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 
 import '../../../platform/storage/app_logger.dart';
@@ -21,13 +22,7 @@ class DiagnosticsController extends OwnedNotifier {
   String? get storageIssue => _logger.storageIssue;
   Future<List<DiagnosticSession>> sessions() async =>
       (await _logger.readSessions())
-          .where(
-            (s) =>
-                s.isScan ||
-                s.isQr ||
-                s.legacy ||
-                s.incomplete && s.first == null,
-          )
+          .where((session) => session.visibleInManager)
           .toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);
 
@@ -43,15 +38,7 @@ class DiagnosticsController extends OwnedNotifier {
       final now = DateTime.now();
       // Snapshot inside the serial file queue; new events cannot move its end.
       var selected = await _logger.readSessions(ids: requestedIds);
-      selected = selected
-          .where(
-            (s) =>
-                s.isScan ||
-                s.isQr ||
-                s.legacy ||
-                s.incomplete && s.first == null,
-          )
-          .toList();
+      selected = selected.where((session) => session.visibleInManager).toList();
       if (disposed) return;
       if (requestedIds == null && selected.isNotEmpty) {
         selected = [selected.first];
@@ -59,7 +46,14 @@ class DiagnosticsController extends OwnedNotifier {
       if (requestedIds != null && selected.length != requestedIds.length) {
         throw StateError('所选日志已被清理，请重新选择');
       }
-      final content = buildFullDiagnostics(selected, now);
+      final bytes = selected.fold<int>(
+        0,
+        (size, session) => size + session.bytes,
+      );
+      final content = bytes >= 64 * 1024
+          ? await compute(_encodeSessions, (selected, now))
+          : buildFullDiagnostics(selected, now);
+      if (disposed) return;
       final path = await _logExporter.saveToDownloads(
         'transit_card_log_${_fileStamp(now)}.json',
         content,
@@ -91,3 +85,6 @@ class DiagnosticsController extends OwnedNotifier {
         '${pad2(t.hour)}${pad2(t.minute)}${pad2(t.second)}';
   }
 }
+
+String _encodeSessions((List<DiagnosticSession>, DateTime) input) =>
+    buildFullDiagnostics(input.$1, input.$2);

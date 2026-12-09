@@ -9,54 +9,73 @@ String buildFullDiagnostics(
   List<DiagnosticSession> sessions,
   DateTime exportedAt,
 ) {
-  return _encodeExport('full', [
-    for (final session in sessions)
-      {
-        'sessionId': session.id,
-        'throughSequence': session.last?.sequence,
-        'running': session.running,
-        'incomplete': session.incomplete || session.legacy,
-        'damaged': session.damaged,
-        'legacy': session.legacy,
-        'status': session.statusText,
-        if (session.legacy)
-          'legacyText': session.raw
-        else ...{
-          'cardInfo': session.cardInfo,
-          // Primary reading order: parser, then the kind of field it read.
-          // Old sessions are projected from their frozen events only.
-          'parserGroups': _parserGroups(session),
-          'apduGroups': [
-            for (final category in RawDataCategory.values)
-              {
-                'category': category.name,
-                'label': category.label,
-                'frames': [
-                  for (final event in session.events)
-                    if (event.type == 'physical_frame' &&
-                        _frameCategory(event) == category)
-                      _exportFrame(session, event),
-                ],
-              },
-          ],
-          'processRecords': [
-            for (final category in ProcessDataCategory.values)
-              {
-                'category': category.name,
-                'label': category.label,
-                'records': [
-                  for (final event in session.events)
-                    if (event.type == 'process_record' &&
-                        event.data['category'] == category.name)
-                      {'eventSequence': event.sequence, ...event.data},
-                ],
-              },
-          ],
-          'events': _eventObjects(session).toList(),
-          'rawJsonl': session.raw,
-        },
-      },
-  ], exportedAt);
+  return _encodeExport(
+    'full',
+    sessions.map(_exportSession).toList(),
+    exportedAt,
+  );
+}
+
+Map<String, Object?> _exportSession(DiagnosticSession session) {
+  final responses = <_ResponseKey, Map<String, Object?>?>{};
+  for (final event in session.events) {
+    if (event.type == 'response_fields') {
+      // Two decoders claiming the same response leave its interpretation unknown.
+      responses.update(
+        _responseKey(event.data, 'raw'),
+        (_) => null,
+        ifAbsent: () => event.data,
+      );
+    }
+  }
+  final frames = <RawDataCategory, List<Map<String, Object?>>>{};
+  for (final event in session.events) {
+    if (event.type == 'physical_frame') {
+      (frames[_frameCategory(event)] ??= []).add(
+        _exportFrame(responses, event),
+      );
+    }
+  }
+  return {
+    'sessionId': session.id,
+    'throughSequence': session.last?.sequence,
+    'running': session.running,
+    'incomplete': session.incomplete || session.legacy,
+    'damaged': session.damaged,
+    'legacy': session.legacy,
+    'status': session.statusText,
+    if (session.legacy)
+      'legacyText': session.raw
+    else ...{
+      'cardInfo': session.cardInfo,
+      // Primary reading order: parser, then the kind of field it read.
+      // Old sessions are projected from their frozen events only.
+      'parserGroups': _parserGroups(session),
+      'apduGroups': [
+        for (final category in RawDataCategory.values)
+          {
+            'category': category.name,
+            'label': category.label,
+            'frames': frames[category] ?? const [],
+          },
+      ],
+      'processRecords': [
+        for (final category in ProcessDataCategory.values)
+          {
+            'category': category.name,
+            'label': category.label,
+            'records': [
+              for (final event in session.events)
+                if (event.type == 'process_record' &&
+                    event.data['category'] == category.name)
+                  {'eventSequence': event.sequence, ...event.data},
+            ],
+          },
+      ],
+      'events': _eventObjects(session, responses).toList(),
+      'rawJsonl': session.raw,
+    },
+  };
 }
 
 List<Map<String, Object?>> _parserGroups(DiagnosticSession session) {
@@ -142,21 +161,16 @@ List<Map<String, Object?>> _parserGroups(DiagnosticSession session) {
   ];
 }
 
+typedef _ResponseKey = (Object?, String, String);
+
+_ResponseKey _responseKey(Map<String, Object?> data, String rawField) =>
+    (data['index'], jsonEncode(data['command']), jsonEncode(data[rawField]));
+
 Map<String, Object?> _exportFrame(
-  DiagnosticSession session,
+  Map<_ResponseKey, Map<String, Object?>?> responses,
   DiagnosticEvent frame,
 ) {
-  final matches = session.events
-      .where(
-        (event) =>
-            event.type == 'response_fields' &&
-            event.data['index'] == frame.data['index'] &&
-            jsonEncode(event.data['command']) ==
-                jsonEncode(frame.data['command']) &&
-            jsonEncode(event.data['raw']) == jsonEncode(frame.data['response']),
-      )
-      .toList();
-  final frozen = matches.length == 1 ? matches.single.data : null;
+  final frozen = responses[_responseKey(frame.data, 'response')];
   final raw = frame.data['response'];
   return {
     'eventSequence': frame.sequence,
@@ -195,16 +209,19 @@ RawDataCategory _frameCategory(DiagnosticEvent event) {
   return RawDataCategory.other;
 }
 
-Iterable<Map<String, dynamic>> _eventObjects(DiagnosticSession session) sync* {
+Iterable<Map<String, dynamic>> _eventObjects(
+  DiagnosticSession session,
+  Map<_ResponseKey, Map<String, Object?>?> responses,
+) sync* {
   for (final line in const LineSplitter().convert(session.raw)) {
     if (line.isEmpty) continue;
     try {
-      if (DiagnosticEvent.decode(line).sessionId == session.id) {
+      final event = DiagnosticEvent.decode(line);
+      if (event.sessionId == session.id) {
         // Preserve original UTC offsets and unknown fields in valid events.
         final original = jsonDecode(line) as Map<String, dynamic>;
         if (original['type'] == 'physical_frame') {
-          final event = DiagnosticEvent.decode(line);
-          original['data'] = _exportFrame(session, event)
+          original['data'] = _exportFrame(responses, event)
             ..remove('eventSequence');
         }
         yield original;

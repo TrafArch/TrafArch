@@ -709,6 +709,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
     // The initial home projection can notify before the checkpoint is applied.
     if (!app.pendingRecoveryNavigation) {
+      app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
       app.recoveryTab = switch (navigation.mainPage) {
         GalleryPage.trips => 1,
         GalleryPage.cards => 2,
@@ -733,6 +734,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     _routesRestored = true;
     if (!app.pendingRecoveryNavigation) return;
     final route = app.pendingRecoveryRoute;
+    if (app.recoveryFilters['gallery:trips'] case [final source, final mode]) {
+      navigation.source = source;
+      navigation.mode = mode;
+    }
     app.pendingRecoveryNavigation = false;
     app.pendingRecoveryRoute = null;
     navigation.navigate(switch (app.recoveryTab) {
@@ -1173,14 +1178,19 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   @override
-  Future<void> rename(String name) async {
+  Future<bool> rename(String name) async {
     final trimmed = name.trim();
     final card = navigation.selectedCard;
-    if (trimmed.isEmpty || !card.saved) return;
+    if (trimmed.isEmpty || !card.saved) return false;
+    final route = navigation.navigationStack.last;
     await app.cardRepository.renameCard(card.id, trimmed);
-    navigation.overlay = null;
-    _syncController(publish: true);
-    notifyListeners();
+    if (_disposed ||
+        route.overlay != GalleryOverlay.rename ||
+        navigation.navigationStack.last.id != route.id) {
+      return false;
+    }
+    navigation.back();
+    return true;
   }
 
   @override

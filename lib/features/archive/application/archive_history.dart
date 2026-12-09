@@ -74,6 +74,15 @@ class ArchiveHistoryRecord {
     return millis is int ? DateTime.fromMillisecondsSinceEpoch(millis) : null;
   }
 
+  String? capturedDisplay(String key, {String? side}) {
+    final display = fields['capturedDisplay'];
+    final endpoint = display is Map
+        ? (side == null ? display : display[side])
+        : null;
+    final value = endpoint is Map ? endpoint[key] : null;
+    return value is String && value.trim().isNotEmpty ? value.trim() : null;
+  }
+
   bool get isTunionRecharge => switch (kind) {
     ArchiveRecordKind.transaction => fields['typeName'] == '充值',
     ArchiveRecordKind.process => switch (fields['typeCode']) {

@@ -25,6 +25,18 @@ class _MemoryFaceStore implements GalleryFaceStore {
   Future<void> delete(String cardId) async => values.remove(cardId);
 }
 
+class _FailingFaceRead extends _MemoryFaceStore {
+  bool fail = true;
+  @override
+  Future<GalleryFaceSnapshot?> read(String cardId) async {
+    if (fail) {
+      reads.add(cardId);
+      throw StateError('temporarily unavailable');
+    }
+    return super.read(cardId);
+  }
+}
+
 class _DelayedFaceStore extends _MemoryFaceStore {
   final writing = Completer<void>();
   final release = Completer<void>();
@@ -79,6 +91,32 @@ void main() {
       await prefs.restoreFaceImage(first);
       expect(first.image, same(store.values[first.id]!.image));
       expect(store.reads.where((id) => id == first.id), hasLength(2));
+    },
+  );
+
+  test(
+    'card face restoration retries a temporary failure on the same projection',
+    () async {
+      final store = _FailingFaceRead();
+      final card = _photoCard('retry');
+      final prefs = GalleryPreferences(faceStore: store);
+      addTearDown(prefs.dispose);
+      store.values[card.id] = GalleryFaceSnapshot(
+        image: Uint8List.fromList([17]),
+        width: 1,
+        height: 1,
+        detail: const GalleryFaceCrop(),
+        list: const GalleryFaceCrop(),
+      );
+      var notifications = 0;
+      prefs.addListener(() => notifications++);
+      await prefs.restoreFaceImage(card);
+      await prefs.restoreFaceImage(card);
+      expect(notifications, 1);
+      store.fail = false;
+      await prefs.restoreFaceImage(card);
+      expect(card.image, [17]);
+      expect(prefs.faceError, isNull);
     },
   );
 

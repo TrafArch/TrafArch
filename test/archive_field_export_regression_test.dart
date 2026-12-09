@@ -1,0 +1,163 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+import 'support/archive_field_round_trip.dart';
+
+const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
+
+void main() {
+  test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
+    final time = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          entryTime: time,
+          exitTime: time.add(const Duration(minutes: 30)),
+          entryStationCode: '01',
+          exitStationCode: '02',
+          entryLineCode: '0010',
+          exitLineCode: '0020',
+        ),
+      ],
+      recordProvenance: const {
+        'buses[0]': {
+          'capturedDisplay': {
+            'entry': {'station': '起点甲', 'line': '线路甲'},
+            'exit': {'station': '终点乙', 'line': '线路乙'},
+          },
+        },
+      },
+    );
+    final imported = await reimportArchiveFields(
+      snapshot.encode(),
+      fields: {
+        ArchiveExportField.entryStation,
+        ArchiveExportField.exitStation,
+        ArchiveExportField.entryLine,
+        ArchiveExportField.exitLine,
+        ArchiveExportField.entryStationCode,
+        ArchiveExportField.exitStationCode,
+        ArchiveExportField.entryLineCode,
+        ArchiveExportField.exitLineCode,
+      },
+    );
+    expect(imported.importedRecords.single, {
+      'entry_station': '起点甲',
+      'entry_line': '线路甲',
+      'exit_station': '终点乙',
+      'exit_line': '线路乙',
+      'entry_station_code': '01',
+      'exit_station_code': '02',
+      'entry_line_code': '0010',
+      'exit_line_code': '0020',
+    });
+  });
+
+  test('旧快照的零时间戳保持日期未知，明确捕获的纪元日期可回导', () async {
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final clocks = <Map<String, dynamic>?>[
+      null,
+      {'civil': '   '},
+      {'civil': 'invalid'},
+      {'civil': '1970-02-30T00:00:00'},
+      {'civil': '1970-01-01T00:00:00+24:90'},
+      {'civil': '1970-01-01T00:00:00Z', 'isUtc': false},
+      {'civil': '1970-01-01T00:00:00Z', 'conversionOffsetMinutes': 480},
+      {'civil': '1970-01-01T01:00:00Z'},
+      {'civil': epoch.toIso8601String(), 'basis': 'utc'},
+      {'civil': '1969-12-31T19:00:00-05:00'},
+      {'civil': '1970-01-01T08:00:00', 'basis': 'parser-local-unverified'},
+    ];
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, _) in clocks.indexed)
+          TransitTrip(
+            sequence: sequence,
+            time: epoch,
+            terminalId: '000102030405',
+            amountFen: 200,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            typeName: '消费',
+          ),
+      ],
+    );
+    final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    for (final (i, clock) in clocks.indexed) {
+      final trip = data['trips'][i] as Map;
+      if (clock == null) {
+        trip.remove('capturedTimes');
+      } else {
+        trip['capturedTimes'] = {'time': clock};
+      }
+    }
+    final history = await reimportArchiveFields(jsonEncode(data));
+    final rows = history.importedRecords;
+    final undated = rows.where((row) => row['time'] == null);
+    expect(undated, hasLength(8));
+    expect(undated.every((row) => row['time_basis'] == 'unknown'), isTrue);
+    expect(
+      {
+        for (final row in rows.where((r) => r['time'] != null))
+          row['time']: row['time_basis'],
+      },
+      {
+        epoch.toIso8601String(): 'UTC+00:00',
+        '1969-12-31T19:00:00-05:00': 'UTC-05:00',
+        '1970-01-01T08:00:00': 'card_local_unverified',
+      },
+    );
+    final stats = projectGalleryArchiveSpending(history);
+    expect(stats.undatedCount, 8);
+    expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
+  });
+
+  test('仅进站的轨道和公交应用记录不导出扣款，保留已完成票价', () async {
+    final yesterday = DateTime.utc(2026, 10, 1);
+    final today = DateTime.utc(2026, 10, 2);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [
+        TransitRecord(
+          statusCode: 1,
+          entryTime: today,
+          exitTime: yesterday,
+          exitAmountFen: 900,
+        ),
+        TransitRecord(statusCode: 2, exitTime: today, exitAmountFen: 300),
+      ],
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          entryTime: today,
+          transactionAmountFen: 150,
+        ),
+        BusTransitRecord(
+          statusCode: 0,
+          exitTime: today,
+          transactionAmountFen: 200,
+        ),
+      ],
+    ).encode();
+    final history = await reimportArchiveFields(snapshot);
+    final amounts = {
+      for (final row in history.importedRecords)
+        row['amount_raw']: row['amount'],
+    };
+    expect(amounts, {'900': null, '150': null, '300': '-3.00', '200': '-2.00'});
+    final minimal = await reimportArchiveFields(
+      snapshot,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(projectGalleryArchiveSpending(minimal).total, 500);
+  });
+}
