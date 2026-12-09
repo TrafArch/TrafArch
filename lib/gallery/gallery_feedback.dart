@@ -280,20 +280,14 @@ class _FeedbackSurface extends StatelessWidget {
       ),
       GalleryFeedbackType.info => (
         Icons.info_outline_rounded,
-        Color.alphaBlend(
-          tokens.info.withValues(alpha: .12),
-          tokens.feedbackSurface,
-        ),
-        tokens.info,
+        tokens.infoContainer,
+        tokens.onInfoContainer,
         '提示',
       ),
       GalleryFeedbackType.warning => (
         Icons.warning_amber_rounded,
-        Color.alphaBlend(
-          tokens.warn.withValues(alpha: .12),
-          tokens.feedbackSurface,
-        ),
-        tokens.warn,
+        tokens.warningContainer,
+        tokens.onWarningContainer,
         '警告',
       ),
     };

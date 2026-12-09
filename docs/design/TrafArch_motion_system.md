@@ -74,7 +74,7 @@
 
 进入用缓出、退出用缓入；反向播放时使用镜像曲线（`Curves.easeInCubic.flipped`），避免退出看起来比进入更慢。不同动画可以共用同一条曲线，但要根据方向和组件特性选择，不统一套 `Curves.easeInOut`。默认曲线 `GalleryMotion.curve` 等于 `decelerate`。
 
-`standard` 的实际归属：主壳（`gallery_app.dart`）的主题切换虽传 `themeAnimationCurve: GalleryMotion.standard`，但 `themeAnimationDuration` 为 `Duration.zero`，不播放曲线动画；许可同意屏（`gallery_consent_screen.dart`）的 `theme` 200ms 不是一次性切换，仍按局部过渡播放。页面进入与同级切换都取 `GalleryMotion.curve`（= `decelerate`，easeOutCubic），见 `gallery_navigation.dart:343`／`:668`。
+主壳与许可同意屏的主题颜色使用 `themeColors`（260ms）和 `standard` 曲线。页面进入与同级切换使用 `GalleryMotion.curve`（`decelerate`，easeOutCubic）。
 
 ### 2.3 位移
 
@@ -266,7 +266,7 @@
 ### 3.8 颜色与主题
 
 - 局部过渡：箭头旋转用 `arrow`（= `theme`）200ms、`standard` 曲线（`gallery_app.dart:597`）；底栏图标与胶囊底色用 `capsule` 180ms、`decelerate` 曲线（`gallery_navigation_item.dart:66`／`:74`／`:87`）；动作组背景切换的 `switchInCurve`／`switchOutCurve` 取 `decelerate`／`accelerate`。
-- **项目已确定例外**：全局亮暗主题切换一次性应用语义色（`themeAnimationDuration: Duration.zero`，仅主壳 `gallery_app.dart`；许可同意屏不受此限）。整树逐帧交叉淡化会重建全部主题化组件并掉帧；一次性应用保留布局、状态、滚动位置与输入，减少动态效果用户看到的结果相同。该例外不是遗漏，不得改回整树动画。
+- 全局主题过渡通过 `GalleryThemeTransition` 同步更新 Material、画布、卡片、状态和图表。快速切换时从当前颜色衔接，系统减少动态效果时直接显示目标色。
 
 ### 3.9 列表项增删与左滑操作
 
@@ -380,6 +380,7 @@
 | --- | --- | ---: | --- |
 | 折叠展开 | `expand` | 260ms | 3.1 |
 | 折叠收起 | `collapse` | 220ms | 3.1 |
+| 全局主题颜色 | `themeColors` | 260ms | 3.8 |
 | 箭头旋转／局部过渡 | `arrow`（= `theme`） | 200ms | 3.1／3.8 |
 | 半模态打开 | `sheet` | 320ms | 3.2 |
 | 半模态关闭 | `sheetBack` | 240ms | 3.2 |
@@ -406,7 +407,7 @@
 
 ### 7.3 项目已确定例外
 
-1. **主题切换一次性应用**：`gallery_app.dart` 的 `themeAnimationDuration: Duration.zero`，避免整树交叉淡化掉帧；`theme` 200ms 仅用于局部过渡与箭头。
+1. **全局主题配色**使用 `GalleryThemeTransition` 的 260ms 颜色插值。`theme` 200ms 用于局部过渡与箭头。
 2. **搜索防抖 280ms**：`gallery_knowledge_search.dart` 属输入调度，不是动效，不纳入 Token。
 3. **首页专用交互**：贴卡示意、分段胶囊、跟随滚动的卡面为既有专用交互，不套页面转场；读卡相关时长（`readResult`／`readMorph`／`readFailure`／`readLoop`）与曲线 `readCurve` 是项目补充值，统一由 Token 承载。
 4. **消息展示时长与读卡模拟计时**：属于业务调度，不套用动效时长。

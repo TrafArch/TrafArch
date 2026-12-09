@@ -5,7 +5,16 @@
 适用平台： Flutter  Material 3  
 设计模块： Theme System  Monet Color Extraction  Adaptive Surface  
 版本： V1.1（2.6）  
-状态：2.x 实现说明；保留 V1.0 的语义配色，取色来源遵循最早 Redesign 规范 §4.6。
+状态：以下保留 V1.1 实现记录。当前版本以 [2.x 设计规范](../../design.md) 和 Monet Adoptive Canvas 1.2x 为准。
+
+## 1.2x 当前实现
+
+- 系统莫奈使用 Android 调色板提供的 Primary、Secondary 与 Tertiary。缺少辅助色时由主色生成。系统主色不可用时使用靛蓝，关闭莫奈后恢复已保存的手动预设。
+- 预设沿用六个种子色和持久化 ID。HCT 生成交互和语义色阶。OKLCH 负责亮色主题画布与中性白卡片、暗色近中性画布与染色卡片，并通过降低色度将结果映射到 sRGB。
+- 亮色画布初始 OKLCH 明度为 0.972，彩色种子的色度范围为 0.008–0.018。暗色画布明度为 0.145，彩色种子的色度为 0.003。暗色内容卡片明度为 0.239，浮层为 0.350。
+- 图表按实际表面适配离散、连续和发散色阶。环形图使用固定分类 ID，柱状图按数值读取连续色阶。标准模式以图形 3:1、小字号文字 4.5:1 为目标。主题颜色同步过渡 260ms。
+
+实现入口见 [颜色引擎](../../lib/gallery/gallery_color_engine.dart) 和 [图表色板](../../lib/gallery/gallery_chart_palette.dart)。
 
 ---
 

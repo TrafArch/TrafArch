@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/gallery/gallery_color_space.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
@@ -55,10 +56,23 @@ void main() {
     final b = GalleryTokens(scheme: GalleryPalette.values.last.scheme(true));
     for (final progress in [.25, .5, .75]) {
       final middle = a.lerp(b, progress);
-      expect(middle.action, Color.lerp(a.action, b.action, progress));
-      expect(middle.surface, Color.lerp(a.surface, b.surface, progress));
-      expect(middle.ok, Color.lerp(a.ok, b.ok, progress));
-      expect(middle.warn, Color.lerp(a.warn, b.warn, progress));
+      expect(
+        middle.action,
+        GalleryColorSpace.lerp(a.action, b.action, progress),
+      );
+      expect(
+        middle.surface,
+        GalleryColorSpace.lerp(a.surface, b.surface, progress),
+      );
+      expect(middle.scheme.surface, middle.surface);
+      expect(
+        contrast(middle.onAction, middle.action),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        contrast(middle.cardChart.label, middle.surface),
+        greaterThanOrEqualTo(4.5),
+      );
     }
     final before = a
         .lerp(b, .49)
