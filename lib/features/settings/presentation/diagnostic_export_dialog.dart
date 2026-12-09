@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../app/app_dependencies.dart';
@@ -15,12 +17,15 @@ Future<void> showDiagnosticExportDialog(
   final navigator = Navigator.of(context, rootNavigator: true);
   if (_openManagers[navigator] == true) return;
   _openManagers[navigator] = true;
+  // A prune can finish between reading the snapshot and mounting the dialog.
+  final pruned = app.diagnostics.prunedSessions.listen(null)..pause();
   try {
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
     await showDialog<void>(
       context: context,
-      builder: (_) => _DiagnosticExportDialog(app: app, sessions: sessions),
+      builder: (_) =>
+          _DiagnosticExportDialog(app: app, sessions: sessions, pruned: pruned),
     );
   } catch (_) {
     if (context.mounted && canPresent?.call() != false) {
@@ -29,13 +34,19 @@ Future<void> showDiagnosticExportDialog(
     }
   } finally {
     _openManagers[navigator] = null;
+    await pruned.cancel();
   }
 }
 
 class _DiagnosticExportDialog extends StatefulWidget {
-  const _DiagnosticExportDialog({required this.app, required this.sessions});
+  const _DiagnosticExportDialog({
+    required this.app,
+    required this.sessions,
+    required this.pruned,
+  });
   final AppDependencies app;
   final List<DiagnosticSession> sessions;
+  final StreamSubscription<String> pruned;
   @override
   State<_DiagnosticExportDialog> createState() =>
       _DiagnosticExportDialogState();
@@ -55,6 +66,17 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   @override
   void initState() {
     super.initState();
+    widget.pruned.onData((id) {
+      if (!mounted || !sessions.any((session) => session.id == id)) return;
+      setState(() {
+        sessions = [
+          for (final session in sessions)
+            if (session.id != id) session,
+        ];
+        selected.remove(id);
+      });
+    });
+    widget.pruned.resume();
     widget.app.diagnostics.addListener(_refreshEndedSessions);
     // A session may have ended while the opening snapshot was being read.
     _refreshEndedSessions();
