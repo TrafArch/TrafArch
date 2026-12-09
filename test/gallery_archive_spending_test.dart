@@ -427,6 +427,7 @@ void main() {
         localCardRecords: [
           for (final purse in ['TFT', '1002'])
             LocalCardHistoryRecord(
+              walletCurrencyCode: 'CNY',
               cardType: 'localCardTrips',
               batchId: 'sample',
               fields: {

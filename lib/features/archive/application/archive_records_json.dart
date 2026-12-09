@@ -304,6 +304,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
       );
       final macau = profile == LocalTripProfile.macau;
       final tft = profile == LocalTripProfile.tft;
+      final monetary =
+          trip.tripDelta == null &&
+          (!tft || isTftCnyPurseRecord(trip, record.walletCurrencyCode));
       final utc8 = macau || (tft && trip.timestamp.isUtc);
       final kind = localTripKindLabel(trip, profile: profile);
       final time = presentation.info.timeText;
@@ -327,15 +330,18 @@ List<Map<String, dynamic>> projectArchiveRecords(
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },
-        'amount':
-            trip.tripDelta == null && amount != null && (macau || amount != 0)
+        'amount': monetary && amount != null && (macau || amount != 0)
             ? _decimal(amount, 2)
             : null,
         'amount_raw': amount?.toString(),
-        'amount_unit': trip.tripDelta == null ? '分' : '次',
+        'amount_unit': trip.tripDelta != null
+            ? '次'
+            : monetary
+            ? '分'
+            : 'unknown',
         'currency': macau
             ? 'MOP'
-            : trip.tripDelta == null
+            : monetary
             ? 'CNY'
             : null,
         'terminal': trip.terminalHex,

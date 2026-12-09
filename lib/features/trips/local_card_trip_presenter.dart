@@ -93,6 +93,18 @@ LocalTripSourceFilter localTripSourceOf(
   return LocalTripSourceFilter.other;
 }
 
+bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
+  if (walletCurrency != 'CNY' || record.tripDelta != null) return false;
+  if (record.directory != null) return record.directory == 'TFT';
+  // Old captures retained the selected directory only in the file/slot label.
+  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
+  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
+    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+    return record.fileSelector == file.p2 &&
+        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
+  });
+}
+
 /// 地方交通卡行程按钮展示文案：消费（balanceDelta<0）/ 充值（>0）/
 /// 未知金额变化（0）——不按卡型猜测类型名。
 String localTripKindLabel(

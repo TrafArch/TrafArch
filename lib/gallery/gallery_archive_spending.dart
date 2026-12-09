@@ -8,8 +8,6 @@ import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
 import '../features/trips/trip_filters.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
-import '../protocols/transit/local/local_card_models.dart'
-    show ApduRecord, TripFile;
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
 
@@ -212,15 +210,14 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     // PAY.TICL stores yuan cents. TFT needs an explicit purse currency and
     // also exposes a separate count ledger under the same card profile.
     final tft = profile == LocalTripProfile.tft;
-    if (profile != LocalTripProfile.lingnan &&
-        !(tft && row.walletCurrencyCode == 'CNY')) {
+    if (profile != LocalTripProfile.lingnan && !tft) {
       continue;
     }
     final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
         record.tripDelta != null ||
-        (tft && !_isTftPurse(record))) {
+        (tft && !isTftCnyPurseRecord(record, row.walletCurrencyCode))) {
       continue;
     }
     final trip = describeLocalTrip(
@@ -422,17 +419,6 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
       yield record;
     }
   }
-}
-
-bool _isTftPurse(ApduRecord record) {
-  if (record.directory != null) return record.directory == 'TFT';
-  // Old captures retained the selected directory only in the file/slot label.
-  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
-  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-    return record.fileSelector == file.p2 &&
-        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
-  });
 }
 
 String _spendingKind(TripModeFilter mode) => switch (mode) {

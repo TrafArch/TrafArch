@@ -12,6 +12,55 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('天府通旧目录与子钱包币种证据决定按字段回导的人民币金额', () async {
+    Future<List<Map<String, dynamic>>> amounts(String system) async {
+      final snapshot = CardSessionSnapshot(
+        context: ArchiveContext(
+          systemId: system,
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        extensions: {
+          'localCardTrips': {
+            'cardKindLabel': '天府通',
+            'records': [
+              for (final (slot, label) in [
+                (1, 'TFT / 0x18 #1'),
+                (2, '1002 / 0x18 #2'),
+                (3, '0x18 #3'),
+              ])
+                {
+                  'recordNumber': slot,
+                  'fileSelector': 0xC4,
+                  'label': label,
+                  'balanceDelta': -300,
+                  'timestamp': 0,
+                },
+            ],
+          },
+        },
+      );
+      final history = await reimportArchiveFields(snapshot.encode());
+      expect(
+        projectGalleryArchiveSpending(history).total,
+        system == 'local_card' ? 300 : 0,
+      );
+      return history.importedRecords;
+    }
+
+    final known = await amounts('local_card');
+    expect(known.where((r) => r['currency'] == 'CNY').length, 1);
+    expect(
+      known.where((r) => r['amount'] == null).map((r) => r['amount_raw']),
+      ['-300', '-300'],
+    );
+    final unknown = await amounts('tunion');
+    expect(
+      unknown.every((r) => r['amount'] == null && r['currency'] == null),
+      isTrue,
+    );
+  });
+
   test('默认字段回导统计独立的已完成轨道与公交车费', () async {
     final exit = DateTime.utc(2026, 10, 2, 8);
     final snapshot = CardSessionSnapshot(
