@@ -1051,17 +1051,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         ? 'HKD'
         : summary['currencyCode'] as String?;
     final cardNumber = summary['cardNumber'] as String?;
-    final productType = summary['productType'] as String?;
-    final applications = switch (productType) {
-      'suica' => const ['suica'],
-      'amusementIc' => const <String>[],
-      _ when summary['idm'] is String => const ['octopus'],
-      _ => [
-        if (octopusBalance) 'octopus',
-        for (final a in evidence)
-          if (a.confirmed) a.appId,
-      ],
-    };
+    final product = FelicaCardType.values
+        .where((type) => type.name == summary['productType'])
+        .firstOrNull;
+    final isFelica = summary['idm'] is String || product != null;
+    final applications = <String>{
+      if (product == FelicaCardType.suica) 'suica',
+      if (product?.isOctopusFamily == true) 'octopus',
+      if (isFelica && product == null)
+        ...switch (summary['cardType']) {
+          'octopus_lingnan_dual' || 'octopus_shenzhen_tong_dual' => ['octopus'],
+          final String type => _applicationsForCardType(type),
+          _ => [if (octopusBalance) 'octopus'],
+        },
+      if (!isFelica && octopusBalance) 'octopus',
+      for (final a in evidence)
+        if (a.confirmed) a.appId,
+    }.toList();
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -1094,7 +1100,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
           : saved?.card.valid ?? '未知',
       readAt: readAt,
       count: records.length,
-      applications: applications.isEmpty
+      applications: applications.isEmpty && !isFelica
           ? saved?.card.applications ?? const []
           : applications,
     );

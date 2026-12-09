@@ -734,6 +734,33 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复 FeliCa 现场按已识别的产品展示应用', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    for (final (product, type, expected) in [
+      ('unknown', 'felica_generic', <String>[]),
+      (null, 'felica_generic', <String>[]),
+      (null, null, <String>[]),
+      ('suica', 'suica', ['suica']),
+      ('amusementIc', 'amusement_ic', <String>[]),
+      ('octopusLingnanDual', 'octopus_lingnan_dual', ['octopus']),
+      (null, 'octopus', ['octopus']),
+    ]) {
+      fixture.app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {'idm': _idm, 'productType': ?product, 'cardType': ?type},
+        frames: const [],
+      );
+      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await _settleIo(tester);
+      expect(
+        _liveAdapter(tester).controller.current.applications,
+        expected,
+        reason: '$product / $type',
+      );
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('恢复读卡现场只使用主应用的有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     for (final (parserId, primaryDate, expected) in [
