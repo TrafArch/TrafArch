@@ -57,6 +57,7 @@ class ArchiveController extends OwnedNotifier {
   CaptureSaveDisposition? saveDisposition;
   int _generation = 0;
   final Set<Future<void>> _writes = {};
+  bool get saving => _writes.isNotEmpty;
 
   void clearSession() {
     ++_generation;

@@ -75,6 +75,25 @@ class _BlockedArchiveRead extends QueryInterceptor {
   }
 }
 
+class _BlockedCardInsert extends QueryInterceptor {
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  bool armed = false;
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (armed && !entered.isCompleted) {
+      entered.complete();
+      await release.future;
+    }
+    return executor.runInsert(statement, args);
+  }
+}
+
 class _RecoveryMemory extends NoopMemoryPlatform {
   String? checkpoint;
 
@@ -461,6 +480,80 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  test('上一张卡保存中遇到 KILL 会立即中止下一次 NFC 发现', () async {
+    final gate = _BlockedCardInsert();
+    final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+    addTearDown(db.close);
+    final fixture = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      database: db,
+      memoryPlatform: _RecoveryMemory(),
+    );
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.scanOnceForGallery();
+    gate.armed = true;
+    final save = app.savePendingCard(app.pendingCardSave!.pendingSaveId);
+    await gate.entered.future;
+    final discovery = fixture.native.response = Completer<NfcScanResult?>();
+    final read = app.scanOnceForGallery();
+    expect(app.scan.scanning, isTrue);
+    final kill = app.handleMemoryPressure(true);
+    try {
+      expect(app.scan.scanning, isFalse);
+    } finally {
+      gate.release.complete();
+      discovery.complete(null);
+      await read;
+      await save;
+      await kill;
+    }
+  });
+
+  for (final failed in [true, false]) {
+    test('普通保存过程中 KILL 保留最终保存状态 failed=$failed', () async {
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+      addTearDown(db.close);
+      final memory = _RecoveryMemory();
+      final app = _Fixture(
+        _CardKind.tu,
+        autoSave: false,
+        database: db,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.scanOnceForGallery();
+      final item = app.pendingCardSave!;
+      gate.armed = true;
+      final save = app.savePendingCard(item.pendingSaveId);
+      await gate.entered.future;
+      expect(app.pendingCardSave, isNull);
+      final kill = app.handleMemoryPressure(true);
+      if (failed) {
+        gate.release.completeError(StateError('archive insert failed'));
+      } else {
+        gate.release.complete();
+      }
+      expect(await save,
+          failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created);
+      expect(await kill, isTrue);
+      final restored = RecoveryState.decode(memory.checkpoint!).capture!;
+      expect(restored.canSave, failed);
+      expect(restored.saveDisposition?.name, failed ? isNull : 'saved');
+      expect(restored.pending!.pendingSaveId, item.pendingSaveId);
+      expect(await app.cardRepository.getAllCards(), failed ? isEmpty : hasLength(1));
+      if (failed) {
+        app.archive.clearSession();
+        app.recoveredCapture = restored;
+        expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      }
+    });
+  }
 
   for (final outcome in ['created', 'skipped', 'failed', 'timeout']) {
     test('恢复保存期间的二次 KILL 等待最终结果 $outcome', () async {

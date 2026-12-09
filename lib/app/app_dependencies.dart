@@ -368,6 +368,11 @@ class AppDependencies extends OwnedNotifier {
       }
       final interrupted =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
+      // Only a completed capture can regain a save action. An active radio
+      // session must stop immediately even while an older archive write settles.
+      if (!interrupted && archive.saving) {
+        await archive.finishWrites().timeout(budget - elapsed.elapsed);
+      }
       final capture =
           recoveredCapture ??
           (scan.tag != null || scan.outcome != null || interrupted
@@ -1078,6 +1083,7 @@ class AppDependencies extends OwnedNotifier {
     ArchiveConflictPolicy? conflictPolicy,
     String? initialCustomName,
   }) {
+    if (_preparingRecovery) return Future.value(ArchiveSaveResult.stale);
     final policy = conflictPolicy ?? settings.archiveConflictPolicy;
     return archive.savePending(
       id,
