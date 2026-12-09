@@ -1174,7 +1174,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    if (origin.overlay == GalleryOverlay.save) navigation.back();
+    if (origin.overlay == GalleryOverlay.save && result != ArchiveSaveResult.failed) {
+      navigation.back();
+    }
     _syncController(publish: true);
     notifyListeners();
     return (message: message, succeeded: result.succeeded);
