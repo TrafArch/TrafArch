@@ -1,7 +1,7 @@
 # TrafArch 企业微信通知
 
 GitHub 仓库 `TrafArch/TrafArch` 将 Push 和 Issues 事件发往
-`https://trafarch.top/hooks/github/trafarch`。宿主机 Nginx 把这个路径转给
+`https://api.trafarch.top/hooks/github/trafarch`。宿主机 Nginx 把这个路径转给
 `127.0.0.1:8765`。服务验证请求签名，保存待发送卡片，随后通过企微自建应用发送。
 推送分支和新建 Issue 触发通知。删除分支的卡片指向仓库。GitHub 的 ping 会生成连通测试卡片。
 代码推送标题使用 GitHub Actions「飞书通知」工作流的运行号，例如 `GitHub · 代码推送 #230`。
@@ -10,7 +10,7 @@ GitHub 仓库 `TrafArch/TrafArch` 将 Push 和 Issues 事件发往
 
 ## 飞书问卷
 
-答卷表的「添加新记录时」工作流向 `https://trafarch.top/hooks/feishu/survey` 发送
+答卷表的「添加新记录时」工作流向 `https://api.trafarch.top/hooks/feishu/survey` 发送
 `POST` 请求。请求头使用 `Content-Type: application/json` 和
 `Authorization: Bearer <问卷令牌>`。令牌保存在服务器的
 `/etc/trafarch-wecom/survey.token`，由 systemd 加载。首次安装时在该目录以 root 身份
