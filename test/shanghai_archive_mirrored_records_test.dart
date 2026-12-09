@@ -19,6 +19,25 @@ import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('同批重复保存同一 CU 槽的原文仍是一笔扣款', () async {
+    for (final includeTu in [false, true]) {
+      final batch = _batch(
+        'one',
+        includeTu: includeTu,
+        duplicateCu: true,
+        secondSlot: 1,
+      );
+      final native = ArchiveHistoryResult(card: null, batches: [batch]);
+      expect(projectCuArchive(native).transactions, hasLength(1));
+      final imported = await reimportArchiveFields(batch.decoded.rawJson);
+      expect(
+        imported.importedRecords.where((row) => row['source'] == 'CU 0x18'),
+        hasLength(1),
+      );
+      expect(projectGalleryArchiveSpending(imported).total, 400);
+    }
+  });
+
   test('上海相同扣款按同批独立槽位计数，重读不会再增加金额', () async {
     final batch = _batch('one', duplicateCu: true);
     final data = jsonDecode(batch.decoded.rawJson) as Map<String, dynamic>;
@@ -394,6 +413,7 @@ ArchiveBatchEvidence _batch(
   bool includeTu = true,
   bool includeCu = true,
   bool duplicateCu = false,
+  int secondSlot = 2,
   bool recharge = false,
   int sfi = 0x18,
   String? displayCardType,
@@ -415,7 +435,8 @@ ArchiveBatchEvidence _batch(
       if (includeCu)
         'cuProjection': captureCuProjection([
           view,
-          if (duplicateCu) _view(number: 2, sfi: sfi, recharge: recharge),
+          if (duplicateCu)
+            _view(number: secondSlot, sfi: sfi, recharge: recharge),
         ]),
     },
     trips: [
