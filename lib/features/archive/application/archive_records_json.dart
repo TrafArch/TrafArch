@@ -263,7 +263,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
-      final row = <String, dynamic>{
+      result.add({
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
@@ -286,13 +286,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'currency': cny ? 'CNY' : null,
         'city': view.regionCode,
         'terminal': record.terminalHex,
-      };
-      result.add(row);
-      if (mirrored) {
-        for (final _ in _slotBatches(cu.sources[view] ?? const []).skip(1)) {
-          result.add(Map.of(row));
-        }
-      }
+      });
     }
     for (final record in history.localCardRecords) {
       if (record.cardType != 'localCardTrips' &&

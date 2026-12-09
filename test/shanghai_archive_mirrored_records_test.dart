@@ -42,6 +42,22 @@ void main() {
     expect(projectGalleryArchiveSpending(history).total, 800);
   });
 
+  test('无 TU 镜像时同批两个 CU 扣款槽都要计入，第二批重读不翻倍', () async {
+    final batch = _batch('old', includeTu: false, duplicateCu: true);
+    final recent = _batch('recent', includeTu: false, duplicateCu: true);
+    final native = ArchiveHistoryResult(card: null, batches: [recent, batch]);
+    expect(projectGalleryArchiveSpending(native).total, 800);
+    final imported = await reimportArchiveFields(
+      recent.decoded.rawJson,
+      previousSnapshots: [batch.decoded.rawJson],
+    );
+    expect(imported.importedRecords.map((r) => r['amount']), [
+      '-4.00',
+      '-4.00',
+    ]);
+    expect(projectGalleryArchiveSpending(imported).total, 800);
+  });
+
   test('字段回导保留上海镜像原始记录，一笔消费只计一次', () async {
     for (final matched in [true, false]) {
       final batch = _batch('one', mode: matched ? null : 'wrong-amount');
@@ -300,20 +316,35 @@ void main() {
     expect(result.independent, [view]);
   });
 
-  test('one archived TU observation cannot cover two CU source slots', () {
-    final history = ArchiveHistoryResult(
-      card: null,
-      batches: [_batch('two-slots', duplicateCu: true)],
-    );
-    final cu = projectCuArchive(history);
-    expect(cu.sources.values.single, hasLength(2));
-    final result = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
-    expect(result.mirrored, isEmpty);
-    expect(result.independent, cu.transactions);
-  });
+  test(
+    'one archived TU observation cannot cover two CU source slots',
+    () async {
+      final history = ArchiveHistoryResult(
+        card: null,
+        batches: [_batch('two-slots', duplicateCu: true)],
+      );
+      final cu = projectCuArchive(history);
+      expect(cu.transactions, hasLength(2));
+      expect(cu.sources.values.map((s) => s.length), [1, 1]);
+      final result = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: cu,
+      );
+      expect(result.mirrored, hasLength(1));
+      expect(result.independent, hasLength(1));
+      expect(result.mirrored.single, isNot(same(result.independent.single)));
+      final imported = await reimportArchiveFields(
+        history.batches.single.decoded.rawJson,
+      );
+      expect(
+        imported.importedRecords
+            .where((r) => r['source'] == 'CU 0x18')
+            .map((r) => r['amount']),
+        unorderedEquals([null, '-4.00']),
+      );
+      expect(projectGalleryArchiveSpending(imported).total, 800);
+    },
+  );
 }
 
 CuTransactionView _view({
