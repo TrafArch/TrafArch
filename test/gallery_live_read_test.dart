@@ -96,9 +96,13 @@ class _BlockedCardInsert extends QueryInterceptor {
 
 class _RecoveryMemory extends NoopMemoryPlatform {
   String? checkpoint;
+  Completer<void>? delayRead;
 
   @override
-  Future<String?> readRecovery() async => checkpoint;
+  Future<String?> readRecovery() async {
+    await delayRead?.future;
+    return checkpoint;
+  }
 
   @override
   Future<void> clearRecovery() async => checkpoint = null;
@@ -194,6 +198,42 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  test('冷启动手动读取新卡后保留新卡和待保存操作', () async {
+    final memory = _RecoveryMemory()
+      ..delayRead = Completer<void>()
+      ..checkpoint = RecoveryState(
+        savedAt: DateTime.now(),
+        tab: 2,
+        route: '/settings',
+        qrBytes: const [1, 2, 3],
+        capture: RecoveryCapture(
+          readAt: DateTime.now(),
+          summary: const {'cardName': '旧卡'},
+          frames: const [],
+        ),
+      ).encode();
+    final app = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      memoryPlatform: memory,
+    ).app;
+    addTearDown(app.dispose);
+    final init = app.init();
+    await app.scanOnceForGallery();
+    final read = app.pendingCardSave!;
+    expect(read.balanceFen, 10000);
+    memory.delayRead!.complete();
+    await init;
+    expect(app.recoveredCapture, isNull);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    expect(app.qrRaw, [1, 2, 3]);
+    expect(await app.handleMemoryPressure(true), isTrue);
+    final state = RecoveryState.decode(memory.checkpoint!);
+    expect(state.capture!.pending!.pendingSaveId, read.pendingSaveId);
+    expect(state.capture!.canSave, isTrue);
+    expect(state.route, isNull);
+  });
+
   test('ISO-DEP 首次档案匹配准备与逐应用 APDU 同时进行', () async {
     final gate = _BlockedArchiveRead();
     final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));

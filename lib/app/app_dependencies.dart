@@ -133,6 +133,7 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
+      if (!recoveryReady) _scanStartedDuringStartup = true;
       _octopusView = null;
       _octopusResult = null;
       _octopusFormat = null;
@@ -215,6 +216,9 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
+  // A request owns navigation immediately; only a started reader supersedes the capture.
+  bool _scanRequestedDuringStartup = false;
+  bool _scanStartedDuringStartup = false;
   bool _preparingRecovery = false;
   Future<bool>? _killPreparation;
   int recoveryTab = 0;
@@ -328,19 +332,24 @@ class AppDependencies extends OwnedNotifier {
       });
       if (text == null || disposed) return;
       final state = RecoveryState.decode(text);
-      recoveredCapture = state.capture;
-      recoveryTab = state.tab;
-      recoveryRoute = state.route;
-      pendingRecoveryRoute = state.route;
-      pendingRecoveryNavigation = true;
-      recoveryFilters.addAll(state.filters);
       if (state.qrBytes case final bytes?
           when _qrContentRevision == 0) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
+      if (_scanStartedDuringStartup) return;
+      recoveredCapture = state.capture;
+      if (!_scanRequestedDuringStartup) {
+        recoveryTab = state.tab;
+        recoveryRoute = state.route;
+        pendingRecoveryRoute = state.route;
+        pendingRecoveryNavigation = true;
+        recoveryFilters.addAll(state.filters);
+      }
       scan.autoScanConsumed = true;
       recoveryNotice = state.capture?.interrupted == true
           ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
+          : _scanRequestedDuringStartup
+          ? null
           : '已恢复上次页面与读取结果。';
     } on MissingPluginException {
       // Non-Android hosts and unit tests have no native recovery store.
@@ -348,7 +357,9 @@ class AppDependencies extends OwnedNotifier {
       try {
         await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
-      if (!disposed) recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
+      if (!disposed && !_scanStartedDuringStartup) {
+        recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
+      }
     }
   }
 
@@ -908,6 +919,18 @@ class AppDependencies extends OwnedNotifier {
     final request = ++_scanRequest;
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
       return;
+    }
+    if (!recoveryReady) {
+      _scanRequestedDuringStartup = true;
+      // Settings and recovery load independently. A restored route may be
+      // waiting for settings even after its checkpoint has already been read.
+      if (pendingRecoveryNavigation) {
+        pendingRecoveryNavigation = false;
+        pendingRecoveryRoute = null;
+        recoveryRoute = null;
+        recoveryTab = 0;
+        recoveryFilters.clear();
+      }
     }
     final supersedesRead = _unifiedScanRequest != null || scan.scanning;
     _unifiedScanRequest = request;
