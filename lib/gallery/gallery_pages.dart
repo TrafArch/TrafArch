@@ -1339,12 +1339,12 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
-      GalleryFaceSnapshot? deletedFace;
-      var faceReadable = true;
+      final GalleryFaceSnapshot? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
       } catch (_) {
-        faceReadable = false;
+        feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
+        return;
       }
       final deletion = await repository.deleteCardWithUndo(cardId);
       if (deletion == null) {
@@ -1365,12 +1365,8 @@ extension _GalleryPages on _GalleryViewState {
           try {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
-            } else if (!faceReadable ||
-                (deletedFace != null &&
-                    !await preferences.persistFaceSnapshot(
-                      cardId,
-                      deletedFace,
-                    ))) {
+            } else if (deletedFace != null &&
+                !await preferences.persistFaceSnapshot(cardId, deletedFace)) {
               feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {

@@ -177,7 +177,12 @@ class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
 
   @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => values[cardId];
+  Future<GalleryFaceSnapshot?> read(String cardId) async {
+    if (failReads) throw StateError('face storage temporarily unavailable');
+    return values[cardId];
+  }
+
+  bool failReads = false;
 
   @override
   Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {
@@ -2071,6 +2076,52 @@ void main() {
       find.text('3104 8703 0000 0000 01\nLNP 1234 5678 90'),
       findsOneWidget,
     );
+    await _unmount(tester);
+  });
+
+  testWidgets('删除前读取卡面失败时可重试，撤回保留原图', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final store = fixture.preferences.faceStore as _MemoryFaceStore;
+    store.failReads = true;
+    await _read(tester, '开始读取');
+    final repo = fixture.app.cardRepository;
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    final png = (await tester.runAsync(
+      () => rootBundle.load('assets/icon/app_icon.png'),
+    ))!;
+    final snapshot = GalleryFaceSnapshot(
+      image: png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      width: 64,
+      height: 64,
+      detail: const GalleryFaceCrop(scale: 1.5),
+      list: const GalleryFaceCrop(),
+    );
+    store.values[saved.id] = snapshot;
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    Future<void> confirmDeletion() async {
+      controller.showOverlay(
+        GalleryOverlay.delete,
+        card: controller.savedCards.single,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除卡片'));
+      await _settleIo(tester);
+    }
+
+    await confirmDeletion();
+    expect(await tester.runAsync(repo.getAllCards), [saved]);
+    store.failReads = false;
+    expect(await store.read(saved.id), same(snapshot));
+    await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+    await tester.pumpAndSettle();
+    await confirmDeletion();
+    expect(await tester.runAsync(repo.getAllCards), isEmpty);
+    expect(await store.read(saved.id), isNull);
+    await tester.tap(find.text('撤回'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), [saved]);
+    expect(await store.read(saved.id), same(snapshot));
     await _unmount(tester);
   });
 
