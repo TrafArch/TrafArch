@@ -377,8 +377,9 @@ class GalleryKnowledgeIndex {
           )) {
             final city = regions[row['region_id']];
             final alias = _field(row, 'source_region_name').trim();
-            if (alias.isNotEmpty && alias != city?.name)
+            if (alias.isNotEmpty && alias != city?.name) {
               city?._aliases.add(alias);
+            }
           }
         }
 

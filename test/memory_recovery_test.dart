@@ -42,6 +42,34 @@ void main() {
     return app;
   }
 
+  test('冷启动等待读取设置时取消，不丢失旧卡的待保存操作', () async {
+    final saved = _state();
+    final memory = _Memory()
+      ..text = saved.encode()
+      ..blockRead = Completer<void>();
+    final settings = _DelayedSettings();
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc, settings: settings);
+    final init = app.init();
+    final attempt = app.scanOnceForGallery();
+    await app.stop();
+    memory.blockRead!.complete();
+    settings.ready.complete();
+    await Future.wait([init, attempt]);
+    expect(nfc.scans, 0);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    expect(app.recoveredCapture?.canSave, isTrue);
+    expect(
+      app.recoveredCapture?.pending?.pendingSaveId,
+      saved.capture!.pending!.pendingSaveId,
+    );
+    expect(await app.handleMemoryPressure(true), isTrue);
+    expect(
+      RecoveryState.decode(memory.text!).capture?.toJson(),
+      saved.capture!.toJson(),
+    );
+  });
+
   test('KILL 区分本次冲刷失败与已经结束的日志错误', () async {
     final store = _TransientLogStore();
     final logger = AppLogger(store: store);
@@ -624,13 +652,17 @@ class _DelayedSettings extends MemorySettingsStore {
 class _Memory implements MemoryPlatform {
   String? text;
   int writes = 0;
+  Completer<void>? blockRead;
   Completer<void>? blockWrite;
   @override
   void listen(Future<bool> Function(bool kill) handler) {}
   @override
   void dispose() {}
   @override
-  Future<String?> readRecovery() async => text;
+  Future<String?> readRecovery() async {
+    await blockRead?.future;
+    return text;
+  }
   @override
   Future<void> clearRecovery() async => text = null;
   @override

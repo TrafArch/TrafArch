@@ -661,8 +661,9 @@ class GalleryController extends ChangeNotifier {
         removal.generation != generation ||
         !identical(_removedCards[removal.card.id], removal) ||
         !cards.contains(removal.card) ||
-        removal.card.saved)
+        removal.card.saved) {
       return false;
+    }
     update(() {
       removal.card.saved = true;
       _removedCards.remove(removal.card.id);

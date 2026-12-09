@@ -277,7 +277,7 @@ class _GalleryWalletItemState extends State<_GalleryWalletItem>
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
     return SizeTransition(
       sizeFactor: _sizeCurve,
-      axisAlignment: -1,
+      alignment: AlignmentDirectional.topStart,
       child: FadeTransition(
         opacity: _sizeCurve,
         child: Padding(

@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
@@ -214,6 +215,57 @@ void main() {
       ]).single;
       expect(event.seatLabel, expected);
     }
+  });
+
+  test('公交重复读取后行程标题沿用同一原码的无冲突站线名', () {
+    final bus = _reportedBus();
+    ArchiveBatchEvidence batch(String id, int readAt, String? station) {
+      final snapshot = CardSessionSnapshot(
+        context: _context(),
+        buses: [bus],
+        recordProvenance: {
+          if (station != null)
+            'buses[0]': {
+              'capturedDisplay': {
+                'entry': {'station': station, 'line': '上车线路'},
+                'exit': {'station': '下车站', 'line': '下车线路'},
+              },
+            },
+        },
+      );
+      final decoded = CardSessionSnapshot.decodeResult(snapshot.encode());
+      return ArchiveBatchEvidence(
+        id: id,
+        readAt: readAt,
+        storedParseVersion: snapshot.parseVersion,
+        origin: 'test',
+        timeSource: 'captured',
+        decoded: decoded,
+        issues: decoded.issues,
+      );
+    }
+
+    ArchiveTripProjection trips(List<ArchiveBatchEvidence> batches) =>
+        presentArchiveTrips(
+          ArchiveHistory.projectRecords(batches),
+          batches: batches,
+        );
+    final missing = batch('latest', 3, null);
+    final old = batch('old', 1, '上车站');
+    final views = trips([missing, old]).journeys;
+    expect(
+      views.map((j) => (j.start?.station, j.start?.line)),
+      contains(('上车站', '上车线路')),
+    );
+    expect(
+      views.map((j) => (j.end?.station, j.end?.line)),
+      contains(('下车站', '下车线路')),
+    );
+    final disputed = trips([missing, batch('middle', 2, '另一站'), old]);
+    expect(
+      disputed.journeys.map((j) => (j.start?.station, j.start?.line)),
+      contains(('站点19', '上车线路')),
+    );
   });
 
   test('归档已捕获公交数字线路显示路字而旧原码保留原样', () {
@@ -1977,14 +2029,17 @@ ArchiveHistoryRecord _reportedTransaction(
   );
 }
 
-ArchiveHistoryRecord _reportedBusApplication() {
+BusTransitRecord _reportedBus() {
   const raw =
       '27 02 7D 01 01 00 00 00 00 00 00 00 00 00 02 10 00 11 01 10 00 FF FF FF FF 00 01 01 59 13 30 30 30 33 32 31 33 31 00 00 00 10 09 00 15 63 20 26 10 18 09 19 57 00 00 01 F4 AB 10 00 11 01 10 00 FF FF FF FF 00 01 01 59 05 30 30 30 33 32 31 33 31 00 00 00 10 09 00 15 48 20 26 10 18 10 23 52 00 00 00 C8 06 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 6D 59';
-  final bus = const TUnionProcessParser().parseBusTransit(
-    2,
-    _reportedBytes(raw),
-  )!;
-  final snapshot = CardSessionSnapshot(context: _context(), buses: [bus]);
+  return const TUnionProcessParser().parseBusTransit(2, _reportedBytes(raw))!;
+}
+
+ArchiveHistoryRecord _reportedBusApplication() {
+  final snapshot = CardSessionSnapshot(
+    context: _context(),
+    buses: [_reportedBus()],
+  );
   final fields = Map<String, dynamic>.from(
     (jsonDecode(snapshot.encode()) as Map<String, dynamic>)['buses'].single
         as Map,

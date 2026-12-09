@@ -125,6 +125,33 @@ void main() {
     });
   }
 
+  testWidgets('录制结束触发保留上限清理后，仅导出仍存在的所选会话', (tester) async {
+    final store = MemoryLogStore();
+    final logger = AppLogger(store: store, maxSessions: 1)..enabled = true;
+    logger.startSession('older').end(DiagnosticOutcome.success);
+    await logger.flush();
+    final current = logger.startSession('current');
+    final exporter = _Exporter();
+    await _showManagerButton(tester, logger, exporter: exporter);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CheckboxListTile), findsNWidgets(2));
+    await tester.tap(find.text('全选记录'));
+    await tester.pumpAndSettle();
+    current.end(DiagnosticOutcome.success);
+    await tester.pumpAndSettle();
+    expect(store.sessions.keys, ['current']);
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '导出'));
+    await tester.pumpAndSettle();
+    final sessions = jsonDecode(exporter.content!)['sessions'] as List;
+    expect(sessions.single['sessionId'], 'current');
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -177,13 +204,17 @@ class _Exporter implements LogExporter {
   }
 }
 
-Future<void> _showManagerButton(WidgetTester tester, AppLogger logger) async {
+Future<void> _showManagerButton(
+  WidgetTester tester,
+  AppLogger logger, {
+  _Exporter? exporter,
+}) async {
   final app = AppDependencies(
     database: testDatabase(),
     bundle: MissingTestAssets(),
     settingsStore: MemorySettingsStore(),
     logger: logger,
-    logExporter: _Exporter(),
+    logExporter: exporter ?? _Exporter(),
   );
   addTearDown(app.dispose);
   await tester.pumpWidget(

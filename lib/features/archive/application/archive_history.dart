@@ -76,21 +76,13 @@ class ArchiveHistoryRecord {
     return millis is int ? DateTime.fromMillisecondsSinceEpoch(millis) : null;
   }
 
-  String? capturedDisplay(String key, {String? side}) {
-    String? label(Object? display) {
-      final endpoint = display is Map
-          ? (side == null ? display : display[side])
-          : null;
-      final value = endpoint is Map ? endpoint[key] : null;
-      return value is String && value.trim().isNotEmpty ? value.trim() : null;
-    }
+  String? capturedDisplay(String key, {String? side}) =>
+      _displayLabel(fields['capturedDisplay'], key, side) ??
+      agreedBusLabel(key, side: side);
 
-    final current = label(fields['capturedDisplay']);
-    if (current != null ||
-        kind != ArchiveRecordKind.bus ||
-        side == null ||
-        sources.length < 2) {
-      return current;
+  String? agreedBusLabel(String key, {required String? side}) {
+    if (kind != ArchiveRecordKind.bus || side == null || sources.length < 2) {
+      return null;
     }
     final code = switch (key) {
       'station' => fields['${side}StationCode'],
@@ -100,8 +92,17 @@ class ArchiveHistoryRecord {
     if (code is! String || code.trim().isEmpty) return null;
     // Aggregate sources already agree on the raw endpoint, context and record.
     // Compare names per field so a disputed station does not hide a known line.
-    return {for (final source in sources) ?label(source.busDisplay)}
-        .singleOrNull;
+    return {
+      for (final source in sources) ?_displayLabel(source.busDisplay, key, side),
+    }.singleOrNull;
+  }
+
+  static String? _displayLabel(Object? display, String key, String? side) {
+    final endpoint = display is Map
+        ? (side == null ? display : display[side])
+        : null;
+    final value = endpoint is Map ? endpoint[key] : null;
+    return value is String && value.trim().isNotEmpty ? value.trim() : null;
   }
 
   bool get isTunionRecharge => switch (kind) {
