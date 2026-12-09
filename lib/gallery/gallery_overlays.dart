@@ -400,8 +400,9 @@ extension _GalleryOverlays on _GalleryViewState {
           c.overlay != null ||
           live.busy ||
           !identical(pending, live.app.pendingCardSave) ||
-          !identical(recovery, live.app.recoveredCapture))
+          !identical(recovery, live.app.recoveredCapture)) {
         return;
+      }
       if (exists) {
         await _saveLiveCard(live, '');
       } else {

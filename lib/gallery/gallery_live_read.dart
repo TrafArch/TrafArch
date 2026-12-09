@@ -1896,8 +1896,9 @@ Iterable<ApplicationEvidence> _snapshotApplications(
   final raw = capture?.snapshot?.extensions['applicationEvidence'];
   if (raw is! List) return;
   for (final item in raw) {
-    if (ApplicationEvidence.tryParse(item) case final application?)
+    if (ApplicationEvidence.tryParse(item) case final application?) {
       yield application;
+    }
   }
 }
 
@@ -1907,8 +1908,9 @@ Map<String, String> _observedApplicationNumbers(
   final byApp = <String, ApplicationEvidence>{};
   for (final app in evidence) {
     final number = app.cardNumber?.trim();
-    if (number == null || number.isEmpty || number == '未知' || number == '未提供')
+    if (number == null || number.isEmpty || number == '未知' || number == '未提供') {
       continue;
+    }
     byApp.putIfAbsent(app.appId, () => app);
   }
   return Map.unmodifiable({

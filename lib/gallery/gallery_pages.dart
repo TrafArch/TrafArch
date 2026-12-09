@@ -1311,8 +1311,9 @@ extension _GalleryPages on _GalleryViewState {
   Future<void> _confirmDeleteWalletCard(String cardId) async {
     if (_confirmingCardDeletion ||
         c.overlay != GalleryOverlay.delete ||
-        c.selectedCardId != cardId)
+        c.selectedCardId != cardId) {
       return;
+    }
     final card = c.savedCards.where((card) => card.id == cardId).firstOrNull;
     if (card == null) return;
     final feedback = GalleryFeedbackHost.messengerOf(context);
