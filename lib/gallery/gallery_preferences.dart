@@ -297,6 +297,8 @@ class GalleryPreferences extends ChangeNotifier {
     } catch (_) {
       if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
       if (identical(_faceReads[id], read)) _faceReads.remove(id);
+      _appliedFaceRevision[card] = null;
+      // A later rebuild may retry. Repeated failures must not trigger another rebuild.
       if (faceError == '无法恢复已保存的卡面图片。') return;
       faceError = '无法恢复已保存的卡面图片。';
     }
