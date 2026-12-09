@@ -401,7 +401,7 @@ class GalleryThemeTransition extends StatelessWidget {
         instant: duration == Duration.zero,
       )),
       duration: duration,
-      curve: GalleryMotion.standard,
+      curve: GalleryMotion.themeColorCurve,
       builder: (context, current, child) {
         final sample = current.tokens;
         return Theme(

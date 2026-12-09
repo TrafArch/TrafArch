@@ -74,7 +74,7 @@
 
 进入用缓出、退出用缓入；反向播放时使用镜像曲线（`Curves.easeInCubic.flipped`），避免退出看起来比进入更慢。不同动画可以共用同一条曲线，但要根据方向和组件特性选择，不统一套 `Curves.easeInOut`。默认曲线 `GalleryMotion.curve` 等于 `decelerate`。
 
-主壳与许可同意屏的主题颜色使用 `themeColors`（260ms）和 `standard` 曲线。页面进入与同级切换使用 `GalleryMotion.curve`（`decelerate`，easeOutCubic）。
+主壳与许可同意屏的主题颜色使用 `themeColors`（260ms）和 `easeInOutSine` 曲线。页面进入与同级切换使用 `GalleryMotion.curve`（`decelerate`，easeOutCubic）。
 
 ### 2.3 位移
 

@@ -472,6 +472,7 @@ class _GalleryViewState extends State<_GalleryView>
   bool _confirmingCardDeletion = false;
   String? _faceImageError;
   Widget? _cachedLayout;
+  GalleryTokens? _layoutTokens;
   List<GalleryCard>? _previousWalletCards;
   String? _walletArrival;
   final _walletDepartures = <String, _WalletDeparture>{};
@@ -710,7 +711,15 @@ class _GalleryViewState extends State<_GalleryView>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.visible && _cachedLayout != null) return _cachedLayout!;
+    final tokens = t;
+    // A covered route can be painted again during predictive back before the
+    // controller marks it visible. Keep its cached layout on the current theme.
+    if (!widget.visible &&
+        identical(_layoutTokens, tokens) &&
+        _cachedLayout != null) {
+      return _cachedLayout!;
+    }
+    _layoutTokens = tokens;
     return _cachedLayout = _buildLayout(context);
   }
 

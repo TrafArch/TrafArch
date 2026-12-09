@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 
 void main() {
@@ -507,6 +508,84 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  for (final docked in [false, true]) {
+    testWidgets(
+      'returning from settings paints the current theme (docked=$docked)',
+      (tester) async {
+        c
+          ..monet = false
+          ..docked = docked
+          ..themeMode = ThemeMode.light;
+        await mount(tester);
+
+        final nav = find.byKey(const ValueKey('nav-home'), skipOffstage: false);
+        final header = find.byKey(
+          const ValueKey('main-action-group'),
+          skipOffstage: false,
+        );
+        final homeLabel = find.descendant(
+          of: nav,
+          matching: find.text('首页', skipOffstage: false),
+          skipOffstage: false,
+        );
+        final bar = find.byKey(const ValueKey('nav-bar'), skipOffstage: false);
+
+        void expectCurrentChrome() {
+          final tokens = Theme.of(tester.element(header))
+              .extension<GalleryTokens>()!;
+          final headerColor =
+              (tester.widget<DecoratedBox>(header).decoration as BoxDecoration)
+                  .color;
+          expect(headerColor, tokens.surface2);
+          final decoration = tester.widget<Container>(bar).decoration!;
+          final barColor = docked
+              ? (decoration as BoxDecoration).color
+              : (decoration as ShapeDecoration).color;
+          expect(
+            barColor,
+            docked
+                ? tokens.dockedNavigationSurface
+                : tokens.surface.withValues(alpha: .78),
+          );
+          expect(tester.widget<Text>(homeLabel).style!.color, tokens.onTone);
+        }
+
+        for (final (label, targetMode) in [
+          ('深色', ThemeMode.dark),
+          ('浅色', ThemeMode.light),
+        ]) {
+          await tester.tap(find.byTooltip('设置'));
+          await tester.pumpAndSettle();
+          final option = find.text(label);
+          await tester.scrollUntilVisible(
+            option,
+            250,
+            scrollable: galleryVerticalScroll(),
+          );
+          await tester.ensureVisible(option);
+          await tester.pumpAndSettle();
+          await tester.tap(option);
+          await tester.pump();
+          expect(c.themeMode, targetMode);
+          await tester.pump(
+            Duration(milliseconds: targetMode == ThemeMode.dark ? 120 : 300),
+          );
+          expectCurrentChrome();
+
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          for (var frame = 0; frame < 19; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expectCurrentChrome();
+          }
+          await tester.pumpAndSettle();
+          expectCurrentChrome();
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+  }
 
   testWidgets(
     'theme retargets from the visible palette and obeys reduced motion',
