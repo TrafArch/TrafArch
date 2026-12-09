@@ -1791,12 +1791,15 @@ extension _GalleryPages on _GalleryViewState {
                       if (live == null) {
                         c.export(log: true);
                       } else {
+                        final revision = widget.navigationRevision();
                         unawaited(
                           showDiagnosticExportDialog(
                             context,
                             live.app,
                             canPresent: () =>
-                                c.navigationStack.last.id == _entry.id,
+                                mounted &&
+                                c.navigationStack.last.id == _entry.id &&
+                                widget.navigationRevision() == revision,
                           ),
                         );
                       }

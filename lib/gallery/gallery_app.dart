@@ -386,6 +386,7 @@ class _GalleryView extends StatefulWidget {
     required this.controller,
     required this.entry,
     required this.preferences,
+    required this.navigationRevision,
     required this.anchors,
     required this.loadKnowledge,
     this.visible = true,
@@ -395,6 +396,7 @@ class _GalleryView extends StatefulWidget {
   final GalleryController controller;
   final GalleryRouteEntry entry;
   final GalleryPreferences preferences;
+  final (int, int) Function() navigationRevision;
   final _GalleryAnchorRegistry anchors;
   final Future<GalleryKnowledgeIndex> Function() loadKnowledge;
   final bool visible;

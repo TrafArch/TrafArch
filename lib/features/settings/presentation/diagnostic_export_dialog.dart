@@ -7,7 +7,7 @@ import '../../../platform/storage/app_logger.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 
 // One manager per originating route, including the wait for its first disk snapshot.
-final _openManagers = Expando<bool>();
+final _openManagers = Expando<bool Function()>();
 
 Future<void> showDiagnosticExportDialog(
   BuildContext context,
@@ -15,13 +15,17 @@ Future<void> showDiagnosticExportDialog(
   bool Function()? canPresent,
 }) async {
   final origin = ModalRoute.of(context) ?? context;
-  if (_openManagers[origin] == true) return;
-  _openManagers[origin] = true;
+  if (_openManagers[origin]?.call() == true) return;
+  var presenting = false;
+  bool ownsRequest() =>
+      presenting || (context.mounted && canPresent?.call() != false);
+  _openManagers[origin] = ownsRequest;
   // A prune can finish between reading the snapshot and mounting the dialog.
   final pruned = app.diagnostics.prunedSessions.listen(null)..pause();
   try {
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
+    presenting = true;
     await showDialog<void>(
       context: context,
       builder: (_) =>
@@ -33,7 +37,9 @@ Future<void> showDiagnosticExportDialog(
           .showSnackBar(const SnackBar(content: Text('日志读取失败，请稍后重试。')));
     }
   } finally {
-    _openManagers[origin] = null;
+    if (identical(_openManagers[origin], ownsRequest)) {
+      _openManagers[origin] = null;
+    }
     await pruned.cancel();
   }
 }
