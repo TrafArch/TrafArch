@@ -434,6 +434,7 @@ ArchiveTripProjection _presentArchiveRecords(
     ArchiveHistoryRecord record,
     String key, {
     bool fareSide = false,
+    int? fareTime,
   }) {
     final batches = record.sources.map((s) => s.batchId).toSet();
     // An intercity 1A alias may already be folded into this 1E operation.
@@ -454,6 +455,7 @@ ArchiveTripProjection _presentArchiveRecords(
     bool matches((String, int?, ArchiveHistoryRecord) link) =>
         link.$1 == key &&
         link.$3.isTunionRecharge == record.isTunionRecharge &&
+        (fareTime == null || link.$3.fields['time'] == fareTime) &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||
         !batches.every((b) => links[b]?.any(matches) == true)) {
@@ -496,12 +498,19 @@ ArchiveTripProjection _presentArchiveRecords(
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
+        final exitAmount = record.fields[
+          record.kind == ArchiveRecordKind.rail ? 'exitAmountFen' : 'amountFen'
+        ];
         final visible = sides.where((side) {
           if (intercityAliases.contains((record, side))) return false;
           if (!consume(
             record,
             _archiveApplicationKey(record, side),
             fareSide: side == 'exit',
+            // A saved POS-only display link can refer to a different day's debit.
+            fareTime: side == 'exit' && exitAmount is int && exitAmount > 0
+                ? record.fields['exitTime'] as int
+                : null,
           )) {
             return true;
           }

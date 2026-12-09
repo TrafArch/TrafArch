@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -90,6 +91,27 @@ void main() {
     trip['time'] = nextDay.millisecondsSinceEpoch;
     trip['capturedTimes']['time']['civil'] = nextDay.toIso8601String();
     for (final reread in [false, true]) {
+      final batches = [
+        for (final (i, payload) in [
+          if (reread) snapshot(0, true),
+          jsonEncode(older),
+        ].indexed)
+          ArchiveBatchEvidence(
+            id: 'capture-$i',
+            readAt: 2 - i,
+            storedParseVersion: 1,
+            origin: 'test',
+            timeSource: 'captured',
+            decoded: CardSessionSnapshot.decodeResult(payload),
+            issues: const [],
+          ),
+      ];
+      final original = ArchiveHistoryResult(
+        card: null,
+        batches: batches,
+        records: ArchiveHistory.projectRecords(batches),
+      );
+      expect(projectGalleryArchiveSpending(original).total, 600);
       final history = await reimportArchiveFields(
         reread ? snapshot(0, true) : jsonEncode(older),
         previousSnapshots: [if (reread) jsonEncode(older)],
