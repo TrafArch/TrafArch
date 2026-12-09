@@ -15,8 +15,18 @@ abstract interface class GalleryFaceStore {
   Future<void> delete(String cardId);
 }
 
+sealed class GalleryFaceBackup {
+  const GalleryFaceBackup();
+}
+
+class _LegacyFacePart extends GalleryFaceBackup {
+  const _LegacyFacePart(this.extension, this.bytes);
+  final String extension;
+  final Uint8List bytes;
+}
+
 @immutable
-class GalleryFaceSnapshot {
+class GalleryFaceSnapshot extends GalleryFaceBackup {
   const GalleryFaceSnapshot({
     required Uint8List this.image,
     required this.width,
@@ -77,7 +87,10 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   }
 
   @override
-  Future<GalleryFaceSnapshot?> read(String cardId) =>
+  Future<GalleryFaceSnapshot?> read(String cardId) async =>
+      await _read(cardId, forUndo: false) as GalleryFaceSnapshot?;
+
+  Future<GalleryFaceBackup?> _read(String cardId, {required bool forUndo}) =>
       _withCard(cardId, () async {
         final dir = await _directory();
         final file = File(_path(dir, cardId, 'face'));
@@ -95,6 +108,12 @@ class FileGalleryFaceStore implements GalleryFaceStore {
           final hasMetadata = await metadata.exists();
           final hasImage = await image.exists();
           if (hasMetadata != hasImage) {
+            if (forUndo) {
+              return _LegacyFacePart(
+                hasMetadata ? 'json' : 'img',
+                await (hasMetadata ? metadata : image).readAsBytes(),
+              );
+            }
             throw const FormatException('Incomplete legacy card face');
           }
           if (!hasImage) return null;
@@ -168,6 +187,24 @@ class FileGalleryFaceStore implements GalleryFaceStore {
       // The new snapshot is already committed. Deletion retries legacy cleanup.
     }
   });
+
+  Future<bool> _restorePart(String id, _LegacyFacePart part) =>
+      _withCard(id, () async {
+        final dir = await _directory();
+        final other = part.extension == 'img' ? 'json' : 'img';
+        if (await File(_path(dir, id, 'face')).exists() ||
+            await File(_path(dir, id, other)).exists()) {
+          return false;
+        }
+        final file = File(_path(dir, id, part.extension));
+        if (await file.exists()) {
+          return listEquals(await file.readAsBytes(), part.bytes);
+        }
+        final staging = File(_path(dir, id, 'img.tmp'));
+        await staging.writeAsBytes(part.bytes, flush: true);
+        await staging.rename(file.path);
+        return true;
+      });
 
   Future<void> _remove(
     Directory dir,
@@ -349,10 +386,27 @@ class GalleryPreferences extends ChangeNotifier {
     return write;
   }
 
-  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) async {
+  Future<GalleryFaceBackup?> snapshotForUndo(String cardId) async {
     // The live preview can retain an edit that failed to reach disk.
     await _faceWrites[cardId];
-    return faceStore.read(cardId);
+    final store = faceStore;
+    return store is FileGalleryFaceStore
+        ? store._read(cardId, forUndo: true)
+        : store.read(cardId);
+  }
+
+  Future<bool> restoreFaceBackup(String id, GalleryFaceBackup backup) async {
+    if (backup is GalleryFaceSnapshot) return persistFaceSnapshot(id, backup);
+    final store = faceStore;
+    if (store is! FileGalleryFaceStore || backup is! _LegacyFacePart) {
+      return false;
+    }
+    await _faceWrites[id];
+    try {
+      return await store._restorePart(id, backup);
+    } on FileSystemException {
+      return false;
+    }
   }
 
   Future<bool> clearFaceImage(String cardId) =>

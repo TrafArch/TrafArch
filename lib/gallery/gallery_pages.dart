@@ -1346,7 +1346,7 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
-      final GalleryFaceSnapshot? deletedFace;
+      final GalleryFaceBackup? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
       } catch (_) {
@@ -1373,7 +1373,7 @@ extension _GalleryPages on _GalleryViewState {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
             } else if (deletedFace != null &&
-                !await preferences.persistFaceSnapshot(cardId, deletedFace)) {
+                !await preferences.restoreFaceBackup(cardId, deletedFace)) {
               feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {

@@ -56,7 +56,7 @@ void main() {
 
     final backup = await prefs.snapshotForUndo('card');
     expect(await prefs.clearFaceImage('card'), isTrue);
-    expect(await prefs.persistFaceSnapshot('card', backup), isTrue);
+    expect(await prefs.restoreFaceBackup('card', backup!), isTrue);
     final restored = await FileGalleryFaceStore().read('card');
     expect(restored?.image, [7]);
     expect(restored?.detail.scale, 7);
@@ -76,27 +76,34 @@ void main() {
     final reopened = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(reopened.dispose);
     final backup = await reopened.snapshotForUndo('card');
-    expect(backup?.preset, 'amber');
-    expect(backup?.image, isNull);
     expect(await reopened.clearFaceImage('card'), isTrue);
     expect(await FileGalleryFaceStore().read('card'), isNull);
-    expect(await reopened.persistFaceSnapshot('card', backup), isTrue);
+    expect(await reopened.restoreFaceBackup('card', backup!), isTrue);
     expect((await FileGalleryFaceStore().read('card'))?.preset, 'amber');
   });
 
-  test('旧卡面缺少元数据或图片时中止删除备份，保留原文件', () async {
+  test('旧卡面残件可随卡删除，撤回逐字节恢复唯一的原文件', () async {
     final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(prefs.dispose);
     expect(await prefs.snapshotForUndo('card'), isNull);
-    final image = File('$base.img');
-    final metadata = File('$base.json');
-    await image.writeAsBytes([7]);
-    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
-    expect(await image.readAsBytes(), [7]);
-    await image.delete();
-    await metadata.writeAsString('{}');
-    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
-    expect(await metadata.readAsString(), '{}');
+    for (final extension in ['img', 'json']) {
+      final file = File('$base.$extension');
+      final other = File('$base.${extension == 'img' ? 'json' : 'img'}');
+      const bytes = [0, 255, 42];
+      await file.writeAsBytes(bytes);
+      final backup = await prefs.snapshotForUndo('card');
+      expect(await file.readAsBytes(), bytes);
+      expect(await prefs.clearFaceImage('card'), isTrue);
+      expect(await file.exists(), isFalse);
+      expect(await prefs.restoreFaceBackup('card', backup!), isTrue);
+      expect(await file.readAsBytes(), bytes);
+      expect(await other.exists(), isFalse);
+      expect(await File('$base.face').exists(), isFalse);
+      expect(await prefs.persistFaceSnapshot('card', _snapshot(3)), isTrue);
+      expect(await prefs.restoreFaceBackup('card', backup), isFalse);
+      expect((await FileGalleryFaceStore().read('card'))!.image, [3]);
+      await prefs.clearFaceImage('card');
+    }
   });
 
   test('failed replacement leaves a readable, complete legacy face', () async {
