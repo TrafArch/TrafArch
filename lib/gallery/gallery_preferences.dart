@@ -344,8 +344,11 @@ class GalleryPreferences extends ChangeNotifier {
     return write;
   }
 
-  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) =>
-      _faceReads[cardId] ?? faceStore.read(cardId);
+  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) async {
+    // The live preview can retain an edit that failed to reach disk.
+    await _faceWrites[cardId];
+    return faceStore.read(cardId);
+  }
 
   Future<bool> clearFaceImage(String cardId) =>
       persistFaceSnapshot(cardId, null);

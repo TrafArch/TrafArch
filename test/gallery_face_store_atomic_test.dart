@@ -40,6 +40,28 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('预设写入失败后，撤回删除恢复已保存的照片和裁切', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    await prefs.persistFaceSnapshot('card', _snapshot(7));
+    final blocked = await Directory('$base.face.tmp').create();
+    expect(
+      await prefs.persistFaceSnapshot(
+        'card',
+        const GalleryFaceSnapshot.preset('amber'),
+      ),
+      isFalse,
+    );
+    await blocked.delete();
+
+    final backup = await prefs.snapshotForUndo('card');
+    expect(await prefs.clearFaceImage('card'), isTrue);
+    expect(await prefs.persistFaceSnapshot('card', backup), isTrue);
+    final restored = await FileGalleryFaceStore().read('card');
+    expect(restored?.image, [7]);
+    expect(restored?.detail.scale, 7);
+  });
+
   test('预设原子替换图片，删除与撤回后重开仍可恢复预设', () async {
     final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(prefs.dispose);
