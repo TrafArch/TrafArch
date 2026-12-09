@@ -51,14 +51,18 @@ List<TuReaderFields> tuReaderOriginals(TuReaderFields row) {
 }
 
 Iterable<TuReaderFields> tuReaderStoredCards(
-  Map<String, dynamic> cardExtensions,
-) sync* {
+  Map<String, dynamic> cardExtensions, {
+  bool includeHistory = false,
+}) sync* {
   final sources = cardExtensions['tuReaderDatabase'];
   if (sources is! Map) return;
   for (final snapshots in sources.values) {
     if (snapshots is! List) continue;
-    final snapshot = snapshots.lastOrNull;
-    if (snapshot is TuReaderFields) yield snapshot;
+    if (includeHistory) {
+      yield* snapshots.whereType<TuReaderFields>();
+    } else if (snapshots.lastOrNull case final TuReaderFields snapshot) {
+      yield snapshot;
+    }
   }
 }
 

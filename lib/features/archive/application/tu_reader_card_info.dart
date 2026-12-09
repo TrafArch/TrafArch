@@ -49,8 +49,15 @@ int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
     for (final app in tuReaderMatchedApplications(extensions))
       (app['sourceCardId'], app['appId'], app['aid']): app,
   };
-  final wallets = <String, Set<int>>{};
-  for (final snapshot in tuReaderStoredCards(extensions)) {
+  final latest =
+      <
+        (Object?, Object?, String),
+        ({String wallet, bool appDated, int at, Set<int> amounts})
+      >{};
+  for (final snapshot in tuReaderStoredCards(
+    extensions,
+    includeHistory: true,
+  )) {
     final card = snapshot['card'];
     final apps = snapshot['apps'];
     if (card is! Map || apps is! List) continue;
@@ -77,12 +84,34 @@ int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
           _decodeWalletBalance(wallet, _balanceBody(app['balance_resp'])) ??
           (source is int ? source : null);
       if (fen == null) continue;
-      (wallets[wallet] ??= {}).add(fen);
+      // A card-level clock is only a fallback when this wallet has no dated
+      // observations. Other applications can advance the card's last read.
+      final appAt = app['read_at'];
+      final cardAt = card['last_read_at'];
+      final appDated = appAt is int && appAt > 0;
+      final at = appDated ? appAt : (cardAt is int && cardAt > 0 ? cardAt : 0);
+      final key = (card['card_id'], app['app_id'], aid);
+      final previous = latest[key];
+      if (previous == null ||
+          (appDated && !previous.appDated) ||
+          (appDated == previous.appDated && at > previous.at)) {
+        latest[key] = (
+          wallet: wallet,
+          appDated: appDated,
+          at: at,
+          amounts: {fen},
+        );
+      } else if (appDated == previous.appDated && at == previous.at) {
+        previous.amounts.add(fen);
+      }
     }
   }
   for (final wallet in ['tu', 'cu', 'lingnan', 'shenzhen']) {
-    final candidates = wallets[wallet];
-    if (candidates != null) return candidates.singleOrNull;
+    final candidates = {
+      for (final observation in latest.values)
+        if (observation.wallet == wallet) ...observation.amounts,
+    };
+    if (candidates.isNotEmpty) return candidates.singleOrNull;
   }
   return null;
 }
