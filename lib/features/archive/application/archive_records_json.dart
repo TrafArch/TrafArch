@@ -198,7 +198,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
           _text(record.fields['${side}TerminalId']),
           _text(record.fields['rawHex']),
         );
-        final recipients = links.consume(record, key);
+        // A POS-only display link may cross days. Combining a priced exit
+        // with a wallet debit also requires the same captured instant.
+        final recipients = links.consume(
+          record,
+          key,
+          fareTime: side == 'exit' && original['amount'] != null
+              ? record.fields['exitTime'] as int
+              : null,
+        );
         if (recipients == null) {
           if (side == 'exit' &&
               links.coversRepeatedExit(record, key, original)) {
@@ -753,6 +761,8 @@ class _TransactionRow {
   final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
+  bool matchesFareTime(int epoch) =>
+      row['time'] != null && record.fields['time'] == epoch;
   final linked = <String>{};
   void addSource(String file) {
     linked.add(file);
@@ -830,6 +840,7 @@ class _SavedLinks {
     final wallet = candidates.singleOrNull;
     return partialRead &&
         wallet != null &&
+        wallet.matchesFareTime(record.fields['exitTime'] as int) &&
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
         wallet.record.context.applicationId == record.context.applicationId &&
@@ -838,13 +849,24 @@ class _SavedLinks {
         wallet.row['amount_unit'] == application['amount_unit'];
   }
 
-  Set<_TransactionRow>? consume(ArchiveHistoryRecord record, String key) {
+  Set<_TransactionRow>? consume(
+    ArchiveHistoryRecord record,
+    String key, {
+    int? fareTime,
+  }) {
     final link = (key, record.isTunionRecharge);
     final batches = record.sources.map((source) => source.batchId).toSet();
-    if (batches.isEmpty ||
-        !batches.every((batch) => _byBatch[batch]?[link]?.isNotEmpty == true)) {
-      return null;
+    if (batches.isEmpty) return null;
+    final matches = <(List<_TransactionRow>, int)>[];
+    for (final batch in batches) {
+      final queue = _byBatch[batch]?[link];
+      if (queue == null || queue.isEmpty) return null;
+      final index = fareTime == null
+          ? 0
+          : queue.indexWhere((row) => row.matchesFareTime(fareTime));
+      if (index < 0) return null;
+      matches.add((queue, index));
     }
-    return {for (final batch in batches) _byBatch[batch]![link]!.removeAt(0)};
+    return {for (final (queue, index) in matches) queue.removeAt(index)};
   }
 }
