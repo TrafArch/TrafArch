@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../protocols/transit/local/cards/macau_pass_card.dart';
+import '../../protocols/transit/local/cards/wuhan_tong_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/local_application_capture.dart'
     show restoreMacauPassApplicationRecord;
@@ -135,8 +136,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
 }) {
   final source = localTripSourceOf(record, profile: profile);
   final macau = profile == LocalTripProfile.macau;
+  final wuhan = profile == LocalTripProfile.wuhan;
+  final ledgerSequence = wuhan
+      ? WuhanTongCard.transactionSequence(record.rawBody ?? record.response)
+      : record.statusCode;
   final hasLedgerSequence =
       macau ||
+      wuhan ||
       profile == LocalTripProfile.suxin ||
       profile == LocalTripProfile.cika ||
       profile == LocalTripProfile.tft;
@@ -203,9 +209,9 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
             if (mode != TripModeFilter.other) ?terminalType,
             kindLabel,
             ?countText,
-            if (macau)
-              '卡内交易序号 ${record.statusCode}'
-            else
+            if (macau || wuhan) ...[
+              if (ledgerSequence != null) '卡内交易序号 $ledgerSequence',
+            ] else
               '序号 ${record.recordNumber}',
           ].join(' · '),
     timeText: timeLabel,
@@ -230,7 +236,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       if (countText != null) ('次数变化', countText),
       if (record.directory case final name?) ('目录', name),
       if (hasLedgerSequence) ...[
-        ('卡内交易序号', '${record.statusCode}'),
+        ('卡内交易序号', ledgerSequence?.toString() ?? '未知'),
         (
           '交易类型码',
           '0x${record.posType.toRadixString(16).padLeft(2, '0').toUpperCase()}',
@@ -346,7 +352,9 @@ ApduRecord? restoreLocalTripRecord(
         fields['yearInferred'] == true ||
         fields['utc'] == true,
   );
-  if (raw is List) {
+  if (raw is List &&
+      (profile != LocalTripProfile.wuhan ||
+          raw.every((byte) => byte is int && byte >= 0 && byte <= 255))) {
     record.rawBody = Uint8List.fromList(
       raw.map((value) => value is int ? value : 0).toList(),
     );
