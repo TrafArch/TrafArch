@@ -138,16 +138,20 @@ List<Map<String, dynamic>> projectArchiveRecords(
   for (final history in histories) {
     final card = history.card;
     if (card == null) continue;
-    final transactions = <ArchiveHistoryRecord, _TransactionRow>{};
+    final transactions = <ArchiveHistoryRecord, List<_TransactionRow>>{
+      for (final record in history.records)
+        if (record.kind == ArchiveRecordKind.transaction)
+          record: [
+            for (final batches in _slotBatches(record.sources))
+              _TransactionRow(record, _tuRow(card, record), batches),
+          ],
+    };
+    final links = _SavedLinks(transactions.values.expand((rows) => rows));
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
-        transactions[record] = _TransactionRow(record, _tuRow(card, record));
-      }
-    }
-    final links = _SavedLinks(transactions.values);
-    for (final record in history.records) {
-      if (record.kind == ArchiveRecordKind.transaction) {
-        result.add(transactions[record]!.row);
+        result.addAll(
+          transactions[record]!.map((transaction) => transaction.row),
+        );
         continue;
       }
       if (record.kind == ArchiveRecordKind.process) {
@@ -176,12 +180,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
         result.add(_tuRow(card, record));
         continue;
       }
+      final original = _tuRow(card, record);
       final sides = <String>[
         for (final side in ['entry', 'exit'])
-          if (record.fields['${side}Time'] is int) side,
+          if (original['${side}_time'] != null &&
+              record.fields['${side}Time'] is int)
+            side,
       ];
       final remaining = sides.toSet();
-      final original = _tuRow(card, record);
       for (final side in sides) {
         final key = tunionDisplayKey(
           '1A-${record.kind == ArchiveRecordKind.rail ? 'rail' : 'bus'}-${side == 'entry'}',
@@ -193,7 +199,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
           _text(record.fields['rawHex']),
         );
         final recipients = links.consume(record, key);
-        if (recipients == null) continue;
+        if (recipients == null) {
+          if (side == 'exit' &&
+              links.coversRepeatedExit(record, key, original)) {
+            // A partial reread keeps its independent display evidence. The same
+            // charge already has a wallet row in the original linked capture.
+            original['amount'] = null;
+          }
+          continue;
+        }
         remaining.remove(side);
         for (final recipient in recipients) {
           recipient.addSource('0x1A');
@@ -241,7 +255,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
-      result.add({
+      final row = <String, dynamic>{
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
@@ -264,7 +278,13 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'currency': cny ? 'CNY' : null,
         'city': view.regionCode,
         'terminal': record.terminalHex,
-      });
+      };
+      result.add(row);
+      if (mirrored) {
+        for (final _ in _slotBatches(cu.sources[view] ?? const []).skip(1)) {
+          result.add(Map.of(row));
+        }
+      }
     }
     for (final record in history.localCardRecords) {
       if (record.cardType != 'localCardTrips' &&
@@ -286,6 +306,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
       );
       final macau = profile == LocalTripProfile.macau;
       final tft = profile == LocalTripProfile.tft;
+      final monetary =
+          trip.tripDelta == null &&
+          (!tft || isTftCnyPurseRecord(trip, record.walletCurrencyCode));
       final utc8 = macau || (tft && trip.timestamp.isUtc);
       final kind = localTripKindLabel(trip, profile: profile);
       final time = presentation.info.timeText;
@@ -309,15 +332,18 @@ List<Map<String, dynamic>> projectArchiveRecords(
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },
-        'amount':
-            trip.tripDelta == null && amount != null && (macau || amount != 0)
+        'amount': monetary && amount != null && (macau || amount != 0)
             ? _decimal(amount, 2)
             : null,
         'amount_raw': amount?.toString(),
-        'amount_unit': trip.tripDelta == null ? '分' : '次',
+        'amount_unit': trip.tripDelta != null
+            ? '次'
+            : monetary
+            ? '分'
+            : 'unknown',
         'currency': macau
             ? 'MOP'
-            : trip.tripDelta == null
+            : monetary
             ? 'CNY'
             : null,
         'terminal': trip.terminalHex,
@@ -462,6 +488,11 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
+  final staleRailExit =
+      record.kind == ArchiveRecordKind.rail && fields['status'] == 1;
+  final exitTime = isRecharge || staleRailExit
+      ? null
+      : _time(fields, 'exitTime', record.context);
   final bool? debit = switch (record.kind) {
     ArchiveRecordKind.transaction =>
       isRecharge
@@ -479,7 +510,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     ArchiveRecordKind.rail when fields['status'] == 1 => null,
     ArchiveRecordKind.rail when fields['status'] == 2 => true,
     ArchiveRecordKind.rail ||
-    ArchiveRecordKind.bus => fields['exitTime'] is int ? true : null,
+    ArchiveRecordKind.bus => exitTime != null ? true : null,
   };
   final amount = displayedAmount is int && debit != null
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
@@ -489,9 +520,6 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   final entryTime = isRecharge
       ? null
       : _time(fields, 'entryTime', record.context);
-  final exitTime = isRecharge
-      ? null
-      : _time(fields, 'exitTime', record.context);
   final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
@@ -516,26 +544,18 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
-      'entry_station':
-          record.capturedDisplay('station', side: 'entry') ??
-          _text(fields['entryStationName']),
-      'exit_station':
-          record.capturedDisplay('station', side: 'exit') ??
-          _text(fields['exitStationName']),
-      'entry_station_code': _identifier(
-        fields['entryStationId'] ?? fields['entryStationCode'],
-      ),
-      'exit_station_code': _identifier(
-        fields['exitStationId'] ?? fields['exitStationCode'],
-      ),
-      'entry_line':
-          record.capturedDisplay('line', side: 'entry') ??
-          _text(fields['entryLineName']),
-      'exit_line':
-          record.capturedDisplay('line', side: 'exit') ??
-          _text(fields['exitLineName']),
-      'entry_line_code': _identifier(fields['entryLineCode']),
-      'exit_line_code': _identifier(fields['exitLineCode']),
+      for (final side in ['entry', if (!staleRailExit) 'exit']) ...{
+        '${side}_station':
+            record.capturedDisplay('station', side: side) ??
+            _text(fields['${side}StationName']),
+        '${side}_station_code': _identifier(
+          fields['${side}StationId'] ?? fields['${side}StationCode'],
+        ),
+        '${side}_line':
+            record.capturedDisplay('line', side: side) ??
+            _text(fields['${side}LineName']),
+        '${side}_line_code': _identifier(fields['${side}LineCode']),
+      },
       'station':
           record.capturedDisplay('station') ?? _text(fields['stationLabel']),
       'station_code':
@@ -562,7 +582,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'city': _text(fields['cityName']) ?? _text(fields['cityCode']),
     'terminal': _text(fields['terminalId']),
   };
-  if (knownSide != null) {
+  if (knownSide != null && !(knownSide == 'exit' && staleRailExit)) {
     row['${knownSide}_time'] ??= time?.text;
     row['${knownSide}_station'] ??= row['station'];
     row['${knownSide}_station_code'] ??= row['station_code'];
@@ -714,8 +734,23 @@ void _copyMissing(
   }
 }
 
+// Each ordinal is one physical occurrence within a read. The same ordinal in
+// another batch is a reread and shares a row, with links scoped to its batches.
+List<List<String>> _slotBatches(List<ArchiveRecordSource> sources) {
+  final slots = <List<String>>[[]];
+  final counts = <String, int>{};
+  for (final source in sources) {
+    final index = counts[source.batchId] ?? 0;
+    if (index == slots.length) slots.add([]);
+    slots[index].add(source.batchId);
+    counts[source.batchId] = index + 1;
+  }
+  return slots;
+}
+
 class _TransactionRow {
-  _TransactionRow(this.record, this.row);
+  _TransactionRow(this.record, this.row, this.batches);
+  final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
   final linked = <String>{};
@@ -740,10 +775,15 @@ class _SavedLinks {
       if (fields['displayProcessKey'] == null && matched != null) {
         keys.add(cycleDisplayKey(matched));
       }
-      for (final batch
-          in transaction.record.sources
-              .map((source) => source.batchId)
-              .toSet()) {
+      for (final batch in transaction.batches) {
+        final applicationKey = fields['displayApplicationKey'];
+        if (!isRecharge && applicationKey is String) {
+          _uniqueApplicationLinks.update(
+            (batch, applicationKey),
+            (_) => null,
+            ifAbsent: () => transaction,
+          );
+        }
         for (final key in keys) {
           (_byBatch.putIfAbsent(batch, () => {}).putIfAbsent((
             key,
@@ -754,6 +794,49 @@ class _SavedLinks {
     }
   }
   final _byBatch = <String, Map<(String, bool), List<_TransactionRow>>>{};
+  // Null marks an ambiguous key. This index retains the captured links after
+  // the separate display queues have consumed their matching observations.
+  final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
+
+  bool coversRepeatedExit(
+    ArchiveHistoryRecord record,
+    String key,
+    Map<String, dynamic> application,
+  ) {
+    final amount = application['amount'];
+    if (amount is! String ||
+        !amount.startsWith('-') ||
+        record.context.applicationId?.isNotEmpty != true ||
+        _text(record.fields['rawHex']) == null ||
+        record.sources.length < 2) {
+      return false;
+    }
+    final batches = <String>{};
+    final candidates = <_TransactionRow>{};
+    var partialRead = false;
+    for (final source in record.sources) {
+      // An aggregate with repeated slots in a single capture cannot identify
+      // which physical occurrence is covered by this transaction.
+      if (!batches.add(source.batchId)) return false;
+      final link = (source.batchId, key);
+      if (!_uniqueApplicationLinks.containsKey(link)) {
+        partialRead = true;
+        continue;
+      }
+      final row = _uniqueApplicationLinks[link];
+      if (row == null) return false;
+      candidates.add(row);
+    }
+    final wallet = candidates.singleOrNull;
+    return partialRead &&
+        wallet != null &&
+        wallet.record.fields['isEntry'] != true &&
+        wallet.record.context.systemId == record.context.systemId &&
+        wallet.record.context.applicationId == record.context.applicationId &&
+        wallet.row['amount'] == amount &&
+        wallet.row['currency'] == application['currency'] &&
+        wallet.row['amount_unit'] == application['amount_unit'];
+  }
 
   Set<_TransactionRow>? consume(ArchiveHistoryRecord record, String key) {
     final link = (key, record.isTunionRecharge);

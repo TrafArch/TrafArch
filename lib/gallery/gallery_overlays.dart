@@ -388,14 +388,13 @@ extension _GalleryOverlays on _GalleryViewState {
 
   Future<void> _requestLiveSave(_GalleryLiveRead live) async {
     if (_checkingLiveSave) return;
-    _checkingLiveSave = true;
     final pending = live.app.pendingCardSave;
     final recovery = live.app.recoveredCapture;
     final capture = recovery?.pending ?? pending;
+    if (capture == null || recovery?.canSave == false) return;
+    _checkingLiveSave = true;
     try {
-      final exists =
-          capture != null &&
-          await live.app.archiveCardExists(capture.fingerprint);
+      final exists = await live.app.archiveCardExists(capture.fingerprint);
       if (!mounted ||
           c.page != GalleryPage.home ||
           c.overlay != null ||
@@ -416,12 +415,12 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _saveLiveCard(_GalleryLiveRead live, String name) async {
-    live.conflictResolver = _resolveLiveConflict;
-    await live.save(name);
-    if (!mounted) return;
-    _toast(
-      live.lastSaveMessage ?? '卡片保存未完成',
-      type: live.lastSaveSucceeded == true
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    final result = await live.save(name, resolveConflict: _resolveLiveConflict);
+    if (result == null) return;
+    feedback(
+      result.message,
+      type: result.succeeded
           ? GalleryFeedbackType.success
           : GalleryFeedbackType.error,
     );
@@ -433,7 +432,10 @@ extension _GalleryOverlays on _GalleryViewState {
         builder: (context) => SimpleDialog(
           title: const Text('记录已存在'),
           children: [
-            for (final policy in ArchiveConflictPolicy.values)
+            for (final policy in [
+              ArchiveConflictPolicy.skip,
+              ArchiveConflictPolicy.overwrite,
+            ])
               ListTile(
                 title: Text(policy.label),
                 onTap: () => Navigator.pop(context, policy),
@@ -620,6 +622,26 @@ extension _GalleryOverlays on _GalleryViewState {
     );
   }
 
+  Future<void> _selectFacePreset(String preset) async {
+    final card = _selectedCard;
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    c.update(() {
+      card.face = preset;
+      card.image = null;
+      card.imageSize = null;
+      card.detailCrop = const GalleryFaceCrop();
+      card.listCrop = const GalleryFaceCrop();
+      c.faceCrop = null;
+    });
+    final saved = await _preferences.persistFaceSnapshot(
+      card.id,
+      GalleryFaceSnapshot.preset(preset),
+    );
+    if (!saved) {
+      feedback('卡面预设未能保存到本机。', type: GalleryFeedbackType.error);
+    }
+  }
+
   Widget _faceSheet() {
     final session = c.faceCrop;
     final card = _selectedCard;
@@ -656,27 +678,7 @@ extension _GalleryOverlays on _GalleryViewState {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 3),
                         child: TextButton(
-                          onPressed: () {
-                            final card = _selectedCard;
-                            c.update(() {
-                              if (c.live case final _GalleryLiveRead live) {
-                                live.setFacePreset(card, pair.$1);
-                              } else {
-                                card.face = pair.$1;
-                              }
-                              card.image = null;
-                              card.imageSize = null;
-                              card.detailCrop = const GalleryFaceCrop();
-                              card.listCrop = const GalleryFaceCrop();
-                              c.faceCrop = null;
-                            });
-                            unawaited(
-                              _preferences.clearFaceImage(card.id).then((_) {
-                                final error = _preferences.faceError;
-                                if (error != null && mounted) _toast(error);
-                              }),
-                            );
-                          },
+                          onPressed: () => _selectFacePreset(pair.$1),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.all(4),
                             shape: RoundedRectangleBorder(

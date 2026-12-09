@@ -129,7 +129,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   bool _detailLoading = false;
   String? _detailIssue;
   String? _walletIssue;
-  final _facePresets = <String, String>{};
   bool _watchingWallet = false;
   bool _walletLoading = false;
   String? _watchedFingerprint;
@@ -164,9 +163,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   bool _closing = false;
   bool _disposed = false;
   bool openingQr = false;
-  Future<ArchiveConflictPolicy?> Function()? conflictResolver;
-  bool? lastSaveSucceeded;
-  String? lastSaveMessage;
   bool _routesRestored = false;
   String? _error;
 
@@ -179,16 +175,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   SavedCard? savedCardFor(String id) => _savedArchive(id)?.saved;
   String? tuReaderArchiveIdFor(String id) =>
       _savedArchive(id)?.tuReaderArchiveId;
-
-  void setFacePreset(GalleryCard card, String face) {
-    _facePresets[card.id] = face;
-    card.face = face;
-  }
-
-  GalleryCard _withFacePreset(GalleryCard card) {
-    if (_facePresets[card.id] case final face?) card.face = face;
-    return card;
-  }
 
   // The wallet may show a current read in place of its same-ID archive card.
   // Use the saved row, not the current read, for editable archive metadata.
@@ -599,8 +585,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     if (dataChanged) {
       final saved = _watchingWallet ? _walletCards : savedCards;
       final detailCard = _detail[_detailId]?.card;
-      final currentCard = _withFacePreset(live?.card ?? _placeholderCard);
-      if (detailCard != null) _withFacePreset(detailCard);
+      final currentCard = live?.card ?? _placeholderCard;
       final cards = <GalleryCard>[
         currentCard,
         for (final card in saved)
@@ -1134,11 +1119,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   @override
-  Future<void> save(String name) async {
-    if (_closing) return;
+  Future<({String message, bool succeeded})?> save(
+    String name, {
+    Future<ArchiveConflictPolicy?> Function()? resolveConflict,
+  }) async {
+    if (_closing) return null;
     final recovery = app.recoveredCapture;
     final pending = recovery?.pending ?? app.pendingCardSave;
-    if (pending == null) return;
+    if (pending == null) return null;
+    final origin = navigation.navigationStack.last;
+    bool ownsPrompt() =>
+        !_disposed &&
+        navigation.page == origin.page &&
+        navigation.navigationStack.last.id == origin.id &&
+        (app.recoveredCapture?.pending ?? app.completedCardCapture)
+                ?.pendingSaveId ==
+            pending.pendingSaveId;
+
     Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) async {
       if (!identical(recovery, app.recoveredCapture)) {
         return ArchiveSaveResult.stale;
@@ -1156,25 +1153,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
 
     var result = await saveWith(app.archiveConflictPolicy);
-    if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
-      final chosen = await conflictResolver?.call();
-      if (chosen == null) {
-        lastSaveSucceeded = false;
-        lastSaveMessage = '已取消保存';
-        return;
-      }
+    if (!ownsPrompt()) return null;
+    if (result == ArchiveSaveResult.needsConfirmation) {
+      final chosen = await resolveConflict?.call();
+      if (!ownsPrompt()) return null;
+      if (chosen == null) return (message: '已取消保存', succeeded: false);
       result = await saveWith(chosen);
+      if (!ownsPrompt()) return null;
     }
-    if (_disposed) return;
-    lastSaveMessage = result == ArchiveSaveResult.skipped
+    final message = result == ArchiveSaveResult.skipped
         ? '已跳过已存在的记录'
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    navigation.overlay = null;
-    lastSaveSucceeded = result.succeeded;
+    if (origin.overlay == GalleryOverlay.save) navigation.back();
     _syncController(publish: true);
     notifyListeners();
+    return (message: message, succeeded: result.succeeded);
   }
 
   @override
@@ -1641,8 +1636,7 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) =>
-          widget.builder(live._withFacePreset(result.data ?? _placeholder!)),
+      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
     );
   }
 }

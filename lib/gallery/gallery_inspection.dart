@@ -1052,18 +1052,6 @@ extension _GalleryInspection on _GalleryViewState {
           initiallyOpen: false,
           surface: false,
         ),
-        _gap(12),
-        _button(
-          '清除解析结果',
-          app.qrAcquiring
-              ? null
-              : () async {
-                  if (!await app.clearQr() && mounted) {
-                    _toast('清除乘车码失败，请重试。', type: GalleryFeedbackType.error);
-                  }
-                },
-          icon: Icons.delete_outline_rounded,
-        ),
       ] else if (app.qrRaw != null)
         _expand(
           'live-qr:failed-raw',
@@ -1078,6 +1066,20 @@ extension _GalleryInspection on _GalleryViewState {
           '扫描二维码或从相册导入，\n查看 JT/T 1179 乘车码读取信息。',
           icon: Icons.qr_code_2_rounded,
         ),
+      if (qr != null || app.qrRaw != null || app.qrError != null) ...[
+        _gap(12),
+        _button(
+          '清除解析结果',
+          app.qrAcquiring
+              ? null
+              : () async {
+                  if (!await app.clearQr() && mounted) {
+                    _toast('清除乘车码失败，请重试。', type: GalleryFeedbackType.error);
+                  }
+                },
+          icon: Icons.delete_outline_rounded,
+        ),
+      ],
     ], id: 'live-qr');
   }
 

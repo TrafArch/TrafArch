@@ -8,8 +8,6 @@ import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
 import '../features/trips/trip_filters.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
-import '../protocols/transit/local/local_card_models.dart'
-    show ApduRecord, TripFile;
 import 'gallery_data.dart';
 import 'gallery_spending.dart';
 
@@ -212,15 +210,14 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     // PAY.TICL stores yuan cents. TFT needs an explicit purse currency and
     // also exposes a separate count ledger under the same card profile.
     final tft = profile == LocalTripProfile.tft;
-    if (profile != LocalTripProfile.lingnan &&
-        !(tft && row.walletCurrencyCode == 'CNY')) {
+    if (profile != LocalTripProfile.lingnan && !tft) {
       continue;
     }
     final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
         record.tripDelta != null ||
-        (tft && !_isTftPurse(record))) {
+        (tft && !isTftCnyPurseRecord(record, row.walletCurrencyCode))) {
       continue;
     }
     final trip = describeLocalTrip(
@@ -314,13 +311,14 @@ TripModeFilter _tuReaderDebitMode(Map<String, dynamic> row) {
 }
 
 TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
-  '轨道交通 · 消费' || '地铁' || '轨道' || '轨道交通' => TripModeFilter.rail,
+  '轨道交通 · 消费' || '地铁' || '轨道' || '轨道交通' || '轨道进出站' => TripModeFilter.rail,
   '公共汽电车 · 消费' ||
   '快速公交（BRT） · 消费' ||
   '公共汽电车' ||
   'BRT' ||
   '公交' ||
-  '公交车' => TripModeFilter.bus,
+  '公交车' ||
+  '公交上下车' => TripModeFilter.bus,
   _ => TripModeFilter.other,
 };
 
@@ -335,6 +333,20 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   if (code is! String || text is! String) return null;
   final source = row['source'];
   final type = row['record_type'];
+  final exitText = row['exit_time'];
+  final exit = exitText is String ? DateTime.tryParse(exitText) : null;
+  final entryText = row['entry_time'];
+  final entry = entryText is String ? DateTime.tryParse(entryText) : null;
+  final applicationFare =
+      (source == 'TU 0x1A' || source == null) &&
+      (type == '轨道进出站' ||
+          type == '公交上下车' ||
+          (type == null && source != null)) &&
+      // A field export can omit either clock. If the exit column was
+      // selected, only an actual, consistent exit supports a completed fare.
+      (!row.containsKey('exit_time') ||
+          (exit != null &&
+              (entryText == null || (entry != null && !exit.isBefore(entry)))));
   final wallet =
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
@@ -343,21 +355,13 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
       (source is String &&
           (source.startsWith('TU ') || source.startsWith('CU ')) &&
-          !wallet)) {
+          !wallet &&
+          !applicationFare)) {
     return null;
   }
   final operation = type is String ? type.split(' · ').last : null;
-  if (const {
-        '进站',
-        '进闸',
-        '上车',
-        '充值',
-        '充次',
-        '扣次',
-        '过程记录',
-        '轨道进出站',
-        '公交上下车',
-      }.contains(operation) ||
+  if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
+      const {'进站', '进闸', '上车', '充值', '充次', '扣次', '过程记录'}.contains(operation) ||
       (operation != null && operation.contains('余额'))) {
     return null;
   }
@@ -415,17 +419,6 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
       yield record;
     }
   }
-}
-
-bool _isTftPurse(ApduRecord record) {
-  if (record.directory != null) return record.directory == 'TFT';
-  // Old captures retained the selected directory only in the file/slot label.
-  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
-  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-    return record.fileSelector == file.p2 &&
-        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
-  });
 }
 
 String _spendingKind(TripModeFilter mode) => switch (mode) {

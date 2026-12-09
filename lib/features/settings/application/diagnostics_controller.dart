@@ -20,8 +20,9 @@ class DiagnosticsController extends OwnedNotifier {
   String? get logExportMessage => _logExportMessage;
   bool get logExportFailed => _logExportFailed;
   String? get storageIssue => _logger.storageIssue;
-  Future<List<DiagnosticSession>> sessions() async =>
-      (await _logger.readSessions())
+  bool isRecording(String id) => _logger.isRecording(id);
+  Future<List<DiagnosticSession>> sessions({Set<String>? ids}) async =>
+      (await _logger.readSessions(ids: ids))
           .where((session) => session.visibleInManager)
           .toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);

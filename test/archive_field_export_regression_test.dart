@@ -12,6 +12,212 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('相同公交原码重读缺名时采用无冲突的既有站线名', () async {
+    final time = DateTime.utc(2026, 12, 9, 10);
+    String capture(String id, String? station, String? line) =>
+        CardSessionSnapshot(
+          context: _wallet,
+          extensions: {'captureAttemptId': id},
+          buses: [
+            BusTransitRecord(
+              statusCode: 0,
+              entryTime: time,
+              exitTime: time.add(const Duration(minutes: 8)),
+              entryStationCode: '01',
+              exitStationCode: '02',
+              entryLineCode: '0010',
+              exitLineCode: '0020',
+            ),
+          ],
+          recordProvenance: {
+            'buses[0]': {
+              'capturedDisplay': {
+                'entry': {'station': ?station, 'line': ?line},
+                if (station != null) 'exit': {'station': '下车站', 'line': '下车线'},
+              },
+            },
+          },
+        ).encode();
+    final first = capture('earlier', '上车站', '上车线');
+    final missing = capture('latest', null, null);
+    final restored = await reimportArchiveFields(
+      missing,
+      previousSnapshots: [first],
+    );
+    final row = restored.importedRecords.single;
+    expect(
+      [
+        row['entry_station'],
+        row['entry_line'],
+        row['exit_station'],
+        row['exit_line'],
+      ],
+      ['上车站', '上车线', '下车站', '下车线'],
+    );
+    final conflict = await reimportArchiveFields(
+      missing,
+      previousSnapshots: [first, capture('middle', '另一站', '上车线')],
+    );
+    expect(conflict.importedRecords.single['entry_station'], isNull);
+    expect(conflict.importedRecords.single['entry_line'], '上车线');
+    final current = await reimportArchiveFields(
+      capture('new', '现名', null),
+      previousSnapshots: [first],
+    );
+    expect(current.importedRecords.single['entry_station'], '现名');
+  });
+
+  test('轨道进闸回导只呈现本次进站日期和站点', () async {
+    final current = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [
+        TransitRecord(
+          statusCode: 1,
+          entryTime: current,
+          entryStationId: '01',
+          entryStationName: '本次进站',
+          entryLineCode: 7,
+          exitTime: current.subtract(const Duration(days: 1)),
+          exitStationId: '02',
+          exitStationName: '上次出站',
+          exitLineCode: 9,
+          exitAmountFen: 900,
+        ),
+      ],
+      recordProvenance: const {
+        'rails[0]': {
+          'capturedDisplay': {
+            'exit': {'line': '旧线路', 'station': '上次出站'},
+          },
+        },
+      },
+    );
+    final history = await reimportArchiveFields(
+      snapshot.encode(),
+      fields: ArchiveExportField.values.toSet(),
+    );
+    final row = history.importedRecords.single;
+    expect(row['entry_time'], current.toIso8601String());
+    expect(row['entry_station'], '本次进站');
+    expect(row['entry_station_code'], '01');
+    expect(row['amount_raw'], '900');
+    for (final field in [
+      'exit_time',
+      'exit_station',
+      'exit_station_code',
+      'exit_line',
+      'exit_line_code',
+      'amount',
+    ]) {
+      expect(row[field], isNull, reason: field);
+    }
+  });
+
+  test('公交旧零下车时间只在独立民用时钟确证时才作为扣款依据', () async {
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        buses: [
+          BusTransitRecord(
+            statusCode: 0,
+            entryTime: DateTime.utc(2026, 12, 9),
+            exitTime: epoch,
+            transactionAmountFen: 560,
+          ),
+          BusTransitRecord(
+            statusCode: 0,
+            exitTime: epoch,
+            transactionAmountFen: 200,
+          ),
+        ],
+      ).encode(),
+    ) as Map<String, dynamic>;
+    (data['buses'][0]['capturedTimes'] as Map).remove('exitTime');
+    final raw = jsonEncode(data);
+    final stored = await reimportArchiveFields(raw);
+    final unknown = stored.importedRecords.singleWhere(
+      (r) => r['amount_raw'] == '560',
+    );
+    expect(unknown['exit_time'], isNull);
+    expect(unknown['amount'], isNull);
+    final cropped = await reimportArchiveFields(
+      raw,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(projectGalleryArchiveSpending(cropped).total, 200);
+  });
+
+  test('天府通旧目录与子钱包币种证据决定按字段回导的人民币金额', () async {
+    Future<List<Map<String, dynamic>>> amounts(String system) async {
+      final snapshot = CardSessionSnapshot(
+        context: ArchiveContext(
+          systemId: system,
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        extensions: {
+          'localCardTrips': {
+            'cardKindLabel': '天府通',
+            'records': [
+              for (final (slot, label) in [
+                (1, 'TFT / 0x18 #1'),
+                (2, '1002 / 0x18 #2'),
+                (3, '0x18 #3'),
+              ])
+                {
+                  'recordNumber': slot,
+                  'fileSelector': 0xC4,
+                  'label': label,
+                  'balanceDelta': -300,
+                  'timestamp': 0,
+                },
+            ],
+          },
+        },
+      );
+      final history = await reimportArchiveFields(snapshot.encode());
+      expect(
+        projectGalleryArchiveSpending(history).total,
+        system == 'local_card' ? 300 : 0,
+      );
+      return history.importedRecords;
+    }
+
+    final known = await amounts('local_card');
+    expect(known.where((r) => r['currency'] == 'CNY').length, 1);
+    expect(
+      known.where((r) => r['amount'] == null).map((r) => r['amount_raw']),
+      ['-300', '-300'],
+    );
+    final unknown = await amounts('tunion');
+    expect(
+      unknown.every((r) => r['amount'] == null && r['currency'] == null),
+      isTrue,
+    );
+  });
+
+  test('默认字段回导统计独立的已完成轨道与公交车费', () async {
+    final exit = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [TransitRecord(statusCode: 2, exitTime: exit, exitAmountFen: 300)],
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          exitTime: exit,
+          transactionAmountFen: 200,
+        ),
+      ],
+    ).encode();
+    final history = await reimportArchiveFields(snapshot);
+    final stats = projectGalleryArchiveSpending(history);
+    expect(stats.total, 500);
+    expect(stats.categories, {'轨道交通': 300, '公共汽电车': 200});
+    expect(stats.daily, {DateTime.utc(2026, 10, 2): 500});
+  });
+
   test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
     final time = DateTime.utc(2026, 10, 2, 8);
     final snapshot = CardSessionSnapshot(

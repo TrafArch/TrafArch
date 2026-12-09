@@ -36,12 +36,17 @@ Future<void> backGesture(
 
 class _FaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
+  Completer<void>? failingWrite;
 
   @override
   Future<GalleryFaceSnapshot?> read(String cardId) async => values[cardId];
 
   @override
   Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {
+    if (failingWrite case final gate?) {
+      await gate.future;
+      throw StateError('face storage unavailable');
+    }
     values[cardId] = snapshot;
   }
 
@@ -134,6 +139,31 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  }
+
+  for (final delayed in [false, true]) {
+    testWidgets('卡面保存失败通过窗口播报错误（延迟 $delayed）', (tester) async {
+      mockPicker(() async => imagePath);
+      await mountFace(tester);
+      await pickAndFinish(tester);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('完成'));
+      await tester.pumpAndSettle();
+      final gate = store.failingWrite = Completer<void>();
+      if (!delayed) gate.complete();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(c.overlay, isNull);
+      if (delayed) {
+        gate.complete();
+        await tester.pumpAndSettle();
+      }
+      expect(
+        find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'),
+        findsOneWidget,
+      );
+    });
   }
 
   Finder cropCanvas(String key) => find.descendant(

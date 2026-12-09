@@ -4,11 +4,17 @@ import '../../../app/app_dependencies.dart';
 import '../../../platform/storage/app_logger.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 
+// One manager per navigator, including the wait for its first disk snapshot.
+final _openManagers = Expando<bool>();
+
 Future<void> showDiagnosticExportDialog(
   BuildContext context,
   AppDependencies app, {
   bool Function()? canPresent,
 }) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (_openManagers[navigator] == true) return;
+  _openManagers[navigator] = true;
   try {
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
@@ -21,6 +27,8 @@ Future<void> showDiagnosticExportDialog(
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('日志读取失败，请稍后重试。')));
     }
+  } finally {
+    _openManagers[navigator] = null;
   }
 }
 
@@ -41,6 +49,58 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   };
   bool busy = false;
   String? error;
+
+  final _refreshing = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    widget.app.diagnostics.addListener(_refreshEndedSessions);
+    // A session may have ended while the opening snapshot was being read.
+    _refreshEndedSessions();
+  }
+
+  void _refreshEndedSessions() {
+    final diagnostics = widget.app.diagnostics;
+    final ended = {
+      for (final session in sessions)
+        if (session.running &&
+            !diagnostics.isRecording(session.id) &&
+            !_refreshing.contains(session.id))
+          session.id,
+    };
+    if (ended.isNotEmpty) _reload(ended);
+  }
+
+  Future<void> _reload(Set<String> ids) async {
+    _refreshing.addAll(ids);
+    try {
+      final latest = {
+        for (final s in await widget.app.diagnostics.sessions(ids: ids))
+          s.id: s,
+      };
+      if (!mounted) return;
+      setState(() {
+        sessions = [
+          for (final s in sessions)
+            if (ids.contains(s.id)) ?latest[s.id] else s,
+        ];
+        selected.removeWhere(
+          (id) => ids.contains(id) && !latest.containsKey(id),
+        );
+      });
+    } catch (_) {
+      if (mounted) setState(() => error = '日志状态刷新失败，请重新打开日志管理器。');
+    } finally {
+      _refreshing.removeAll(ids);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.app.diagnostics.removeListener(_refreshEndedSessions);
+    super.dispose();
+  }
 
   Future<void> _export() async {
     setState(() {

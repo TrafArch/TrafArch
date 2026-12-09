@@ -16,11 +16,17 @@ extension _GalleryPages on _GalleryViewState {
     final live = _GalleryLiveScope.of(context);
     final card = c.current;
     final recovery = live?.app.recoveredCapture;
-    final saveBadge = switch (recovery?.saveDisposition) {
+    final disposition = recovery != null
+        ? recovery.saveDisposition
+        : live?.app.archive.saveDisposition;
+    final canSave = live == null ||
+        (recovery?.canSave ?? (live.app.pendingCardSave != null));
+    final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
       _ when !card.saved => '未保存',
       CaptureSaveDisposition.autoSaved => '已自动保存',
+      CaptureSaveDisposition.saved => '已保存',
       _ when recovery == null && c.autoSave => '已自动保存',
       _ => '已保存',
     };
@@ -124,7 +130,7 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ),
             )
-          else if (recovery != null && !recovery.canSave && !card.saved)
+          else if (!canSave && !card.saved)
             _button(
               '再次读取',
               readAction,
@@ -1339,12 +1345,12 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
-      GalleryFaceSnapshot? deletedFace;
-      var faceReadable = true;
+      final GalleryFaceSnapshot? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
       } catch (_) {
-        faceReadable = false;
+        feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
+        return;
       }
       final deletion = await repository.deleteCardWithUndo(cardId);
       if (deletion == null) {
@@ -1365,12 +1371,8 @@ extension _GalleryPages on _GalleryViewState {
           try {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
-            } else if (!faceReadable ||
-                (deletedFace != null &&
-                    !await preferences.persistFaceSnapshot(
-                      cardId,
-                      deletedFace,
-                    ))) {
+            } else if (deletedFace != null &&
+                !await preferences.persistFaceSnapshot(cardId, deletedFace)) {
               feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {

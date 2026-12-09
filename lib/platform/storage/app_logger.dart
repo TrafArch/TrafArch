@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import '../../shared/application/owned_notifier.dart';
 import '../../shared/diagnostics/diagnostic_event.dart';
@@ -31,6 +32,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   final int maxSessionBytes;
   final DateTime Function() _now;
   final _active = <String, _SessionSink>{};
+  bool isRecording(String id) => _active.containsKey(id);
   final _incomplete = <String>{};
   final _pending = <(String, String, int)>[];
   final _writesBySession = <String, int>{};
@@ -40,6 +42,8 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   Future<void> _chain = Future.value();
   bool _enabled = false;
   bool _accepting = true;
+  int _issueRevision = 0;
+  int get issueRevision => _issueRevision;
   String? _storageIssue;
   String? get storageIssue => _storageIssue;
   bool get enabled => _enabled;
@@ -78,6 +82,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   }
 
   void _issue(String message, [String? id]) {
+    _issueRevision++;
     if (id != null) _incomplete.add(id);
     if (_storageIssue == message) return;
     _storageIssue = message;
@@ -176,12 +181,13 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
+        final raw = await _store.read(entry.id);
         sessions.add(
-          DiagnosticSession.parse(
+          await _parseStoredSession(
             entry.id,
-            await _store.read(entry.id),
-            running: active.contains(entry.id),
-            storageIncomplete: _incomplete.contains(entry.id),
+            raw,
+            active.contains(entry.id),
+            _incomplete.contains(entry.id),
           ),
         );
       }
@@ -282,6 +288,22 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   }
 }
 
+Future<DiagnosticSession> _parseStoredSession(
+  String id,
+  String raw,
+  bool running,
+  bool incomplete,
+) async {
+  DiagnosticSession parse() => DiagnosticSession.parse(
+    id,
+    raw,
+    running: running,
+    storageIncomplete: incomplete,
+  );
+  // A frozen text snapshot is safe to send without the logger or its file queue.
+  return raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
+}
+
 class _SessionSink implements DiagnosticSessionSink {
   _SessionSink(this.owner, this.id);
   final AppLogger owner;
@@ -331,6 +353,7 @@ class _SessionSink implements DiagnosticSessionSink {
     ended = true;
     _clock.stop();
     owner._active.remove(id);
+    owner.notifyListeners();
     unawaited(owner.prune().catchError((Object _) {}));
   }
 }

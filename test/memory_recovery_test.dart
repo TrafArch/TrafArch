@@ -20,6 +20,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 
+import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
+
 import 'support/test_database.dart';
 
 void main() {
@@ -39,6 +41,37 @@ void main() {
     });
     return app;
   }
+
+  test('KILL 区分本次冲刷失败与已经结束的日志错误', () async {
+    final store = _TransientLogStore();
+    final logger = AppLogger(store: store);
+    final memory = _Memory();
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: memory,
+      channel: _Nfc(),
+      bundle: MissingTestAssets(),
+      settingsStore: MemorySettingsStore({SettingsKeys.loggingEnabled: 'true'}),
+      logger: logger,
+    );
+    addTearDown(app.dispose);
+    await app.init();
+    final first = logger.startSession('failed');
+    expect(await app.handleMemoryPressure(true), isFalse);
+    expect(memory.text, isNotNull);
+    store.fail = false;
+    first.end(DiagnosticOutcome.partial);
+    await logger.flush();
+    expect((await logger.readSessions()).single.incomplete, isTrue);
+    await logger.deleteSessions({'failed'});
+    logger.startSession('healthy').end(DiagnosticOutcome.success);
+    await logger.flush();
+    expect(await app.handleMemoryPressure(true), isTrue);
+    store.fail = true;
+    logger.startSession('failed-again');
+    expect(await app.handleMemoryPressure(true), isFalse);
+    store.fail = false;
+  });
 
   test('recovery preserves snapshot text and observation time without archive writes', () async {
     final state = _state();
@@ -626,4 +659,14 @@ class _Nfc implements NfcChannel {
 
   @override
   Future<List<int>> transceive(List<int> apdu) async => [0x6A, 0x82];
+}
+
+class _TransientLogStore extends MemoryLogStore {
+  bool fail = true;
+
+  @override
+  Future<void> append(String id, String jsonLines) async {
+    if (fail) throw StateError('temporary failure');
+    await super.append(id, jsonLines);
+  }
 }

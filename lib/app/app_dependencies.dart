@@ -201,6 +201,7 @@ class AppDependencies extends OwnedNotifier {
   bool _gallerySave = false;
   bool _qrAcquiring = false;
   int _qrAcquisitionRevision = 0;
+  int _qrContentRevision = 0;
   String? _deferredCaptureId;
   ScanPresentation? _octopusView;
   OctopusBalanceResult? _octopusResult;
@@ -319,7 +320,6 @@ class AppDependencies extends OwnedNotifier {
   }();
 
   Future<void> _restoreRecovery() async {
-    final qrRevision = _qrAcquisitionRevision;
     try {
       final text = await _withRecoveryStore(() async {
         final saved = await _memory.readRecovery();
@@ -335,7 +335,7 @@ class AppDependencies extends OwnedNotifier {
       pendingRecoveryNavigation = true;
       recoveryFilters.addAll(state.filters);
       if (state.qrBytes case final bytes?
-          when qrRevision == _qrAcquisitionRevision) {
+          when _qrContentRevision == 0) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
       scan.autoScanConsumed = true;
@@ -378,6 +378,7 @@ class AppDependencies extends OwnedNotifier {
     _qrAcquisitionRevision++;
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
+    final logIssueBeforeRecovery = _logger.issueRevision;
     try {
       // The save may clear the old checkpoint when it claims the pending read.
       // Only encode the retry flag once the transaction has settled.
@@ -388,8 +389,11 @@ class AppDependencies extends OwnedNotifier {
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
       // Only a completed capture can regain a save action. An active radio
       // session must stop immediately even while an older archive write settles.
-      if (!interrupted && archive.saving) {
-        await archive.finishWrites().timeout(budget - elapsed.elapsed);
+      final captureId = _completedCapture?.pendingSaveId;
+      if (!interrupted && captureId != null && archive.savingCapture(captureId)) {
+        await archive
+            .finishWrites(captureId: captureId)
+            .timeout(budget - elapsed.elapsed);
       }
       final capture =
           recoveredCapture ??
@@ -452,7 +456,7 @@ class AppDependencies extends OwnedNotifier {
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
       ]).timeout(budget - elapsed.elapsed);
-      return _logger.storageIssue == null;
+      return _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
       return false;
     } finally {
@@ -828,13 +832,22 @@ class AppDependencies extends OwnedNotifier {
     transactionTime: transactionTime,
     busLookupEnabled: busLookupEnabled,
   );
-  bool parseQrBytes(List<int> bytes) => qr.parseQrBytes(bytes);
-  bool parseQrText(String input) => qr.parseQrText(input);
+  bool parseQrBytes(List<int> bytes) {
+    _qrContentRevision++;
+    return qr.parseQrBytes(bytes);
+  }
+
+  bool parseQrText(String input) {
+    _qrContentRevision++;
+    return qr.parseQrText(input);
+  }
+
   static List<int>? decodeQrText(String input) =>
       QrController.decodeQrText(input);
   Future<bool> clearQr() async {
     final previous = qr.qrRaw;
-    final revision = ++_qrAcquisitionRevision;
+    _qrAcquisitionRevision++;
+    final revision = ++_qrContentRevision;
     qr.clearQr();
     try {
       await _withRecoveryStore(() async {
@@ -848,7 +861,7 @@ class AppDependencies extends OwnedNotifier {
       return true;
     } catch (_) {
       if (!disposed &&
-          revision == _qrAcquisitionRevision &&
+          revision == _qrContentRevision &&
           previous != null &&
           qr.qrRaw == null) {
         qr.parseQrBytes(previous, recordDiagnostics: false);
