@@ -45,12 +45,14 @@ class ArchiveRecordSource {
   final String path;
   final int capturedParseVersion;
   final Object? provenance;
+  final Object? busDisplay;
   const ArchiveRecordSource(
     this.batchId,
     this.path,
     this.capturedParseVersion,
-    this.provenance,
-  );
+    this.provenance, {
+    this.busDisplay,
+  });
 }
 
 /// A display record keeps its captured context and every batch attribution.
@@ -75,12 +77,31 @@ class ArchiveHistoryRecord {
   }
 
   String? capturedDisplay(String key, {String? side}) {
-    final display = fields['capturedDisplay'];
-    final endpoint = display is Map
-        ? (side == null ? display : display[side])
-        : null;
-    final value = endpoint is Map ? endpoint[key] : null;
-    return value is String && value.trim().isNotEmpty ? value.trim() : null;
+    String? label(Object? display) {
+      final endpoint = display is Map
+          ? (side == null ? display : display[side])
+          : null;
+      final value = endpoint is Map ? endpoint[key] : null;
+      return value is String && value.trim().isNotEmpty ? value.trim() : null;
+    }
+
+    final current = label(fields['capturedDisplay']);
+    if (current != null ||
+        kind != ArchiveRecordKind.bus ||
+        side == null ||
+        sources.length < 2) {
+      return current;
+    }
+    final code = switch (key) {
+      'station' => fields['${side}StationCode'],
+      'line' => fields['${side}LineCode'],
+      _ => null,
+    };
+    if (code is! String || code.trim().isEmpty) return null;
+    // Aggregate sources already agree on the raw endpoint, context and record.
+    // Compare names per field so a disputed station does not hide a known line.
+    return {for (final source in sources) ?label(source.busDisplay)}
+        .singleOrNull;
   }
 
   bool get isTunionRecharge => switch (kind) {
@@ -757,16 +778,24 @@ class ArchiveHistory {
             cardCityCode: snapshot.cardCityCode,
             sources: List.unmodifiable([
               ...?previous?.sources,
-              ArchiveRecordSource(batch.id, path, snapshot.parseVersion, {
-                'referencePackages': captured.referencePackages,
-                'record': section.value == ArchiveRecordKind.process
-                    ? _withPhysicalProcessSlot(
-                        capturedProvenance,
-                        fields,
-                        recoveredProcessSlots[_evidenceHex(fields['rawHex'])],
-                      )
-                    : capturedProvenance,
-              }),
+              ArchiveRecordSource(
+                batch.id,
+                path,
+                snapshot.parseVersion,
+                {
+                  'referencePackages': captured.referencePackages,
+                  'record': section.value == ArchiveRecordKind.process
+                      ? _withPhysicalProcessSlot(
+                          capturedProvenance,
+                          fields,
+                          recoveredProcessSlots[_evidenceHex(fields['rawHex'])],
+                        )
+                      : capturedProvenance,
+                },
+                busDisplay: section.value == ArchiveRecordKind.bus
+                    ? fields['capturedDisplay']
+                    : null,
+              ),
             ]),
           );
         }

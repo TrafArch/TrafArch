@@ -12,6 +12,61 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('相同公交原码重读缺名时采用无冲突的既有站线名', () async {
+    final time = DateTime.utc(2026, 12, 9, 10);
+    String capture(String id, String? station, String? line) =>
+        CardSessionSnapshot(
+          context: _wallet,
+          extensions: {'captureAttemptId': id},
+          buses: [
+            BusTransitRecord(
+              statusCode: 0,
+              entryTime: time,
+              exitTime: time.add(const Duration(minutes: 8)),
+              entryStationCode: '01',
+              exitStationCode: '02',
+              entryLineCode: '0010',
+              exitLineCode: '0020',
+            ),
+          ],
+          recordProvenance: {
+            'buses[0]': {
+              'capturedDisplay': {
+                'entry': {'station': ?station, 'line': ?line},
+                if (station != null) 'exit': {'station': '下车站', 'line': '下车线'},
+              },
+            },
+          },
+        ).encode();
+    final first = capture('earlier', '上车站', '上车线');
+    final missing = capture('latest', null, null);
+    final restored = await reimportArchiveFields(
+      missing,
+      previousSnapshots: [first],
+    );
+    final row = restored.importedRecords.single;
+    expect(
+      [
+        row['entry_station'],
+        row['entry_line'],
+        row['exit_station'],
+        row['exit_line'],
+      ],
+      ['上车站', '上车线', '下车站', '下车线'],
+    );
+    final conflict = await reimportArchiveFields(
+      missing,
+      previousSnapshots: [first, capture('middle', '另一站', '上车线')],
+    );
+    expect(conflict.importedRecords.single['entry_station'], isNull);
+    expect(conflict.importedRecords.single['entry_line'], '上车线');
+    final current = await reimportArchiveFields(
+      capture('new', '现名', null),
+      previousSnapshots: [first],
+    );
+    expect(current.importedRecords.single['entry_station'], '现名');
+  });
+
   test('轨道进闸回导只呈现本次进站日期和站点', () async {
     final current = DateTime.utc(2026, 10, 2, 8);
     final snapshot = CardSessionSnapshot(
