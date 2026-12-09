@@ -583,6 +583,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
   /// crop parameter sets onto the card (spec 2.4 §8.2).
   void _commitFaceSheet(GalleryFaceCropSession? session) {
     if (session != null) {
+      final feedback = GalleryFeedbackHost.messengerOf(context);
       final card = c.cards.firstWhere(
         (card) => card.id == session.cardId,
         orElse: () => c.current,
@@ -596,8 +597,8 @@ extension _GalleryFaceCropper on _GalleryViewState {
       }, '保存卡面图片');
       unawaited(
         _preferences.saveFaceImage(card).then((saved) {
-          if (!saved && mounted) {
-            _toast(_preferences.faceError ?? '卡面图片未能保存到本机');
+          if (!saved) {
+            feedback('卡面图片未能保存到本机。', type: GalleryFeedbackType.error);
           }
         }),
       );
