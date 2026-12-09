@@ -415,12 +415,12 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _saveLiveCard(_GalleryLiveRead live, String name) async {
-    live.conflictResolver = _resolveLiveConflict;
-    await live.save(name);
-    if (!mounted) return;
-    _toast(
-      live.lastSaveMessage ?? '卡片保存未完成',
-      type: live.lastSaveSucceeded == true
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    final result = await live.save(name, resolveConflict: _resolveLiveConflict);
+    if (result == null) return;
+    feedback(
+      result.message,
+      type: result.succeeded
           ? GalleryFeedbackType.success
           : GalleryFeedbackType.error,
     );

@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart'
-    show ApplyInterceptor, QueryExecutor, QueryInterceptor;
+    show ApplyInterceptor, DatabaseConnection, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -2157,6 +2157,49 @@ void main() {
     await pumpUntilGalleryReady(tester, () => next.current.id == id, '档案重新载入');
     await tester.pumpAndSettle();
     expect(next.current.face, 'amber');
+    await _unmount(tester);
+  });
+
+  testWidgets('手动保存完成后保留后来打开的行程筛选', (tester) async {
+    _size(tester);
+    final gate = _BlockedCardInsert();
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(gate),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    await _read(tester, '开始读取');
+    await tester.tap(find.text('保存卡片'));
+    await _settleIo(tester);
+    gate.armed = true;
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await gate.entered.future;
+    final navigation = _liveAdapter(tester).controller;
+    try {
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      await _navigate(tester, 'trips');
+      await tester.tap(find.byKey(const ValueKey('filter-mode')));
+      await tester.pumpAndSettle();
+      expect(navigation.overlay, GalleryOverlay.mode);
+    } finally {
+      gate.release.complete();
+    }
+    final saved = await tester.runAsync(app.cardRepository.getAllCards);
+    await _settleIo(tester);
+    expect(navigation.overlay, GalleryOverlay.mode);
+    expect(find.text('已保存到卡包'), findsNothing);
+    expect(saved, hasLength(1));
     await _unmount(tester);
   });
 

@@ -163,9 +163,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   bool _closing = false;
   bool _disposed = false;
   bool openingQr = false;
-  Future<ArchiveConflictPolicy?> Function()? conflictResolver;
-  bool? lastSaveSucceeded;
-  String? lastSaveMessage;
   bool _routesRestored = false;
   String? _error;
 
@@ -1122,11 +1119,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   @override
-  Future<void> save(String name) async {
-    if (_closing) return;
+  Future<({String message, bool succeeded})?> save(
+    String name, {
+    Future<ArchiveConflictPolicy?> Function()? resolveConflict,
+  }) async {
+    if (_closing) return null;
     final recovery = app.recoveredCapture;
     final pending = recovery?.pending ?? app.pendingCardSave;
-    if (pending == null) return;
+    if (pending == null) return null;
+    final origin = navigation.navigationStack.last;
+    bool ownsPrompt() =>
+        !_disposed &&
+        navigation.page == origin.page &&
+        navigation.navigationStack.last.id == origin.id &&
+        (app.recoveredCapture?.pending ?? app.completedCardCapture)
+                ?.pendingSaveId ==
+            pending.pendingSaveId;
+
     Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) async {
       if (!identical(recovery, app.recoveredCapture)) {
         return ArchiveSaveResult.stale;
@@ -1144,25 +1153,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
 
     var result = await saveWith(app.archiveConflictPolicy);
-    if (result == ArchiveSaveResult.needsConfirmation && !_disposed) {
-      final chosen = await conflictResolver?.call();
-      if (chosen == null) {
-        lastSaveSucceeded = false;
-        lastSaveMessage = '已取消保存';
-        return;
-      }
+    if (!ownsPrompt()) return null;
+    if (result == ArchiveSaveResult.needsConfirmation) {
+      final chosen = await resolveConflict?.call();
+      if (!ownsPrompt()) return null;
+      if (chosen == null) return (message: '已取消保存', succeeded: false);
       result = await saveWith(chosen);
+      if (!ownsPrompt()) return null;
     }
-    if (_disposed) return;
-    lastSaveMessage = result == ArchiveSaveResult.skipped
+    final message = result == ArchiveSaveResult.skipped
         ? '已跳过已存在的记录'
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    navigation.overlay = null;
-    lastSaveSucceeded = result.succeeded;
+    if (origin.overlay == GalleryOverlay.save) navigation.back();
     _syncController(publish: true);
     notifyListeners();
+    return (message: message, succeeded: result.succeeded);
   }
 
   @override
