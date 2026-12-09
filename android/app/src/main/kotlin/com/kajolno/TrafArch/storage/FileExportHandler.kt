@@ -13,7 +13,6 @@ import com.kajolno.TrafArch.platform.OnceResult
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
 
@@ -160,12 +159,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
         val dir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS
         )
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw IOException("无法创建下载目录")
-        }
-        val file = File(dir, fileName)
-        file.writeText(content, Charsets.UTF_8)
-        return file.absolutePath
+        return writeLegacyDownload(dir, fileName, content).absolutePath
     }
 
 }
