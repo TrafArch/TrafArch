@@ -6,7 +6,7 @@ import '../../../app/app_dependencies.dart';
 import '../../../platform/storage/app_logger.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 
-// One manager per navigator, including the wait for its first disk snapshot.
+// One manager per originating route, including the wait for its first disk snapshot.
 final _openManagers = Expando<bool>();
 
 Future<void> showDiagnosticExportDialog(
@@ -14,9 +14,9 @@ Future<void> showDiagnosticExportDialog(
   AppDependencies app, {
   bool Function()? canPresent,
 }) async {
-  final navigator = Navigator.of(context, rootNavigator: true);
-  if (_openManagers[navigator] == true) return;
-  _openManagers[navigator] = true;
+  final origin = ModalRoute.of(context) ?? context;
+  if (_openManagers[origin] == true) return;
+  _openManagers[origin] = true;
   // A prune can finish between reading the snapshot and mounting the dialog.
   final pruned = app.diagnostics.prunedSessions.listen(null)..pause();
   try {
@@ -33,7 +33,7 @@ Future<void> showDiagnosticExportDialog(
           .showSnackBar(const SnackBar(content: Text('日志读取失败，请稍后重试。')));
     }
   } finally {
-    _openManagers[navigator] = null;
+    _openManagers[origin] = null;
     await pruned.cancel();
   }
 }

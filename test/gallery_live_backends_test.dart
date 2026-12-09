@@ -260,6 +260,17 @@ void main() {
     },
   );
 
+  testWidgets('重进设置后可在上次日志读取结束前重新打开管理器', (tester) async {
+    final store = await _startSlowLogOpen(tester);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    await _openSettingsLogs(tester);
+    store.release.complete();
+    await _waitFor(tester, find.text('日志管理器'));
+    expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x diagnostics exports only after selection, feedback sends no archive',
     (tester) async {
@@ -320,14 +331,65 @@ void main() {
   );
 }
 
+class _DelayedLogListing extends MemoryLogStore {
+  bool started = false;
+  final release = Completer<void>();
+  bool delayReads = false;
+
+  @override
+  Future<List<LogStoreEntry>> entries() async {
+    if (delayReads) {
+      started = true;
+      await release.future;
+    }
+    return super.entries();
+  }
+}
+
+Future<void> _openSettingsLogs(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('设置'));
+  await tester.pumpAndSettle();
+  final logs = find.text('诊断日志');
+  await tester.scrollUntilVisible(
+    logs,
+    200,
+    scrollable: galleryVerticalScroll(),
+  );
+  await tester.ensureVisible(logs);
+  await tester.pumpAndSettle();
+  await tester.tap(logs);
+  await tester.pump();
+}
+
+Future<_DelayedLogListing> _startSlowLogOpen(WidgetTester tester) async {
+  final store = _DelayedLogListing();
+  await _show(
+    tester,
+    _App(
+      channel: _Nfc(),
+      logger: AppLogger(store: store),
+    ),
+  );
+  store.delayReads = true;
+  await _openSettingsLogs(tester);
+  await _waitUntil(tester, () => store.started);
+  expect(find.text('日志管理器'), findsNothing);
+  return store;
+}
+
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
-  for (var attempt = 0; attempt < 50 && finder.evaluate().isEmpty; attempt++) {
+  await _waitUntil(tester, () => finder.evaluate().isNotEmpty);
+  expect(finder, findsOneWidget);
+}
+
+Future<void> _waitUntil(WidgetTester tester, bool Function() ready) async {
+  for (var attempt = 0; attempt < 50 && !ready(); attempt++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
     await tester.pump(const Duration(milliseconds: 20));
   }
-  expect(finder, findsOneWidget);
+  expect(ready(), isTrue);
   await tester.pumpAndSettle();
 }
 
