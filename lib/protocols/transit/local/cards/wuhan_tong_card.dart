@@ -23,6 +23,12 @@ class WuhanTongCard {
   static const int _recordLength = 23;
   static const int cityCode = 5210;
 
+  /// WHCTC SFI 24 stores the on-card sequence in the first two bytes.
+  static int? transactionSequence(List<int>? body) =>
+      body != null && body.length == _recordLength
+      ? (body[0] << 8) | body[1]
+      : null;
+
   /// 探测并读取卡号 / 有效期 / 余额；应用选择失败返回 false（继续后续探测）。
   Future<bool> probe(CardInfo info, List<ApduRecord> records) async {
     List<int>? serial;

@@ -734,6 +734,33 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复 FeliCa 现场按已识别的产品展示应用', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    for (final (product, type, expected) in [
+      ('unknown', 'felica_generic', <String>[]),
+      (null, 'felica_generic', <String>[]),
+      (null, null, <String>[]),
+      ('suica', 'suica', ['suica']),
+      ('amusementIc', 'amusement_ic', <String>[]),
+      ('octopusLingnanDual', 'octopus_lingnan_dual', ['octopus']),
+      (null, 'octopus', ['octopus']),
+    ]) {
+      fixture.app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {'idm': _idm, 'productType': ?product, 'cardType': ?type},
+        frames: const [],
+      );
+      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await _settleIo(tester);
+      expect(
+        _liveAdapter(tester).controller.current.applications,
+        expected,
+        reason: '$product / $type',
+      );
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('恢复读卡现场只使用主应用的有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     for (final (parserId, primaryDate, expected) in [
@@ -2139,6 +2166,15 @@ void main() {
       expect(renamed.id, card.id);
       expect(renamed.sessionDataJson, card.sessionDataJson);
       expect(renamed.displayName, '阶段二档案');
+      final bytes = (await tester.runAsync(
+        () => rootBundle.load('assets/icon/app_icon.png'),
+      ))!.buffer.asUint8List();
+      final face = _liveAdapter(tester).controller.selectedCard
+        ..image = bytes
+        ..imageSize = const Size(64, 64)
+        ..detailCrop = const GalleryFaceCrop(scale: 1.5);
+      await fixture.preferences.saveFaceImage(face);
+      final faceStore = fixture.preferences.faceStore;
 
       final cardMenu = find.byWidgetPredicate(
         (widget) =>
@@ -2167,6 +2203,7 @@ void main() {
       expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
       expect(find.text('还没有保存的卡片'), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
+      expect(await faceStore.read(card.id), isNull);
       await tester.tap(find.text('撤回'));
       await _settleIo(tester);
       final restoredRows = await tester.runAsync(
@@ -2174,6 +2211,9 @@ void main() {
       );
       expect(restoredRows!.card, renamed);
       expect(restoredRows.batches, originalRows!.batches);
+      final restoredFace = await faceStore.read(card.id);
+      expect(restoredFace?.image, bytes);
+      expect(restoredFace?.detail.scale, 1.5);
       expect(find.text(renamed.displayName), findsOneWidget);
       await _unmount(tester);
     },

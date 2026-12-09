@@ -470,17 +470,24 @@ class ArchiveHistory {
         // The Macau file rotates physical slots. Its complete raw body keeps the
         // on-card sequence, timestamp, terminal and evidence for other fields.
         final tft = fields['profile'] == 'tft';
+        final wuhanLog = fields['profile'] == 'wuhan' &&
+            fields['fileSelector'] == 0xC4;
+        final hasFullLog = (tft || wuhanLog) &&
+            raw is List &&
+            raw.length == 23 &&
+            raw.every((b) => b is int && b >= 0 && b <= 255);
         final directory = fields['directory'];
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
+        } else if (wuhanLog && hasFullLog) {
+          // A card's WHCTC log rotates slots; the full body includes its sequence.
+          key = jsonEncode(['wuhan', raw]);
         } else if (tft &&
             walletNumber is String &&
             walletNumber.isNotEmpty &&
             (directory == 'TFT' || directory == '1002') &&
-            raw is List &&
-            raw.length == 23 &&
-            raw.every((b) => b is int && b >= 0 && b <= 255)) {
+            hasFullLog) {
           // Keep the sequence in the full body, even for otherwise identical
           // purchases in the same second. A physical slot can move on reread.
           key = jsonEncode(['tft', walletNumber, directory, raw]);

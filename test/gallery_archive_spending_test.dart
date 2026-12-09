@@ -12,6 +12,37 @@ import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 void main() {
+  test('岭南通独立钱包及双标卡均按本地账本统计人民币消费', () {
+    final day = DateTime.utc(2026, 11, 25, 8, 30);
+    for (final section in ['lingnanTong', 'localCardTrips']) {
+      final records = [
+        for (final (i, delta) in [-200, 500, 0, -1].indexed)
+          LocalCardHistoryRecord(
+            cardType: section,
+            batchId: 'wallet',
+            fields: {
+              if (section == 'localCardTrips') 'profile': 'lingnan',
+              'recordNumber': i + 1,
+              'timestamp': day.millisecondsSinceEpoch,
+              'posType': delta > 0 ? 2 : 9,
+              'isMetro': true,
+              if (section == 'lingnanTong')
+                'amountDelta': delta
+              else
+                'balanceDelta': delta,
+              if (i == 3) 'tripDelta': -1,
+            },
+          ),
+      ];
+      final spending = projectGalleryArchiveSpending(
+        ArchiveHistoryResult(card: null, localCardRecords: records),
+      );
+      expect(spending.format(spending.total), '¥2.00');
+      expect(spending.categories, {'轨道交通': 200});
+      expect(spending.daily, {DateTime.utc(2026, 11, 25): 200});
+    }
+  });
+
   test('明确捕获的 UTC 钱包交易能归月，时钟证据冲突保留为日期未知', () {
     final time = DateTime.utc(2026, 10, 31, 23, 59);
     ArchiveHistoryRecord captured(bool utc) => ArchiveHistoryRecord(
@@ -358,7 +389,7 @@ void main() {
     expect(spending.daily, {DateTime.utc(2025, 10, 2): 4000});
     expect(spending.rideCount, 0);
     final exported = projectArchiveRecords([history]).single;
-    expect(exported['amount'], r'-MOP$40.00');
+    expect(exported['amount'], '-40.00');
     expect(exported['source'], '澳门通钱包流水');
     for (final keepSource in [false, true]) {
       for (final keepType in [false, true]) {
@@ -412,7 +443,7 @@ void main() {
         ],
       ),
     ]);
-    expect(rows.map((row) => row['amount']), ['-¥2.00', null]);
+    expect(rows.map((row) => row['amount']), ['-2.00', null]);
     final complete = projectGalleryArchiveSpending(_fieldHistory(rows));
     expect(complete.categories, {'公共汽电车': 200});
     final selected = [

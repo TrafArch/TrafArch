@@ -230,9 +230,14 @@ class CommonUnitTu {
   Future<TUnionCardInfo?> _readCardInfo() async {
     List<int>? public, holder, management;
     try {
-      public =
-          await _readTransparentFile(_publicFileSfi, _publicFileSize) ??
-          _publicInfoFromFci();
+      public = await _readTransparentFile(_publicFileSfi, _publicFileSize);
+      final selected = _publicInfoFromFci();
+      if (public == null ||
+          (selected != null &&
+              selected.length > public.length &&
+              _matchesFromStart(selected, public))) {
+        public = selected;
+      }
       holder = await _readTransparentFile(_holderFileSfi, _holderFileSize);
       management = await _readManagementFile();
     } finally {

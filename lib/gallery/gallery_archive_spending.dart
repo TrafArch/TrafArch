@@ -172,23 +172,13 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     history: history,
     cityUnion: cu,
   ).independent;
-  final contexts = {
-    for (final batch in history.batches)
-      batch.id: batch.decoded.snapshot?.context,
-  };
+  final cnyTransactions = cu.transactionsInCnyFen(history.batches);
   for (final transaction in independent) {
     final debit = transaction.interpretedAmountFen;
-    final sources = cu.sources[transaction];
     if (debit == null ||
         debit >= 0 ||
         transaction.qingdaoMetro?.isEntry == true ||
-        sources == null ||
-        sources.isEmpty ||
-        !sources.every((source) {
-          final context = contexts[source.batchId];
-          return context?.currencyCode == 'CNY' &&
-              context?.minorUnitDigits == 2;
-        })) {
+        !cnyTransactions.contains(transaction)) {
       continue;
     }
     final trip = describeCuTrip(transaction);
@@ -218,25 +208,25 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
       continue;
     }
-    if (row.walletCurrencyCode != 'CNY' ||
-        localTripProfileOf(row.fields, cardType: row.cardType) !=
-            LocalTripProfile.tft) {
+    final profile = localTripProfileOf(row.fields, cardType: row.cardType);
+    // PAY.TICL stores yuan cents. TFT needs an explicit purse currency and
+    // also exposes a separate count ledger under the same card profile.
+    final tft = profile == LocalTripProfile.tft;
+    if (profile != LocalTripProfile.lingnan &&
+        !(tft && row.walletCurrencyCode == 'CNY')) {
       continue;
     }
-    final record = restoreLocalTripRecord(
-      row.fields,
-      profile: LocalTripProfile.tft,
-    );
+    final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
         record.tripDelta != null ||
-        !_isTftPurse(record)) {
+        (tft && !_isTftPurse(record))) {
       continue;
     }
     final trip = describeLocalTrip(
       record,
       currencySymbol: '¥',
-      profile: LocalTripProfile.tft,
+      profile: profile,
     );
     if (trip.info.isRecharge) continue;
     addDebit(

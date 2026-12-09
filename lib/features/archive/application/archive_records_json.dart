@@ -226,12 +226,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
       result.add(original);
     }
     final cu = projectCuArchive(history);
+    final cnyTransactions = cu.transactionsInCnyFen(history.batches);
     for (final view in cu.transactions) {
       final record = view.record;
       final location = view.location.value;
       final utc = view.transactionTime?.toUtc();
       // The CU projection explicitly interpreted its card civil time at UTC+08.
       final civil = utc?.add(const Duration(hours: 8));
+      final cny = cnyTransactions.contains(view);
+      final amount = view.interpretedAmountFen;
       result.add({
         ..._base(card),
         'record_type': view.kindLabel,
@@ -243,8 +246,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'station_code': location?.stationCode,
         'line': location?.line,
         'line_code': location?.lineCode,
+        'amount': cny && amount != null && view.qingdaoMetro?.isEntry != true
+            ? _decimal(amount, 2)
+            : null,
         'amount_raw': record.amountRaw.toString(),
-        'amount_unit': 'unknown',
+        'amount_unit': cny ? '10^-2 CNY' : 'unknown',
+        'currency': cny ? 'CNY' : null,
         'city': view.regionCode,
         'terminal': record.terminalHex,
       });
@@ -292,7 +299,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },
-        'amount': presentation.info.amountText,
+        'amount':
+            trip.tripDelta == null && amount != null && (macau || amount != 0)
+            ? _decimal(amount, 2)
+            : null,
         'amount_raw': amount?.toString(),
         'amount_unit': trip.tripDelta == null ? '分' : '次',
         'currency': macau

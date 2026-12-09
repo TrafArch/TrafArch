@@ -1325,6 +1325,7 @@ extension _GalleryPages on _GalleryViewState {
     }
     final controller = c;
     final repository = live.app.cardRepository;
+    final preferences = _preferences;
     final detailRouteId = controller.navigationStack
         .where(
           (route) =>
@@ -1338,24 +1339,39 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
+      GalleryFaceSnapshot? deletedFace;
+      var faceReadable = true;
+      try {
+        deletedFace = await preferences.snapshotForUndo(cardId);
+      } catch (_) {
+        faceReadable = false;
+      }
       final deletion = await repository.deleteCardWithUndo(cardId);
       if (deletion == null) {
         feedback('卡片不存在或已删除');
         return;
       }
+      final faceCleared = await preferences.clearFaceImage(cardId);
       if (!live._disposed &&
           detailRouteId != null &&
           controller.navigationStack.lastOrNull?.id == detailRouteId) {
         controller.back();
       }
       feedback(
-        '已删除“${card.name}”',
+        faceCleared ? '已删除“${card.name}”' : '已删除“${card.name}”，卡面文件未能清理',
         actionLabel: '撤回',
         prioritizeAction: true,
         onAction: () async {
           try {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
+            } else if (!faceReadable ||
+                (deletedFace != null &&
+                    !await preferences.persistFaceSnapshot(
+                      cardId,
+                      deletedFace,
+                    ))) {
+              feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {
             feedback('撤回失败', type: GalleryFeedbackType.error);

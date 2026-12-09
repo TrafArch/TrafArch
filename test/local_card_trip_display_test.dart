@@ -154,7 +154,7 @@ void main() {
       expect(trip.info.amountText, '-¥3.00');
     });
 
-    test('武汉通行程适配票据卡：消费、序号、时间、金额与详情字段', () {
+    test('通用行程适配票据卡：消费、序号、时间、金额与详情字段', () {
       final record = _trip(
         recordNumber: 2,
         posType: 0x06,
@@ -205,7 +205,8 @@ void main() {
         currencySymbol: '¥',
         profile: profile,
       );
-      expect(unknown.info.title, '交易 · 序号 1');
+      expect(unknown.info.title, '交易');
+      expect(unknown.info.fields, contains(('卡内交易序号', '未知')));
       expect(unknown.info.isRecharge, isFalse);
       expect(unknown.info.amountText, '+¥50.00');
       expect(unknown.mode, TripModeFilter.other);
@@ -486,7 +487,8 @@ void main() {
         selected.single['source'],
         parser == CardParserIds.shenzhenTunion ? '深圳通流水' : '岭南通流水',
       );
-      expect(selected.single['amount'], '-¥1.00');
+      expect(selected.single['amount'], '-1.00');
+      expect(selected.single['currency'], 'CNY');
     });
   }
 
@@ -533,7 +535,8 @@ void main() {
 
     final exported = buildArchiveHistoryExport([history]);
     expect(exported, contains('地方交通卡行程（1 条）'));
-    expect(exported, contains('消费 · 序号 1'));
+    expect(exported, contains('· 消费\n'));
+    expect(exported, isNot(contains('消费 · 序号 1')));
     expect(exported, contains('-¥10.00'));
   });
 }
