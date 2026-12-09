@@ -10,6 +10,35 @@ import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
+  test('TU wallet completes a short public file only from consistent SELECT data', () async {
+    const full = _ChipLink._tuPublic;
+    final prefix = full.substring(0, 24);
+    for (final (observed, accepted) in [
+      (prefix, true),
+      ('FF${prefix.substring(2)}', false),
+    ]) {
+      final link = _ChipLink(tuPublic: observed);
+      final scan = await LocalCardReader((command) async {
+        final result = await link.call(command);
+        if (_hex(command).contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok('6F2B8408${_ChipLink._tuAid}9F0C1E$full');
+        }
+        return result;
+      }).scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(link.commands, contains('00B0950C12'));
+      if (accepted) {
+        expect(scan.result?.parsedCard.info.applicationSerial, _ChipLink._serial);
+        expect(wallet.balanceFen, 10000);
+        expect(scan.result?.parsedCard.transactions.single.rawHex, _tuFare);
+      } else {
+        expect(scan.result?.parsedCard.info.applicationSerial, isNull);
+        expect(wallet.balanceFen, isNull);
+        expect(link.commands, isNot(contains('00B201C500')));
+      }
+    }
+  });
+
   test(
     'Unrelated DF echoed by a successful local SELECT cannot claim that wallet',
     () async {
