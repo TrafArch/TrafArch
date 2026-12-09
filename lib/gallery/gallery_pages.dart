@@ -118,7 +118,7 @@ extension _GalleryPages on _GalleryViewState {
               : 28,
         ),
         if (!reading)
-          if (!hasRead || failed)
+          if (!hasRead || (failed && recovery?.canSave != true))
             Center(
               child: SizedBox(
                 width: showResult ? double.infinity : 240,
@@ -157,7 +157,7 @@ extension _GalleryPages on _GalleryViewState {
                 const SizedBox(width: 10),
                 Expanded(
                   child: _button(
-                    card.saved ? '更换卡面' : '再次读取',
+                    card.saved ? '更换卡面' : (failed ? '重新读取' : '再次读取'),
                     card.saved
                         ? () => c.showOverlay(GalleryOverlay.face, card: card)
                         : readAction,

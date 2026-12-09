@@ -133,22 +133,25 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
-      if (!recoveryReady) _scanStartedDuringStartup = true;
       _octopusView = null;
       _octopusResult = null;
       _octopusFormat = null;
       _octopusAttempted = false;
       octopus.clearResult();
-      _discardRecoveryFile();
+      if (recoveryReady) _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
       _deferredCaptureId = null;
-      recoveredCapture = null;
       _completedCapture = null;
-      recoveryNotice = null;
       archive.clearSession();
     };
     scan.onTagDiscovered = (tag) {
+      if (!recoveryReady) {
+        _tagDiscoveredDuringStartup = true;
+        _discardRecoveryFile();
+      }
+      recoveredCapture = null;
+      recoveryNotice = null;
       if (!tag.isoDepConnected || _archiveIndexPreparation != null) return;
       // Prepare an existing archive during radio I/O. Reading a card does
       // not depend on this optimisation succeeding; the lookup can retry.
@@ -218,9 +221,9 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
-  // A request owns navigation immediately; only a started reader supersedes the capture.
+  // A request owns navigation immediately; only discovering a new tag supersedes the capture.
   bool _scanRequestedDuringStartup = false;
-  bool _scanStartedDuringStartup = false;
+  bool _tagDiscoveredDuringStartup = false;
   bool _preparingRecovery = false;
   Future<bool>? _killPreparation;
   int recoveryTab = 0;
@@ -338,7 +341,7 @@ class AppDependencies extends OwnedNotifier {
           when _qrContentRevision == 0) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
-      if (_scanStartedDuringStartup) return;
+      if (_tagDiscoveredDuringStartup) return;
       recoveredCapture = state.capture;
       if (!_scanRequestedDuringStartup) {
         recoveryTab = state.tab;
@@ -359,7 +362,7 @@ class AppDependencies extends OwnedNotifier {
       try {
         await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
-      if (!disposed && !_scanStartedDuringStartup) {
+      if (!disposed && !_tagDiscoveredDuringStartup) {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
     }
