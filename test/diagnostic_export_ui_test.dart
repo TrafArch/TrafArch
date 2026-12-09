@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -79,6 +80,24 @@ void main() {
     });
   }
 
+  testWidgets('日志加载期间连点只打开一个管理器，关闭后可重开', (tester) async {
+    final store = _DelayedEntries();
+    final logger = AppLogger(store: store)..enabled = true;
+    logger.startSession('finished').end(DiagnosticOutcome.success);
+    await _showManagerButton(tester, logger);
+    await tester.tap(find.text('打开日志'));
+    await tester.tap(find.text('打开日志'));
+    store.gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -128,5 +147,38 @@ class _Exporter implements LogExporter {
     name = fileName;
     this.content = content;
     return 'Download/$fileName';
+  }
+}
+
+Future<void> _showManagerButton(WidgetTester tester, AppLogger logger) async {
+  final app = AppDependencies(
+    database: testDatabase(),
+    bundle: MissingTestAssets(),
+    settingsStore: MemorySettingsStore(),
+    logger: logger,
+    logExporter: _Exporter(),
+  );
+  addTearDown(app.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => showDiagnosticExportDialog(context, app),
+            child: const Text('打开日志'),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DelayedEntries extends MemoryLogStore {
+  final gate = Completer<void>();
+
+  @override
+  Future<List<LogStoreEntry>> entries() async {
+    await gate.future;
+    return super.entries();
   }
 }

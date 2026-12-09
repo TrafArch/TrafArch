@@ -4,11 +4,17 @@ import '../../../app/app_dependencies.dart';
 import '../../../platform/storage/app_logger.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 
+// One manager per navigator, including the wait for its first disk snapshot.
+final _openManagers = Expando<bool>();
+
 Future<void> showDiagnosticExportDialog(
   BuildContext context,
   AppDependencies app, {
   bool Function()? canPresent,
 }) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (_openManagers[navigator] == true) return;
+  _openManagers[navigator] = true;
   try {
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
@@ -21,6 +27,8 @@ Future<void> showDiagnosticExportDialog(
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('日志读取失败，请稍后重试。')));
     }
+  } finally {
+    _openManagers[navigator] = null;
   }
 }
 
