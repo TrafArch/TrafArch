@@ -26,6 +26,24 @@ class _BlockingSettingsStore implements SettingsStore {
   }
 }
 
+class _DelayedPolicyRead extends MemorySettingsStore {
+  _DelayedPolicyRead(String policy)
+      : super({SettingsKeys.archiveConflictPolicy: policy});
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<String?> read(String key) async {
+    final value = await super.read(key);
+    if (key == SettingsKeys.archiveConflictPolicy) {
+      entered.complete();
+      await release.future;
+    }
+    return value;
+  }
+}
+
 void main() {
   group('SettingsController 已存在记录策略', () {
     test('默认覆盖，并持久化跳过与每次询问', () async {
@@ -52,6 +70,24 @@ void main() {
       await reloaded.initialize();
       expect(reloaded.archiveConflictPolicy, ArchiveConflictPolicy.ask);
     });
+
+    for (final selected in [ArchiveConflictPolicy.skip, ArchiveConflictPolicy.overwrite]) {
+      test('初始化时选择的策略优先于先前的磁盘读取 ${selected.name}', () async {
+        final store = _DelayedPolicyRead('ask');
+        final controller = SettingsController(
+          store,
+          AppLogger(store: MemoryLogStore()),
+        );
+        addTearDown(controller.dispose);
+        final init = controller.initialize();
+        await store.entered.future;
+        await controller.setArchiveConflictPolicy(selected);
+        store.release.complete();
+        await init;
+        expect(controller.archiveConflictPolicy, selected);
+        expect(store.values[SettingsKeys.archiveConflictPolicy], selected.name);
+      });
+    }
 
     test('未知持久化值回退覆盖', () async {
       final controller = SettingsController(

@@ -19,6 +19,7 @@ class SettingsController extends OwnedNotifier {
   final Map<String, int> _revisions = {};
   ArchiveConflictPolicy _archiveConflictPolicy =
       ArchiveConflictPolicy.overwrite;
+  bool _archiveConflictPolicyChosen = false;
   Future<void>? _initialization;
   bool _initialized = false;
   bool get initialized => _initialized;
@@ -128,7 +129,7 @@ class SettingsController extends OwnedNotifier {
     }
     try {
       final raw = await store.read(SettingsKeys.archiveConflictPolicy);
-      if (!disposed && raw != null) {
+      if (!disposed && !_archiveConflictPolicyChosen && raw != null) {
         _archiveConflictPolicy = ArchiveConflictPolicy.parse(raw);
       }
     } catch (e) {
@@ -150,7 +151,10 @@ class SettingsController extends OwnedNotifier {
   Future<void> setAutoSaveEnabled(bool value) =>
       _set(SettingsKeys.autoSaveEnabled, value);
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy value) {
-    if (disposed || value == _archiveConflictPolicy) return Future.value();
+    if (disposed || (_initialized && value == _archiveConflictPolicy)) {
+      return Future.value();
+    }
+    _archiveConflictPolicyChosen = true;
     _archiveConflictPolicy = value;
     notifyListeners();
     return _writes = _writes.then((_) async {
