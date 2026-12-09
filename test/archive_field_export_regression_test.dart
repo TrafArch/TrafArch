@@ -12,6 +12,26 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('默认字段回导统计独立的已完成轨道与公交车费', () async {
+    final exit = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      rails: [TransitRecord(statusCode: 2, exitTime: exit, exitAmountFen: 300)],
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          exitTime: exit,
+          transactionAmountFen: 200,
+        ),
+      ],
+    ).encode();
+    final history = await reimportArchiveFields(snapshot);
+    final stats = projectGalleryArchiveSpending(history);
+    expect(stats.total, 500);
+    expect(stats.categories, {'轨道交通': 300, '公共汽电车': 200});
+    expect(stats.daily, {DateTime.utc(2026, 10, 2): 500});
+  });
+
   test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
     final time = DateTime.utc(2026, 10, 2, 8);
     final snapshot = CardSessionSnapshot(

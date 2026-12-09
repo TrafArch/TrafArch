@@ -193,7 +193,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
           _text(record.fields['rawHex']),
         );
         final recipients = links.consume(record, key);
-        if (recipients == null) continue;
+        if (recipients == null) {
+          if (side == 'exit' &&
+              links.coversRepeatedExit(record, key, original)) {
+            // A partial reread keeps its independent display evidence. The same
+            // charge already has a wallet row in the original linked capture.
+            original['amount'] = null;
+          }
+          continue;
+        }
         remaining.remove(side);
         for (final recipient in recipients) {
           recipient.addSource('0x1A');
@@ -744,6 +752,14 @@ class _SavedLinks {
           in transaction.record.sources
               .map((source) => source.batchId)
               .toSet()) {
+        final applicationKey = fields['displayApplicationKey'];
+        if (!isRecharge && applicationKey is String) {
+          _uniqueApplicationLinks.update(
+            (batch, applicationKey),
+            (_) => null,
+            ifAbsent: () => transaction,
+          );
+        }
         for (final key in keys) {
           (_byBatch.putIfAbsent(batch, () => {}).putIfAbsent((
             key,
@@ -754,6 +770,49 @@ class _SavedLinks {
     }
   }
   final _byBatch = <String, Map<(String, bool), List<_TransactionRow>>>{};
+  // Null marks an ambiguous key. This index retains the captured links after
+  // the separate display queues have consumed their matching observations.
+  final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
+
+  bool coversRepeatedExit(
+    ArchiveHistoryRecord record,
+    String key,
+    Map<String, dynamic> application,
+  ) {
+    final amount = application['amount'];
+    if (amount is! String ||
+        !amount.startsWith('-') ||
+        record.context.applicationId?.isNotEmpty != true ||
+        _text(record.fields['rawHex']) == null ||
+        record.sources.length < 2) {
+      return false;
+    }
+    final batches = <String>{};
+    final candidates = <_TransactionRow>{};
+    var partialRead = false;
+    for (final source in record.sources) {
+      // An aggregate with repeated slots in a single capture cannot identify
+      // which physical occurrence is covered by this transaction.
+      if (!batches.add(source.batchId)) return false;
+      final link = (source.batchId, key);
+      if (!_uniqueApplicationLinks.containsKey(link)) {
+        partialRead = true;
+        continue;
+      }
+      final row = _uniqueApplicationLinks[link];
+      if (row == null) return false;
+      candidates.add(row);
+    }
+    final wallet = candidates.singleOrNull;
+    return partialRead &&
+        wallet != null &&
+        wallet.record.fields['isEntry'] != true &&
+        wallet.record.context.systemId == record.context.systemId &&
+        wallet.record.context.applicationId == record.context.applicationId &&
+        wallet.row['amount'] == amount &&
+        wallet.row['currency'] == application['currency'] &&
+        wallet.row['amount_unit'] == application['amount_unit'];
+  }
 
   Set<_TransactionRow>? consume(ArchiveHistoryRecord record, String key) {
     final link = (key, record.isTunionRecharge);

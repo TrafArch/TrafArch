@@ -314,13 +314,14 @@ TripModeFilter _tuReaderDebitMode(Map<String, dynamic> row) {
 }
 
 TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
-  '轨道交通 · 消费' || '地铁' || '轨道' || '轨道交通' => TripModeFilter.rail,
+  '轨道交通 · 消费' || '地铁' || '轨道' || '轨道交通' || '轨道进出站' => TripModeFilter.rail,
   '公共汽电车 · 消费' ||
   '快速公交（BRT） · 消费' ||
   '公共汽电车' ||
   'BRT' ||
   '公交' ||
-  '公交车' => TripModeFilter.bus,
+  '公交车' ||
+  '公交上下车' => TripModeFilter.bus,
   _ => TripModeFilter.other,
 };
 
@@ -335,6 +336,20 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   if (code is! String || text is! String) return null;
   final source = row['source'];
   final type = row['record_type'];
+  final exitText = row['exit_time'];
+  final exit = exitText is String ? DateTime.tryParse(exitText) : null;
+  final entryText = row['entry_time'];
+  final entry = entryText is String ? DateTime.tryParse(entryText) : null;
+  final applicationFare =
+      (source == 'TU 0x1A' || source == null) &&
+      (type == '轨道进出站' ||
+          type == '公交上下车' ||
+          (type == null && source != null)) &&
+      // A field export can omit either clock. If the exit column was
+      // selected, only an actual, consistent exit supports a completed fare.
+      (!row.containsKey('exit_time') ||
+          (exit != null &&
+              (entryText == null || (entry != null && !exit.isBefore(entry)))));
   final wallet =
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
@@ -343,21 +358,13 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
       (source is String &&
           (source.startsWith('TU ') || source.startsWith('CU ')) &&
-          !wallet)) {
+          !wallet &&
+          !applicationFare)) {
     return null;
   }
   final operation = type is String ? type.split(' · ').last : null;
-  if (const {
-        '进站',
-        '进闸',
-        '上车',
-        '充值',
-        '充次',
-        '扣次',
-        '过程记录',
-        '轨道进出站',
-        '公交上下车',
-      }.contains(operation) ||
+  if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
+      const {'进站', '进闸', '上车', '充值', '充次', '扣次', '过程记录'}.contains(operation) ||
       (operation != null && operation.contains('余额'))) {
     return null;
   }

@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/platform/storage/archive_document_store.da
 Future<ArchiveHistoryResult> reimportArchiveFields(
   String snapshot, {
   Set<ArchiveExportField> fields = ArchiveExportOptions.defaultFields,
+  List<String> previousSnapshots = const [],
 }) async {
   final db = AppDatabase(NativeDatabase.memory());
   final repository = CardRepository(db);
@@ -31,14 +32,15 @@ Future<ArchiveHistoryResult> reimportArchiveFields(
         card: card,
         fieldObservationTimes: const {},
         batches: [
-          CardReadBatch(
-            id: 'read',
-            cardId: card.id,
-            cardFingerprint: card.cardFingerprint,
-            readAt: 1,
-            parseVersion: 1,
-            payloadJson: snapshot,
-          ),
+          for (final (i, payload) in [...previousSnapshots, snapshot].indexed)
+            CardReadBatch(
+              id: 'read-$i',
+              cardId: card.id,
+              cardFingerprint: card.cardFingerprint,
+              readAt: i + 1,
+              parseVersion: 1,
+              payloadJson: payload,
+            ),
         ],
       ),
     ]);
