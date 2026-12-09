@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import '../../shared/application/owned_notifier.dart';
 import '../../shared/diagnostics/diagnostic_event.dart';
@@ -179,12 +180,13 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
+        final raw = await _store.read(entry.id);
         sessions.add(
-          DiagnosticSession.parse(
+          await _parseStoredSession(
             entry.id,
-            await _store.read(entry.id),
-            running: active.contains(entry.id),
-            storageIncomplete: _incomplete.contains(entry.id),
+            raw,
+            active.contains(entry.id),
+            _incomplete.contains(entry.id),
           ),
         );
       }
@@ -283,6 +285,22 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         '${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}'
         '.${t.millisecond.toString().padLeft(3, '0')}';
   }
+}
+
+Future<DiagnosticSession> _parseStoredSession(
+  String id,
+  String raw,
+  bool running,
+  bool incomplete,
+) async {
+  DiagnosticSession parse() => DiagnosticSession.parse(
+    id,
+    raw,
+    running: running,
+    storageIncomplete: incomplete,
+  );
+  // A frozen text snapshot is safe to send without the logger or its file queue.
+  return raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
 }
 
 class _SessionSink implements DiagnosticSessionSink {

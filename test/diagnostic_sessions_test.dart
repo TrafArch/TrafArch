@@ -10,6 +10,27 @@ import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 void main() {
+  test('大日志在后台解析，读取期间界面事件仍能执行', () async {
+    final store = _ReadTurnStore();
+    final logger = AppLogger(store: store)..enabled = true;
+    addTearDown(logger.close);
+    final sink = logger.startSession('large-log');
+    for (var i = 0; i < 200; i++) {
+      sink.event(
+        'physical_frame',
+        data: {'index': i, 'response': List.filled(128, 255)},
+      );
+    }
+    sink.end(DiagnosticOutcome.success);
+    await logger.flush();
+    final session = (await logger.readSessions()).single;
+    expect(store.uiTurn, isTrue);
+    expect(session.events, hasLength(202));
+    expect(session.damaged, isFalse);
+    expect(session.raw, store.sessions['large-log']);
+    expect(session.outcome, 'success');
+  });
+
   test('command、response和raw数组单行写入，空响应和失败保持区分且不改原文', () async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     addTearDown(logger.close);
@@ -443,5 +464,15 @@ class _Exporter implements LogExporter {
     name = fileName;
     this.content = content;
     return 'Download/$fileName';
+  }
+}
+
+class _ReadTurnStore extends MemoryLogStore {
+  bool uiTurn = false;
+
+  @override
+  Future<String> read(String id) {
+    Timer.run(() => uiTurn = true);
+    return super.read(id);
   }
 }
