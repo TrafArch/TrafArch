@@ -692,7 +692,12 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         !identical(_walletCards, _syncedWallet)) {
       _syncController();
     }
-    // The initial home projection can notify before the checkpoint is applied.
+    // The initial home projection is passive. Opening another page or an
+    // overlay while startup is pending is already a navigation choice.
+    if (!app.recoveryReady &&
+        (navigation.page != GalleryPage.home || navigation.overlay != null)) {
+      app.claimStartupNavigation();
+    }
     if (!app.pendingRecoveryNavigation) {
       app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
       app.recoveryTab = switch (navigation.mainPage) {

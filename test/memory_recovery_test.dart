@@ -403,6 +403,32 @@ void main() {
     },
   );
 
+  testWidgets('冷启动主动进入设置后保留当前页面和恢复卡片', (tester) async {
+    final memory = _Memory()
+      ..text = _state().encode()
+      ..blockRead = Completer<void>();
+    final app = appFor(memory);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(createDependencies: () => app, enableUpdateChecks: false),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(app.recoveryRoute, '/settings');
+    memory.blockRead!.complete();
+    for (var i = 0; !app.recoveryReady && i < 100; i++) {
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    await tester.pumpAndSettle();
+    expect(app.recoveryReady, isTrue);
+    expect(app.recoveryRoute, '/settings');
+    expect(find.text('导出卡片记录'), findsOneWidget);
+    expect(app.recoveredCapture?.canSave, isTrue);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('cold start preserves the checkpoint tab until settings are ready', (
     tester,
   ) async {
