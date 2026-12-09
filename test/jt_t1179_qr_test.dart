@@ -197,6 +197,54 @@ void main() {
       });
     }
 
+    for (final asText in [false, true]) {
+      test('更换乘车码后冷启动恢复新码并保留其他现场字段 asText=$asText', () async {
+        final memory = _QrMemory()..release.complete();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        final old = _sampleQr();
+        expect(app.parseQrBytes(old), isTrue);
+        expect(await app.handleMemoryPressure(true), isTrue);
+        final saved = jsonDecode(memory.text!) as Map<String, dynamic>;
+        saved['futureField'] = '保留';
+        memory.text = jsonEncode(saved);
+        final replacement = _sampleQr()..[120] = 0x42;
+        await app.runQrAcquisition((_) async {
+          expect(
+            asText
+                ? app.parseQrText(_hexOf(replacement))
+                : app.parseQrBytes(replacement),
+            isTrue,
+          );
+        });
+        expect(jsonDecode(memory.text!), {...saved, 'qrBytes': replacement});
+        final restarted = _newApp(memory: memory);
+        await restarted.init();
+        expect(restarted.qrRaw, replacement);
+        expect(restarted.recoveryRoute, '/qr');
+      });
+    }
+
+    test('更新恢复现场失败仍可查看新码，重新采集可重试写入', () async {
+      final memory = _QrMemory()..release.complete();
+      final app = _newApp(memory: memory);
+      await app.init();
+      final original = _sampleQr();
+      expect(app.parseQrBytes(original), isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final replacement = _sampleQr()..[120] = 0x42;
+      memory.failWrite = true;
+      expect(app.parseQrBytes(replacement), isTrue);
+      expect(await app.qrCheckpointSaved, isFalse);
+      expect(app.qrRaw, replacement);
+      expect(RecoveryState.decode(memory.text!).qrBytes, original);
+      memory.failWrite = false;
+      expect(app.parseQrBytes(replacement), isTrue);
+      expect(await app.qrCheckpointSaved, isTrue);
+      expect(RecoveryState.decode(memory.text!).qrBytes, replacement);
+    });
+
     for (final duringWrite in [false, true]) {
       test('清除乘车码后冷启动保留现场页面但不会恢复二维码 duringWrite=$duringWrite', () async {
         final memory = _QrMemory();
