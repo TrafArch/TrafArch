@@ -10,6 +10,7 @@ import '../domain/archive_export_options.dart';
 import '../domain/captured_cycle_money.dart';
 import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
+import '../presentation/shanghai_archive_mirrored_records.dart';
 import '../../trips/local_card_trip_presenter.dart';
 import 'archive_history.dart';
 import 'cu_archive_projection.dart';
@@ -227,6 +228,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
     }
     final cu = projectCuArchive(history);
     final cnyTransactions = cu.transactionsInCnyFen(history.batches);
+    final mirrors = partitionShanghaiArchiveMirroredRecords(
+      history: history,
+      cityUnion: cu,
+    ).mirrored.toSet();
     for (final view in cu.transactions) {
       final record = view.record;
       final location = view.location.value;
@@ -235,9 +240,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
       final civil = utc?.add(const Duration(hours: 8));
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
+      final mirrored = mirrors.contains(view);
       result.add({
         ..._base(card),
-        'record_type': view.kindLabel,
+        'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
             'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}',
         'time': civil == null ? null : '${_civilText(civil)}+08:00',
@@ -246,7 +252,11 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'station_code': location?.stationCode,
         'line': location?.line,
         'line_code': location?.lineCode,
-        'amount': cny && amount != null && view.qingdaoMetro?.isEntry != true
+        'amount':
+            !mirrored &&
+                cny &&
+                amount != null &&
+                view.qingdaoMetro?.isEntry != true
             ? _decimal(amount, 2)
             : null,
         'amount_raw': record.amountRaw.toString(),
