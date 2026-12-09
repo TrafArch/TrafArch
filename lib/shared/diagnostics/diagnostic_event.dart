@@ -121,8 +121,29 @@ class DiagnosticSession {
   DiagnosticEvent? get first => events.isEmpty ? null : events.first;
   DiagnosticEvent? get last => events.isEmpty ? null : events.last;
   DateTime? get startedAt => first?.at;
-  bool get isScan => first?.data['kind'] == 'scan';
-  bool get isQr => first?.data['kind'] == 'qr';
+  late final String? _kind = _recordedKind();
+  String? _recordedKind() {
+    if (first?.type == 'session_start') {
+      final kind = first?.data['kind'];
+      return kind is String ? kind : null;
+    }
+    // The first write can fail independently of later frames or QR records.
+    for (final event in events) {
+      if (event.type == 'qr_source' ||
+          event.data['parserId'] == 'jt_t1179_qr') {
+        return 'qr';
+      }
+      if (event.type == 'physical_frame' || event.type == 'card_info') {
+        return 'scan';
+      }
+    }
+    return null;
+  }
+
+  bool get isScan => _kind == 'scan';
+  bool get isQr => _kind == 'qr';
+  bool get visibleInManager =>
+      legacy || isScan || isQr || first?.type != 'session_start';
   Map<String, Object?>? get cardInfo {
     for (final event in events.reversed) {
       if (event.type == 'card_info') return event.data;

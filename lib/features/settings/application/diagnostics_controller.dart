@@ -21,13 +21,7 @@ class DiagnosticsController extends OwnedNotifier {
   String? get storageIssue => _logger.storageIssue;
   Future<List<DiagnosticSession>> sessions() async =>
       (await _logger.readSessions())
-          .where(
-            (s) =>
-                s.isScan ||
-                s.isQr ||
-                s.legacy ||
-                s.incomplete && s.first == null,
-          )
+          .where((session) => session.visibleInManager)
           .toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);
 
@@ -44,13 +38,7 @@ class DiagnosticsController extends OwnedNotifier {
       // Snapshot inside the serial file queue; new events cannot move its end.
       var selected = await _logger.readSessions(ids: requestedIds);
       selected = selected
-          .where(
-            (s) =>
-                s.isScan ||
-                s.isQr ||
-                s.legacy ||
-                s.incomplete && s.first == null,
-          )
+          .where((session) => session.visibleInManager)
           .toList();
       if (disposed) return;
       if (requestedIds == null && selected.isNotEmpty) {

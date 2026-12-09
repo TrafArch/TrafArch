@@ -218,6 +218,34 @@ void main() {
     expect(controller.storageIssue, contains('读取或清理失败'));
   });
 
+  test('日志首批丢失后仍可从管理器查看并导出剩余的读卡事件', () async {
+    final store = _FailingStore();
+    final logger = AppLogger(store: store)..enabled = true;
+    addTearDown(logger.close);
+    final sink = logger.startSession('lost-start');
+    await logger.flush();
+    store.fail = false;
+    sink.event('card_info', data: {'cardName': '测试交通卡'});
+    sink.end(DiagnosticOutcome.partial);
+    await logger.flush();
+
+    final reopened = AppLogger(store: store);
+    addTearDown(reopened.close);
+    final exporter = _Exporter();
+    final controller = DiagnosticsController(reopened, exporter);
+    addTearDown(controller.dispose);
+    final sessions = await controller.sessions();
+    expect(sessions.map((s) => s.id), ['lost-start']);
+    expect(sessions.single.incomplete, isTrue);
+    expect(sessions.single.isScan, isTrue);
+    await controller.exportLog(sessionIds: {'lost-start'});
+    expect(controller.logExportFailed, isFalse);
+    final record = jsonDecode(exporter.content!)['sessions'].single;
+    expect(record['incomplete'], isTrue);
+    expect(record['cardInfo']['cardName'], '测试交通卡');
+    expect(record['rawJsonl'], store.sessions['lost-start']);
+  });
+
   test('保留期限和总量独立生效，清理只删除完整旧会话', () async {
     final dir = await Directory.systemTemp.createTemp('trafarch-diag-retain-');
     addTearDown(() => dir.delete(recursive: true));
