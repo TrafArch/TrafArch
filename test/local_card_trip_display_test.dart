@@ -486,7 +486,8 @@ void main() {
         selected.single['source'],
         parser == CardParserIds.shenzhenTunion ? '深圳通流水' : '岭南通流水',
       );
-      expect(selected.single['amount'], '-¥1.00');
+      expect(selected.single['amount'], '-1.00');
+      expect(selected.single['currency'], 'CNY');
     });
   }
 

@@ -98,12 +98,7 @@ void main() {
     final rows = projectArchiveRecords([history]);
     expect(rows, hasLength(4));
     expect(rows.map((r) => r['record_type']), ['充值', '消费', '交易（0x77）', '消费']);
-    expect(rows.map((r) => r['amount']), [
-      r'+MOP$100.00',
-      r'MOP$0.00',
-      null,
-      null,
-    ]);
+    expect(rows.map((r) => r['amount']), ['100.00', '0.00', null, null]);
     expect(rows.map((r) => r['amount_raw']), ['10000', '0', null, null]);
     expect(
       rows.every(

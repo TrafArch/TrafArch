@@ -389,7 +389,7 @@ void main() {
     expect(spending.daily, {DateTime.utc(2025, 10, 2): 4000});
     expect(spending.rideCount, 0);
     final exported = projectArchiveRecords([history]).single;
-    expect(exported['amount'], r'-MOP$40.00');
+    expect(exported['amount'], '-40.00');
     expect(exported['source'], '澳门通钱包流水');
     for (final keepSource in [false, true]) {
       for (final keepType in [false, true]) {
@@ -443,7 +443,7 @@ void main() {
         ],
       ),
     ]);
-    expect(rows.map((row) => row['amount']), ['-¥2.00', null]);
+    expect(rows.map((row) => row['amount']), ['-2.00', null]);
     final complete = projectGalleryArchiveSpending(_fieldHistory(rows));
     expect(complete.categories, {'公共汽电车': 200});
     final selected = [
