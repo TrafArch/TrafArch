@@ -156,6 +156,20 @@ class _ObservedDetailApp extends AppDependencies {
   final CardRepository cardRepository;
 }
 
+class _DelayedRenameRepository extends CardRepository {
+  _DelayedRenameRepository(super.db);
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> renameCard(String id, String? customName) async {
+    entered.complete();
+    await release.future;
+    await super.renameCard(id, customName);
+  }
+}
+
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
 
@@ -1971,6 +1985,59 @@ void main() {
     expect(
       find.text('3104 8703 0000 0000 01\nLNP 1234 5678 90'),
       findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('改名完成后保留后来打开的卡面编辑', (tester) async {
+    _size(tester);
+    final repo = _DelayedRenameRepository(testDatabase());
+    final app = _ObservedDetailApp(repo);
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        for (final id in ['a', 'b'])
+          CardArchiveDocument(
+            card: SavedCard(
+              id: id,
+              cardFingerprint: id,
+              cardType: CardTypes.chinaTunion,
+              officialName: 'card-$id',
+              identificationSource: 'unknown',
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+            batches: [],
+            fieldObservationTimes: {},
+          ),
+      ]),
+    );
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    c.showOverlay(GalleryOverlay.rename, card: c.savedCards.first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新名称');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await repo.entered.future;
+    c.back();
+    await tester.pumpAndSettle();
+    c.showOverlay(GalleryOverlay.face, card: c.savedCards.last);
+    await _settleIo(tester);
+    repo.release.complete();
+    await tester.runAsync(repo.getAllCards);
+    await _settleIo(tester);
+    expect(c.overlay, GalleryOverlay.face);
+    expect(find.text('已更新卡片名称'), findsNothing);
+    expect(
+      (await tester.runAsync(repo.getAllCards))!
+          .singleWhere((card) => card.id == 'a')
+          .customName,
+      '新名称',
     );
     await _unmount(tester);
   });

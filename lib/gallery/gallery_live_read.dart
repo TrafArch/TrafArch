@@ -1173,14 +1173,19 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   @override
-  Future<void> rename(String name) async {
+  Future<bool> rename(String name) async {
     final trimmed = name.trim();
     final card = navigation.selectedCard;
-    if (trimmed.isEmpty || !card.saved) return;
+    if (trimmed.isEmpty || !card.saved) return false;
+    final route = navigation.navigationStack.last;
     await app.cardRepository.renameCard(card.id, trimmed);
-    navigation.overlay = null;
-    _syncController(publish: true);
-    notifyListeners();
+    if (_disposed ||
+        route.overlay != GalleryOverlay.rename ||
+        navigation.navigationStack.last.id != route.id) {
+      return false;
+    }
+    navigation.back();
+    return true;
   }
 
   @override

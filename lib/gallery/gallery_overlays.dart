@@ -211,8 +211,14 @@ extension _GalleryOverlays on _GalleryViewState {
           _toast('已更新模拟卡片名称');
           return;
         }
-        await live.rename(name);
-        _toast('已更新卡片名称');
+        final feedback = GalleryFeedbackHost.messengerOf(context);
+        try {
+          if (await live.rename(name)) feedback('已更新卡片名称');
+        } catch (_) {
+          if (mounted && c.navigationStack.last.id == _entry.id) {
+            _toast('卡片名称未能保存，请重试。', type: GalleryFeedbackType.error);
+          }
+        }
       },
     ),
     GalleryOverlay.delete => _deleteConfirmation(),
