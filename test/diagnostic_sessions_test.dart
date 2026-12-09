@@ -308,6 +308,29 @@ void main() {
     expect((await logger.readSessions()).single.events.last.type, 'second');
   });
 
+  test('大日志经后台编码导出时保留完整事件和原始文本', () async {
+    final store = MemoryLogStore();
+    final logger = AppLogger(store: store)..enabled = true;
+    addTearDown(logger.close);
+    final sink = logger.startSession('large');
+    final raw = List.filled(512, 37);
+    for (var i = 0; i < 64; i++) {
+      sink.event('physical_frame', data: {'index': i, 'response': raw});
+    }
+    sink.end(DiagnosticOutcome.success);
+    await logger.flush();
+    final exporter = _Exporter();
+    final controller = DiagnosticsController(logger, exporter);
+    addTearDown(controller.dispose);
+    expect(store.sessions['large']!.length, greaterThan(64 * 1024));
+    await controller.exportLog(sessionIds: {'large'});
+    expect(controller.logExportFailed, isFalse);
+    final session = jsonDecode(exporter.content!)['sessions'].single;
+    expect(session['rawJsonl'], store.sessions['large']);
+    expect(session['events'], hasLength(66));
+    expect(session['events'][64]['data']['raw'], raw);
+  });
+
   test('完整诊断保留原始证据和采集版本', () async {
     const private = 'CARD-123456789 /storage/private 线路站点 2026-10-01';
     final logger = AppLogger(
