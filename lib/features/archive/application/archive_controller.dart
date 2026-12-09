@@ -56,8 +56,8 @@ class ArchiveController extends OwnedNotifier {
   String? autoSaveNotice;
   CaptureSaveDisposition? saveDisposition;
   int _generation = 0;
-  final Set<Future<void>> _writes = {};
-  bool get saving => _writes.isNotEmpty;
+  final Map<Future<void>, String> _writes = {};
+  bool savingCapture(String id) => _writes.containsValue(id);
 
   void clearSession() {
     ++_generation;
@@ -503,7 +503,7 @@ class ArchiveController extends OwnedNotifier {
     final generation = _generation;
     PendingCardSave? claimed;
     final done = Completer<void>();
-    _writes.add(done.future);
+    _writes[done.future] = id;
     try {
       final result = await repository.db.transaction(() async {
         final existing = await repository.cardByFingerprint(staged.fingerprint);
@@ -853,7 +853,10 @@ class ArchiveController extends OwnedNotifier {
     notifyListeners();
   }
 
-  Future<void> finishWrites() async => Future.wait(_writes.toList());
+  Future<void> finishWrites({String? captureId}) async => Future.wait([
+    for (final entry in _writes.entries)
+      if (captureId == null || entry.value == captureId) entry.key,
+  ]);
 
   Future<String> exportCards() async {
     try {

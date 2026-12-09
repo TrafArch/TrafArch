@@ -388,8 +388,11 @@ class AppDependencies extends OwnedNotifier {
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
       // Only a completed capture can regain a save action. An active radio
       // session must stop immediately even while an older archive write settles.
-      if (!interrupted && archive.saving) {
-        await archive.finishWrites().timeout(budget - elapsed.elapsed);
+      final captureId = _completedCapture?.pendingSaveId;
+      if (!interrupted && captureId != null && archive.savingCapture(captureId)) {
+        await archive
+            .finishWrites(captureId: captureId)
+            .timeout(budget - elapsed.elapsed);
       }
       final capture =
           recoveredCapture ??

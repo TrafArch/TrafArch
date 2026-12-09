@@ -498,6 +498,45 @@ void main() {
     },
   );
 
+  test('上一笔保存超时时仍保留下一次已读完的现场', () async {
+    final gate = _BlockedCardInsert();
+    final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+    addTearDown(db.close);
+    final memory = _RecoveryMemory();
+    final fixture = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      database: db,
+      memoryPlatform: memory,
+    );
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.scanOnceForGallery();
+    final first = app.pendingCardSave!;
+    gate.armed = true;
+    final save = app.savePendingCard(first.pendingSaveId);
+    await gate.entered.future;
+    try {
+      fixture.native.balanceFen = 8000;
+      fixture.native.readAt = _readAt.add(const Duration(minutes: 2));
+      await app.scanOnceForGallery();
+      final second = app.pendingCardSave!;
+      expect(second.pendingSaveId, isNot(first.pendingSaveId));
+      expect(second.balanceFen, 8000);
+      expect(app.hasCompletedRead, isTrue);
+      expect(await app.handleMemoryPressure(true), isFalse);
+      final captured = RecoveryState.decode(memory.checkpoint!).capture!;
+      expect(captured.canSave, isTrue);
+      expect(captured.pending!.pendingSaveId, second.pendingSaveId);
+      expect(captured.pending!.balanceFen, 8000);
+      expect(app.pendingCardSave!.pendingSaveId, second.pendingSaveId);
+    } finally {
+      gate.release.complete();
+      await save;
+    }
+  });
+
   test('上一张卡保存中遇到 KILL 会立即中止下一次 NFC 发现', () async {
     final gate = _BlockedCardInsert();
     final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
