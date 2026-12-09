@@ -475,7 +475,11 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
           : process?.isRecharge == true
           ? false
           : null,
-    ArchiveRecordKind.rail || ArchiveRecordKind.bus => true,
+    // An in-progress rail record can retain the previous ride's exit fields.
+    ArchiveRecordKind.rail when fields['status'] == 1 => null,
+    ArchiveRecordKind.rail when fields['status'] == 2 => true,
+    ArchiveRecordKind.rail ||
+    ArchiveRecordKind.bus => fields['exitTime'] is int ? true : null,
   };
   final amount = displayedAmount is int && debit != null
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
