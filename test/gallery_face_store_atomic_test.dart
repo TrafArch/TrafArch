@@ -40,6 +40,28 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('预设原子替换图片，删除与撤回后重开仍可恢复预设', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    await prefs.persistFaceSnapshot('card', _snapshot(7));
+    const preset = GalleryFaceSnapshot.preset('amber');
+    final blocked = await Directory('$base.face.tmp').create();
+    expect(await prefs.persistFaceSnapshot('card', preset), isFalse);
+    expect((await FileGalleryFaceStore().read('card'))!.image, [7]);
+    await blocked.delete();
+    expect(await prefs.persistFaceSnapshot('card', preset), isTrue);
+
+    final reopened = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(reopened.dispose);
+    final backup = await reopened.snapshotForUndo('card');
+    expect(backup?.preset, 'amber');
+    expect(backup?.image, isNull);
+    expect(await reopened.clearFaceImage('card'), isTrue);
+    expect(await FileGalleryFaceStore().read('card'), isNull);
+    expect(await reopened.persistFaceSnapshot('card', backup), isTrue);
+    expect((await FileGalleryFaceStore().read('card'))?.preset, 'amber');
+  });
+
   test('failed replacement leaves a readable, complete legacy face', () async {
     final crop = {'scale': 1, 'x': 0, 'y': 0, 'rotation': 0};
     await File('$base.img').writeAsBytes([1]);
@@ -47,7 +69,7 @@ void main() {
       jsonEncode({'width': 1, 'height': 1, 'detail': crop, 'list': crop}),
     );
     final store = FileGalleryFaceStore();
-    expect((await store.read('card'))!.image.single, 1);
+    expect((await store.read('card'))!.image!.single, 1);
     // A staging write must fail before changing either published value.
     final blocked = await Directory('$base.face.tmp').create();
     await expectLater(
@@ -55,12 +77,12 @@ void main() {
       throwsA(isA<FileSystemException>()),
     );
     final old = (await FileGalleryFaceStore().read('card'))!;
-    expect((old.image.single, old.width, old.detail.scale), (1, 1.0, 1.0));
+    expect((old.image!.single, old.width, old.detail.scale), (1, 1.0, 1.0));
     await blocked.delete();
     await store.write('card', _snapshot(2));
     final saved = (await store.read('card'))!;
     expect(
-      (saved.image.single, saved.width, saved.detail.scale),
+      (saved.image!.single, saved.width, saved.detail.scale),
       (2, 2.0, 2.0),
     );
     // A process can stop before the atomic publication. Reopening ignores its partial output.
@@ -80,13 +102,13 @@ void main() {
         requests.add(
           FileGalleryFaceStore().read('card').then((face) {
             expect(face, isNotNull);
-            expect(face!.width, face.image.single.toDouble());
+            expect(face!.width, face.image!.single.toDouble());
             expect(face.detail.scale, face.width);
           }),
         );
       }
       await Future.wait(requests);
-      expect((await FileGalleryFaceStore().read('card'))!.image.single, 8);
+      expect((await FileGalleryFaceStore().read('card'))!.image!.single, 8);
     },
   );
 }

@@ -2128,6 +2128,38 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('已确认的卡面预设在重开档案后恢复', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    await tester.tap(find.text('更换卡面'));
+    await _settleIo(tester);
+    await tester.ensureVisible(find.text('暖铜'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('暖铜'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('完成'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    final id = controller.current.id;
+    expect(controller.current.face, 'amber');
+    await _unmount(tester);
+
+    final reopened = GalleryPreferences(faceStore: fixture.preferences.faceStore);
+    addTearDown(reopened.dispose);
+    await tester.pumpWidget(
+      GalleryApp(liveApp: fixture.app, preferences: reopened),
+    );
+    await _settleIo(tester);
+    final next = _liveAdapter(tester).controller;
+    await pumpUntilGalleryReady(tester, () => next.current.id == id, '档案重新载入');
+    await tester.pumpAndSettle();
+    expect(next.current.face, 'amber');
+    await _unmount(tester);
+  });
+
   testWidgets('改名完成后保留后来打开的卡面编辑', (tester) async {
     _size(tester);
     final repo = _DelayedRenameRepository(testDatabase());

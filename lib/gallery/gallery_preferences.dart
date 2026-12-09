@@ -18,16 +18,26 @@ abstract interface class GalleryFaceStore {
 @immutable
 class GalleryFaceSnapshot {
   const GalleryFaceSnapshot({
-    required this.image,
+    required Uint8List this.image,
     required this.width,
     required this.height,
     required this.detail,
     required this.list,
+    this.preset,
   });
 
-  final Uint8List image;
+  const GalleryFaceSnapshot.preset(String this.preset)
+    : image = null,
+      width = 0,
+      height = 0,
+      detail = const GalleryFaceCrop(),
+      list = const GalleryFaceCrop();
+
+  final String? preset;
+  final Uint8List? image;
   final double width;
   final double height;
+  Size? get imageSize => image == null ? null : Size(width, height);
   final GalleryFaceCrop detail;
   final GalleryFaceCrop list;
 }
@@ -87,6 +97,9 @@ class FileGalleryFaceStore implements GalleryFaceStore {
           bytes = await image.readAsBytes();
         }
         final data = jsonDecode(header) as Map<String, dynamic>;
+        if (data['kind'] == 'preset') {
+          return GalleryFaceSnapshot.preset(data['preset'] as String);
+        }
         GalleryFaceCrop crop(String key) {
           final values = data[key] as Map<String, dynamic>;
           return GalleryFaceCrop(
@@ -99,6 +112,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
 
         return GalleryFaceSnapshot(
           image: bytes,
+          preset: data['preset'] as String?,
           width: (data['width'] as num).toDouble(),
           height: (data['height'] as num).toDouble(),
           detail: crop('detail'),
@@ -118,12 +132,18 @@ class FileGalleryFaceStore implements GalleryFaceStore {
       'y': crop.offsetY,
       'rotation': crop.rotation,
     };
-    final header = jsonEncode({
-      'width': snapshot.width,
-      'height': snapshot.height,
-      'detail': encodedCrop(snapshot.detail),
-      'list': encodedCrop(snapshot.list),
-    });
+    final bytes = snapshot.image;
+    final header = jsonEncode(
+      bytes == null
+          ? {'kind': 'preset', 'preset': snapshot.preset}
+          : {
+              'preset': ?snapshot.preset,
+              'width': snapshot.width,
+              'height': snapshot.height,
+              'detail': encodedCrop(snapshot.detail),
+              'list': encodedCrop(snapshot.list),
+            },
+    );
     // A single rename publishes the UTF-8 metadata line and raw image together.
     // A partial staging file is ignored on restart and truncated by the next save.
     final file = File(_path(dir, cardId, 'face'));
@@ -131,7 +151,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
     final output = await staging.open(mode: FileMode.write);
     try {
       await output.writeString('$header\n');
-      await output.writeFrom(snapshot.image);
+      if (bytes != null) await output.writeFrom(bytes);
       await output.flush();
     } finally {
       await output.close();
@@ -258,7 +278,7 @@ class GalleryPreferences extends ChangeNotifier {
 
   void _cacheFace(String id, GalleryFaceSnapshot? saved) {
     _forgetCachedSize(id);
-    final size = saved?.image.lengthInBytes ?? 0;
+    final size = saved?.image?.lengthInBytes ?? 0;
     _cachedFaceSizes[id] = size;
     _cachedBytes += size;
     while (_cachedBytes > _faceCacheBytes ||
@@ -290,7 +310,8 @@ class GalleryPreferences extends ChangeNotifier {
         return;
       }
       card.image = saved?.image;
-      card.imageSize = saved == null ? null : Size(saved.width, saved.height);
+      card.imageSize = saved?.imageSize;
+      if (saved?.preset case final preset?) card.face = preset;
       card.detailCrop = saved?.detail ?? const GalleryFaceCrop();
       card.listCrop = saved?.list ?? const GalleryFaceCrop();
       faceError = null;
@@ -312,6 +333,7 @@ class GalleryPreferences extends ChangeNotifier {
         ? null
         : GalleryFaceSnapshot(
             image: bytes,
+            preset: card.face,
             width: size.width,
             height: size.height,
             detail: card.detailCrop,
@@ -353,7 +375,11 @@ class GalleryPreferences extends ChangeNotifier {
       } catch (_) {
         // Keep the chosen bytes (or the clear) for this session on failure.
         if (!_disposed && _faceRevisions[id] == revision) {
-          faceError = snapshot == null ? '已更换卡面，但旧图片未能从本机清除。' : '卡面图片未能保存到本机。';
+          faceError = switch (snapshot) {
+            null => '已更换卡面，但旧图片未能从本机清除。',
+            GalleryFaceSnapshot(image: null) => '卡面预设未能保存到本机。',
+            _ => '卡面图片未能保存到本机。',
+          };
         }
         return false;
       } finally {

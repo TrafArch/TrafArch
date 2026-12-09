@@ -619,6 +619,26 @@ extension _GalleryOverlays on _GalleryViewState {
     );
   }
 
+  Future<void> _selectFacePreset(String preset) async {
+    final card = _selectedCard;
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    c.update(() {
+      card.face = preset;
+      card.image = null;
+      card.imageSize = null;
+      card.detailCrop = const GalleryFaceCrop();
+      card.listCrop = const GalleryFaceCrop();
+      c.faceCrop = null;
+    });
+    final saved = await _preferences.persistFaceSnapshot(
+      card.id,
+      GalleryFaceSnapshot.preset(preset),
+    );
+    if (!saved) {
+      feedback('卡面预设未能保存到本机。', type: GalleryFeedbackType.error);
+    }
+  }
+
   Widget _faceSheet() {
     final session = c.faceCrop;
     final card = _selectedCard;
@@ -655,27 +675,7 @@ extension _GalleryOverlays on _GalleryViewState {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 3),
                         child: TextButton(
-                          onPressed: () {
-                            final card = _selectedCard;
-                            c.update(() {
-                              if (c.live case final _GalleryLiveRead live) {
-                                live.setFacePreset(card, pair.$1);
-                              } else {
-                                card.face = pair.$1;
-                              }
-                              card.image = null;
-                              card.imageSize = null;
-                              card.detailCrop = const GalleryFaceCrop();
-                              card.listCrop = const GalleryFaceCrop();
-                              c.faceCrop = null;
-                            });
-                            unawaited(
-                              _preferences.clearFaceImage(card.id).then((_) {
-                                final error = _preferences.faceError;
-                                if (error != null && mounted) _toast(error);
-                              }),
-                            );
-                          },
+                          onPressed: () => _selectFacePreset(pair.$1),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.all(4),
                             shape: RoundedRectangleBorder(

@@ -129,7 +129,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   bool _detailLoading = false;
   String? _detailIssue;
   String? _walletIssue;
-  final _facePresets = <String, String>{};
   bool _watchingWallet = false;
   bool _walletLoading = false;
   String? _watchedFingerprint;
@@ -179,16 +178,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   SavedCard? savedCardFor(String id) => _savedArchive(id)?.saved;
   String? tuReaderArchiveIdFor(String id) =>
       _savedArchive(id)?.tuReaderArchiveId;
-
-  void setFacePreset(GalleryCard card, String face) {
-    _facePresets[card.id] = face;
-    card.face = face;
-  }
-
-  GalleryCard _withFacePreset(GalleryCard card) {
-    if (_facePresets[card.id] case final face?) card.face = face;
-    return card;
-  }
 
   // The wallet may show a current read in place of its same-ID archive card.
   // Use the saved row, not the current read, for editable archive metadata.
@@ -599,8 +588,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     if (dataChanged) {
       final saved = _watchingWallet ? _walletCards : savedCards;
       final detailCard = _detail[_detailId]?.card;
-      final currentCard = _withFacePreset(live?.card ?? _placeholderCard);
-      if (detailCard != null) _withFacePreset(detailCard);
+      final currentCard = live?.card ?? _placeholderCard;
       final cards = <GalleryCard>[
         currentCard,
         for (final card in saved)
@@ -1641,8 +1629,7 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) =>
-          widget.builder(live._withFacePreset(result.data ?? _placeholder!)),
+      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
     );
   }
 }
