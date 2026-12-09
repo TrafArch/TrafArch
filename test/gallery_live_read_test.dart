@@ -2200,6 +2200,61 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复新卡连续确认只保存一次并显示成功', (tester) async {
+    _size(tester);
+    final gate = _BlockedCardInsert();
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(gate),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    await _read(tester, '开始读取');
+    final item = app.pendingCardSave!;
+    app.archive.clearSession();
+    app.recoveredCapture = RecoveryCapture(
+      readAt: item.readAt!,
+      summary: {'cardName': item.displayName},
+      frames: const [],
+      pending: item,
+      snapshotJson: item.sessionDataJson,
+      canSave: true,
+    );
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+    await _settleIo(tester);
+    await tester.tap(find.text('保存卡片'));
+    await _settleIo(tester);
+    final submit = find.widgetWithText(FilledButton, '确认');
+    gate.armed = true;
+    await tester.tap(submit);
+    await gate.entered.future;
+    try {
+      expect(app.savingRecoveredCapture, isTrue);
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(find.text('卡片保存失败'), findsNothing);
+      expect(_liveAdapter(tester).controller.overlay, GalleryOverlay.save);
+    } finally {
+      gate.release.complete();
+    }
+    final rows = await tester.runAsync(app.cardRepository.getAllCards);
+    await _settleIo(tester);
+    expect(rows, hasLength(1));
+    expect(app.recoveredCapture!.saveDisposition?.name, 'saved');
+    expect(find.text('已保存到卡包'), findsOneWidget);
+    expect(_liveAdapter(tester).controller.overlay, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets('手动保存完成后保留后来打开的行程筛选', (tester) async {
     _size(tester);
     final gate = _BlockedCardInsert();

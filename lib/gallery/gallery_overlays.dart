@@ -1063,13 +1063,25 @@ class _GalleryNameForm extends StatefulWidget {
   });
   final String initialName;
   final VoidCallback onCancel;
-  final ValueChanged<String> onSubmit;
+  final Future<void> Function(String) onSubmit;
   @override
   State<_GalleryNameForm> createState() => _GalleryNameFormState();
 }
 
 class _GalleryNameFormState extends State<_GalleryNameForm> {
   late final TextEditingController _input;
+  bool _submitting = false;
+
+  Future<void> _submit(String value) async {
+    if (_submitting || value.trim().isEmpty) return;
+    setState(() => _submitting = true);
+    try {
+      await widget.onSubmit(value);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -1099,9 +1111,7 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
             counterText: '',
           ),
           onChanged: (_) => setState(() {}),
-          onSubmitted: (value) {
-            if (value.trim().isNotEmpty) widget.onSubmit(value);
-          },
+          onSubmitted: _submit,
         ),
       ),
       const SizedBox(height: 12),
@@ -1116,9 +1126,9 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
           const SizedBox(width: 10),
           Expanded(
             child: FilledButton(
-              onPressed: _input.text.trim().isEmpty
+              onPressed: _submitting || _input.text.trim().isEmpty
                   ? null
-                  : () => widget.onSubmit(_input.text),
+                  : () => _submit(_input.text),
               child: const Text('确认'),
             ),
           ),
