@@ -77,6 +77,25 @@ void main() {
     },
   );
 
+  testWidgets('解析失败的乘车码支持清除原始字节与错误', (tester) async {
+    final native = _Nfc()..discovery.complete(null);
+    final app = _App(channel: native);
+    await _show(tester, app);
+    await tester.tap(find.byTooltip('扫码'));
+    await tester.pumpAndSettle();
+    expect(app.parseQrBytes([0x91, 0xfe]), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('原始数据（2 字节）'), findsOneWidget);
+    final clear = find.text('清除解析结果');
+    await tester.ensureVisible(clear);
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(find.text('尚未获取二维码'), findsOneWidget);
+    expect(app.qrRaw, isNull);
+    expect(app.qrError, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets('2.x blocks QR on NFC failure and keeps one local picker owner', (
     tester,
   ) async {
