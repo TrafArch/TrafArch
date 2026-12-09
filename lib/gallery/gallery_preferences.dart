@@ -103,7 +103,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   @override
   Future<void> delete(String cardId) async {
     final dir = await _directory();
-    for (final extension in ['img', 'json']) {
+    for (final extension in ['img', 'img.tmp', 'json']) {
       final file = File(_path(dir, cardId, extension));
       if (await file.exists()) await file.delete();
     }
@@ -256,16 +256,18 @@ class GalleryPreferences extends ChangeNotifier {
             detail: card.detailCrop,
             list: card.listCrop,
           );
-    final write = _persistFace(card.id, snapshot);
+    final write = persistFaceSnapshot(card.id, snapshot);
     _appliedFaceRevision[card] = _faceRevisions[card.id];
     return write;
   }
 
-  Future<void> clearFaceImage(String cardId) async {
-    await _persistFace(cardId, null);
-  }
+  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) =>
+      _faceReads[cardId] ?? faceStore.read(cardId);
 
-  Future<bool> _persistFace(String id, GalleryFaceSnapshot? snapshot) {
+  Future<bool> clearFaceImage(String cardId) =>
+      persistFaceSnapshot(cardId, null);
+
+  Future<bool> persistFaceSnapshot(String id, GalleryFaceSnapshot? snapshot) {
     final revision = (_faceRevisions[id] ?? 0) + 1;
     _faceRevisions[id] = revision;
     _forgetCachedSize(id);
