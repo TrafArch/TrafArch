@@ -58,7 +58,7 @@ class WebhookTest(unittest.TestCase):
         self.assertEqual(card["title"], "GitHub · 代码推送")
         self.assertIn("操作人：tester", card["description"])
         self.assertEqual(card["url"], data["compare"])
-        self.assertIn("修复 &lt;首页&gt;", card["description"])
+        self.assertEqual(card["description"].splitlines()[-1], "内容：修复 &lt;首页&gt;")
         self.assertNotIn("详情", card["description"])
         sender = Mock()
         sender.send.side_effect = [TimeoutError(), None]

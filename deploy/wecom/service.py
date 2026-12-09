@@ -48,7 +48,7 @@ def build_card(event, data):
             title, button = "代码推送", "查看改动"
             commit = data.get("head_commit") or {}
             summary = (commit.get("message") or "").splitlines()
-            lines.append(summary[0][:150] if summary else "无提交信息")
+            lines.append("内容：" + (summary[0][:150] if summary else "无提交信息"))
             url = data.get("compare") or commit.get("url") or REPO_URL
     else:
         return None
