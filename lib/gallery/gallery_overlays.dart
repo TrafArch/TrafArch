@@ -432,7 +432,10 @@ extension _GalleryOverlays on _GalleryViewState {
         builder: (context) => SimpleDialog(
           title: const Text('记录已存在'),
           children: [
-            for (final policy in ArchiveConflictPolicy.values)
+            for (final policy in [
+              ArchiveConflictPolicy.skip,
+              ArchiveConflictPolicy.overwrite,
+            ])
               ListTile(
                 title: Text(policy.label),
                 onTap: () => Navigator.pop(context, policy),

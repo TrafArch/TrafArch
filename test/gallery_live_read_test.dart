@@ -3003,6 +3003,9 @@ void main() {
       await _settleIo(tester);
       expect(find.byType(TextField), findsNothing);
       expect(find.text('记录已存在'), findsOneWidget);
+      expect(find.text('每次询问'), findsNothing);
+      expect(find.text('跳过'), findsOneWidget);
+      expect(find.text('覆盖'), findsOneWidget);
       expect(
         (await tester.runAsync(app.cardRepository.getAllCards))!.single,
         original,
