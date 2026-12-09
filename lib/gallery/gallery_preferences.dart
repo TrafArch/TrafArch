@@ -92,7 +92,12 @@ class FileGalleryFaceStore implements GalleryFaceStore {
         } else {
           final metadata = File(_path(dir, cardId, 'json'));
           final image = File(_path(dir, cardId, 'img'));
-          if (!await metadata.exists() || !await image.exists()) return null;
+          final hasMetadata = await metadata.exists();
+          final hasImage = await image.exists();
+          if (hasMetadata != hasImage) {
+            throw const FormatException('Incomplete legacy card face');
+          }
+          if (!hasImage) return null;
           header = await metadata.readAsString();
           bytes = await image.readAsBytes();
         }
@@ -344,8 +349,11 @@ class GalleryPreferences extends ChangeNotifier {
     return write;
   }
 
-  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) =>
-      _faceReads[cardId] ?? faceStore.read(cardId);
+  Future<GalleryFaceSnapshot?> snapshotForUndo(String cardId) async {
+    // The live preview can retain an edit that failed to reach disk.
+    await _faceWrites[cardId];
+    return faceStore.read(cardId);
+  }
 
   Future<bool> clearFaceImage(String cardId) =>
       persistFaceSnapshot(cardId, null);

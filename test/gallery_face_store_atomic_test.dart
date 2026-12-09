@@ -40,6 +40,28 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('预设写入失败后，撤回删除恢复已保存的照片和裁切', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    await prefs.persistFaceSnapshot('card', _snapshot(7));
+    final blocked = await Directory('$base.face.tmp').create();
+    expect(
+      await prefs.persistFaceSnapshot(
+        'card',
+        const GalleryFaceSnapshot.preset('amber'),
+      ),
+      isFalse,
+    );
+    await blocked.delete();
+
+    final backup = await prefs.snapshotForUndo('card');
+    expect(await prefs.clearFaceImage('card'), isTrue);
+    expect(await prefs.persistFaceSnapshot('card', backup), isTrue);
+    final restored = await FileGalleryFaceStore().read('card');
+    expect(restored?.image, [7]);
+    expect(restored?.detail.scale, 7);
+  });
+
   test('预设原子替换图片，删除与撤回后重开仍可恢复预设', () async {
     final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(prefs.dispose);
@@ -60,6 +82,21 @@ void main() {
     expect(await FileGalleryFaceStore().read('card'), isNull);
     expect(await reopened.persistFaceSnapshot('card', backup), isTrue);
     expect((await FileGalleryFaceStore().read('card'))?.preset, 'amber');
+  });
+
+  test('旧卡面缺少元数据或图片时中止删除备份，保留原文件', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    expect(await prefs.snapshotForUndo('card'), isNull);
+    final image = File('$base.img');
+    final metadata = File('$base.json');
+    await image.writeAsBytes([7]);
+    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
+    expect(await image.readAsBytes(), [7]);
+    await image.delete();
+    await metadata.writeAsString('{}');
+    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
+    expect(await metadata.readAsString(), '{}');
   });
 
   test('failed replacement leaves a readable, complete legacy face', () async {

@@ -206,9 +206,8 @@ class GalleryCard {
     required this.face,
     required this.applications,
     this.applicationNumbers = const {},
-    required String? currencyCode,
-  }) : _currencyCode = currencyCode,
-       _live = true,
+    required this._currencyCode,
+  }) : _live = true,
        detailCrop = const GalleryFaceCrop(),
        listCrop = const GalleryFaceCrop();
 

@@ -1,4 +1,6 @@
 import '../features/archive/application/archive_history.dart';
+import '../features/archive/application/archive_records_json.dart'
+    show archiveExitSupportsFare;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
@@ -333,10 +335,6 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   if (code is! String || text is! String) return null;
   final source = row['source'];
   final type = row['record_type'];
-  final exitText = row['exit_time'];
-  final exit = exitText is String ? DateTime.tryParse(exitText) : null;
-  final entryText = row['entry_time'];
-  final entry = entryText is String ? DateTime.tryParse(entryText) : null;
   final applicationFare =
       (source == 'TU 0x1A' || source == null) &&
       (type == '轨道进出站' ||
@@ -345,8 +343,7 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       // A field export can omit either clock. If the exit column was
       // selected, only an actual, consistent exit supports a completed fare.
       (!row.containsKey('exit_time') ||
-          (exit != null &&
-              (entryText == null || (entry != null && !exit.isBefore(entry)))));
+          archiveExitSupportsFare(row['entry_time'], row['exit_time']));
   final wallet =
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')

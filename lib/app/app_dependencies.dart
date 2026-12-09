@@ -133,6 +133,7 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
+      if (!recoveryReady) _scanStartedDuringStartup = true;
       _octopusView = null;
       _octopusResult = null;
       _octopusFormat = null;
@@ -202,6 +203,8 @@ class AppDependencies extends OwnedNotifier {
   bool _qrAcquiring = false;
   int _qrAcquisitionRevision = 0;
   int _qrContentRevision = 0;
+  Future<bool> _qrCheckpointSaved = Future.value(true);
+  Future<bool> get qrCheckpointSaved => _qrCheckpointSaved;
   String? _deferredCaptureId;
   ScanPresentation? _octopusView;
   OctopusBalanceResult? _octopusResult;
@@ -215,6 +218,9 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
+  // A request owns navigation immediately; only a started reader supersedes the capture.
+  bool _scanRequestedDuringStartup = false;
+  bool _scanStartedDuringStartup = false;
   bool _preparingRecovery = false;
   Future<bool>? _killPreparation;
   int recoveryTab = 0;
@@ -328,19 +334,24 @@ class AppDependencies extends OwnedNotifier {
       });
       if (text == null || disposed) return;
       final state = RecoveryState.decode(text);
-      recoveredCapture = state.capture;
-      recoveryTab = state.tab;
-      recoveryRoute = state.route;
-      pendingRecoveryRoute = state.route;
-      pendingRecoveryNavigation = true;
-      recoveryFilters.addAll(state.filters);
       if (state.qrBytes case final bytes?
           when _qrContentRevision == 0) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
+      if (_scanStartedDuringStartup) return;
+      recoveredCapture = state.capture;
+      if (!_scanRequestedDuringStartup) {
+        recoveryTab = state.tab;
+        recoveryRoute = state.route;
+        pendingRecoveryRoute = state.route;
+        pendingRecoveryNavigation = true;
+        recoveryFilters.addAll(state.filters);
+      }
       scan.autoScanConsumed = true;
       recoveryNotice = state.capture?.interrupted == true
           ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
+          : _scanRequestedDuringStartup
+          ? null
           : '已恢复上次页面与读取结果。';
     } on MissingPluginException {
       // Non-Android hosts and unit tests have no native recovery store.
@@ -348,7 +359,9 @@ class AppDependencies extends OwnedNotifier {
       try {
         await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
-      if (!disposed) recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
+      if (!disposed && !_scanStartedDuringStartup) {
+        recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
+      }
     }
   }
 
@@ -772,12 +785,16 @@ class AppDependencies extends OwnedNotifier {
     if (disposed || _qrAcquiring || _preparingRecovery) return false;
     _qrAcquiring = true;
     final revision = ++_qrAcquisitionRevision;
+    final contentBeforeAcquisition = _qrContentRevision;
     bool isCurrent() => !disposed && revision == _qrAcquisitionRevision;
     notifyListeners();
     try {
       await stop();
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
+      if (isCurrent() && contentBeforeAcquisition != _qrContentRevision) {
+        await _qrCheckpointSaved;
+      }
       return true;
     } finally {
       _qrAcquiring = false;
@@ -832,43 +849,53 @@ class AppDependencies extends OwnedNotifier {
     transactionTime: transactionTime,
     busLookupEnabled: busLookupEnabled,
   );
-  bool parseQrBytes(List<int> bytes) {
+  bool _parseQr(bool Function() parse) {
     _qrContentRevision++;
-    return qr.parseQrBytes(bytes);
+    final parsed = parse();
+    // Cold-start restore consumes the existing checkpoint and already gives
+    // the newly acquired payload precedence, even if parsing failed.
+    if (recoveryReady) _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw);
+    return parsed;
   }
 
-  bool parseQrText(String input) {
-    _qrContentRevision++;
-    return qr.parseQrText(input);
-  }
+  bool parseQrBytes(List<int> bytes) => _parseQr(() => qr.parseQrBytes(bytes));
+  bool parseQrText(String input) => _parseQr(() => qr.parseQrText(input));
 
   static List<int>? decodeQrText(String input) =>
       QrController.decodeQrText(input);
-  Future<bool> clearQr() async {
-    final previous = qr.qrRaw;
-    _qrAcquisitionRevision++;
-    final revision = ++_qrContentRevision;
-    qr.clearQr();
+  Future<bool> _replaceCheckpointQr(List<int>? bytes) async {
     try {
       await _withRecoveryStore(() async {
         final text = await _memory.readRecovery();
         if (text == null) return;
         final checkpoint = jsonDecode(text) as Map<String, dynamic>;
-        if (checkpoint['qrBytes'] == null) return;
-        checkpoint['qrBytes'] = null;
+        if (bytes == null && checkpoint['qrBytes'] == null) return;
+        checkpoint['qrBytes'] = bytes;
         await _memory.writeRecovery(jsonEncode(checkpoint));
       });
       return true;
     } catch (_) {
-      if (!disposed &&
-          revision == _qrContentRevision &&
-          previous != null &&
-          qr.qrRaw == null) {
-        qr.parseQrBytes(previous, recordDiagnostics: false);
-      }
       return false;
     }
   }
+
+  Future<bool> clearQr() async {
+    final previous = qr.qrRaw;
+    _qrAcquisitionRevision++;
+    final revision = ++_qrContentRevision;
+    qr.clearQr();
+    final write = _qrCheckpointSaved = _replaceCheckpointQr(null);
+    final saved = await write;
+    if (!saved &&
+        !disposed &&
+        revision == _qrContentRevision &&
+        previous != null &&
+        qr.qrRaw == null) {
+      qr.parseQrBytes(previous, recordDiagnostics: false);
+    }
+    return saved;
+  }
+
   Future<void> setLoggingEnabled(bool enabled) {
     final write = settings.setLoggingEnabled(enabled);
     if (enabled) scan.refreshWaitingDiagnostics();
@@ -908,6 +935,18 @@ class AppDependencies extends OwnedNotifier {
     final request = ++_scanRequest;
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
       return;
+    }
+    if (!recoveryReady) {
+      _scanRequestedDuringStartup = true;
+      // Settings and recovery load independently. A restored route may be
+      // waiting for settings even after its checkpoint has already been read.
+      if (pendingRecoveryNavigation) {
+        pendingRecoveryNavigation = false;
+        pendingRecoveryRoute = null;
+        recoveryRoute = null;
+        recoveryTab = 0;
+        recoveryFilters.clear();
+      }
     }
     final supersedesRead = _unifiedScanRequest != null || scan.scanning;
     _unifiedScanRequest = request;

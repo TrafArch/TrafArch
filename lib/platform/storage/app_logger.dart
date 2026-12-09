@@ -34,6 +34,8 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   final _active = <String, _SessionSink>{};
   bool isRecording(String id) => _active.containsKey(id);
   final _incomplete = <String>{};
+  final _pruned = StreamController<String>.broadcast();
+  Stream<String> get prunedSessions => _pruned.stream;
   final _pending = <(String, String, int)>[];
   final _writesBySession = <String, int>{};
   int _queuedBytes = 0;
@@ -246,6 +248,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       }
       await _store.delete(entry.id);
       _incomplete.remove(entry.id);
+      _pruned.add(entry.id);
       bytes -= entry.bytes;
       count--;
     }
@@ -276,6 +279,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     enabled = false;
     _accepting = false;
     await flush();
+    unawaited(_pruned.close());
     super.dispose();
   }
 

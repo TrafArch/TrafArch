@@ -98,9 +98,9 @@ class CuArchiveProjection {
 }
 
 CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
-  final records = <String, CuTransactionView>{};
-  final sources = <String, List<ArchiveRecordSource>>{};
-  final conflictingMetro = <String>{};
+  final records = <(String, int), CuTransactionView>{};
+  final sources = <(String, int), List<ArchiveRecordSource>>{};
+  final conflictingMetro = <(String, int)>{};
   final issues = <String>[];
   // Only identical frozen observations in the same context can share a row.
   // A changed match or unavailable reference package remains a separate view.
@@ -161,7 +161,7 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
     final completeMetro = completeQingdaoMetroLinks(
       restored.values.map((entry) => entry.view),
     );
-    final chargeCounts = <(int, String), int>{};
+    final occurrences = <String, int>{};
     for (final entry in restored.entries) {
       final path = entry.key;
       final candidate = entry.value.view;
@@ -172,20 +172,12 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final context = snapshot.context;
       final recharge = view.record is CjT331WalletRecharge;
       final raw = view.record.rawHex.replaceAll(' ', '').toUpperCase();
-      final key = jsonEncode(
+      final identity = jsonEncode(
         _canonical({
           // A legacy debit label, a raw-only capture, and an updated read
           // represent the same credit if the whole wallet row matches.
           'fields': recharge
-              ? {
-                  'sfi': view.record.sfi,
-                  'rawHex': raw,
-                  'occurrence': chargeCounts.update(
-                    (view.record.sfi, raw),
-                    (n) => n + 1,
-                    ifAbsent: () => 1,
-                  ),
-                }
+              ? {'sfi': view.record.sfi, 'rawHex': raw}
               : {
                   ...fields,
                   'record': _map(fields['record'])..remove('recordNumber'),
@@ -203,6 +195,14 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
           'cardCityCode': snapshot.cardCityCode,
         }),
       );
+      // Rereads may move a transaction to a different slot. Preserve how
+      // many identical observations coexist within each capture.
+      final ordinal = occurrences.update(
+        identity,
+        (n) => n + 1,
+        ifAbsent: () => 1,
+      );
+      final key = (identity, ordinal);
       final previous = records[key];
       if (previous == null) {
         records[key] = view;

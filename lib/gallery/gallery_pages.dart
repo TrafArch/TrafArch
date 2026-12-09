@@ -1311,8 +1311,9 @@ extension _GalleryPages on _GalleryViewState {
   Future<void> _confirmDeleteWalletCard(String cardId) async {
     if (_confirmingCardDeletion ||
         c.overlay != GalleryOverlay.delete ||
-        c.selectedCardId != cardId)
+        c.selectedCardId != cardId) {
       return;
+    }
     final card = c.savedCards.where((card) => card.id == cardId).firstOrNull;
     if (card == null) return;
     final feedback = GalleryFeedbackHost.messengerOf(context);
@@ -1791,7 +1792,12 @@ extension _GalleryPages on _GalleryViewState {
                         c.export(log: true);
                       } else {
                         unawaited(
-                          showDiagnosticExportDialog(context, live.app),
+                          showDiagnosticExportDialog(
+                            context,
+                            live.app,
+                            canPresent: () =>
+                                c.navigationStack.last.id == _entry.id,
+                          ),
                         );
                       }
                     },

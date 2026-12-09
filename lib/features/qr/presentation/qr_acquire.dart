@@ -30,7 +30,9 @@ Future<void> scanQrAndParse(
           return payload;
         },
       );
-      if (context.mounted && active()) _present(context, app, result, onNotice);
+      if (context.mounted && active()) {
+        await _present(context, app, result, onNotice, active);
+      }
     });
     if (!acquired &&
         context.mounted &&
@@ -55,7 +57,9 @@ Future<void> importQrFromGalleryAndParse(
     bool active() => isCurrent() && canPublish?.call() != false;
     if (!context.mounted || !active()) return;
     final result = await const QrAcquisition().gallery();
-    if (context.mounted && active()) _present(context, app, result, onNotice);
+    if (context.mounted && active()) {
+      await _present(context, app, result, onNotice, active);
+    }
   });
   if (!acquired &&
       context.mounted &&
@@ -65,12 +69,13 @@ Future<void> importQrFromGalleryAndParse(
   }
 }
 
-void _present(
+Future<void> _present(
   BuildContext context,
   AppDependencies app,
   QrAcquisitionResult result,
   void Function(String, bool)? onNotice,
-) {
+  bool Function() active,
+) async {
   final String message;
   final bool failed;
   switch (result) {
@@ -81,6 +86,12 @@ void _present(
       failed = true;
     case AcquiredQrPayload():
       failed = !app.parseQrBytes(result.bytes);
+      final saved = await app.qrCheckpointSaved;
+      if (!context.mounted || !active()) return;
+      if (!saved) {
+        _showNotice(context, '已读取新码，但恢复现场更新失败，请重试。', true, onNotice);
+        return;
+      }
       message = !failed ? '二维码解析成功' : '二维码解析失败，请查看本页读取信息';
   }
   _showNotice(context, message, failed, onNotice);

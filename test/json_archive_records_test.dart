@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/application/cu_archive_pr
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
@@ -16,7 +17,44 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_mo
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 void main() {
+  test('精简票价再次按默认字段导出保留缺列与显式空值的区别', () async {
+    final original = await reimportArchiveFields(
+      CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            exitTime: DateTime.utc(2026, 10, 2),
+            exitAmountFen: 300,
+          ),
+        ],
+      ).encode(),
+      fields: {
+        ArchiveExportField.source,
+        ArchiveExportField.amount,
+        ArchiveExportField.currency,
+      },
+    );
+    expect(projectGalleryArchiveSpending(original).total, 300);
+    final rows = projectArchiveRecords([original]);
+    final exported = encodeArchiveRecords([
+      rows.single,
+      {...rows.single, 'exit_time': null},
+    ], fields: ArchiveExportOptions.defaultFields);
+    final decoded = decodeArchiveRecords(exported);
+    expect(decoded.fields, contains(ArchiveExportField.exitTime));
+    expect(decoded.records.first.containsKey('exit_time'), isFalse);
+    expect(decoded.records.last, containsPair('exit_time', null));
+    final history = ArchiveHistoryResult(
+      card: original.card,
+      importedRecords: decoded.records,
+    );
+    expect(projectGalleryArchiveSpending(history).total, 300);
+  });
+
   test(
     'selected JSON contains only selected fields and no hidden card evidence',
     () {

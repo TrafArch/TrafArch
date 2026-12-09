@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -65,6 +66,125 @@ void main() {
       previousSnapshots: [first],
     );
     expect(current.importedRecords.single['entry_station'], '现名');
+  });
+
+  test('公交下车早于本次上车时各字段组合都只保留原始金额', () async {
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          entryTime: DateTime.utc(2026, 10, 2, 10),
+          exitTime: DateTime.utc(2026, 10, 1, 18),
+          transactionAmountFen: 560,
+        ),
+      ],
+    ).encode();
+    for (final omitted in [
+      <ArchiveExportField>{},
+      {ArchiveExportField.entryTime},
+      {ArchiveExportField.exitTime},
+      {ArchiveExportField.exitTime, ArchiveExportField.entryTime},
+    ]) {
+      final imported = await reimportArchiveFields(
+        snapshot,
+        fields: ArchiveExportOptions.defaultFields.difference(omitted),
+      );
+      final row = imported.importedRecords.single;
+      expect(row['amount_raw'], '560');
+      expect(row['amount'], isNull);
+      expect(projectGalleryArchiveSpending(imported).total, 0);
+    }
+  });
+
+  test('公交混合民用钟与旧毫秒钟按捕获时刻核对，完整与精简字段车费一致', () async {
+    for (final localSide in ['entryTime', 'exitTime']) {
+      for (final exitMinutes in [-30, 30]) {
+        final start = DateTime.utc(2026, 10, 2, 2);
+        final end = start.add(Duration(minutes: exitMinutes));
+        final data = jsonDecode(
+          CardSessionSnapshot(
+            context: _wallet,
+            buses: [
+              BusTransitRecord(
+                statusCode: 0,
+                entryTime: start,
+                exitTime: end,
+                transactionAmountFen: 560,
+              ),
+            ],
+          ).encode(),
+        );
+        final local = localSide == 'entryTime' ? start : end;
+        data['buses'][0]['capturedTimes'] = {
+          localSide: {
+            'civil': local
+                .add(const Duration(hours: 8))
+                .toIso8601String()
+                .replaceFirst('Z', ''),
+            'basis': 'parser-local-unverified',
+            'conversionOffsetMinutes': 480,
+          },
+        };
+        for (final fields in [
+          ArchiveExportOptions.defaultFields,
+          {ArchiveExportField.amount, ArchiveExportField.currency},
+        ]) {
+          final imported = await reimportArchiveFields(
+            jsonEncode(data),
+            fields: fields,
+          );
+          expect(
+            imported.importedRecords.single['amount'],
+            exitMinutes < 0 ? null : '-5.60',
+          );
+          expect(
+            projectGalleryArchiveSpending(imported).total,
+            exitMinutes < 0 ? 0 : 560,
+          );
+        }
+        if (exitMinutes > 0) {
+          final captured = data['buses'][0]['capturedTimes'][localSide];
+          captured['conversionOffsetMinutes'] = 60;
+          final imported = await reimportArchiveFields(jsonEncode(data));
+          final row = imported.importedRecords.single;
+          expect(
+            row[localSide == 'entryTime' ? 'entry_time' : 'exit_time'],
+            captured['civil'],
+          );
+          expect(
+            row['amount'],
+            '-5.60',
+          ); // The original epoch pair still confirms the fare.
+          expect(
+            projectGalleryArchiveSpending(imported).total,
+            0,
+          ); // The field file cannot confirm the offset.
+        }
+      }
+    }
+  });
+
+  test('旧字段记录中的混合时间不能借用本机时区来确认票价', () {
+    expect(
+      archiveExitSupportsFare('2026-10-02T00:00:00', '2026-10-02T23:00:00Z'),
+      isFalse,
+    );
+    expect(
+      archiveExitSupportsFare('2026-10-02T00:00:00Z', '2026-10-02T23:00:00'),
+      isFalse,
+    );
+    expect(
+      archiveExitSupportsFare('2026-10-02T10:00:00', '2026-10-02T10:30:00'),
+      isTrue,
+    );
+    expect(
+      archiveExitSupportsFare(
+        '2026-10-02T10:00:00+08:00',
+        '2026-10-02T01:30:00Z',
+      ),
+      isFalse,
+    );
   });
 
   test('轨道进闸回导只呈现本次进站日期和站点', () async {

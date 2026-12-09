@@ -292,12 +292,30 @@ ArchiveTripProjection presentArchiveTrips(
         (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
       >{};
   final walletFareSources = <(String, String)>{};
+  // A single-batch event keeps its own identity and fare evidence. Only its
+  // station and line names may draw on identical bus records from other reads.
+  final busLabelsBySource = <(String, String), Map<(String, String), String>>{};
+  for (final record in records) {
+    if (record.kind != ArchiveRecordKind.bus || record.sources.length < 2) {
+      continue;
+    }
+    final labels = {
+      for (final side in const ['entry', 'exit'])
+        for (final key in const ['station', 'line'])
+          (side, key): ?record.agreedBusLabel(key, side: side),
+    };
+    if (labels.isEmpty) continue;
+    for (final source in record.sources) {
+      busLabelsBySource[(source.batchId, source.path)] = labels;
+    }
+  }
   for (final batch in batches) {
     final projection = _presentArchiveRecords(
       ArchiveHistory.projectRecords([batch], preserveOccurrences: true),
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
+      busLabelsBySource: busLabelsBySource,
       onWalletFare: (record) {
         for (final source in record.sources) {
           walletFareSources.add((source.batchId, source.path));
@@ -346,6 +364,8 @@ ArchiveTripProjection _presentArchiveRecords(
   required bool includeShanghaiOverdraft,
   required String? cardType,
   void Function(ArchiveJourneyEntry, List<_ArchiveEvent>)? onEvent,
+  Map<(String, String), Map<(String, String), String>> busLabelsBySource =
+      const {},
   void Function(ArchiveHistoryRecord)? onWalletFare,
 }) {
   final transactionProcesses = _archiveTransactionProcessLinks(records);
@@ -365,9 +385,15 @@ ArchiveTripProjection _presentArchiveRecords(
       for (final process in links?.values ?? <ArchiveHistoryRecord>[])
         _archiveProcessRole(_processFromFields(process.fields), mode),
     }..remove(null);
+    final source = record.kind == ArchiveRecordKind.bus
+        ? record.sources.singleOrNull
+        : null;
     return _ArchiveEvent(
       record,
       side: side,
+      matchingBusLabels: source == null
+          ? null
+          : busLabelsBySource[(source.batchId, source.path)],
       balanceDisplay: display,
       verifiedRole:
           links != null &&
@@ -1026,11 +1052,13 @@ class _ArchiveEvent {
   const _ArchiveEvent(
     this.record, {
     this.side,
+    this.matchingBusLabels,
     this.balanceDisplay = const ShanghaiBalanceDisplay(),
     this.verifiedRole,
   });
   final ArchiveHistoryRecord record;
   final String? side;
+  final Map<(String, String), String>? matchingBusLabels;
   final ShanghaiBalanceDisplay balanceDisplay;
   final JourneyEventRole? verifiedRole;
   Map<String, dynamic> get fields => record.fields;
@@ -1045,7 +1073,8 @@ class _ArchiveEvent {
     return value == null || value == '' ? null : value.toString();
   }
 
-  String? capturedDisplay(String key) => record.capturedDisplay(key, side: side);
+  String? capturedDisplay(String key) =>
+      record.capturedDisplay(key, side: side) ?? matchingBusLabels?[(side, key)];
 
   /// Journey headings and record details share the captured accepting city.
   /// Application records use their own entry/exit side, never the station

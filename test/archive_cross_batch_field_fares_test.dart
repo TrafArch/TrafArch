@@ -83,6 +83,26 @@ void main() {
       }
     }
   });
+  test('同终端跨日的展示关联不能抵消另一天的出站扣款', () async {
+    final older = jsonDecode(snapshot(1, true));
+    final trip = older['trips'][0];
+    final nextDay = moment.add(const Duration(days: 1));
+    trip['time'] = nextDay.millisecondsSinceEpoch;
+    trip['capturedTimes']['time']['civil'] = nextDay.toIso8601String();
+    for (final reread in [false, true]) {
+      final history = await reimportArchiveFields(
+        reread ? snapshot(0, true) : jsonEncode(older),
+        previousSnapshots: [if (reread) jsonEncode(older)],
+      );
+      final rows = history.importedRecords;
+      expect(rows.map((row) => row['amount']), everyElement('-3.00'));
+      expect(projectGalleryArchiveSpending(history).total, 600);
+      expect(
+        rows.singleWhere((row) => row['source'] == 'TU 0x1A')['exit_time'],
+        moment.toIso8601String(),
+      );
+    }
+  });
   test('不同金额或钱包的旧记录保留各自扣款和原始依据', () async {
     for (final mismatch in ['amount', 'wallet']) {
       final old = jsonDecode(snapshot(1, true));
