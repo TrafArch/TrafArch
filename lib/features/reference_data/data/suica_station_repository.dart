@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'reference_cache.dart';
+
 /// Names from one exact original Suica station-code key. Null and empty source
 /// fields remain distinct; this model does not infer a city or operator.
 class SuicaStation {
@@ -20,10 +22,11 @@ class SuicaStation {
 /// The owner closes the read-only SQLite connection when the reference data is
 /// retired. Cache files are byte-identical copies of the bundled original.
 class SuicaStationRepository {
-  SuicaStationRepository._(this._database, this.hash);
+  SuicaStationRepository._(this._database, this.hash, this._path);
 
   final Database _database;
   final String hash;
+  final String _path;
   bool _closed = false;
 
   static const _filename = 'suica_stationcode.db';
@@ -63,12 +66,26 @@ class SuicaStationRepository {
     }
 
     final support = await getApplicationSupportDirectory();
-    final directory = Directory('${support.path}/trafarch_suica_reference');
+    final installed = File(
+      '${support.path}/${ReferenceCache.suicaDirectory}/$hash.db',
+    );
+    return ReferenceCache.open(
+      installed,
+      () => _install(installed, bytes, hash, tables['stationcode'] as int),
+    );
+  }
+
+  static Future<SuicaStationRepository> _install(
+    File installed,
+    Uint8List bytes,
+    String hash,
+    int expectedRows,
+  ) async {
+    final directory = installed.parent;
     await directory.create(recursive: true);
-    final installed = File('${directory.path}/$hash.db');
     Future<bool> cacheVerified() async =>
         await installed.exists() &&
-        await installed.length() == length &&
+        await installed.length() == bytes.length &&
         sha256.convert(await installed.readAsBytes()).toString() == hash;
 
     // Readers in this isolate share one installation/recovery. In particular,
@@ -132,10 +149,10 @@ class SuicaStationRepository {
         throw const FormatException('Suica stationcode schema mismatch');
       }
       final count = database.select('SELECT COUNT(*) AS n FROM stationcode');
-      if (count.single['n'] != tables['stationcode']) {
+      if (count.single['n'] != expectedRows) {
         throw const FormatException('Suica stationcode record count mismatch');
       }
-      return SuicaStationRepository._(database, hash);
+      return SuicaStationRepository._(database, hash, installed.path);
     } catch (_) {
       database.close();
       rethrow;
@@ -176,5 +193,6 @@ class SuicaStationRepository {
     if (_closed) return;
     _closed = true;
     _database.close();
+    ReferenceCache.release(_path);
   }
 }

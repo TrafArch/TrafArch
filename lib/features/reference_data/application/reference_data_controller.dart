@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../../updates/update_service.dart';
+import '../data/reference_cache.dart';
 import '../data/reference_updates.dart';
 import '../data/tunion_knowledge_base.dart';
 import '../data/tunion_bus_location.dart';
@@ -21,8 +22,9 @@ class ReferenceDataController extends OwnedNotifier {
   Future<void> initialize() => _loading ??= _load();
   Future<void> _load() async {
     try {
+      var restored = false;
       try {
-        await _updates.restore();
+        restored = await _updates.restore();
       } catch (_) {
         // Storage unavailable: built-in assets remain usable.
       }
@@ -50,6 +52,17 @@ class ReferenceDataController extends OwnedNotifier {
         return;
       }
       _kb = loaded;
+      if (restored && failed.isEmpty && loaded.loadIssues.isEmpty) {
+        try {
+          await ReferenceCache.prune(
+            loaded.packageHashes,
+            bundledFallback: _updates.active.isEmpty ? null : bundle,
+          );
+        } catch (_) {
+          // Cache maintenance must not turn a usable knowledge base into a
+          // startup error. A later cold start will retry.
+        }
+      }
     } catch (e) {
       if (!disposed) error = '$e';
     }

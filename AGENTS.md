@@ -43,6 +43,7 @@ python -X utf8 -m tools.reference_data validate  # 校验发布包与 manifest
 ```
 
 - 参考数据 CLI 的完整用法（inspect / build / validate / diff / import-csv）见 `docs/REFERENCE_DATA_TOOLING.md`；`tools/` 目录不进 git，本地缺失时先向用户确认来源，不要凭空重建。
+- 用户于 2026-12-09 要求常规测试跳过两个已知用例：240–320dp 窄屏大字号布局，以及合肥 M0.S.a 终端的「铜陵新村」站名。收到针对其中一项的 bug 反馈并明确要求修复时，重新启用对应测试。
 - 构建与交付流程（含 unsignedApk / repairBuild 行为）见 `docs/UPGRADE_HANDOFF_20261021.md` 与 CHANGELOG 最新条目。
 
 ## 文档与变更约定

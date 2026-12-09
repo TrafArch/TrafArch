@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../features/reference_data/data/reference_cache.dart';
 import '../features/reference_data/data/reference_package.dart';
 import '../features/reference_data/data/tu_station_repository.dart';
 import '../features/reference_data/domain/station_codes.dart';
@@ -319,20 +320,26 @@ class GalleryKnowledgeIndex {
 
   static Future<GalleryKnowledgeIndex> loadPaths(Map<String, String> paths) {
     if (paths.isEmpty) throw StateError('本地参考数据包不可用');
-    return Isolate.run(() => GalleryKnowledgeIndex.fromPaths(paths));
+    return ReferenceCache.withReaders(
+      paths.values,
+      () => Isolate.run(() => GalleryKnowledgeIndex.fromPaths(paths)),
+    );
   }
 
   static Future<GalleryKnowledgeIndex> load() async {
-    final paths = <String, String>{};
-    for (final protocol in ['TU', 'CU']) {
-      final package = await ReferencePackage.open(protocol);
-      try {
-        paths[protocol] = package.path;
-      } finally {
+    final packages = <ReferencePackage>[];
+    try {
+      for (final protocol in ['TU', 'CU']) {
+        packages.add(await ReferencePackage.open(protocol));
+      }
+      return await loadPaths({
+        for (final package in packages) package.protocol: package.path,
+      });
+    } finally {
+      for (final package in packages) {
         package.close();
       }
     }
-    return loadPaths(paths);
   }
 
   factory GalleryKnowledgeIndex.fromPaths(Map<String, String> paths) {
