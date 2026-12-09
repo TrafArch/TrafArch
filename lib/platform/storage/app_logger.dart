@@ -40,6 +40,8 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   Future<void> _chain = Future.value();
   bool _enabled = false;
   bool _accepting = true;
+  int _issueRevision = 0;
+  int get issueRevision => _issueRevision;
   String? _storageIssue;
   String? get storageIssue => _storageIssue;
   bool get enabled => _enabled;
@@ -78,6 +80,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   }
 
   void _issue(String message, [String? id]) {
+    _issueRevision++;
     if (id != null) _incomplete.add(id);
     if (_storageIssue == message) return;
     _storageIssue = message;

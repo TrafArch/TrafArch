@@ -378,6 +378,7 @@ class AppDependencies extends OwnedNotifier {
     _qrAcquisitionRevision++;
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
+    final logIssueBeforeRecovery = _logger.issueRevision;
     try {
       // The save may clear the old checkpoint when it claims the pending read.
       // Only encode the retry flag once the transaction has settled.
@@ -455,7 +456,7 @@ class AppDependencies extends OwnedNotifier {
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
       ]).timeout(budget - elapsed.elapsed);
-      return _logger.storageIssue == null;
+      return _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
       return false;
     } finally {
