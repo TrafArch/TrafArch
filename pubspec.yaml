@@ -29,11 +29,11 @@ dependencies:
   drift_flutter: ^0.3.1
   # 项目自有只读参考包：SHA256 校验及 SQLite 点查
   crypto: ^3.0.8
-  sqlite3: ^3.8.0
+  sqlite3: ^3.9.3
   # 卡片档案 ID 生成
   uuid: ^4.4.0
   # 本地城市地铁标志（SVG，保留原色和渐变）
-  flutter_svg: 2.4.0
+  flutter_svg: 2.5.1
 
 dev_dependencies:
   flutter_test:
