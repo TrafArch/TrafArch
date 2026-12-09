@@ -516,23 +516,35 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
-      'entry_station': _text(fields['entryStationName']),
-      'exit_station': _text(fields['exitStationName']),
+      'entry_station':
+          record.capturedDisplay('station', side: 'entry') ??
+          _text(fields['entryStationName']),
+      'exit_station':
+          record.capturedDisplay('station', side: 'exit') ??
+          _text(fields['exitStationName']),
       'entry_station_code': _identifier(
         fields['entryStationId'] ?? fields['entryStationCode'],
       ),
       'exit_station_code': _identifier(
         fields['exitStationId'] ?? fields['exitStationCode'],
       ),
-      'entry_line': _text(fields['entryLineName']),
-      'exit_line': _text(fields['exitLineName']),
+      'entry_line':
+          record.capturedDisplay('line', side: 'entry') ??
+          _text(fields['entryLineName']),
+      'exit_line':
+          record.capturedDisplay('line', side: 'exit') ??
+          _text(fields['exitLineName']),
       'entry_line_code': _identifier(fields['entryLineCode']),
       'exit_line_code': _identifier(fields['exitLineCode']),
-      'station': _text(fields['stationLabel']),
+      'station':
+          record.capturedDisplay('station') ?? _text(fields['stationLabel']),
       'station_code':
           (location is Map ? _identifier(location['stationCode']) : null) ??
           codedProcess?.stationCode,
-      'line': _text(fields['lineLabel']) ?? _text(fields['lineName']),
+      'line':
+          record.capturedDisplay('line') ??
+          _text(fields['lineLabel']) ??
+          _text(fields['lineName']),
       'line_code':
           (location is Map ? _identifier(location['lineCode']) : null) ??
           codedProcess?.lineCode,

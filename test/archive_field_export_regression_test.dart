@@ -12,6 +12,55 @@ import 'support/archive_field_round_trip.dart';
 const _wallet = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
 
 void main() {
+  test('字段回导保留分别捕获的上下车站线名与原始编码', () async {
+    final time = DateTime.utc(2026, 10, 2, 8);
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      buses: [
+        BusTransitRecord(
+          statusCode: 0,
+          entryTime: time,
+          exitTime: time.add(const Duration(minutes: 30)),
+          entryStationCode: '01',
+          exitStationCode: '02',
+          entryLineCode: '0010',
+          exitLineCode: '0020',
+        ),
+      ],
+      recordProvenance: const {
+        'buses[0]': {
+          'capturedDisplay': {
+            'entry': {'station': '起点甲', 'line': '线路甲'},
+            'exit': {'station': '终点乙', 'line': '线路乙'},
+          },
+        },
+      },
+    );
+    final imported = await reimportArchiveFields(
+      snapshot.encode(),
+      fields: {
+        ArchiveExportField.entryStation,
+        ArchiveExportField.exitStation,
+        ArchiveExportField.entryLine,
+        ArchiveExportField.exitLine,
+        ArchiveExportField.entryStationCode,
+        ArchiveExportField.exitStationCode,
+        ArchiveExportField.entryLineCode,
+        ArchiveExportField.exitLineCode,
+      },
+    );
+    expect(imported.importedRecords.single, {
+      'entry_station': '起点甲',
+      'entry_line': '线路甲',
+      'exit_station': '终点乙',
+      'exit_line': '线路乙',
+      'entry_station_code': '01',
+      'exit_station_code': '02',
+      'entry_line_code': '0010',
+      'exit_line_code': '0020',
+    });
+  });
+
   test('旧快照的零时间戳保持日期未知，明确捕获的纪元日期可回导', () async {
     final epoch = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
     final clocks = <Map<String, dynamic>?>[
