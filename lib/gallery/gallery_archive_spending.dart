@@ -218,25 +218,25 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       addDebit(-delta, 'MOP', 2, trip.info.timeText, 'other', '消费');
       continue;
     }
-    if (row.walletCurrencyCode != 'CNY' ||
-        localTripProfileOf(row.fields, cardType: row.cardType) !=
-            LocalTripProfile.tft) {
+    final profile = localTripProfileOf(row.fields, cardType: row.cardType);
+    // PAY.TICL stores yuan cents. TFT needs an explicit purse currency and
+    // also exposes a separate count ledger under the same card profile.
+    final tft = profile == LocalTripProfile.tft;
+    if (profile != LocalTripProfile.lingnan &&
+        !(tft && row.walletCurrencyCode == 'CNY')) {
       continue;
     }
-    final record = restoreLocalTripRecord(
-      row.fields,
-      profile: LocalTripProfile.tft,
-    );
+    final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
         record.tripDelta != null ||
-        !_isTftPurse(record)) {
+        (tft && !_isTftPurse(record))) {
       continue;
     }
     final trip = describeLocalTrip(
       record,
       currencySymbol: '¥',
-      profile: LocalTripProfile.tft,
+      profile: profile,
     );
     if (trip.info.isRecharge) continue;
     addDebit(
