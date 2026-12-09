@@ -22,6 +22,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -198,6 +199,53 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  testWidgets('未入包卡片恢复时显示现场已确认的发卡地与卡种', (tester) async {
+    _size(tester);
+    const identity = CardArchiveIdentity(
+      cardType: CardTypes.shanghaiTransitUnion,
+      officialName: '上海交通卡',
+      cityName: '上海',
+    );
+    final memory = _RecoveryMemory()
+      ..checkpoint = RecoveryState(
+        savedAt: DateTime.now(),
+        tab: 0,
+        capture: RecoveryCapture(
+          readAt: DateTime.now(),
+          summary: const {
+            'cardType': CardTypes.shanghaiTransitUnion,
+            'cardName': '上海交通卡',
+          },
+          frames: const [],
+          canSave: true,
+          pending: const PendingCardSave(
+            pendingSaveId: 'attempt-123',
+            fingerprint: 'test-shanghai',
+            identity: identity,
+          ),
+        ),
+      ).encode();
+    final fixture = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      memoryPlatform: memory,
+    );
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await _settleIo(tester);
+    final recoveredIdentity = app.recoveredCapture!.pending!.identity;
+    expect(recoveredIdentity.cityName, '上海');
+    expect(recoveredIdentity.cardType, CardTypes.shanghaiTransitUnion);
+    final card = _liveAdapter(tester).controller.current;
+    expect(card.city, '上海');
+    expect(card.type, '上海交通卡（交通联合版）');
+    await _unmount(tester);
+  });
+
   test('冷启动手动读取新卡后保留新卡和待保存操作', () async {
     final memory = _RecoveryMemory()
       ..delayRead = Completer<void>()
