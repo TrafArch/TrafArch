@@ -1791,7 +1791,12 @@ extension _GalleryPages on _GalleryViewState {
                         c.export(log: true);
                       } else {
                         unawaited(
-                          showDiagnosticExportDialog(context, live.app),
+                          showDiagnosticExportDialog(
+                            context,
+                            live.app,
+                            canPresent: () =>
+                                c.navigationStack.last.id == _entry.id,
+                          ),
                         );
                       }
                     },

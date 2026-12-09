@@ -271,6 +271,32 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final fails in [false, true]) {
+    testWidgets('进入反馈页后原设置页不再提示日志读取结果 fails=$fails', (tester) async {
+      final store = await _startSlowLogOpen(tester);
+      final feedback = find.text('问题反馈');
+      await tester.scrollUntilVisible(
+        feedback,
+        200,
+        scrollable: galleryVerticalScroll(),
+      );
+      await tester.ensureVisible(feedback);
+      await tester.pumpAndSettle();
+      await tester.tap(feedback);
+      await tester.pumpAndSettle();
+      expect(find.text('一起改进 TrafArch'), findsOneWidget);
+      if (fails) {
+        store.release.completeError(StateError('read failed'));
+      } else {
+        store.release.complete();
+      }
+      await _waitUntil(tester, () => store.released);
+      expect(find.text('日志管理器'), findsNothing);
+      expect(find.text('日志读取失败，请稍后重试。'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets(
     '2.x diagnostics exports only after selection, feedback sends no archive',
     (tester) async {
@@ -335,12 +361,17 @@ class _DelayedLogListing extends MemoryLogStore {
   bool started = false;
   final release = Completer<void>();
   bool delayReads = false;
+  bool released = false;
 
   @override
   Future<List<LogStoreEntry>> entries() async {
     if (delayReads) {
       started = true;
-      await release.future;
+      try {
+        await release.future;
+      } finally {
+        released = true;
+      }
     }
     return super.entries();
   }
