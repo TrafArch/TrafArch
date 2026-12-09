@@ -84,6 +84,21 @@ void main() {
     expect((await FileGalleryFaceStore().read('card'))?.preset, 'amber');
   });
 
+  test('旧卡面缺少元数据或图片时中止删除备份，保留原文件', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    expect(await prefs.snapshotForUndo('card'), isNull);
+    final image = File('$base.img');
+    final metadata = File('$base.json');
+    await image.writeAsBytes([7]);
+    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
+    expect(await image.readAsBytes(), [7]);
+    await image.delete();
+    await metadata.writeAsString('{}');
+    await expectLater(prefs.snapshotForUndo('card'), throwsFormatException);
+    expect(await metadata.readAsString(), '{}');
+  });
+
   test('failed replacement leaves a readable, complete legacy face', () async {
     final crop = {'scale': 1, 'x': 0, 'y': 0, 'rotation': 0};
     await File('$base.img').writeAsBytes([1]);
