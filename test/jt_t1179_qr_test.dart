@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/features/qr/application/qr_acquisition.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/jt_t1179_qr_display.dart';
 import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
@@ -158,6 +159,44 @@ void main() {
       expect(app.qrError, contains('二维码'));
     });
 
+    for (final action in ['cancel', 'replace', 'clear']) {
+      test('冷启动期间二维码操作保留最终选择 $action', () async {
+        final memory = _DelayedQrRestore()
+          ..text = RecoveryState(
+            savedAt: DateTime.now(),
+            tab: 0,
+            route: '/qr',
+            qrBytes: _sampleQr(),
+          ).encode();
+        final app = _newApp(memory: memory);
+        final restore = app.init();
+        await memory.readStarted.future;
+        final replacement = _sampleQr()..[131] = 0x42;
+        Future<bool>? clearing;
+        if (action == 'clear') {
+          clearing = app.clearQr();
+        } else {
+          await app.runQrAcquisition((isCurrent) async {
+            final result = await const QrAcquisition().scan(
+              openCamera: () async => action == 'cancel' ? null : replacement,
+            );
+            if (isCurrent() && result is AcquiredQrPayload) {
+              app.parseQrBytes(result.bytes);
+            }
+          });
+        }
+        memory.continueRead.complete();
+        await restore;
+        if (clearing != null) expect(await clearing, isTrue);
+        expect(app.recoveryRoute, '/qr');
+        expect(app.qrRaw, switch (action) {
+          'cancel' => _sampleQr(),
+          'replace' => replacement,
+          _ => null,
+        });
+      });
+    }
+
     for (final duringWrite in [false, true]) {
       test('清除乘车码后冷启动保留现场页面但不会恢复二维码 duringWrite=$duringWrite', () async {
         final memory = _QrMemory();
@@ -216,6 +255,18 @@ void main() {
       expect(app.qrError, isNull);
     });
   });
+}
+
+class _DelayedQrRestore extends _QrMemory {
+  final readStarted = Completer<void>();
+  final continueRead = Completer<void>();
+
+  @override
+  Future<String?> readRecovery() async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await continueRead.future;
+    return super.readRecovery();
+  }
 }
 
 class _QrMemory extends NoopMemoryPlatform {
