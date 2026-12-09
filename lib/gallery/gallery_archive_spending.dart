@@ -172,23 +172,13 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     history: history,
     cityUnion: cu,
   ).independent;
-  final contexts = {
-    for (final batch in history.batches)
-      batch.id: batch.decoded.snapshot?.context,
-  };
+  final cnyTransactions = cu.transactionsInCnyFen(history.batches);
   for (final transaction in independent) {
     final debit = transaction.interpretedAmountFen;
-    final sources = cu.sources[transaction];
     if (debit == null ||
         debit >= 0 ||
         transaction.qingdaoMetro?.isEntry == true ||
-        sources == null ||
-        sources.isEmpty ||
-        !sources.every((source) {
-          final context = contexts[source.batchId];
-          return context?.currencyCode == 'CNY' &&
-              context?.minorUnitDigits == 2;
-        })) {
+        !cnyTransactions.contains(transaction)) {
       continue;
     }
     final trip = describeCuTrip(transaction);

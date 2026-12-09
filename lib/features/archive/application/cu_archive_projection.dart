@@ -47,6 +47,24 @@ class CuArchiveProjection {
   final Map<CuTransactionView, List<ArchiveRecordSource>> sources;
   final List<String> issues;
 
+  /// A wallet amount is in fen only when every source confirms CNY cents.
+  Set<CuTransactionView> transactionsInCnyFen(
+    List<ArchiveBatchEvidence> batches,
+  ) {
+    final confirmed = {
+      for (final batch in batches)
+        if (batch.decoded.snapshot?.context case final context?
+            when context.currencyCode == 'CNY' && context.minorUnitDigits == 2)
+          batch.id,
+    };
+    return {
+      for (final entry in sources.entries)
+        if (entry.value.isNotEmpty &&
+            entry.value.every((source) => confirmed.contains(source.batchId)))
+          entry.key,
+    };
+  }
+
   /// Each retained capture must independently establish the CU issuing city.
   /// A TU issuing city from a dual-application card is a different namespace.
   bool isRemoteUse(

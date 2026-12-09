@@ -365,26 +365,30 @@ void main() {
           ),
         ]),
       );
-      final raw = CardSessionSnapshot(
-        extensions: {
-          'cuProjection': captureCuProjection([view]),
-        },
-      ).encode();
-      final history = ArchiveHistoryResult(
-        card: _card,
-        batches: [
-          ArchiveBatchEvidence(
-            id: 'cu',
-            readAt: 1,
-            storedParseVersion: 1,
-            origin: 'capture',
-            timeSource: 'read_at',
-            decoded: CardSessionSnapshot.decodeResult(raw),
-            issues: const [],
-          ),
-        ],
-      );
-      final row = projectArchiveRecords([history]).single;
+      ArchiveHistoryResult historyWith(ArchiveContext context) =>
+          ArchiveHistoryResult(
+            card: _card,
+            batches: [
+              ArchiveBatchEvidence(
+                id: 'cu',
+                readAt: 1,
+                storedParseVersion: 1,
+                origin: 'capture',
+                timeSource: 'read_at',
+                decoded: CardSessionSnapshot.decodeResult(
+                  CardSessionSnapshot(
+                    context: context,
+                    extensions: {
+                      'cuProjection': captureCuProjection([view]),
+                    },
+                  ).encode(),
+                ),
+                issues: const [],
+              ),
+            ],
+          );
+      final row = projectArchiveRecords([historyWith(const ArchiveContext())])
+          .single;
       expect(row['source'], 'CU 0x06');
       expect(row['terminal'], '2000110A0100');
       expect(row['station'], '保存站名');
@@ -395,6 +399,31 @@ void main() {
       expect(row['amount'], isNull);
       expect(row['amount_raw'], '1');
       expect(row['currency'], isNull);
+      final fields = {ArchiveExportField.amount, ArchiveExportField.currency};
+      final known = projectArchiveRecords([
+        historyWith(
+          const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        ),
+      ]);
+      expect(known.single['amount_unit'], '10^-2 CNY');
+      expect(known.single['amount_raw'], '1');
+      expect(
+        decodeArchiveRecords(encodeArchiveRecords(known, fields: fields))
+            .records,
+        [
+          {'amount': '-0.01', 'currency': 'CNY'},
+        ],
+      );
+      for (final context in [
+        const ArchiveContext(currencyCode: 'CNY'),
+        const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 0),
+        const ArchiveContext(currencyCode: 'HKD', minorUnitDigits: 2),
+      ]) {
+        final unknown = projectArchiveRecords([historyWith(context)]).single;
+        expect(unknown['amount'], isNull);
+        expect(unknown['currency'], isNull);
+        expect(unknown['amount_unit'], 'unknown');
+      }
     },
   );
 
