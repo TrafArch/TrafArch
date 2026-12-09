@@ -19,7 +19,8 @@ extension _GalleryPages on _GalleryViewState {
     final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
-    final canSave = live == null ||
+    final canSave =
+        live == null ||
         (recovery?.canSave ?? (live.app.pendingCardSave != null));
     final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
@@ -1663,7 +1664,11 @@ extension _GalleryPages on _GalleryViewState {
                 padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
                 child: Row(
                   children: GalleryPalette.values.map((palette) {
-                    final roles = palette.tokens(t.dark);
+                    final roles = GalleryColorEngine.generate(
+                      palette.spec,
+                      dark: t.dark,
+                      highContrast: t.highContrast,
+                    ).roles;
                     final swatch = roles.primary;
                     return Expanded(
                       child: Semantics(
@@ -2034,7 +2039,11 @@ extension _GalleryPages on _GalleryViewState {
     double size = 34,
     bool ring = true,
   }) {
-    final background = t.dataPalette[index % t.dataPalette.length];
+    final (background, foreground) = switch (index % 3) {
+      0 => (t.tone, t.onTone),
+      1 => (t.secondaryContainer, t.onSecondaryContainer),
+      _ => (t.accentContainer, t.onAccentContainer),
+    };
     Widget fallback() => Container(
       color: background,
       alignment: Alignment.center,
@@ -2042,7 +2051,7 @@ extension _GalleryPages on _GalleryViewState {
         contributor.initial,
         size: size * .42,
         weight: FontWeight.w600,
-        color: GalleryColorEngine.readable(Colors.white, background),
+        color: foreground,
       ),
     );
     final asset = contributor.asset;
@@ -2051,7 +2060,7 @@ extension _GalleryPages on _GalleryViewState {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: ring ? Border.all(color: t.surface, width: 2) : null,
+        border: ring ? Border.all(color: t.raised, width: 2) : null,
       ),
       child: ClipOval(
         child: asset == null

@@ -642,6 +642,7 @@ extension _GalleryDetail on _GalleryViewState {
         icon: Icons.bar_chart_rounded,
       );
     }
+    final palette = t.cardChart;
     final rawMax = buckets.map((entry) => entry.amount).reduce(math.max);
     final axis = _niceAxisScale(rawMax);
     final ticks = [for (var v = 0; v <= axis.max; v += axis.step) v];
@@ -703,7 +704,7 @@ extension _GalleryDetail on _GalleryViewState {
                           child: _text(
                             tickLabels[index],
                             role: GalleryTypography.caption,
-                            color: t.muted,
+                            color: palette.axis,
                             lines: 1,
                           ),
                         ),
@@ -728,7 +729,8 @@ extension _GalleryDetail on _GalleryViewState {
                           child: CustomPaint(
                             painter: _SpendingGridPainter(
                               ticks.length - 1,
-                              t.line,
+                              palette.grid,
+                              palette.axis,
                             ),
                           ),
                         ),
@@ -750,6 +752,7 @@ extension _GalleryDetail on _GalleryViewState {
                                         _text(
                                           summary.format(bucket.amount),
                                           role: GalleryTypography.caption,
+                                          color: palette.label,
                                           lines: 1,
                                         ),
                                         _gap(8),
@@ -774,7 +777,9 @@ extension _GalleryDetail on _GalleryViewState {
                                                 value * barHeight,
                                               ),
                                               decoration: BoxDecoration(
-                                                color: t.data1,
+                                                color: palette.sequence(
+                                                  bucket.amount / axis.max,
+                                                ),
                                                 borderRadius:
                                                     BorderRadius.circular(6),
                                               ),
@@ -785,7 +790,7 @@ extension _GalleryDetail on _GalleryViewState {
                                         _text(
                                           bucket.label,
                                           role: GalleryTypography.caption,
-                                          color: t.muted,
+                                          color: palette.axis,
                                           lines: 1,
                                         ),
                                       ],
@@ -808,8 +813,16 @@ extension _GalleryDetail on _GalleryViewState {
   }
 
   Widget _spendingCategories(GallerySpendingSummary summary) {
-    final names = tripModeLabels.values;
-    final colors = [t.data1, t.data2, t.data3];
+    final palette = t.cardChart;
+    final categories = [
+      (TripModeFilter.rail, GalleryChartCategory.railTransit),
+      (TripModeFilter.bus, GalleryChartCategory.publicTransit),
+      (TripModeFilter.other, GalleryChartCategory.other),
+    ];
+    final names = [for (final (mode, _) in categories) tripModeLabels[mode]!];
+    final colors = [
+      for (final (_, category) in categories) palette.category(category),
+    ];
     final fractions = [
       for (final name in names)
         summary.total == 0
@@ -821,13 +834,18 @@ extension _GalleryDetail on _GalleryViewState {
       height: 144,
       child: TweenAnimationBuilder<List<double>>(
         tween: _SpendingFractionsTween(
-          begin: List.filled(3, 0),
+          begin: List.filled(categories.length, 0),
           end: fractions,
         ),
         duration: _reduceMotion ? Duration.zero : _GalleryMotion.expand,
         curve: _GalleryMotion.standard,
         builder: (_, values, child) => CustomPaint(
-          painter: _SpendingRingPainter(values, colors, t.chartTrack),
+          painter: _SpendingRingPainter(
+            values,
+            colors,
+            palette.track,
+            palette.surface,
+          ),
           child: child,
         ),
         child: Center(
@@ -836,13 +854,18 @@ extension _GalleryDetail on _GalleryViewState {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _text('总开销', role: GalleryTypography.caption, color: t.muted),
+                _text(
+                  '总开销',
+                  role: GalleryTypography.caption,
+                  color: palette.label,
+                ),
                 _gap(4),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: _text(
                     summary.format(summary.total),
                     role: GalleryTypography.section,
+                    color: palette.label,
                   ),
                 ),
               ],
@@ -855,7 +878,7 @@ extension _GalleryDetail on _GalleryViewState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (summary.categories.isEmpty)
-          _text('暂无支出数据', role: GalleryTypography.caption, color: t.muted)
+          _text('暂无支出数据', role: GalleryTypography.caption, color: palette.label)
         else
           for (final (index, name) in names.indexed)
             Padding(
@@ -872,11 +895,15 @@ extension _GalleryDetail on _GalleryViewState {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _text(name, role: GalleryTypography.label),
+                        _text(
+                          name,
+                          role: GalleryTypography.label,
+                          color: palette.label,
+                        ),
                         _text(
                           '${summary.format(summary.categories[name] ?? 0)} · ${(fractions[index] * 100).toStringAsFixed(1)}%',
                           role: GalleryTypography.caption,
-                          color: t.muted,
+                          color: palette.label,
                         ),
                       ],
                     ),
@@ -1179,10 +1206,10 @@ class _SpendingFractionsTween extends Tween<List<double>> {
 }
 
 class _SpendingRingPainter extends CustomPainter {
-  _SpendingRingPainter(this.values, this.colors, this.track);
+  _SpendingRingPainter(this.values, this.colors, this.track, this.surface);
   final List<double> values;
   final List<Color> colors;
-  final Color track;
+  final Color track, surface;
   @override
   void paint(Canvas canvas, Size size) {
     final rect = (Offset.zero & size).deflate(7);
@@ -1191,11 +1218,23 @@ class _SpendingRingPainter extends CustomPainter {
       ..strokeWidth = 12
       ..color = track;
     canvas.drawOval(rect, paint);
+    final hasSegments = values.where((value) => value > 0).length > 1;
     var start = -math.pi / 2;
     for (var i = 0; i < values.length; i++) {
       final sweep = values[i] * math.pi * 2;
       if (sweep > 0) {
-        canvas.drawArc(rect, start, sweep, false, paint..color = colors[i]);
+        // Bound the separator by the slice size so very small slices remain visible.
+        final inset = hasSegments ? math.min(.012, sweep / 4) : 0.0;
+        if (inset > 0) {
+          canvas.drawArc(rect, start, sweep, false, paint..color = surface);
+        }
+        canvas.drawArc(
+          rect,
+          start + inset,
+          sweep - 2 * inset,
+          false,
+          paint..color = colors[i],
+        );
       }
       start += sweep;
     }
@@ -1205,28 +1244,31 @@ class _SpendingRingPainter extends CustomPainter {
   bool shouldRepaint(_SpendingRingPainter old) =>
       !listEquals(values, old.values) ||
       !listEquals(colors, old.colors) ||
-      track != old.track;
+      track != old.track ||
+      surface != old.surface;
 }
 
 class _SpendingGridPainter extends CustomPainter {
-  _SpendingGridPainter(this.intervals, this.color);
+  _SpendingGridPainter(this.intervals, this.grid, this.axis);
   final int intervals;
-  final Color color;
+  final Color grid, axis;
   @override
   void paint(Canvas canvas, Size size) {
     if (intervals <= 0) return;
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
+    final paint = Paint()..strokeWidth = 1;
     for (var i = 0; i <= intervals; i++) {
       final y = size.height * (1 - i / intervals);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(size.width, y),
+        paint..color = i == 0 ? axis : grid,
+      );
     }
   }
 
   @override
   bool shouldRepaint(_SpendingGridPainter old) =>
-      intervals != old.intervals || color != old.color;
+      intervals != old.intervals || grid != old.grid || axis != old.axis;
 }
 
 bool _sameCalendarDay(DateTime a, DateTime b) =>
