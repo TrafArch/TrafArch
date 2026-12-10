@@ -165,6 +165,49 @@ void main() {
     }
   });
 
+  test('公交夏令时回拨时按两端的捕获偏移回导票价', () async {
+    final data = jsonDecode(
+      CardSessionSnapshot(
+        context: _wallet,
+        buses: [
+          BusTransitRecord(
+            statusCode: 0,
+            entryTime: DateTime.utc(2026, 10, 25, 0, 50),
+            exitTime: DateTime.utc(2026, 10, 25, 1, 10),
+            transactionAmountFen: 560,
+          ),
+        ],
+      ).encode(),
+    );
+    data['buses'][0]['capturedTimes'] = {
+      'entryTime': {
+        'civil': '2026-10-25T02:50:00',
+        'basis': 'parser-local-unverified',
+        'conversionOffsetMinutes': 120,
+      },
+      'exitTime': {
+        'civil': '2026-10-25T02:10:00',
+        'basis': 'parser-local-unverified',
+        'conversionOffsetMinutes': 60,
+      },
+    };
+    final history = await reimportArchiveFields(jsonEncode(data));
+    expect(projectGalleryArchiveSpending(history).total, 560);
+    final row = history.importedRecords.single;
+    expect(row['entry_time'], '2026-10-25T02:50:00+02:00');
+    expect(row['exit_time'], '2026-10-25T02:10:00+01:00');
+    expect(row['time_basis'], 'card_local_unverified');
+
+    // A lone conversion offset cannot establish the order of these clocks.
+    data['buses'][0]['capturedTimes']['exitTime'].remove(
+      'conversionOffsetMinutes',
+    );
+    final partial = await reimportArchiveFields(jsonEncode(data));
+    expect(projectGalleryArchiveSpending(partial).total, 0);
+    expect(partial.importedRecords.single['entry_time'], '2026-10-25T02:50:00');
+    expect(partial.importedRecords.single['exit_time'], '2026-10-25T02:10:00');
+  });
+
   test('旧字段记录中的混合时间不能借用本机时区来确认票价', () {
     expect(
       archiveExitSupportsFare('2026-10-02T00:00:00', '2026-10-02T23:00:00Z'),

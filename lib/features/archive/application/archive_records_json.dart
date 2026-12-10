@@ -503,10 +503,16 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   if ((record.kind == ArchiveRecordKind.bus ||
           record.kind == ArchiveRecordKind.rail) &&
       entryTime != null &&
-      exitTime != null &&
-      entryTime.basis != exitTime.basis) {
-    entryTime = _withRecordedOffset(entryTime, fields, 'entryTime');
-    exitTime = _withRecordedOffset(exitTime, fields, 'exitTime');
+      exitTime != null) {
+    final start = _withRecordedOffset(entryTime, fields, 'entryTime');
+    final end = _withRecordedOffset(exitTime, fields, 'exitTime');
+    // Two local clocks can span a DST change. Keep the pair comparable
+    // when only one of their conversion offsets can be verified.
+    if (entryTime.basis != exitTime.basis ||
+        (start != entryTime && end != exitTime)) {
+      entryTime = start;
+      exitTime = end;
+    }
   }
   final bool? debit = switch (record.kind) {
     ArchiveRecordKind.transaction =>
@@ -658,7 +664,7 @@ final _civilIso = RegExp(
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
 );
 
-// For mixed clocks, retain the original civil display and its unverified basis.
+// Retain the original civil display and its unverified basis.
 // Only publish a conversion offset if the capture itself verifies it.
 _ExportTime _withRecordedOffset(
   _ExportTime clock,
