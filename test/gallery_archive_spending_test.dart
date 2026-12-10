@@ -11,7 +11,27 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 void main() {
+  test('交通联合独立过程扣款按默认字段往返后仍有消费金额', () async {
+    final snapshot = CardSessionSnapshot(
+      processTrips: [
+        TUnionTripRecord(
+          typeCode: 6, terminalId: '0000300000000001', appTypeCode: 2,
+          lineStationCode: '00010002000300', amountFen: 200,
+          balanceFen: 9000, time: DateTime.utc(2026, 10, 1, 8),
+        ),
+      ],
+      context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+    );
+    final imported = await reimportArchiveFields(snapshot.encode());
+    final row = imported.importedRecords.single;
+    expect(row['record_type'], '单次消费');
+    expect(row['amount'], '-2.00');
+    expect(projectGalleryArchiveSpending(imported).total, 200);
+  });
+
   test('武汉通统计已知人民币扣款，排除充值与未知操作', () {
     final card = _fieldHistory([]).card!;
     final history = ArchiveHistoryResult(card: card, localCardRecords: [

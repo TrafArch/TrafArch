@@ -346,6 +346,11 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       // selected, only an actual, consistent exit supports a completed fare.
       (!row.containsKey('exit_time') ||
           archiveExitSupportsFare(row['entry_time'], row['exit_time']));
+  // The native field exporter only signs a standalone 1E amount for a
+  // confirmed debit. Preserve it when the optional type column was omitted.
+  final processFare = source == 'TU 0x1E' &&
+      (!row.containsKey('record_type') ||
+          const {'出站', '下车', '单次消费', '补票'}.contains(type));
   final wallet =
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
@@ -355,6 +360,7 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       (source is String &&
           (source.startsWith('TU ') || source.startsWith('CU ')) &&
           !wallet &&
+          !processFare &&
           !applicationFare)) {
     return null;
   }
