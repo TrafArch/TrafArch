@@ -38,6 +38,7 @@ internal class NfcSessionController(private val activity: Activity) {
         var completed = false
         var timedOut = false
         var errors: List<String> = emptyList()
+        var retry: (() -> Unit)? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -239,6 +240,7 @@ internal class NfcSessionController(private val activity: Activity) {
         }
         val previous = if (id == null) lastRetirement else retirements[id]?.let { id to it }
         if (previous != null) {
+            if (previous.second.completed) previous.second.retry?.invoke()
             awaitClose(previous.first, previous.second, result)
         } else if (id == null) {
             result.success(null)
@@ -257,32 +259,21 @@ internal class NfcSessionController(private val activity: Activity) {
         val retirement = Retirement()
         retirements[session.id] = retirement
         lastRetirement = session.id to retirement
-        main.postDelayed({
-            if (!retirement.completed) {
-                retirement.timedOut = true
-                retirement.waiters.forEach { closeReply(session.id, retirement, it) }
-                retirement.waiters.clear()
-            }
-        }, CLOSE_ACK_TIMEOUT_MS)
         val toAbort = synchronized(session.gate) {
             session.stopped = true
             session.technologies.toList()
         }
         session.state = State.CLOSED
         session.connection = null
-        val controlErrors = mutableListOf<String>()
-        if (active === session) {
-            active = null // Detach BEFORE switching discovery or scheduling blocking closes.
-            // Power-off already stopped discovery. Restore the foreground idle reader on STATE_ON.
-            if (!adapterDisabled) {
-                try {
-                    if (foreground && !disposed) enableIdleReaderMode()
-                    else adapter?.disableReaderMode(activity)
-                } catch (error: Exception) {
-                    controlErrors.add(error.message ?: error.javaClass.simpleName)
-                }
+        if (active === session) active = null
+        val readerMode = NfcCloseActions(listOf({
+            // A later session owns its own reader mode; old retries must not touch it.
+            if (!adapterDisabled && active == null && lastRetirement?.first == session.id) {
+                if (foreground && !disposed) enableIdleReaderMode()
+                else adapter?.disableReaderMode(activity)
             }
-        }
+        }))
+        val initialReaderErrors = readerMode.run()
         fun cancelReply(result: OnceResult) {
             if (adapterDisabled) {
                 result.error("NFC_DISABLED", "请先打开系统 NFC", mapOf("sessionId" to session.id))
@@ -305,25 +296,41 @@ internal class NfcSessionController(private val activity: Activity) {
             }
         }
         // FIFO: no successor connect may run until BOTH abort and the old worker have finished.
-        io.execute {
-            val errors = controlErrors.toMutableList()
-            try { abort.get() } catch (error: Exception) {
-                errors.add(error.message ?: error.javaClass.simpleName)
-            }
-            val remaining = synchronized(session.gate) { session.technologies.toList() }
-            remaining.forEach { technology ->
-                try { technology.close() } catch (error: Exception) {
-                    errors.add(error.message ?: error.javaClass.simpleName)
-                }
-            }
-            synchronized(session.gate) { session.technologies.clear() }
-            main.post {
-                retirement.errors = errors
-                retirement.completed = true
+        // Captured only after the old worker and abort have drained. A failed
+        // handle stays here until its close actually succeeds on the I/O worker.
+        var physical: NfcCloseActions? = null
+        fun sweep(readerErrors: List<String>) {
+            retirement.completed = false
+            retirement.timedOut = false
+            val timeout = Runnable {
+                retirement.timedOut = true
                 retirement.waiters.forEach { closeReply(session.id, retirement, it) }
                 retirement.waiters.clear()
             }
+            main.postDelayed(timeout, CLOSE_ACK_TIMEOUT_MS)
+            io.execute {
+                val errors = readerErrors.toMutableList()
+                try {
+                    abort.get()
+                    val actions = physical ?: synchronized(session.gate) {
+                        NfcCloseActions(session.technologies.map { technology -> { technology.close() } })
+                            .also { session.technologies.clear(); physical = it }
+                    }
+                    errors.addAll(actions.run())
+                } catch (error: Exception) {
+                    errors.add(error.message ?: error.javaClass.simpleName)
+                }
+                main.post {
+                    main.removeCallbacks(timeout)
+                    retirement.errors = errors
+                    retirement.completed = true
+                    retirement.retry = if (errors.isEmpty()) null else ({ sweep(readerMode.run()) })
+                    retirement.waiters.forEach { closeReply(session.id, retirement, it) }
+                    retirement.waiters.clear()
+                }
+            }
         }
+        sweep(initialReaderErrors)
         return retirement
     }
 
