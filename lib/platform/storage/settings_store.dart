@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
@@ -60,7 +61,40 @@ class FileSettingsStore implements SettingsStore {
     await _writes;
     final file = await _file();
     if (!await file.exists()) return null;
-    return parseSettingsText(await file.readAsString())[key];
+    final (values, damaged) = await _readValues(file);
+    if (key == SettingsKeys.legalConsent && values[key] == null && damaged.isNotEmpty) {
+      throw FileSystemException('无法确认已有的同意记录', file.path);
+    }
+    return values[key];
+  }
+
+  // Decode each setting independently so an interrupted multibyte line cannot
+  // hide healthy preferences or prevent their next atomic write.
+  Future<(Map<String, String>, List<int>)> _readValues(
+    File file, {
+    bool recoveringConsent = false,
+  }) async {
+    final bytes = await file.readAsBytes();
+    final values = <String, String>{};
+    final damaged = <int>[];
+    var start = 0;
+    while (start < bytes.length) {
+      final newline = bytes.indexOf(10, start);
+      final end = newline < 0 ? bytes.length : newline;
+      try {
+        values.addAll(
+          parseSettingsText(utf8.decode(bytes.sublist(start, end))),
+        );
+      } on FormatException {
+        damaged.addAll(bytes.getRange(start, end));
+        damaged.add(10);
+      }
+      start = end + 1;
+    }
+    if (values.isEmpty && damaged.isNotEmpty && !recoveringConsent) {
+      throw FileSystemException('无法解码设置文件', file.path);
+    }
+    return (values, damaged);
   }
 
   @override
@@ -73,17 +107,22 @@ class FileSettingsStore implements SettingsStore {
 
   Future<void> _write(String key, String value) async {
     final file = await _file();
-    final values = <String, String>{};
-    if (await file.exists()) {
-      values.addAll(parseSettingsText(await file.readAsString()));
-    }
+    final (values, damaged) = await file.exists()
+        ? await _readValues(
+            file,
+            recoveringConsent: key == SettingsKeys.legalConsent,
+          )
+        : (<String, String>{}, <int>[]);
     values[key] = value;
     final buffer = StringBuffer();
     values.forEach((k, v) => buffer.writeln('$k=$v'));
     final staging = await file.parent.createTemp('settings-');
     final temporary = File('${staging.path}${Platform.pathSeparator}$fileName');
     try {
-      await temporary.writeAsString(buffer.toString(), flush: true);
+      await temporary.writeAsBytes([
+        ...damaged,
+        ...utf8.encode(buffer.toString()),
+      ], flush: true);
       // Same-filesystem rename publishes the complete file. On failure the
       // existing target is retained and the error remains visible to the user.
       await temporary.rename(file.path);
