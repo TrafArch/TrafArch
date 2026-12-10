@@ -191,6 +191,25 @@ void main() {
     expect(find.text('匹配编码 290000100018'), findsOneWidget);
   });
 
+  testWidgets('query changes immediately retire tappable results', (
+    tester,
+  ) async {
+    await openKnowledge(tester, () async => index);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '290000100018');
+    await tester.pump(const Duration(milliseconds: 280));
+    await tester.pumpAndSettle();
+    final old = find.widgetWithText(ListTile, '290000100018');
+    expect(old.hitTestable(), findsWidgets);
+    await tester.enterText(input, '北京');
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(old, findsNothing);
+    await tester.pump(const Duration(milliseconds: 230));
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile).hitTestable(), findsWidgets);
+  });
+
   testWidgets('a route without station data shows an unknown count in search', (
     tester,
   ) async {

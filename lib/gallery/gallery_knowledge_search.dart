@@ -103,10 +103,8 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
     setState(() {
       _failed = false;
       _loading = false;
-      if (input.trim().isEmpty) {
-        _rows = [];
-        _searched = false;
-      }
+      _rows = [];
+      _searched = false;
     });
     if (input.trim().isEmpty) return;
     if (immediate) {
