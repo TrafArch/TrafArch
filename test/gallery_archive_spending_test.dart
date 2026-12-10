@@ -12,6 +12,22 @@ import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 void main() {
+  test('武汉通统计已知人民币扣款，排除充值与未知操作', () {
+    final card = _fieldHistory([]).card!;
+    final history = ArchiveHistoryResult(card: card, localCardRecords: [
+      for (final (type, amount) in [(0x06, -100), (0x09, -50), (0x02, 300), (0xfe, -200)])
+        LocalCardHistoryRecord(
+          cardType: 'localCardTrips', batchId: 'wuhan',
+          fields: {
+            'profile': 'wuhan', 'timestamp': DateTime.utc(2026, 10).millisecondsSinceEpoch,
+            'recordNumber': 1, 'fileSelector': 0xc4, 'posType': type,
+            'balanceDelta': amount,
+          },
+        ),
+    ]);
+    expect(projectGalleryArchiveSpending(history).total, 150);
+  });
+
   test('岭南通环形流水换槽后只计一次，同批独立流水保留', () {
     final card = _fieldHistory([]).card!;
     const fare = '000B000000000000640601003006868700641027211308';
