@@ -12,6 +12,39 @@ import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 void main() {
+  test('岭南通环形流水换槽后只计一次，同批独立流水保留', () {
+    final card = _fieldHistory([]).card!;
+    const fare = '000B000000000000640601003006868700641027211308';
+    final raw = [for (var i = 0; i < fare.length; i += 2)
+      int.parse(fare.substring(i, i + 2), radix: 16)];
+    CardReadBatch batch(int read, List<int> slots) => CardReadBatch(
+      id: 'read-$read',
+      cardId: card.id,
+      cardFingerprint: card.cardFingerprint,
+      readAt: read,
+      parseVersion: 1,
+      payloadJson: CardSessionSnapshot(extensions: {
+        'lingnanTong': {
+          'cardNumber': '123',
+          'records': [for (final slot in slots) {
+            'recordNumber': slot, 'rawBody': raw,
+            'timestamp': DateTime.utc(2025, 10, 27, 21, 13).millisecondsSinceEpoch,
+            'amountDelta': -100, 'subtype': 6, 'type': 2,
+          }],
+        },
+      }).encode(),
+    );
+    for (final count in [1, 2]) {
+      final history = ArchiveHistory.project(ArchiveRows(card: card, batches: [
+        batch(1, [for (var i = 0; i < count; i++) i + 1]),
+        batch(2, [for (var i = 0; i < count; i++) i + 2]),
+      ]));
+      expect(history.localCardRecords, hasLength(count));
+      expect(projectArchiveRecords([history]), hasLength(count));
+      expect(projectGalleryArchiveSpending(history).total, 100 * count);
+    }
+  });
+
   test('岭南通独立钱包及双标卡均按本地账本统计人民币消费', () {
     final day = DateTime.utc(2026, 11, 25, 8, 30);
     for (final section in ['lingnanTong', 'localCardTrips']) {

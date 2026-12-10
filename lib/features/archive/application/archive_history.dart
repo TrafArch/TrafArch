@@ -495,6 +495,7 @@ class ArchiveHistory {
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
+      final lingnanSlots = <String, Map<int, int>>{};
       void add(
         String section,
         Map<String, dynamic> fields, {
@@ -515,7 +516,8 @@ class ArchiveHistory {
         final tft = fields['profile'] == 'tft';
         final wuhanLog = fields['profile'] == 'wuhan' &&
             fields['fileSelector'] == 0xC4;
-        final hasFullLog = (tft || wuhanLog) &&
+        final lingnanLog = section == 'lingnanTong' || fields['profile'] == 'lingnan';
+        final hasFullLog = (tft || wuhanLog || lingnanLog) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
@@ -523,6 +525,13 @@ class ArchiveHistory {
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
+        } else if (lingnanLog && hasFullLog && fields['recordNumber'] is int) {
+          // Slots rotate on reread. Keep the maximum multiplicity witnessed
+          // in one scan if several physical slots contain identical bytes.
+          final identity = jsonEncode(['lingnan', walletNumber, raw]);
+          final slots = lingnanSlots.putIfAbsent(identity, () => {});
+          final occurrence = slots.putIfAbsent(fields['recordNumber'] as int, () => slots.length);
+          key = '$identity:$occurrence';
         } else if (wuhanLog && hasFullLog) {
           // A card's WHCTC log rotates slots; the full body includes its sequence.
           key = jsonEncode(['wuhan', raw]);
