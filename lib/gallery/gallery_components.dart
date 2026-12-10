@@ -1,23 +1,25 @@
 part of 'gallery_app.dart';
 
-/// Recolors the original two-color artwork without tinting its entire bitmap.
-class _GalleryBrandColors extends ColorMapper {
-  const _GalleryBrandColors(this.foreground, this.background);
-  final Color foreground, background;
-  @override
-  Color substitute(
-    String? id,
-    String elementName,
-    String attributeName,
-    Color color,
-  ) => color == const Color(0xff4e7098) ? foreground : background;
-  @override
-  bool operator ==(Object other) =>
-      other is _GalleryBrandColors &&
-      other.foreground == foreground &&
-      other.background == background;
-  @override
-  int get hashCode => Object.hash(foreground, background);
+/// Match the two red channel values in app_mark.svg to the animated colours.
+/// Applying the filter at paint time keeps a single cached SVG picture.
+ColorFilter _galleryBrandFilter(Color foreground, Color background) {
+  const ink = 78.0;
+  const paper = 213.0;
+  List<double> row(double foreground, double background) {
+    final gain = (background - foreground) * 255 / (paper - ink);
+    return [gain, 0, 0, 0, foreground * 255 - gain * ink];
+  }
+
+  return ColorFilter.matrix([
+    ...row(foreground.r, background.r),
+    ...row(foreground.g, background.g),
+    ...row(foreground.b, background.b),
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
 }
 
 extension _GalleryComponents on _GalleryViewState {
@@ -172,7 +174,7 @@ extension _GalleryComponents on _GalleryViewState {
                           key: const ValueKey('gallery-brand-mark'),
                           width: 30,
                           height: 30,
-                          colorMapper: _GalleryBrandColors(t.action, t.tone),
+                          colorFilter: _galleryBrandFilter(t.action, t.tone),
                           excludeFromSemantics: true,
                         ),
                         const SizedBox(width: 8),

@@ -189,10 +189,7 @@ class GalleryPalette {
       values.firstWhere((p) => p.id == id, orElse: () => values.first);
   GalleryThemeSpec get spec => GalleryThemeSpec.byId(id);
   GallerySchemeTokens tokens(bool dark) => spec.tokens(dark);
-  Color get lightPrimary => spec.light.primary;
-  Color get darkPrimary => spec.tokens(true).primary;
-  ColorScheme scheme(bool dark) =>
-      buildGalleryColorScheme(tokens(dark), dark: dark);
+  ColorScheme scheme(bool dark) => tokens(dark).scheme;
 }
 
 /// Card image scrim parameters. Light and dark are tuned independently so the

@@ -236,7 +236,6 @@ class _GalleryNavigationItemState extends State<_GalleryNavigationItem> {
   @override
   Widget build(BuildContext context) {
     final t = widget.tokens;
-    final color = widget.highlighted ? t.onTone : t.muted;
     return Semantics(
       label: widget.label,
       excludeSemantics: true,
@@ -265,66 +264,71 @@ class _GalleryNavigationItemState extends State<_GalleryNavigationItem> {
                 borderRadius: BorderRadius.circular(widget.docked ? 16 : 25),
                 border: _showFocus ? Border.all(color: t.onTone) : null,
               ),
-              child: TweenAnimationBuilder<Color?>(
-                tween: ColorTween(end: color),
+              child: TweenAnimationBuilder<double>(
+                // Animate selection independently of the global theme. Both
+                // endpoints come from the palette currently on screen.
+                tween: Tween<double>(end: widget.highlighted ? 1 : 0),
                 duration: widget.reduceMotion
                     ? Duration.zero
                     : _GalleryMotion.capsule,
                 curve: _GalleryMotion.curve,
-                builder: (context, foreground, _) => Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    AnimatedContainer(
-                      duration: widget.reduceMotion
-                          ? Duration.zero
-                          : _GalleryMotion.capsule,
-                      curve: _GalleryMotion.curve,
-                      width: widget.docked ? 56 : 20,
-                      height: widget.docked ? 28 : 20,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          TweenAnimationBuilder<double>(
-                            tween: Tween<double>(
-                              end: widget.docked && widget.selected ? 1 : 0,
-                            ),
-                            duration: widget.reduceMotion
-                                ? Duration.zero
-                                : _GalleryMotion.capsule,
-                            curve: _GalleryMotion.curve,
-                            builder: (context, opacity, _) => DecoratedBox(
-                              decoration: BoxDecoration(
-                                // Fade only alpha: transparent black would
-                                // darken the capsule during color interpolation.
-                                color: t.tone.withValues(alpha: opacity),
-                                borderRadius: BorderRadius.circular(28),
+                builder: (context, highlight, _) {
+                  final foreground = Color.lerp(t.muted, t.onTone, highlight)!;
+                  return Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      AnimatedContainer(
+                        duration: widget.reduceMotion
+                            ? Duration.zero
+                            : _GalleryMotion.capsule,
+                        curve: _GalleryMotion.curve,
+                        width: widget.docked ? 56 : 20,
+                        height: widget.docked ? 28 : 20,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            TweenAnimationBuilder<double>(
+                              tween: Tween<double>(
+                                end: widget.docked && widget.selected ? 1 : 0,
+                              ),
+                              duration: widget.reduceMotion
+                                  ? Duration.zero
+                                  : _GalleryMotion.capsule,
+                              curve: _GalleryMotion.curve,
+                              builder: (context, opacity, _) => DecoratedBox(
+                                decoration: BoxDecoration(
+                                  // Fade only alpha: transparent black would
+                                  // darken the capsule during color interpolation.
+                                  color: t.tone.withValues(alpha: opacity),
+                                  borderRadius: BorderRadius.circular(28),
+                                ),
                               ),
                             ),
-                          ),
-                          Icon(
-                            widget.icon,
-                            size: widget.docked ? 22 : 20,
+                            Icon(
+                              widget.icon,
+                              size: widget.docked ? 22 : 20,
+                              color: foreground,
+                              shadows: const [],
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (widget.showLabel) ...[
+                        SizedBox(height: widget.docked ? 2 : 3),
+                        Text(
+                          widget.label,
+                          maxLines: 1,
+                          style: GalleryTypography.navigation.copyWith(
+                            inherit: false,
+                            height: widget.docked ? 16 / 12 : 1,
                             color: foreground,
                             shadows: const [],
                           ),
-                        ],
-                      ),
-                    ),
-                    if (widget.showLabel) ...[
-                      SizedBox(height: widget.docked ? 2 : 3),
-                      Text(
-                        widget.label,
-                        maxLines: 1,
-                        style: GalleryTypography.navigation.copyWith(
-                          inherit: false,
-                          height: widget.docked ? 16 / 12 : 1,
-                          color: foreground,
-                          shadows: const [],
                         ),
-                      ),
+                      ],
                     ],
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ),

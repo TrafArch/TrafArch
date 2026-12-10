@@ -26,6 +26,8 @@ abstract final class GalleryMotion {
   static const sheetScrim = Color(0x66000000);
 
   static const theme = Duration(milliseconds: 200);
+  static const themeColors = Duration(milliseconds: 260);
+  static const themeColorCurve = Curves.easeInOutSine;
   static const page = medium;
   static const back = Duration(milliseconds: 260);
   static const sheet = Duration(milliseconds: 320);
