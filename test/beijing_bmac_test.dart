@@ -141,6 +141,24 @@ void main() {
     expect(result.readResult.trips.map((row) => row.statusCode), [19, 18]);
   });
 
+  test('北京互通卡有效期只取卡内日期，非法日保留未知', () async {
+    for (final (raw, expected) in [
+      ([0x20, 0x29, 0x10, 0x01], DateTime(2029, 10, 1)),
+      ([0x20, 0x29, 0x02, 0x31], null),
+    ]) {
+      final link = _Link();
+      final result = await LocalCardReader((cmd) async {
+        final response = await link.call(cmd);
+        if (LocalHex.bytesToHex(cmd) == '00B084003C') {
+          response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
+          response.setRange(28, 32, raw);
+        }
+        return response;
+      }).read();
+      expect(result!.readResult.info.expiryDate, expected);
+    }
+  });
+
   test('explicit different FID cannot supply a Beijing balance', () async {
     final link = _Link();
     final result = await LocalCardReader((cmd) async {

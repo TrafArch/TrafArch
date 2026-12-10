@@ -35,7 +35,7 @@ class BeijingLocalCard {
     info.rawInfo = r0x04;
     info.issuerCode = LocalHex.bytesToHex(r0x04.sublist(0, 8));
     info.cityCode = 1000;
-    info.expiryDate = _bcdDate(r0x04.sublist(28, 32));
+    info.expiryDate = TUnionCodec.parseBcdDate(r0x04.sublist(28, 32));
 
     info.isBeijing = true;
     return true;
@@ -85,11 +85,4 @@ class BeijingLocalCard {
     return true;
   }
 
-  static DateTime? _bcdDate(List<int> b) {
-    if (b.length < 4) return null;
-    final y = LocalHex.bcdToInt(b[0]) * 100 + LocalHex.bcdToInt(b[1]);
-    final m = LocalHex.bcdToInt(b[2]);
-    final d = LocalHex.bcdToInt(b[3]);
-    return DateTime.utc(y, m, d).toLocal();
-  }
 }
