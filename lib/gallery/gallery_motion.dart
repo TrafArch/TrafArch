@@ -32,6 +32,9 @@ abstract final class GalleryMotion {
   static const back = Duration(milliseconds: 260);
   static const sheet = Duration(milliseconds: 320);
   static const sheetBack = feedbackIn;
+  static const drawerResize = normal;
+  static const railResize = medium;
+  static const glanceHighlight = Duration(milliseconds: 850);
   static const menu = Duration(milliseconds: 180);
   static const menuBack = Duration(milliseconds: 140);
   static const expand = back;

@@ -389,14 +389,17 @@ void main() {
   );
 
   testWidgets(
-    'wide single-column surfaces stay centered and reading stays alive on resize',
+    'wide surfaces center beside the rail and reading stays alive on resize',
     (tester) async {
       await mount(tester, size: const Size(1200, 900));
       final header = tester.getRect(
         find.byKey(const ValueKey('main-page-header')),
       );
+      final rail = tester.getRect(
+        find.byKey(const ValueKey('gallery-navigation')),
+      );
       expect(header.width, 720);
-      expect(header.center.dx, 600);
+      expect(header.center.dx, (rail.right + 1200) / 2);
       c.read();
       await tester.pump();
       tester.view.physicalSize = const Size(280, 400);

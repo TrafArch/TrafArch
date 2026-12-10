@@ -10,6 +10,9 @@ abstract final class SettingsKeys {
   /// 2.x 预览界面的预测性返回偏好，缺省开启；与样例重置无关。
   static const galleryPredictiveBackEnabled = 'gallery_predictive_back_enabled';
 
+  /// Sidebar glance order and amount privacy.
+  static const gallerySidebarGlance = 'gallery_sidebar_glance';
+
   /// 「启用运行日志」开关（'true' / 'false'；缺省视为关闭）。
   static const loggingEnabled = 'logging_enabled';
 

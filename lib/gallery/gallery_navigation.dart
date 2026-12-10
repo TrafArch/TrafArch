@@ -383,44 +383,48 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       }
       return NavigatorPopHandler<void>(
         onPopWithResult: (_) => _popGalleryTop(),
-        child: Navigator(
-          key: _navigator,
-          observers: _innerObservers,
-          onDidRemovePage: (page) => widget.controller.didPopRoute(
-            (page as _GalleryRoutePage).entry.id,
-          ),
-          pages: [
-            for (final entry in widget.controller.navigationStack)
-              _GalleryRoutePage(
-                entry: entry,
-                controller: widget.controller,
-                reduceMotion: _reduceMotion,
-                onCreated: (route) => _routes[entry.id] = route,
-                onDisposed: () => _routes.remove(entry.id),
-                child: AnimatedBuilder(
-                  animation: Listenable.merge([
-                    widget.controller,
-                    widget.preferences,
-                    if (entry.overlay != null) _anchors,
-                  ]),
-                  builder: (context, _) => _GalleryView(
-                    key: ValueKey('route-${entry.id}'),
-                    entry: entry,
-                    controller: widget.controller,
-                    preferences: widget.preferences,
-                    navigationRevision: () => (
-                      widget.rootBackStack.revision,
-                      _innerBackStack.revision,
+        child: _GalleryAdaptiveNavigation(
+          controller: widget.controller,
+          preferences: widget.preferences,
+          child: Navigator(
+            key: _navigator,
+            observers: _innerObservers,
+            onDidRemovePage: (page) => widget.controller.didPopRoute(
+              (page as _GalleryRoutePage).entry.id,
+            ),
+            pages: [
+              for (final entry in widget.controller.navigationStack)
+                _GalleryRoutePage(
+                  entry: entry,
+                  controller: widget.controller,
+                  reduceMotion: _reduceMotion,
+                  onCreated: (route) => _routes[entry.id] = route,
+                  onDisposed: () => _routes.remove(entry.id),
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([
+                      widget.controller,
+                      widget.preferences,
+                      if (entry.overlay != null) _anchors,
+                    ]),
+                    builder: (context, _) => _GalleryView(
+                      key: ValueKey('route-${entry.id}'),
+                      entry: entry,
+                      controller: widget.controller,
+                      preferences: widget.preferences,
+                      navigationRevision: () => (
+                        widget.rootBackStack.revision,
+                        _innerBackStack.revision,
+                      ),
+                      loadKnowledge: widget.loadKnowledge,
+                      anchors: _anchors,
+                      visible: _isVisible(entry),
+                      openWebLink: widget.openWebLink,
+                      openEmail: widget.openEmail,
                     ),
-                    loadKnowledge: widget.loadKnowledge,
-                    anchors: _anchors,
-                    visible: _isVisible(entry),
-                    openWebLink: widget.openWebLink,
-                    openEmail: widget.openEmail,
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       );
     },
@@ -617,6 +621,9 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
   bool get _confirmation =>
       configuration.entry.overlay == GalleryOverlay.delete;
+  bool get _fadeOnly =>
+      configuration.reduceMotion &&
+      _usesAdaptiveModalShell(configuration.entry.overlay!);
   @override
   bool get barrierDismissible => true;
   @override
@@ -637,7 +644,9 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
         Colors.transparent,
         barrierColor,
         _dragVisibility.value *
-            (configuration.reduceMotion ? 1 : motionProgress(animation!)),
+            (configuration.reduceMotion && !_fadeOnly
+                ? 1
+                : motionProgress(animation!)),
       ),
       dismissible: barrierDismissible,
       onDismiss: () {
@@ -653,7 +662,9 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
   );
   @override
   Duration get transitionDuration => configuration.reduceMotion
-      ? Duration.zero
+      ? _fadeOnly
+            ? GalleryMotion.instant
+            : Duration.zero
       : _menu
       ? _GalleryMotion.menu
       : _sheet
@@ -663,7 +674,9 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       : GalleryDialogMotion.enter;
   @override
   Duration get reverseTransitionDuration => configuration.reduceMotion
-      ? Duration.zero
+      ? _fadeOnly
+            ? GalleryMotion.instant
+            : Duration.zero
       : _menu
       ? _GalleryMotion.menuBack
       : _sheet
@@ -684,19 +697,35 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final value = configuration.reduceMotion ? 1.0 : motionProgress(animation);
+    final value = configuration.reduceMotion && !_fadeOnly
+        ? 1.0
+        : motionProgress(animation);
     final content = interactive(child);
+    final layout = _GalleryModalLayout.resolve(
+      context,
+      configuration.entry.overlay!,
+    );
     if (_sheet) {
       // While the cropper is open the route stays put: the predictive gesture
       // crossfades cropper → face sheet inside the page instead of sliding.
       if (_cropGesture || _faceCropping) return content;
       // Keep the sheet's painted content reusable while it tracks the gesture
       // or slides away, matching the page route's boundary placement.
-      return FractionalTranslation(
-        translation: Offset(0, 1 - value),
-        child: Opacity(
-          opacity: const Interval(0, .35).transform(value),
-          child: RepaintBoundary(child: content),
+      return ClipRect(
+        child: Transform.translate(
+          offset: Offset(_fadeOnly ? 0 : layout.drawerWidth * (1 - value), 0),
+          child: FractionalTranslation(
+            translation: Offset(
+              0,
+              layout.isDrawer || _fadeOnly ? 0 : 1 - value,
+            ),
+            child: Opacity(
+              opacity: _fadeOnly
+                  ? value
+                  : const Interval(0, .35).transform(value),
+              child: RepaintBoundary(child: content),
+            ),
+          ),
         ),
       );
     }

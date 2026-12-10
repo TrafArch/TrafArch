@@ -108,8 +108,12 @@ part 'gallery_rail_line_badge.dart';
 part 'gallery_inspection.dart';
 part 'gallery_knowledge_search.dart';
 part 'gallery_overlays.dart';
+part 'gallery_modal.dart';
+part 'gallery_trip_detail.dart';
 part 'gallery_information.dart';
 part 'gallery_navigation.dart';
+part 'gallery_adaptive_navigation.dart';
+part 'gallery_sidebar_glance.dart';
 part 'gallery_navigation_item.dart';
 part 'gallery_read_prompt.dart';
 part 'gallery_wallet_item.dart';
@@ -464,8 +468,11 @@ class _GalleryViewState extends State<_GalleryView>
       _buildingMainPage ??
       (_entry.kind == GalleryRouteKind.main ? c.mainPage : _entry.page);
   GalleryPage? _buildingMainPage;
-  GalleryNavigationLayout get _navLayout =>
-      GalleryNavigationLayout(MediaQuery.of(context), docked: c.docked);
+  GalleryNavigationLayout get _navLayout => GalleryNavigationLayout(
+    MediaQuery.of(context),
+    docked: c.docked,
+    sideRail: _GalleryRailScope.activeOf(context),
+  );
 
   Widget _mainPage(GalleryPage page) {
     if (page != GalleryPage.cards) _previousWalletCards = null;
@@ -809,7 +816,10 @@ class _GalleryViewState extends State<_GalleryView>
       }
     }
     if (_entry.overlay != null) {
-      final sheet = _entry.overlay!.isBottomSheet;
+      final sheet = _GalleryModalLayout.resolve(
+        context,
+        _entry.overlay!,
+      ).isSheet;
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: _gallerySystemOverlayStyle(t, sheet ? t.raised : t.canvas),
         child: Padding(
@@ -830,7 +840,9 @@ class _GalleryViewState extends State<_GalleryView>
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _gallerySystemOverlayStyle(
         t,
-        c.docked && _isMain ? t.dockedNavigationSurface : t.canvas,
+        c.docked && _isMain && !_GalleryRailScope.activeOf(context)
+            ? t.dockedNavigationSurface
+            : t.canvas,
       ),
       child: Shortcuts(
         shortcuts: const {
@@ -905,7 +917,7 @@ class _GalleryViewState extends State<_GalleryView>
                                     ),
                             ),
                           ),
-                          if (_isMain)
+                          if (_isMain && !_GalleryRailScope.activeOf(context))
                             Align(
                               alignment: Alignment.bottomCenter,
                               child: RepaintBoundary(

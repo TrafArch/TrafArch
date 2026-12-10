@@ -875,13 +875,8 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _navigation() {
     const pages = GalleryController.visibleMainPages;
-    const names = ['首页', '行程', '专家', '卡包'];
-    const icons = [
-      Icons.home_outlined,
-      Icons.route_outlined,
-      Icons.science_outlined,
-      Icons.credit_card_outlined,
-    ];
+    const names = _galleryDestinationLabels;
+    const icons = _galleryDestinationIcons;
     final selectedIndex = pages.indexOf(c.mainPage);
     final layout = _navLayout;
     final windowWidth =

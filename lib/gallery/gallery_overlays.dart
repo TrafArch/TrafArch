@@ -5,19 +5,17 @@ extension _GalleryOverlays on _GalleryViewState {
     final type = _entry.overlay!;
     final nameForm =
         type == GalleryOverlay.save || type == GalleryOverlay.rename;
-    if (type == GalleryOverlay.contributors ||
-        type == GalleryOverlay.licenseDetail) {
+    if (_usesAdaptiveModalShell(type)) {
       return [_gallerySheet(type)];
     }
     if (type == GalleryOverlay.face) {
       return [_faceOverlay()];
     }
-    if (type == GalleryOverlay.cardMenu ||
-        type == GalleryOverlay.source ||
-        type == GalleryOverlay.mode) {
+    final layout = _GalleryModalLayout.resolve(context, type);
+    if (layout.presentation == _GalleryModalPresentation.menu) {
       return _dropdownOverlay(type);
     }
-    final sheet = type.isBottomSheet;
+    final sheet = layout.isSheet;
     return [
       LayoutBuilder(
         builder: (context, constraints) {
@@ -226,7 +224,16 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.source ||
     GalleryOverlay.mode => Column(children: _dropdownItems(type)),
     GalleryOverlay.face => _faceSheet(),
-    GalleryOverlay.trip => _tripSheet(),
+    GalleryOverlay.trip => SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      child: SingleChildScrollView(
+        controller: scrollController,
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+        child: _adaptiveTripDetail(),
+      ),
+    ),
     GalleryOverlay.export => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -299,10 +306,11 @@ extension _GalleryOverlays on _GalleryViewState {
   Widget _gallerySheet(GalleryOverlay type) => _GallerySheet(
     key: ValueKey('gallery-sheet-${_entry.id}'),
     title: _overlayTitle(type),
+    layout: _GalleryModalLayout.resolve(context, type),
+    trip: type == GalleryOverlay.trip,
     tokens: t,
     reduceMotion: _reduceMotion,
     onClose: c.back,
-    onCollapse: c.back,
     content: (controller) => _overlayBody(type, scrollController: controller),
   );
 
@@ -553,76 +561,6 @@ extension _GalleryOverlays on _GalleryViewState {
     );
   }
 
-  Widget _tripSheet() {
-    final trip = _entry.trip;
-    if (trip == null) return _text('暂无可用行程信息', color: t.muted);
-    if (trip['fieldJson'] case final Map<String, dynamic> fields) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _trip(trip, interactive: false),
-          const Divider(),
-          _kv('导入来源', 'TrafArch 字段 JSON'),
-          for (final field in fields.entries)
-            _kv(
-              ArchiveExportField.fromKey(field.key)?.label ?? field.key,
-              field.value?.toString(),
-            ),
-        ],
-      );
-    }
-    final sources = (trip['sources'] as List?) ?? [trip['source'] ?? '未记录'];
-    final terminals =
-        trip['terminalNumbers'] as List<_GalleryTripTerminal>? ?? const [];
-    final attributeTerminals =
-        sources.length > 1 || terminals.length > 1 || trip['oneWay'] == false;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _trip(trip, interactive: false),
-        const Divider(),
-        _kv('日期', trip['isoDate'] as String? ?? trip['date'] as String?),
-        _kv('记录来源', sources.join(' / ')),
-        if (trip['kind'] == 'recharge')
-          _kv('交易类型', '充值')
-        else
-          _kv(
-            '交通方式',
-            (trip['facility'] as TuTransitFacility?)?.modeLabel ??
-                trip['mode'] as String? ??
-                switch (trip['kind']) {
-                  'rail' => '城市轨道交通',
-                  'bus' => '公共汽电车',
-                  _ => '其他',
-                },
-          ),
-        if (trip['kind'] == 'recharge' || trip['kind'] == 'other')
-          _kv('交易时间', trip['time'] as String?),
-        _kv('受理城市', trip['city'] as String? ?? '未记录'),
-        _kv('交易金额', trip['amount'] as String?),
-        if (trip['kind'] != 'event')
-          _kv('交易后余额', trip['balanceAfter'] as String?),
-        if (terminals.isEmpty)
-          _kv('终端编号', '未记录')
-        else if (!attributeTerminals)
-          _kv('终端编号', terminals.single.$3, mono: true)
-        else ...[
-          _gap(12),
-          _text('终端编号', role: GalleryTypography.label, color: t.muted),
-          for (final (source, operation, number) in terminals)
-            _kv([source, ?operation].join(' · '), number, mono: true),
-        ],
-        if (trip['tuReaderDetails']
-            case final List<(String, String)> fields) ...[
-          const Divider(),
-          for (final (label, value) in fields) _kv(label, value),
-          if (trip['tuReaderRaw'] case final String raw)
-            _kv('交易原码', raw, mono: true),
-        ],
-      ],
-    );
-  }
-
   Future<void> _selectFacePreset(String preset) async {
     final card = _selectedCard;
     final feedback = GalleryFeedbackHost.messengerOf(context);
@@ -788,28 +726,26 @@ class _ConfirmationClipper extends CustomClipper<Rect> {
       oldClipper.progress != progress;
 }
 
-/// Shared modal sheet used by the settings contributor list and license detail.
-/// Medium ~57%, expanded ~90%, 24dp top corners, centred drag handle and an
-/// independent scrollable body. Dragging to the minimum extent dismisses the
-/// sheet through the controller's normal back path, so predictive back, the
-/// barrier and the route animation stay in sync.
+/// The same scrollable body and focus scope stay mounted across presentations.
 class _GallerySheet extends StatefulWidget {
   const _GallerySheet({
     super.key,
     required this.title,
+    required this.layout,
+    required this.trip,
     required this.content,
     required this.tokens,
     required this.reduceMotion,
     required this.onClose,
-    required this.onCollapse,
   });
 
   final String title;
+  final _GalleryModalLayout layout;
+  final bool trip;
   final Widget Function(ScrollController) content;
   final GalleryTokens tokens;
   final bool reduceMotion;
   final VoidCallback onClose;
-  final VoidCallback onCollapse;
 
   @override
   State<_GallerySheet> createState() => _GallerySheetState();
@@ -819,7 +755,7 @@ class _GallerySheetState extends State<_GallerySheet> {
   static const medium = .57;
   static const minimum = .42;
   static const expanded = .9;
-  static const _stops = [minimum, medium, expanded];
+  double get _initial => widget.trip ? .82 : medium;
 
   final _sheetController = DraggableScrollableController();
   VelocityTracker? _velocity;
@@ -828,8 +764,29 @@ class _GallerySheetState extends State<_GallerySheet> {
   bool _resized = false;
   bool _closing = false;
 
+  @override
+  void didUpdateWidget(_GallerySheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.layout.isDrawer == oldWidget.layout.isDrawer) return;
+    _pointer = null;
+    _velocity = null;
+    _target = null;
+    _closing = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_sheetController.isAttached) return;
+      final route = ModalRoute.of(context);
+      if (route is _GalleryPopupRoute) route._dragVisibility.value = 1;
+      if (!widget.layout.isDrawer) _sheetController.jumpTo(_initial);
+    });
+  }
+
   void _onPointerDown(PointerDownEvent event) {
-    if (_pointer != null || !_sheetController.isAttached || _closing) return;
+    if (widget.layout.isDrawer ||
+        _pointer != null ||
+        !_sheetController.isAttached ||
+        _closing) {
+      return;
+    }
     if (_target != null) {
       _target = null;
       _sheetController.jumpTo(_sheetController.size);
@@ -850,9 +807,8 @@ class _GallerySheetState extends State<_GallerySheet> {
     if (event.pointer != _pointer) return;
     final resized = _resized;
     final tracker = _velocity!..addPosition(event.timeStamp, event.position);
-    final velocity = event is PointerUpEvent
-        ? tracker.getVelocity().pixelsPerSecond.dy
-        : 0.0;
+    final canceled = event is PointerCancelEvent;
+    final velocity = !canceled ? tracker.getVelocity().pixelsPerSecond.dy : 0.0;
     _pointer = null;
     _velocity = null;
     if (!resized || !_sheetController.isAttached || _closing) return;
@@ -862,9 +818,11 @@ class _GallerySheetState extends State<_GallerySheet> {
         GalleryMotion.sheetSnapProjection.inMilliseconds / 1000;
     final projected =
         extent - _sheetController.pixelsToSize(velocity * projectionSeconds);
-    final stop = _stops.reduce(
-      (a, b) => (projected - a).abs() <= (projected - b).abs() ? a : b,
-    );
+    final stop = [
+      if (!canceled) minimum,
+      _initial,
+      expanded,
+    ].reduce((a, b) => (projected - a).abs() <= (projected - b).abs() ? a : b);
     // Let Scrollable release its drag before taking over the settling motion.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -874,18 +832,20 @@ class _GallerySheetState extends State<_GallerySheet> {
           ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
-      if (widget.reduceMotion || _sheetController.size == stop) {
+      if (_sheetController.size == minimum && stop == minimum) {
+        _closeAtMinimum();
+      } else if (widget.reduceMotion || _sheetController.size == stop) {
         _sheetController.jumpTo(stop);
-        return;
+      } else {
+        _target = stop;
+        unawaited(
+          _sheetController.animateTo(
+            stop,
+            duration: GalleryMotion.sheetSnap,
+            curve: GalleryMotion.sheetSnapCurve,
+          ),
+        );
       }
-      _target = stop;
-      unawaited(
-        _sheetController.animateTo(
-          stop,
-          duration: GalleryMotion.sheetSnap,
-          curve: GalleryMotion.sheetSnapCurve,
-        ),
-      );
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
@@ -899,25 +859,35 @@ class _GallerySheetState extends State<_GallerySheet> {
   }
 
   bool _onExtent(DraggableScrollableNotification notification) {
+    if (widget.layout.isDrawer) return false;
     if (_pointer != null) _resized = true;
     if (_target == notification.extent) _target = null;
     final route = ModalRoute.of(context);
     if (route is _GalleryPopupRoute && !_closing) {
-      route._dragVisibility.value = (notification.extent / medium).clamp(
+      route._dragVisibility.value = (notification.extent / _initial).clamp(
         0.0,
         1.0,
       );
     }
-    if (_closing || notification.extent > notification.minExtent + .001) {
-      return false;
+    if (!_closing &&
+        _pointer == null &&
+        notification.extent <= notification.minExtent + .001) {
+      _closeAtMinimum();
     }
+    return false;
+  }
+
+  void _closeAtMinimum() {
     _closing = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        widget.onCollapse();
+      if (mounted &&
+          _closing &&
+          !widget.layout.isDrawer &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        widget.onClose();
       }
     });
-    return false;
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -930,75 +900,129 @@ class _GallerySheetState extends State<_GallerySheet> {
   Widget build(BuildContext context) {
     final t = widget.tokens;
     const radius = Radius.circular(24);
-    return Listener(
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: _releasePointer,
-      onPointerCancel: _releasePointer,
-      child: NotificationListener<DraggableScrollableNotification>(
-        onNotification: _onExtent,
-        child: DraggableScrollableSheet(
-          key: const ValueKey('gallery-sheet'),
-          controller: _sheetController,
-          expand: false,
-          initialChildSize: medium,
-          minChildSize: minimum,
-          maxChildSize: expanded,
-          builder: (context, scrollController) => DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: const BorderRadius.vertical(top: radius),
-              boxShadow: t.shadows(GalleryElevation.modal),
-            ),
-            child: Material(
-              color: t.raised,
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.vertical(top: radius),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onVerticalDragUpdate: _dragHandle,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 8),
-                      child: Center(
-                        child: Container(
-                          key: const ValueKey('gallery-sheet-handle'),
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: t.muted.withValues(alpha: .4),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
+    final drawer = widget.layout.isDrawer;
+    final corners = drawer
+        ? const BorderRadius.horizontal(left: radius)
+        : const BorderRadius.vertical(top: radius);
+    return Align(
+      alignment: drawer ? Alignment.centerRight : Alignment.bottomCenter,
+      child: AnimatedContainer(
+        duration: widget.reduceMotion
+            ? Duration.zero
+            : GalleryMotion.drawerResize,
+        curve: GalleryMotion.standard,
+        width: drawer ? widget.layout.drawerWidth : null,
+        constraints: drawer ? null : const BoxConstraints(maxWidth: 520),
+        child: FocusScope(
+          autofocus: true,
+          child: Focus(
+            autofocus: true,
+            skipTraversal: true,
+            onKeyEvent: (_, event) {
+              if (event is KeyDownEvent &&
+                  event.logicalKey == LogicalKeyboardKey.escape) {
+                widget.onClose();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: Semantics(
+              scopesRoute: true,
+              namesRoute: true,
+              label: widget.title,
+              explicitChildNodes: true,
+              child: Listener(
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: _releasePointer,
+                onPointerCancel: _releasePointer,
+                child: NotificationListener<DraggableScrollableNotification>(
+                  onNotification: _onExtent,
+                  child: DraggableScrollableSheet(
+                    key: const ValueKey('gallery-sheet'),
+                    controller: _sheetController,
+                    expand: false,
+                    initialChildSize: drawer ? 1 : _initial,
+                    minChildSize: drawer ? 1 : minimum,
+                    maxChildSize: drawer ? 1 : expanded,
+                    builder: (context, scrollController) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: corners,
+                        boxShadow: t.shadows(GalleryElevation.modal),
+                      ),
+                      child: Material(
+                        key: const ValueKey('gallery-modal-surface'),
+                        color: t.raised,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: corners,
+                          side: BorderSide(color: t.line),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
+                          children: [
+                            if (drawer)
+                              const SizedBox.shrink()
+                            else
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onVerticalDragUpdate: _dragHandle,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 10,
+                                    bottom: 8,
+                                  ),
+                                  child: Center(
+                                    child: Container(
+                                      key: const ValueKey(
+                                        'gallery-sheet-handle',
+                                      ),
+                                      width: 40,
+                                      height: 4,
+                                      decoration: BoxDecoration(
+                                        color: t.muted.withValues(alpha: .4),
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                18,
+                                drawer ? 8 : 0,
+                                8,
+                                6,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      widget.title,
+                                      style: GalleryTypography.section.copyWith(
+                                        color: t.text,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: '关闭',
+                                    onPressed: widget.onClose,
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 21,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Divider(height: 1, color: t.line),
+                            Expanded(child: widget.content(scrollController)),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            widget.title,
-                            style: GalleryTypography.section.copyWith(
-                              color: t.text,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: widget.onClose,
-                          icon: const Icon(Icons.close_rounded, size: 21),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 1, color: t.line),
-                  Expanded(child: widget.content(scrollController)),
-                ],
+                ),
               ),
             ),
           ),

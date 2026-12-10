@@ -2522,12 +2522,7 @@ _GalleryTripTerminal? _capturedTripTerminal(
         label != sideField) {
       continue;
     }
-    final checked = value.trim();
-    if (checked.isEmpty ||
-        const {'未知', '未记录', '—'}.contains(checked) ||
-        RegExp(r'^(?:0+|[Ff]+)$').hasMatch(checked)) {
-      continue;
-    }
+    if (!_isRecordedTripTerminal(value)) continue;
     final operation = switch (role) {
       JourneyEventRole.entry => mode == TripModeFilter.bus ? '上车' : '进站',
       JourneyEventRole.exit => mode == TripModeFilter.bus ? '下车' : '出站',
@@ -2537,6 +2532,13 @@ _GalleryTripTerminal? _capturedTripTerminal(
     return (info.sourceLabel, operation, value);
   }
   return null;
+}
+
+bool _isRecordedTripTerminal(String value) {
+  final checked = value.trim();
+  return checked.isNotEmpty &&
+      !const {'未知', '未记录', '—'}.contains(checked) &&
+      !RegExp(r'^(?:0+|[Ff]+)$').hasMatch(checked);
 }
 
 JourneyEndpoint _singleEndpoint(JourneyEvent<TripEntryInfo> event) =>

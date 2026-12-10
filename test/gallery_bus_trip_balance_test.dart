@@ -109,9 +109,13 @@ void main() {
         await tester.pumpAndSettle();
         final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
         expect(sheet, findsOneWidget);
-        for (final value in ['交易后余额', balance ?? '未知', fare]) {
+        for (final (label, value) in [
+          ('交易后余额', balance ?? '未知'),
+          ('交易金额', fare == '—' ? '未知' : fare),
+        ]) {
+          final field = find.byKey(ValueKey('trip-detail-field-$label'));
           expect(
-            find.descendant(of: sheet, matching: find.text(value)),
+            find.descendant(of: field, matching: find.text(value)),
             findsOneWidget,
           );
         }

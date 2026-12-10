@@ -79,28 +79,37 @@ class GalleryReadingSurface extends StatelessWidget {
 /// Root coordinate space: Scaffold handles IME; only remaining safe area is added.
 @immutable
 class GalleryNavigationLayout {
-  GalleryNavigationLayout(MediaQueryData media, {required this.docked})
-    : safeBottom = math.max(
-        0,
-        media.viewPadding.bottom - media.viewInsets.bottom,
-      ),
-      extraHeight = math.max(0, media.textScaler.scale(14) / 14 - 1) * 20,
-      _safeTop = math.max(media.padding.top, media.viewPadding.top),
-      _titleRow = math.max(44.0, media.textScaler.scale(32)),
-      _compactTitle =
-          media.size.height -
-              math.max(media.padding.top, media.viewPadding.top) <
-          480;
-  final bool docked;
+  GalleryNavigationLayout(
+    MediaQueryData media, {
+    required this.docked,
+    this.sideRail = false,
+  }) : safeBottom = math.max(
+         0,
+         media.viewPadding.bottom - media.viewInsets.bottom,
+       ),
+       extraHeight = math.max(0, media.textScaler.scale(14) / 14 - 1) * 20,
+       _safeTop = math.max(media.padding.top, media.viewPadding.top),
+       _titleRow = math.max(44.0, media.textScaler.scale(32)),
+       _compactTitle =
+           media.size.height -
+               math.max(media.padding.top, media.viewPadding.top) <
+           480;
+  final bool docked, sideRail;
   final double safeBottom, extraHeight;
   final double _safeTop, _titleRow;
   final bool _compactTitle;
   double get contentHeight => (docked ? 65 : 62) + extraHeight;
   double get gap => docked ? (safeBottom > 0 ? 8 : 0) : 18;
   double get bottomSpace => safeBottom + gap;
-  double get occupiedHeight => contentHeight + bottomSpace;
+  double get occupiedHeight =>
+      sideRail ? safeBottom : contentHeight + bottomSpace;
   double get listBottom => occupiedHeight + 16;
   double get toastBottom => occupiedHeight + 12;
+
+  static bool showsRail(MediaQueryData media) =>
+      // Use the existing ITGSA/Android wide-window threshold on the active pane.
+      media.size.width - media.viewPadding.horizontal >= 840 &&
+      media.size.height - media.viewPadding.vertical >= 480;
 
   /// Feedback sits just below the page title band, not over the title itself.
   double feedbackTop({required bool mainPage}) {
