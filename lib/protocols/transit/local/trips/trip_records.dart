@@ -34,7 +34,7 @@ class TripRecordReader {
       if (r == null) continue;
       if (!force &&
           lastIdentityIndex >= 0 &&
-          _sameBytes(records[lastIdentityIndex].identity!, r.identity!)) {
+          _sameBytes(records[lastIdentityIndex].rawBody!, r.rawBody!)) {
         continue;
       }
       lastIdentityIndex = records.length;
