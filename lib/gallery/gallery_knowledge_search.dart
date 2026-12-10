@@ -377,6 +377,16 @@ class _GalleryKnowledgeResultTile extends StatelessWidget {
 }
 
 extension _GalleryKnowledgeDetails on _GalleryViewState {
+  List<Widget> _matchedCodeSource() => [
+    if (_entry.knowledge?.source case final source? when source.isNotEmpty)
+      _text(
+        '来源字段 $source',
+        role: GalleryTypography.caption,
+        color: t.muted,
+        mono: true,
+      ),
+  ];
+
   /// 二级城市详情页（spec §5、§3.2）：顶部是与首页同一个吸顶搜索头，其下
   /// 为城市信息 + 线路卡。线路卡内部展开站点列表（名称 + 原始编码），不产生
   /// 新的页面层级；搜索胶囊随滚动收合进标题栏（spec §3.4 要求两页一致）。
@@ -456,6 +466,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                 key: _knowledgeRevealKey,
                 child: _kv('匹配编码', cityCodeMatch, mono: true),
               ),
+            if (cityCodeMatch != null) ..._matchedCodeSource(),
             _kv('线路', city.lineCount == null ? '未知' : '${city.lineCount}'),
             _kv(
               '站点',
@@ -561,6 +572,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                               color: t.action,
                               mono: true,
                             ),
+                            ..._matchedCodeSource(),
                           ],
                         ],
                       ),
@@ -660,6 +672,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                     color: t.muted,
                     mono: true,
                   ),
+                  ..._matchedCodeSource(),
                 ],
               ],
             ),

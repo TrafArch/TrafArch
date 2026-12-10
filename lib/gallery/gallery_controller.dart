@@ -78,12 +78,14 @@ class GalleryKnowledgeSelection {
     this.line,
     this.station,
     this.code,
+    this.source,
     required this.reveal,
   });
   final GalleryKnowledgeCityView city;
   final String? line;
   String? station;
   String? code;
+  final String? source;
   final int reveal;
 }
 
@@ -551,6 +553,7 @@ class GalleryController extends ChangeNotifier {
           ? null
           : result.station?.name,
       code: result.kind == GalleryKnowledgeKind.code ? result.code : null,
+      source: result.source,
       reveal: ++_nextKnowledgeReveal,
     );
     if (line != null) {

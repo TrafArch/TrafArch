@@ -326,6 +326,7 @@ void main() {
       expect(controller.knowledgeCityStation, '航中路');
       expect(controller.knowledgeCityCode, '290000100018');
       expect(find.text('匹配编码 290000100018'), findsOneWidget);
+      expect(find.text('来源字段 M0.i0.a'), findsOneWidget);
       expect(find.text('航中路'), findsOneWidget);
       final city = controller.selectedKnowledgeCity!;
       final lineIndex = city.lines.indexWhere(
