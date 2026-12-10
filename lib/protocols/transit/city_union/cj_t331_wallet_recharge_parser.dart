@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'city_union_codec.dart';
 import 'city_union_models.dart';
+import 'cj_t331_fields.dart' as cj;
 
 /// CJ/T 331-2016 表 9：电子钱包充值交易明细记录文件解析器
 /// （SFI 0x1A，循环记录文件，单条记录长度 0x17=23 字节）。
@@ -35,9 +36,6 @@ class CjT331WalletRechargeParser {
   /// 读取层按记录边界逐条传入）。
   static const int recordLength = 0x17;
 
-  /// 标准规定的充值交易类型值（0x02）。
-  static const int rechargeType = 0x02;
-
   /// 解析一条完整的 23 字节充值交易记录。
   ///
   /// [input] 为单条记录内容（23 字节，0 起 Dart 数组下标）。
@@ -59,7 +57,7 @@ class CjT331WalletRechargeParser {
         '不要把整文件当作连续交易数组切分。',
       );
     }
-    final data = _validate(input);
+    final data = cj.validatedWalletBytes(input);
 
     // 01-02：电子钱包充值交易序号（HEX 大端；计数规则表 9 未说明）。
     final sequenceHex = CityUnionCodec.hex(data.sublist(0, 2));
@@ -78,18 +76,18 @@ class CjT331WalletRechargeParser {
     final typeName = CjT331WalletRecharge.transactionTypeLabel(transactionType);
 
     // 11-16：交易终端编号（BCD 12 位数字，保留前导零）。
-    final terminal = _bcdField(data, 10, 6, 'terminalNumber', '交易终端编号');
+    final terminal = cj.bcdField(data, 10, 6, 'terminalNumber', '交易终端编号');
 
     // 17-20：交易日期（BCD YYYYMMDD）。
-    final date = _bcdDateField(data, 16, 'transactionDate', '交易日期');
+    final date = cj.bcdDateField(data, 16, 'transactionDate', '交易日期');
 
     // 21-23：交易时间（BCD HHMMSS）。
-    final time = _bcdTimeField(data, 20, 'transactionTime', '交易时间');
+    final time = cj.bcdTimeField(data, 20, 'transactionTime', '交易时间');
 
     final fields = <CjField>[
-      _hexField(data, 0, 2, 'sequence', '电子钱包充值交易序号', note: '十进制值 $sequence'),
-      _hexField(data, 2, 3, 'reserved', '预留'),
-      _hexField(
+      cj.hexField(data, 0, 2, 'sequence', '电子钱包充值交易序号', note: '十进制值 $sequence'),
+      cj.hexField(data, 2, 3, 'reserved', '预留'),
+      cj.hexField(
         data,
         5,
         4,
@@ -97,7 +95,7 @@ class CjT331WalletRechargeParser {
         '交易金额',
         note: '十进制值 $amountRaw（金额单位表 9 未定义，不换算）',
       ),
-      _hexField(data, 9, 1, 'transactionType', '交易类型', note: typeName),
+      cj.hexField(data, 9, 1, 'transactionType', '交易类型', note: typeName),
       terminal,
       date,
       time,
@@ -123,130 +121,4 @@ class CjT331WalletRechargeParser {
   /// 调试输出：解析结果格式化 JSON（含字段明细与原始值）。
   static String toPrettyJson(CjT331WalletRecharge record) =>
       const JsonEncoder.withIndent('  ').convert(record.toJson());
-
-  /// 校验字节值范围（0~255），防止调用方传入越界整数。
-  static List<int> _validate(List<int> input) {
-    for (var i = 0; i < input.length; i++) {
-      if (input[i] < 0 || input[i] > 255) {
-        throw FormatException('第${i + 1}字节超出有效范围：${input[i]}（应为 0-255）');
-      }
-    }
-    return List<int>.unmodifiable(input);
-  }
-
-  /// HEX 字段：原始字节转连续大写 HEX，可选附加可读说明。
-  static CjField _hexField(
-    List<int> data,
-    int offset,
-    int length,
-    String key,
-    String name, {
-    String? note,
-  }) {
-    final segment = data.sublist(offset, offset + length);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: length,
-      format: CjFieldFormat.hex,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: CityUnionCodec.hex(segment),
-      note: note,
-    );
-  }
-
-  /// BCD 字段：数字字符串解码（保留前导零），非法半字节标记异常。
-  static CjField _bcdField(
-    List<int> data,
-    int offset,
-    int length,
-    String key,
-    String name,
-  ) {
-    final segment = data.sublist(offset, offset + length);
-    final digits = CityUnionCodec.bcdString(segment);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: length,
-      format: CjFieldFormat.bcd,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: digits,
-      error: digits == null ? 'BCD 编码非法' : null,
-    );
-  }
-
-  /// 日期字段（4 字节 BCD YYYYMMDD）：
-  /// - BCD 非法：decoded 为 null，标记 "BCD 编码非法"；
-  /// - 日期非法（如 13 月 / 非闰年 2-29）：decoded 保留 BCD 数字串，
-  ///   标记 "日期非法"（不猜测修正，原始字节保留在 rawHex）。
-  static CjField _bcdDateField(
-    List<int> data,
-    int offset,
-    String key,
-    String name,
-  ) {
-    final segment = data.sublist(offset, offset + 4);
-    final digits = CityUnionCodec.bcdString(segment);
-    if (digits == null) {
-      return CjField(
-        key: key,
-        name: name,
-        offset: offset,
-        length: 4,
-        format: CjFieldFormat.bcd,
-        rawHex: CityUnionCodec.hexSpaced(segment),
-        error: 'BCD 编码非法',
-      );
-    }
-    final valid = CityUnionCodec.isValidDateDigits(digits);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: 4,
-      format: CjFieldFormat.bcd,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: valid ? CityUnionCodec.formatDateDigits(digits) : digits,
-      error: valid ? null : '日期非法',
-    );
-  }
-
-  /// 时间字段（3 字节 BCD HHMMSS）：
-  /// - BCD 非法：decoded 为 null，标记 "BCD 编码非法"；
-  /// - 时刻非法（时 > 23 / 分秒 > 59）：decoded 保留 BCD 数字串，
-  ///   标记 "时间非法"（不猜测修正，原始字节保留在 rawHex）。
-  static CjField _bcdTimeField(
-    List<int> data,
-    int offset,
-    String key,
-    String name,
-  ) {
-    final segment = data.sublist(offset, offset + 3);
-    final digits = CityUnionCodec.bcdString(segment);
-    if (digits == null) {
-      return CjField(
-        key: key,
-        name: name,
-        offset: offset,
-        length: 3,
-        format: CjFieldFormat.bcd,
-        rawHex: CityUnionCodec.hexSpaced(segment),
-        error: 'BCD 编码非法',
-      );
-    }
-    final valid = CityUnionCodec.isValidTimeDigits(digits);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: 3,
-      format: CjFieldFormat.bcd,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: valid ? CityUnionCodec.formatTimeDigits(digits) : digits,
-      error: valid ? null : '时间非法',
-    );
-  }
 }

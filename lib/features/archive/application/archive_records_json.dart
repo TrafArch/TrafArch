@@ -5,6 +5,7 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../data/app_database.dart';
+import '../data/tu_reader_backup.dart';
 import '../domain/archive_context.dart';
 import '../domain/archive_export_options.dart';
 import '../domain/captured_cycle_money.dart';
@@ -15,6 +16,7 @@ import '../../trips/local_card_trip_presenter.dart';
 import 'archive_history.dart';
 import 'cu_archive_projection.dart';
 import 'suica_archive_projection.dart';
+import 'tu_reader_location.dart';
 
 /// A field-limited document contains no hidden restore payload or identifiers.
 class ArchiveRecordsDocument {
@@ -141,6 +143,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
   for (final history in histories) {
     final card = history.card;
     if (card == null) continue;
+    final wallets = <(TuReaderWalletKey, String?, Map<String, dynamic>)>[];
+    void witness(String aid, int sfi, Object? raw, Map<String, dynamic> row) {
+      if (history.importedRecords.isEmpty) return;
+      final hex = tuReaderHex(raw);
+      if (hex != null) {
+        wallets.add(((aid, sfi, hex), tuReaderDay(row['time']), row));
+      }
+    }
+
     final transactions = <ArchiveHistoryRecord, List<_TransactionRow>>{
       for (final record in history.records)
         if (record.kind == ArchiveRecordKind.transaction)
@@ -152,9 +163,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
     final links = _SavedLinks(transactions.values.expand((rows) => rows));
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
-        result.addAll(
-          transactions[record]!.map((transaction) => transaction.row),
-        );
+        for (final transaction in transactions[record]!) {
+          witness('A000000632010105', 0x18, record.fields['rawHex'], transaction.row);
+          result.add(transaction.row);
+        }
         continue;
       }
       if (record.kind == ArchiveRecordKind.process) {
@@ -165,6 +177,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
         if (recipients != null) {
           for (final recipient in recipients) {
             recipient.addSource('0x1E');
+            witness('A000000632010105', 0x1e, record.fields['rawHex'], recipient.row);
             _copyMissing(recipient.row, _tuRow(card, record), const [
               'entry_time',
               'exit_time',
@@ -180,7 +193,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
           }
           continue;
         }
-        result.add(_tuRow(card, record));
+        final row = _tuRow(card, record);
+        witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
+        result.add(row);
         continue;
       }
       final original = _tuRow(card, record);
@@ -201,13 +216,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
           _text(record.fields['${side}TerminalId']),
           _text(record.fields['rawHex']),
         );
-        // A POS-only display link may cross days. Combining a priced exit
-        // with a wallet debit also requires the same captured instant.
+        // A display link alone does not resolve conflicting monetary evidence.
         final recipients = links.consume(
           record,
           key,
-          fareTime: side == 'exit' && original['amount'] != null
-              ? record.fields['exitTime'] as int
+          exitFare: side == 'exit' && original['amount_raw'] != null
+              ? original
               : null,
         );
         if (recipients == null) {
@@ -266,7 +280,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
       final cny = cnyTransactions.contains(view);
       final amount = view.interpretedAmountFen;
       final mirrored = mirrors.contains(view);
-      result.add({
+      final row = {
         ..._base(card),
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
@@ -289,7 +303,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'currency': cny ? 'CNY' : null,
         'city': view.regionCode,
         'terminal': record.terminalHex,
-      });
+      };
+      witness('A00000000386980701', record.sfi, record.rawHex, row);
+      result.add(row);
     }
     for (final record in history.localCardRecords) {
       if (record.cardType != 'localCardTrips' &&
@@ -361,12 +377,24 @@ List<Map<String, dynamic>> projectArchiveRecords(
     for (final record in projectSuicaArchive(history).records) {
       result.add({..._base(card), ..._suicaRow(record)});
     }
-    // Imported fields remain exactly as captured; a current card label or
-    // observation must not silently fill a field omitted by the export owner.
-    for (final row in history.importedRecords) {
+    // TU-Reader stores the name on the card. Field-only JSON retains its
+    // original omissions, including intentionally omitted identifying fields.
+    final matches = pairTuReaderWalletRows(wallets, history.importedRecords);
+    for (final (index, row) in history.importedRecords.indexed) {
+      if (matches[index] case final native?) {
+        _copyMissing(native, row, const ['station', 'station_code', 'line', 'line_code', 'city']);
+        continue;
+      }
+      final fromTuReader = tuReaderOriginals(row).isNotEmpty;
       result.add({
+        if (fromTuReader) 'card_name': card.displayName,
         for (final field in ArchiveExportField.values)
           if (row.containsKey(field.key)) field.key: row[field.key],
+        if (fromTuReader)
+          'amount': switch (row['tu_reader_amount_fen']) {
+            final int fen when row['currency'] == 'CNY' => _decimal(fen, 2),
+            _ => null,
+          },
       });
     }
   }
@@ -501,12 +529,19 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   var exitTime = isRecharge || staleRailExit
       ? null
       : _time(fields, 'exitTime', record.context);
-  if (record.kind == ArchiveRecordKind.bus &&
+  if ((record.kind == ArchiveRecordKind.bus ||
+          record.kind == ArchiveRecordKind.rail) &&
       entryTime != null &&
-      exitTime != null &&
-      entryTime.basis != exitTime.basis) {
-    entryTime = _withRecordedOffset(entryTime, fields, 'entryTime');
-    exitTime = _withRecordedOffset(exitTime, fields, 'exitTime');
+      exitTime != null) {
+    final start = _withRecordedOffset(entryTime, fields, 'entryTime');
+    final end = _withRecordedOffset(exitTime, fields, 'exitTime');
+    // Two local clocks can span a DST change. Keep the pair comparable
+    // when only one of their conversion offsets can be verified.
+    if (entryTime.basis != exitTime.basis ||
+        (start != entryTime && end != exitTime)) {
+      entryTime = start;
+      exitTime = end;
+    }
   }
   final bool? debit = switch (record.kind) {
     ArchiveRecordKind.transaction =>
@@ -658,7 +693,7 @@ final _civilIso = RegExp(
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
 );
 
-// For mixed clocks, retain the original civil display and its unverified basis.
+// Retain the original civil display and its unverified basis.
 // Only publish a conversion offset if the capture itself verifies it.
 _ExportTime _withRecordedOffset(
   _ExportTime clock,
@@ -824,8 +859,13 @@ class _TransactionRow {
   final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
-  bool matchesFareTime(int epoch) =>
-      row['time'] != null && record.fields['time'] == epoch;
+  bool matchesExitFare(int epoch, Map<String, dynamic> fare) =>
+      row['time'] != null &&
+      record.fields['time'] == epoch &&
+      row['amount_raw'] == fare['amount_raw'] &&
+      row['amount'] == fare['amount'] &&
+      row['currency'] == fare['currency'] &&
+      row['amount_unit'] == fare['amount_unit'];
   final linked = <String>{};
   void addSource(String file) {
     linked.add(file);
@@ -903,19 +943,16 @@ class _SavedLinks {
     final wallet = candidates.singleOrNull;
     return partialRead &&
         wallet != null &&
-        wallet.matchesFareTime(record.fields['exitTime'] as int) &&
+        wallet.matchesExitFare(record.fields['exitTime'] as int, application) &&
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
-        wallet.record.context.applicationId == record.context.applicationId &&
-        wallet.row['amount'] == amount &&
-        wallet.row['currency'] == application['currency'] &&
-        wallet.row['amount_unit'] == application['amount_unit'];
+        wallet.record.context.applicationId == record.context.applicationId;
   }
 
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
-    int? fareTime,
+    Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
     final batches = record.sources.map((source) => source.batchId).toSet();
@@ -924,9 +961,14 @@ class _SavedLinks {
     for (final batch in batches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
-      final index = fareTime == null
+      final index = exitFare == null
           ? 0
-          : queue.indexWhere((row) => row.matchesFareTime(fareTime));
+          : queue.indexWhere(
+              (row) => row.matchesExitFare(
+                record.fields['exitTime'] as int,
+                exitFare,
+              ),
+            );
       if (index < 0) return null;
       matches.add((queue, index));
     }

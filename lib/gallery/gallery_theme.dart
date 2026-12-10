@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'gallery_chart_palette.dart';
 import 'gallery_color_engine.dart';
 import 'gallery_color_space.dart';
-import 'gallery_data.dart';
 import 'gallery_design.dart';
 import 'gallery_motion.dart';
 
@@ -157,16 +156,6 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get tripBadgeBus =>
       dark ? const Color(0xffbcc8f0) : const Color(0xff101d50);
   Color get tripBadgeOnBus => dark ? const Color(0xff102c4d) : Colors.white;
-
-  /// Keep scene callers compatible; runtime design data is independent of
-  /// fixtures. [monetSeed] is derived from the Android system palette; when it
-  /// is null the supplied preset provides the tokens.
-  static GalleryTokens from(
-    GalleryData data,
-    bool dark,
-    String palette, {
-    Color? monetSeed,
-  }) => forPalette(palette, dark: dark, monetSeed: monetSeed);
 
   static GalleryTokens forPalette(
     String palette, {

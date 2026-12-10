@@ -101,12 +101,13 @@ extension _GalleryOctopusPrompt on _GalleryAppState {
 }
 
 class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
-  _GalleryLiveRead(this.app, this.navigation, this.chooseOctopusFormat) {
-    final result = app.lastResult;
-    if (app.hasCompletedRead && result != null) {
-      lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-      _lastCardStamp = _readStamp(app);
-    }
+  _GalleryLiveRead(
+    this.app,
+    this.navigation,
+    this.chooseOctopusFormat,
+    this._now,
+  ) {
+    refreshCalendarDay();
     navigation.attachLive(this);
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
@@ -117,6 +118,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final AppDependencies app;
   final GalleryController navigation;
   final OctopusFormatPrompt chooseOctopusFormat;
+  final DateTime Function() _now;
+  DateTime? _today;
+  Timer? _midnight;
+
+  void refreshCalendarDay() {
+    final now = _now().toLocal();
+    final day = galleryCalendarDay(now);
+    final changed = _today != day;
+    _today = day;
+    _midnight?.cancel();
+    final next = DateTime(now.year, now.month, now.day + 1);
+    _midnight = Timer(next.difference(now), refreshCalendarDay);
+    if (changed) notifyListeners();
+  }
+
+  String tripDayLabel(DateTime day) => galleryTripDateLabel(day, _today!);
+
   StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
   StreamSubscription<List<_LiveArchiveCard>>? _detailSubscription;
@@ -151,13 +169,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   List<_LiveArchiveCard>? _syncedArchive;
   List<GalleryCard>? _syncedCards;
   bool _syncedFresh = false;
-  String? _lastCardStamp;
   bool _freshCurrent = false;
   String? _archiveIssue;
   GalleryCard? _placeholder;
-  _LiveCardSummary? lastCard;
   ExpertReadTab expertTab = ExpertReadTab.information;
-  int manualSaveRequest = 0;
   Object? _attempt;
   String? _attemptStartedWith;
   bool _closing = false;
@@ -275,7 +290,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   /// the read stage through [_syncController], which returns [_current]
   /// unchanged while [busy], so the prompt repaints without a card reprojection.
   int? get readProgress => app.readProgress;
-  bool get hasCurrent => _current != null && !app.nfcReleaseFailed;
   bool get hasFreshCurrent =>
       _freshCurrent && _current != null && !app.nfcReleaseFailed;
   bool get _hasCompletedCurrentRead =>
@@ -296,14 +310,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       _error = _adapterInterruption;
     }
     _restoreRoutes();
-    final result = app.lastResult;
-    if (app.hasCompletedRead && result != null) {
-      final stamp = _readStamp(app);
-      if (stamp != _lastCardStamp) {
-        lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-        _lastCardStamp = stamp;
-      }
-    }
     _syncController();
     notifyListeners();
   }
@@ -644,6 +650,16 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       navigation.monet = app.monetEnabled;
       changed = true;
     }
+    final settings = app.settings;
+    final palette = GalleryThemeSpec.byId(settings.manualPalette).id;
+    if (navigation.themeMode != settings.themeMode ||
+        navigation.palette != palette ||
+        navigation.docked != settings.dockedNavigation) {
+      navigation.themeMode = settings.themeMode;
+      navigation.palette = palette;
+      navigation.docked = settings.dockedNavigation;
+      changed = true;
+    }
     final readState = error != null
         ? GalleryReadState.failed
         : busy
@@ -657,11 +673,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
     if (!changed && !publish) return;
     navigation.notifyListeners();
-  }
-
-  void requestSave() {
-    manualSaveRequest++;
-    notifyListeners();
   }
 
   String? get error {
@@ -678,23 +689,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     return _error;
   }
 
-  GalleryReadState get state => busy
-      ? GalleryReadState.reading
-      : error != null
-      ? GalleryReadState.failed
-      : hasCurrent
-      ? GalleryReadState.success
-      : GalleryReadState.unread;
-
   void _navigationChanged() {
     _watchArchives();
     if (!identical(_detail, _syncedDetail) ||
         !identical(_walletCards, _syncedWallet)) {
       _syncController();
     }
-    // The initial home projection can notify before the checkpoint is applied.
+    // The initial home projection is passive. Opening another page or an
+    // overlay while startup is pending is already a navigation choice.
+    if (!app.recoveryReady &&
+        (navigation.page != GalleryPage.home || navigation.overlay != null)) {
+      app.claimStartupNavigation();
+    }
     if (!app.pendingRecoveryNavigation) {
-      app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
+      app.recoveryFilters['gallery:trips'] = [
+        navigation.source,
+        navigation.mode,
+      ];
       app.recoveryTab = switch (navigation.mainPage) {
         GalleryPage.trips => 1,
         GalleryPage.cards => 2,
@@ -797,11 +808,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _fromCompletedRead() {
     final result = app.lastResult;
     if (result == null) return _current;
-    final summary = lastCard = _LiveCardSummary.fromRead(
+    final summary = _LiveCardSummary.fromRead(
       app,
       readAt: result.timestamp,
     );
-    _lastCardStamp = _readStamp(app);
     final fingerprint =
         app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint;
     final saved = _archive
@@ -1058,6 +1068,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       for (final a in evidence)
         if (a.confirmed) a.appId,
     }.toList();
+    final identity = capture.pending?.identity;
+    final capturedType =
+        identity?.cardType ?? tuReaderText(summary['cardType']);
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -1083,8 +1096,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
                     ? formatJpyAmount(balanceFen)
                     : '${currency ?? ''} ${(balanceFen / 100).toStringAsFixed(2)}')),
       currencyCode: countWallet ? null : currency ?? saved?.card.currencyCode,
-      city: saved?.card.city ?? '未知',
-      type: saved?.card.type ?? '交通卡',
+      city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
+      type:
+          saved?.card.type ??
+          (capturedType == null ? '交通卡' : cardTypeLabel(capturedType)),
       valid: expiryDate != null
           ? expertDate(expiryDate)
           : saved?.card.valid ?? '未知',
@@ -1093,18 +1108,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       applications: applications.isEmpty && !isFelica
           ? saved?.card.applications ?? const []
           : applications,
-    );
-    lastCard = _LiveCardSummary(
-      name: card.name,
-      balance: card.rawBalance,
-      readAt: readAt,
-      cardNumber: cardNumber,
-      city: card.city,
-      type: card.type,
-      currencyCode: currency,
-      fingerprint: fingerprint,
-      applications: card.applications,
-      valid: card.valid,
     );
     return _LiveReadCard(
       card: card,
@@ -1166,7 +1169,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    if (origin.overlay == GalleryOverlay.save) navigation.back();
+    if (origin.overlay == GalleryOverlay.save &&
+        result != ArchiveSaveResult.failed) {
+      navigation.back();
+    }
     _syncController(publish: true);
     notifyListeners();
     return (message: message, succeeded: result.succeeded);
@@ -1229,6 +1235,18 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   @override
   Future<void> setMonet(bool value) => app.setMonetEnabled(value);
 
+  @override
+  Future<void> setThemeMode(ThemeMode value) =>
+      app.settings.setThemeMode(value);
+
+  @override
+  Future<void> setManualPalette(String value) =>
+      app.settings.setManualPalette(value);
+
+  @override
+  Future<void> setDockedNavigation(bool value) =>
+      app.settings.setDockedNavigation(value);
+
   Future<bool> openQr() async {
     if (_disposed || openingQr || app.qrAcquiring) return true;
     openingQr = true;
@@ -1281,9 +1299,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       );
       if (_disposed || !identical(_attempt, attempt)) return;
       final result = app.lastResult;
-      if (app.hasCompletedRead && result != null) {
-        lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-      } else if (app.scan.failedForNfcAdapter) {
+      if (app.hasCompletedRead && result != null) return;
+      if (app.scan.failedForNfcAdapter) {
         _error = _adapterInterruption;
       } else if (app.error != null) {
         _error = '读取未完成，请重新贴卡。';
@@ -1318,6 +1335,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   @override
   void dispose() {
     _disposed = true;
+    _midnight?.cancel();
     unawaited(_walletSubscription?.cancel());
     unawaited(_detailSubscription?.cancel());
     unawaited(_archiveSubscription?.cancel());
@@ -1636,7 +1654,8 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
+      builder: (context, result) =>
+          widget.builder(result.data ?? _placeholder!),
     );
   }
 }
@@ -2201,48 +2220,23 @@ void _appendImportedRecords(
   List<GalleryRecord> records,
   ArchiveHistoryResult history,
 ) {
-  final native = <(String, int, String), List<int>>{};
-  for (final (index, row) in records.indexed) {
-    final keys =
-        (row['walletRecordKeys'] as Set<(String, int, String)>?) ?? const {};
-    for (final key in keys) {
-      (native[key] ??= []).add(index);
-    }
-  }
-  final importedKeys = <(String, int, String), int>{};
-  final candidates = <(int, GalleryRecord, (String, int, String)?)>[];
-  for (final (sourceIndex, row) in history.importedRecords.indexed) {
-    final originals = tuReaderOriginals(row);
-    if (originals.isEmpty) {
+  final matches = pairTuReaderWalletRows([
+    for (final (index, row) in records.indexed)
+      for (final key in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
+          const <TuReaderWalletKey>{})
+        (key, row['isoDate'] as String?, index),
+  ], history.importedRecords);
+  for (final (sourceIndex, imported) in history.importedRecords.indexed) {
+    if (tuReaderOriginals(imported).isEmpty) {
       if (history.card?.cardType == CardTypes.importedJson &&
-          !row.containsKey('tu_reader_originals')) {
-        records.add(_fieldJsonGalleryRecord(row));
+          !imported.containsKey('tu_reader_originals')) {
+        records.add(_fieldJsonGalleryRecord(imported));
       }
       continue;
     }
-    final keys = {
-      for (final source in originals)
-        if ((
-              tuReaderHex(source['selectedAid']),
-              tuReaderSfi(source['sfi']),
-              tuReaderHex(source['hex']),
-            )
-            case (final String aid, final int sfi, final String hex))
-          (aid, sfi, hex),
-    };
-    final key = keys.singleOrNull;
-    if (key != null) {
-      importedKeys.update(key, (count) => count + 1, ifAbsent: () => 1);
-    }
-    candidates.add((sourceIndex, _tuReaderGalleryRecord(row), key));
-  }
-  for (final (sourceIndex, row, key) in candidates) {
-    final index = key != null && importedKeys[key] == 1
-        ? native[key]?.singleOrNull
-        : null;
-    if (index == null ||
-        records[index]['isoDate'] != row['isoDate'] ||
-        row['isoDate'] == null) {
+    final row = _tuReaderGalleryRecord(imported);
+    final index = matches[sourceIndex];
+    if (index == null) {
       records.add(row);
       continue;
     }

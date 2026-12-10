@@ -8,17 +8,13 @@ import 'package:uuid/uuid.dart';
 import 'app_info.dart';
 import '../features/updates/update_service.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
-import '../features/transit_analysis/cu_transaction_analysis.dart';
 import '../features/transit_analysis/tft_terminal_analysis.dart';
 import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
 import '../protocols/transit/card_parser.dart';
 import '../features/reference_data/data/tunion_knowledge_base.dart';
-import '../features/reference_data/domain/city_union_knowledge_base.dart';
 import '../platform/storage/settings_store.dart';
 import '../platform/browser/feedback_browser.dart';
-import '../features/reference_data/domain/station_codes.dart';
-import '../features/reference_data/data/tunion_bus_location.dart';
 import '../protocols/felica/felica.dart';
 import '../platform/storage/app_logger.dart';
 import '../platform/storage/log_exporter.dart';
@@ -26,7 +22,6 @@ import '../platform/nfc/felica_channel.dart';
 import '../platform/nfc/nfc_models.dart';
 import '../platform/nfc/nfc_service.dart';
 import '../protocols/transit/city_union/city_union_models.dart';
-import '../protocols/transit/local/cards/shanghai_transit_union_models.dart';
 import '../protocols/transit/local/local_card_models.dart';
 import '../protocols/transit/multiapp/application_evidence.dart';
 import '../protocols/transit/qr/jt_t1179_qr_parser.dart';
@@ -57,7 +52,6 @@ import '../features/archive/domain/card_session_snapshot.dart';
 import '../features/scan/application/card_diagnostic_capture.dart';
 import '../platform/memory/memory_platform.dart';
 import '../features/trips/suica_trip_presenter.dart';
-import '../features/reference_data/data/suica_station_repository.dart';
 import '../features/octopus/octopus_balance_controller.dart';
 import '../platform/nfc/octopus_channel.dart';
 import '../protocols/octopus/octopus_balance_reader.dart';
@@ -133,22 +127,25 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
-      if (!recoveryReady) _scanStartedDuringStartup = true;
       _octopusView = null;
       _octopusResult = null;
       _octopusFormat = null;
       _octopusAttempted = false;
       octopus.clearResult();
-      _discardRecoveryFile();
+      if (recoveryReady) _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
       _deferredCaptureId = null;
-      recoveredCapture = null;
       _completedCapture = null;
-      recoveryNotice = null;
       archive.clearSession();
     };
     scan.onTagDiscovered = (tag) {
+      if (!recoveryReady) {
+        _tagDiscoveredDuringStartup = true;
+        _discardRecoveryFile();
+      }
+      recoveredCapture = null;
+      recoveryNotice = null;
       if (!tag.isoDepConnected || _archiveIndexPreparation != null) return;
       // Prepare an existing archive during radio I/O. Reading a card does
       // not depend on this optimisation succeeding; the lookup can retry.
@@ -218,9 +215,9 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
-  // A request owns navigation immediately; only a started reader supersedes the capture.
-  bool _scanRequestedDuringStartup = false;
-  bool _scanStartedDuringStartup = false;
+  // A request owns navigation immediately; only discovering a new tag supersedes the capture.
+  bool _startupNavigationClaimed = false;
+  bool _tagDiscoveredDuringStartup = false;
   bool _preparingRecovery = false;
   Future<bool>? _killPreparation;
   int recoveryTab = 0;
@@ -325,6 +322,18 @@ class AppDependencies extends OwnedNotifier {
     notifyListeners();
   }();
 
+  /// A route the user has chosen takes precedence over a pending startup route.
+  void claimStartupNavigation() {
+    if (recoveryReady) return;
+    _startupNavigationClaimed = true;
+    if (!pendingRecoveryNavigation) return;
+    pendingRecoveryNavigation = false;
+    pendingRecoveryRoute = null;
+    recoveryRoute = null;
+    recoveryTab = 0;
+    recoveryFilters.clear();
+  }
+
   Future<void> _restoreRecovery() async {
     try {
       final text = await _withRecoveryStore(() async {
@@ -334,13 +343,12 @@ class AppDependencies extends OwnedNotifier {
       });
       if (text == null || disposed) return;
       final state = RecoveryState.decode(text);
-      if (state.qrBytes case final bytes?
-          when _qrContentRevision == 0) {
-        qr.parseQrBytes(bytes, recordDiagnostics: false);
+      if (state.qrBytes case final bytes? when _qrContentRevision == 0) {
+        qr.restoreQrBytes(bytes, state.qrCapturedAt);
       }
-      if (_scanStartedDuringStartup) return;
+      if (_tagDiscoveredDuringStartup) return;
       recoveredCapture = state.capture;
-      if (!_scanRequestedDuringStartup) {
+      if (!_startupNavigationClaimed) {
         recoveryTab = state.tab;
         recoveryRoute = state.route;
         pendingRecoveryRoute = state.route;
@@ -350,7 +358,7 @@ class AppDependencies extends OwnedNotifier {
       scan.autoScanConsumed = true;
       recoveryNotice = state.capture?.interrupted == true
           ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
-          : _scanRequestedDuringStartup
+          : _startupNavigationClaimed
           ? null
           : '已恢复上次页面与读取结果。';
     } on MissingPluginException {
@@ -359,7 +367,7 @@ class AppDependencies extends OwnedNotifier {
       try {
         await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
-      if (!disposed && !_scanStartedDuringStartup) {
+      if (!disposed && !_tagDiscoveredDuringStartup) {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
     }
@@ -461,6 +469,7 @@ class AppDependencies extends OwnedNotifier {
         route: recoveryRoute,
         capture: capture,
         qrBytes: qr.qrRaw,
+        qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
       await Future.wait([
@@ -707,38 +716,23 @@ class AppDependencies extends OwnedNotifier {
     return currentOctopusResult == null ? '再次读取可读取八达通港币余额。' : null;
   }
 
-  bool get parsing => scan.parsing;
   int? get readProgress => scan.progress;
-  bool get autoScanConsumed => scan.autoScanConsumed;
   String? get error => scan.error ?? scan.releaseError;
   ParsedCard? get parsedCard => _view?.parsedCard;
   CardProviderInfo? get cardProviders => _view?.cardProviders;
   List<ApplicationEvidence> get applications => _view?.applications ?? const [];
-  ShanghaiTransitUnionResult? get shanghaiTransitUnion =>
-      _view?.shanghaiTransitUnion;
   ReadResult? get localReadResult => _view?.localReadResult;
   FelicaScanResult? get felicaResult => _view?.felicaResult;
   List<SuicaTripPresentation> get suicaTrips => _view?.suicaTrips ?? const [];
-  SuicaStationRepository? get suicaStations =>
-      _view?.knowledge.suicaStations ?? references.knowledge?.suicaStations;
   TUnionCardInfo? get cardInfo => _view?.cardInfo;
   List<TUnionTransaction> get transactions => _view?.transactions ?? const [];
   List<TUnionProcessRecord> get transitProcessRecords =>
       _view?.transitProcessRecords ?? const [];
-  List<TUnionTripRecord> get cycleProcessTrips =>
-      _view?.cycleProcessTrips ?? const [];
   TransitRecord? get railTransitRecord => _view?.railTransitRecord;
   BusTransitRecord? get busTransitRecord => _view?.busTransitRecord;
-  bool get tunionDetected => _view?.tunionDetected ?? false;
   bool get cityUnionDetected => _view?.cityUnionDetected ?? false;
-  bool get dualApplicationDetected => _view?.dualApplicationDetected ?? false;
-  int? get cityUnionBalanceFen => _view?.cityUnionBalanceFen;
   List<CityUnionFileView> get cityUnionFiles =>
       _view?.cityUnionFiles ?? const [];
-  List<CuTransactionView> get cityUnionTransactions =>
-      _view?.cityUnionTransactions ?? const [];
-  CjT331PublicInfo? get cityUnionPublicInfo => _view?.cityUnionPublicInfo;
-  CityUnionCardInfo? get cityUnionCard => _view?.cityUnionCard;
   Currency get cardCurrency => _view?.cardCurrency ?? Currency.cny;
   ShanghaiBalanceDisplay get balanceDisplay => ShanghaiBalanceDisplay.forCard(
     includeShanghaiOverdraft: includeShanghaiOverdraft,
@@ -751,12 +745,6 @@ class AppDependencies extends OwnedNotifier {
   bool isRemoteUse(String? code) => _view?.isRemoteUse(code) ?? false;
   CardAnalysisResult? get analysis => _view?.analysis;
   KnowledgeBase? get knowledgeBase => references.knowledge;
-  bool get knowledgeReady => knowledgeBase != null;
-  bool get ready => knowledgeReady;
-  String get knowledgeSummary => knowledgeBase == null
-      ? (references.error ?? '加载中')
-      : 'TU ${knowledgeBase!.tuStations?.stationCount ?? 0} 条 / CU ${knowledgeBase!.cuRepository?.totalEntryCount ?? 0} 条；'
-            '${knowledgeBase!.loadIssues.isEmpty ? '本地数据已加载' : '部分数据不可用'}';
   bool get loggingEnabled => settings.loggingEnabled;
   bool get includeShanghaiOverdraft => settings.includeShanghaiOverdraft;
   bool get exportingLog => diagnostics.exportingLog;
@@ -767,11 +755,6 @@ class AppDependencies extends OwnedNotifier {
       settings.archiveConflictPolicy;
   bool get monetEnabled => settings.monetEnabled;
   bool get hapticEnabled => settings.hapticEnabled;
-  bool get openingFeedbackSurvey => settings.openingFeedbackSurvey;
-  String? get feedbackBrowserError => settings.feedbackBrowserError;
-  String? get feedbackBrowserNotice => settings.feedbackBrowserNotice;
-  void clearFeedbackBrowserNotice() => settings.clearFeedbackBrowserNotice();
-  String? get autoSaveNotice => archive.autoSaveNotice;
   List<String> get apduLog => scan.trace;
   JtT1179QrData? get qrData => qr.qrData;
   List<int>? get qrRaw => qr.qrRaw;
@@ -804,38 +787,8 @@ class AppDependencies extends OwnedNotifier {
 
   String? cityNameOf(String? code) => references.cityNameOf(code);
   String? cuCityNameOf(String? code) => references.cuCityNameOf(code);
-  CardPrefixInfo? cardPrefixOf(String? cardNumber) =>
-      references.cardPrefixOf(cardNumber);
   CardPrefixInfo? cardPrefixByIssuerId(String? issuerId) =>
       references.cardPrefixByIssuerId(issuerId);
-  String? cardKindName(String? hex) => references.cardKindName(hex);
-  StationMatch resolveStationMatch(
-    String? cityCode,
-    String? rawCode, {
-    int? lineValue,
-  }) => references.resolveStationMatch(cityCode, rawCode, lineValue: lineValue);
-  StationMatch resolveCycleStationMatch(
-    String? cityCode,
-    String? field, {
-    String? terminalId,
-    DateTime? time,
-    int? appType,
-  }) => references.resolveCycleStationMatch(
-    cityCode,
-    field,
-    terminalId: terminalId,
-    time: time,
-    appType: appType,
-  );
-  TunionBusLocation resolveBusLocation(
-    String? cityCode,
-    String? field, {
-    TunionBusDecodeContext context = const TunionBusDecodeContext(),
-  }) => references.resolveBusLocation(cityCode, field, context: context);
-  String? resolveStationName(String? cityCode, String? rawCode) =>
-      references.resolveStationName(cityCode, rawCode);
-  String? resolveLineName(String? cityCode, String? rawLineCode) =>
-      references.resolveLineName(cityCode, rawLineCode);
   String? resolveCuStationName(
     String? terminalNumber, {
     String? cityCode,
@@ -854,16 +807,19 @@ class AppDependencies extends OwnedNotifier {
     final parsed = parse();
     // Cold-start restore consumes the existing checkpoint and already gives
     // the newly acquired payload precedence, even if parsing failed.
-    if (recoveryReady) _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw);
+    if (recoveryReady) {
+      _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw, qr.capturedAt);
+    }
     return parsed;
   }
 
   bool parseQrBytes(List<int> bytes) => _parseQr(() => qr.parseQrBytes(bytes));
   bool parseQrText(String input) => _parseQr(() => qr.parseQrText(input));
 
-  static List<int>? decodeQrText(String input) =>
-      QrController.decodeQrText(input);
-  Future<bool> _replaceCheckpointQr(List<int>? bytes) async {
+  Future<bool> _replaceCheckpointQr(
+    List<int>? bytes,
+    DateTime? capturedAt,
+  ) async {
     try {
       await _withRecoveryStore(() async {
         final text = await _memory.readRecovery();
@@ -871,6 +827,11 @@ class AppDependencies extends OwnedNotifier {
         final checkpoint = jsonDecode(text) as Map<String, dynamic>;
         if (bytes == null && checkpoint['qrBytes'] == null) return;
         checkpoint['qrBytes'] = bytes;
+        if (bytes == null || capturedAt == null) {
+          checkpoint.remove('qrCapturedAt');
+        } else {
+          checkpoint['qrCapturedAt'] = capturedAt.toUtc().toIso8601String();
+        }
         await _memory.writeRecovery(jsonEncode(checkpoint));
       });
       return true;
@@ -881,17 +842,18 @@ class AppDependencies extends OwnedNotifier {
 
   Future<bool> clearQr() async {
     final previous = qr.qrRaw;
+    final capturedAt = qr.capturedAt;
     _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
     qr.clearQr();
-    final write = _qrCheckpointSaved = _replaceCheckpointQr(null);
+    final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
     final saved = await write;
     if (!saved &&
         !disposed &&
         revision == _qrContentRevision &&
         previous != null &&
         qr.qrRaw == null) {
-      qr.parseQrBytes(previous, recordDiagnostics: false);
+      qr.restoreQrBytes(previous, capturedAt);
     }
     return saved;
   }
@@ -914,13 +876,9 @@ class AppDependencies extends OwnedNotifier {
       settings.setIncludeShanghaiOverdraft(enabled);
   Future<bool> openFeedbackEmail(String address) =>
       settings.openFeedbackEmail(address);
-  Future<bool> openFeedbackQqGroup(String groupNumber, Uri joinUrl) =>
-      settings.openFeedbackQqGroup(groupNumber, joinUrl);
   Future<void> openWebLink(Uri url) => settings.openWebLink(url);
-  Future<void> openFeedbackSurvey(Uri url) => settings.openFeedbackSurvey(url);
   Future<void> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
-  Future<String> exportCards() => archive.exportCards();
   Future<void> scanOnce({OctopusFormatPrompt? chooseOctopusFormat}) =>
       _scanOnce(chooseOctopusFormat: chooseOctopusFormat);
 
@@ -936,18 +894,7 @@ class AppDependencies extends OwnedNotifier {
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
       return;
     }
-    if (!recoveryReady) {
-      _scanRequestedDuringStartup = true;
-      // Settings and recovery load independently. A restored route may be
-      // waiting for settings even after its checkpoint has already been read.
-      if (pendingRecoveryNavigation) {
-        pendingRecoveryNavigation = false;
-        pendingRecoveryRoute = null;
-        recoveryRoute = null;
-        recoveryTab = 0;
-        recoveryFilters.clear();
-      }
-    }
+    claimStartupNavigation();
     final supersedesRead = _unifiedScanRequest != null || scan.scanning;
     _unifiedScanRequest = request;
     notifyListeners();
@@ -1188,13 +1135,6 @@ class AppDependencies extends OwnedNotifier {
 
   Future<bool> archiveCardExists(String fingerprint) =>
       archive.cardExists(fingerprint);
-
-  void declinePendingSave(String id) {
-    _discardRecoveryFile();
-    archive.decline(id);
-  }
-
-  void clearAutoSaveNotice() => archive.clearNotice();
 
   Future<void> _closeStorage() async {
     await scan.finishPending();

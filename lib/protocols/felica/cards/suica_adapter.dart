@@ -129,7 +129,9 @@ class SuicaAdapter implements FelicaCardAdapter {
           balanceYen = detector.verifiedBalanceYen(block);
           if (balanceYen == null) {
             walletState = FelicaWalletReadState.failed;
-            walletError = '余额超出合理范围，未通过格式校验';
+            walletError = SuicaRecordParser.isBlankHistoryBlock(block)
+                ? '余额块为空，无法确认余额'
+                : '余额超出合理范围，未通过格式校验';
             statuses.add(
               FelicaReadStatus(
                 stage: 'Suica 余额',

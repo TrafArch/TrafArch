@@ -120,13 +120,24 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
         ? const []
         : projection['transactions'] as List;
     final restored = <String, ({CuTransactionView view, Object? original})>{};
+    final seenSlots = <(int, int, String)>{};
     for (var index = 0; index < entries.length; index++) {
       final path = 'cuProjection.transactions[$index]';
       try {
-        restored[path] = (
-          view: _restoreView(entries[index]),
-          original: entries[index],
-        );
+        final view = _restoreView(entries[index]);
+        final record = view.record;
+        final slot = record.recordNumber;
+        // Duplicate copies of a numbered file record in this capture refer
+        // to one physical observation, including for metro and mirror pairing.
+        if (slot != null &&
+            !seenSlots.add((
+              record.sfi,
+              slot,
+              record.rawHex.replaceAll(' ', '').toUpperCase(),
+            ))) {
+          continue;
+        }
+        restored[path] = (view: view, original: entries[index]);
       } on FormatException {
         issues.add('${batch.id}/$path: CU 历史记录不完整，原始快照已保留');
       }
@@ -173,7 +184,7 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final recharge = view.record is CjT331WalletRecharge;
       final raw = view.record.rawHex.replaceAll(' ', '').toUpperCase();
       final identity = jsonEncode(
-        _canonical({
+        canonicalArchiveJson({
           // A legacy debit label, a raw-only capture, and an updated read
           // represent the same credit if the whole wallet row matches.
           'fields': recharge
@@ -438,15 +449,6 @@ String _string(Object? value) {
 }
 
 String? _optionalString(Object? value) => value == null ? null : _string(value);
-
-Object? _canonical(Object? value) {
-  if (value is Map<String, dynamic>) {
-    final keys = value.keys.toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
-  }
-  if (value is List) return value.map(_canonical).toList();
-  return value;
-}
 
 /// Saved decoding is displayed verbatim; raw bytes remain available separately.
 class _CapturedCuRecord implements CityUnionWalletTransaction {

@@ -1,9 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
+import 'dart:ui' as ui show FrameInfo;
 import 'dart:math' as math;
 import 'dart:ui'
-    show ImageFilter, ImageByteFormat, Size, instantiateImageCodec, lerpDouble;
+    show
+        ImageDescriptor,
+        ImmutableBuffer,
+        ImageFilter,
+        ImageByteFormat,
+        Size,
+        lerpDouble;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +50,8 @@ import '../features/archive/presentation/archive_transfer_dialogs.dart';
 import '../features/expert/expert_formatters.dart';
 import '../features/home/presentation/result_labels.dart';
 import '../features/qr/presentation/jt_t1179_qr_display.dart';
+import '../features/qr/presentation/qr_validity_view.dart';
+import '../protocols/transit/qr/jt_t1179_qr_parser.dart';
 import '../features/qr/presentation/qr_acquire.dart';
 import '../features/recovery/recovery_state.dart';
 import '../features/reference_data/data/city_union_lookup_rules.dart';
@@ -135,6 +144,7 @@ class GalleryApp extends StatefulWidget {
     this.controller,
     this.liveApp,
     this.claimStartupUpdatePrompt,
+    this.now = DateTime.now,
     this.openWebLink,
     this.openEmail,
     this.preferences,
@@ -143,6 +153,7 @@ class GalleryApp extends StatefulWidget {
   }) : assert(liveApp == null || controller == null);
   final GalleryController? controller;
   final AppDependencies? liveApp;
+  final DateTime Function() now;
   final bool Function()? claimStartupUpdatePrompt;
   final Future<void> Function(Uri)? openWebLink;
   final Future<bool> Function(String)? openEmail;
@@ -220,12 +231,22 @@ class _GalleryAppState extends State<GalleryApp> {
     _railLineCatalog = widget.railLineCatalog == null
         ? GalleryRailLineCatalog.load(rootBundle)
         : Future.value(widget.railLineCatalog);
-    _systemColorLifecycle = AppLifecycleListener(onResume: _refreshSystemMonet);
+    _systemColorLifecycle = AppLifecycleListener(
+      onResume: () {
+        _liveRead?.refreshCalendarDay();
+        unawaited(_refreshSystemMonet());
+      },
+    );
     unawaited(_refreshSystemMonet());
     _preferences = widget.preferences ?? GalleryPreferences();
     if (widget.liveApp case final app?) {
       final controller = _owned = GalleryController(GalleryData.live());
-      _liveRead = _GalleryLiveRead(app, controller, _chooseOctopusFormat);
+      _liveRead = _GalleryLiveRead(
+        app,
+        controller,
+        _chooseOctopusFormat,
+        widget.now,
+      );
       _ready = Future.value(controller);
       return;
     }
@@ -414,6 +435,7 @@ class _GalleryView extends StatefulWidget {
     required this.controller,
     required this.entry,
     required this.preferences,
+    required this.navigationRevision,
     required this.anchors,
     required this.loadKnowledge,
     this.visible = true,
@@ -423,6 +445,7 @@ class _GalleryView extends StatefulWidget {
   final GalleryController controller;
   final GalleryRouteEntry entry;
   final GalleryPreferences preferences;
+  final (int, int) Function() navigationRevision;
   final _GalleryAnchorRegistry anchors;
   final Future<GalleryKnowledgeIndex> Function() loadKnowledge;
   final bool visible;
@@ -460,6 +483,17 @@ class _GalleryViewState extends State<_GalleryView>
     orElse: () => c.current,
   );
   GalleryPreferences get _preferences => widget.preferences;
+  GalleryPage? _faceReadPage;
+  var _faceReadAttempts = Expando<int>();
+
+  void _restorePageFace(GalleryCard card, GalleryPage page) {
+    if (page == _faceReadPage) {
+      unawaited(
+        _preferences.restoreFaceImage(card, attempts: _faceReadAttempts),
+      );
+    }
+  }
+
   PageStorageBucket _bucket = PageStorageBucket();
   int _generation = -1;
   final _menuRoot = GlobalKey();
@@ -530,39 +564,31 @@ class _GalleryViewState extends State<_GalleryView>
       _faceImageError = null;
     });
     try {
-      final path = await pickQrImageFromGallery();
+      const maxBytes = 20 * 1024 * 1024;
+      final path = await pickQrImageFromGallery(maxBytes: maxBytes);
       if (path == null || !active()) return;
       final file = File(path);
-      if (await file.length() > 20 * 1024 * 1024) {
-        if (active()) setState(() => _faceImageError = '图片过大，请选择小于 20 MB 的图片');
+      if (await file.length() > maxBytes) {
+        if (active()) {
+          setState(() => _faceImageError = '图片过大，请选择不超过 20 MiB 的图片');
+        }
         return;
       }
-      final codec = await instantiateImageCodec(
-        await file.readAsBytes(),
-        targetWidth: 1200,
-        allowUpscaling: false,
-      );
+      final frame = await _decodeFaceImage(file);
       try {
-        final frame = await codec.getNextFrame();
-        try {
-          final data = await frame.image.toByteData(
-            format: ImageByteFormat.png,
+        final data = await frame.image.toByteData(format: ImageByteFormat.png);
+        if (data != null && active()) {
+          // The native picker clears its previous cache on each selection.
+          // The bytes stay in a crop session until the sheet's 完成 commits
+          // them (spec 2.4 §8.2).
+          c.beginFaceCrop(
+            card.id,
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
           );
-          if (data != null && active()) {
-            // The native picker clears its previous cache on each selection.
-            // The bytes stay in a crop session until the sheet's 完成 commits
-            // them (spec 2.4 §8.2).
-            c.beginFaceCrop(
-              card.id,
-              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-              Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
-            );
-          }
-        } finally {
-          frame.image.dispose();
         }
       } finally {
-        codec.dispose();
+        frame.image.dispose();
       }
     } on MissingPluginException {
       if (active()) {
@@ -570,11 +596,48 @@ class _GalleryViewState extends State<_GalleryView>
       }
     } on TimeoutException {
       if (active()) setState(() => _faceImageError = '相册选择超时，请重试');
+    } on PlatformException catch (error) {
+      if (active()) {
+        setState(
+          () => _faceImageError = error.code == 'IMAGE_TOO_LARGE'
+              ? '图片过大，请选择不超过 20 MiB 的图片'
+              : '无法读取所选图片，请选择其他图片重试',
+        );
+      }
     } catch (_) {
       if (active()) setState(() => _faceImageError = '无法读取所选图片，请选择其他图片重试');
     } finally {
       if (replacingInEditor) c.removeListener(observeEditor);
       if (mounted) setState(() => _pickingFaceImage = false);
+    }
+  }
+
+  Future<ui.FrameInfo> _decodeFaceImage(File file) async {
+    final buffer = await ImmutableBuffer.fromUint8List(
+      await file.readAsBytes(),
+    );
+    try {
+      final descriptor = await ImageDescriptor.encoded(buffer);
+      try {
+        const longestEdge = 1200;
+        final scale = math.min(
+          1.0,
+          longestEdge / math.max(descriptor.width, descriptor.height),
+        );
+        final codec = await descriptor.instantiateCodec(
+          targetWidth: math.max(1, (descriptor.width * scale).round()),
+          targetHeight: math.max(1, (descriptor.height * scale).round()),
+        );
+        try {
+          return await codec.getNextFrame();
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
     }
   }
 
@@ -702,16 +765,21 @@ class _GalleryViewState extends State<_GalleryView>
     reduceMotion: _reduceMotion,
   );
 
-  Widget _expandArrow(bool open, {double size = 18}) => AnimatedRotation(
+  Widget _expandArrow(bool open) => AnimatedRotation(
     turns: open ? .5 : 0,
     duration: GalleryMotion.duration(context, GalleryMotion.arrow),
     curve: GalleryMotion.standard,
-    child: Icon(Icons.keyboard_arrow_down_rounded, size: size),
+    child: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
   );
 
   @override
   Widget build(BuildContext context) {
     final tokens = t;
+    final page = widget.visible ? _viewPage : null;
+    if (page != _faceReadPage) {
+      _faceReadPage = page;
+      _faceReadAttempts = Expando<int>();
+    }
     // A covered route can be painted again during predictive back before the
     // controller marks it visible. Keep its cached layout on the current theme.
     if (!widget.visible &&
@@ -737,7 +805,7 @@ class _GalleryViewState extends State<_GalleryView>
             _viewPage == GalleryPage.detail)) {
       final card = _selectedCard;
       if (card.id == _entry.cardId) {
-        unawaited(_preferences.restoreFaceImage(card));
+        _restorePageFace(card, _viewPage);
       }
     }
     if (_entry.overlay != null) {
@@ -906,7 +974,6 @@ class _GalleryViewState extends State<_GalleryView>
   Widget _list(
     List<Widget> children, {
     String? id,
-    double? bottom,
     String? positionId,
     Widget? leadingSliver,
   }) {
@@ -917,10 +984,9 @@ class _GalleryViewState extends State<_GalleryView>
       16,
       6,
       16,
-      bottom ??
-          (_isMain
-              ? _navLayout.listBottom
-              : 30 + MediaQuery.paddingOf(context).bottom),
+      _isMain
+          ? _navLayout.listBottom
+          : 30 + MediaQuery.paddingOf(context).bottom,
     );
     if (positionId != null) {
       return _GalleryTabbedList(

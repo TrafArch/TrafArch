@@ -14,17 +14,15 @@ import 'package:transit_card_analyzer/features/archive/presentation/archive_trip
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
+
+import 'support/live_journey_events.dart';
 
 // Captured transaction and cycle windows from
 // transit_card_log_20261030_181503.txt; SW bytes are omitted. Public identity,
@@ -117,7 +115,7 @@ void main() {
       9209,
       9208,
     ]);
-    final events = _liveEvents(view, reference);
+    final events = liveJourneyEvents(view, reference);
     final adjustment = events.singleWhere((event) => event.sequence == 9215);
     final exit = events.singleWhere((event) => event.sequence == 9216);
     expect(adjustment.role, JourneyEventRole.fareAdjustment);
@@ -185,7 +183,7 @@ void main() {
 
   test('SIMULATED EC07补票类型走同一实时配对路径而不被改为普通进站', () async {
     final view = await _view(reference, ecAdjustment: true);
-    final events = _liveEvents(view, reference);
+    final events = liveJourneyEvents(view, reference);
     expect(view.cycleProcessTrips[2].typeCode, 7);
     expect(
       events.singleWhere((event) => event.sequence == 9215).role,
@@ -280,44 +278,6 @@ Future<ScanPresentation> _view(
   expect(card, isNotNull);
   expect(card!.info.balanceFen, 1500);
   return ScanPresentation(TransitReadOutcome(card), reference.knowledge!);
-}
-
-List<JourneyEvent<TripEntryInfo>> _liveEvents(
-  ScanPresentation view,
-  ReferenceDataController reference,
-) {
-  final rails = [for (final r in view.transitProcessRecords) ?r.railTransit];
-  final buses = [for (final r in view.transitProcessRecords) ?r.busTransit];
-  final stream = buildTripStream(
-    trips: view.analysis!.trips,
-    rails: rails,
-    buses: buses,
-    processTrips: view.cycleProcessTrips,
-  );
-  final evidence = buildLiveJourneyEvidence(
-    stream: stream,
-    processRecords: view.transitProcessRecords,
-    rails: rails,
-    buses: buses,
-  );
-  final display = TripPresentationContext(
-    currency: view.cardCurrency,
-    cityNameOf: reference.cityNameOf,
-    resolveStationMatch: reference.resolveStationMatch,
-    resolveCycleStationMatch: reference.resolveCycleStationMatch,
-    resolveLineName: reference.resolveLineName,
-    resolveBusLocation: reference.resolveBusLocation,
-  );
-  return [
-    for (final entry in stream)
-      describeJourneyEvent(
-        entry,
-        display,
-        describeTripEntry(entry, display, remote: false),
-        applicationRecordId: evidence[entry]?.applicationRecordId,
-        processPositions: evidence[entry]?.processPositions ?? const {},
-      ),
-  ];
 }
 
 Future<

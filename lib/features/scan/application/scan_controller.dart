@@ -1,12 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../../platform/nfc/felica_channel.dart';
 import '../../../platform/nfc/nfc_models.dart';
 import '../../../platform/nfc/nfc_service.dart';
+import '../../../platform/nfc/nfc_session_id.dart';
 import '../../../platform/nfc/transport_failure_mapper.dart';
+import '../../../protocols/felica/felica.dart' show FelicaReadState;
 import '../../../protocols/transport/transport_failure.dart';
 import '../domain/card_read_outcome.dart';
 import '../domain/captured_frame.dart';
@@ -85,7 +86,7 @@ class ScanController extends OwnedNotifier {
 
   Future<void> scanOnce() async {
     if (disposed || scanning) return;
-    final id = const Uuid().v4();
+    final id = nextNfcSessionId();
     final recording = _ScanRecording(diagnostics?.startSession(id));
     recording.started = recording.sink?.recording == true;
     _recordings[id] = recording;
@@ -253,6 +254,22 @@ class ScanController extends OwnedNotifier {
           'frames': recording.frameCount,
         },
       );
+      if (result case FelicaReadOutcome(:final card)
+          when card.idm == null && card.state == FelicaReadState.malformed) {
+        final status = card.statuses.firstWhere(
+          (s) => s.state == FelicaReadState.malformed,
+        );
+        error = '${status.stage}：${status.message}';
+        _errorCode = 'FELICA_MALFORMED';
+        recording.result = DiagnosticOutcome.failed;
+        recording.sink?.event(
+          'scan_error',
+          level: DiagnosticSeverity.error,
+          data: {'errorCode': _errorCode, 'error': error},
+        );
+        phase = ScanPhase.failed;
+        return;
+      }
       if (_terminalFailure case final failure?) {
         error = failure.toString();
         _errorCode = failure.code;

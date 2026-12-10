@@ -931,68 +931,24 @@ String? _route1121(String txLine, int language) {
 
 // 1210 石家庄市
 String? _route1210(String txLine, int language) {
-  late final label = const ["2环", "2環", "2-huan ", "2環"][language - 1];
-  late final decimalFirstFour = _tryParseRouteInteger(
-    txLine.substring(0, 4),
-    10,
-  );
-  late final routeNumber = decimalFirstFour!;
-  late final label2 = const ["快", "快", "Kuai ", "快"][language - 1];
-  late final decimalMiddleFour = _tryParseRouteInteger(
-    txLine.substring(4, 8),
-    10,
-  );
-  late final routeNumber2 = decimalMiddleFour!;
-  if (decimalFirstFour == null) {
-    return null;
-  }
-  if (routeNumber != 0) {
-    if (routeNumber == 725) {
-      return "72";
-    }
-    if (!(((routeNumber < 1) || (routeNumber >= 1000)))) {
-      return routeNumber.toString();
-    }
-    if (routeNumber == 5206) {
-      return "206";
-    }
-    if (routeNumber == 5555) {
-      return const ["机场公交专线", "機場專線", "Airport Bus", "空港バス"][language - 1];
-    }
-    if (!(((routeNumber < 5001) || (routeNumber >= 6000)))) {
-      return "$label2${routeNumber.remainder(1000)}";
-    }
-    if (routeNumber == 9901) {
-      return "${label}1";
-    }
-    if (routeNumber == 9902) {
-      return "${label}2";
-    }
-    return null;
-  }
-  if (decimalMiddleFour == null) {
-    return null;
-  }
-  if (routeNumber2 == 725) {
-    return "72";
-  }
-  if (!(((routeNumber2 < 1) || (routeNumber2 >= 1000)))) {
-    return routeNumber2.toString();
-  }
-  if (routeNumber2 == 5206) {
-    return "206";
-  }
-  if (routeNumber2 == 5555) {
+  final first = _tryParseRouteInteger(txLine.substring(0, 4));
+  final number = first == 0
+      ? _tryParseRouteInteger(txLine.substring(4, 8))
+      : first;
+  if (number == null) return null;
+  if (number == 725) return "72";
+  if (number >= 1 && number < 1000) return number.toString();
+  if (number == 5206) return "206";
+  if (number == 5555) {
     return const ["机场公交专线", "機場專線", "Airport Bus", "空港バス"][language - 1];
   }
-  if (!(((routeNumber2 < 5001) || (routeNumber2 >= 6000)))) {
-    return "$label2${routeNumber2.remainder(1000)}";
+  if (number >= 5001 && number < 6000) {
+    final express = const ["快", "快", "Kuai ", "快"][language - 1];
+    return "$express${number.remainder(1000)}";
   }
-  if (routeNumber2 == 9901) {
-    return "${label}1";
-  }
-  if (routeNumber2 == 9902) {
-    return "${label}2";
+  if (number == 9901 || number == 9902) {
+    final ring = const ["2环", "2環", "2-huan ", "2環"][language - 1];
+    return "$ring${number - 9900}";
   }
   return null;
 }
@@ -4048,12 +4004,6 @@ String? _route3320(String txLine, int language) {
   if (routeNumber == 498) {
     return "${const ["定制", "定製", "Dingzhi ", "定製"][language - 1]}8${const ["号线", "號線", "", "号線"][language - 1]}";
   }
-  if (routeNumber == 7001) {
-    return const ["区际快线一", "區際快線一", "Quji Kuaixian 1", "区際快線一"][language - 1];
-  }
-  if (routeNumber == 7003) {
-    return const ["区际快线三", "區際快線三", "Quji Kuaixian 3", "区際快線三"][language - 1];
-  }
   if (character3 == 48) {
     return routeNumber.toString();
   }
@@ -4943,18 +4893,8 @@ String? _route3770(String txLine, int language) {
 
 // 3810 亳州市
 String? _route3810(String txLine) {
-  late final hexCode = _tryParseRouteInteger(_takeRouteStart(txLine, 2), 16);
-  late final routeNumber = hexCode!;
-  if (hexCode == null) {
-    return null;
-  }
-  if (!(((routeNumber < 311) || (routeNumber >= 320)))) {
-    return "Y${routeNumber.remainder(10)}";
-  }
-  if ((routeNumber < 1) || (routeNumber >= 1000)) {
-    return null;
-  }
-  return routeNumber.toString();
+  final number = _tryParseRouteInteger(_takeRouteStart(txLine, 2), 16);
+  return number == null || number < 1 ? null : number.toString();
 }
 
 // 3910 福州市
@@ -5435,88 +5375,29 @@ String? _route4510(String txLine, int language) {
 
 // 4520 青岛市
 String? _route4520(String txLine, int language) {
-  late final firstFour = txLine.substring(0, 4);
-  late final decimalFirstFour = _tryParseRouteInteger(firstFour, 10);
-  late final routeNumber = decimalFirstFour!;
-  late final hexFirstFour = _tryParseRouteInteger(firstFour, 16);
-  late final routeNumber2 = hexFirstFour!;
-  late final label = const ["临", "臨", "Lin ", "臨"][language - 1];
-  late final label2 = const ["隧道", "隧道", "Tunnel ", "トンネル"][language - 1];
-  late final decimalFirstSix = _tryParseRouteInteger(
-    txLine.substring(0, 6),
-    10,
-  );
-  late final routeNumber3 = decimalFirstSix!;
-  if (decimalFirstFour == null) {
-    if ((hexFirstFour == null) || (routeNumber2 == 0)) {
-      return null;
-    }
-    if (routeNumber2 == 899) {
-      return const ["青西快线", "青西快線", "Qingxi Kuaixian", "青西快線"][language - 1];
-    }
-    if (routeNumber2 == 7111) {
-      return "${label}1";
-    }
-    if (routeNumber2 == 7113) {
-      return "${label}3";
-    }
-    if (routeNumber2 == 880889) {
-      return const ["理工大学校园专线", "理工大學校園專線", "QUT Bus", "理工大学バス"][language - 1];
-    }
-    if (routeNumber2 == 180) {
-      return "${label2}6";
-    }
-    if (routeNumber2 == 181) {
-      return "${label2}1";
-    }
-    return routeNumber2.toString();
+  final prefix = txLine.substring(0, 4);
+  final decimalPrefix = _tryParseRouteInteger(prefix);
+  final int? number;
+  if (decimalPrefix == null) {
+    number = _tryParseRouteInteger(prefix, 16);
+  } else if (txLine.substring(4, 6) != "00" &&
+      txLine.substring(6, 10) == "0000") {
+    number = _tryParseRouteInteger(txLine.substring(0, 6));
+  } else {
+    number = decimalPrefix;
   }
-  if ((txLine.substring(4, 6) == "00") || (txLine.substring(6, 10) != "0000")) {
-    if (routeNumber == 0) {
-      return null;
-    }
-    if (routeNumber == 899) {
-      return const ["青西快线", "青西快線", "Qingxi Kuaixian", "青西快線"][language - 1];
-    }
-    if (routeNumber == 7111) {
-      return "${label}1";
-    }
-    if (routeNumber == 7113) {
-      return "${label}3";
-    }
-    if (routeNumber == 880889) {
-      return const ["理工大学校园专线", "理工大學校園專線", "QUT Bus", "理工大学バス"][language - 1];
-    }
-    if (routeNumber == 180) {
-      return "${label2}6";
-    }
-    if (routeNumber == 181) {
-      return "${label2}1";
-    }
-    return routeNumber.toString();
-  }
-  if ((decimalFirstSix == null) || (routeNumber3 == 0)) {
-    return null;
-  }
-  if (routeNumber3 == 899) {
-    return const ["青西快线", "青西快線", "Qingxi Kuaixian", "青西快線"][language - 1];
-  }
-  if (routeNumber3 == 7111) {
-    return "${label}1";
-  }
-  if (routeNumber3 == 7113) {
-    return "${label}3";
-  }
-  if (routeNumber3 == 880889) {
-    return const ["理工大学校园专线", "理工大學校園專線", "QUT Bus", "理工大学バス"][language - 1];
-  }
-  if (routeNumber3 == 180) {
-    return "${label2}6";
-  }
-  if (routeNumber3 == 181) {
-    return "${label2}1";
-  }
-  return routeNumber3.toString();
+  if (number == null || number == 0) return null;
+  final temporary = const ["临", "臨", "Lin ", "臨"][language - 1];
+  final tunnel = const ["隧道", "隧道", "Tunnel ", "トンネル"][language - 1];
+  return switch (number) {
+    899 => const ["青西快线", "青西快線", "Qingxi Kuaixian", "青西快線"][language - 1],
+    7111 => "${temporary}1",
+    7113 => "${temporary}3",
+    880889 => const ["理工大学校园专线", "理工大學校園專線", "QUT Bus", "理工大学バス"][language - 1],
+    180 => "${tunnel}6",
+    181 => "${tunnel}1",
+    _ => number.toString(),
+  };
 }
 
 // 4540 枣庄市
@@ -7188,53 +7069,18 @@ String? _route8210(String txLine, int language) {
 
 // 8510 西宁市
 String? _route8510(String txLine, int language) {
-  late final firstFour = txLine.substring(0, 4);
-  late final decimalFirstFour = _tryParseRouteInteger(firstFour, 10);
-  late final routeNumber = decimalFirstFour!;
-  late final hexFirstFour = _tryParseRouteInteger(firstFour, 16);
-  late final routeNumber2 = hexFirstFour!;
-  if (txLine.substring(8, 12) == "8510") {
-    if ((decimalFirstFour == null) || (routeNumber == 0)) {
-      return null;
-    }
-    if (routeNumber == 2001) {
-      return "T2";
-    }
-    switch (routeNumber) {
-      case 602:
-        return "${const ["游", "遊", "You ", "遊"][language - 1]}2";
-      case 603:
-        return "K1";
-      case 604:
-        return "K2";
-      case 605:
-        return "K3";
-      case 606:
-        return "K4";
-      default:
-        return routeNumber.toString();
-    }
-  }
-  if ((hexFirstFour == null) || (routeNumber2 == 0)) {
-    return null;
-  }
-  if (routeNumber2 == 2001) {
-    return "T2";
-  }
-  switch (routeNumber2) {
-    case 602:
-      return "${const ["游", "遊", "You ", "遊"][language - 1]}2";
-    case 603:
-      return "K1";
-    case 604:
-      return "K2";
-    case 605:
-      return "K3";
-    case 606:
-      return "K4";
-    default:
-      return routeNumber2.toString();
-  }
+  final radix = txLine.substring(8, 12) == "8510" ? 10 : 16;
+  final number = _tryParseRouteInteger(txLine.substring(0, 4), radix);
+  if (number == null || number == 0) return null;
+  return switch (number) {
+    2001 => "T2",
+    602 => "${const ["游", "遊", "You ", "遊"][language - 1]}2",
+    603 => "K1",
+    604 => "K2",
+    605 => "K3",
+    606 => "K4",
+    _ => number.toString(),
+  };
 }
 
 // 8590 海西州

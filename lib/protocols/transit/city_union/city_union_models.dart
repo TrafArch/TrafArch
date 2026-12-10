@@ -8,10 +8,6 @@ abstract final class CityUnionFileIds {
   /// 公共应用基本信息文件（表 5，二进制 0x1E=30 字节，读自由）。
   static const int publicBasicInfo = 0x15;
 
-  /// 复合交易记录文件（表 6，循环记录文件；单条记录 48 字节，
-  /// 由记录标识 0x09 + 数据长度 + 锁定标识 + 45 字节应用方自定义区组成）。
-  static const int compositeTransaction = 0x17;
-
   /// 电子钱包本地消费交易明细记录文件（表 7，循环记录文件；
   /// 单条记录 0x17=23 字节，解析单元为单条记录而非整文件）。
   static const int walletLocalConsumption = 0x18;
@@ -353,78 +349,89 @@ class CjT331PublicInfo implements CityUnionFileView {
   };
 }
 
-/// CJ/T 331-2016 表 6：复合交易记录文件（SFI 0x17）单条记录解析结果。
-///
-/// 本类型代表单条记录视图（非整文件）。记录外层结构（字节编号按标准
-/// 表格 1 起计数）：
-/// - 01 记录标识（标准值 0x09，解析时已校验）；
-/// - 02 复合消费数据长度（HEX 原值；计数规则表 6 未说明）；
-/// - 03 复合消费锁定标识（HEX，0x00 允许 / 非 0x00 禁止）；
-/// - 04-48 应用方自定义（45 字节）。
-///
-/// 表 6 未定义 45 字节应用方自定义区的内部结构，[applicationData] 与
-/// [rawData] 原样保留（不猜测金额、时间、终端编号等字段）。锁定标识
-/// 非 00 属于有效状态（禁止）而非解析异常；外层字段均为 HEX 编码，
-/// [errors] 正常时为空。
-class CjT331CompositeTransaction implements CityUnionFileView {
-  /// 字节01：记录标识（标准值 0x09）。
-  final int recordIdentifier;
+/// 交易类型取值 → 名称映射（解析层字段说明共用，保持单一来源）。
+String _consumptionTypeLabel(int type) => switch (type) {
+  0x06 => '消费',
+  0x09 => '复合消费',
+  _ => '未知类型',
+};
 
-  /// 字节02：复合消费数据长度（HEX 原值）。
-  final int dataLength;
+abstract class _CjT331ConsumptionRecord implements CityUnionWalletTransaction {
+  /// 字节01-02：电子钱包消费交易序号（HEX 大端解码值）。
+  @override
+  final int sequence;
 
-  /// 字节03：复合消费锁定标识（0x00 允许，非 0x00 禁止）。
-  final int lockFlag;
+  /// 字节01-02：交易序号 HEX 原始值（4 位大写，如 "0001"）。
+  final String sequenceHex;
 
-  /// 字节04-48：应用方自定义数据（45 字节，内部结构未在表 6 定义）。
-  final List<int> applicationData;
+  /// 字节03-05：预留字段（连续大写 HEX；表 7、表 8 未定义内容，原样保留）。
+  final String reservedHex;
 
-  /// 完整 48 字节原始记录（含记录标识、长度与锁定标识字节）。
-  final List<int> rawData;
+  /// 字节06-09：交易金额 HEX 大端解码值（金额单位未定义，不换算）。
+  @override
+  final int amountRaw;
+
+  /// 字节06-09：交易金额 HEX 原始值（8 位大写，如 "000003E8"）。
+  @override
+  final String amountHex;
+
+  /// 字节10：交易类型原始值（0x06 消费 / 0x09 复合消费）。
+  @override
+  final int transactionType;
+
+  /// 字节11-16：交易终端编号（BCD 12 位数字，保留前导零）；
+  /// BCD 非法时为 null。
+  @override
+  final String? terminalNumber;
+
+  /// 字节17-20：交易日期（BCD）；合法时为 "YYYY-MM-DD"，日期非法时
+  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
+  @override
+  final String? transactionDate;
+
+  /// 字节21-23：交易时间（BCD）；合法时为 "HH:MM:SS"，时刻非法时
+  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
+  @override
+  final String? transactionTime;
 
   @override
   final List<CjField> fields;
 
-  const CjT331CompositeTransaction({
-    required this.recordIdentifier,
-    required this.dataLength,
-    required this.lockFlag,
-    required this.applicationData,
-    required this.rawData,
+  @override
+  final String rawHex;
+
+  /// Actual READ RECORD position; independent of the card transaction counter.
+  @override
+  final int? recordNumber;
+
+  /// Actual selected file, retained separately from its transaction role.
+  final int sourceSfi;
+
+  const _CjT331ConsumptionRecord({
+    this.recordNumber,
+    required this.sourceSfi,
+    required this.sequence,
+    required this.sequenceHex,
+    required this.reservedHex,
+    required this.amountRaw,
+    required this.amountHex,
+    required this.transactionType,
+    this.terminalNumber,
+    this.transactionDate,
+    this.transactionTime,
     required this.fields,
+    required this.rawHex,
   });
 
   @override
-  int get sfi => CityUnionFileIds.compositeTransaction;
+  int get sfi => sourceSfi;
 
+  /// 交易类型 HEX 原始值（如 "06"）。
+  String get transactionTypeHex => CityUnionCodec.hexByte(transactionType);
+
+  /// 交易类型名称：06 消费 / 09 复合消费 / 其他未知类型。
   @override
-  String get fileLabel => '复合交易记录文件';
-
-  /// 复合消费锁定标识：00 允许；非 00 禁止。
-  bool get isConsumptionAllowed => lockFlag == 0x00;
-
-  /// 锁定状态描述（"允许" / "禁止"）。
-  String get lockStatus => isConsumptionAllowed ? '允许' : '禁止';
-
-  /// 记录标识 HEX（记录标识非法时解析器已抛异常，此处固定为 "09"）。
-  String get recordIdentifierHex => CityUnionCodec.hexByte(recordIdentifier);
-
-  /// 复合消费数据长度 HEX（如 "2D"）。
-  String get dataLengthHex => CityUnionCodec.hexByte(dataLength);
-
-  /// 复合消费锁定标识 HEX（如 "00"）。
-  String get lockFlagHex => CityUnionCodec.hexByte(lockFlag);
-
-  /// 应用方自定义数据 HEX（45 字节连续大写）。
-  String get applicationDataHex => CityUnionCodec.hex(applicationData);
-
-  @override
-  String get rawHex => CityUnionCodec.hexSpaced(rawData);
-
-  /// 数据长度字段的容量检查：不超过应用方自定义区（45 字节）时为 true。
-  /// 表 6 未说明该长度的计数规则（是否含自身 / 锁定标识等），
-  /// 仅对照自定义区容量核对，不据此解释或修正数据长度含义。
-  bool get dataLengthWithinCustomArea => dataLength <= applicationData.length;
+  String get transactionTypeName => _consumptionTypeLabel(transactionType);
 
   @override
   List<String> get errors => [
@@ -435,16 +442,20 @@ class CjT331CompositeTransaction implements CityUnionFileView {
   @override
   Map<String, dynamic> toJson() => {
     'sfi': CityUnionCodec.sfiLabel(sfi),
+    'recordNumber': recordNumber,
+    'recordKind': kind.name,
+    'terminalHex': terminalHex,
     'fileLabel': fileLabel,
-    'recordIdentifier': recordIdentifierHex,
-    'dataLength': dataLength,
-    'dataLengthHex': dataLengthHex,
-    'lockFlag': lockFlagHex,
-    'lockStatus': lockStatus,
-    'isConsumptionAllowed': isConsumptionAllowed,
-    'applicationDataLength': applicationData.length,
-    'applicationDataHex': applicationDataHex,
-    'dataLengthWithinCustomArea': dataLengthWithinCustomArea,
+    'sequence': sequence,
+    'sequenceHex': sequenceHex,
+    'reservedHex': reservedHex,
+    'amountRaw': amountRaw,
+    'amountHex': amountHex,
+    'transactionType': transactionTypeHex,
+    'transactionTypeName': transactionTypeName,
+    'terminalNumber': terminalNumber,
+    'transactionDate': transactionDate,
+    'transactionTime': transactionTime,
     'rawHex': rawHex,
     'errors': errors,
     'fields': [for (final f in fields) f.toJson()],
@@ -472,124 +483,31 @@ class CjT331CompositeTransaction implements CityUnionFileView {
 /// 而非 HEX（必须保留 12 位数字前导零）。BCD / 日期 / 时间非法时类型化
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
-class CjT331WalletOfflineTransaction implements CityUnionWalletTransaction {
-  /// 字节01-02：电子钱包消费交易序号（HEX 大端解码值）。
-  @override
-  final int sequence;
+class CjT331WalletOfflineTransaction extends _CjT331ConsumptionRecord {
+  static String transactionTypeLabel(int type) => _consumptionTypeLabel(type);
 
-  /// 字节01-02：交易序号 HEX 原始值（4 位大写，如 "0001"）。
-  final String sequenceHex;
-
-  /// 字节03-05：预留字段（连续大写 HEX；表 8 未定义内容，原样保留）。
-  final String reservedHex;
-
-  /// 字节06-09：交易金额 HEX 大端解码值（金额单位未定义，不换算）。
-  @override
-  final int amountRaw;
-
-  /// 字节06-09：交易金额 HEX 原始值（8 位大写，如 "000003E8"）。
-  @override
-  final String amountHex;
-
-  /// 字节10：交易类型原始值（0x06 消费 / 0x09 复合消费）。
-  @override
-  final int transactionType;
-
-  /// 字节11-16：交易终端编号（BCD 12 位数字，保留前导零）；
-  /// BCD 非法时为 null。
-  @override
-  final String? terminalNumber;
-
-  /// 字节17-20：交易日期（BCD）；合法时为 "YYYY-MM-DD"，日期非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionDate;
-
-  /// 字节21-23：交易时间（BCD）；合法时为 "HH:MM:SS"，时刻非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionTime;
-
-  @override
-  final List<CjField> fields;
-
-  @override
-  final String rawHex;
-
-  /// Actual READ RECORD position; independent of the card transaction counter.
-  @override
-  final int? recordNumber;
-
-  /// Actual selected file, retained separately from its transaction role.
-  final int sourceSfi;
+  const CjT331WalletOfflineTransaction({
+    super.recordNumber,
+    super.sourceSfi = CityUnionFileIds.walletOfflineTransaction,
+    required super.sequence,
+    required super.sequenceHex,
+    required super.reservedHex,
+    required super.amountRaw,
+    required super.amountHex,
+    required super.transactionType,
+    super.terminalNumber,
+    super.transactionDate,
+    super.transactionTime,
+    required super.fields,
+    required super.rawHex,
+  });
 
   @override
   CityUnionTransactionKind get kind =>
       CityUnionTransactionKind.foreignConsumption;
 
-  const CjT331WalletOfflineTransaction({
-    this.recordNumber,
-    this.sourceSfi = CityUnionFileIds.walletOfflineTransaction,
-    required this.sequence,
-    required this.sequenceHex,
-    required this.reservedHex,
-    required this.amountRaw,
-    required this.amountHex,
-    required this.transactionType,
-    this.terminalNumber,
-    this.transactionDate,
-    this.transactionTime,
-    required this.fields,
-    required this.rawHex,
-  });
-
-  @override
-  int get sfi => sourceSfi;
-
   @override
   String get fileLabel => '电子钱包异地消费交易明细记录文件';
-
-  /// 交易类型 HEX 原始值（如 "06"）。
-  String get transactionTypeHex => CityUnionCodec.hexByte(transactionType);
-
-  /// 交易类型名称：06 消费 / 09 复合消费 / 其他未知类型。
-  @override
-  String get transactionTypeName => transactionTypeLabel(transactionType);
-
-  /// 交易类型取值 → 名称映射（解析层字段说明共用，保持单一来源）。
-  static String transactionTypeLabel(int type) => switch (type) {
-    0x06 => '消费',
-    0x09 => '复合消费',
-    _ => '未知类型',
-  };
-
-  @override
-  List<String> get errors => [
-    for (final f in fields)
-      if (f.error != null) '${f.name}：${f.error}',
-  ];
-
-  @override
-  Map<String, dynamic> toJson() => {
-    'sfi': CityUnionCodec.sfiLabel(sfi),
-    'recordNumber': recordNumber,
-    'recordKind': kind.name,
-    'terminalHex': terminalHex,
-    'fileLabel': fileLabel,
-    'sequence': sequence,
-    'sequenceHex': sequenceHex,
-    'reservedHex': reservedHex,
-    'amountRaw': amountRaw,
-    'amountHex': amountHex,
-    'transactionType': transactionTypeHex,
-    'transactionTypeName': transactionTypeName,
-    'terminalNumber': terminalNumber,
-    'transactionDate': transactionDate,
-    'transactionTime': transactionTime,
-    'rawHex': rawHex,
-    'errors': errors,
-    'fields': [for (final f in fields) f.toJson()],
-  };
 }
 
 /// CJ/T 331-2016 表 7：电子钱包本地消费交易明细记录文件（SFI 0x18）
@@ -612,123 +530,30 @@ class CjT331WalletOfflineTransaction implements CityUnionWalletTransaction {
 /// 而非 HEX（必须保留 12 位数字前导零）。BCD / 日期 / 时间非法时类型化
 /// 字段为 null（日期 / 时间非法保留 BCD 数字串），异常标记在 [fields]
 /// 对应条目上，其他字段照常解析。
-class CjT331WalletLocalConsumption implements CityUnionWalletTransaction {
-  /// 字节01-02：电子钱包消费交易序号（HEX 大端解码值）。
-  @override
-  final int sequence;
+class CjT331WalletLocalConsumption extends _CjT331ConsumptionRecord {
+  static String transactionTypeLabel(int type) => _consumptionTypeLabel(type);
 
-  /// 字节01-02：交易序号 HEX 原始值（4 位大写，如 "0001"）。
-  final String sequenceHex;
-
-  /// 字节03-05：预留字段（连续大写 HEX；表 7 未定义内容，原样保留）。
-  final String reservedHex;
-
-  /// 字节06-09：交易金额 HEX 大端解码值（金额单位未定义，不换算）。
-  @override
-  final int amountRaw;
-
-  /// 字节06-09：交易金额 HEX 原始值（8 位大写，如 "000003E8"）。
-  @override
-  final String amountHex;
-
-  /// 字节10：交易类型原始值（0x06 消费 / 0x09 复合消费）。
-  @override
-  final int transactionType;
-
-  /// 字节11-16：交易终端编号（BCD 12 位数字，保留前导零）；
-  /// BCD 非法时为 null。
-  @override
-  final String? terminalNumber;
-
-  /// 字节17-20：交易日期（BCD）；合法时为 "YYYY-MM-DD"，日期非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionDate;
-
-  /// 字节21-23：交易时间（BCD）；合法时为 "HH:MM:SS"，时刻非法时
-  /// 保留 BCD 数字串并标记异常（不猜测修正），BCD 非法时为 null。
-  @override
-  final String? transactionTime;
-
-  @override
-  final List<CjField> fields;
-
-  @override
-  final String rawHex;
-
-  /// Actual READ RECORD position; independent of the card transaction counter.
-  @override
-  final int? recordNumber;
-
-  /// Actual selected file, retained separately from its transaction role.
-  final int sourceSfi;
+  const CjT331WalletLocalConsumption({
+    super.recordNumber,
+    super.sourceSfi = CityUnionFileIds.walletLocalConsumption,
+    required super.sequence,
+    required super.sequenceHex,
+    required super.reservedHex,
+    required super.amountRaw,
+    required super.amountHex,
+    required super.transactionType,
+    super.terminalNumber,
+    super.transactionDate,
+    super.transactionTime,
+    required super.fields,
+    required super.rawHex,
+  });
 
   @override
   CityUnionTransactionKind get kind => CityUnionTransactionKind.consumption;
 
-  const CjT331WalletLocalConsumption({
-    this.recordNumber,
-    this.sourceSfi = CityUnionFileIds.walletLocalConsumption,
-    required this.sequence,
-    required this.sequenceHex,
-    required this.reservedHex,
-    required this.amountRaw,
-    required this.amountHex,
-    required this.transactionType,
-    this.terminalNumber,
-    this.transactionDate,
-    this.transactionTime,
-    required this.fields,
-    required this.rawHex,
-  });
-
-  @override
-  int get sfi => sourceSfi;
-
   @override
   String get fileLabel => '电子钱包本地消费交易明细记录文件';
-
-  /// 交易类型 HEX 原始值（如 "06"）。
-  String get transactionTypeHex => CityUnionCodec.hexByte(transactionType);
-
-  /// 交易类型名称：06 消费 / 09 复合消费 / 其他未知类型。
-  @override
-  String get transactionTypeName => transactionTypeLabel(transactionType);
-
-  /// 交易类型取值 → 名称映射（解析层字段说明共用，保持单一来源）。
-  static String transactionTypeLabel(int type) => switch (type) {
-    0x06 => '消费',
-    0x09 => '复合消费',
-    _ => '未知类型',
-  };
-
-  @override
-  List<String> get errors => [
-    for (final f in fields)
-      if (f.error != null) '${f.name}：${f.error}',
-  ];
-
-  @override
-  Map<String, dynamic> toJson() => {
-    'sfi': CityUnionCodec.sfiLabel(sfi),
-    'recordNumber': recordNumber,
-    'recordKind': kind.name,
-    'terminalHex': terminalHex,
-    'fileLabel': fileLabel,
-    'sequence': sequence,
-    'sequenceHex': sequenceHex,
-    'reservedHex': reservedHex,
-    'amountRaw': amountRaw,
-    'amountHex': amountHex,
-    'transactionType': transactionTypeHex,
-    'transactionTypeName': transactionTypeName,
-    'terminalNumber': terminalNumber,
-    'transactionDate': transactionDate,
-    'transactionTime': transactionTime,
-    'rawHex': rawHex,
-    'errors': errors,
-    'fields': [for (final f in fields) f.toJson()],
-  };
 }
 
 /// CJ/T 331-2016 表 9：电子钱包充值交易明细记录文件（SFI 0x1A）

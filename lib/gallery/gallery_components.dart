@@ -67,11 +67,10 @@ extension _GalleryComponents on _GalleryViewState {
     Color? color,
     double radius = 18,
     bool border = true,
-    GalleryElevation elevation = GalleryElevation.card,
   }) => DecoratedBox(
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(radius),
-      boxShadow: t.shadows(elevation),
+      boxShadow: t.shadows(GalleryElevation.card),
     ),
     child: Material(
       color: color ?? t.surface,
@@ -266,58 +265,53 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _header(String title, {bool back = false, List<Widget>? actions}) =>
-      Padding(
-        padding: const EdgeInsets.only(top: 12, bottom: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 44),
-              child: Row(
-                children: [
-                  if (back) ...[
-                    _icon(Icons.arrow_back_rounded, '返回', c.back),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: _text(title, role: GalleryTypography.page),
-                    ),
-                  ),
-                  if (actions != null)
-                    _actionGroup('page', actions)
-                  else if (!back)
-                    _actionGroup('page', [
-                      _icon(
-                        Icons.settings_outlined,
-                        '设置',
-                        () => c.navigate(GalleryPage.settings),
-                        outlined: false,
-                        grouped: true,
-                        color: t.text,
-                      ),
-                    ]),
-                ],
+  Widget _header(String title, {bool back = false}) => Padding(
+    padding: const EdgeInsets.only(top: 12, bottom: 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            children: [
+              if (back) ...[
+                _icon(Icons.arrow_back_rounded, '返回', c.back),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: _text(title, role: GalleryTypography.page),
+                ),
               ),
-            ),
-          ],
+              if (!back)
+                _actionGroup('page', [
+                  _icon(
+                    Icons.settings_outlined,
+                    '设置',
+                    () => c.navigate(GalleryPage.settings),
+                    outlined: false,
+                    grouped: true,
+                    color: t.text,
+                  ),
+                ]),
+            ],
+          ),
         ),
-      );
+      ],
+    ),
+  );
 
   Widget _icon(
     IconData icon,
     String label,
     VoidCallback action, {
     Color? color,
-    Color? background,
     bool outlined = true,
     bool grouped = false,
-    double size = 44,
   }) => SizedBox(
-    width: size,
-    height: size,
+    width: 44,
+    height: 44,
     child: IconButton(
       onPressed: action,
       tooltip: label,
@@ -325,7 +319,6 @@ extension _GalleryComponents on _GalleryViewState {
         side: outlined ? BorderSide(color: t.line) : BorderSide.none,
         shape: grouped ? GalleryGeometry.buttonShape : const CircleBorder(),
         foregroundColor: color ?? t.muted,
-        backgroundColor: background,
         padding: EdgeInsets.zero,
       ),
       icon: Icon(icon, size: 21),
@@ -362,7 +355,6 @@ extension _GalleryComponents on _GalleryViewState {
     VoidCallback? action, {
     IconData? icon,
     bool primary = false,
-    bool danger = false,
     bool dangerFilled = false,
   }) {
     final style = ButtonStyle(
@@ -380,8 +372,6 @@ extension _GalleryComponents on _GalleryViewState {
       foregroundColor: WidgetStatePropertyAll(
         dangerFilled
             ? t.onDangerFill
-            : danger
-            ? t.danger
             : primary
             ? t.onAction
             : t.onTone,
@@ -414,7 +404,7 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _chip(String label, {Color? color, FontWeight? weight}) => Container(
+  Widget _chip(String label, {FontWeight? weight}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
     decoration: BoxDecoration(
       color: t.secondaryContainer,
@@ -424,16 +414,12 @@ extension _GalleryComponents on _GalleryViewState {
       label,
       role: GalleryTypography.caption,
       height: 18 / 11,
-      color: color ?? t.onSecondaryContainer,
+      color: t.onSecondaryContainer,
       weight: weight ?? FontWeight.w500,
     ),
   );
 
-  Widget _sectionTitle(
-    String title, {
-    String? trailing,
-    TextStyle role = GalleryTypography.section,
-  }) => Padding(
+  Widget _sectionTitle(String title, {String? trailing}) => Padding(
     padding: const EdgeInsets.fromLTRB(2, 20, 2, 10),
     child: Wrap(
       alignment: WrapAlignment.spaceBetween,
@@ -441,19 +427,14 @@ extension _GalleryComponents on _GalleryViewState {
       runSpacing: 4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        _text(title, role: role),
+        _text(title, role: GalleryTypography.section),
         if (trailing != null)
           _text(trailing, role: GalleryTypography.caption, color: t.muted),
       ],
     ),
   );
 
-  Widget _kv(
-    String label,
-    String? value, {
-    double labelWidth = 112,
-    bool mono = false,
-  }) => Container(
+  Widget _kv(String label, String? value, {bool mono = false}) => Container(
     constraints: const BoxConstraints(minHeight: 44),
     padding: const EdgeInsets.symmetric(vertical: 11),
     decoration: BoxDecoration(
@@ -463,7 +444,7 @@ extension _GalleryComponents on _GalleryViewState {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: math.min(labelWidth, MediaQuery.sizeOf(context).width * .35),
+          width: math.min(112.0, MediaQuery.sizeOf(context).width * .35),
           child: _text(label, role: GalleryTypography.label, color: t.muted),
         ),
         const SizedBox(width: 12),
@@ -621,7 +602,6 @@ extension _GalleryComponents on _GalleryViewState {
   Widget _amount(
     GalleryCard card, {
     double size = 36,
-    Color? color,
     FontWeight weight = FontWeight.w600,
     Alignment alignment = Alignment.centerLeft,
   }) => LayoutBuilder(
@@ -640,16 +620,12 @@ extension _GalleryComponents on _GalleryViewState {
                 ? size * .78
                 : size,
             weight: weight,
-            color: color,
             height: 1.2,
           ),
         ),
       );
     },
   );
-
-  Color _faceForeground(GalleryCard card, {bool secondary = false}) =>
-      _faceForegroundOf(card, secondary: secondary);
 
   /// Text colour for wallet rows and other plain surfaces. Image faces keep
   /// the light foreground because the photo scrim darkens them; plain cards
@@ -700,7 +676,7 @@ extension _GalleryComponents on _GalleryViewState {
               Icons.contactless_outlined,
               key: ValueKey('$id-contactless-${card.id}'),
               size: 32,
-              color: card.image == null ? t.onTone : _faceForeground(card),
+              color: card.image == null ? t.onTone : _faceForegroundOf(card),
             )
           : brands.length == 1
           ? Center(child: logo(brands.single))
@@ -763,7 +739,7 @@ extension _GalleryComponents on _GalleryViewState {
   }
 
   Widget _face(GalleryCard card) {
-    final foreground = _faceForeground(card);
+    final foreground = _faceForegroundOf(card);
     final cardNumber = _faceCardNumberText(card);
     final balance = _balancePresentation(card);
     final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
@@ -1041,7 +1017,6 @@ extension _GalleryComponents on _GalleryViewState {
     bool initiallyOpen = false,
     bool collapsible = true,
     bool surface = true,
-    WidgetBuilder? bodyBuilder,
   }) {
     final open =
         !collapsible ||
@@ -1094,12 +1069,10 @@ extension _GalleryComponents on _GalleryViewState {
               surface ? 16 : 0,
               12,
             ),
-            child:
-                bodyBuilder?.call(context) ??
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: children,
-                ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
           ),
         ),
       ],
@@ -1350,14 +1323,11 @@ List<String> _faceBrands(GalleryCard card) => [
     if (card.applications.contains(application)) application,
 ];
 
-Color _faceForegroundOf(GalleryCard card, {bool secondary = false}) {
+Color _faceForegroundOf(GalleryCard card) {
   if (card.image != null) {
-    return secondary
-        ? GalleryCardFace.imageSecondaryForeground
-        : GalleryCardFace.imageForeground;
+    return GalleryCardFace.imageForeground;
   }
-  final face = GalleryCardFace.byId(card.face);
-  return secondary ? face.secondaryForeground : face.foreground;
+  return GalleryCardFace.byId(card.face).foreground;
 }
 
 Widget _brandLogo(

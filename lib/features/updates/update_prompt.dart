@@ -113,46 +113,79 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   }
 }
 
+final _visibleUpdates = Expando<Map<int, Future<void>>>();
+
 Future<void> showUpdateDialog(
   BuildContext context,
   UpdateManifest manifest, {
   Future<bool> Function(Uri)? openUrl,
   ValueChanged<String>? onDownloadFailure,
-}) => showDialog<void>(
-  context: context,
-  builder: (dialogContext) => AlertDialog(
-    title: Text('发现新版本 ${manifest.version}'),
-    content: SingleChildScrollView(child: Text(manifest.notes)),
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final visible = _visibleUpdates[navigator] ??= {};
+  return visible[manifest.build] ??=
+      showDialog<void>(
+        context: context,
+        builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
+      ).whenComplete(() {
+        visible.remove(manifest.build);
+      });
+}
+
+class _UpdateDialog extends StatefulWidget {
+  const _UpdateDialog(this.manifest, this.openUrl, this.onDownloadFailure);
+
+  final UpdateManifest manifest;
+  final Future<bool> Function(Uri)? openUrl;
+  final ValueChanged<String>? onDownloadFailure;
+
+  @override
+  State<_UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<_UpdateDialog> {
+  bool _opening = false;
+
+  Future<void> _download() async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    var opened = false;
+    try {
+      final url = widget.manifest.downloadUrl;
+      opened =
+          await (widget.openUrl?.call(url) ??
+              launchUrl(url, mode: LaunchMode.externalApplication));
+    } catch (_) {
+      // The same action can be retried when the platform launcher recovers.
+    }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (opened) {
+      Navigator.pop(context);
+    } else {
+      setState(() => _opening = false);
+      const message = '无法打开下载链接，请稍后重试';
+      if (widget.onDownloadFailure case final feedback?) {
+        feedback(message);
+      } else {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text(message)));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('发现新版本 ${widget.manifest.version}'),
+    content: SingleChildScrollView(child: Text(widget.manifest.notes)),
     actions: [
       TextButton(
-        onPressed: () => Navigator.pop(dialogContext),
+        onPressed: () => Navigator.pop(context),
         child: const Text('暂不更新'),
       ),
       TextButton(
-        onPressed: () async {
-          var opened = false;
-          try {
-            opened =
-                await (openUrl?.call(manifest.downloadUrl) ??
-                    launchUrl(
-                      manifest.downloadUrl,
-                      mode: LaunchMode.externalApplication,
-                    ));
-          } catch (_) {
-            /* Report launch failure without crashing the app. */
-          }
-          if (!context.mounted || !dialogContext.mounted) return;
-          if (opened) {
-            Navigator.pop(dialogContext);
-          } else if (onDownloadFailure != null) {
-            onDownloadFailure('无法打开下载链接，请稍后重试');
-          } else {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(const SnackBar(content: Text('无法打开下载链接，请稍后重试')));
-          }
-        },
+        onPressed: _opening ? null : _download,
         child: const Text('前往下载'),
       ),
     ],
-  ),
-);
+  );
+}

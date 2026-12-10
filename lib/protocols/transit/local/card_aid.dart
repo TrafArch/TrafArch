@@ -7,7 +7,6 @@ import 'local_hex.dart';
 /// 集中所有 SELECT / BALANCE 常量
 class CardAid {
   static final List<int> balanceCheck = const [0x80, 0x5C, 0x00, 0x02, 0x04];
-  static final List<int> balanceCheck2 = const [0x80, 0x5C, 0x05, 0x02, 0x10];
   static final List<int> balanceCheck3 = const [0x80, 0x5C, 0x00, 0x01, 0x04];
   static final List<int> selectMf = const [
     0x00,
@@ -17,15 +16,6 @@ class CardAid {
     0x02,
     0x3F,
     0x00,
-  ];
-  static final List<int> selectMf1 = const [
-    0x00,
-    0xA4,
-    0x00,
-    0x00,
-    0x02,
-    0x3F,
-    0x01,
   ];
   static final List<int> select1001 = const [
     0x00,
@@ -58,8 +48,6 @@ class CardAid {
     0x56,
   ];
 
-  static final Uint8List selectCU = _select('A00000000386980701');
-  static final Uint8List selectTU = _select('A000000632010105');
   static final Uint8List motBmac = _select('91560000144D4F542E424D4143303031');
 
   static final Uint8List paySzt = _selectAscii('PAY.SZT');

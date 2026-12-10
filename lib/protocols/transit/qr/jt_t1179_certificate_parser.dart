@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../../bytes.dart';
+
 /// JT/T 1179—2018 表18：发卡机构公钥证书。
 ///
 /// 只负责解析和基本格式检查，不代表证书已通过 CA 验证；
@@ -40,23 +42,7 @@ class JtT1179IssuerCertificate {
 
   /// 服务标识：交通电子现金应用为 01 01 00 00。
   bool get isTransportEcashService =>
-      _sameBytes(serviceId, const [0x01, 0x01, 0x00, 0x00]);
-
-  /// 表18记录头必须为 0x24。
-  bool get hasValidRecordHeader => recordHeader == 0x24;
-
-  /// 证书格式必须为 0x12。
-  bool get hasValidCertificateFormat => certificateFormat == 0x12;
-
-  /// 表18公钥签名算法标识：0x04 表示 SM2。
-  bool get usesSm2Signature => signatureAlgorithm == 0x04;
-
-  /// 表18公钥加密算法标识的说明注明为保留项。
-  /// 此处只报告字段值，不据此推断实际加密能力。
-  bool get reservedAlgorithmFieldIs04 => encryptionAlgorithm == 0x04;
-
-  bool get hasValidPublicKeyLength =>
-      publicKeyLength == 33 && issuerPublicKey.length == 33;
+      bytesEqual(serviceId, const [0x01, 0x01, 0x00, 0x00]);
 
   /// 证书在该 MMYY 月份最后一天结束后失效。
   DateTime get expiryDateUtc => DateTime.utc(
@@ -88,42 +74,37 @@ class JtT1179IssuerCertificate {
     return result.toString();
   }
 
-  String get serviceIdHex => _hex(serviceId);
-  String get serialNumberHex => _hex(serialNumberBytes);
-  String get issuerPublicKeyHex => _hex(issuerPublicKey);
+  String? get issuerIdOrNull {
+    try {
+      return issuerId;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String get serviceIdHex => compactHex(serviceId);
+  String get serialNumberHex => compactHex(serialNumberBytes);
+  String get issuerPublicKeyHex => compactHex(issuerPublicKey);
 
   Map<String, dynamic> toJson() => {
-    'recordHeader': '0x${_byteHex(recordHeader)}',
+    'recordHeader': '0x${formatHexByte(recordHeader)}',
     'serviceIdHex': serviceIdHex,
     'isTransportEcashService': isTransportEcashService,
     'caPublicKeyIndex': caPublicKeyIndex,
-    'certificateFormat': '0x${_byteHex(certificateFormat)}',
-    'issuerId': issuerId,
+    'certificateFormat': '0x${formatHexByte(certificateFormat)}',
+    'issuerId': issuerIdOrNull,
+    'issuerIdHex': compactHex(issuerIdBytes),
     'expiryMonth': expiryMonth,
     'expiryYear': expiryYear,
     'expiryDateUtc': expiryDateUtc.toIso8601String(),
     'isExpired': isExpired(),
     'serialNumberHex': serialNumberHex,
-    'signatureAlgorithm': '0x${_byteHex(signatureAlgorithm)}',
-    'encryptionAlgorithm': '0x${_byteHex(encryptionAlgorithm)}',
-    'publicKeyParameter': '0x${_byteHex(publicKeyParameter)}',
+    'signatureAlgorithm': '0x${formatHexByte(signatureAlgorithm)}',
+    'encryptionAlgorithm': '0x${formatHexByte(encryptionAlgorithm)}',
+    'publicKeyParameter': '0x${formatHexByte(publicKeyParameter)}',
     'publicKeyLength': publicKeyLength,
     'issuerPublicKeyHex': issuerPublicKeyHex,
   };
-
-  static bool _sameBytes(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
-  static String _hex(List<int> bytes) =>
-      bytes.map(_byteHex).join().toUpperCase();
-
-  static String _byteHex(int b) =>
-      b.toRadixString(16).padLeft(2, '0').toUpperCase();
 }
 
 class JtT1179CertificateParser {
@@ -203,23 +184,23 @@ class JtT1179CertificateParser {
     }
 
     if (recordHeader != 0x24) {
-      throw FormatException('记录头错误：应为 0x24，实际为 0x${_hexByte(recordHeader)}');
+      throw FormatException('记录头错误：应为 0x24，实际为 0x${formatHexByte(recordHeader)}');
     }
 
     if (certificateFormat != 0x12) {
       throw FormatException(
-        '证书格式错误：应为 0x12，实际为 0x${_hexByte(certificateFormat)}',
+        '证书格式错误：应为 0x12，实际为 0x${formatHexByte(certificateFormat)}',
       );
     }
 
     if (publicKeyLength != 0x21) {
       throw FormatException(
-        '公钥长度标识错误：应为 0x21，实际为 0x${_hexByte(publicKeyLength)}',
+        '公钥长度标识错误：应为 0x21，实际为 0x${formatHexByte(publicKeyLength)}',
       );
     }
 
     if (publicKeyParameter != 0x00) {
-      throw FormatException('未知公钥参数标识：0x${_hexByte(publicKeyParameter)}');
+      throw FormatException('未知公钥参数标识：0x${formatHexByte(publicKeyParameter)}');
     }
 
     return JtT1179IssuerCertificate(
@@ -245,12 +226,9 @@ class JtT1179CertificateParser {
     final low = value & 0x0F;
 
     if (high > 9 || low > 9) {
-      throw FormatException('无效 BCD 日期字节：0x${_hexByte(value)}');
+      throw FormatException('无效 BCD 日期字节：0x${formatHexByte(value)}');
     }
 
     return high * 10 + low;
   }
-
-  static String _hexByte(int value) =>
-      value.toRadixString(16).padLeft(2, '0').toUpperCase();
 }

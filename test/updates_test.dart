@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -33,6 +34,40 @@ class FixtureBundle extends CachingAssetBundle {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
+    final response = Completer<Uint8List>();
+    var requests = 0;
+    final service = UpdateService(
+      currentBuild: 1,
+      manifestUrl: 'https://example.com/manifest',
+      fetch: (_, _) {
+        requests++;
+        return response.future;
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: UpdatePrompt(
+          service: service,
+          child: Scaffold(body: UpdateCheckButton(service: service)),
+        ),
+      ),
+    );
+    await t.tap(find.text('检查更新'));
+    response.complete(
+      Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('暂不更新'));
+    await t.pumpAndSettle();
+    expect(find.text('发现新版本 next'), findsNothing);
+    expect(requests, 1);
+    await t.tap(find.text('检查更新'));
+    await t.pumpAndSettle();
+    expect(find.text('发现新版本 next'), findsOneWidget);
+    expect(requests, 2);
+  });
 
   test('manual checks bypass startup cache without replacing it', () async {
     var calls = 0;

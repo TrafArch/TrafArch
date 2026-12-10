@@ -57,6 +57,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       if (!mounted) return;
       setState(() {
         _accepted = false;
+        _analyticsEnabled = false;
         _error = '无法读取同意记录，请重新确认。';
       });
     }
@@ -156,7 +157,6 @@ class LegalConsentPrompt {
       children: [
         const Text('请阅读以下两份文件。点按名称可查看全文，同意两者后才能继续使用。'),
         LegalDocumentLinks(
-          inline: true,
           openWebLink: const MethodChannelFeedbackBrowser().open,
           onNotice: onLinkNotice,
         ),

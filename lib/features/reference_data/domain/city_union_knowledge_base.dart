@@ -1,4 +1,3 @@
-import 'dart:convert';
 
 /// CU 城市参考或卡片识别结果；lookup 的卡名仅为参考，
 /// resolveCard 的卡名来自发行标识匹配，可信度由 [cardNameStatus] 标注。
@@ -194,15 +193,5 @@ class CityUnionCardTable {
     final key = code.trim();
     if (key.isEmpty) return null;
     return _byCode[key];
-  }
-}
-
-/// 便捷方法：从 JSON 字符串解析 CU 识别库（解析失败返回空表）。
-CityUnionCardTable parseCityUnionCardTable(String? source) {
-  if (source == null || source.isEmpty) return CityUnionCardTable.empty;
-  try {
-    return CityUnionCardTable.fromJson(jsonDecode(source));
-  } catch (_) {
-    return CityUnionCardTable.empty;
   }
 }

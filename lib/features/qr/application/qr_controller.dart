@@ -16,6 +16,8 @@ class QrController extends OwnedNotifier {
   JtT1179QrData? get qrData => _qrData;
 
   List<int>? _qrRaw;
+  DateTime? _capturedAt;
+  DateTime? get capturedAt => _capturedAt;
 
   /// 最近一次获取到的二维码原始字节（成功 / 失败均保留，供原始数据查看）。
   List<int>? get qrRaw => _qrRaw;
@@ -30,7 +32,22 @@ class QrController extends OwnedNotifier {
 
   /// 解析二维码原始字节（相机扫描得到的二进制数据）。
   /// 成功时保存解析结果并清除错误；失败时保留原始字节并记录错误。
-  bool parseQrBytes(List<int> bytes, {bool recordDiagnostics = true}) {
+  bool parseQrBytes(List<int> bytes, {bool recordDiagnostics = true}) =>
+      _parseBytes(
+        bytes,
+        DateTime.now().toUtc(),
+        recordDiagnostics: recordDiagnostics,
+      );
+
+  bool restoreQrBytes(List<int> bytes, DateTime? capturedAt) =>
+      _parseBytes(bytes, capturedAt, recordDiagnostics: false);
+
+  bool _parseBytes(
+    List<int> bytes,
+    DateTime? capturedAt, {
+    required bool recordDiagnostics,
+  }) {
+    _capturedAt = capturedAt;
     _qrRaw = List<int>.unmodifiable(bytes);
     final sink = recordDiagnostics
         ? diagnostics?.startSession(
@@ -113,6 +130,7 @@ class QrController extends OwnedNotifier {
         data: {'parserId': 'jt_t1179_qr', 'message': '输入内容无法识别为 HEX / Base64'},
       );
       sink?.end(DiagnosticOutcome.failed);
+      _capturedAt = null;
       _qrRaw = null;
       _qrData = null;
       _qrError = '无法识别输入内容：请输入十六进制或 Base64 编码的二维码数据';
@@ -152,6 +170,7 @@ class QrController extends OwnedNotifier {
   /// 清除二维码状态（解析结果、原始字节与错误）。
   void clearQr() {
     if (_qrData == null && _qrRaw == null && _qrError == null) return;
+    _capturedAt = null;
     _qrData = null;
     _qrRaw = null;
     _qrError = null;

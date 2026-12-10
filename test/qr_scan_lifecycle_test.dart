@@ -7,6 +7,23 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
 
 void main() {
+  testWidgets('相机初始化前禁用闪光灯，就绪后才允许操作', (t) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera();
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await t.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await t.pump();
+    final button = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == '闪光灯',
+    );
+    expect(t.widget<IconButton>(button).onPressed, isNull);
+    camera.starting.complete(_Camera.attributes);
+    await t.pumpAndSettle();
+    expect(t.widget<IconButton>(button).onPressed, isNotNull);
+    await t.pumpWidget(const SizedBox());
+    await t.pump();
+  });
   testWidgets('浅色主题进入黑色扫码页后导航图标变白，返回后恢复', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera()..starting.complete(_Camera.attributes);

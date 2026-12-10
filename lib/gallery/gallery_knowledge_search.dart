@@ -103,10 +103,8 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
     setState(() {
       _failed = false;
       _loading = false;
-      if (input.trim().isEmpty) {
-        _rows = [];
-        _searched = false;
-      }
+      _rows = [];
+      _searched = false;
     });
     if (input.trim().isEmpty) return;
     if (immediate) {
@@ -379,11 +377,21 @@ class _GalleryKnowledgeResultTile extends StatelessWidget {
 }
 
 extension _GalleryKnowledgeDetails on _GalleryViewState {
+  List<Widget> _matchedCodeSource() => [
+    if (_entry.knowledge?.source case final source? when source.isNotEmpty)
+      _text(
+        '来源字段 $source',
+        role: GalleryTypography.caption,
+        color: t.muted,
+        mono: true,
+      ),
+  ];
+
   /// 二级城市详情页（spec §5、§3.2）：顶部是与首页同一个吸顶搜索头，其下
   /// 为城市信息 + 线路卡。线路卡内部展开站点列表（名称 + 原始编码），不产生
   /// 新的页面层级；搜索胶囊随滚动收合进标题栏（spec §3.4 要求两页一致）。
   Widget _knowledgeCityPage() {
-    final city = c.selectedKnowledgeCity;
+    final city = _entry.knowledge?.city;
     return CustomScrollView(
       // 滚动位置按城市分别保存：换城市或回首页再进来不会串位。
       key: PageStorageKey(
@@ -422,16 +430,16 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 城市页内容 sliver：调用方（[_knowledgeCityPage]）负责吸顶搜索头与外层
   /// 滚动视图，这里只产出城市信息与按需构建的线路卡。
   Widget _knowledgeCityBody(GalleryKnowledgeCityView city) {
-    final cityCodeMatch = c.knowledgeCityLine == null
-        ? c.knowledgeCityCode
+    final cityCodeMatch = _entry.knowledge?.line == null
+        ? _entry.knowledge?.code
         : null;
-    final targetIndex = c.knowledgeCityLine == null
+    final targetIndex = _entry.knowledge?.line == null
         ? -1
-        : city.lines.indexWhere((line) => line.name == c.knowledgeCityLine);
+        : city.lines.indexWhere((line) => line.name == _entry.knowledge?.line);
     // 每次搜索定位只消费一次：换新的 GlobalKey，旧卡片同帧释放，不会出现
     // 两个 widget 共用同一个 GlobalKey。
-    if (c.knowledgeCityReveal != _knowledgeRevealToken) {
-      _knowledgeRevealToken = c.knowledgeCityReveal;
+    if (_entry.knowledge?.reveal != _knowledgeRevealToken) {
+      _knowledgeRevealToken = _entry.knowledge!.reveal;
       _knowledgeRevealKey = targetIndex < 0 && cityCodeMatch == null
           ? null
           : GlobalKey(debugLabel: 'knowledge-city-target');
@@ -458,6 +466,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                 key: _knowledgeRevealKey,
                 child: _kv('匹配编码', cityCodeMatch, mono: true),
               ),
+            if (cityCodeMatch != null) ..._matchedCodeSource(),
             _kv('线路', city.lineCount == null ? '未知' : '${city.lineCount}'),
             _kv(
               '站点',
@@ -493,9 +502,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       line.name,
     );
     final open = c.knowledgeExpanded.contains(id);
-    final target = line.name == c.knowledgeCityLine;
-    final stationTarget = c.knowledgeCityStation;
-    final codeTarget = c.knowledgeCityCode;
+    final target = line.name == _entry.knowledge?.line;
+    final stationTarget = _entry.knowledge?.station;
+    final codeTarget = _entry.knowledge?.code;
     // 编码可能挂在线路上而不属于某个站点：此时高亮线路卡并展示原值。
     final lineCodeMatch =
         target &&
@@ -523,8 +532,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                   c.knowledgeExpanded.remove(id);
                 } else {
                   c.knowledgeExpanded.add(id);
-                  c.knowledgeCityStation = null;
-                  c.knowledgeCityCode = null;
+                  _entry.knowledge?.station = null;
+                  _entry.knowledge?.code = null;
                 }
               }),
               child: Padding(
@@ -563,6 +572,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                               color: t.action,
                               mono: true,
                             ),
+                            ..._matchedCodeSource(),
                           ],
                         ],
                       ),
@@ -632,7 +642,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     GalleryKnowledgeStationView station, {
     required bool highlighted,
   }) {
-    final matchedCode = highlighted ? c.knowledgeCityCode : null;
+    final matchedCode = highlighted ? _entry.knowledge?.code : null;
     return Container(
       key: ValueKey(
         'knowledge-city-station-${city.system}:$lineIndex:$stationIndex',
@@ -662,6 +672,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                     color: t.muted,
                     mono: true,
                   ),
+                  ..._matchedCodeSource(),
                 ],
               ],
             ),
@@ -685,7 +696,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 按需构建，目标卡片还没建出来时逐屏前进，直到它的 GlobalKey 出现。
   void _scheduleKnowledgeReveal() {
     if (_knowledgeRevealKey == null) return;
-    final token = c.knowledgeCityReveal;
+    final token = _entry.knowledge?.reveal;
     // 在同步阶段取好时长与顶栏高度，避免在异步回调里跨 gap 使用 context。
     final duration = GalleryMotion.duration(context, GalleryMotion.medium);
     // 吸顶搜索头盖住视口顶部，定位目标要多让出它的收合高度。
@@ -693,8 +704,8 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       var firstFrame = true;
       while (mounted &&
-          c.page == GalleryPage.knowledgeCity &&
-          c.knowledgeCityReveal == token &&
+          c.navigationStack.last.id == _entry.id &&
+          _entry.knowledge?.reveal == token &&
           _knowledgeScroll.hasClients) {
         final target = _knowledgeRevealKey?.currentContext;
         if (target != null && target.mounted) {

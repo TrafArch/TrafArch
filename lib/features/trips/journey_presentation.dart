@@ -775,24 +775,11 @@ String? _pairedProcessBalanceText<T>(
     return null;
   }
 
-  bool validSlot(
-    JourneyEvent<T> event,
-    JourneyProcessBalanceEvidence evidence,
-    String batch,
-    int slot,
-  ) =>
-      batch.trim().isNotEmpty &&
-      slot > 0 &&
-      event.sourceIds.contains(batch) &&
-      event.processPositions[batch] == slot &&
-      evidence.positions[batch] == slot &&
-      slotCounts[(event.scopeKey, batch, slot)] == 1;
-
   for (final position in after.positions.entries) {
     final batch = position.key;
     final exitSlot = position.value;
-    if (!validSlot(exit, after, batch, exitSlot) ||
-        !validSlot(entry, before, batch, exitSlot + 1)) {
+    if (!_validProcessSlot(exit, after, batch, exitSlot, slotCounts) ||
+        !_validProcessSlot(entry, before, batch, exitSlot + 1, slotCounts)) {
       continue;
     }
     if (_balanceIntervalBlocked(source, entry, exit, batch)) continue;
@@ -837,7 +824,13 @@ String? _pairedProcessBalanceText<T>(
           evidence.recordedFen != postFen ||
           (anchor.confirmedBalanceFen != null &&
               anchor.confirmedBalanceFen != evidence.recordedFen) ||
-          !validSlot(anchor, evidence, batch, exitSlot - 1)) {
+          !_validProcessSlot(
+            anchor,
+            evidence,
+            batch,
+            exitSlot - 1,
+            slotCounts,
+          )) {
         continue;
       }
       if (!_balanceIntervalBlocked(source, exit, anchor, batch)) {

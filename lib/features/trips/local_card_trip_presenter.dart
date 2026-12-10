@@ -18,6 +18,7 @@ enum LocalTripSourceFilter {
   bus,
   ferry,
   suxinTx,
+  wuhan,
   lingnan,
   shenzhen,
   macau,
@@ -41,6 +42,7 @@ enum LocalTripProfile {
 }
 
 const localTripSourceLabels = <LocalTripSourceFilter, String>{
+  LocalTripSourceFilter.wuhan: '武汉通钱包流水',
   LocalTripSourceFilter.metro: '地铁流水',
   LocalTripSourceFilter.bus: '公交流水',
   LocalTripSourceFilter.ferry: '轮渡流水',
@@ -70,6 +72,7 @@ LocalTripSourceFilter localTripSourceOf(
   if (profile == LocalTripProfile.macau) return LocalTripSourceFilter.macau;
   // These applications use the same SFI for different kinds of ledger.
   // A file selector alone does not identify a transport mode.
+  if (profile == LocalTripProfile.wuhan) return LocalTripSourceFilter.wuhan;
   if (profile == LocalTripProfile.suxin) return LocalTripSourceFilter.suxin;
   if (profile == LocalTripProfile.cika) return LocalTripSourceFilter.cika;
   if (profile == LocalTripProfile.tft) return LocalTripSourceFilter.tft;
@@ -204,7 +207,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
             record.timestamp.millisecondsSinceEpoch != 0
         ? record.timestamp.toUtc().add(const Duration(hours: 8))
         : record.timestamp,
-    secondsKnown: profile != LocalTripProfile.lingnan,
+    secondsKnown: !wuhan && profile != LocalTripProfile.lingnan,
   );
   // The LNT year is inferred; its minute must remain a display observation,
   // not a verified instant used to join two independent wallet events.

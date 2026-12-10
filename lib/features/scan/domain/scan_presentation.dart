@@ -11,7 +11,6 @@ import '../../reference_data/application/card_provider_resolver.dart';
 import '../../../protocols/felica/felica.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/local/local_card_models.dart';
-import '../../../protocols/transit/local/cards/shanghai_transit_union_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import 'card_read_outcome.dart';
@@ -78,7 +77,6 @@ class ScanPresentation {
   bool get tunionDetected => CardParserIds.isTUnionFamily(parsedCard?.parserId);
   bool get cityUnionDetected => parsedCard?.parserId == CardParserIds.cityUnion;
   bool get dualApplicationDetected => parsedCard?.dualApplication ?? false;
-  int? get cityUnionBalanceFen => parsedCard?.cityUnionBalanceFen;
   List<CityUnionFileView> get cityUnionFiles =>
       parsedCard?.cityUnionFiles ?? const [];
   ReadResult? get localReadResult => parsedCard?.localCard;
@@ -86,11 +84,6 @@ class ScanPresentation {
     FelicaReadOutcome(:final card) => card,
     _ => null,
   };
-  ShanghaiTransitUnionResult? get shanghaiTransitUnion => switch (outcome) {
-    TransitReadOutcome(:final shanghai) => shanghai,
-    _ => null,
-  };
-
   /// 本次会话逐应用探测证据（一芯多应用卡各应用并列保留）。
   List<ApplicationEvidence> get applications => switch (outcome) {
     TransitReadOutcome(:final applications) => applications,

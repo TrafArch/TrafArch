@@ -44,7 +44,7 @@ extension _GalleryPages on _GalleryViewState {
         state == GalleryReadState.failed ||
         (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
-    if (hasRead && !reading) unawaited(_preferences.restoreFaceImage(card));
+    if (hasRead && !reading) _restorePageFace(card, GalleryPage.home);
     final partial =
         showResult &&
         live != null &&
@@ -119,7 +119,7 @@ extension _GalleryPages on _GalleryViewState {
               : 28,
         ),
         if (!reading)
-          if (!hasRead || failed)
+          if (!hasRead || (failed && recovery?.canSave != true))
             Center(
               child: SizedBox(
                 width: showResult ? double.infinity : 240,
@@ -158,7 +158,7 @@ extension _GalleryPages on _GalleryViewState {
                 const SizedBox(width: 10),
                 Expanded(
                   child: _button(
-                    card.saved ? '更换卡面' : '再次读取',
+                    card.saved ? '更换卡面' : (failed ? '重新读取' : '再次读取'),
                     card.saved
                         ? () => c.showOverlay(GalleryOverlay.face, card: card)
                         : readAction,
@@ -205,7 +205,9 @@ extension _GalleryPages on _GalleryViewState {
                         ),
                       ),
                       _text(
-                        recent['date'] as String? ?? '今天',
+                        live != null && galleryRecordedDate(recent) != null
+                            ? live.tripDayLabel(galleryRecordedDate(recent)!)
+                            : recent['date'] as String? ?? '今天',
                         role: GalleryTypography.caption,
                         color: t.muted,
                       ),
@@ -449,13 +451,17 @@ extension _GalleryPages on _GalleryViewState {
           : null;
     }
 
+    final live = _GalleryLiveScope.of(context);
     final labelsByDay = <DateTime, String>{};
     final daysByLabel = <String, Set<DateTime>>{};
     for (final trip in trips) {
       final day = dayOf(trip);
       if (day == null) continue;
       labelsByDay.putIfAbsent(day, () {
-        final label = trip['date'] as String? ?? _dateLabel(day);
+        final label =
+            live?.tripDayLabel(day) ??
+            trip['date'] as String? ??
+            _dateLabel(day);
         daysByLabel.putIfAbsent(label, () => {}).add(day);
         return label;
       });
@@ -1141,7 +1147,7 @@ extension _GalleryPages on _GalleryViewState {
                           key: ValueKey(card.id),
                           card: card,
                           builder: (card) {
-                            unawaited(_preferences.restoreFaceImage(card));
+                            _restorePageFace(card, GalleryPage.cards);
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
                               id: card.id,
@@ -1347,7 +1353,7 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
-      final GalleryFaceSnapshot? deletedFace;
+      final GalleryFaceBackup? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
       } catch (_) {
@@ -1374,7 +1380,7 @@ extension _GalleryPages on _GalleryViewState {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
             } else if (deletedFace != null &&
-                !await preferences.persistFaceSnapshot(cardId, deletedFace)) {
+                !await preferences.restoreFaceBackup(cardId, deletedFace)) {
               feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {
@@ -1537,7 +1543,7 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _settings() {
     final live = _GalleryLiveScope.of(context);
-    return _list([
+    final body = _list([
       _header('设置', back: true),
       _sectionTitle('读卡与数据'),
       _panel(
@@ -1633,18 +1639,8 @@ extension _GalleryPages on _GalleryViewState {
                   _gap(10),
                   _tabs(
                     ['跟随系统', '浅色', '深色'],
-                    [
-                      ThemeMode.system,
-                      ThemeMode.light,
-                      ThemeMode.dark,
-                    ].indexOf(c.themeMode),
-                    (i) => c.update(
-                      () => c.themeMode = [
-                        ThemeMode.system,
-                        ThemeMode.light,
-                        ThemeMode.dark,
-                      ][i],
-                    ),
+                    ThemeMode.values.indexOf(c.themeMode),
+                    (i) => c.setThemeMode(ThemeMode.values[i]),
                   ),
                 ],
               ),
@@ -1674,8 +1670,7 @@ extension _GalleryPages on _GalleryViewState {
                       child: Semantics(
                         selected: c.palette == palette.id,
                         child: TextButton(
-                          onPressed: () =>
-                              c.update(() => c.palette = palette.id),
+                          onPressed: () => c.setManualPalette(palette.id),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             minimumSize: Size.zero,
@@ -1764,7 +1759,7 @@ extension _GalleryPages on _GalleryViewState {
                   _tabs(
                     ['悬浮', '下沉'],
                     c.docked ? 1 : 0,
-                    (i) => c.update(() => c.docked = i == 1),
+                    (i) => c.setDockedNavigation(i == 1),
                   ),
                 ],
               ),
@@ -1796,12 +1791,15 @@ extension _GalleryPages on _GalleryViewState {
                       if (live == null) {
                         c.export(log: true);
                       } else {
+                        final revision = widget.navigationRevision();
                         unawaited(
                           showDiagnosticExportDialog(
                             context,
                             live.app,
                             canPresent: () =>
-                                c.navigationStack.last.id == _entry.id,
+                                mounted &&
+                                c.navigationStack.last.id == _entry.id &&
+                                widget.navigationRevision() == revision,
                           ),
                         );
                       }
@@ -1889,6 +1887,22 @@ extension _GalleryPages on _GalleryViewState {
       ),
       ..._contactError(),
     ]);
+    final settings = live?.app.settings;
+    return Column(
+      children: [
+        Expanded(child: body),
+        if (settings != null && settings.hasUnsavedSettings)
+          MaterialBanner(
+            content: const Text('部分设置尚未保存到本机'),
+            actions: [
+              TextButton(
+                onPressed: settings.retryUnsavedSettings,
+                child: const Text('重试保存'),
+              ),
+            ],
+          ),
+      ],
+    );
   }
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
@@ -2037,7 +2051,6 @@ extension _GalleryPages on _GalleryViewState {
     GalleryContributor contributor,
     int index, {
     double size = 34,
-    bool ring = true,
   }) {
     final (background, foreground) = switch (index % 3) {
       0 => (t.tone, t.onTone),
@@ -2060,7 +2073,7 @@ extension _GalleryPages on _GalleryViewState {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: ring ? Border.all(color: t.raised, width: 2) : null,
+        border: Border.all(color: t.raised, width: 2),
       ),
       child: ClipOval(
         child: asset == null

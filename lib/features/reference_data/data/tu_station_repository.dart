@@ -552,7 +552,7 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
       return [
         for (final r in entriesOfRegion(regionCode))
           if (_lineDigitsOf(r.lineName) == line &&
-              _tailDigits(r.sourceKey, 2) == tail)
+              StationCodeTable.tailDigitsOf(r.sourceKey, 2) == tail)
             r,
       ];
     });
@@ -1022,13 +1022,6 @@ station_id''';
     if (m == null) return null;
     final t = m.group(1)!.replaceFirst(RegExp(r'^0+'), '');
     return t.isEmpty ? '0' : t;
-  }
-
-  static String? _tailDigits(String code, int n) {
-    final m = RegExp(r'(\d+)$').firstMatch(code);
-    if (m == null) return null;
-    final digits = m.group(1)!;
-    return digits.length >= n ? digits.substring(digits.length - n) : null;
   }
 
   static String _digits(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -15,6 +14,7 @@ import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/gallery_back_gesture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
@@ -53,7 +53,7 @@ void main() {
       Navigator.of(context, rootNavigator: true),
     );
     await _startSwipe(tester);
-    await _gesture(tester, 'cancelBackGesture');
+    await sendBackGesture(tester, 'cancelBackGesture');
     await _settle(tester);
     expect(_logManager, findsOneWidget);
     expect(find.text('暂无日志记录'), findsOneWidget);
@@ -100,7 +100,7 @@ void main() {
     await _settle(tester);
     expect(confirmation, findsOneWidget);
     await _startSwipe(tester);
-    await _gesture(tester, 'cancelBackGesture');
+    await sendBackGesture(tester, 'cancelBackGesture');
     await _settle(tester);
     expect(confirmation, findsOneWidget);
     await _finishSwipe(tester);
@@ -163,7 +163,7 @@ void main() {
     expect(draftDecoration, isNot(initialDecoration));
 
     await _startSwipe(tester);
-    await _gesture(tester, 'cancelBackGesture');
+    await sendBackGesture(tester, 'cancelBackGesture');
     await _settle(tester);
     expect(picker, findsOneWidget);
     expect(tester.widget<Text>(month).data, draftMonth);
@@ -230,7 +230,7 @@ void main() {
     expect(sheetRoute.animation!.value, closeTo(.45, .01));
     showRoot('正在处理', canPop: false);
     await _settle(tester);
-    await _gesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'commitBackGesture');
     await _settle(tester);
     expect(find.text('正在处理'), findsOneWidget);
     expect(sheetRoute.animation!.value, 1);
@@ -248,7 +248,7 @@ void main() {
     await _startSwipe(tester);
     root.pop();
     await _settle(tester);
-    await _gesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'commitBackGesture');
     await _settle(tester);
     expect(_sheet, findsOneWidget);
     expect(c.overlay, GalleryOverlay.trip);
@@ -286,7 +286,7 @@ void main() {
       final draft = c.faceCrop!;
       if (mode == '预测动画') {
         await _startSwipe(tester);
-        await _gesture(tester, 'cancelBackGesture');
+        await sendBackGesture(tester, 'cancelBackGesture');
         await _settle(tester);
         expect(c.faceCrop, same(draft));
         expect(draft.editing, isTrue);
@@ -415,38 +415,14 @@ Future<void> _ordinaryBack(WidgetTester tester) async {
 }
 
 Future<void> _startSwipe(WidgetTester tester) async {
-  await _gesture(tester, 'startBackGesture');
-  await _gesture(tester, 'updateBackGestureProgress', .55);
+  await sendBackGesture(tester, 'startBackGesture');
+  await sendBackGesture(tester, 'updateBackGestureProgress', .55);
 }
 
 Future<void> _finishSwipe(WidgetTester tester) async {
   await _startSwipe(tester);
-  await _gesture(tester, 'commitBackGesture');
+  await sendBackGesture(tester, 'commitBackGesture');
   await _settle(tester);
-}
-
-Future<void> _gesture(
-  WidgetTester tester,
-  String method, [
-  double progress = 0,
-]) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    'flutter/backgesture',
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall(
-        method,
-        method == 'startBackGesture' || method == 'updateBackGestureProgress'
-            ? {
-                'touchOffset': <double>[5, 300],
-                'progress': progress,
-                'swipeEdge': 0,
-              }
-            : null,
-      ),
-    ),
-    (_) {},
-  );
-  await tester.pump();
 }
 
 class _RecordingExporter implements LogExporter {

@@ -31,11 +31,13 @@ List<int> _suicaRecord({int balance = 1000}) {
 class _ScriptedTag {
   _ScriptedTag({
     this.historyBlock1,
+    this.balanceBlock,
     this.serviceAvailable = true,
     this.balance = 1000,
   });
 
   final List<int>? historyBlock1;
+  final List<int>? balanceBlock;
   final bool serviceAvailable;
   final int balance;
 
@@ -70,7 +72,7 @@ class _ScriptedTag {
       index += 2;
       final blockNumber = element & 0x0FFF;
       if (blockNumber == 0) {
-        blocks.add(_suicaBalanceBlock(balance: balance));
+        blocks.add(balanceBlock ?? _suicaBalanceBlock(balance: balance));
       } else if (blockNumber == 1 && historyBlock1 != null) {
         blocks.add(historyBlock1!);
       } else {
@@ -338,6 +340,19 @@ void main() {
     expect(tx.decoded, isTrue);
     expect(result.rawBlocks.length, 20);
     expect(result.state, FelicaReadState.success);
+  });
+
+  test('Suica 空余额块不能作为零日元的证据，实际零余额仍可核实', () async {
+    for (final marker in [0, 0x80]) {
+      final block = List<int>.filled(16, 0)..[3] = marker;
+      final result = await FelicaReader(_ScriptedTag(balanceBlock: block).transceive).read();
+      expect(result.wallets.single.balanceVerified, isFalse);
+      expect(result.wallets.single.balanceMinorUnits, isNull);
+      expect(result.rawBlocks.firstWhere((row) => row.label == '余额块 0').bytes, block);
+    }
+    final actualZero = await FelicaReader(_ScriptedTag(balance: 0).transceive).read();
+    expect(actualZero.wallets.single.balanceVerified, isTrue);
+    expect(actualZero.wallets.single.balanceMinorUnits, 0);
   });
 
   test('Suica 端到端：卡内 500 日元不按前两字节误读成 1810', () async {

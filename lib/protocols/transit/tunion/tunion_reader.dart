@@ -1,5 +1,6 @@
 library;
 
+import '../../bytes.dart';
 import '../../iso7816/ber_tlv.dart';
 import '../card_parser.dart';
 import 'tunion_apdu.dart';
@@ -125,9 +126,6 @@ class CommonUnitTu {
 
   List<int>? _selectedAid;
   List<int>? _fciDiscretionary;
-
-  /// 已选中的应用 AID；未选择时为 null。
-  List<int>? get selectedAid => _selectedAid;
 
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     _selectedAid = null;
@@ -339,7 +337,7 @@ class CommonUnitTu {
       final data = _stripSw(resp);
       if (data.isEmpty) break;
       if (_isBlankRecord(data) && i > 2) continue;
-      if (firstData != null && _listEquals(data, firstData)) break;
+      if (firstData != null && bytesEqual(data, firstData)) break;
       firstData ??= data;
       out.add(_buildVarProcessRecord(i, data));
     }
@@ -472,13 +470,13 @@ class CommonUnitTu {
         if (_isBlankRecord(payload)) continue;
         final confirmed = unconfirmed.indexWhere((bulk) {
           final body = _singleCyclePayload(bulk.raw);
-          return body != null && _listEquals(payload, body);
+          return body != null && bytesEqual(payload, body);
         });
         // A duplicate already observed in the template is still a distinct
         // candidate to confirm. Only an unaccounted first-record repeat wraps.
         if (confirmed < 0 &&
             firstData != null &&
-            _listEquals(payload, firstData)) {
+            bytesEqual(payload, firstData)) {
           break;
         }
         firstData ??= payload;
@@ -797,12 +795,27 @@ class CommonUnitTu {
   static TUnionTransaction? decodeWalletTransaction(
     List<int> data, {
     required int recordNumber,
+    DateTime Function(int, int, int, int, int, int) localCalendar =
+        DateTime.new,
   }) {
     final payload = _transactionPayload(data);
     if (payload == null || payload.length < _transactionRecordSize) return null;
     if (payload.every((b) => b == 0x00)) return null;
-    final time = TUnionCodec.parseBcdDateTime(payload.sublist(16, 23));
-    if (time == null) return null;
+    final civil = TUnionCodec.parseBcdDateTime(
+      payload.sublist(16, 23),
+      utcOffsetMinutes: 0,
+    );
+    if (civil == null) return null;
+    final local = localCalendar(
+      civil.year,
+      civil.month,
+      civil.day,
+      civil.hour,
+      civil.minute,
+      civil.second,
+    );
+    // Calendar construction can roll forward during a gap in the device's zone.
+    final gap = !local.isAtSameMomentAs(civil.subtract(local.timeZoneOffset));
 
     return TUnionTransaction(
       recordNumber: recordNumber,
@@ -818,7 +831,8 @@ class CommonUnitTu {
           TUnionCodec.bcdString(payload.sublist(10, 16)) ??
           TUnionCodec.hexBytes(payload.sublist(10, 16)) ??
           '',
-      time: time,
+      time: gap ? civil : local,
+      wallClockUsesUtcCarrier: gap,
       rawHex: TUnionCodec.hexBytes(payload),
     );
   }
@@ -829,7 +843,10 @@ class CommonUnitTu {
     }
     // Both a sequence number and a record template can start with 70.
     bool hasClock(int start) =>
-        TUnionCodec.parseBcdDateTime(data.sublist(start + 16, start + 23)) !=
+        TUnionCodec.parseBcdDateTime(
+          data.sublist(start + 16, start + 23),
+          utcOffsetMinutes: 0,
+        ) !=
         null;
     final payload = <int>[];
     var pos = 0;
@@ -840,8 +857,8 @@ class CommonUnitTu {
       if (length % _transactionRecordSize != 0) break;
       final start = pos + header;
       final end = start + length;
-      final rawClock = data.length - pos >= _transactionRecordSize &&
-          hasClock(pos);
+      final rawClock =
+          data.length - pos >= _transactionRecordSize && hasClock(pos);
       if (end > data.length) {
         // A partial template after a complete one contributes body bytes only.
         if (payload.isNotEmpty && !rawClock) pos = start;
@@ -882,14 +899,6 @@ class CommonUnitTu {
     if (data.length < chunk.length) return false;
     for (var i = 0; i < chunk.length; i++) {
       if (data[i] != chunk[i]) return false;
-    }
-    return true;
-  }
-
-  static bool _listEquals(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
     }
     return true;
   }

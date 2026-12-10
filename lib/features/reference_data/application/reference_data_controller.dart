@@ -138,13 +138,6 @@ class ReferenceDataController extends OwnedNotifier {
         kb.cities.lookup(code)?.name;
   }
 
-  /// 卡号（应用序列号）前缀（IIN，前 8 位）→ 卡片名称 / 发卡地；
-  /// 未收录或知识库未加载时返回 null（展示层回退识别结果）。
-  CardPrefixInfo? cardPrefixOf(String? cardNumber) {
-    if (cardNumber == null || cardNumber.isEmpty) return null;
-    return _kb?.cardPrefixes.lookup(cardNumber);
-  }
-
   /// 发卡机构标识（SFI 0x15，8 字节 HEX）前 8 位 → 卡前缀条目
   /// （先比发卡机构代码，再回退 IIN 前缀），供卡片识别展示卡片名称；
   /// 未收录或知识库未加载时返回 null（展示层回退"未知"）。
@@ -152,10 +145,6 @@ class ReferenceDataController extends OwnedNotifier {
     if (issuerId == null || issuerId.isEmpty) return null;
     return _kb?.cardPrefixes.lookupByIssuerId(issuerId);
   }
-
-  /// 卡种类型取值（SFI 0x17 卡种类型，HEX 字符串）→ 名称；
-  /// 未收录或知识库未加载时返回 null（展示层回退原始 HEX）。
-  String? cardKindName(String? hex) => _kb?.cardPrefixes.cardKindName(hex);
 
   /// 站点匹配（含置信级别）：TU 通道按「城市 + 线路 + 站点」三键查表
   /// （无线路号时按站点末 4 位单维查表），未命中再按 TU 完整来源键
@@ -231,15 +220,6 @@ class ReferenceDataController extends OwnedNotifier {
     field: field,
     context: context,
   );
-
-  String? resolveStationName(String? cityCode, String? rawCode) {
-    final match = resolveStationMatch(cityCode, rawCode);
-    // 歧义 / 未匹配不强行显示站名（展示层回退原始编码）。
-    if (match.confidence == StationMatchConfidence.exact) {
-      return match.entry?.displayLabel;
-    }
-    return null;
-  }
 
   String? resolveLineName(String? cityCode, String? rawLineCode) {
     final kb = _kb;

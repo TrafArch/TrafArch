@@ -1,5 +1,6 @@
 library;
 
+import '../../bytes.dart';
 import '../../iso7816/ber_tlv.dart';
 import '../card_parser.dart';
 import 'city_union_codec.dart';
@@ -353,7 +354,7 @@ class CommonUnitCu {
       final data = _stripSw(resp);
       if (data.isEmpty) break;
       if (_isBlankRecord(data)) continue;
-      if (firstData != null && _listEquals(firstData, data)) break;
+      if (firstData != null && bytesEqual(firstData, data)) break;
       firstData ??= data;
       final kind = CityUnionFileParser.walletRecordKind(sfi, data);
       CityUnionWalletTransaction? record;
@@ -434,14 +435,6 @@ class CommonUnitCu {
 
   static bool _isBlankRecord(List<int> d) =>
       d.every((b) => b == 0x00 || b == 0xFF);
-
-  static bool _listEquals(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
 
   // ---- 新架构回填（保持不变） ----
 

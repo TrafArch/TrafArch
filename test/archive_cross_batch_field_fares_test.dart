@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -90,6 +91,27 @@ void main() {
     trip['time'] = nextDay.millisecondsSinceEpoch;
     trip['capturedTimes']['time']['civil'] = nextDay.toIso8601String();
     for (final reread in [false, true]) {
+      final batches = [
+        for (final (i, payload) in [
+          if (reread) snapshot(0, true),
+          jsonEncode(older),
+        ].indexed)
+          ArchiveBatchEvidence(
+            id: 'capture-$i',
+            readAt: 2 - i,
+            storedParseVersion: 1,
+            origin: 'test',
+            timeSource: 'captured',
+            decoded: CardSessionSnapshot.decodeResult(payload),
+            issues: const [],
+          ),
+      ];
+      final original = ArchiveHistoryResult(
+        card: null,
+        batches: batches,
+        records: ArchiveHistory.projectRecords(batches),
+      );
+      expect(projectGalleryArchiveSpending(original).total, 600);
       final history = await reimportArchiveFields(
         reread ? snapshot(0, true) : jsonEncode(older),
         previousSnapshots: [if (reread) jsonEncode(older)],
@@ -101,6 +123,23 @@ void main() {
         rows.singleWhere((row) => row['source'] == 'TU 0x1A')['exit_time'],
         moment.toIso8601String(),
       );
+    }
+  });
+  test('同次同刻的出站和钱包金额有冲突时，字段回导保留两个原始金额', () async {
+    for (final walletFen in [0, 400, 300]) {
+      final data = jsonDecode(snapshot(1, true));
+      data['trips'][0]['amountFen'] = walletFen;
+      final history = await reimportArchiveFields(jsonEncode(data));
+      final rows = history.importedRecords;
+      if (walletFen == 300) {
+        expect(rows.single['source'], 'TU 0x18 + 0x1A');
+        expect(rows.single['amount_raw'], '300');
+      } else {
+        expect(
+          {for (final row in rows) row['source']: row['amount_raw']},
+          {'TU 0x18': '$walletFen', 'TU 0x1A': '300'},
+        );
+      }
     }
   });
   test('不同金额或钱包的旧记录保留各自扣款和原始依据', () async {

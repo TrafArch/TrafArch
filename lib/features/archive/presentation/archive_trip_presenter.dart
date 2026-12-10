@@ -22,13 +22,6 @@ import 'archive_journey_identity.dart';
 import 'archive_legacy_process_witness.dart';
 import 'archive_partial_capture_merge.dart';
 
-const archiveTripSourceLabels = {
-  ArchiveRecordKind.transaction: '0x18 交易',
-  ArchiveRecordKind.process: '0x1E 过程',
-  ArchiveRecordKind.rail: '0x1A 轨道',
-  ArchiveRecordKind.bus: '0x1A 公交',
-};
-
 TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
     _ArchiveEvent(record).mode;
 
@@ -293,7 +286,7 @@ ArchiveTripProjection presentArchiveTrips(
       >{};
   final walletFareSources = <(String, String)>{};
   // A single-batch event keeps its own identity and fare evidence. Only its
-  // station and line names may draw on identical bus records from other reads.
+  // endpoint display labels may draw on identical bus records from other reads.
   final busLabelsBySource = <(String, String), Map<(String, String), String>>{};
   for (final record in records) {
     if (record.kind != ArchiveRecordKind.bus || record.sources.length < 2) {
@@ -301,7 +294,12 @@ ArchiveTripProjection presentArchiveTrips(
     }
     final labels = {
       for (final side in const ['entry', 'exit'])
-        for (final key in const ['station', 'line'])
+        for (final key in const [
+          'station',
+          'line',
+          'locationCityCode',
+          'locationCityName',
+        ])
           (side, key): ?record.agreedBusLabel(key, side: side),
     };
     if (labels.isEmpty) continue;
@@ -434,6 +432,7 @@ ArchiveTripProjection _presentArchiveRecords(
     ArchiveHistoryRecord record,
     String key, {
     bool fareSide = false,
+    int? fareTime,
   }) {
     final batches = record.sources.map((s) => s.batchId).toSet();
     // An intercity 1A alias may already be folded into this 1E operation.
@@ -454,6 +453,7 @@ ArchiveTripProjection _presentArchiveRecords(
     bool matches((String, int?, ArchiveHistoryRecord) link) =>
         link.$1 == key &&
         link.$3.isTunionRecharge == record.isTunionRecharge &&
+        (fareTime == null || link.$3.fields['time'] == fareTime) &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||
         !batches.every((b) => links[b]?.any(matches) == true)) {
@@ -492,20 +492,23 @@ ArchiveTripProjection _presentArchiveRecords(
     }
     if (record.kind == ArchiveRecordKind.rail ||
         record.kind == ArchiveRecordKind.bus) {
-      final sides = [
-        for (final side in ['entry', 'exit'])
-          // Amount/code defaults alone do not establish an entry/exit event.
-          if (record.fields['${side}Time'] is int) side,
-      ];
+      final sides = _archiveApplicationSides(record);
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
+        final exitAmount = record.fields[
+          record.kind == ArchiveRecordKind.rail ? 'exitAmountFen' : 'amountFen'
+        ];
         final visible = sides.where((side) {
           if (intercityAliases.contains((record, side))) return false;
           if (!consume(
             record,
             _archiveApplicationKey(record, side),
             fareSide: side == 'exit',
+            // A saved POS-only display link can refer to a different day's debit.
+            fareTime: side == 'exit' && exitAmount is int && exitAmount > 0
+                ? record.fields['exitTime'] as int
+                : null,
           )) {
             return true;
           }
@@ -756,6 +759,21 @@ bool _useIndependentCycleFare(
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 
+List<String> _archiveApplicationSides(ArchiveHistoryRecord record) {
+  final entry = record.fields['entryTime'];
+  final exit = record.fields['exitTime'];
+  // A bus can retain the previous ride's exit and fare after the next boarding.
+  final staleExit =
+      record.kind == ArchiveRecordKind.bus &&
+      entry is int &&
+      exit is int &&
+      exit < entry;
+  return [
+    if (entry is int) 'entry',
+    if (exit is int && !staleExit) 'exit',
+  ];
+}
+
 String _archiveApplicationKey(ArchiveHistoryRecord record, String side) {
   final fields = record.fields;
   final time = fields['${side}Time'];
@@ -883,8 +901,7 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
         record.kind != ArchiveRecordKind.bus) {
       continue;
     }
-    for (final side in ['entry', 'exit']) {
-      if (record.fields['${side}Time'] is! int) continue;
+    for (final side in _archiveApplicationSides(record)) {
       final source = _ArchiveEvent(record, side: side);
       final event = source.journeyEvent(source.info);
       if (event.applicationRecordId == null ||

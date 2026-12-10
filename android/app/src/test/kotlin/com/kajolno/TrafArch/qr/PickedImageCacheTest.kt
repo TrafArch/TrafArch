@@ -1,0 +1,40 @@
+package com.kajolno.TrafArch.qr
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+
+class PickedImageCacheTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun knownOversizeDoesNotReadOrCreateFile() {
+        val file = File(folder.root, "image")
+        val input = ByteArrayInputStream(ByteArray(32))
+        assertThrows(IOException::class.java) { PickedImageCache.write(file, input, 32, 10) }
+        assertEquals(32, input.available())
+        assertFalse(file.exists())
+    }
+
+    @Test fun unknownOrIncorrectLengthStopsReadingAtLimitAndCleansUp() {
+        for (size in listOf(-1L, 1L)) {
+            val file = File(folder.root, "image")
+            val input = ByteArrayInputStream(ByteArray(1000))
+            assertThrows(IOException::class.java) { PickedImageCache.write(file, input, size, 10) }
+            assertEquals(989, input.available())
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test fun acceptsExactLimitAndUnrestrictedQrSelection() {
+        val bytes = ByteArray(100) { it.toByte() }
+        for (limit in listOf(100L, null)) {
+            val file = File(folder.root, "image")
+            PickedImageCache.write(file, bytes.inputStream(), -1, limit)
+            assertArrayEquals(bytes, file.readBytes())
+        }
+    }
+}
