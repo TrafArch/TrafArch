@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart' show AssetBundle;
-import 'package:sqlite3/sqlite3.dart';
 
 import 'reference_package.dart';
 import 'reference_user_store.dart';
@@ -13,9 +12,6 @@ class TuDatabase {
   final ReferenceUserStore? users;
   final TuStationRepository repository;
   String? userStorageError;
-  Database get db => package.db;
-  static const assetPath = 'assets/data/TrafArch_Database_TU.sqlite';
-
   static Future<TuDatabase> open({AssetBundle? bundle}) async {
     ReferenceUserStore? users;
     String? error;
@@ -37,11 +33,6 @@ class TuDatabase {
   }
 
   int get userVersion => 1;
-  Map<String, String> get sourceMetadata => {
-    'content_version': package.version,
-    'sha256': package.hash,
-  };
-
   void close() {
     package.close();
     users?.close();

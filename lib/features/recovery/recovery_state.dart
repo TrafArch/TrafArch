@@ -134,6 +134,7 @@ class RecoveryState {
     this.route,
     this.capture,
     this.qrBytes,
+    this.qrCapturedAt,
     this.filters = const {},
   });
   static const maxBytes = 8 * 1024 * 1024;
@@ -143,6 +144,7 @@ class RecoveryState {
   final String? route;
   final RecoveryCapture? capture;
   final List<int>? qrBytes;
+  final DateTime? qrCapturedAt;
   final Map<String, List<String>> filters;
 
   String encode() {
@@ -153,6 +155,8 @@ class RecoveryState {
       'route': route,
       'capture': capture?.toJson(),
       'qrBytes': qrBytes,
+      if (qrBytes != null && qrCapturedAt != null)
+        'qrCapturedAt': qrCapturedAt!.toUtc().toIso8601String(),
       'filters': filters,
     });
     if (text.length > maxBytes || utf8.encode(text).length > maxBytes) {
@@ -191,6 +195,9 @@ class RecoveryState {
           ? null
           : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
       qrBytes: qr,
+      qrCapturedAt: data['qrCapturedAt'] is String
+          ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
+          : null,
       filters: {
         for (final entry in (data['filters'] as Map).entries)
           entry.key as String: (entry.value as List).cast<String>(),

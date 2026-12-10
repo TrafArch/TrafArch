@@ -10,7 +10,7 @@ import android.os.Looper
 import android.util.Log
 import com.kajolno.TrafArch.BuildConfig
 import com.kajolno.TrafArch.platform.OnceResult
-import java.util.UUID
+import java.io.IOException
 
 /**
  * Main looper owns sessions/replies/reader mode. The NFC worker owns all normal I/O.
@@ -38,6 +38,7 @@ internal class NfcSessionController(private val activity: Activity) {
         var completed = false
         var timedOut = false
         var errors: List<String> = emptyList()
+        var retry: (() -> Unit)? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -47,9 +48,9 @@ internal class NfcSessionController(private val activity: Activity) {
     private var active: Session? = null
     private var foreground = false
     private var disposed = false
-    private val usedIds = mutableSetOf<String>()
-    private val retirements = linkedMapOf<String, Retirement>()
-    private var lastRetirement: Pair<String, Retirement>? = null
+    private val defaultIds = NfcSessionIds()
+    private val history = NfcSessionHistory<Retirement> { activity.cacheDir.toPath() }
+    private var lastRetiredId: String? = null
     private val adapter: NfcAdapter? by lazy { NfcAdapter.getDefaultAdapter(activity) }
 
     fun adapterEnabled(): Boolean? = adapter?.isEnabled
@@ -68,8 +69,14 @@ internal class NfcSessionController(private val activity: Activity) {
             result.error("NFC_DISABLED", "请先打开系统 NFC", null)
             return
         }
-        val id = requestedId ?: UUID.randomUUID().toString()
-        if (!usedIds.add(id)) {
+        val id = requestedId ?: defaultIds.next()
+        val fresh = try {
+            history.add(id)
+        } catch (error: IOException) {
+            result.error("NFC_SCAN_FAILED", "无法登记 NFC 会话，请重试", null)
+            return
+        }
+        if (!fresh) {
             result.error("STALE_SESSION", "NFC 会话已失效", mapOf("sessionId" to id))
             return
         }
@@ -237,13 +244,20 @@ internal class NfcSessionController(private val activity: Activity) {
             awaitClose(session.id, retirement, result)
             return
         }
-        val previous = if (id == null) lastRetirement else retirements[id]?.let { id to it }
-        if (previous != null) {
-            awaitClose(previous.first, previous.second, result)
-        } else if (id == null) {
+        val target = id ?: lastRetiredId
+        val previous = history.unresolved[target]
+        if (target == null) {
             result.success(null)
+        } else if (previous != null) {
+            if (previous.completed) previous.retry?.invoke()
+            awaitClose(target, previous, result)
         } else {
-            stale(id, result)
+            try {
+                // At this point the ID is neither active nor still retiring.
+                if (target in history) result.success(null) else stale(target, result)
+            } catch (error: IOException) {
+                result.error("NFC_CLOSE_FAILED", "无法确认 NFC 会话的关闭记录，请重试", mapOf("sessionId" to target))
+            }
         }
     }
 
@@ -253,36 +267,24 @@ internal class NfcSessionController(private val activity: Activity) {
     }
 
     private fun retire(session: Session, adapterDisabled: Boolean = false): Retirement {
-        retirements[session.id]?.let { return it }
-        val retirement = Retirement()
-        retirements[session.id] = retirement
-        lastRetirement = session.id to retirement
-        main.postDelayed({
-            if (!retirement.completed) {
-                retirement.timedOut = true
-                retirement.waiters.forEach { closeReply(session.id, retirement, it) }
-                retirement.waiters.clear()
-            }
-        }, CLOSE_ACK_TIMEOUT_MS)
+        history.unresolved[session.id]?.let { return it }
+        val retirement = history.retire(session.id) { Retirement() }
+        lastRetiredId = session.id
         val toAbort = synchronized(session.gate) {
             session.stopped = true
             session.technologies.toList()
         }
         session.state = State.CLOSED
         session.connection = null
-        val controlErrors = mutableListOf<String>()
-        if (active === session) {
-            active = null // Detach BEFORE switching discovery or scheduling blocking closes.
-            // Power-off already stopped discovery. Restore the foreground idle reader on STATE_ON.
-            if (!adapterDisabled) {
-                try {
-                    if (foreground && !disposed) enableIdleReaderMode()
-                    else adapter?.disableReaderMode(activity)
-                } catch (error: Exception) {
-                    controlErrors.add(error.message ?: error.javaClass.simpleName)
-                }
+        if (active === session) active = null
+        val readerMode = NfcCloseActions(listOf({
+            // A later session owns its own reader mode; old retries must not touch it.
+            if (!adapterDisabled && active == null && lastRetiredId == session.id) {
+                if (foreground && !disposed) enableIdleReaderMode()
+                else adapter?.disableReaderMode(activity)
             }
-        }
+        }))
+        val initialReaderErrors = readerMode.run()
         fun cancelReply(result: OnceResult) {
             if (adapterDisabled) {
                 result.error("NFC_DISABLED", "请先打开系统 NFC", mapOf("sessionId" to session.id))
@@ -305,25 +307,46 @@ internal class NfcSessionController(private val activity: Activity) {
             }
         }
         // FIFO: no successor connect may run until BOTH abort and the old worker have finished.
-        io.execute {
-            val errors = controlErrors.toMutableList()
-            try { abort.get() } catch (error: Exception) {
-                errors.add(error.message ?: error.javaClass.simpleName)
-            }
-            val remaining = synchronized(session.gate) { session.technologies.toList() }
-            remaining.forEach { technology ->
-                try { technology.close() } catch (error: Exception) {
-                    errors.add(error.message ?: error.javaClass.simpleName)
-                }
-            }
-            synchronized(session.gate) { session.technologies.clear() }
-            main.post {
-                retirement.errors = errors
-                retirement.completed = true
+        // Captured only after the old worker and abort have drained. A failed
+        // handle stays here until its close actually succeeds on the I/O worker.
+        var physical: NfcCloseActions? = null
+        fun sweep(readerErrors: List<String>) {
+            retirement.completed = false
+            retirement.timedOut = false
+            val timeout = Runnable {
+                retirement.timedOut = true
                 retirement.waiters.forEach { closeReply(session.id, retirement, it) }
                 retirement.waiters.clear()
             }
+            main.postDelayed(timeout, CLOSE_ACK_TIMEOUT_MS)
+            io.execute {
+                val errors = readerErrors.toMutableList()
+                try {
+                    abort.get()
+                    val actions = physical ?: synchronized(session.gate) {
+                        NfcCloseActions(session.technologies.map { technology -> { technology.close() } })
+                            .also { session.technologies.clear(); physical = it }
+                    }
+                    errors.addAll(actions.run())
+                } catch (error: Exception) {
+                    errors.add(error.message ?: error.javaClass.simpleName)
+                }
+                main.post {
+                    main.removeCallbacks(timeout)
+                    retirement.errors = errors
+                    retirement.completed = true
+                    history.settle(session.id, success = errors.isEmpty())
+                    if (errors.isEmpty()) {
+                        retirement.retry = null
+                    } else {
+                        retirement.retry = { sweep(readerMode.run()) }
+                    }
+                    retirement.waiters.forEach { closeReply(session.id, retirement, it) }
+                    retirement.waiters.clear()
+                }
+            }
         }
+        sweep(initialReaderErrors)
         return retirement
     }
 
@@ -385,7 +408,7 @@ internal class NfcSessionController(private val activity: Activity) {
         }
         // Finish channel replies before the messenger is detached. Physical
         // retirement still owns the barrier and must not be reported as success.
-        retirements.forEach { (id, retirement) ->
+        history.unresolved.forEach { (id, retirement) ->
             retirement.waiters.forEach { result ->
                 result.error("NFC_STOPPED", "NFC 引擎已关闭", mapOf(
                     "sessionId" to id, "closing" to !retirement.completed,
@@ -394,6 +417,7 @@ internal class NfcSessionController(private val activity: Activity) {
             }
             retirement.waiters.clear()
         }
+        history.close()
         // The shared scheduler drains retirement barriers and expires idle workers itself.
     }
 

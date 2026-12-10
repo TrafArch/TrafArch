@@ -208,7 +208,6 @@ android {
 
     buildTypes {
         debug {
-            manifestPlaceholders["appLabel"] = "TrafArch"
             if (unsignedApk) {
                 signingConfig = null
             } else if (signingStoreFile != null) {

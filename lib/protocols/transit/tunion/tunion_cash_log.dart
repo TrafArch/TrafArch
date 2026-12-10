@@ -85,8 +85,6 @@ class TUnionCashLogRecord {
 
   /// Present only for a decoded purchase with an explicit CNY currency field.
   final int? amountFen;
-  bool get isPurchase => time != null && (amountFen ?? 0) > 0;
-
   Map<String, Object?> toJson() => {
     'recordNumber': recordNumber,
     'rawHex': rawHex,

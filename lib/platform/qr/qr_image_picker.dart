@@ -13,8 +13,11 @@ const MethodChannel qrImagePickerChannel = MethodChannel(
 /// 返回原生侧缓存后的图片绝对路径；用户取消时返回 null。
 /// 等待 5 分钟未收到结果（如 Activity 被系统回收导致回调丢失）时抛出
 /// TimeoutException，调用方可据此恢复界面状态。
-Future<String?> pickQrImageFromGallery() {
+Future<String?> pickQrImageFromGallery({int? maxBytes}) {
   return qrImagePickerChannel
-      .invokeMethod<String>('pickImage')
+      .invokeMethod<String>(
+        'pickImage',
+        maxBytes == null ? null : {'maxBytes': maxBytes},
+      )
       .timeout(const Duration(minutes: 5));
 }

@@ -1,5 +1,6 @@
 library;
 
+import '../../bytes.dart';
 import '../../iso7816/apdu_exchange_engine.dart';
 import '../../iso7816/ber_tlv.dart';
 import '../../transport/transport_failure.dart';
@@ -18,9 +19,6 @@ class ApduExchange {
 
   /// Last bounded attempt, including rejected/malformed frames and retries.
   ApduExchangeResult? lastExchange;
-
-  static const List<int> okSw = [0x90, 0x00];
-  static const List<int> sw6700 = [0x67, 0x00];
 
   Future<ApduExchangeResult> exchange(
     List<int> apdu, {
@@ -92,16 +90,11 @@ class ApduExchange {
     if (verbose && (skipSwCheck || result.isSuccess)) {
       records?.add(
         ApduRecord()
-          ..commandHex = _hexStr(result.effectiveCommand.bytes)
+          ..commandHex = compactHex(result.effectiveCommand.bytes)
           ..response = response.raw
           ..label = label,
       );
     }
     return result.isSuccess ? response.data : null;
   }
-
-  static String _hexStr(List<int> bytes) => bytes
-      .map((b) => b.toRadixString(16).padLeft(2, '0'))
-      .join()
-      .toUpperCase();
 }

@@ -100,10 +100,15 @@ void main() {
   });
 
   testWidgets('无法读取或保存时不会放行，保存失败后可以重试', (tester) async {
-    final store = _FailingStore();
+    final store = _FailingStore()
+      ..values[SettingsKeys.legalConsent] = 'v2:analytics-off';
     await tester.pumpWidget(gate(store));
     await tester.pumpAndSettle();
     expect(find.text('无法读取同意记录，请重新确认。'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
     await tester.tap(find.text('同意并继续'));
     await tester.pumpAndSettle();
     expect(find.text('未能保存同意记录，请重试。'), findsOneWidget);
@@ -112,6 +117,7 @@ void main() {
     await tester.tap(find.text('同意并继续'));
     await tester.pumpAndSettle();
     expect(find.byKey(home), findsOneWidget);
+    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
   });
 }
 

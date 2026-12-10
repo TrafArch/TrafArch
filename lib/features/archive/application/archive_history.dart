@@ -455,7 +455,7 @@ class ArchiveHistory {
       ].firstWhere((key) => fields[key] is int, orElse: () => '');
       if (timeField.isEmpty) continue;
       final identity = sha256.convert(
-        utf8.encode(jsonEncode(_canonical(summary))),
+        utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );
       add(
         'retained-summary:$identity',
@@ -495,6 +495,7 @@ class ArchiveHistory {
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
+      final lingnanSlots = <String, Map<int, int>>{};
       void add(
         String section,
         Map<String, dynamic> fields, {
@@ -515,7 +516,8 @@ class ArchiveHistory {
         final tft = fields['profile'] == 'tft';
         final wuhanLog = fields['profile'] == 'wuhan' &&
             fields['fileSelector'] == 0xC4;
-        final hasFullLog = (tft || wuhanLog) &&
+        final lingnanLog = section == 'lingnanTong' || fields['profile'] == 'lingnan';
+        final hasFullLog = (tft || wuhanLog || lingnanLog) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
@@ -523,6 +525,13 @@ class ArchiveHistory {
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
+        } else if (lingnanLog && hasFullLog && fields['recordNumber'] is int) {
+          // Slots rotate on reread. Keep the maximum multiplicity witnessed
+          // in one scan if several physical slots contain identical bytes.
+          final identity = jsonEncode(['lingnan', walletNumber, raw]);
+          final slots = lingnanSlots.putIfAbsent(identity, () => {});
+          final occurrence = slots.putIfAbsent(fields['recordNumber'] as int, () => slots.length);
+          key = '$identity:$occurrence';
         } else if (wuhanLog && hasFullLog) {
           // A card's WHCTC log rotates slots; the full body includes its sequence.
           key = jsonEncode(['wuhan', raw]);
@@ -536,7 +545,7 @@ class ArchiveHistory {
           key = jsonEncode(['tft', walletNumber, directory, raw]);
         } else {
           key = jsonEncode(
-            _canonical({
+            canonicalArchiveJson({
               'type': section,
               'profile': ?fields['profile'],
               'directory': ?directory,
@@ -740,7 +749,7 @@ class ArchiveHistory {
               ? capturedTransactionBalance(fields, snapshot.parseVersion)
               : null;
           final key = jsonEncode(
-            _canonical({
+            canonicalArchiveJson({
               'kind': section.key,
               if (preserveOccurrences) 'occurrence': [batch.id, path],
               // v8 persists a source flag that older writers omitted. Compare
@@ -995,11 +1004,12 @@ String _bytesHex(List<int> bytes) => bytes
     .map((byte) => byte.toRadixString(16).padLeft(2, '0').toUpperCase())
     .join();
 
-Object? _canonical(Object? value) {
+/// Sorts object keys recursively before hashing archived evidence.
+Object? canonicalArchiveJson(Object? value) {
   if (value is Map<String, dynamic>) {
     final keys = value.keys.toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
+    return {for (final key in keys) key: canonicalArchiveJson(value[key])};
   }
-  if (value is List) return value.map(_canonical).toList();
+  if (value is List) return value.map(canonicalArchiveJson).toList();
   return value;
 }

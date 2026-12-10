@@ -53,6 +53,11 @@ internal object ArchiveDocumentIo {
         return ByteArray(buffer.remaining()).also { buffer.get(it) }
     }
 
+    fun writeNewDocument(output: OutputStream, size: Long, content: ByteArray, cancelled: () -> Boolean) {
+        if (size != 0L) throw IOException("请使用新文件名，或选择可确认文件为空的保存位置。")
+        writeUtf8(output, content, cancelled)
+    }
+
     fun writeUtf8(output: OutputStream, content: ByteArray, cancelled: () -> Boolean) {
         var offset = 0
         while (offset < content.size) {

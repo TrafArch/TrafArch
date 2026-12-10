@@ -22,13 +22,6 @@ import 'archive_journey_identity.dart';
 import 'archive_legacy_process_witness.dart';
 import 'archive_partial_capture_merge.dart';
 
-const archiveTripSourceLabels = {
-  ArchiveRecordKind.transaction: '0x18 交易',
-  ArchiveRecordKind.process: '0x1E 过程',
-  ArchiveRecordKind.rail: '0x1A 轨道',
-  ArchiveRecordKind.bus: '0x1A 公交',
-};
-
 TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
     _ArchiveEvent(record).mode;
 

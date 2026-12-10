@@ -13,6 +13,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -56,6 +58,7 @@ import 'support/gallery_async.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/test_database.dart';
+import 'support/jt_t1179_sample.dart';
 
 class _BlockedArchiveRead extends QueryInterceptor {
   bool armed = false;
@@ -199,6 +202,33 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final captured = DateTime.utc(2020);
+    expect(
+      fixture.app.qr.restoreQrBytes(sampleQr(generated: captured), captured),
+      isTrue,
+    );
+    final c = _liveAdapter(tester).controller;
+    c.navigate(GalleryPage.qr);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时有效'), findsOneWidget);
+    // This restored scan is long expired; the capture verdict is historical.
+    expect(find.text('已超出生效窗口', skipOffstage: false), findsOneWidget);
+    c.update(() {});
+    await tester.pumpAndSettle();
+    expect(find.text('获取时有效'), findsOneWidget);
+  });
+
+  testWidgets('生成时间尚未到达的乘车码显示未生效', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final later = DateTime.now().add(const Duration(hours: 1));
+    expect(fixture.app.parseQrBytes(sampleQr(generated: later)), isTrue);
+    _liveAdapter(tester).controller.navigate(GalleryPage.qr);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时尚未生效'), findsOneWidget);
+    expect(find.text('获取时有效'), findsNothing);
+  });
   testWidgets('未入包卡片恢复时显示现场已确认的发卡地与卡种', (tester) async {
     _size(tester);
     const identity = CardArchiveIdentity(
@@ -408,6 +438,88 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets(
+    'failed appearance write stays visible until that choice is retried',
+    (tester) async {
+      final store = _FailThemeWrite();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        autoSave: false,
+        settingsStore: store,
+      );
+      final dark = find.text('深色');
+      await _openSettingsControl(tester, dark);
+      await tester.tap(dark);
+      await tester.pumpAndSettle();
+      expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      await fixture.app.settings.setHapticEnabled(false);
+      await tester.pumpAndSettle();
+      expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      store.fail = false;
+      await tester.tap(find.text('重试保存'));
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.themeMode], 'dark');
+      expect(find.text('部分设置尚未保存到本机'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'live trip date follows midnight without reading the card again',
+    (tester) async {
+      var now = DateTime(2024, 5, 1, 23, 59, 30);
+      await _showGallery(tester, _CardKind.tu, autoSave: false, now: () => now);
+      await _read(tester, '开始读取');
+      final c = _liveAdapter(tester).controller;
+      c.navigate(GalleryPage.trips);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('trip-date-今天')), findsOneWidget);
+      now = DateTime(2024, 5, 2, 0, 0, 1);
+      await tester.pump(const Duration(seconds: 31));
+      expect(find.byKey(const ValueKey('trip-date-昨天')), findsOneWidget);
+      c.navigate(GalleryPage.home);
+      await tester.pumpAndSettle();
+      expect(find.text('昨天'), findsOneWidget);
+      await _unmount(tester);
+    },
+  );
+
+  testWidgets('重启后恢复外观模式、手动配色和底栏样式', (tester) async {
+    final store = MemorySettingsStore();
+    final database = testDatabase();
+    Future<_Fixture> launch() => _showGallery(
+      tester,
+      _CardKind.tu,
+      autoSave: false,
+      settingsStore: store,
+      database: database,
+    );
+    await launch();
+    final monet = find.widgetWithText(SwitchListTile, '莫奈取色');
+    await _openSettingsControl(tester, monet);
+    await tester.tap(monet);
+    await tester.pumpAndSettle();
+    for (final label in ['深色', '藤紫', '下沉']) {
+      final choice = find.text(label);
+      await tester.ensureVisible(choice);
+      await tester.pumpAndSettle();
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+    }
+    await _unmount(tester);
+    await launch();
+    final restored = _liveAdapter(tester).controller;
+    expect(
+      (restored.themeMode, restored.palette, restored.docked, restored.monet),
+      (ThemeMode.dark, 'violet', true, false),
+    );
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.dark,
+    );
+    await _unmount(tester);
+  });
 
   testWidgets('live settings use and persist wallpaper Monet before reading', (
     tester,
@@ -688,14 +800,19 @@ void main() {
       } else {
         gate.release.complete();
       }
-      expect(await save,
-          failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created);
+      expect(
+        await save,
+        failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created,
+      );
       expect(await kill, isTrue);
       final restored = RecoveryState.decode(memory.checkpoint!).capture!;
       expect(restored.canSave, failed);
       expect(restored.saveDisposition?.name, failed ? isNull : 'saved');
       expect(restored.pending!.pendingSaveId, item.pendingSaveId);
-      expect(await app.cardRepository.getAllCards(), failed ? isEmpty : hasLength(1));
+      expect(
+        await app.cardRepository.getAllCards(),
+        failed ? isEmpty : hasLength(1),
+      );
       if (failed) {
         app.archive.clearSession();
         app.recoveredCapture = restored;
@@ -1848,6 +1965,16 @@ void main() {
       expect(combined.importedRecords, imported.importedRecords);
       expect(combined.cardExtensions, imported.cardExtensions);
       expect(combined.batches, hasLength(1));
+      final history = (await tester.runAsync(
+        () => ArchiveHistory(repository).load(id),
+      ))!;
+      final charges = projectArchiveRecords([history])
+          .where((row) => row['amount'] != null);
+      expect(charges, hasLength(2));
+      expect(
+        charges.map((row) => (row['time'] as String).substring(0, 10)).toSet(),
+        {'2024-04-01', '2024-05-01'},
+      );
       expect(controller.ledger(controller.selectedCard), hasLength(2));
       await _unmount(tester);
     },
@@ -2235,7 +2362,9 @@ void main() {
     expect(controller.current.face, 'amber');
     await _unmount(tester);
 
-    final reopened = GalleryPreferences(faceStore: fixture.preferences.faceStore);
+    final reopened = GalleryPreferences(
+      faceStore: fixture.preferences.faceStore,
+    );
     addTearDown(reopened.dispose);
     await tester.pumpWidget(
       GalleryApp(liveApp: fixture.app, preferences: reopened),
@@ -2698,7 +2827,9 @@ void main() {
       await tester.pumpAndSettle();
       // The save confirmation survives navigation and can cover the top menu item.
       if (find.text('已保存到卡包').evaluate().isNotEmpty) {
-        await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+        await tester.tap(
+          find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        );
         await tester.pumpAndSettle();
       }
       await tester.tap(find.text('重命名'));
@@ -3871,6 +4002,15 @@ void main() {
   );
 }
 
+class _FailThemeWrite extends MemorySettingsStore {
+  bool fail = true;
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == SettingsKeys.themeMode && fail) throw StateError('disk full');
+    await super.write(key, value);
+  }
+}
+
 class _PendingSettingsStore implements SettingsStore {
   _PendingSettingsStore(this.values);
 
@@ -4024,10 +4164,12 @@ Future<_Fixture> _showGallery(
   WidgetTester tester,
   _CardKind kind, {
   bool autoSave = true,
+  DateTime Function() now = DateTime.now,
   _Reader? reader,
   bool shenzhen = false,
   bool tuWallet = true,
   SettingsStore? settingsStore,
+  AppDatabase? database,
   Stream<NfcAdapterState>? nfcAdapterStates,
   Future<bool?> Function()? felicaReaderSupport,
   GalleryRailLineCatalog? railLineCatalog,
@@ -4040,6 +4182,7 @@ Future<_Fixture> _showGallery(
     shenzhen: shenzhen,
     tuWallet: tuWallet,
     settingsStore: settingsStore,
+    database: database,
     nfcAdapterStates: nfcAdapterStates,
     felicaReaderSupport: felicaReaderSupport,
   );
@@ -4052,6 +4195,7 @@ Future<_Fixture> _showGallery(
   await tester.pumpWidget(
     GalleryApp(
       liveApp: fixture.app,
+      now: now,
       preferences: preferences,
       railLineCatalog: railLineCatalog,
     ),

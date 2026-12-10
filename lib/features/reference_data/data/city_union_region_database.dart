@@ -128,13 +128,10 @@ class CityUnionRegionDatabaseContent {
   final CityUnionRegionKnowledgeDb? live;
   final CityUnionTerminalMatcher terminalMatcher;
   final int? databaseVersion;
-  int get stationDatasetCount => live?.datasetCount ?? 0;
-  int get stationEntryCount => live?.totalEntryCount ?? 0;
   List<StationDataset> get stationDatasets => live?.lazyDatasets() ?? const [];
 }
 
 class CityUnionRegionDatabase {
-  static const assetPath = 'assets/data/TrafArch_Database_CU.sqlite';
   static Future<CityUnionRegionDatabaseContent> load({
     AssetBundle? bundle,
   }) async {
@@ -175,12 +172,7 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
   final ReferencePackage package;
   Database get db => package.db;
   int get terminalRuleCount => package.counts['terminal_index'] ?? 0;
-  int get totalEntryCount => package.counts['station_registry'] ?? 0;
-  int get datasetCount => package.counts['regions'] ?? 0;
   int get busRouteCount => package.counts['bus_routes'] ?? 0;
-  int get routeCount => package.counts['routes'] ?? 0;
-  int get prefixCount => package.counts['cu_prefix_dictionary'] ?? 0;
-
   ReferenceMatch<StationCodeEntry> resolveTerminal(
     String? terminal,
     CuLookupContext context,

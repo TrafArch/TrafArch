@@ -1,5 +1,6 @@
 library;
 
+import '../../bytes.dart';
 import '../felica_hex.dart';
 import '../transport.dart';
 import 'felica_command.dart';
@@ -321,7 +322,7 @@ class FelicaProtocol {
         );
       }
       final response = FelicaResponse.parse(raw);
-      if (idm != null && !_sameBytes(idm, response.idm)) {
+      if (idm != null && !bytesEqual(idm, response.idm)) {
         throw FelicaProtocolException(
           stage,
           '响应 IDm ${FelicaHex.bytesToHex(response.idm)}'
@@ -372,13 +373,5 @@ class FelicaProtocol {
         ),
       );
     }
-  }
-
-  static bool _sameBytes(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
   }
 }

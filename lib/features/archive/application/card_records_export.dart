@@ -13,21 +13,8 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../presentation/archive_record_presenter.dart';
 import '../../trips/local_card_trip_presenter.dart' as local_presenter;
 
-/// Full-batch export uses precisely the same history query as archive detail.
-class ArchiveExportService {
-  final ArchiveHistory history;
-  const ArchiveExportService(this.history);
-
-  Future<String> buildText({DateTime? exportedAt}) async =>
-      buildArchiveHistoryExport(
-        await history.loadAll(),
-        exportedAt: exportedAt,
-      );
-}
-
-/// Transitional formatter for existing callers/fixtures. Parent must supply
-/// histories or switch to ArchiveExportService; the scalar-only path explicitly
-/// labels its incomplete scope and is never presented as a complete export.
+/// Legacy callers may supply only card rows. In that case the exported text
+/// explicitly identifies the missing history.
 String buildCardRecordsExport(
   List<SavedCard> cards, {
   DateTime? exportedAt,

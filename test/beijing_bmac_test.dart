@@ -119,6 +119,46 @@ void main() {
       hasLength(1),
     );
   });
+  test('北京互通钱包保留同秒同额但交易序号不同的流水', () async {
+    final link = _Link();
+    final result = await LocalCardReader((cmd) async {
+      final response = await link.call(cmd);
+      final hex = LocalHex.bytesToHex(cmd);
+      if (hex == '00B084003C') {
+        response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
+      }
+      if (const ['00B201C417', '00B202C417', '00B203C417'].contains(hex)) {
+        final sequence = cmd[2] == 1 ? 19 : 18;
+        return [
+          0, sequence, 0, 0, 0, 0, 0, 0, 100, 6,
+          0x10, 0, 0, 1, 2, 3, 0x20, 0x26, 0x10, 0x21, 0x12, 0x30, 0x20,
+          0x90, 0,
+        ];
+      }
+      return response;
+    }).read();
+    expect(result!.readResult.info.isBeijing, isTrue);
+    expect(result.readResult.trips.map((row) => row.statusCode), [19, 18]);
+  });
+
+  test('北京互通卡有效期只取卡内日期，非法日保留未知', () async {
+    for (final (raw, expected) in [
+      ([0x20, 0x29, 0x10, 0x01], DateTime(2029, 10, 1)),
+      ([0x20, 0x29, 0x02, 0x31], null),
+    ]) {
+      final link = _Link();
+      final result = await LocalCardReader((cmd) async {
+        final response = await link.call(cmd);
+        if (LocalHex.bytesToHex(cmd) == '00B084003C') {
+          response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
+          response.setRange(28, 32, raw);
+        }
+        return response;
+      }).read();
+      expect(result!.readResult.info.expiryDate, expected);
+    }
+  });
+
   test('explicit different FID cannot supply a Beijing balance', () async {
     final link = _Link();
     final result = await LocalCardReader((cmd) async {

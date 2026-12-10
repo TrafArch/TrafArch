@@ -15,6 +15,42 @@ import '../data/tu_reader_backup.dart';
 
 const tuReaderLabel = 'TU-Reader 行旅录';
 
+typedef TuReaderWalletKey = (String, int, String);
+
+/// Match only unique original records in the same wallet file and civil day.
+/// Equal-looking charges without an unambiguous raw witness stay independent.
+Map<int, T> pairTuReaderWalletRows<T extends Object>(
+  Iterable<(TuReaderWalletKey, String?, T)> native,
+  List<Map<String, dynamic>> imported,
+) {
+  final byKey = <TuReaderWalletKey, List<(String?, T)>>{};
+  for (final (key, day, target) in native) {
+    (byKey[key] ??= []).add((day, target));
+  }
+  final imports = <TuReaderWalletKey, List<int>>{};
+  for (final (index, row) in imported.indexed) {
+    final keys = {
+      for (final source in tuReaderOriginals(row))
+        if ((
+              tuReaderHex(source['selectedAid']),
+              tuReaderSfi(source['sfi']),
+              tuReaderHex(source['hex']),
+            ) case (final String aid, final int sfi, final String raw))
+          (aid, sfi, raw),
+    };
+    if (keys.singleOrNull case final key?) (imports[key] ??= []).add(index);
+  }
+  return {
+    for (final entry in imports.entries)
+      if (entry.value.singleOrNull case final index?)
+        if (byKey[entry.key]?.singleOrNull case (final String day, final target))
+          if (tuReaderDay(imported[index]['time']) == day) index: target,
+  };
+}
+
+String? tuReaderDay(Object? time) =>
+    time is String && time.length >= 10 ? time.substring(0, 10) : null;
+
 String? tuReaderProtocolForAid(String? aid) {
   if (aid != null &&
       aid == tuReaderHex(TUnionCodec.hexBytes(CommonUnitTu.walletAid))) {

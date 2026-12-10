@@ -435,7 +435,14 @@ class CardSessionSnapshot {
 
   static Map<String, dynamic> _tripToJson(TransitTrip t, int parseVersion) => {
     'time': t.time.millisecondsSinceEpoch,
-    'capturedTimes': {'time': _civil(t.time)},
+    'capturedTimes': {
+      'time': t.wallClockUsesUtcCarrier
+          ? {
+              'civil': t.time.toIso8601String().replaceFirst('Z', ''),
+              'basis': 'card-wall-unverified',
+            }
+          : _civil(t.time),
+    },
     'amountFen': t.amountFen,
     'overdraftFen': t.overdraftLimitFen,
     'consume': t.isConsume,
@@ -483,7 +490,11 @@ class CardSessionSnapshot {
   };
 
   static TransitTrip? _tripFromJson(Map<String, dynamic> m, int parseVersion) {
-    final time = _date(m['time']);
+    final clocks = m['capturedTimes'];
+    final clock = clocks is Map ? clocks['time'] : null;
+    final floatingUtc =
+        clock is Map && clock['basis'] == 'card-wall-unverified';
+    final time = floatingUtc ? _date(m['time'])?.toUtc() : _date(m['time']);
     if (time == null) return null;
     final matched = m['matchedProcess'];
     final balance = capturedTransactionBalance(m, parseVersion);
@@ -491,6 +502,7 @@ class CardSessionSnapshot {
     final capturedDisplay = m['capturedDisplay'];
     return TransitTrip(
       time: time,
+      wallClockUsesUtcCarrier: floatingUtc,
       amountFen: _int(m['amountFen']) ?? 0,
       overdraftLimitFen: _int(m['overdraftFen']) ?? 0,
       isConsume: m['consume'] == true,

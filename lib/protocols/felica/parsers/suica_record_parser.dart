@@ -113,7 +113,9 @@ class SuicaRecordParser {
   /// 余额在 bytes 10-11（小端无符号）；bytes 0-1 是
   /// 「端末種 / 処理」，误读会把 0x12(券売機)、0x07(新規) 拼成 1810。
   int? parseBalanceYen(List<int> block) {
-    if (block.length < layout.balanceOffset + 2) return null;
+    if (isBlankHistoryBlock(block) || block.length < layout.balanceOffset + 2) {
+      return null;
+    }
     final value = FelicaHex.readLe16(block, layout.balanceOffset);
     if (value > maxPlausibleAmount) return null;
     return value;

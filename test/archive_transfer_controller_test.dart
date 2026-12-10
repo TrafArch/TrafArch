@@ -123,6 +123,9 @@ void main() {
   test('full backup restores imported rows into a clean database', () async {
     store.next = PickedArchiveDocument(name: 'rows.json', content: _rows());
     await controller.confirmImport((await controller.pickImport())!);
+    const originalName = '东\uFEFF站';
+    final source = (await repository.getAllCards()).single;
+    await repository.renameCard(source.id, originalName);
     await controller.export(
       options: ArchiveExportOptions(mode: ArchiveExportMode.fullBackup),
     );
@@ -130,7 +133,7 @@ void main() {
     final targetStore = _Documents()
       ..next = PickedArchiveDocument(
         name: 'backup.json',
-        content: store.saved!,
+        content: '\uFEFF${store.saved!}',
       );
     final targetRepository = CardRepository(target);
     final restore = ArchiveTransferController(targetRepository, targetStore);
@@ -139,6 +142,7 @@ void main() {
       expect(preview.isPartial, isFalse);
       await restore.confirmImport(preview);
       final restored = (await targetRepository.getAllCards()).single;
+      expect(restored.customName, originalName);
       expect(
         (await ArchiveHistory(targetRepository).load(restored.id))
             .importedRecords,

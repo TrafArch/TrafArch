@@ -101,6 +101,7 @@ class UpdateService {
   final String manifestUrl;
   final UpdateFetch fetch;
   Future<UpdateManifest?>? _checking;
+  Future<UpdateManifest?>? _inFlight;
   bool get isConfigured => manifestUrl.trim().isNotEmpty;
 
   Future<UpdateManifest?> checkOnce() => _checking ??= _checkSilently();
@@ -113,8 +114,11 @@ class UpdateService {
     }
   }
 
-  /// Always fetch anew; manual callers must distinguish errors from no update.
-  Future<UpdateManifest?> checkNow() async {
+  /// Manual checks reuse only an active request, never a completed result.
+  Future<UpdateManifest?> checkNow() =>
+      _inFlight ??= _fetchManifest().whenComplete(() => _inFlight = null);
+
+  Future<UpdateManifest?> _fetchManifest() async {
     if (!isConfigured) return null;
     const limit = 256 * 1024;
     final bytes = await fetch(secureUpdateUri(manifestUrl), limit);

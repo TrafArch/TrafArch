@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../../bytes.dart';
 import '../../transport/transport_failure.dart';
 
 import '../local/local_card_models.dart';
@@ -105,7 +106,7 @@ Map<String, dynamic> captureLocalRecord(ApduRecord record) => {
   'rawBody': ?(record.rawBody ?? record.response),
   if (record.rawBody != null &&
       record.response != null &&
-      !_sameBytes(record.rawBody!, record.response!))
+      !bytesEqual(record.rawBody!, record.response!))
     'response': record.response,
   'type': record.type,
   'statusCode': record.statusCode,
@@ -125,14 +126,6 @@ Map<String, dynamic> captureLocalRecord(ApduRecord record) => {
   if (record.isOtherB) 'isOtherB': true,
   if (record.hasError) 'hasError': true,
 };
-
-bool _sameBytes(List<int> a, List<int> b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
-}
 
 ReadResult? restoreLocalApplication(
   Object? data, {

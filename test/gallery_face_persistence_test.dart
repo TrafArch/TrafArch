@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
@@ -69,6 +71,53 @@ GalleryCard _photoCard(String id) => GalleryCard.live(
 );
 
 void main() {
+  testWidgets('theme frames do not retry failed faces until wallet reentry', (
+    tester,
+  ) async {
+    final card = _photoCard('retry-on-return');
+    final store = _FailingFaceRead()
+      ..values[card.id] = const GalleryFaceSnapshot.preset('teal');
+    final prefs = GalleryPreferences(faceStore: store);
+    final controller = GalleryController(GalleryData.live())
+      ..monet = false
+      ..cards.add(card)
+      ..navigate(GalleryPage.cards);
+    addTearDown(prefs.dispose);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      GalleryApp(controller: controller, preferences: prefs),
+    );
+    await tester.pumpAndSettle();
+    expect(store.reads, contains(card.id));
+
+    controller.navigate(GalleryPage.settings);
+    await tester.pumpAndSettle();
+    store.reads.clear();
+    controller.update(() => controller.themeMode = ThemeMode.dark);
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(store.reads, isEmpty);
+
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(store.reads, [card.id]);
+    controller.update(() => controller.themeMode = ThemeMode.light);
+    for (var frame = 0; frame < 20; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(store.reads, [card.id]);
+
+    controller.navigate(GalleryPage.home);
+    await tester.pumpAndSettle();
+    store.fail = false;
+    controller.navigate(GalleryPage.cards);
+    await tester.pumpAndSettle();
+    expect(store.reads, [card.id, card.id]);
+    expect(card.face, 'teal');
+    expect(prefs.faceError, isNull);
+  });
+
   test(
     'scrolled image faces release the byte cache for a new projection',
     () async {

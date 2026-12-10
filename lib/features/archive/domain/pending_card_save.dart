@@ -56,7 +56,4 @@ class PendingCardSave {
   String get displayName =>
       officialCardDisplayName(identity.cardType, identity.officialName) ??
       cardTypeLabel(identity.cardType);
-
-  /// 对话框卡号文本：完整卡号；未读取到时为兜底文案。
-  String get cardNumberText => cardNumber ?? '未读取到卡号';
 }

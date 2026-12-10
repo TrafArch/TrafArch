@@ -47,7 +47,7 @@ void main() {
           .setMockMethodCallHandler(channel, (call) async {
             calls.add(call);
             expect(call.method, 'pickImage');
-            expect(call.arguments, isNull);
+            expect(call.arguments, {'maxBytes': 20 * 1024 * 1024});
             return pick();
           });
     }
@@ -252,7 +252,7 @@ void main() {
       await mountFace(tester);
       await pickAndFinish(tester);
       expect(c.current.image, same(previous));
-      expect(find.text('图片过大，请选择小于 20 MB 的图片'), findsOneWidget);
+      expect(find.text('图片过大，请选择不超过 20 MiB 的图片'), findsOneWidget);
       expect(find.text('从相册选择图片'), findsOneWidget);
     });
 

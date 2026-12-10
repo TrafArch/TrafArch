@@ -45,12 +45,6 @@ enum ShanghaiTransitUnionStatus {
   cuOnlyAvailable,
   recognizedButUnreadable,
   unknown;
-
-  /// 是否存在实际可用的应用数据（至少一侧可用）。
-  bool get hasAvailableApplication =>
-      this == ShanghaiTransitUnionStatus.bothAvailable ||
-      this == ShanghaiTransitUnionStatus.tuOnlyAvailable ||
-      this == ShanghaiTransitUnionStatus.cuOnlyAvailable;
 }
 
 extension ShanghaiTransitUnionStatusLabel on ShanghaiTransitUnionStatus {
@@ -175,40 +169,6 @@ class ShanghaiTransitApplication {
     }
     return null;
   }
-
-  /// 卡号类候选标识（十进制卡号 / 应用序列号），供前缀辅助判定。
-  Iterable<String> get cardNumberCandidates sync* {
-    final public = cityUnionPublicInfo;
-    final values = <String?>[
-      identity?.displayCardNumber,
-      card?.info.displayCardNumber,
-      public?.displayApplicationSerialNumber,
-      public?.applicationSerialNumber,
-      cardInfo.cardNumber.isEmpty ? null : cardInfo.cardNumber,
-    ];
-    for (final value in values) {
-      if (value != null) yield value;
-    }
-  }
-
-  /// 发卡机构类候选标识，供发卡机构前缀辅助判定。
-  Iterable<String> get issuerCandidates sync* {
-    final values = <String?>[
-      identity?.issuerId,
-      cityUnionPublicInfo?.issuerCode,
-      cardInfo.issuerCode.isEmpty ? null : cardInfo.issuerCode,
-    ];
-    for (final value in values) {
-      if (value != null) yield value;
-    }
-  }
-
-  /// 状态摘要（专家模式 / 运行日志）。
-  String get stateText => !probed
-      ? '应用未探测'
-      : '应用${confirmed ? '已确认' : '未确认'} · '
-            '读取${readSucceeded ? '成功' : '未成功'} · '
-            '数据${dataComplete ? '完整' : '不完整'}';
 }
 
 /// 行程合并结果：去重后的记录 + 去掉的重复条数。

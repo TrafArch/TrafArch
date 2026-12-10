@@ -41,6 +41,13 @@ be reused; a duplicate ID during a controller lifetime is rejected without repla
 the current session. If omitted, native generates a UUID and returns it in the scan
 response. The caller cannot target that generated ID before receiving the response.
 
+The ordinary, dedicated NFC-F and native default generators use UUIDv8 strings:
+a random scope and a 48-bit attempt counter. Both Dart entry points share one
+generator per isolate. Native compresses sequential accepted IDs into ranges,
+retaining full retirement work only while close is pending or failed. Legacy
+caller-chosen nonblank IDs remain exact. Excess legacy IDs and unusually sparse
+sequences use a controller-private, delete-on-close temporary index.
+
 Legacy calls resolve the active session at **method acceptance**, then capture that
 session and connection for queued work. Native never re-reads a global connection
 when that work executes. A legacy `stopScan()` still means "stop whichever session is
@@ -191,8 +198,9 @@ and before reference-data processing, completion callbacks and archive writes. A
 physical release error remains visible alongside any usable observations. Each
 published FeliCa system uses the IDm returned by polling that system.
 
-Repeated close of a known retired ID joins the same retirement or returns its
-recorded outcome. It never performs another close or touches the current session.
+Repeated close of a known retired ID joins an unfinished retirement. After a
+failed sweep it retries only unresolved actions on the old handles. A confirmed
+close stays idempotent and a retry never changes the current session.
 Unknown/stale IDs return `STALE_SESSION` without disabling reader mode. Retired IDs
 and duplicate prevention are scoped to the native controller lifetime; Dart IDs
 must remain unique across Activity/engine recreation as well.
@@ -202,7 +210,7 @@ as success. After **10 seconds**, an unfinished close replies `NFC_CLOSE_FAILED`
 with `details.closing == true` and `reason == 'close_timeout'`. The physical close
 continues, and the successor connection still waits behind the retirement barrier.
 Repeating close while that timeout persists returns the same unfinished outcome;
-after retirement completes, a repeated close returns its final outcome. Each
+after retirement completes, a repeated close returns success or retries failed actions. Each
 individual MethodChannel request receives at most one final reply. Read/discovery
 requests cancelled by stop are completed immediately, independently of close time.
 The parent's old one-second Dart stop timeout must not be treated as proof of release.

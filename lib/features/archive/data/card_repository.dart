@@ -1037,15 +1037,6 @@ class CardRepository {
           document,
     ]);
   });
-
-  /// Captured parser versions are immutable. Re-parsing must produce a separate
-  /// projection with its own version, never relabel a historical batch.
-  Future<void> updateBatchParseVersion(String batchId, int parseVersion) =>
-      Future.error(
-        UnsupportedError(
-          'Store a separate projection; captured batch parser versions are immutable',
-        ),
-      );
 }
 
 typedef _ArchiveListInput = ({

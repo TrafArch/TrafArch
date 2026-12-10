@@ -320,6 +320,11 @@ void main() {
       await scan.stop();
       final second = scan.scanOnce();
       final newId = channel.pending.keys.last;
+      expect(newId.substring(0, 24), oldId.substring(0, 24));
+      expect(
+        int.parse(newId.substring(24), radix: 16),
+        int.parse(oldId.substring(24), radix: 16) + 1,
+      );
       channel.pending[oldId]!.complete(_tag(oldId));
       await first;
       expect(channel.closed, everyElement(oldId));

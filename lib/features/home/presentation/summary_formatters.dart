@@ -8,14 +8,6 @@ String summaryDate(DateTime d) {
   return '${d.year}-$m-$day';
 }
 
-/// 交通联合「互通卡种」推导的全国互联互通启用状态文案：与解析层
-/// [TUnionCardInfo.isNationalInteropEnabled] 的 bool? 三态一一对应
-/// （true 互通卡 / false 非互通卡 / null 未知），不猜测。
-String tunionInteropText(bool? enabled) => switch (enabled) {
-  true => '已启用（互通卡）',
-  false => '未启用（非互通卡）',
-  null => '未知（未读到管理信息文件或部标未定义取值）',
-};
 String felicaAmountText(FelicaTransaction tx, List<FelicaWallet> wallets) {
   final amount = tx.amountMinorUnits;
   if (amount == null) return '金额未解析';

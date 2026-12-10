@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'city_union_codec.dart';
 import 'city_union_models.dart';
+import 'cj_t331_fields.dart' as cj;
 
 /// CJ/T 331-2016 表 5：公共应用基本信息文件解析器
 /// （SFI 0x15，0x1E=30 字节）。
@@ -36,11 +37,11 @@ class CjT331PublicInfoParser {
     final data = _validate(input);
 
     // 01-02 发卡方代码（BCD，保留前导零）
-    final issuer = _bcdField(data, 0, 2, 'issuerCode', '发卡方代码');
+    final issuer = cj.bcdField(data, 0, 2, 'issuerCode', '发卡方代码');
 
     // 03-04 城市代码（HEX；附十进制值便于核对）
     final cityDecoded = CityUnionCodec.hex(data.sublist(2, 4));
-    final city = _hexField(
+    final city = cj.hexField(
       data,
       2,
       2,
@@ -50,7 +51,7 @@ class CjT331PublicInfoParser {
     );
 
     // 05 多算法支持（BCD；具体含义待核对标准注释，不做推断）
-    final multiAlgorithm = _bcdField(
+    final multiAlgorithm = cj.bcdField(
       data,
       4,
       1,
@@ -59,13 +60,13 @@ class CjT331PublicInfoParser {
     );
 
     // 06 行业代码（BCD）
-    final industry = _bcdField(data, 5, 1, 'industryCode', '行业代码');
+    final industry = cj.bcdField(data, 5, 1, 'industryCode', '行业代码');
 
     // 07-08 预留（原样保留）
-    final reserved1 = _hexField(data, 6, 2, 'reserved1', '预留');
+    final reserved1 = cj.hexField(data, 6, 2, 'reserved1', '预留');
 
     // 09 互联互通启用标识：00 未启用，非 00 启用
-    final enabled = _hexField(
+    final enabled = cj.hexField(
       data,
       8,
       1,
@@ -75,12 +76,12 @@ class CjT331PublicInfoParser {
     );
 
     // 10 应用版本（HEX）
-    final appVersion = _hexField(data, 9, 1, 'applicationVersion', '应用版本');
+    final appVersion = cj.hexField(data, 9, 1, 'applicationVersion', '应用版本');
 
     // 11-12 互联互通标识（标准资料说明与城市/项目代码相同；
     // 仅对不一致给出提示，两个字段仍分别展示，不擅自修改卡片数据）
     final interopDecoded = CityUnionCodec.hex(data.sublist(10, 12));
-    final interopId = _hexField(
+    final interopId = cj.hexField(
       data,
       10,
       2,
@@ -101,10 +102,15 @@ class CjT331PublicInfoParser {
     );
 
     // 21-24 应用启动日期（BCD YYYYMMDD）
-    final startDate = _bcdDateField(data, 20, 'applicationStartDate', '应用启动日期');
+    final startDate = cj.bcdDateField(
+      data,
+      20,
+      'applicationStartDate',
+      '应用启动日期',
+    );
 
     // 25-28 应用有效日期（BCD YYYYMMDD）
-    final expiryDate = _bcdDateField(
+    final expiryDate = cj.bcdDateField(
       data,
       24,
       'applicationExpiryDate',
@@ -112,7 +118,7 @@ class CjT331PublicInfoParser {
     );
 
     // 29-30 预留（原样保留）
-    final reserved2 = _hexField(data, 28, 2, 'reserved2', '预留');
+    final reserved2 = cj.hexField(data, 28, 2, 'reserved2', '预留');
 
     final fields = <CjField>[
       issuer,
@@ -159,86 +165,6 @@ class CjT331PublicInfoParser {
       }
     }
     return List<int>.unmodifiable(input);
-  }
-
-  /// HEX 字段：原始字节转连续大写 HEX，可选附加可读说明。
-  static CjField _hexField(
-    List<int> data,
-    int offset,
-    int length,
-    String key,
-    String name, {
-    String? note,
-  }) {
-    final segment = data.sublist(offset, offset + length);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: length,
-      format: CjFieldFormat.hex,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: CityUnionCodec.hex(segment),
-      note: note,
-    );
-  }
-
-  /// BCD 字段：数字字符串解码（保留前导零），非法半字节标记异常。
-  static CjField _bcdField(
-    List<int> data,
-    int offset,
-    int length,
-    String key,
-    String name,
-  ) {
-    final segment = data.sublist(offset, offset + length);
-    final digits = CityUnionCodec.bcdString(segment);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: length,
-      format: CjFieldFormat.bcd,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: digits,
-      error: digits == null ? 'BCD 编码非法' : null,
-    );
-  }
-
-  /// 日期字段（4 字节 BCD YYYYMMDD）：
-  /// - BCD 非法：decoded 为 null，标记 "BCD 编码非法"；
-  /// - 日期非法（如 13 月 / 非闰年 2-29）：decoded 保留 BCD 数字串，
-  ///   标记 "日期非法"（不猜测修正，原始字节保留在 rawHex）。
-  static CjField _bcdDateField(
-    List<int> data,
-    int offset,
-    String key,
-    String name,
-  ) {
-    final segment = data.sublist(offset, offset + 4);
-    final digits = CityUnionCodec.bcdString(segment);
-    if (digits == null) {
-      return CjField(
-        key: key,
-        name: name,
-        offset: offset,
-        length: 4,
-        format: CjFieldFormat.bcd,
-        rawHex: CityUnionCodec.hexSpaced(segment),
-        error: 'BCD 编码非法',
-      );
-    }
-    final valid = CityUnionCodec.isValidDateDigits(digits);
-    return CjField(
-      key: key,
-      name: name,
-      offset: offset,
-      length: 4,
-      format: CjFieldFormat.bcd,
-      rawHex: CityUnionCodec.hexSpaced(segment),
-      decoded: valid ? CityUnionCodec.formatDateDigits(digits) : digits,
-      error: valid ? null : '日期非法',
-    );
   }
 
   /// 卡号类字段：BCD 优先解码为纯数字；非 BCD 时按原始字节大写 HEX

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,29 +11,7 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
-Future<void> backGesture(
-  WidgetTester tester,
-  String method, [
-  double progress = 0,
-]) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    'flutter/backgesture',
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall(
-        method,
-        method == 'startBackGesture' || method == 'updateBackGestureProgress'
-            ? {
-                'touchOffset': <double>[5, 300],
-                'progress': progress,
-                'swipeEdge': 0,
-              }
-            : null,
-      ),
-    ),
-    (_) {},
-  );
-  await tester.pump();
-}
+import 'support/gallery_back_gesture.dart';
 
 class _FaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
@@ -159,10 +138,7 @@ void main() {
         gate.complete();
         await tester.pumpAndSettle();
       }
-      expect(
-        find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'),
-        findsOneWidget,
-      );
+      expect(find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'), findsOneWidget);
     });
   }
 
@@ -188,6 +164,51 @@ void main() {
     await second.up();
     await tester.pumpAndSettle();
   }
+
+  testWidgets('tall cover images are resized before entering the crop editor', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('trafarch-tall-cover-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final file = File('${root.path}/long.png');
+    await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(const Color(0xffaa0033), BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(60, 2400);
+      try {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await file.writeAsBytes(bytes!.buffer.asUint8List());
+      } finally {
+        image.dispose();
+        picture.dispose();
+      }
+    });
+    mockPicker(() async => file.path);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    expect(c.faceCrop?.sourceSize, const Size(30, 1200));
+  });
+
+  testWidgets('oversize cover is rejected by the picker before editing', (
+    tester,
+  ) async {
+    Object? arguments;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      arguments = call.arguments;
+      throw PlatformException(code: 'IMAGE_TOO_LARGE');
+    });
+    await mountFace(tester);
+    final pick = find.text('从相册选择图片');
+    await tester.ensureVisible(pick);
+    await tester.tap(pick);
+    await tester.pumpAndSettle();
+    expect(arguments, {'maxBytes': 20 * 1024 * 1024});
+    expect(find.text('图片过大，请选择不超过 20 MiB 的图片'), findsOneWidget);
+    expect(c.faceCrop?.editing, isNot(true));
+  });
 
   testWidgets('picking converts the same sheet into a two-region cropper', (
     tester,
@@ -514,17 +535,17 @@ void main() {
     mockPicker(() async => imagePath);
     await mountFace(tester);
     await pickAndFinish(tester);
-    await backGesture(tester, 'startBackGesture');
-    await backGesture(tester, 'updateBackGestureProgress', .5);
-    await backGesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    await sendBackGesture(tester, 'commitBackGesture');
     await tester.pumpAndSettle();
     expect(c.overlay, GalleryOverlay.face);
     expect(c.faceCrop, isNotNull);
     expect(c.faceCrop!.editing, isFalse);
     expect(find.text('更换卡面'), findsOneWidget);
-    await backGesture(tester, 'startBackGesture');
-    await backGesture(tester, 'updateBackGestureProgress', .6);
-    await backGesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .6);
+    await sendBackGesture(tester, 'commitBackGesture');
     await tester.pumpAndSettle();
     expect(c.overlay, isNull);
     expect(c.faceCrop, isNull);

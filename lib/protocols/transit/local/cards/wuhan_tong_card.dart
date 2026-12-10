@@ -60,7 +60,7 @@ class WuhanTongCard {
     if (serial != null && serial.length >= 5) {
       info.cardNumber = LocalHex.bytesToHex(serial.sublist(0, 5));
     }
-    if (infoFile != null && infoFile.length >= 24) {
+    if (infoFile != null && infoFile.length >= 20) {
       info.expiryDate = _bcdDate(infoFile.sublist(16, 20));
       info.startDate = startDateFromInfoFile(infoFile);
     }
@@ -83,6 +83,7 @@ class WuhanTongCard {
       '0x18#WHCTC',
       records: records,
     );
+    var nextRecord = 1;
     if (whole != null && whole.length >= _recordLength) {
       final count = (whole.length ~/ _recordLength).clamp(0, _maxLogs);
       for (var i = 0; i < count; i++) {
@@ -92,10 +93,11 @@ class WuhanTongCard {
           i + 1,
         );
       }
-      return;
+      if (whole.length % _recordLength == 0) return;
+      nextRecord = count + 1;
     }
 
-    for (var recNo = 1; recNo <= _maxLogs; recNo++) {
+    for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],
         '0x18#WHCTC',
@@ -163,15 +165,12 @@ class WuhanTongCard {
   }
 
   static DateTime? _bcdDateTime(List<int> bytes) {
-    if (bytes.length < 6) return null;
-    final year =
-        LocalHex.bcdToInt(bytes[0]) * 100 + LocalHex.bcdToInt(bytes[1]);
-    final month = LocalHex.bcdToInt(bytes[2]);
-    final day = LocalHex.bcdToInt(bytes[3]);
+    if (bytes.length != 6 || !bytes.every(TUnionCodec.isBcdByte)) return null;
+    final date = _bcdDate(bytes.sublist(0, 4));
+    if (date == null) return null;
     final hour = LocalHex.bcdToInt(bytes[4]);
     final minute = LocalHex.bcdToInt(bytes[5]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
     if (hour > 23 || minute > 59) return null;
-    return DateTime(year, month, day, hour, minute);
+    return DateTime(date.year, date.month, date.day, hour, minute);
   }
 }

@@ -275,14 +275,6 @@ class StationCodeTable {
     return null;
   }
 
-  /// 只读行视图："规范化城市代码|编码" → 条目（供上层与外部数据源合并）。
-  Map<String, StationCodeEntry> get rows => Map.unmodifiable(_entries);
-
-  /// 可查询编码条目数（live 模式 = 内存条目 + 各持久化库构建期计数）。
-  int get entryCount =>
-      _entries.length +
-      _liveSources.fold(0, (sum, s) => sum + s.totalEntryCount);
-
   /// 由数据集列表构建查询表：无城市键的数据集跳过、不计入 datasetCount；
   /// 同城市同编码冲突时保留类别优先级更高的条目
   /// （地铁 > BRT > 公交 > 自行车 > 其它）。
@@ -404,7 +396,12 @@ class StationCodeTable {
   }
 
   /// 编码末尾连续数字的最后 [n] 位；不足返回 null（供 live 源默认实现）。
-  static String? tailDigitsOf(String code, int n) => _tailDigits(code, n);
+  static String? tailDigitsOf(String code, int n) {
+    final m = RegExp(r'(\d+)$').firstMatch(code);
+    if (m == null) return null;
+    final digits = m.group(1)!;
+    return digits.length >= n ? digits.substring(digits.length - n) : null;
+  }
 
   /// 站点编码的「后四位」候选键（含进制转译，按优先级）：
   /// 1) 直接取末尾连续数字的后四位（BCD / 十进制形态，与库同口径即命中）；
@@ -616,18 +613,6 @@ class StationCodeTable {
         : StationMatch.fromCandidates(longest, evidence: evidence);
   }
 
-  /// 0x1A 站点匹配（TU 规则）：卡片进/出闸站点（8 字节编码字符串）先取
-  /// 末尾数字段；给定线路号字节时按「城市+线路+站点」三键做数字归一化
-  /// 精确查表，无线路号时按站点末 4 位（对齐 12 位 source_field 的 9-12
-  /// 位）单维查表；只做查表命中，不做推测，未命中返回 null。
-  StationCodeEntry? lookupTuStationByCardId({
-    required String rawStationId,
-    String? cityCode,
-  }) => matchTuStationByCardId(
-    rawStationId: rawStationId,
-    cityCode: cityCode,
-  ).entry;
-
   /// 0x1A 站点匹配置信版：给定线路号字节时优先「城市+线路+站点」三键组合
   /// （精确）；无线路号时只按站点末 4 位单维查表（精确）；候选站名不唯一
   /// 记歧义；查不到表一律 unmatched（已取消末 2 位站名推测通道）。
@@ -714,16 +699,6 @@ class StationCodeTable {
     return hex == dec ? [hex] : [hex, dec];
   }
 
-  /// 0x1A 线路匹配（TU 规则）：线路号单维查表命中记精确；候选线路名
-  /// 不唯一记歧义；未命中返回 null（不猜测）。
-  StationCodeEntry? lookupTuLineByCardValue({
-    required String rawLineCode,
-    String? cityCode,
-  }) => matchTuLineByCardValue(
-    rawLineCode: rawLineCode,
-    cityCode: cityCode,
-  ).entry;
-
   /// 0x1A 线路匹配置信版：线路号单维查表命中（精确）；候选线路名不唯一
   /// 记歧义。
   StationMatch matchTuLineByCardValue({
@@ -751,16 +726,6 @@ class StationCodeTable {
     }
     return StationMatch(_pickBestTu(rows), StationMatchConfidence.exact);
   }
-
-  /// 0x1E「线路和站点代码」字段查询（TU 规则）：卡片 BCD 前 2 位线路 +
-  /// 第 5-6 位站点（或福州分段布局：第 3-4 位线路 + 第 7-8 位站点）经数字
-  /// 归一化后，与库中 source_field 5-8/5-6 位线路片段、9-12/7-8 位站点
-  /// 片段做数字精确匹配。站点段 "00"（未写入）跳过；两种布局均未命中
-  /// 一律返回 null（已取消 line_name + 站点末两位回退通道，不猜测）。
-  StationCodeEntry? lookupLineStationField({
-    required String field,
-    String? cityCode,
-  }) => matchLineStationField(field: field, cityCode: cityCode).entry;
 
   /// 0x1E 线路+站点字段匹配置信版：前两位（线路代码高字节）非 0 且
   /// 通用站点段（第 5-6 位）已写入时，优先且只按「前 2 位线路 + 第 5-6
@@ -960,14 +925,6 @@ class StationCodeTable {
     if (entry == null) return 1 << 30;
     final hasStation = entry.station != null && entry.station!.isNotEmpty;
     return (hasStation ? 0 : 100) + _kindPriority(entry.kind);
-  }
-
-  /// 取编码末尾连续数字的最后 [n] 位；不足 [n] 位返回 null。
-  static String? _tailDigits(String code, int n) {
-    final m = RegExp(r'(\d+)$').firstMatch(code);
-    if (m == null) return null;
-    final digits = m.group(1)!;
-    return digits.length >= n ? digits.substring(digits.length - n) : null;
   }
 }
 

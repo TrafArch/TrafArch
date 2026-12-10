@@ -20,16 +20,6 @@ class AmusementIcArchiveIdentity {
   final String? issuer;
   final String? formattedAccessCode;
 
-  String get defaultName => 'Amusement IC ( ${issuer ?? '发行品牌未知'} )';
-
-  String displayName(String? customName) {
-    final custom = customName?.trim();
-    return custom == null || custom.isEmpty ? defaultName : custom;
-  }
-
-  String? subtitle(String? customName) =>
-      customName?.trim().isNotEmpty == true ? defaultName : null;
-
   @override
   bool operator ==(Object other) =>
       other is AmusementIcArchiveIdentity &&

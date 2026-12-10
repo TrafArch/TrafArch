@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/scan/application/local_card_reade
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
+import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -21,6 +22,68 @@ const _selectWhctc = '00A40400094150312E5748435443';
 
 void main() {
   group('老版武汉通（WHCTC）', () {
+    test('普通钱包扣款不推定交通方式', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final presentation = describeLocalTrip(result.readResult.trips.single,
+          currencySymbol: '¥', profile: LocalTripProfile.wuhan);
+      expect(presentation.mode.name, 'other');
+      expect(presentation.info.category, isNull);
+      expect(presentation.info.sourceLabel, '武汉通钱包流水');
+    });
+
+    test('整批末条截断时只补读后续槽位', () async {
+      final next = List.of(_logRecord)..[1] = 2;
+      final slots = <int>[];
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') return _ok([..._logRecord, next.first]);
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+          slots.add(cmd[2]);
+          if (cmd[2] == 2) return _ok(next);
+          return [0x6A, 0x83];
+        }
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      expect(result.readResult.trips.map((r) => r.recordNumber), [1, 2]);
+      expect(slots, [2, 3]);
+    });
+
+    test('非法交易时间保留原始记录并标记时间未知', () async {
+      for (final date in [[0x20,0x26,2,0x31], [0x20,0x26,0x0a,1]]) {
+        final raw = List.of(_logRecord)..setRange(16,20,date);
+        final link = _CardLink((cmd) => _hex(cmd) == '00B201C400' ? _ok(raw) : _whctcResponse(cmd));
+        final result = (await LocalCardReader(link.call).read())!;
+        final row = result.readResult.trips.single;
+        expect(row.timestamp.millisecondsSinceEpoch, 0);
+        expect(row.response, raw);
+      }
+    });
+
+    test('信息文件只返回有效期时仍保留完整日期', () async {
+      for (final length in [19,20,23,24]) {
+        final link = _CardLink((cmd) => _hex(cmd) == '00B0850000'
+            ? _ok(_infoFile.take(length).toList()) : _whctcResponse(cmd));
+        final info = (await LocalCardReader(link.call).read())!.readResult.info;
+        expect(info.expiryDate, length >= 20 ? DateTime(2030,12,31) : null);
+        expect(info.startDate, length >= 24 ? DateTime(2024,1,1) : null);
+      }
+    });
+
+    test('武汉通读到分钟时不补写交易秒数', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final presentation = describeLocalTrip(result.readResult.trips.single,
+          currencySymbol: '¥', profile: LocalTripProfile.wuhan);
+      expect(presentation.info.timeText, '2026-10-21 12:30');
+    });
+
+    test('未记录的武汉通交易后余额不进入诊断', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final rows = captureParserRecords(TransitReadOutcome(result.parsedCard))
+          .map((r) => r['fields']).whereType<Map>().where((r) => r['type'] == 2);
+      expect(result.readResult.info.observedBalance, 1000);
+      expect(rows.single.containsKey('balanceAfter'), isFalse);
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);

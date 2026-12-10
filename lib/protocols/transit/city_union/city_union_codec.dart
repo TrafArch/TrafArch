@@ -8,9 +8,6 @@
 class CityUnionCodec {
   CityUnionCodec._();
 
-  /// 是否为合法 BCD 字节（高/低半字节均 ≤ 9）。
-  static bool isBcdByte(int b) => (b >> 4) <= 9 && (b & 0x0F) <= 9;
-
   /// BCD 字节数组转数字字符串（保留前导零）；
   /// 含非法半字节（0x0A~0x0F）时无法解码，返回 null。
   static String? bcdString(List<int> bytes) {

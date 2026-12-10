@@ -2,6 +2,7 @@ library;
 
 import 'dart:typed_data';
 
+import '../../../bytes.dart';
 import '../../tunion/tunion_codec.dart';
 import '../apdu_exchange.dart';
 import '../local_card_models.dart';
@@ -34,7 +35,7 @@ class TripRecordReader {
       if (r == null) continue;
       if (!force &&
           lastIdentityIndex >= 0 &&
-          _sameBytes(records[lastIdentityIndex].identity!, r.identity!)) {
+          bytesEqual(records[lastIdentityIndex].rawBody!, r.rawBody!)) {
         continue;
       }
       lastIdentityIndex = records.length;
@@ -126,13 +127,5 @@ class TripRecordReader {
       running -= r.balanceDelta;
       if (r.cityCode == info.cityCode) info.lastSeenRecordIndex = i;
     }
-  }
-
-  static bool _sameBytes(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if ((a[i] & 0xFF) != (b[i] & 0xFF)) return false;
-    }
-    return true;
   }
 }

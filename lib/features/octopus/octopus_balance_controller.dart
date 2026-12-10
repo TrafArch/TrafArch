@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 
+import '../../platform/nfc/nfc_session_id.dart';
 import '../../platform/nfc/octopus_channel.dart';
 import '../../protocols/octopus/octopus_balance.dart';
 import '../../shared/application/owned_notifier.dart';
@@ -367,7 +367,7 @@ class OctopusBalanceController extends OwnedNotifier {
 }
 
 class _BalanceAttempt {
-  final String id = const Uuid().v4();
+  final String id = nextNfcSessionId();
   final elapsed = Stopwatch()..start();
   DiagnosticSessionSink? sink;
   DiagnosticOutcome outcome = DiagnosticOutcome.failed;

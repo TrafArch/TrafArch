@@ -40,6 +40,27 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('damaged modern face can be deleted and undone byte for byte', () async {
+    final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+    addTearDown(prefs.dispose);
+    final file = File('$base.face');
+    for (final bytes in [
+      [255, 1, 2],
+      utf8.encode('{invalid}\nimage'),
+    ]) {
+      await file.writeAsBytes(bytes);
+      final backup = await prefs.snapshotForUndo('card');
+      expect(await prefs.clearFaceImage('card'), isTrue);
+      expect(await file.exists(), isFalse);
+      expect(await prefs.restoreFaceBackup('card', backup!), isTrue);
+      expect(await file.readAsBytes(), bytes);
+      expect(await prefs.restoreFaceBackup('card', backup), isTrue);
+      await prefs.persistFaceSnapshot('card', _snapshot(4));
+      expect(await prefs.restoreFaceBackup('card', backup), isFalse);
+      expect((await FileGalleryFaceStore().read('card'))?.image, [4]);
+    }
+  });
+
   test('预设写入失败后，撤回删除恢复已保存的照片和裁切', () async {
     final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(prefs.dispose);
