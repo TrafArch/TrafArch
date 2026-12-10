@@ -22,6 +22,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -198,6 +199,53 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  testWidgets('未入包卡片恢复时显示现场已确认的发卡地与卡种', (tester) async {
+    _size(tester);
+    const identity = CardArchiveIdentity(
+      cardType: CardTypes.shanghaiTransitUnion,
+      officialName: '上海交通卡',
+      cityName: '上海',
+    );
+    final memory = _RecoveryMemory()
+      ..checkpoint = RecoveryState(
+        savedAt: DateTime.now(),
+        tab: 0,
+        capture: RecoveryCapture(
+          readAt: DateTime.now(),
+          summary: const {
+            'cardType': CardTypes.shanghaiTransitUnion,
+            'cardName': '上海交通卡',
+          },
+          frames: const [],
+          canSave: true,
+          pending: const PendingCardSave(
+            pendingSaveId: 'attempt-123',
+            fingerprint: 'test-shanghai',
+            identity: identity,
+          ),
+        ),
+      ).encode();
+    final fixture = _Fixture(
+      _CardKind.tu,
+      autoSave: false,
+      memoryPlatform: memory,
+    );
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await _settleIo(tester);
+    final recoveredIdentity = app.recoveredCapture!.pending!.identity;
+    expect(recoveredIdentity.cityName, '上海');
+    expect(recoveredIdentity.cardType, CardTypes.shanghaiTransitUnion);
+    final card = _liveAdapter(tester).controller.current;
+    expect(card.city, '上海');
+    expect(card.type, '上海交通卡（交通联合版）');
+    await _unmount(tester);
+  });
+
   test('冷启动手动读取新卡后保留新卡和待保存操作', () async {
     final memory = _RecoveryMemory()
       ..delayRead = Completer<void>()
@@ -2200,39 +2248,33 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复新卡保存失败后保留名称并能直接重试', (tester) async {
+    final (app, gate) = await _openRecoveredCardNameForm(tester);
+    const name = '通勤卡自定义名称';
+    final submit = find.widgetWithText(FilledButton, '确认');
+    await tester.enterText(find.byType(TextField), name);
+    gate.armed = true;
+    await tester.tap(submit);
+    await gate.entered.future;
+    gate.release.completeError(StateError('temporary save failure'));
+    await _settleIo(tester);
+    expect(find.text('卡片保存失败'), findsOneWidget);
+    expect(_liveAdapter(tester).controller.overlay, GalleryOverlay.save);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      name,
+    );
+    expect(app.recoveredCapture!.canSave, isTrue);
+    await tester.tap(submit);
+    await _settleIo(tester);
+    final cards = await tester.runAsync(app.cardRepository.getAllCards);
+    expect(cards!.single.customName, name);
+    expect(_liveAdapter(tester).controller.overlay, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets('恢复新卡连续确认只保存一次并显示成功', (tester) async {
-    _size(tester);
-    final gate = _BlockedCardInsert();
-    final db = AppDatabase(
-      DatabaseConnection(
-        NativeDatabase.memory().interceptWith(gate),
-        closeStreamsSynchronously: true,
-      ),
-    );
-    addTearDown(db.close);
-    final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
-    final app = fixture.app;
-    addTearDown(app.dispose);
-    await tester.runAsync(app.init);
-    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
-    addTearDown(preferences.dispose);
-    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
-    await tester.pumpAndSettle();
-    await _read(tester, '开始读取');
-    final item = app.pendingCardSave!;
-    app.archive.clearSession();
-    app.recoveredCapture = RecoveryCapture(
-      readAt: item.readAt!,
-      summary: {'cardName': item.displayName},
-      frames: const [],
-      pending: item,
-      snapshotJson: item.sessionDataJson,
-      canSave: true,
-    );
-    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
-    await _settleIo(tester);
-    await tester.tap(find.text('保存卡片'));
-    await _settleIo(tester);
+    final (app, gate) = await _openRecoveredCardNameForm(tester);
     final submit = find.widgetWithText(FilledButton, '确认');
     gate.armed = true;
     await tester.tap(submit);
@@ -3938,6 +3980,44 @@ void _size(WidgetTester tester) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+Future<(AppDependencies, _BlockedCardInsert)> _openRecoveredCardNameForm(
+  WidgetTester tester,
+) async {
+  _size(tester);
+  final gate = _BlockedCardInsert();
+  final db = AppDatabase(
+    DatabaseConnection(
+      NativeDatabase.memory().interceptWith(gate),
+      closeStreamsSynchronously: true,
+    ),
+  );
+  addTearDown(db.close);
+  final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
+  final app = fixture.app;
+  addTearDown(app.dispose);
+  await tester.runAsync(app.init);
+  final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+  addTearDown(preferences.dispose);
+  await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+  await tester.pumpAndSettle();
+  await _read(tester, '开始读取');
+  final item = app.pendingCardSave!;
+  app.archive.clearSession();
+  app.recoveredCapture = RecoveryCapture(
+    readAt: item.readAt!,
+    summary: {'cardName': item.displayName},
+    frames: const [],
+    pending: item,
+    snapshotJson: item.sessionDataJson,
+    canSave: true,
+  );
+  await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+  await _settleIo(tester);
+  await tester.tap(find.text('保存卡片'));
+  await _settleIo(tester);
+  return (app, gate);
 }
 
 Future<_Fixture> _showGallery(

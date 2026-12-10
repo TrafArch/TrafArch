@@ -22,6 +22,7 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/gallery_async.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -41,6 +42,30 @@ void main() {
     });
     return app;
   }
+
+  test('冷启动被原生 NFC 拒绝后仍可保存旧卡', () async {
+    final previous = _state();
+    final memory = _Memory()
+      ..text = previous.encode()
+      ..blockRead = Completer<void>();
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    final init = app.init();
+    await app.settings.initialize();
+    final attempt = app.scanOnceForGallery();
+    expect(nfc.scans, 1);
+    nfc.discovery.completeError(PlatformException(code: 'NFC_DISABLED'));
+    await attempt;
+    expect(app.scan.failedForNfcAdapter, isTrue);
+    memory.blockRead!.complete();
+    await init;
+    expect(app.recoveredCapture?.canSave, isTrue);
+    expect(app.recoveredCapture?.pending?.pendingSaveId,
+        previous.capture!.pending!.pendingSaveId);
+    expect(await app.handleMemoryPressure(true), isTrue);
+    expect(RecoveryState.decode(memory.text!).capture?.toJson(),
+        previous.capture!.toJson());
+  });
 
   test('冷启动等待读取设置时取消，不丢失旧卡的待保存操作', () async {
     final saved = _state();
@@ -378,6 +403,32 @@ void main() {
     },
   );
 
+  testWidgets('冷启动主动进入设置后保留当前页面和恢复卡片', (tester) async {
+    final memory = _Memory()
+      ..text = _state().encode()
+      ..blockRead = Completer<void>();
+    final app = appFor(memory);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(createDependencies: () => app, enableUpdateChecks: false),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(app.recoveryRoute, '/settings');
+    memory.blockRead!.complete();
+    for (var i = 0; !app.recoveryReady && i < 100; i++) {
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    await tester.pumpAndSettle();
+    expect(app.recoveryReady, isTrue);
+    expect(app.recoveryRoute, '/settings');
+    expect(find.text('导出卡片记录'), findsOneWidget);
+    expect(app.recoveredCapture?.canSave, isTrue);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('cold start preserves the checkpoint tab until settings are ready', (
     tester,
   ) async {
@@ -600,6 +651,55 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+  testWidgets('冷启动旧现场先恢复时，NFC 拒绝后可从首页保存旧卡', (tester) async {
+    final memory = _Memory()
+      ..text = _state().encode()
+      ..blockRead = Completer<void>();
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(
+        createDependencies: () => app,
+        enableUpdateChecks: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('开始读取'));
+    await pumpUntilGalleryReady(tester, () => nfc.scans == 1, '原生读卡应已开始');
+    memory.blockRead!.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => app.recoveryReady,
+      '旧卡应在 NFC 返回前恢复',
+    );
+    expect(app.recoveredCapture?.canSave, isTrue);
+    nfc.discovery.completeError(PlatformException(code: 'NFC_DISABLED'));
+    await pumpUntilGalleryReady(tester, () => !app.scanning, '读卡应已结束');
+    await tester.pumpAndSettle();
+    expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+    expect(find.text('重新读取'), findsOneWidget);
+    final save = find.text('保存卡片');
+    expect(save, findsOneWidget);
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('确认').evaluate().isNotEmpty,
+      '应能命名旧卡',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => app.recoveredCapture?.canSave == false,
+      '旧卡应写入卡包',
+    );
+    final saved = (await tester.runAsync(app.cardRepository.getAllCards))!.single;
+    expect(saved.cardFingerprint, 'TU::001234');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
 }
 
 RecoveryState _state({DateTime? savedAt}) {

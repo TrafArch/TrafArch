@@ -119,7 +119,7 @@ extension _GalleryPages on _GalleryViewState {
               : 28,
         ),
         if (!reading)
-          if (!hasRead || failed)
+          if (!hasRead || (failed && recovery?.canSave != true))
             Center(
               child: SizedBox(
                 width: showResult ? double.infinity : 240,
@@ -158,7 +158,7 @@ extension _GalleryPages on _GalleryViewState {
                 const SizedBox(width: 10),
                 Expanded(
                   child: _button(
-                    card.saved ? '更换卡面' : '再次读取',
+                    card.saved ? '更换卡面' : (failed ? '重新读取' : '再次读取'),
                     card.saved
                         ? () => c.showOverlay(GalleryOverlay.face, card: card)
                         : readAction,
@@ -1347,7 +1347,7 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
-      final GalleryFaceSnapshot? deletedFace;
+      final GalleryFaceBackup? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
       } catch (_) {
@@ -1374,7 +1374,7 @@ extension _GalleryPages on _GalleryViewState {
             if (!await repository.undoCardDeletion(deletion)) {
               feedback('卡片已重新加入，未覆盖现有记录');
             } else if (deletedFace != null &&
-                !await preferences.persistFaceSnapshot(cardId, deletedFace)) {
+                !await preferences.restoreFaceBackup(cardId, deletedFace)) {
               feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
             }
           } catch (_) {
@@ -1796,12 +1796,15 @@ extension _GalleryPages on _GalleryViewState {
                       if (live == null) {
                         c.export(log: true);
                       } else {
+                        final revision = widget.navigationRevision();
                         unawaited(
                           showDiagnosticExportDialog(
                             context,
                             live.app,
                             canPresent: () =>
-                                c.navigationStack.last.id == _entry.id,
+                                mounted &&
+                                c.navigationStack.last.id == _entry.id &&
+                                widget.navigationRevision() == revision,
                           ),
                         );
                       }

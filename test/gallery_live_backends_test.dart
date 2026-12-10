@@ -260,6 +260,59 @@ void main() {
     },
   );
 
+  testWidgets('日志加载期间打开卡片导出，迟到的日志窗口不覆盖导出选项', (tester) async {
+    final store = await _startSlowLogOpen(tester);
+    final export = find.text('导出卡片记录');
+    await tester.scrollUntilVisible(
+      export,
+      -280,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.ensureVisible(export);
+    await tester.pumpAndSettle();
+    await tester.tap(export);
+    await tester.pumpAndSettle();
+    expect(find.text('导出卡片 JSON'), findsOneWidget);
+    store.release.complete();
+    await _waitUntil(tester, () => store.released);
+    expect(find.text('日志管理器'), findsNothing);
+    expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  for (final reopen in [false, true]) {
+    testWidgets('日志加载期间往返反馈页只呈现返回后重新请求的日志 reopen=$reopen', (tester) async {
+      final store = await _startSlowLogOpen(tester);
+      final feedback = find.text('问题反馈');
+      await tester.scrollUntilVisible(
+        feedback,
+        200,
+        scrollable: galleryVerticalScroll(),
+      );
+      await tester.ensureVisible(feedback);
+      await tester.pumpAndSettle();
+      await tester.tap(feedback);
+      await tester.pumpAndSettle();
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      if (reopen) {
+        final logs = find.text('诊断日志');
+        await tester.ensureVisible(logs);
+        await tester.pumpAndSettle();
+        await tester.tap(logs);
+        await tester.pump();
+      }
+      store.release.complete();
+      await _waitUntil(tester, () => store.released);
+      if (reopen) {
+        await _waitFor(tester, find.text('日志管理器'));
+      } else {
+        expect(find.text('日志管理器'), findsNothing);
+      }
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('重进设置后可在上次日志读取结束前重新打开管理器', (tester) async {
     final store = await _startSlowLogOpen(tester);
     expect(await tester.binding.handlePopRoute(), isTrue);

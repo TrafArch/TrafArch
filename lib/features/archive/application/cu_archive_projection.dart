@@ -120,13 +120,24 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
         ? const []
         : projection['transactions'] as List;
     final restored = <String, ({CuTransactionView view, Object? original})>{};
+    final seenSlots = <(int, int, String)>{};
     for (var index = 0; index < entries.length; index++) {
       final path = 'cuProjection.transactions[$index]';
       try {
-        restored[path] = (
-          view: _restoreView(entries[index]),
-          original: entries[index],
-        );
+        final view = _restoreView(entries[index]);
+        final record = view.record;
+        final slot = record.recordNumber;
+        // Duplicate copies of a numbered file record in this capture refer
+        // to one physical observation, including for metro and mirror pairing.
+        if (slot != null &&
+            !seenSlots.add((
+              record.sfi,
+              slot,
+              record.rawHex.replaceAll(' ', '').toUpperCase(),
+            ))) {
+          continue;
+        }
+        restored[path] = (view: view, original: entries[index]);
       } on FormatException {
         issues.add('${batch.id}/$path: CU 历史记录不完整，原始快照已保留');
       }

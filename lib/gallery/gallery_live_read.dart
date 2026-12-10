@@ -692,7 +692,12 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         !identical(_walletCards, _syncedWallet)) {
       _syncController();
     }
-    // The initial home projection can notify before the checkpoint is applied.
+    // The initial home projection is passive. Opening another page or an
+    // overlay while startup is pending is already a navigation choice.
+    if (!app.recoveryReady &&
+        (navigation.page != GalleryPage.home || navigation.overlay != null)) {
+      app.claimStartupNavigation();
+    }
     if (!app.pendingRecoveryNavigation) {
       app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
       app.recoveryTab = switch (navigation.mainPage) {
@@ -1058,6 +1063,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       for (final a in evidence)
         if (a.confirmed) a.appId,
     }.toList();
+    final identity = capture.pending?.identity;
+    final capturedType = identity?.cardType ?? tuReaderText(summary['cardType']);
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -1083,8 +1090,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
                     ? formatJpyAmount(balanceFen)
                     : '${currency ?? ''} ${(balanceFen / 100).toStringAsFixed(2)}')),
       currencyCode: countWallet ? null : currency ?? saved?.card.currencyCode,
-      city: saved?.card.city ?? '未知',
-      type: saved?.card.type ?? '交通卡',
+      city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
+      type: saved?.card.type ??
+          (capturedType == null ? '交通卡' : cardTypeLabel(capturedType)),
       valid: expiryDate != null
           ? expertDate(expiryDate)
           : saved?.card.valid ?? '未知',
@@ -1166,7 +1174,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    if (origin.overlay == GalleryOverlay.save) navigation.back();
+    if (origin.overlay == GalleryOverlay.save && result != ArchiveSaveResult.failed) {
+      navigation.back();
+    }
     _syncController(publish: true);
     notifyListeners();
     return (message: message, succeeded: result.succeeded);

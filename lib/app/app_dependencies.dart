@@ -133,22 +133,25 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
-      if (!recoveryReady) _scanStartedDuringStartup = true;
       _octopusView = null;
       _octopusResult = null;
       _octopusFormat = null;
       _octopusAttempted = false;
       octopus.clearResult();
-      _discardRecoveryFile();
+      if (recoveryReady) _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
       _deferredCaptureId = null;
-      recoveredCapture = null;
       _completedCapture = null;
-      recoveryNotice = null;
       archive.clearSession();
     };
     scan.onTagDiscovered = (tag) {
+      if (!recoveryReady) {
+        _tagDiscoveredDuringStartup = true;
+        _discardRecoveryFile();
+      }
+      recoveredCapture = null;
+      recoveryNotice = null;
       if (!tag.isoDepConnected || _archiveIndexPreparation != null) return;
       // Prepare an existing archive during radio I/O. Reading a card does
       // not depend on this optimisation succeeding; the lookup can retry.
@@ -218,9 +221,9 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
-  // A request owns navigation immediately; only a started reader supersedes the capture.
-  bool _scanRequestedDuringStartup = false;
-  bool _scanStartedDuringStartup = false;
+  // A request owns navigation immediately; only discovering a new tag supersedes the capture.
+  bool _startupNavigationClaimed = false;
+  bool _tagDiscoveredDuringStartup = false;
   bool _preparingRecovery = false;
   Future<bool>? _killPreparation;
   int recoveryTab = 0;
@@ -325,6 +328,18 @@ class AppDependencies extends OwnedNotifier {
     notifyListeners();
   }();
 
+  /// A route the user has chosen takes precedence over a pending startup route.
+  void claimStartupNavigation() {
+    if (recoveryReady) return;
+    _startupNavigationClaimed = true;
+    if (!pendingRecoveryNavigation) return;
+    pendingRecoveryNavigation = false;
+    pendingRecoveryRoute = null;
+    recoveryRoute = null;
+    recoveryTab = 0;
+    recoveryFilters.clear();
+  }
+
   Future<void> _restoreRecovery() async {
     try {
       final text = await _withRecoveryStore(() async {
@@ -338,9 +353,9 @@ class AppDependencies extends OwnedNotifier {
           when _qrContentRevision == 0) {
         qr.parseQrBytes(bytes, recordDiagnostics: false);
       }
-      if (_scanStartedDuringStartup) return;
+      if (_tagDiscoveredDuringStartup) return;
       recoveredCapture = state.capture;
-      if (!_scanRequestedDuringStartup) {
+      if (!_startupNavigationClaimed) {
         recoveryTab = state.tab;
         recoveryRoute = state.route;
         pendingRecoveryRoute = state.route;
@@ -350,7 +365,7 @@ class AppDependencies extends OwnedNotifier {
       scan.autoScanConsumed = true;
       recoveryNotice = state.capture?.interrupted == true
           ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
-          : _scanRequestedDuringStartup
+          : _startupNavigationClaimed
           ? null
           : '已恢复上次页面与读取结果。';
     } on MissingPluginException {
@@ -359,7 +374,7 @@ class AppDependencies extends OwnedNotifier {
       try {
         await _withRecoveryStore(_memory.clearRecovery);
       } catch (_) {}
-      if (!disposed && !_scanStartedDuringStartup) {
+      if (!disposed && !_tagDiscoveredDuringStartup) {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
     }
@@ -936,18 +951,7 @@ class AppDependencies extends OwnedNotifier {
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
       return;
     }
-    if (!recoveryReady) {
-      _scanRequestedDuringStartup = true;
-      // Settings and recovery load independently. A restored route may be
-      // waiting for settings even after its checkpoint has already been read.
-      if (pendingRecoveryNavigation) {
-        pendingRecoveryNavigation = false;
-        pendingRecoveryRoute = null;
-        recoveryRoute = null;
-        recoveryTab = 0;
-        recoveryFilters.clear();
-      }
-    }
+    claimStartupNavigation();
     final supersedesRead = _unifiedScanRequest != null || scan.scanning;
     _unifiedScanRequest = request;
     notifyListeners();

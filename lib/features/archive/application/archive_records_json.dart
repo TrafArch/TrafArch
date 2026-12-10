@@ -201,13 +201,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
           _text(record.fields['${side}TerminalId']),
           _text(record.fields['rawHex']),
         );
-        // A POS-only display link may cross days. Combining a priced exit
-        // with a wallet debit also requires the same captured instant.
+        // A display link alone does not resolve conflicting monetary evidence.
         final recipients = links.consume(
           record,
           key,
-          fareTime: side == 'exit' && original['amount'] != null
-              ? record.fields['exitTime'] as int
+          exitFare: side == 'exit' && original['amount_raw'] != null
+              ? original
               : null,
         );
         if (recipients == null) {
@@ -501,12 +500,19 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   var exitTime = isRecharge || staleRailExit
       ? null
       : _time(fields, 'exitTime', record.context);
-  if (record.kind == ArchiveRecordKind.bus &&
+  if ((record.kind == ArchiveRecordKind.bus ||
+          record.kind == ArchiveRecordKind.rail) &&
       entryTime != null &&
-      exitTime != null &&
-      entryTime.basis != exitTime.basis) {
-    entryTime = _withRecordedOffset(entryTime, fields, 'entryTime');
-    exitTime = _withRecordedOffset(exitTime, fields, 'exitTime');
+      exitTime != null) {
+    final start = _withRecordedOffset(entryTime, fields, 'entryTime');
+    final end = _withRecordedOffset(exitTime, fields, 'exitTime');
+    // Two local clocks can span a DST change. Keep the pair comparable
+    // when only one of their conversion offsets can be verified.
+    if (entryTime.basis != exitTime.basis ||
+        (start != entryTime && end != exitTime)) {
+      entryTime = start;
+      exitTime = end;
+    }
   }
   final bool? debit = switch (record.kind) {
     ArchiveRecordKind.transaction =>
@@ -658,7 +664,7 @@ final _civilIso = RegExp(
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
 );
 
-// For mixed clocks, retain the original civil display and its unverified basis.
+// Retain the original civil display and its unverified basis.
 // Only publish a conversion offset if the capture itself verifies it.
 _ExportTime _withRecordedOffset(
   _ExportTime clock,
@@ -824,8 +830,13 @@ class _TransactionRow {
   final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
-  bool matchesFareTime(int epoch) =>
-      row['time'] != null && record.fields['time'] == epoch;
+  bool matchesExitFare(int epoch, Map<String, dynamic> fare) =>
+      row['time'] != null &&
+      record.fields['time'] == epoch &&
+      row['amount_raw'] == fare['amount_raw'] &&
+      row['amount'] == fare['amount'] &&
+      row['currency'] == fare['currency'] &&
+      row['amount_unit'] == fare['amount_unit'];
   final linked = <String>{};
   void addSource(String file) {
     linked.add(file);
@@ -903,19 +914,16 @@ class _SavedLinks {
     final wallet = candidates.singleOrNull;
     return partialRead &&
         wallet != null &&
-        wallet.matchesFareTime(record.fields['exitTime'] as int) &&
+        wallet.matchesExitFare(record.fields['exitTime'] as int, application) &&
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
-        wallet.record.context.applicationId == record.context.applicationId &&
-        wallet.row['amount'] == amount &&
-        wallet.row['currency'] == application['currency'] &&
-        wallet.row['amount_unit'] == application['amount_unit'];
+        wallet.record.context.applicationId == record.context.applicationId;
   }
 
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
-    int? fareTime,
+    Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
     final batches = record.sources.map((source) => source.batchId).toSet();
@@ -924,9 +932,14 @@ class _SavedLinks {
     for (final batch in batches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
-      final index = fareTime == null
+      final index = exitFare == null
           ? 0
-          : queue.indexWhere((row) => row.matchesFareTime(fareTime));
+          : queue.indexWhere(
+              (row) => row.matchesExitFare(
+                record.fields['exitTime'] as int,
+                exitFare,
+              ),
+            );
       if (index < 0) return null;
       matches.add((queue, index));
     }

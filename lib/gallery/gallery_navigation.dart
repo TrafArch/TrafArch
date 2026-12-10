@@ -408,6 +408,10 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
                     entry: entry,
                     controller: widget.controller,
                     preferences: widget.preferences,
+                    navigationRevision: () => (
+                      widget.rootBackStack.revision,
+                      _innerBackStack.revision,
+                    ),
                     loadKnowledge: widget.loadKnowledge,
                     anchors: _anchors,
                     visible: _isVisible(entry),
