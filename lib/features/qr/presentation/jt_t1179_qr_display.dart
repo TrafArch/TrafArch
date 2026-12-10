@@ -7,13 +7,7 @@ import '../../../protocols/transit/qr/jt_t1179_qr_parser.dart';
 extension JtT1179QrDisplay on JtT1179QrData {
   /// 证书发卡机构标识（cn8，压缩 BCD）→ 8 位数字字符串；
   /// 原始值包含非十进制半字节时返回 null（不中断展示）。
-  String? get issuerIdText {
-    try {
-      return issuerCertificate.issuerId;
-    } on FormatException {
-      return null;
-    }
-  }
+  String? get issuerIdText => issuerCertificate.issuerIdOrNull;
 
   /// 支付账户号（Cn 编码：数字 2 个一字节，右补十六进制 F）→ 数字字符串；
   /// 出现填充位之外的非法半字节时返回 null。

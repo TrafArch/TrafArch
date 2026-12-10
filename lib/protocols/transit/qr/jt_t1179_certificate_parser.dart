@@ -88,6 +88,14 @@ class JtT1179IssuerCertificate {
     return result.toString();
   }
 
+  String? get issuerIdOrNull {
+    try {
+      return issuerId;
+    } on FormatException {
+      return null;
+    }
+  }
+
   String get serviceIdHex => _hex(serviceId);
   String get serialNumberHex => _hex(serialNumberBytes);
   String get issuerPublicKeyHex => _hex(issuerPublicKey);
@@ -98,7 +106,8 @@ class JtT1179IssuerCertificate {
     'isTransportEcashService': isTransportEcashService,
     'caPublicKeyIndex': caPublicKeyIndex,
     'certificateFormat': '0x${_byteHex(certificateFormat)}',
-    'issuerId': issuerId,
+    'issuerId': issuerIdOrNull,
+    'issuerIdHex': _hex(issuerIdBytes),
     'expiryMonth': expiryMonth,
     'expiryYear': expiryYear,
     'expiryDateUtc': expiryDateUtc.toIso8601String(),

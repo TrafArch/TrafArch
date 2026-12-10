@@ -60,6 +60,27 @@ void main() {
   });
 
   group('JT/T 1179 二维码解析与展示扩展', () {
+    test('非 BCD 发卡机构不遮蔽其原码、其他证书字段和乘车码金额', () async {
+      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+      final app = AppDependencies(
+        database: testDatabase(),
+        settingsStore: MemorySettingsStore(),
+        logger: logger,
+      );
+      addTearDown(app.dispose);
+      expect(app.parseQrBytes(sampleQr()..[10] = 0xfa), isTrue);
+      final events = (await app.diagnostics.sessions()).single.events;
+      final records = {
+        for (final e in events.where((e) => e.type == 'parser_record'))
+          e.data['parserId']: e.data['fields'] as Map,
+      };
+      expect(records['jt_t1179_qr']?['singleConsumptionLimitFen'], 2000);
+      final cert = records['jt_t1179_certificate']!;
+      expect(cert['issuerId'], isNull);
+      expect(cert['issuerIdHex'], 'FA283910');
+      expect(cert['serialNumberHex'], '010203');
+    });
+
     test('成功二维码及证书按两个解析器保存全部字段', () async {
       final logger = AppLogger(store: MemoryLogStore())..enabled = true;
       final app = AppDependencies(
