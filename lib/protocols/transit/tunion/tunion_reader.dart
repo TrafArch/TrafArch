@@ -797,12 +797,27 @@ class CommonUnitTu {
   static TUnionTransaction? decodeWalletTransaction(
     List<int> data, {
     required int recordNumber,
+    DateTime Function(int, int, int, int, int, int) localCalendar =
+        DateTime.new,
   }) {
     final payload = _transactionPayload(data);
     if (payload == null || payload.length < _transactionRecordSize) return null;
     if (payload.every((b) => b == 0x00)) return null;
-    final time = TUnionCodec.parseBcdDateTime(payload.sublist(16, 23));
-    if (time == null) return null;
+    final civil = TUnionCodec.parseBcdDateTime(
+      payload.sublist(16, 23),
+      utcOffsetMinutes: 0,
+    );
+    if (civil == null) return null;
+    final local = localCalendar(
+      civil.year,
+      civil.month,
+      civil.day,
+      civil.hour,
+      civil.minute,
+      civil.second,
+    );
+    // Calendar construction can roll forward during a gap in the device's zone.
+    final gap = !local.isAtSameMomentAs(civil.subtract(local.timeZoneOffset));
 
     return TUnionTransaction(
       recordNumber: recordNumber,
@@ -818,7 +833,8 @@ class CommonUnitTu {
           TUnionCodec.bcdString(payload.sublist(10, 16)) ??
           TUnionCodec.hexBytes(payload.sublist(10, 16)) ??
           '',
-      time: time,
+      time: gap ? civil : local,
+      wallClockUsesUtcCarrier: gap,
       rawHex: TUnionCodec.hexBytes(payload),
     );
   }
@@ -829,7 +845,10 @@ class CommonUnitTu {
     }
     // Both a sequence number and a record template can start with 70.
     bool hasClock(int start) =>
-        TUnionCodec.parseBcdDateTime(data.sublist(start + 16, start + 23)) !=
+        TUnionCodec.parseBcdDateTime(
+          data.sublist(start + 16, start + 23),
+          utcOffsetMinutes: 0,
+        ) !=
         null;
     final payload = <int>[];
     var pos = 0;
@@ -840,8 +859,8 @@ class CommonUnitTu {
       if (length % _transactionRecordSize != 0) break;
       final start = pos + header;
       final end = start + length;
-      final rawClock = data.length - pos >= _transactionRecordSize &&
-          hasClock(pos);
+      final rawClock =
+          data.length - pos >= _transactionRecordSize && hasClock(pos);
       if (end > data.length) {
         // A partial template after a complete one contributes body bytes only.
         if (payload.isNotEmpty && !rawClock) pos = start;

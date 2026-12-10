@@ -266,6 +266,24 @@ void main() {
     });
   }
 
+  test('交通联合钱包保留夏令时跳时内的卡面民用时刻', () async {
+    final link = _ChipLink();
+    final row = '${_tuFare.substring(0, 32)}20260308023000';
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu' && command[1] == 0xB2) {
+        if (command[3] == 0xC5) return _ChipLink._ok('7017$row');
+        if (command[3] == 0xC4) return [0x6A, 0x83];
+      }
+      return link.call(command);
+    }).read())!;
+    final tx = result.parsedCard.transactions.single;
+    expect(
+      [tx.time.year, tx.time.month, tx.time.day, tx.time.hour, tx.time.minute],
+      [2026, 3, 8, 2, 30],
+    );
+    expect(tx.wallClockUsesUtcCarrier, DateTime(2026, 3, 8, 2, 30).hour != 2);
+  });
+
   final firstFare = '7017${_tuFare.substring(4)}';
   final secondFare = '7016${_tuFare.substring(4)}';
   for (final (name, bulk, individual, expectedSlots) in [

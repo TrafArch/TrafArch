@@ -119,6 +119,8 @@ class TUnionTransaction {
   final int rawType; // 交易类型原始值（0x02 充值 / 0x06 消费 / 0x09 复合消费）
   final String terminalId; // 交易终端编号（BCD 字符串）
   final DateTime time; // 交易时间
+  /// UTC is only a container for a civil time inside a device clock gap.
+  final bool wallClockUsesUtcCarrier;
 
   /// 0x18 原始槽位号（从 1 开始），读取器始终提供，坏槽位不会重编号。
   /// null 为兼容直接构造的旧调用：调用者声明列表从最新记录起且无遗漏；
@@ -137,6 +139,7 @@ class TUnionTransaction {
     required this.rawType,
     required this.terminalId,
     required this.time,
+    this.wallClockUsesUtcCarrier = false,
     this.rawHex,
     this.recordNumber,
   });

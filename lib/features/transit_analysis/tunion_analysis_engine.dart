@@ -305,6 +305,7 @@ class AnalysisEngine {
           : null;
       return TransitTrip(
         time: txn.time,
+        wallClockUsesUtcCarrier: txn.wallClockUsesUtcCarrier,
         amountFen: txn.amountFen,
         overdraftLimitFen: txn.overdraftLimitFen,
         isConsume: txn.isConsume,

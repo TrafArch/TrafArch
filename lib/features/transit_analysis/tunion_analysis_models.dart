@@ -143,6 +143,7 @@ class WalletSummary {
 /// 未来可扩展为进/出站配对的完整行程）。
 class TransitTrip {
   final DateTime time;
+  final bool wallClockUsesUtcCarrier;
   final int amountFen;
   final int overdraftLimitFen;
   final bool isConsume;
@@ -240,6 +241,7 @@ class TransitTrip {
 
   const TransitTrip({
     required this.time,
+    this.wallClockUsesUtcCarrier = false,
     required this.amountFen,
     required this.overdraftLimitFen,
     required this.isConsume,
