@@ -58,6 +58,7 @@ import 'support/gallery_async.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/test_database.dart';
+import 'support/jt_t1179_sample.dart';
 
 class _BlockedArchiveRead extends QueryInterceptor {
   bool armed = false;
@@ -201,6 +202,15 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  testWidgets('生成时间尚未到达的乘车码显示未生效', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final later = DateTime.now().add(const Duration(hours: 1));
+    expect(fixture.app.parseQrBytes(sampleQr(generated: later)), isTrue);
+    _liveAdapter(tester).controller.navigate(GalleryPage.qr);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时尚未生效'), findsOneWidget);
+    expect(find.text('获取时有效'), findsNothing);
+  });
   testWidgets('未入包卡片恢复时显示现场已确认的发卡地与卡种', (tester) async {
     _size(tester);
     const identity = CardArchiveIdentity(

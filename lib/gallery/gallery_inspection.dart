@@ -870,6 +870,7 @@ extension _GalleryInspection on _GalleryViewState {
         ? '未知'
         : app.cardPrefixByIssuerId(qr.issuerIdText)?.cardName ?? '未知';
     final certificate = qr?.issuerCertificate;
+    final validity = qr?.validityAt(DateTime.now());
     return _list([
       _header('乘车码解析', back: true),
       _text(
@@ -966,9 +967,13 @@ extension _GalleryInspection on _GalleryViewState {
               ),
               _gap(16),
               _text(
-                qr.isQrExpired() ? '二维码已过期' : '获取时有效',
+                switch (validity!) {
+                  QrValidity.pending => '获取时尚未生效',
+                  QrValidity.valid => '获取时有效',
+                  QrValidity.expired => '二维码已过期',
+                },
                 role: GalleryTypography.caption,
-                color: qr.isQrExpired() ? t.warn : t.ok,
+                color: validity == QrValidity.valid ? t.ok : t.warn,
               ),
             ],
           ),
@@ -1009,7 +1014,11 @@ extension _GalleryInspection on _GalleryViewState {
             _kv('授权过期时间', _qrClock(qr.authorizationExpiryUtc)),
             _kv('二维码有效时间', '${qr.qrValiditySeconds} 秒'),
             _kv('二维码生成时间', _qrClock(qr.generationTimeUtc)),
-            _kv('二维码状态', qr.isQrExpired() ? '已超出生效窗口' : '有效期内'),
+            _kv('二维码状态', switch (validity) {
+              QrValidity.pending => '尚未生效',
+              QrValidity.valid => '有效期内',
+              QrValidity.expired => '已超出生效窗口',
+            }),
           ],
           initiallyOpen: true,
           surface: false,

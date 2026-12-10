@@ -26,6 +26,7 @@ import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 
 import 'support/test_database.dart';
+import 'support/jt_t1179_sample.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -49,7 +50,7 @@ void main() {
     referenceDirectory.deleteSync(recursive: true);
   });
   test('同一帧优先选可解析的乘车码，全部无效时保留首个原始结果', () {
-    final sample = _sampleQr();
+    final sample = sampleQr();
     final transit = Barcode(rawValue: latin1.decode(sample));
     const link = Barcode(rawValue: 'https://example.org/');
     const broken = Barcode(rawValue: 'invalid');
@@ -67,7 +68,7 @@ void main() {
         logger: logger,
       );
       addTearDown(app.dispose);
-      expect(app.parseQrBytes(_sampleQr()), isTrue);
+      expect(app.parseQrBytes(sampleQr()), isTrue);
       final session = (await app.diagnostics.sessions()).single;
       expect(session.isQr, isTrue);
       final exported = jsonDecode(
@@ -91,7 +92,7 @@ void main() {
     });
 
     test('样例二维码：表 2 全字段解析正确', () {
-      final sample = _sampleQr();
+      final sample = sampleQr();
       final data = JtT1179QrParser.parse(sample);
 
       expect(data.raw.length, 335);
@@ -117,7 +118,7 @@ void main() {
     });
 
     test('签名数据不解析：格式字节取任意值仍可解析', () {
-      final sample = _sampleQr();
+      final sample = sampleQr();
       sample[201] = 0x00; // 第 15 项签名格式字节（原 0x15）
       sample[270] = 0x00; // 第 17 项签名格式字节（原 0x15）
       final data = JtT1179QrParser.parse(sample);
@@ -129,7 +130,7 @@ void main() {
     });
 
     test('展示扩展：BCD 发卡机构与 Cn 支付账户号安全解码', () {
-      final data = JtT1179QrParser.parse(_sampleQr());
+      final data = JtT1179QrParser.parse(sampleQr());
       expect(data.issuerIdText, '01283910');
       expect(data.paymentAccountDigits, '6225880123456789');
     });
@@ -140,7 +141,7 @@ void main() {
       final app = _newApp();
       expect(app.hasQrData, isFalse);
 
-      expect(app.parseQrBytes(_sampleQr()), isTrue);
+      expect(app.parseQrBytes(sampleQr()), isTrue);
       expect(app.hasQrData, isTrue);
       expect(app.qrError, isNull);
       expect(app.qrRaw!.length, 335);
@@ -148,11 +149,11 @@ void main() {
 
     test('parseQrText：HEX 与 Base64 均可解析', () {
       final hexApp = _newApp();
-      expect(hexApp.parseQrText(_hexOf(_sampleQr())), isTrue);
+      expect(hexApp.parseQrText(_hexOf(sampleQr())), isTrue);
       expect(hexApp.qrData!.issuerIdText, '01283910');
 
       final base64App = _newApp();
-      expect(base64App.parseQrText(base64.encode(_sampleQr())), isTrue);
+      expect(base64App.parseQrText(base64.encode(sampleQr())), isTrue);
       expect(base64App.qrData!.paymentAccountDigits, '6225880123456789');
     });
 
@@ -166,7 +167,7 @@ void main() {
 
     test('parseQrBytes 失败：保留原始字节并记录错误', () {
       final app = _newApp();
-      final broken = _sampleQr().sublist(0, 100);
+      final broken = sampleQr().sublist(0, 100);
       expect(app.parseQrBytes(broken), isFalse);
       expect(app.hasQrData, isFalse);
       expect(app.qrRaw!.length, 100);
@@ -180,12 +181,12 @@ void main() {
             savedAt: DateTime.now(),
             tab: 0,
             route: '/qr',
-            qrBytes: _sampleQr(),
+            qrBytes: sampleQr(),
           ).encode();
         final app = _newApp(memory: memory);
         final restore = app.init();
         await memory.readStarted.future;
-        final replacement = _sampleQr()..[131] = 0x42;
+        final replacement = sampleQr()..[131] = 0x42;
         Future<bool>? clearing;
         if (action == 'clear') {
           clearing = app.clearQr();
@@ -204,7 +205,7 @@ void main() {
         if (clearing != null) expect(await clearing, isTrue);
         expect(app.recoveryRoute, '/qr');
         expect(app.qrRaw, switch (action) {
-          'cancel' => _sampleQr(),
+          'cancel' => sampleQr(),
           'replace' => replacement,
           _ => null,
         });
@@ -217,13 +218,13 @@ void main() {
         final app = _newApp(memory: memory);
         await app.init();
         app.recoveryRoute = '/qr';
-        final old = _sampleQr();
+        final old = sampleQr();
         expect(app.parseQrBytes(old), isTrue);
         expect(await app.handleMemoryPressure(true), isTrue);
         final saved = jsonDecode(memory.text!) as Map<String, dynamic>;
         saved['futureField'] = '保留';
         memory.text = jsonEncode(saved);
-        final replacement = _sampleQr()..[120] = 0x42;
+        final replacement = sampleQr()..[120] = 0x42;
         await app.runQrAcquisition((_) async {
           expect(
             asText
@@ -244,10 +245,10 @@ void main() {
       final memory = _QrMemory()..release.complete();
       final app = _newApp(memory: memory);
       await app.init();
-      final original = _sampleQr();
+      final original = sampleQr();
       expect(app.parseQrBytes(original), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
-      final replacement = _sampleQr()..[120] = 0x42;
+      final replacement = sampleQr()..[120] = 0x42;
       memory.failWrite = true;
       expect(app.parseQrBytes(replacement), isTrue);
       expect(await app.qrCheckpointSaved, isFalse);
@@ -266,7 +267,7 @@ void main() {
         await app.init();
         app.recoveryTab = 3;
         app.recoveryRoute = '/qr';
-        expect(app.parseQrBytes(_sampleQr()), isTrue);
+        expect(app.parseQrBytes(sampleQr()), isTrue);
         final checkpoint = app.handleMemoryPressure(true);
         await memory.entered.future;
         if (!duringWrite) {
@@ -295,14 +296,14 @@ void main() {
       final memory = _QrMemory()..release.complete();
       final app = _newApp(memory: memory);
       await app.init();
-      expect(app.parseQrBytes(_sampleQr()), isTrue);
+      expect(app.parseQrBytes(sampleQr()), isTrue);
       expect(await app.handleMemoryPressure(true), isTrue);
       final saved = jsonDecode(memory.text!) as Map<String, dynamic>;
       saved['futureField'] = {'keep': true};
       memory.text = jsonEncode(saved);
       memory.failWrite = true;
       expect(await app.clearQr(), isFalse);
-      expect(app.qrRaw, _sampleQr());
+      expect(app.qrRaw, sampleQr());
       memory.failWrite = false;
       expect(await app.clearQr(), isTrue);
       expect(jsonDecode(memory.text!), {...saved, 'qrBytes': null});
@@ -310,7 +311,7 @@ void main() {
 
     test('clearQr：清空全部二维码状态', () {
       final app = _newApp();
-      expect(app.parseQrBytes(_sampleQr()), isTrue);
+      expect(app.parseQrBytes(sampleQr()), isTrue);
       app.clearQr();
       expect(app.hasQrData, isFalse);
       expect(app.qrRaw, isNull);
@@ -367,49 +368,6 @@ AppDependencies _newApp({NfcChannel? channel, MemoryPlatform? memory}) {
 
 String _hexOf(List<int> bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
-/// JT/T 1179 表 18 证书样例（117 字节）：发卡机构 cn8 '01283910' ·
-/// 失效 2030-12 · 序列号 010203 · SM2 公钥与签名字节占位（不解析）。
-List<int> _sampleCertificate() => [
-  0x24, // 记录头
-  0x01, 0x01, 0x00, 0x00, // 服务标识（交通电子现金）
-  0x01, // 中心 CA 公钥索引
-  0x12, // 证书格式
-  0x01, 0x28, 0x39, 0x10, // 发卡机构标识 BCD '01283910'
-  0x12, 0x30, // 失效日期 MMYY：2030-12
-  0x01, 0x02, 0x03, // 证书序列号
-  0x04, // 公钥签名算法（SM2）
-  0x04, // 公钥加密算法（保留）
-  0x00, // 公钥参数标识
-  0x21, // 公钥长度（33 字节）
-  0x02, ...List.filled(32, 0x22), // 发卡机构公钥
-  ...List.filled(64, 0x33), // 数字签名
-];
-
-/// JT/T 1179 表 2 二维码样例（335 字节）：
-/// 支付账户号 Cn '6225880123456789'（右补 FF）· 用户账户号 ASCII
-/// '1380013800' · 单次消费上限 2000 分 · 生成时间 1700000000 · 有效 300 秒。
-List<int> _sampleQr() {
-  final body = <int>[
-    ..._sampleCertificate(), // 3. 发卡机构公钥证书
-    0x62, 0x25, 0x88, 0x01, 0x23, 0x45, 0x67, 0x89, // 4. 支付账户号
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-    ...'1380013800'.codeUnits, // 5. 用户账户号（ASCII）
-    ...'SHML'.codeUnits, // 6. 发卡机构代码
-    ...'UNIO'.codeUnits, // 7. 发码平台代码
-    0x01, // 8. 用户账户类型
-    0x00, 0x07, 0xD0, // 9. 单次消费金额上限 2000 分
-    0x02, ...List.filled(32, 0x11), // 10. 支付账户用户公钥
-    0x77, 0x35, 0x94, 0x00, // 11. 授权过期时间 2000000000
-    0x01, 0x2C, // 12. 二维码有效时间 300 秒
-    0x03, // 13. 发卡机构自定义域长度
-    0xAA, 0xBB, 0xCC, // 14. 发卡机构自定义域
-    0x15, ...List.filled(64, 0x44), // 15. 发卡机构授权签名
-    0x65, 0x53, 0xF1, 0x00, // 16. 生成时间 1700000000
-    0x15, ...List.filled(64, 0x55), // 17. 支付账户用户私钥签名
-  ];
-  return [0x80, (body.length >> 8) & 0xFF, body.length & 0xFF, ...body];
-}
 
 /// 最小知识库资产：卡前缀库条目（issuer 01283910 → 福路通·榕城通 / 福州市）。
 final Map<String, String> _assets = {

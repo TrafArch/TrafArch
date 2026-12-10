@@ -173,6 +173,8 @@ class JtT1179QrParser {
       value.toRadixString(16).padLeft(2, '0').toUpperCase();
 }
 
+enum QrValidity { pending, valid, expired }
+
 /// JT/T 1179 表 2 二维码数据的解析结果。
 ///
 /// 同时保留 [certificate] 原始 117 字节与解析后的 [issuerCertificate]；
@@ -272,6 +274,11 @@ class JtT1179QrData {
   bool isQrExpired([DateTime? now]) {
     final current = (now ?? DateTime.now()).toUtc();
     return !current.isBefore(qrValidUntilUtc);
+  }
+
+  QrValidity validityAt(DateTime instant) {
+    if (instant.isBefore(generationTimeUtc)) return QrValidity.pending;
+    return isQrExpired(instant) ? QrValidity.expired : QrValidity.valid;
   }
 
   String get versionHex => '0x${_hexByte(version)}';

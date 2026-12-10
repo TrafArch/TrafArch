@@ -43,6 +43,7 @@ import '../features/archive/presentation/archive_transfer_dialogs.dart';
 import '../features/expert/expert_formatters.dart';
 import '../features/home/presentation/result_labels.dart';
 import '../features/qr/presentation/jt_t1179_qr_display.dart';
+import '../protocols/transit/qr/jt_t1179_qr_parser.dart';
 import '../features/qr/presentation/qr_acquire.dart';
 import '../features/recovery/recovery_state.dart';
 import '../features/reference_data/data/city_union_lookup_rules.dart';
