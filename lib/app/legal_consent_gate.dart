@@ -57,6 +57,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       if (!mounted) return;
       setState(() {
         _accepted = false;
+        _analyticsEnabled = false;
         _error = '无法读取同意记录，请重新确认。';
       });
     }
