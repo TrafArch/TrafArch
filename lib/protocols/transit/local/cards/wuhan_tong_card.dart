@@ -83,6 +83,7 @@ class WuhanTongCard {
       '0x18#WHCTC',
       records: records,
     );
+    var nextRecord = 1;
     if (whole != null && whole.length >= _recordLength) {
       final count = (whole.length ~/ _recordLength).clamp(0, _maxLogs);
       for (var i = 0; i < count; i++) {
@@ -92,10 +93,11 @@ class WuhanTongCard {
           i + 1,
         );
       }
-      return;
+      if (whole.length % _recordLength == 0) return;
+      nextRecord = count + 1;
     }
 
-    for (var recNo = 1; recNo <= _maxLogs; recNo++) {
+    for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],
         '0x18#WHCTC',

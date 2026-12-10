@@ -31,6 +31,23 @@ void main() {
       expect(presentation.info.sourceLabel, '武汉通钱包流水');
     });
 
+    test('整批末条截断时只补读后续槽位', () async {
+      final next = List.of(_logRecord)..[1] = 2;
+      final slots = <int>[];
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') return _ok([..._logRecord, next.first]);
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+          slots.add(cmd[2]);
+          if (cmd[2] == 2) return _ok(next);
+          return [0x6A, 0x83];
+        }
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      expect(result.readResult.trips.map((r) => r.recordNumber), [1, 2]);
+      expect(slots, [2, 3]);
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);
