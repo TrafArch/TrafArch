@@ -41,6 +41,13 @@ be reused; a duplicate ID during a controller lifetime is rejected without repla
 the current session. If omitted, native generates a UUID and returns it in the scan
 response. The caller cannot target that generated ID before receiving the response.
 
+The ordinary, dedicated NFC-F and native default generators use UUIDv8 strings:
+a random scope and a 48-bit attempt counter. Both Dart entry points share one
+generator per isolate. Native compresses sequential accepted IDs into ranges,
+retaining full retirement work only while close is pending or failed. Legacy
+caller-chosen nonblank IDs remain exact. Excess legacy IDs and unusually sparse
+sequences use a controller-private, delete-on-close temporary index.
+
 Legacy calls resolve the active session at **method acceptance**, then capture that
 session and connection for queued work. Native never re-reads a global connection
 when that work executes. A legacy `stopScan()` still means "stop whichever session is

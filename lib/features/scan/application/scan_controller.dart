@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../../platform/nfc/felica_channel.dart';
 import '../../../platform/nfc/nfc_models.dart';
 import '../../../platform/nfc/nfc_service.dart';
+import '../../../platform/nfc/nfc_session_id.dart';
 import '../../../platform/nfc/transport_failure_mapper.dart';
 import '../../../protocols/felica/felica.dart' show FelicaReadState;
 import '../../../protocols/transport/transport_failure.dart';
@@ -86,7 +86,7 @@ class ScanController extends OwnedNotifier {
 
   Future<void> scanOnce() async {
     if (disposed || scanning) return;
-    final id = const Uuid().v4();
+    final id = nextNfcSessionId();
     final recording = _ScanRecording(diagnostics?.startSession(id));
     recording.started = recording.sink?.recording == true;
     _recordings[id] = recording;

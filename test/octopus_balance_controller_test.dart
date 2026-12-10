@@ -395,6 +395,14 @@ void main() {
     expect(controller.releaseError, isNull);
     await controller.read();
     expect(nfc.scanned.toSet(), hasLength(2));
+    expect(
+      nfc.scanned.last.substring(0, 24),
+      nfc.scanned.first.substring(0, 24),
+    );
+    expect(
+      int.parse(nfc.scanned.last.substring(24), radix: 16),
+      int.parse(nfc.scanned.first.substring(24), radix: 16) + 1,
+    );
     expect(controller.result?.balanceMinor, 5000);
   });
 
