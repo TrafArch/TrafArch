@@ -202,6 +202,24 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final captured = DateTime.utc(2020);
+    expect(
+      fixture.app.qr.restoreQrBytes(sampleQr(generated: captured), captured),
+      isTrue,
+    );
+    final c = _liveAdapter(tester).controller;
+    c.navigate(GalleryPage.qr);
+    await tester.pumpAndSettle();
+    expect(find.text('获取时有效'), findsOneWidget);
+    // This restored scan is long expired; the capture verdict is historical.
+    expect(find.text('已超出生效窗口', skipOffstage: false), findsOneWidget);
+    c.update(() {});
+    await tester.pumpAndSettle();
+    expect(find.text('获取时有效'), findsOneWidget);
+  });
+
   testWidgets('生成时间尚未到达的乘车码显示未生效', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final later = DateTime.now().add(const Duration(hours: 1));

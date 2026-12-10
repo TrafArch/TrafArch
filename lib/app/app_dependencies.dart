@@ -349,9 +349,8 @@ class AppDependencies extends OwnedNotifier {
       });
       if (text == null || disposed) return;
       final state = RecoveryState.decode(text);
-      if (state.qrBytes case final bytes?
-          when _qrContentRevision == 0) {
-        qr.parseQrBytes(bytes, recordDiagnostics: false);
+      if (state.qrBytes case final bytes? when _qrContentRevision == 0) {
+        qr.restoreQrBytes(bytes, state.qrCapturedAt);
       }
       if (_tagDiscoveredDuringStartup) return;
       recoveredCapture = state.capture;
@@ -476,6 +475,7 @@ class AppDependencies extends OwnedNotifier {
         route: recoveryRoute,
         capture: capture,
         qrBytes: qr.qrRaw,
+        qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
       await Future.wait([
@@ -869,7 +869,9 @@ class AppDependencies extends OwnedNotifier {
     final parsed = parse();
     // Cold-start restore consumes the existing checkpoint and already gives
     // the newly acquired payload precedence, even if parsing failed.
-    if (recoveryReady) _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw);
+    if (recoveryReady) {
+      _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw, qr.capturedAt);
+    }
     return parsed;
   }
 
@@ -878,7 +880,10 @@ class AppDependencies extends OwnedNotifier {
 
   static List<int>? decodeQrText(String input) =>
       QrController.decodeQrText(input);
-  Future<bool> _replaceCheckpointQr(List<int>? bytes) async {
+  Future<bool> _replaceCheckpointQr(
+    List<int>? bytes,
+    DateTime? capturedAt,
+  ) async {
     try {
       await _withRecoveryStore(() async {
         final text = await _memory.readRecovery();
@@ -886,6 +891,11 @@ class AppDependencies extends OwnedNotifier {
         final checkpoint = jsonDecode(text) as Map<String, dynamic>;
         if (bytes == null && checkpoint['qrBytes'] == null) return;
         checkpoint['qrBytes'] = bytes;
+        if (bytes == null || capturedAt == null) {
+          checkpoint.remove('qrCapturedAt');
+        } else {
+          checkpoint['qrCapturedAt'] = capturedAt.toUtc().toIso8601String();
+        }
         await _memory.writeRecovery(jsonEncode(checkpoint));
       });
       return true;
@@ -896,17 +906,18 @@ class AppDependencies extends OwnedNotifier {
 
   Future<bool> clearQr() async {
     final previous = qr.qrRaw;
+    final capturedAt = qr.capturedAt;
     _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
     qr.clearQr();
-    final write = _qrCheckpointSaved = _replaceCheckpointQr(null);
+    final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
     final saved = await write;
     if (!saved &&
         !disposed &&
         revision == _qrContentRevision &&
         previous != null &&
         qr.qrRaw == null) {
-      qr.parseQrBytes(previous, recordDiagnostics: false);
+      qr.restoreQrBytes(previous, capturedAt);
     }
     return saved;
   }

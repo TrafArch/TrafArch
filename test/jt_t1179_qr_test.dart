@@ -233,10 +233,16 @@ void main() {
             isTrue,
           );
         });
-        expect(jsonDecode(memory.text!), {...saved, 'qrBytes': replacement});
+        final capturedAt = app.qr.capturedAt!;
+        expect(jsonDecode(memory.text!), {
+          ...saved,
+          'qrBytes': replacement,
+          'qrCapturedAt': capturedAt.toIso8601String(),
+        });
         final restarted = _newApp(memory: memory);
         await restarted.init();
         expect(restarted.qrRaw, replacement);
+        expect(restarted.qr.capturedAt, capturedAt);
         expect(restarted.recoveryRoute, '/qr');
       });
     }
@@ -306,7 +312,10 @@ void main() {
       expect(app.qrRaw, sampleQr());
       memory.failWrite = false;
       expect(await app.clearQr(), isTrue);
-      expect(jsonDecode(memory.text!), {...saved, 'qrBytes': null});
+      expect(
+        jsonDecode(memory.text!),
+        {...saved, 'qrBytes': null}..remove('qrCapturedAt'),
+      );
     });
 
     test('clearQr：清空全部二维码状态', () {
