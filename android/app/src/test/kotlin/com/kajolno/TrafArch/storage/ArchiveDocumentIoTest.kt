@@ -42,6 +42,20 @@ class ArchiveDocumentIoTest {
         }
     }
 
+    @Test fun nonEmptyOrUnverifiedDestinationCannotBeOverwritten() {
+        for (length in listOf(4L, -1L)) {
+            val original = "原备份".toByteArray()
+            val output = ByteArrayOutputStream().apply { write(original) }
+            assertThrows(IOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, length, byteArrayOf(9)) { false }
+            }
+            assertEquals(original.toList(), output.toByteArray().toList())
+        }
+        val empty = ByteArrayOutputStream()
+        ArchiveDocumentIo.writeNewDocument(empty, 0L, byteArrayOf(9)) { false }
+        assertEquals(listOf<Byte>(9), empty.toByteArray().toList())
+    }
+
     @Test fun writesUtf8WithoutChangingEvidence() {
         val original = "{\"站点\":\"001号站\",\"amount\":null}"
         val output = ByteArrayOutputStream()

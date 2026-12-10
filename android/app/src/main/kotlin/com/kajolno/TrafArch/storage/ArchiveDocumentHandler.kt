@@ -3,6 +3,7 @@ package com.kajolno.TrafArch.storage
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.kajolno.TrafArch.platform.OnceResult
 import io.flutter.plugin.common.BinaryMessenger
@@ -102,9 +103,13 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                     mapOf("name" to displayName(uri), "content" to content)
                 } else {
                     if (request.cancelled) throw InterruptedIOException("文件操作已取消")
-                    activity.contentResolver.openOutputStream(uri, "wt")?.use {
-                        ArchiveDocumentIo.writeUtf8(it, request.content) { request.cancelled }
-                    } ?: throw IOException("无法写入所选位置")
+                    // SAF can return an existing URI after the picker confirms replacement.
+                    // Open without truncating and inspect this same descriptor before writing.
+                    val descriptor = activity.contentResolver.openFileDescriptor(uri, "rw")
+                        ?: throw IOException("无法写入所选位置，请选择新的文件名或保存位置。")
+                    ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use {
+                        ArchiveDocumentIo.writeNewDocument(it, descriptor.statSize, request.content) { request.cancelled }
+                    }
                     displayName(uri)
                 }
                 activity.runOnUiThread {
