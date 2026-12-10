@@ -69,6 +69,13 @@ void main() {
       }
     });
 
+    test('武汉通读到分钟时不补写交易秒数', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final presentation = describeLocalTrip(result.readResult.trips.single,
+          currencySymbol: '¥', profile: LocalTripProfile.wuhan);
+      expect(presentation.info.timeText, '2026-10-21 12:30');
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);

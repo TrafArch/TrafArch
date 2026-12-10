@@ -207,7 +207,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
             record.timestamp.millisecondsSinceEpoch != 0
         ? record.timestamp.toUtc().add(const Duration(hours: 8))
         : record.timestamp,
-    secondsKnown: profile != LocalTripProfile.lingnan,
+    secondsKnown: !wuhan && profile != LocalTripProfile.lingnan,
   );
   // The LNT year is inferred; its minute must remain a display observation,
   // not a verified instant used to join two independent wallet events.
