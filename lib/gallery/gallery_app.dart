@@ -1,9 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
+import 'dart:ui' as ui show FrameInfo;
 import 'dart:math' as math;
 import 'dart:ui'
-    show ImageFilter, ImageByteFormat, Size, instantiateImageCodec, lerpDouble;
+    show
+        ImageDescriptor,
+        ImmutableBuffer,
+        ImageFilter,
+        ImageByteFormat,
+        Size,
+        lerpDouble;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
@@ -567,32 +574,21 @@ class _GalleryViewState extends State<_GalleryView>
         }
         return;
       }
-      final codec = await instantiateImageCodec(
-        await file.readAsBytes(),
-        targetWidth: 1200,
-        allowUpscaling: false,
-      );
+      final frame = await _decodeFaceImage(file);
       try {
-        final frame = await codec.getNextFrame();
-        try {
-          final data = await frame.image.toByteData(
-            format: ImageByteFormat.png,
+        final data = await frame.image.toByteData(format: ImageByteFormat.png);
+        if (data != null && active()) {
+          // The native picker clears its previous cache on each selection.
+          // The bytes stay in a crop session until the sheet's 完成 commits
+          // them (spec 2.4 §8.2).
+          c.beginFaceCrop(
+            card.id,
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
           );
-          if (data != null && active()) {
-            // The native picker clears its previous cache on each selection.
-            // The bytes stay in a crop session until the sheet's 完成 commits
-            // them (spec 2.4 §8.2).
-            c.beginFaceCrop(
-              card.id,
-              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-              Size(frame.image.width.toDouble(), frame.image.height.toDouble()),
-            );
-          }
-        } finally {
-          frame.image.dispose();
         }
       } finally {
-        codec.dispose();
+        frame.image.dispose();
       }
     } on MissingPluginException {
       if (active()) {
@@ -613,6 +609,35 @@ class _GalleryViewState extends State<_GalleryView>
     } finally {
       if (replacingInEditor) c.removeListener(observeEditor);
       if (mounted) setState(() => _pickingFaceImage = false);
+    }
+  }
+
+  Future<ui.FrameInfo> _decodeFaceImage(File file) async {
+    final buffer = await ImmutableBuffer.fromUint8List(
+      await file.readAsBytes(),
+    );
+    try {
+      final descriptor = await ImageDescriptor.encoded(buffer);
+      try {
+        const longestEdge = 1200;
+        final scale = math.min(
+          1.0,
+          longestEdge / math.max(descriptor.width, descriptor.height),
+        );
+        final codec = await descriptor.instantiateCodec(
+          targetWidth: math.max(1, (descriptor.width * scale).round()),
+          targetHeight: math.max(1, (descriptor.height * scale).round()),
+        );
+        try {
+          return await codec.getNextFrame();
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
     }
   }
 

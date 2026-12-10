@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -185,6 +186,31 @@ void main() {
     await second.up();
     await tester.pumpAndSettle();
   }
+
+  testWidgets('tall cover images are resized before entering the crop editor', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('trafarch-tall-cover-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final file = File('${root.path}/long.png');
+    await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(const Color(0xffaa0033), BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(60, 2400);
+      try {
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await file.writeAsBytes(bytes!.buffer.asUint8List());
+      } finally {
+        image.dispose();
+        picture.dispose();
+      }
+    });
+    mockPicker(() async => file.path);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    expect(c.faceCrop?.sourceSize, const Size(30, 1200));
+  });
 
   testWidgets('oversize cover is rejected by the picker before editing', (
     tester,
