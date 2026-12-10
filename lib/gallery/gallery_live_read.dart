@@ -644,6 +644,16 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       navigation.monet = app.monetEnabled;
       changed = true;
     }
+    final settings = app.settings;
+    final palette = GalleryThemeSpec.byId(settings.manualPalette).id;
+    if (navigation.themeMode != settings.themeMode ||
+        navigation.palette != palette ||
+        navigation.docked != settings.dockedNavigation) {
+      navigation.themeMode = settings.themeMode;
+      navigation.palette = palette;
+      navigation.docked = settings.dockedNavigation;
+      changed = true;
+    }
     final readState = error != null
         ? GalleryReadState.failed
         : busy
@@ -1238,6 +1248,17 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
 
   @override
   Future<void> setMonet(bool value) => app.setMonetEnabled(value);
+
+  @override
+  Future<void> setThemeMode(ThemeMode value) => app.settings.setThemeMode(value);
+
+  @override
+  Future<void> setManualPalette(String value) =>
+      app.settings.setManualPalette(value);
+
+  @override
+  Future<void> setDockedNavigation(bool value) =>
+      app.settings.setDockedNavigation(value);
 
   Future<bool> openQr() async {
     if (_disposed || openingQr || app.qrAcquiring) return true;

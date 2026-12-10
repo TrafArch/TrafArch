@@ -409,6 +409,42 @@ void main() {
     });
   }
 
+  testWidgets('重启后恢复外观模式、手动配色和底栏样式', (tester) async {
+    final store = MemorySettingsStore();
+    final database = testDatabase();
+    Future<_Fixture> launch() => _showGallery(
+      tester,
+      _CardKind.tu,
+      autoSave: false,
+      settingsStore: store,
+      database: database,
+    );
+    await launch();
+    final monet = find.widgetWithText(SwitchListTile, '莫奈取色');
+    await _openSettingsControl(tester, monet);
+    await tester.tap(monet);
+    await tester.pumpAndSettle();
+    for (final label in ['深色', '藤紫', '下沉']) {
+      final choice = find.text(label);
+      await tester.ensureVisible(choice);
+      await tester.pumpAndSettle();
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+    }
+    await _unmount(tester);
+    await launch();
+    final restored = _liveAdapter(tester).controller;
+    expect(
+      (restored.themeMode, restored.palette, restored.docked, restored.monet),
+      (ThemeMode.dark, 'violet', true, false),
+    );
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.dark,
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('live settings use and persist wallpaper Monet before reading', (
     tester,
   ) async {
@@ -4028,6 +4064,7 @@ Future<_Fixture> _showGallery(
   bool shenzhen = false,
   bool tuWallet = true,
   SettingsStore? settingsStore,
+  AppDatabase? database,
   Stream<NfcAdapterState>? nfcAdapterStates,
   Future<bool?> Function()? felicaReaderSupport,
   GalleryRailLineCatalog? railLineCatalog,
@@ -4040,6 +4077,7 @@ Future<_Fixture> _showGallery(
     shenzhen: shenzhen,
     tuWallet: tuWallet,
     settingsStore: settingsStore,
+    database: database,
     nfcAdapterStates: nfcAdapterStates,
     felicaReaderSupport: felicaReaderSupport,
   );

@@ -26,6 +26,9 @@ abstract final class SettingsKeys {
   /// 开启后主题色跟随系统壁纸取色（Android 12+ Dynamic Color）；
   /// 关闭时使用应用内置固定主题色。
   static const monetEnabled = 'monet_enabled';
+  static const themeMode = 'theme_mode';
+  static const manualPalette = 'manual_palette';
+  static const dockedNavigation = 'docked_navigation';
 
   /// 「震动（触感反馈）」开关（'true' / 'false'；缺省视为开启）。
   /// 关闭后设置开关、底栏切换等交互不再触发系统触感反馈；

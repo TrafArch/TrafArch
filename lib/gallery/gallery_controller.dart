@@ -18,6 +18,9 @@ abstract interface class GalleryLiveAdapter {
   Future<void> setLogs(bool value);
   Future<void> setHaptic(bool value);
   Future<void> setMonet(bool value);
+  Future<void> setThemeMode(ThemeMode value);
+  Future<void> setManualPalette(String value);
+  Future<void> setDockedNavigation(bool value);
 }
 
 enum GalleryPage {
@@ -723,6 +726,30 @@ class GalleryController extends ChangeNotifier {
       return;
     }
     update(() => monet = value);
+  }
+
+  void setThemeMode(ThemeMode value) {
+    if (live != null) {
+      unawaited(live!.setThemeMode(value));
+      return;
+    }
+    update(() => themeMode = value);
+  }
+
+  void setManualPalette(String value) {
+    if (live != null) {
+      unawaited(live!.setManualPalette(value));
+      return;
+    }
+    update(() => palette = value);
+  }
+
+  void setDockedNavigation(bool value) {
+    if (live != null) {
+      unawaited(live!.setDockedNavigation(value));
+      return;
+    }
+    update(() => docked = value);
   }
 
   void export({bool all = false, bool log = false}) {

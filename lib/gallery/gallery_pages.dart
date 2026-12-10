@@ -1633,18 +1633,8 @@ extension _GalleryPages on _GalleryViewState {
                   _gap(10),
                   _tabs(
                     ['跟随系统', '浅色', '深色'],
-                    [
-                      ThemeMode.system,
-                      ThemeMode.light,
-                      ThemeMode.dark,
-                    ].indexOf(c.themeMode),
-                    (i) => c.update(
-                      () => c.themeMode = [
-                        ThemeMode.system,
-                        ThemeMode.light,
-                        ThemeMode.dark,
-                      ][i],
-                    ),
+                    ThemeMode.values.indexOf(c.themeMode),
+                    (i) => c.setThemeMode(ThemeMode.values[i]),
                   ),
                 ],
               ),
@@ -1674,8 +1664,7 @@ extension _GalleryPages on _GalleryViewState {
                       child: Semantics(
                         selected: c.palette == palette.id,
                         child: TextButton(
-                          onPressed: () =>
-                              c.update(() => c.palette = palette.id),
+                          onPressed: () => c.setManualPalette(palette.id),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             minimumSize: Size.zero,
@@ -1764,7 +1753,7 @@ extension _GalleryPages on _GalleryViewState {
                   _tabs(
                     ['悬浮', '下沉'],
                     c.docked ? 1 : 0,
-                    (i) => c.update(() => c.docked = i == 1),
+                    (i) => c.setDockedNavigation(i == 1),
                   ),
                 ],
               ),

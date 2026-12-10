@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show ThemeMode;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../platform/browser/feedback_browser.dart';
@@ -15,7 +16,7 @@ class SettingsController extends OwnedNotifier {
   final SettingsStore store;
   final AppLogger logger;
   final FeedbackBrowser _browser;
-  final Map<String, bool> _values = {};
+  final Map<String, String> _values = {};
   final Map<String, int> _revisions = {};
   ArchiveConflictPolicy _archiveConflictPolicy =
       ArchiveConflictPolicy.overwrite;
@@ -33,13 +34,22 @@ class SettingsController extends OwnedNotifier {
 
   void clearFeedbackBrowserNotice() => feedbackBrowserNotice = null;
 
-  bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] ?? false;
-  bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] ?? false;
+  bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
+  bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';
   ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
   bool get includeShanghaiOverdraft =>
-      _values[SettingsKeys.includeShanghaiOverdraft] ?? false;
-  bool get monetEnabled => _values[SettingsKeys.monetEnabled] ?? true;
-  bool get hapticEnabled => _values[SettingsKeys.hapticEnabled] ?? true;
+      _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
+  bool get monetEnabled =>
+      (_values[SettingsKeys.monetEnabled] ?? 'true') == 'true';
+  bool get hapticEnabled =>
+      (_values[SettingsKeys.hapticEnabled] ?? 'true') == 'true';
+  ThemeMode get themeMode => switch (_values[SettingsKeys.themeMode]) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
+  String get manualPalette => _values[SettingsKeys.manualPalette] ?? 'blue';
+  bool get dockedNavigation => _values[SettingsKeys.dockedNavigation] == 'true';
 
   Future<bool> openFeedbackEmail(String address) async {
     try {
@@ -114,14 +124,16 @@ class SettingsController extends OwnedNotifier {
       SettingsKeys.includeShanghaiOverdraft,
       SettingsKeys.monetEnabled,
       SettingsKeys.hapticEnabled,
+      SettingsKeys.themeMode,
+      SettingsKeys.manualPalette,
+      SettingsKeys.dockedNavigation,
     ]) {
-      final revision = _revisions[key] ?? 0;
       try {
         final value = await store.read(key);
         if (disposed) return;
         // 未保存过的键保留 getter 的默认值，不能被 null 覆盖成 false。
-        if (value != null && (_revisions[key] ?? 0) == revision) {
-          _values[key] = value == 'true';
+        if (value != null && !_revisions.containsKey(key)) {
+          _values[key] = value;
         }
       } catch (e) {
         if (!disposed) persistenceError = '$e';
@@ -143,13 +155,13 @@ class SettingsController extends OwnedNotifier {
 
   Future<void> setLoggingEnabled(bool value) async {
     if (disposed || value == loggingEnabled) return;
-    final write = _set(SettingsKeys.loggingEnabled, value);
+    final write = _set(SettingsKeys.loggingEnabled, value.toString());
     await write;
     await logger.flush();
   }
 
   Future<void> setAutoSaveEnabled(bool value) =>
-      _set(SettingsKeys.autoSaveEnabled, value);
+      _set(SettingsKeys.autoSaveEnabled, value.toString());
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy value) {
     if (disposed || (_initialized && value == _archiveConflictPolicy)) {
       return Future.value();
@@ -169,13 +181,19 @@ class SettingsController extends OwnedNotifier {
   }
 
   Future<void> setIncludeShanghaiOverdraft(bool value) =>
-      _set(SettingsKeys.includeShanghaiOverdraft, value);
+      _set(SettingsKeys.includeShanghaiOverdraft, value.toString());
   Future<void> setMonetEnabled(bool value) =>
-      _set(SettingsKeys.monetEnabled, value);
+      _set(SettingsKeys.monetEnabled, value.toString());
   Future<void> setHapticEnabled(bool value) =>
-      _set(SettingsKeys.hapticEnabled, value);
+      _set(SettingsKeys.hapticEnabled, value.toString());
+  Future<void> setThemeMode(ThemeMode value) =>
+      _set(SettingsKeys.themeMode, value.name);
+  Future<void> setManualPalette(String value) =>
+      _set(SettingsKeys.manualPalette, value);
+  Future<void> setDockedNavigation(bool value) =>
+      _set(SettingsKeys.dockedNavigation, value.toString());
 
-  Future<void> _set(String key, bool value) {
+  Future<void> _set(String key, String value) {
     if (disposed) return Future.value();
     final revision = _revisions[key] = (_revisions[key] ?? 0) + 1;
     _values[key] = value;
@@ -188,7 +206,7 @@ class SettingsController extends OwnedNotifier {
       if (disposed || _revisions[key] != revision) return;
       var errorChanged = false;
       try {
-        await store.write(key, '$value');
+        await store.write(key, value);
         if (!disposed && persistenceError != null) {
           persistenceError = null;
           errorChanged = true;
