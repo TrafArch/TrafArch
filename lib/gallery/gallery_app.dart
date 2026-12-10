@@ -462,6 +462,17 @@ class _GalleryViewState extends State<_GalleryView>
     orElse: () => c.current,
   );
   GalleryPreferences get _preferences => widget.preferences;
+  GalleryPage? _faceReadPage;
+  var _faceReadAttempts = Expando<int>();
+
+  void _restorePageFace(GalleryCard card, GalleryPage page) {
+    if (page == _faceReadPage) {
+      unawaited(
+        _preferences.restoreFaceImage(card, attempts: _faceReadAttempts),
+      );
+    }
+  }
+
   PageStorageBucket _bucket = PageStorageBucket();
   int _generation = -1;
   final _menuRoot = GlobalKey();
@@ -714,6 +725,11 @@ class _GalleryViewState extends State<_GalleryView>
   @override
   Widget build(BuildContext context) {
     final tokens = t;
+    final page = widget.visible ? _viewPage : null;
+    if (page != _faceReadPage) {
+      _faceReadPage = page;
+      _faceReadAttempts = Expando<int>();
+    }
     // A covered route can be painted again during predictive back before the
     // controller marks it visible. Keep its cached layout on the current theme.
     if (!widget.visible &&
@@ -739,7 +755,7 @@ class _GalleryViewState extends State<_GalleryView>
             _viewPage == GalleryPage.detail)) {
       final card = _selectedCard;
       if (card.id == _entry.cardId) {
-        unawaited(_preferences.restoreFaceImage(card));
+        _restorePageFace(card, _viewPage);
       }
     }
     if (_entry.overlay != null) {

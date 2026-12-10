@@ -331,14 +331,21 @@ class GalleryPreferences extends ChangeNotifier {
     }
   }
 
-  Future<void> restoreFaceImage(GalleryCard card) async {
+  // A visible page shares attempts across rebuilds for the duration of one
+  // visit. Explicit restores can retry immediately after a storage failure.
+  Future<void> restoreFaceImage(
+    GalleryCard card, {
+    Expando<int>? attempts,
+  }) async {
     final id = card.id;
     final revision = _faceRevisions[id] ?? 0;
     if (_disposed ||
         _appliedFaceRevision[card] == revision ||
+        attempts?[card] == revision ||
         revision == 0 && card.image != null) {
       return;
     }
+    attempts?[card] = revision;
     _appliedFaceRevision[card] = revision;
     final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
     try {

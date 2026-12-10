@@ -44,7 +44,7 @@ extension _GalleryPages on _GalleryViewState {
         state == GalleryReadState.failed ||
         (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
-    if (hasRead && !reading) unawaited(_preferences.restoreFaceImage(card));
+    if (hasRead && !reading) _restorePageFace(card, GalleryPage.home);
     final partial =
         showResult &&
         live != null &&
@@ -1141,7 +1141,7 @@ extension _GalleryPages on _GalleryViewState {
                           key: ValueKey(card.id),
                           card: card,
                           builder: (card) {
-                            unawaited(_preferences.restoreFaceImage(card));
+                            _restorePageFace(card, GalleryPage.cards);
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
                               id: card.id,
