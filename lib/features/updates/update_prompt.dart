@@ -113,15 +113,24 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   }
 }
 
+final _visibleUpdates = Expando<Map<int, Future<void>>>();
+
 Future<void> showUpdateDialog(
   BuildContext context,
   UpdateManifest manifest, {
   Future<bool> Function(Uri)? openUrl,
   ValueChanged<String>? onDownloadFailure,
-}) => showDialog<void>(
-  context: context,
-  builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
-);
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final visible = _visibleUpdates[navigator] ??= {};
+  return visible[manifest.build] ??=
+      showDialog<void>(
+        context: context,
+        builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
+      ).whenComplete(() {
+        visible.remove(manifest.build);
+      });
+}
 
 class _UpdateDialog extends StatefulWidget {
   const _UpdateDialog(this.manifest, this.openUrl, this.onDownloadFailure);
