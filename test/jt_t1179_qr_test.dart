@@ -1,4 +1,8 @@
 import 'dart:async';
+
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:transit_card_analyzer/features/qr/domain/qr_barcode_payload.dart';
+
 import 'dart:convert';
 
 import 'dart:io';
@@ -44,6 +48,16 @@ void main() {
         .setMockMethodCallHandler(pathProvider, null);
     referenceDirectory.deleteSync(recursive: true);
   });
+  test('同一帧优先选可解析的乘车码，全部无效时保留首个原始结果', () {
+    final sample = _sampleQr();
+    final transit = Barcode(rawValue: latin1.decode(sample));
+    const link = Barcode(rawValue: 'https://example.org/');
+    const broken = Barcode(rawValue: 'invalid');
+    expect(qrPayloadOfBarcodes([link, transit]), sample);
+    expect(qrPayloadOfBarcodes([transit, link]), sample);
+    expect(qrPayloadOfBarcodes([link, broken]), latin1.encode(link.rawValue!));
+  });
+
   group('JT/T 1179 二维码解析与展示扩展', () {
     test('成功二维码及证书按两个解析器保存全部字段', () async {
       final logger = AppLogger(store: MemoryLogStore())..enabled = true;
