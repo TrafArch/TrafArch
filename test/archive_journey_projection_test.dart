@@ -242,9 +242,15 @@ void main() {
     }
   });
 
-  test('公交重复读取后行程标题沿用同一原码的无冲突站线名', () {
+  test('公交重复读取后行程标题沿用同一原码的无冲突站线名与所属城市', () {
     final bus = _reportedBus();
-    ArchiveBatchEvidence batch(String id, int readAt, String? station) {
+    ArchiveBatchEvidence batch(
+      String id,
+      int readAt,
+      String? station, {
+      String exitCity = '1100',
+      String exitLine = '上车线路',
+    }) {
       final snapshot = CardSessionSnapshot(
         context: _context(),
         buses: [bus],
@@ -252,8 +258,18 @@ void main() {
           if (station != null)
             'buses[0]': {
               'capturedDisplay': {
-                'entry': {'station': station, 'line': '上车线路'},
-                'exit': {'station': '下车站', 'line': '下车线路'},
+                'entry': {
+                  'station': station,
+                  'line': '上车线路',
+                  'locationCityCode': '1000',
+                  'locationCityName': '北京市',
+                },
+                'exit': {
+                  'station': '下车站',
+                  'line': exitLine,
+                  'locationCityCode': exitCity,
+                  'locationCityName': exitCity == '1100' ? '天津市' : '其他城市',
+                },
               },
             },
         },
@@ -278,12 +294,23 @@ void main() {
     final missing = batch('latest', 3, null);
     final old = batch('old', 1, '上车站');
     final views = trips([missing, old]).journeys;
+    expect(views.single.isCrossCity, isTrue);
+    expect(views.single.start?.locationCityCode, '1000');
+    expect(views.single.end?.locationCityCode, '1100');
+    expect(views.single.start?.locationCityLabel, '北京');
+    expect(views.single.end?.locationCityLabel, '天津');
+    expect(views.single.cityLabel, trips([old]).journeys.single.cityLabel);
     expect(
       views.map((j) => (j.start?.station, j.start?.line)),
       contains(('上车站', '上车线路')),
     );
     expect(
       views.map((j) => (j.end?.station, j.end?.line)),
+      contains(('下车站', '上车线路')),
+    );
+    final split = trips([missing, batch('old', 1, '上车站', exitLine: '下车线路')]);
+    expect(
+      split.journeys.map((j) => (j.end?.station, j.end?.line)),
       contains(('下车站', '下车线路')),
     );
     final disputed = trips([missing, batch('middle', 2, '另一站'), old]);
@@ -291,6 +318,14 @@ void main() {
       disputed.journeys.map((j) => (j.start?.station, j.start?.line)),
       contains(('站点19', '上车线路')),
     );
+    final cityConflict = trips([
+      missing,
+      batch('middle', 2, '上车站', exitCity: '1200'),
+      old,
+    ]).journeys.single;
+    expect(cityConflict.start?.locationCityCode, '1000');
+    expect(cityConflict.end?.locationCityCode, isNull);
+    expect(cityConflict.end?.locationCityLabel, isNull);
   });
 
   test('归档已捕获公交数字线路显示路字而旧原码保留原样', () {

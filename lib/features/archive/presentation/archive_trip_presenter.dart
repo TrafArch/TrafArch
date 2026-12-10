@@ -293,7 +293,7 @@ ArchiveTripProjection presentArchiveTrips(
       >{};
   final walletFareSources = <(String, String)>{};
   // A single-batch event keeps its own identity and fare evidence. Only its
-  // station and line names may draw on identical bus records from other reads.
+  // endpoint display labels may draw on identical bus records from other reads.
   final busLabelsBySource = <(String, String), Map<(String, String), String>>{};
   for (final record in records) {
     if (record.kind != ArchiveRecordKind.bus || record.sources.length < 2) {
@@ -301,7 +301,12 @@ ArchiveTripProjection presentArchiveTrips(
     }
     final labels = {
       for (final side in const ['entry', 'exit'])
-        for (final key in const ['station', 'line'])
+        for (final key in const [
+          'station',
+          'line',
+          'locationCityCode',
+          'locationCityName',
+        ])
           (side, key): ?record.agreedBusLabel(key, side: side),
     };
     if (labels.isEmpty) continue;

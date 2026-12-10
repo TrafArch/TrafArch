@@ -85,13 +85,19 @@ class ArchiveHistoryRecord {
       return null;
     }
     final code = switch (key) {
-      'station' => fields['${side}StationCode'],
+      'station' ||
+      'locationCityCode' ||
+      'locationCityName' => fields['${side}StationCode'],
       'line' => fields['${side}LineCode'],
       _ => null,
     };
     if (code is! String || code.trim().isEmpty) return null;
     // Aggregate sources already agree on the raw endpoint, context and record.
     // Compare names per field so a disputed station does not hide a known line.
+    if (key == 'locationCityName' &&
+        agreedBusLabel('locationCityCode', side: side) == null) {
+      return null;
+    }
     return {
       for (final source in sources) ?_displayLabel(source.busDisplay, key, side),
     }.singleOrNull;
@@ -101,7 +107,13 @@ class ArchiveHistoryRecord {
     final endpoint = display is Map
         ? (side == null ? display : display[side])
         : null;
-    final value = endpoint is Map ? endpoint[key] : null;
+    if (endpoint is! Map) return null;
+    final cityCode = endpoint['locationCityCode'];
+    if (key == 'locationCityName' &&
+        (cityCode is! String || cityCode.trim().isEmpty)) {
+      return null;
+    }
+    final value = endpoint[key];
     return value is String && value.trim().isNotEmpty ? value.trim() : null;
   }
 
