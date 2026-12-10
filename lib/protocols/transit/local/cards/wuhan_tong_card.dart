@@ -60,7 +60,7 @@ class WuhanTongCard {
     if (serial != null && serial.length >= 5) {
       info.cardNumber = LocalHex.bytesToHex(serial.sublist(0, 5));
     }
-    if (infoFile != null && infoFile.length >= 24) {
+    if (infoFile != null && infoFile.length >= 20) {
       info.expiryDate = _bcdDate(infoFile.sublist(16, 20));
       info.startDate = startDateFromInfoFile(infoFile);
     }

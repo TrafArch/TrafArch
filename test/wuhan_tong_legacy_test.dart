@@ -59,6 +59,16 @@ void main() {
       }
     });
 
+    test('信息文件只返回有效期时仍保留完整日期', () async {
+      for (final length in [19,20,23,24]) {
+        final link = _CardLink((cmd) => _hex(cmd) == '00B0850000'
+            ? _ok(_infoFile.take(length).toList()) : _whctcResponse(cmd));
+        final info = (await LocalCardReader(link.call).read())!.readResult.info;
+        expect(info.expiryDate, length >= 20 ? DateTime(2030,12,31) : null);
+        expect(info.startDate, length >= 24 ? DateTime(2024,1,1) : null);
+      }
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);
