@@ -5,6 +5,7 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../data/app_database.dart';
+import '../data/tu_reader_backup.dart';
 import '../domain/archive_context.dart';
 import '../domain/archive_export_options.dart';
 import '../domain/captured_cycle_money.dart';
@@ -360,10 +361,11 @@ List<Map<String, dynamic>> projectArchiveRecords(
     for (final record in projectSuicaArchive(history).records) {
       result.add({..._base(card), ..._suicaRow(record)});
     }
-    // Imported fields remain exactly as captured; a current card label or
-    // observation must not silently fill a field omitted by the export owner.
+    // TU-Reader stores the name on the card. Field-only JSON retains its
+    // original omissions, including intentionally omitted identifying fields.
     for (final row in history.importedRecords) {
       result.add({
+        if (tuReaderOriginals(row).isNotEmpty) 'card_name': card.displayName,
         for (final field in ArchiveExportField.values)
           if (row.containsKey(field.key)) field.key: row[field.key],
       });

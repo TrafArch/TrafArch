@@ -10,6 +10,7 @@ import 'package:transit_card_analyzer/features/archive/application/tu_reader_car
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
@@ -18,6 +19,7 @@ import 'package:transit_card_analyzer/platform/storage/archive_document_store.da
 
 final class _Picker implements ArchiveDocumentStore, ArchiveFilePicker {
   PickedArchiveFile? file;
+  String? saved;
 
   @override
   Future<PickedArchiveFile?> openImport() async => file;
@@ -26,7 +28,10 @@ final class _Picker implements ArchiveDocumentStore, ArchiveFilePicker {
   Future<PickedArchiveDocument?> openJson() => throw UnimplementedError();
 
   @override
-  Future<String?> saveJson(String fileName, String content) async => fileName;
+  Future<String?> saveJson(String fileName, String content) async {
+    saved = content;
+    return fileName;
+  }
 }
 
 void main() {
@@ -59,6 +64,21 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProvider, null);
     await temp.delete(recursive: true);
+  });
+
+  test('默认字段往返保留两张行旅录卡的归属', () async {
+    picker.file = _createFixture(temp, secondTransaction: true);
+    await transfer.confirmImport((await transfer.pickImport())!);
+    await transfer.export(options: ArchiveExportOptions());
+    final document = jsonDecode(picker.saved!) as Map;
+    final rows = (document['records'] as List).cast<Map>();
+    expect(rows.map((row) => row['card_name']).toSet(), {'测试卡', '第二张卡'});
+    picker.file = PickedArchiveFile(
+      'records.json',
+      Uint8List.fromList(utf8.encode(picker.saved!)),
+    );
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 2);
   });
 
   test('previews selected DB cards and preserves source data, multiplicity and reimports', () async {
@@ -343,7 +363,10 @@ void main() {
 const _debit = '0001000000000000D20920001102340020240828120000';
 const _credit = '0002000000000003E80220001102340020240828130000';
 
-PickedArchiveFile _createFixture(Directory directory, {bool cardInfo = false}) {
+PickedArchiveFile _createFixture(Directory directory, {
+  bool cardInfo = false,
+  bool secondTransaction = false,
+}) {
   final file = File('${directory.path}/fixture.db');
   final source = sqlite3.open(file.path);
   try {
@@ -360,6 +383,12 @@ PickedArchiveFile _createFixture(Directory directory, {bool cardInfo = false}) {
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
+    if (secondTransaction) {
+      source.execute("""
+        INSERT INTO card_app VALUES (2,'unselected','A00000000386980701','00002',NULL,0,NULL,0);
+        INSERT INTO transactions_archive VALUES (4,2,'0x18','$_debit','20240828','test-hash',1,2);
+      """);
+    }
     if (cardInfo) {
       const public =
           '020029000000000001010310477001234567890120240828203111160000';
