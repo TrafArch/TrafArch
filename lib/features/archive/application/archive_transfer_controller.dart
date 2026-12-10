@@ -303,11 +303,9 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
 ({List<CardArchiveDocument> cards, bool partial, int records}) _parseBackup(
   Uint8List bytes,
 ) {
-  final text = utf8
-      .decode(bytes)
-      .trimLeft()
-      .replaceFirst('\uFEFF', '')
-      .trimLeft();
+  // The UTF-8 decoder consumes a leading BOM. trimLeft also accepts leading
+  // whitespace without searching card names or other JSON values.
+  final text = utf8.decode(bytes).trimLeft();
   if (!text.startsWith('{')) {
     throw const FormatException('请选择行旅录 SQLite 数据库或 TrafArch JSON 备份');
   }
