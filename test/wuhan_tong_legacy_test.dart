@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/scan/application/local_card_reade
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
+import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -21,6 +22,15 @@ const _selectWhctc = '00A40400094150312E5748435443';
 
 void main() {
   group('老版武汉通（WHCTC）', () {
+    test('普通钱包扣款不推定交通方式', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final presentation = describeLocalTrip(result.readResult.trips.single,
+          currencySymbol: '¥', profile: LocalTripProfile.wuhan);
+      expect(presentation.mode.name, 'other');
+      expect(presentation.info.category, isNull);
+      expect(presentation.info.sourceLabel, '武汉通钱包流水');
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);
