@@ -165,15 +165,12 @@ class WuhanTongCard {
   }
 
   static DateTime? _bcdDateTime(List<int> bytes) {
-    if (bytes.length < 6) return null;
-    final year =
-        LocalHex.bcdToInt(bytes[0]) * 100 + LocalHex.bcdToInt(bytes[1]);
-    final month = LocalHex.bcdToInt(bytes[2]);
-    final day = LocalHex.bcdToInt(bytes[3]);
+    if (bytes.length != 6 || !bytes.every(TUnionCodec.isBcdByte)) return null;
+    final date = _bcdDate(bytes.sublist(0, 4));
+    if (date == null) return null;
     final hour = LocalHex.bcdToInt(bytes[4]);
     final minute = LocalHex.bcdToInt(bytes[5]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
     if (hour > 23 || minute > 59) return null;
-    return DateTime(year, month, day, hour, minute);
+    return DateTime(date.year, date.month, date.day, hour, minute);
   }
 }

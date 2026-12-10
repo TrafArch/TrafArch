@@ -48,6 +48,17 @@ void main() {
       expect(slots, [2, 3]);
     });
 
+    test('非法交易时间保留原始记录并标记时间未知', () async {
+      for (final date in [[0x20,0x26,2,0x31], [0x20,0x26,0x0a,1]]) {
+        final raw = List.of(_logRecord)..setRange(16,20,date);
+        final link = _CardLink((cmd) => _hex(cmd) == '00B201C400' ? _ok(raw) : _whctcResponse(cmd));
+        final result = (await LocalCardReader(link.call).read())!;
+        final row = result.readResult.trips.single;
+        expect(row.timestamp.millisecondsSinceEpoch, 0);
+        expect(row.response, raw);
+      }
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);
