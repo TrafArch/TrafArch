@@ -19,8 +19,8 @@ sealed class GalleryFaceBackup {
   const GalleryFaceBackup();
 }
 
-class _LegacyFacePart extends GalleryFaceBackup {
-  const _LegacyFacePart(this.extension, this.bytes);
+class _FaceFileBackup extends GalleryFaceBackup {
+  const _FaceFileBackup(this.extension, this.bytes);
   final String extension;
   final Uint8List bytes;
 }
@@ -98,6 +98,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
         late final Uint8List bytes;
         if (await file.exists()) {
           final contents = await file.readAsBytes();
+          if (forUndo) return _FaceFileBackup('face', contents);
           final end = contents.indexOf(0x0a);
           if (end < 0) throw const FormatException('Invalid card face header');
           header = utf8.decode(Uint8List.sublistView(contents, 0, end));
@@ -109,7 +110,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
           final hasImage = await image.exists();
           if (hasMetadata != hasImage) {
             if (forUndo) {
-              return _LegacyFacePart(
+              return _FaceFileBackup(
                 hasMetadata ? 'json' : 'img',
                 await (hasMetadata ? metadata : image).readAsBytes(),
               );
@@ -188,13 +189,14 @@ class FileGalleryFaceStore implements GalleryFaceStore {
     }
   });
 
-  Future<bool> _restorePart(String id, _LegacyFacePart part) =>
+  Future<bool> _restorePart(String id, _FaceFileBackup part) =>
       _withCard(id, () async {
         final dir = await _directory();
-        final other = part.extension == 'img' ? 'json' : 'img';
-        if (await File(_path(dir, id, 'face')).exists() ||
-            await File(_path(dir, id, other)).exists()) {
-          return false;
+        for (final extension in ['face', 'img', 'json']) {
+          if (extension != part.extension &&
+              await File(_path(dir, id, extension)).exists()) {
+            return false;
+          }
         }
         final file = File(_path(dir, id, part.extension));
         if (await file.exists()) {
@@ -405,12 +407,19 @@ class GalleryPreferences extends ChangeNotifier {
   Future<bool> restoreFaceBackup(String id, GalleryFaceBackup backup) async {
     if (backup is GalleryFaceSnapshot) return persistFaceSnapshot(id, backup);
     final store = faceStore;
-    if (store is! FileGalleryFaceStore || backup is! _LegacyFacePart) {
+    if (store is! FileGalleryFaceStore || backup is! _FaceFileBackup) {
       return false;
     }
     await _faceWrites[id];
     try {
-      return await store._restorePart(id, backup);
+      final restored = await store._restorePart(id, backup);
+      if (restored && !_disposed) {
+        _faceRevisions[id] = (_faceRevisions[id] ?? 0) + 1;
+        _faceReads.remove(id);
+        _forgetCachedSize(id);
+        notifyListeners();
+      }
+      return restored;
     } on FileSystemException {
       return false;
     }
