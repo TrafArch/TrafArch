@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 
 void main() {
@@ -365,19 +366,20 @@ void main() {
       final mark = tester.widget<SvgPicture>(
         find.byKey(const ValueKey('gallery-brand-mark')),
       );
-      final mapper = (mark.bytesLoader as SvgAssetLoader).colorMapper!;
-      expect(
-        mapper.substitute(null, 'path', 'stroke', const Color(0xff4e7098)),
-        initial,
-      );
+      expect(mark.colorFilter, isNotNull);
+      expect((mark.bytesLoader as SvgAssetLoader).colorMapper, isNull);
       c.update(() {
         c.monet = false;
         c.palette = 'teal';
       });
       await tester.pumpAndSettle();
       expect(tokens().dynamic, isFalse);
-      final manualAction = GalleryThemeSpec.byId('teal').light.primary;
+      final manualAction = GalleryThemeSpec.byId('teal').tokens(false).primary;
       expect(tokens().action, manualAction);
+      expect(
+        tester.widget<SvgPicture>(find.byKey(mark.key!)).colorFilter,
+        isNot(mark.colorFilter),
+      );
       c.update(() => c.monet = true);
       await tester.pumpAndSettle();
       expect(tokens().action, initial);
@@ -507,73 +509,218 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('wallpaper drives independent light and dark schemes, not faces', (
-    tester,
-  ) async {
-    Color? seed = const Color(0xff803e60);
-    mockGalleryWallpaper(tester, () => seed);
-    c.themeMode = ThemeMode.light;
-    c.hasRead = true;
-    await mount(tester);
-    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    // An animated theme cross-fade rebuilds the whole 2.x tree per frame and
-    // dropped frames while switching brightness in settings, so colours update
-    // in one frame; layout and state stay untouched.
-    expect(app.themeAnimationDuration, Duration.zero);
-    expect(app.themeAnimationCurve, Curves.easeInOutCubic);
-    GalleryTokens tokens() => Theme.of(
-      tester.element(find.byKey(const ValueKey('gallery-brand-mark'))),
-    ).extension<GalleryTokens>()!;
-    expect(tokens().dynamic, isTrue);
-    expect(
-      tokens().action,
-      GalleryColorEngine.tokens(seed, dark: false).primary,
-    );
-    final lightCanvas = tokens().canvas;
-    c.update(() => c.themeMode = ThemeMode.dark);
-    await tester.pumpAndSettle();
-    expect(
-      tokens().action,
-      GalleryColorEngine.tokens(seed, dark: true).primary,
-    );
-    expect(tokens().canvas, isNot(lightCanvas));
-    final darkTokens = tokens();
-    c.update(() => c.current.face = 'teal');
-    await tester.pumpAndSettle();
-    expect(tokens(), darkTokens);
-    final image = base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=',
-    );
-    c.update(() {
-      c.current.image = image;
-      c.current.imageSize = const Size(1, 1);
-    });
-    await tester.pumpAndSettle();
-    expect(tokens(), darkTokens);
+  for (final docked in [false, true]) {
+    testWidgets(
+      'returning from settings paints the current theme (docked=$docked)',
+      (tester) async {
+        c
+          ..monet = false
+          ..docked = docked
+          ..themeMode = ThemeMode.light;
+        await mount(tester);
 
-    Future<void> resume() async {
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        final nav = find.byKey(const ValueKey('nav-home'), skipOffstage: false);
+        final header = find.byKey(
+          const ValueKey('main-action-group'),
+          skipOffstage: false,
+        );
+        final homeLabel = find.descendant(
+          of: nav,
+          matching: find.text('首页', skipOffstage: false),
+          skipOffstage: false,
+        );
+        final bar = find.byKey(const ValueKey('nav-bar'), skipOffstage: false);
+
+        void expectCurrentChrome() {
+          final tokens = Theme.of(tester.element(header))
+              .extension<GalleryTokens>()!;
+          final headerColor =
+              (tester.widget<DecoratedBox>(header).decoration as BoxDecoration)
+                  .color;
+          expect(headerColor, tokens.surface2);
+          final decoration = tester.widget<Container>(bar).decoration!;
+          final barColor = docked
+              ? (decoration as BoxDecoration).color
+              : (decoration as ShapeDecoration).color;
+          expect(
+            barColor,
+            docked
+                ? tokens.dockedNavigationSurface
+                : tokens.surface.withValues(alpha: .78),
+          );
+          expect(tester.widget<Text>(homeLabel).style!.color, tokens.onTone);
+        }
+
+        for (final (label, targetMode) in [
+          ('深色', ThemeMode.dark),
+          ('浅色', ThemeMode.light),
+        ]) {
+          await tester.tap(find.byTooltip('设置'));
+          await tester.pumpAndSettle();
+          final option = find.text(label);
+          await tester.scrollUntilVisible(
+            option,
+            250,
+            scrollable: galleryVerticalScroll(),
+          );
+          await tester.ensureVisible(option);
+          await tester.pumpAndSettle();
+          await tester.tap(option);
+          await tester.pump();
+          expect(c.themeMode, targetMode);
+          await tester.pump(
+            Duration(milliseconds: targetMode == ThemeMode.dark ? 120 : 300),
+          );
+          expectCurrentChrome();
+
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          for (var frame = 0; frame < 19; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expectCurrentChrome();
+          }
+          await tester.pumpAndSettle();
+          expectCurrentChrome();
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'theme retargets from the visible palette and obeys reduced motion',
+    (tester) async {
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      c.monet = false;
+      c.themeMode = ThemeMode.light;
+      await mount(tester);
+      final mark = find.byKey(const ValueKey('gallery-brand-mark'));
+      ThemeData theme() => Theme.of(tester.element(mark));
+      GalleryTokens tokens() => theme().extension<GalleryTokens>()!;
+      final initial = tokens();
+      final originalElement = tester.element(mark);
+      c.update(() => c.palette = 'teal');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 130));
+      final middle = tokens();
+      expect(middle.canvas, isNot(initial.canvas));
+      expect(
+        middle.canvas,
+        isNot(GalleryThemeSpec.byId('teal').tokens(false).canvas),
+      );
+      expect(theme().colorScheme, middle.scheme);
+      expect(
+        middle.cardChart.categorical,
+        isNot(initial.cardChart.categorical),
+      );
+      expect(middle.cardChart.surface, middle.surface);
+
+      c.update(() => c.palette = 'rose');
+      await tester.pump();
+      expect(tokens().canvas, middle.canvas);
+      expect(tokens().cardChart.categorical, middle.cardChart.categorical);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tokens().canvas,
+        isNot(GalleryThemeSpec.byId('rose').tokens(false).canvas),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(
+        tokens().canvas,
+        GalleryThemeSpec.byId('rose').tokens(false).canvas,
+      );
+
+      c.update(() => c.palette = 'amber');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pump();
+      final settled = tokens();
+      expect(
+        settled.canvas,
+        GalleryThemeSpec.byId('amber').tokens(false).canvas,
+      );
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures();
+      await tester.pump();
+      expect(tokens(), same(settled));
+      expect(tester.element(mark), same(originalElement));
+    },
+  );
+
+  testWidgets(
+    'wallpaper drives independent light and dark schemes, not faces',
+    (tester) async {
+      Color? seed = const Color(0xff803e60);
+      mockGalleryWallpaper(tester, () => seed);
+      c.themeMode = ThemeMode.light;
+      c.hasRead = true;
+      await mount(tester);
+      final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      // Gallery interpolates the Material and chart roles in one transition.
+      expect(app.themeAnimationDuration, Duration.zero);
+      expect(app.themeAnimationCurve, Curves.easeInOutCubic);
+      GalleryTokens tokens() => Theme.of(
+        tester.element(find.byKey(const ValueKey('gallery-brand-mark'))),
+      ).extension<GalleryTokens>()!;
+      expect(tokens().dynamic, isTrue);
+      expect(
+        tokens().action,
+        GalleryColorEngine.tokens(seed, dark: false).primary,
+      );
+      final lightCanvas = tokens().canvas;
+      c.update(() => c.themeMode = ThemeMode.dark);
       await tester.pumpAndSettle();
-    }
+      expect(
+        tokens().action,
+        GalleryColorEngine.tokens(seed, dark: true).primary,
+      );
+      expect(tokens().canvas, isNot(lightCanvas));
+      final darkTokens = tokens();
+      c.update(() => c.current.face = 'teal');
+      await tester.pumpAndSettle();
+      expect(tokens(), darkTokens);
+      final image = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=',
+      );
+      c.update(() {
+        c.current.image = image;
+        c.current.imageSize = const Size(1, 1);
+      });
+      await tester.pumpAndSettle();
+      expect(tokens(), darkTokens);
 
-    seed = const Color(0xff397057);
-    await resume();
-    expect(tokens().action, isNot(darkTokens.action));
-    expect(
-      tokens().action,
-      GalleryColorEngine.tokens(seed, dark: true).primary,
-    );
+      Future<void> resume() async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+      }
 
-    c.update(() => c.palette = 'teal');
-    seed = null;
-    await resume();
-    expect(tokens().dynamic, isFalse);
-    expect(tokens().roles, GalleryPalette.byId('blue').tokens(true));
-    c.setMonet(false);
-    await tester.pumpAndSettle();
-    expect(tokens().roles, GalleryPalette.byId('teal').tokens(true));
-  });
+      seed = const Color(0xff397057);
+      await resume();
+      expect(tokens().action, isNot(darkTokens.action));
+      expect(
+        tokens().action,
+        GalleryColorEngine.tokens(seed, dark: true).primary,
+      );
+
+      c.update(() => c.palette = 'teal');
+      seed = null;
+      await resume();
+      expect(tokens().dynamic, isFalse);
+      expect(tokens().roles, GalleryPalette.byId('blue').tokens(true));
+      c.setMonet(false);
+      await tester.pumpAndSettle();
+      expect(tokens().roles, GalleryPalette.byId('teal').tokens(true));
+    },
+  );
   testWidgets(
     'all content pages and long balances fit 320dp at twice the font size',
     (tester) async {

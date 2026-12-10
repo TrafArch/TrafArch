@@ -1,28 +1,36 @@
 import 'package:flutter/material.dart';
 
+import 'gallery_chart_palette.dart';
 import 'gallery_color_engine.dart';
+import 'gallery_color_space.dart';
 import 'gallery_data.dart';
 import 'gallery_design.dart';
+import 'gallery_motion.dart';
 
 @immutable
 class GalleryTokens extends ThemeExtension<GalleryTokens> {
   GalleryTokens({
-    required this.scheme,
+    required ColorScheme scheme,
     this.dynamic = false,
-    this.success,
-    this.warning,
+    this.highContrast = false,
+    this._success,
+    this._warning,
+    this._info,
     this.elevationDarkness,
     GallerySchemeTokens? roles,
+    this._cardChart,
+    this._canvasChart,
   }) : roles = roles ?? GallerySchemeTokens.fromScheme(scheme);
 
-  final ColorScheme scheme;
+  ColorScheme get scheme => roles.scheme;
 
   /// Four-layer Canvas / Surface / Surface Container / Outline roles from the
   /// Monet Adaptive Canvas spec. Derived getters below keep the existing
   /// component vocabulary (`bg`, `surface2`, `raised`, `line`) compatible.
   final GallerySchemeTokens roles;
-  final bool dynamic;
-  final Color? success, warning;
+  final bool dynamic, highContrast;
+  final Color? _success, _warning, _info;
+  final GalleryChartPalette? _cardChart, _canvasChart;
   final double? elevationDarkness;
   double get _depth => elevationDarkness ?? (dark ? 1 : 0);
   double _shadowAlpha(double light, double dark) =>
@@ -38,6 +46,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
 
   /// Level 3: secondary regions, selected states and auxiliary containers.
   Color get surface2 => roles.surfaceContainer;
+  Color get surfaceContainerLow => roles.surfaceContainerLow;
   Color get surfaceContainer => roles.surfaceContainer;
   Color get surfaceContainerHigh => roles.surfaceContainerHigh;
 
@@ -48,25 +57,28 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get outline => roles.outline;
   Color get outlineStrong => roles.outlineStrong;
 
-  /// Elevated content is still Surface in the new four-layer model; borders and
-  /// shadows provide the separation instead of a second background color.
-  Color get raised => roles.surface;
-  Color get segmentTrack => Color.lerp(surface, surface2, .25)!;
+  Color get raised => roles.surfaceElevated;
+  Color get segmentTrack => surfaceContainerLow;
   Color get dockedNavigationSurface => surface;
-  Color get feedbackSurface => surface;
-  Color get successContainer =>
-      Color.alphaBlend(ok.withValues(alpha: .12), surface);
-  Color get onSuccessContainer => ok;
+  Color get feedbackSurface => raised;
+  Color get successContainer => _statusContainer(ok);
+  Color get onSuccessContainer => _onStatusContainer(ok, successContainer);
+  Color get infoContainer => _statusContainer(info);
+  Color get onInfoContainer => _onStatusContainer(info, infoContainer);
+  Color get warningContainer => _statusContainer(warn);
+  Color get onWarningContainer => _onStatusContainer(warn, warningContainer);
+  Color _statusContainer(Color color) =>
+      Color.alphaBlend(color.withValues(alpha: .12), feedbackSurface);
+  Color _onStatusContainer(Color color, Color container) =>
+      GalleryColorEngine.readable(color, container, target: _textContrast);
+
+  double get _textContrast => highContrast ? 7 : 4.5;
 
   /// Neutrals are checked against the extreme surface once, so every component
   /// that paints text on Canvas, Surface or a container keeps 4.5:1.
-  Color get _textSurface => roles.surfaceContainerHigh;
-  Color get text => GalleryColorEngine.readable(roles.onSurface, _textSurface);
-  Color get muted =>
-      GalleryColorEngine.readable(roles.onSurfaceVariant, _textSurface);
-
-  /// Decorative-only muted label (spec §7.1); never use for body text.
-  Color get mutedText => roles.mutedText;
+  Color get _textSurface => dark ? raised : surfaceContainerHigh;
+  Color get text => roles.onSurface;
+  Color get muted => roles.onSurfaceVariant;
 
   /// Disabled labels use their own neutral instead of fading the active color.
   Color get disabledText =>
@@ -110,30 +122,31 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get danger => scheme.error;
   Color get dangerContainer => scheme.errorContainer;
   Color get onDangerContainer => scheme.onErrorContainer;
-  Color get dangerFill => GallerySemantic.error;
-  Color get onDangerFill => Colors.white;
-  Color get ok =>
-      success ??
+  Color get dangerFill => scheme.error;
+  Color get onDangerFill => scheme.onError;
+  late final Color ok =
+      _success ??
       GalleryColorEngine.readable(GallerySemantic.success, _textSurface);
-  Color get warn =>
-      warning ??
+  late final Color warn =
+      _warning ??
       GalleryColorEngine.readable(GallerySemantic.warning, _textSurface);
-  Color get info =>
-      GalleryColorEngine.readable(GallerySemantic.info, _textSurface);
+  late final Color info =
+      _info ?? GalleryColorEngine.readable(GallerySemantic.info, _textSurface);
 
-  /// Data visualization palette, separate from the UI theme colors (spec 2.2
-  /// §5). Category mapping is stable: rail -> data-1, bus -> data-2, other ->
-  /// data-3, regardless of the active theme.
-  List<Color> get dataPalette =>
-      GalleryColorEngine.dataPalette(scheme.primary, dark: dark);
-  Color get data1 => dataPalette[0];
-  Color get data2 => dataPalette[1];
-  Color get data3 => dataPalette[2];
-  Color get data4 => dataPalette[3];
-  Color get data5 => dataPalette[4];
-  Color get chartTrack =>
-      GalleryColorEngine.chartTrack(scheme.primary, dark: dark);
-  Color get chartSurface => surface;
+  late final GalleryChartPalette cardChart = _cardChart ?? _chartFor(surface);
+  late final GalleryChartPalette canvasChart =
+      _canvasChart ?? _chartFor(canvas);
+
+  GalleryChartPalette _chartFor(Color surface) {
+    final seed = GalleryColorSpace.toHct(action);
+    return GalleryChartPaletteGenerator.generate((
+      hue: seed.hue,
+      chroma: seed.chroma,
+      surface: surface,
+      tooltipSurface: raised,
+      highContrast: highContrast,
+    ));
+  }
 
   /// Trip line badges keep their pre-2.2 colors and do not follow the new
   /// color engine (user exception). Shanghai line 1 keeps its own red below.
@@ -159,15 +172,28 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
     String palette, {
     required bool dark,
     Color? monetSeed,
+    GalleryMonetColors? monet,
+    bool highContrast = false,
   }) {
-    final preset = GalleryPalette.byId(palette);
-    final roles = monetSeed != null
-        ? GalleryColorEngine.tokens(monetSeed, dark: dark)
-        : preset.tokens(dark);
+    monet ??= monetSeed == null
+        ? null
+        : (primary: monetSeed, secondary: null, tertiary: null);
+    final colors = GalleryColorEngine.generate(
+      GalleryThemeSpec.byId(palette),
+      dark: dark,
+      monet: monet,
+      highContrast: highContrast,
+    );
     return GalleryTokens(
-      scheme: buildGalleryColorScheme(roles, dark: dark),
-      dynamic: monetSeed != null,
-      roles: roles,
+      scheme: colors.roles.scheme,
+      dynamic: monet != null,
+      highContrast: highContrast,
+      roles: colors.roles,
+      success: colors.success,
+      warning: colors.warning,
+      info: colors.info,
+      cardChart: colors.cardChart,
+      canvasChart: colors.canvasChart,
     );
   }
 
@@ -299,13 +325,13 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: surface,
+        backgroundColor: raised,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: surface,
-        modalBackgroundColor: surface,
+        backgroundColor: raised,
+        modalBackgroundColor: raised,
         surfaceTintColor: Colors.transparent,
       ),
       switchTheme: SwitchThemeData(
@@ -322,50 +348,82 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   }
 
   @override
-  GalleryTokens copyWith({
-    ColorScheme? scheme,
-    GallerySchemeTokens? roles,
-    bool? dynamic,
-    Color? success,
-    Color? warning,
-    double? elevationDarkness,
-  }) => GalleryTokens(
-    scheme: scheme ?? this.scheme,
-    roles: roles ?? this.roles,
-    dynamic: dynamic ?? this.dynamic,
-    success: success ?? this.success,
-    warning: warning ?? this.warning,
-    elevationDarkness: elevationDarkness ?? this.elevationDarkness,
-  );
-
-  /// Value equality keeps ThemeData comparable across rebuilds. Without it,
-  /// every controller notification yields a fresh ThemeExtension and
-  /// MaterialApp restarts its theme cross-fade, rebuilding every
-  /// Theme-dependent widget on each frame of a page transition.
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is GalleryTokens &&
-          other.scheme == scheme &&
-          other.roles == roles &&
-          other.dynamic == dynamic &&
-          other.success == success &&
-          other.warning == warning &&
-          other.elevationDarkness == elevationDarkness;
+  GalleryTokens copyWith() => this;
 
   @override
-  int get hashCode =>
-      Object.hash(scheme, roles, dynamic, success, warning, elevationDarkness);
+  GalleryTokens lerp(covariant GalleryTokens? other, double t) {
+    if (other == null || t <= 0) return this;
+    if (t >= 1) return other;
+    final roles = GallerySchemeTokens.lerp(this.roles, other.roles, t);
+    final textSurface = roles.canvas.computeLuminance() < .18
+        ? roles.surfaceElevated
+        : roles.surfaceContainerHigh;
+    Color status(Color a, Color b) => GalleryColorEngine.readable(
+      GalleryColorSpace.lerp(a, b, t),
+      textSurface,
+    );
+    return GalleryTokens(
+      scheme: roles.scheme,
+      roles: roles,
+      dynamic: other.dynamic,
+      highContrast: other.highContrast,
+      success: status(ok, other.ok),
+      warning: status(warn, other.warn),
+      info: status(info, other.info),
+      cardChart: GalleryChartPalette.lerp(cardChart, other.cardChart, t),
+      canvasChart: GalleryChartPalette.lerp(canvasChart, other.canvasChart, t),
+      elevationDarkness: _depth + (other._depth - _depth) * t,
+    );
+  }
+}
+
+/// Flutter selects the target for system brightness and contrast. This tween
+/// applies the same perceived colours to Material widgets and Gallery tokens
+/// while keeping the existing navigator and its routes mounted.
+class GalleryThemeTransition extends StatelessWidget {
+  const GalleryThemeTransition({
+    super.key,
+    required this.builder,
+    required this.child,
+  });
+
+  final Widget Function(GalleryTokens tokens, Widget child) builder;
+  final Widget child;
 
   @override
-  GalleryTokens lerp(covariant GalleryTokens? other, double t) => other == null
-      ? this
-      : GalleryTokens(
-          scheme: ColorScheme.lerp(scheme, other.scheme, t),
-          roles: GallerySchemeTokens.lerp(roles, other.roles, t),
-          dynamic: t < .5 ? dynamic : other.dynamic,
-          success: Color.lerp(ok, other.ok, t),
-          warning: Color.lerp(warn, other.warn, t),
-          elevationDarkness: _depth + (other._depth - _depth) * t,
+  Widget build(BuildContext context) {
+    final target = Theme.of(context);
+    final tokens = target.extension<GalleryTokens>()!;
+    final duration = GalleryMotion.duration(context, GalleryMotion.themeColors);
+    return TweenAnimationBuilder<_ThemeTarget>(
+      tween: _GalleryThemeTween((
+        tokens: tokens,
+        instant: duration == Duration.zero,
+      )),
+      duration: duration,
+      curve: GalleryMotion.themeColorCurve,
+      builder: (context, current, child) {
+        final sample = current.tokens;
+        return Theme(
+          data: identical(sample, tokens) ? target : sample.theme(),
+          child: builder(sample, child!),
         );
+      },
+      child: child,
+    );
+  }
+}
+
+typedef _ThemeTarget = ({GalleryTokens tokens, bool instant});
+
+class _GalleryThemeTween extends Tween<_ThemeTarget> {
+  _GalleryThemeTween(_ThemeTarget target) : super(end: target);
+
+  @override
+  _ThemeTarget lerp(double t) {
+    final target = end!;
+    if (target.instant || identical(begin!.tokens, target.tokens))
+      return target;
+    return (tokens: begin!.tokens.lerp(target.tokens, t), instant: false);
+  }
 }

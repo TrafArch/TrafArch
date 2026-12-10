@@ -15,6 +15,16 @@ class GalleryConsentScreen extends StatelessWidget {
   final LegalConsentPrompt? prompt;
   static final _light = GalleryTokens.forPalette('blue', dark: false).theme();
   static final _dark = GalleryTokens.forPalette('blue', dark: true).theme();
+  static final _lightHighContrast = GalleryTokens.forPalette(
+    'blue',
+    dark: false,
+    highContrast: true,
+  ).theme();
+  static final _darkHighContrast = GalleryTokens.forPalette(
+    'blue',
+    dark: true,
+    highContrast: true,
+  ).theme();
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -25,13 +35,18 @@ class GalleryConsentScreen extends StatelessWidget {
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: _light,
     darkTheme: _dark,
-    themeAnimationDuration: GalleryMotion.duration(
-      context,
-      GalleryMotion.theme,
-    ),
-    themeAnimationCurve: GalleryMotion.standard,
-    builder: (context, child) => GalleryWindow(
-      child: GalleryFeedbackHost(mainPage: false, docked: false, child: child!),
+    highContrastTheme: _lightHighContrast,
+    highContrastDarkTheme: _darkHighContrast,
+    themeAnimationDuration: Duration.zero,
+    builder: (context, child) => GalleryThemeTransition(
+      builder: (_, child) => GalleryWindow(
+        child: GalleryFeedbackHost(
+          mainPage: false,
+          docked: false,
+          child: child,
+        ),
+      ),
+      child: child!,
     ),
     home: Scaffold(
       body: prompt == null

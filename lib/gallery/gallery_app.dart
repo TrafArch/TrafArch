@@ -78,6 +78,7 @@ import '../shared/presentation/application_evidence_panel.dart';
 import '../shared/domain/archive_conflict_policy.dart';
 import 'gallery_controller.dart';
 import 'gallery_balance_presentation.dart';
+import 'gallery_chart_palette.dart';
 import 'gallery_color_engine.dart';
 import 'gallery_contributors.dart';
 import 'gallery_data.dart';
@@ -112,15 +113,21 @@ part 'gallery_live_knowledge.dart';
 SystemUiOverlayStyle _gallerySystemOverlayStyle(
   GalleryTokens tokens,
   Color navigationSurface,
-) => (tokens.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
-    .copyWith(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: navigationSurface,
-      systemNavigationBarDividerColor: Colors.transparent,
-      systemNavigationBarIconBrightness: tokens.dark
-          ? Brightness.light
-          : Brightness.dark,
-    );
+) {
+  final canvasIsDark = tokens.canvas.computeLuminance() < .179;
+  final navIsDark = navigationSurface.computeLuminance() < .179;
+  final style = canvasIsDark
+      ? SystemUiOverlayStyle.light
+      : SystemUiOverlayStyle.dark;
+  return style.copyWith(
+    statusBarColor: Colors.transparent,
+    systemNavigationBarColor: navigationSurface,
+    systemNavigationBarDividerColor: Colors.transparent,
+    systemNavigationBarIconBrightness: navIsDark
+        ? Brightness.light
+        : Brightness.dark,
+  );
+}
 
 class GalleryApp extends StatefulWidget {
   const GalleryApp({
@@ -154,7 +161,7 @@ class _GalleryAppState extends State<GalleryApp> {
   _GalleryLiveRead? _liveRead;
   late final GalleryPreferences _preferences;
   late final AppLifecycleListener _systemColorLifecycle;
-  Color? _systemMonetSeed;
+  GalleryMonetColors? _systemMonet;
   int _systemColorRequest = 0;
   final _appearance = _GalleryAppearance();
   final _rootBackStack = _GalleryBackStack();
@@ -238,17 +245,21 @@ class _GalleryAppState extends State<GalleryApp> {
   Future<void> _refreshSystemMonet() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final request = ++_systemColorRequest;
-    Color? seed;
+    GalleryMonetColors? monet;
     try {
-      final argb = (await DynamicColorPlugin.getCorePalette())?.primary.get(40);
-      if (argb != null && (argb & 0xff000000) == 0xff000000) {
-        seed = Color(argb);
+      final palette = await DynamicColorPlugin.getCorePalette();
+      if (palette != null) {
+        monet = galleryMonetColors(
+          palette.primary,
+          palette.secondary,
+          palette.tertiary,
+        );
       }
     } on PlatformException {
-      seed = null;
+      monet = null;
     }
-    if (mounted && request == _systemColorRequest && seed != _systemMonetSeed) {
-      setState(() => _systemMonetSeed = seed);
+    if (mounted && request == _systemColorRequest && monet != _systemMonet) {
+      setState(() => _systemMonet = monet);
     }
   }
 
@@ -286,7 +297,7 @@ class _GalleryAppState extends State<GalleryApp> {
             child: AnimatedBuilder(
               animation: c,
               builder: (context, _) {
-                final monetSeed = c.monet ? _systemMonetSeed : null;
+                final monet = c.monet ? _systemMonet : null;
                 final home = _GalleryLiveScope(
                   notifier: _liveRead,
                   child: _GalleryNavigator(
@@ -309,39 +320,45 @@ class _GalleryAppState extends State<GalleryApp> {
                   supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
                   localizationsDelegates: GlobalMaterialLocalizations.delegates,
                   themeMode: c.themeMode,
-                  // Switching brightness repaints the whole 2.x tree. Material's
-                  // animated theme cross-fade rebuilds every themed widget on each
-                  // frame, which is what dropped frames in settings; apply the new
-                  // semantic colours in one frame instead. Layout, state, scroll
-                  // offsets and inputs are untouched, and reduce-motion users see
-                  // the same instant result.
                   themeAnimationDuration: Duration.zero,
                   themeAnimationCurve: GalleryMotion.standard,
-                  theme: _appearance.theme(c, false, monetSeed),
-                  darkTheme: _appearance.theme(c, true, monetSeed),
-                  builder: (context, child) {
-                    final tokens = Theme.of(context)
-                        .extension<GalleryTokens>()!;
-                    return AnnotatedRegion<SystemUiOverlayStyle>(
-                      value: _gallerySystemOverlayStyle(
-                        tokens,
-                        c.docked && c.isMainPage
-                            ? tokens.dockedNavigationSurface
-                            : tokens.canvas,
-                      ),
-                      child: ColoredBox(
-                        color: tokens.canvas,
-                        child: GalleryWindow(
-                          child: GalleryFeedbackHost(
-                            key: ValueKey(c.generation),
-                            mainPage: c.isMainPage,
-                            docked: c.docked,
-                            child: child!,
+                  theme: _appearance.theme(c, false, monet),
+                  darkTheme: _appearance.theme(c, true, monet),
+                  highContrastTheme: _appearance.theme(
+                    c,
+                    false,
+                    monet,
+                    highContrast: true,
+                  ),
+                  highContrastDarkTheme: _appearance.theme(
+                    c,
+                    true,
+                    monet,
+                    highContrast: true,
+                  ),
+                  builder: (context, child) => GalleryThemeTransition(
+                    builder: (tokens, child) =>
+                        AnnotatedRegion<SystemUiOverlayStyle>(
+                          value: _gallerySystemOverlayStyle(
+                            tokens,
+                            c.docked && c.isMainPage
+                                ? tokens.dockedNavigationSurface
+                                : tokens.canvas,
+                          ),
+                          child: ColoredBox(
+                            color: tokens.canvas,
+                            child: GalleryWindow(
+                              child: GalleryFeedbackHost(
+                                key: ValueKey(c.generation),
+                                mainPage: c.isMainPage,
+                                docked: c.docked,
+                                child: child,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                    child: child!,
+                  ),
                   home: updates != null && claimStartupUpdate != null
                       ? UpdatePrompt(
                           service: updates,
@@ -359,22 +376,33 @@ class _GalleryAppState extends State<GalleryApp> {
   );
 }
 
-/// Theme inputs are stable between notifications, so the same [ThemeData]
-/// instance is reused. MaterialApp animates a cross-fade whenever the incoming
-/// theme differs; a fresh instance per notification restarts that fade and
-/// rebuilds every Theme-dependent widget on each frame of a transition.
+/// Cache the four MaterialApp themes for the active source. Controller updates
+/// then reuse the same tokens and cannot start a new colour transition.
 class _GalleryAppearance {
-  final _themes = <(int, bool, String, Color?), ThemeData>{};
+  (String, GalleryMonetColors?)? _source;
+  final _themes = <(bool, bool), ThemeData>{};
 
-  ThemeData theme(GalleryController controller, bool dark, Color? monetSeed) {
-    final palette = controller.monet ? 'blue' : controller.palette;
+  ThemeData theme(
+    GalleryController controller,
+    bool dark,
+    GalleryMonetColors? monet, {
+    bool highContrast = false,
+  }) {
+    final palette = controller.monet
+        ? GalleryThemeSpec.indigo.id
+        : controller.palette;
+    final source = (palette, monet);
+    if (source != _source) {
+      _themes.clear();
+      _source = source;
+    }
     return _themes.putIfAbsent(
-      (identityHashCode(controller.data), dark, palette, monetSeed),
-      () => GalleryTokens.from(
-        controller.data,
-        dark,
+      (dark, highContrast),
+      () => GalleryTokens.forPalette(
         palette,
-        monetSeed: monetSeed,
+        dark: dark,
+        monet: monet,
+        highContrast: highContrast,
       ).theme(),
     );
   }
@@ -444,6 +472,7 @@ class _GalleryViewState extends State<_GalleryView>
   bool _confirmingCardDeletion = false;
   String? _faceImageError;
   Widget? _cachedLayout;
+  GalleryTokens? _layoutTokens;
   List<GalleryCard>? _previousWalletCards;
   String? _walletArrival;
   final _walletDepartures = <String, _WalletDeparture>{};
@@ -682,7 +711,15 @@ class _GalleryViewState extends State<_GalleryView>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.visible && _cachedLayout != null) return _cachedLayout!;
+    final tokens = t;
+    // A covered route can be painted again during predictive back before the
+    // controller marks it visible. Keep its cached layout on the current theme.
+    if (!widget.visible &&
+        identical(_layoutTokens, tokens) &&
+        _cachedLayout != null) {
+      return _cachedLayout!;
+    }
+    _layoutTokens = tokens;
     return _cachedLayout = _buildLayout(context);
   }
 
