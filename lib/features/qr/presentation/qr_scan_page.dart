@@ -115,6 +115,18 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Future<void> _toggleTorch() async {
+    if (_handled || !_cameraWanted || !_controller.value.isRunning) return;
+    try {
+      await _controller.toggleTorch();
+    } on Exception {
+      if (mounted && _cameraWanted && !_handled) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法切换闪光灯，请重试')));
+      }
+    }
+  }
+
   void _onDetect(BarcodeCapture capture) {
     final payload = qrPayloadOfBarcodes(capture.barcodes);
     if (!_handled && payload != null && payload.isNotEmpty) {
@@ -168,10 +180,19 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
               backgroundColor: Colors.black,
               foregroundColor: Colors.white,
               actions: [
-                IconButton(
-                  tooltip: '闪光灯',
-                  onPressed: _handled ? null : () => _controller.toggleTorch(),
-                  icon: const Icon(Icons.flashlight_on_outlined),
+                ValueListenableBuilder<MobileScannerState>(
+                  valueListenable: _controller,
+                  builder: (context, state, _) => IconButton(
+                    tooltip: '闪光灯',
+                    onPressed:
+                        !_handled &&
+                            _cameraWanted &&
+                            state.isRunning &&
+                            state.torchState != TorchState.unavailable
+                        ? _toggleTorch
+                        : null,
+                    icon: const Icon(Icons.flashlight_on_outlined),
+                  ),
                 ),
               ],
             ),
