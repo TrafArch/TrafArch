@@ -557,11 +557,14 @@ class _GalleryViewState extends State<_GalleryView>
       _faceImageError = null;
     });
     try {
-      final path = await pickQrImageFromGallery();
+      const maxBytes = 20 * 1024 * 1024;
+      final path = await pickQrImageFromGallery(maxBytes: maxBytes);
       if (path == null || !active()) return;
       final file = File(path);
-      if (await file.length() > 20 * 1024 * 1024) {
-        if (active()) setState(() => _faceImageError = '图片过大，请选择小于 20 MB 的图片');
+      if (await file.length() > maxBytes) {
+        if (active()) {
+          setState(() => _faceImageError = '图片过大，请选择不超过 20 MiB 的图片');
+        }
         return;
       }
       final codec = await instantiateImageCodec(
@@ -597,6 +600,14 @@ class _GalleryViewState extends State<_GalleryView>
       }
     } on TimeoutException {
       if (active()) setState(() => _faceImageError = '相册选择超时，请重试');
+    } on PlatformException catch (error) {
+      if (active()) {
+        setState(
+          () => _faceImageError = error.code == 'IMAGE_TOO_LARGE'
+              ? '图片过大，请选择不超过 20 MiB 的图片'
+              : '无法读取所选图片，请选择其他图片重试',
+        );
+      }
     } catch (_) {
       if (active()) setState(() => _faceImageError = '无法读取所选图片，请选择其他图片重试');
     } finally {

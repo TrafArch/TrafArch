@@ -159,10 +159,7 @@ void main() {
         gate.complete();
         await tester.pumpAndSettle();
       }
-      expect(
-        find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'),
-        findsOneWidget,
-      );
+      expect(find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'), findsOneWidget);
     });
   }
 
@@ -188,6 +185,26 @@ void main() {
     await second.up();
     await tester.pumpAndSettle();
   }
+
+  testWidgets('oversize cover is rejected by the picker before editing', (
+    tester,
+  ) async {
+    Object? arguments;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      arguments = call.arguments;
+      throw PlatformException(code: 'IMAGE_TOO_LARGE');
+    });
+    await mountFace(tester);
+    final pick = find.text('从相册选择图片');
+    await tester.ensureVisible(pick);
+    await tester.tap(pick);
+    await tester.pumpAndSettle();
+    expect(arguments, {'maxBytes': 20 * 1024 * 1024});
+    expect(find.text('图片过大，请选择不超过 20 MiB 的图片'), findsOneWidget);
+    expect(c.faceCrop?.editing, isNot(true));
+  });
 
   testWidgets('picking converts the same sheet into a two-region cropper', (
     tester,

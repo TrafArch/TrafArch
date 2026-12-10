@@ -17,18 +17,21 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     private val channel = MethodChannel(messenger, "transit_card_analyzer/qr_image")
     private val io = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-QR-image") }
     private var pending: OnceResult? = null
+    private var byteLimit: Long? = null
     private var copying = false
     private var disposed = false
 
     init {
         channel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            if (call.method == "pickImage") pickImage(result) else result.notImplemented()
+            if (call.method == "pickImage") {
+                pickImage(result, call.argument<Number>("maxBytes")?.toLong())
+            } else result.notImplemented()
         }
     }
 
     @Suppress("DEPRECATION", "InlinedApi")
-    private fun pickImage(result: OnceResult) {
+    private fun pickImage(result: OnceResult, limit: Long?) {
         if (disposed) {
             result.error("PICK_CANCELLED", "页面已关闭，相册选择已取消", null)
             return
@@ -37,6 +40,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             result.error("PICK_IN_PROGRESS", "相册选择已在进行中", null)
             return
         }
+        byteLimit = limit
         pending = result
         try {
             try {
@@ -68,10 +72,11 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             return
         }
         // Keep the captured reply registered until the copy completes or disposal cancels it.
+        val limit = byteLimit
         copying = true
         io.execute {
             try {
-                val path = cachePickedImage(uri)
+                val path = cachePickedImage(uri, limit)
                 activity.runOnUiThread {
                     if (pending === result) { pending = null; copying = false }
                     result.success(path)
@@ -80,7 +85,8 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
                 Log.w("QRImage", "Failed to cache picked image: ${error.message}")
                 activity.runOnUiThread {
                     if (pending === result) { pending = null; copying = false }
-                    result.error("IMAGE_READ_FAILED", error.message ?: "读取所选图片失败", null)
+                    val code = if (error is PickedImageCache.TooLarge) "IMAGE_TOO_LARGE" else "IMAGE_READ_FAILED"
+                    result.error(code, error.message ?: "读取所选图片失败", null)
                 }
             }
         }
@@ -99,7 +105,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     companion object { private const val REQUEST_PICK_QR_IMAGE = 1002 }
 
     /** 将所选图片复制到应用私有缓存目录（每次选择前清理旧文件），返回绝对路径。 */
-    private fun cachePickedImage(uri: Uri): String {
+    private fun cachePickedImage(uri: Uri, limit: Long?): String {
         val dir = File(activity.cacheDir, "qr_picked")
         if (dir.exists()) {
             dir.listFiles()?.forEach { it.delete() }
@@ -107,8 +113,10 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             dir.mkdirs()
         }
         val file = File(dir, "picked_${System.currentTimeMillis()}.img")
-        activity.contentResolver.openInputStream(uri)?.use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
+        activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+            descriptor.createInputStream().use { input ->
+                PickedImageCache.write(file, input, descriptor.length, limit)
+            }
         } ?: throw IOException("无法打开所选图片")
         return file.absolutePath
     }
