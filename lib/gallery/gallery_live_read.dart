@@ -101,7 +101,13 @@ extension _GalleryOctopusPrompt on _GalleryAppState {
 }
 
 class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
-  _GalleryLiveRead(this.app, this.navigation, this.chooseOctopusFormat) {
+  _GalleryLiveRead(
+    this.app,
+    this.navigation,
+    this.chooseOctopusFormat,
+    this._now,
+  ) {
+    refreshCalendarDay();
     final result = app.lastResult;
     if (app.hasCompletedRead && result != null) {
       lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
@@ -117,6 +123,23 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final AppDependencies app;
   final GalleryController navigation;
   final OctopusFormatPrompt chooseOctopusFormat;
+  final DateTime Function() _now;
+  DateTime? _today;
+  Timer? _midnight;
+
+  void refreshCalendarDay() {
+    final now = _now().toLocal();
+    final day = galleryCalendarDay(now);
+    final changed = _today != day;
+    _today = day;
+    _midnight?.cancel();
+    final next = DateTime(now.year, now.month, now.day + 1);
+    _midnight = Timer(next.difference(now), refreshCalendarDay);
+    if (changed) notifyListeners();
+  }
+
+  String tripDayLabel(DateTime day) => galleryTripDateLabel(day, _today!);
+
   StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
   StreamSubscription<List<_LiveArchiveCard>>? _detailSubscription;
@@ -709,7 +732,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       app.claimStartupNavigation();
     }
     if (!app.pendingRecoveryNavigation) {
-      app.recoveryFilters['gallery:trips'] = [navigation.source, navigation.mode];
+      app.recoveryFilters['gallery:trips'] = [
+        navigation.source,
+        navigation.mode,
+      ];
       app.recoveryTab = switch (navigation.mainPage) {
         GalleryPage.trips => 1,
         GalleryPage.cards => 2,
@@ -1074,7 +1100,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         if (a.confirmed) a.appId,
     }.toList();
     final identity = capture.pending?.identity;
-    final capturedType = identity?.cardType ?? tuReaderText(summary['cardType']);
+    final capturedType =
+        identity?.cardType ?? tuReaderText(summary['cardType']);
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -1101,7 +1128,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
                     : '${currency ?? ''} ${(balanceFen / 100).toStringAsFixed(2)}')),
       currencyCode: countWallet ? null : currency ?? saved?.card.currencyCode,
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
-      type: saved?.card.type ??
+      type:
+          saved?.card.type ??
           (capturedType == null ? '交通卡' : cardTypeLabel(capturedType)),
       valid: expiryDate != null
           ? expertDate(expiryDate)
@@ -1184,7 +1212,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         : result.succeeded
         ? '已保存到卡包'
         : '卡片保存失败';
-    if (origin.overlay == GalleryOverlay.save && result != ArchiveSaveResult.failed) {
+    if (origin.overlay == GalleryOverlay.save &&
+        result != ArchiveSaveResult.failed) {
       navigation.back();
     }
     _syncController(publish: true);
@@ -1250,7 +1279,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   Future<void> setMonet(bool value) => app.setMonetEnabled(value);
 
   @override
-  Future<void> setThemeMode(ThemeMode value) => app.settings.setThemeMode(value);
+  Future<void> setThemeMode(ThemeMode value) =>
+      app.settings.setThemeMode(value);
 
   @override
   Future<void> setManualPalette(String value) =>
@@ -1349,6 +1379,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   @override
   void dispose() {
     _disposed = true;
+    _midnight?.cancel();
     unawaited(_walletSubscription?.cancel());
     unawaited(_detailSubscription?.cancel());
     unawaited(_archiveSubscription?.cancel());
@@ -1667,7 +1698,8 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
+      builder: (context, result) =>
+          widget.builder(result.data ?? _placeholder!),
     );
   }
 }

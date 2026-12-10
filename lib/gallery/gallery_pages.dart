@@ -205,7 +205,9 @@ extension _GalleryPages on _GalleryViewState {
                         ),
                       ),
                       _text(
-                        recent['date'] as String? ?? '今天',
+                        live != null && galleryRecordedDate(recent) != null
+                            ? live.tripDayLabel(galleryRecordedDate(recent)!)
+                            : recent['date'] as String? ?? '今天',
                         role: GalleryTypography.caption,
                         color: t.muted,
                       ),
@@ -449,13 +451,17 @@ extension _GalleryPages on _GalleryViewState {
           : null;
     }
 
+    final live = _GalleryLiveScope.of(context);
     final labelsByDay = <DateTime, String>{};
     final daysByLabel = <String, Set<DateTime>>{};
     for (final trip in trips) {
       final day = dayOf(trip);
       if (day == null) continue;
       labelsByDay.putIfAbsent(day, () {
-        final label = trip['date'] as String? ?? _dateLabel(day);
+        final label =
+            live?.tripDayLabel(day) ??
+            trip['date'] as String? ??
+            _dateLabel(day);
         daysByLabel.putIfAbsent(label, () => {}).add(day);
         return label;
       });

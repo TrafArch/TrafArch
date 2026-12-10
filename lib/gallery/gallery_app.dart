@@ -137,6 +137,7 @@ class GalleryApp extends StatefulWidget {
     this.controller,
     this.liveApp,
     this.claimStartupUpdatePrompt,
+    this.now = DateTime.now,
     this.openWebLink,
     this.openEmail,
     this.preferences,
@@ -145,6 +146,7 @@ class GalleryApp extends StatefulWidget {
   }) : assert(liveApp == null || controller == null);
   final GalleryController? controller;
   final AppDependencies? liveApp;
+  final DateTime Function() now;
   final bool Function()? claimStartupUpdatePrompt;
   final Future<void> Function(Uri)? openWebLink;
   final Future<bool> Function(String)? openEmail;
@@ -222,12 +224,22 @@ class _GalleryAppState extends State<GalleryApp> {
     _railLineCatalog = widget.railLineCatalog == null
         ? GalleryRailLineCatalog.load(rootBundle)
         : Future.value(widget.railLineCatalog);
-    _systemColorLifecycle = AppLifecycleListener(onResume: _refreshSystemMonet);
+    _systemColorLifecycle = AppLifecycleListener(
+      onResume: () {
+        _liveRead?.refreshCalendarDay();
+        unawaited(_refreshSystemMonet());
+      },
+    );
     unawaited(_refreshSystemMonet());
     _preferences = widget.preferences ?? GalleryPreferences();
     if (widget.liveApp case final app?) {
       final controller = _owned = GalleryController(GalleryData.live());
-      _liveRead = _GalleryLiveRead(app, controller, _chooseOctopusFormat);
+      _liveRead = _GalleryLiveRead(
+        app,
+        controller,
+        _chooseOctopusFormat,
+        widget.now,
+      );
       _ready = Future.value(controller);
       return;
     }

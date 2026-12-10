@@ -465,6 +465,26 @@ void main() {
     },
   );
 
+  testWidgets(
+    'live trip date follows midnight without reading the card again',
+    (tester) async {
+      var now = DateTime(2024, 5, 1, 23, 59, 30);
+      await _showGallery(tester, _CardKind.tu, autoSave: false, now: () => now);
+      await _read(tester, '开始读取');
+      final c = _liveAdapter(tester).controller;
+      c.navigate(GalleryPage.trips);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('trip-date-今天')), findsOneWidget);
+      now = DateTime(2024, 5, 2, 0, 0, 1);
+      await tester.pump(const Duration(seconds: 31));
+      expect(find.byKey(const ValueKey('trip-date-昨天')), findsOneWidget);
+      c.navigate(GalleryPage.home);
+      await tester.pumpAndSettle();
+      expect(find.text('昨天'), findsOneWidget);
+      await _unmount(tester);
+    },
+  );
+
   testWidgets('重启后恢复外观模式、手动配色和底栏样式', (tester) async {
     final store = MemorySettingsStore();
     final database = testDatabase();
@@ -4144,6 +4164,7 @@ Future<_Fixture> _showGallery(
   WidgetTester tester,
   _CardKind kind, {
   bool autoSave = true,
+  DateTime Function() now = DateTime.now,
   _Reader? reader,
   bool shenzhen = false,
   bool tuWallet = true,
@@ -4174,6 +4195,7 @@ Future<_Fixture> _showGallery(
   await tester.pumpWidget(
     GalleryApp(
       liveApp: fixture.app,
+      now: now,
       preferences: preferences,
       railLineCatalog: railLineCatalog,
     ),
