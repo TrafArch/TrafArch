@@ -385,10 +385,16 @@ List<Map<String, dynamic>> projectArchiveRecords(
         _copyMissing(native, row, const ['station', 'station_code', 'line', 'line_code', 'city']);
         continue;
       }
+      final fromTuReader = tuReaderOriginals(row).isNotEmpty;
       result.add({
-        if (tuReaderOriginals(row).isNotEmpty) 'card_name': card.displayName,
+        if (fromTuReader) 'card_name': card.displayName,
         for (final field in ArchiveExportField.values)
           if (row.containsKey(field.key)) field.key: row[field.key],
+        if (fromTuReader)
+          'amount': switch (row['tu_reader_amount_fen']) {
+            final int fen when row['currency'] == 'CNY' => _decimal(fen, 2),
+            _ => null,
+          },
       });
     }
   }

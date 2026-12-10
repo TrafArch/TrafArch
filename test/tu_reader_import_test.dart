@@ -66,6 +66,17 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  test('行旅录字段导出金额可直接按十进制解析', () async {
+    picker.file = _createFixture(temp, zeroFare: true);
+    await transfer.confirmImport((await transfer.pickImport())!);
+    await transfer.export(options: ArchiveExportOptions());
+    final document = jsonDecode(picker.saved!) as Map;
+    final rows = (document['records'] as List).cast<Map>();
+    expect(rows.map((row) => row['amount']),
+        unorderedEquals(['-2.10', '-2.10', '10.00', '0.00']));
+    expect(rows.map((row) => row['currency']).toSet(), {'CNY'});
+  });
+
   test('默认字段往返保留两张行旅录卡的归属', () async {
     picker.file = _createFixture(temp, secondTransaction: true);
     await transfer.confirmImport((await transfer.pickImport())!);
@@ -366,6 +377,7 @@ const _credit = '0002000000000003E80220001102340020240828130000';
 PickedArchiveFile _createFixture(Directory directory, {
   bool cardInfo = false,
   bool secondTransaction = false,
+  bool zeroFare = false,
 }) {
   final file = File('${directory.path}/fixture.db');
   final source = sqlite3.open(file.path);
@@ -383,6 +395,12 @@ PickedArchiveFile _createFixture(Directory directory, {
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
+    if (zeroFare) {
+      source.execute(
+        "INSERT INTO transactions_archive VALUES (5,1,'0x18',?,'20240828','test-hash',1,2)",
+        [_debit.replaceRange(10, 18, '00000000')],
+      );
+    }
     if (secondTransaction) {
       source.execute("""
         INSERT INTO card_app VALUES (2,'unselected','A00000000386980701','00002',NULL,0,NULL,0);
