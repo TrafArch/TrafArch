@@ -1,5 +1,3 @@
-enum ReferenceNamespace { tu, cu }
-
 enum ReferenceMatchStatus { matched, ambiguous, unknown, unavailable }
 
 /// Candidates retain source keys even when no unique display result is possible.

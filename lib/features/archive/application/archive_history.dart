@@ -455,7 +455,7 @@ class ArchiveHistory {
       ].firstWhere((key) => fields[key] is int, orElse: () => '');
       if (timeField.isEmpty) continue;
       final identity = sha256.convert(
-        utf8.encode(jsonEncode(_canonical(summary))),
+        utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );
       add(
         'retained-summary:$identity',
@@ -545,7 +545,7 @@ class ArchiveHistory {
           key = jsonEncode(['tft', walletNumber, directory, raw]);
         } else {
           key = jsonEncode(
-            _canonical({
+            canonicalArchiveJson({
               'type': section,
               'profile': ?fields['profile'],
               'directory': ?directory,
@@ -749,7 +749,7 @@ class ArchiveHistory {
               ? capturedTransactionBalance(fields, snapshot.parseVersion)
               : null;
           final key = jsonEncode(
-            _canonical({
+            canonicalArchiveJson({
               'kind': section.key,
               if (preserveOccurrences) 'occurrence': [batch.id, path],
               // v8 persists a source flag that older writers omitted. Compare
@@ -1004,11 +1004,12 @@ String _bytesHex(List<int> bytes) => bytes
     .map((byte) => byte.toRadixString(16).padLeft(2, '0').toUpperCase())
     .join();
 
-Object? _canonical(Object? value) {
+/// Sorts object keys recursively before hashing archived evidence.
+Object? canonicalArchiveJson(Object? value) {
   if (value is Map<String, dynamic>) {
     final keys = value.keys.toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
+    return {for (final key in keys) key: canonicalArchiveJson(value[key])};
   }
-  if (value is List) return value.map(_canonical).toList();
+  if (value is List) return value.map(canonicalArchiveJson).toList();
   return value;
 }

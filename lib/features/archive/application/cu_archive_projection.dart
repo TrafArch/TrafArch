@@ -184,7 +184,7 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final recharge = view.record is CjT331WalletRecharge;
       final raw = view.record.rawHex.replaceAll(' ', '').toUpperCase();
       final identity = jsonEncode(
-        _canonical({
+        canonicalArchiveJson({
           // A legacy debit label, a raw-only capture, and an updated read
           // represent the same credit if the whole wallet row matches.
           'fields': recharge
@@ -449,15 +449,6 @@ String _string(Object? value) {
 }
 
 String? _optionalString(Object? value) => value == null ? null : _string(value);
-
-Object? _canonical(Object? value) {
-  if (value is Map<String, dynamic>) {
-    final keys = value.keys.toList()..sort();
-    return {for (final key in keys) key: _canonical(value[key])};
-  }
-  if (value is List) return value.map(_canonical).toList();
-  return value;
-}
 
 /// Saved decoding is displayed verbatim; raw bytes remain available separately.
 class _CapturedCuRecord implements CityUnionWalletTransaction {

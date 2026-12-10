@@ -264,11 +264,6 @@ class GalleryController extends ChangeNotifier {
       ? page
       : _history.firstWhere((p) => p.index < 5, orElse: () => GalleryPage.home);
   List<GalleryRouteEntry> get navigationStack => List.unmodifiable(_routes);
-  bool get canGoBack =>
-      overlay != null ||
-      qr.view != 'inspect' && page == GalleryPage.qr ||
-      _history.isNotEmpty;
-
   void _syncNavigation() {
     final desired =
         <

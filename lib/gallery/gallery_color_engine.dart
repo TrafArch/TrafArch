@@ -53,7 +53,6 @@ class _ThemeColorContext {
 
   final _ThemeKey key;
   final Hct seed;
-  bool get dark => key.brightness == Brightness.dark;
   bool get highContrast => key.highContrast;
   double get chroma => seed.chroma < 5 ? 0 : seed.chroma;
 }
@@ -260,7 +259,6 @@ abstract final class GalleryColorEngine {
   static final _info = _HctPalette._statusPalette(GallerySemantic.info);
 
   static OklchColor oklch(Color color) => GalleryColorSpace.toOklch(color);
-  static double contrast(Color a, Color b) => GalleryColorSpace.contrast(a, b);
   static Color readable(Color base, Color surface, {double target = 4.5}) =>
       GalleryColorSpace.readable(base, surface, target: target);
 

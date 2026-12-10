@@ -21,13 +21,6 @@ String expertTime(DateTime? t) {
   return '${expertDate(t)} $h:$m:$s';
 }
 
-String cuRecordSubtitle(CityUnionFileView record) => switch (record) {
-  CityUnionWalletTransaction r =>
-    '${r.transactionDate ?? '未知日期'} ${r.transactionTime ?? ''} · '
-        '${r.transactionTypeName}',
-  _ => '${record.rawHex.split(' ').length} 字节 · 未按标准解析',
-};
-
 String cuRecordSource(CityUnionFileView record, int ordinal) {
   final slot = switch (record) {
     CityUnionWalletTransaction r => r.recordNumber,
@@ -46,81 +39,6 @@ String cuFieldValue(CjField f) {
     if (f.error != null) f.error!,
   ];
   return notes.isEmpty ? base : '$base（${notes.join('；')}）';
-}
-
-String railRecordSubtitle(
-  TUnionProcessRecord record, {
-  TransitRecord? projected,
-}) {
-  if (record.isBlank) return '未写入（初始值）';
-  final transit = projected ?? record.railTransit;
-  if (transit == null) return '${record.raw.length} 字节 · 未解析';
-  final (parsed, total) = railFieldProgress(transit);
-  if (parsed == 0) return '${record.raw.length} 字节 · 未解析';
-  if (parsed == total) return '已解析 · 进出站配对';
-  return '部分解析 · $parsed/$total 字段';
-}
-
-/// 城市轨道记录已解析字段进度（非空字段数 / 字段总数）；
-/// 口径与 [_railTransitFields] 展示字段一致（不含交易状态与发卡机构自定义）。
-(int, int) railFieldProgress(TransitRecord rec) {
-  final values = <Object?>[
-    rec.entryCityCode,
-    rec.exitCityCode,
-    rec.entryAgencyId,
-    rec.exitAgencyId,
-    rec.entryStationId,
-    rec.exitStationId,
-    rec.entryTerminalId,
-    rec.exitTerminalId,
-    rec.entryTime ?? rec.entryTimeBcd,
-    rec.exitTime ?? rec.exitTimeBcd,
-    rec.annotateAmountFen,
-    rec.entryLineCode,
-    rec.exitLineCode,
-    rec.entryAmountFen,
-    rec.entryBalanceFen,
-    rec.exitAmountFen,
-  ];
-  return (values.where((v) => v != null).length, values.length);
-}
-
-String busRecordSubtitle(TUnionProcessRecord record) {
-  if (record.isBlank) return '未写入（初始值）';
-  final bus = record.busTransit;
-  if (bus == null) return '${record.raw.length} 字节 · 未解析';
-  final (parsed, total) = busFieldProgress(bus);
-  if (parsed == 0) return '${record.raw.length} 字节 · 未解析';
-  if (parsed == total) return '已解析 · 上下车配对';
-  return '部分解析 · $parsed/$total 字段';
-}
-
-/// 公共汽电车记录已解析字段进度（非空字段数 / 字段总数）；
-/// 口径与 [_busTransitFields] 展示字段一致（不含交易状态与发卡机构自定义）。
-(int, int) busFieldProgress(BusTransitRecord rec) {
-  final values = <Object?>[
-    rec.entryCityCode,
-    rec.entryAgencyId,
-    rec.entryOperatorCode,
-    rec.entryLineCode,
-    rec.entryStationCode,
-    rec.entryVehicleId,
-    rec.entryTerminalId,
-    rec.entryTime ?? rec.entryTimeBcd,
-    rec.annotateAmountFen,
-    rec.directionCode,
-    rec.exitCityCode,
-    rec.exitAgencyId,
-    rec.exitOperatorCode,
-    rec.exitLineCode,
-    rec.exitStationCode,
-    rec.exitVehicleId,
-    rec.exitTerminalId,
-    rec.exitTime ?? rec.exitTimeBcd,
-    rec.transactionAmountFen,
-    rec.mileage,
-  ];
-  return (values.where((v) => v != null).length, values.length);
 }
 
 String hexByte(int v) => v.toRadixString(16).padLeft(2, '0').toLowerCase();

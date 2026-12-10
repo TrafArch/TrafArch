@@ -51,7 +51,6 @@ extension _GalleryInformation on _GalleryViewState {
     IconData icon, {
     String? link,
     String? copyLabel,
-    String? copyValue,
     bool email = false,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -64,8 +63,7 @@ extension _GalleryInformation on _GalleryViewState {
         : IconButton(
             tooltip: '复制$copyLabel',
             icon: const Icon(Icons.copy_outlined, size: 19),
-            onPressed: () =>
-                _copyContact(copyValue ?? link ?? value, copyLabel),
+            onPressed: () => _copyContact(link ?? value, copyLabel),
           ),
     onTap: _openingLink == null
         ? () => _openContact(link ?? value, email: email)

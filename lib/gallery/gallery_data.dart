@@ -39,8 +39,6 @@ class GalleryFaceCrop {
 /// A frozen design snapshot. This loader never opens production reference DBs.
 class GalleryData {
   GalleryData(this.json);
-  GalleryData.empty()
-    : json = const {'cards': [], 'trips': [], 'footprints': []};
   GalleryData.live()
     : json = {
         'cards': [
@@ -62,9 +60,7 @@ class GalleryData {
         'trips': <GalleryRecord>[],
         'ledgers': <String, dynamic>{},
         'raw': <String, dynamic>{},
-        'rawFields': <dynamic>[],
         'footprints': <GalleryRecord>[],
-        'palettes': <String, dynamic>{},
         'sources': <String>['全部来源'],
         'modes': <String>['全部方式'],
         'expertTabs': <String>['信息获取', '交通数据解析', 'APDU / Raw Data'],
@@ -118,8 +114,6 @@ class GalleryData {
   GalleryRecord get knowledge => json['knowledge'] as GalleryRecord;
   GalleryRecord get raw => json['raw'] as GalleryRecord;
   GalleryRecord get expert => json['expert'] as GalleryRecord;
-  GalleryRecord get palettes => json['palettes'] as GalleryRecord;
-
   List<GalleryScene> get scenes => (json['scenes'] as List)
       .map((row) => GalleryScene.fromList(row as List))
       .toList(growable: false);

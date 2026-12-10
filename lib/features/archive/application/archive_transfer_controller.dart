@@ -368,7 +368,7 @@ List<CardArchiveDocument> _documentsForRecords(ArchiveRecordsDocument file) {
       .convert(
         utf8.encode(
           jsonEncode(
-            _canonical({
+            canonicalArchiveJson({
               'fields': file.fields.map((field) => field.key).toList()..sort(),
               'records': file.records,
             }),
@@ -413,11 +413,3 @@ CardArchiveDocument _importedDocument(
     extensions: {'importOrigin': 'selected_records'},
   );
 }
-
-Object? _canonical(Object? value) => switch (value) {
-  Map<String, dynamic>() => {
-    for (final key in value.keys.toList()..sort()) key: _canonical(value[key]),
-  },
-  List() => value.map(_canonical).toList(),
-  _ => value,
-};

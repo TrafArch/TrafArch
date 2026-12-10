@@ -1,5 +1,6 @@
 library;
 
+import '../../bytes.dart';
 import '../../iso7816/ber_tlv.dart';
 import '../card_parser.dart';
 import 'tunion_apdu.dart';
@@ -125,9 +126,6 @@ class CommonUnitTu {
 
   List<int>? _selectedAid;
   List<int>? _fciDiscretionary;
-
-  /// 已选中的应用 AID；未选择时为 null。
-  List<int>? get selectedAid => _selectedAid;
 
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     _selectedAid = null;
@@ -339,7 +337,7 @@ class CommonUnitTu {
       final data = _stripSw(resp);
       if (data.isEmpty) break;
       if (_isBlankRecord(data) && i > 2) continue;
-      if (firstData != null && _listEquals(data, firstData)) break;
+      if (firstData != null && bytesEqual(data, firstData)) break;
       firstData ??= data;
       out.add(_buildVarProcessRecord(i, data));
     }
@@ -472,13 +470,13 @@ class CommonUnitTu {
         if (_isBlankRecord(payload)) continue;
         final confirmed = unconfirmed.indexWhere((bulk) {
           final body = _singleCyclePayload(bulk.raw);
-          return body != null && _listEquals(payload, body);
+          return body != null && bytesEqual(payload, body);
         });
         // A duplicate already observed in the template is still a distinct
         // candidate to confirm. Only an unaccounted first-record repeat wraps.
         if (confirmed < 0 &&
             firstData != null &&
-            _listEquals(payload, firstData)) {
+            bytesEqual(payload, firstData)) {
           break;
         }
         firstData ??= payload;
@@ -901,14 +899,6 @@ class CommonUnitTu {
     if (data.length < chunk.length) return false;
     for (var i = 0; i < chunk.length; i++) {
       if (data[i] != chunk[i]) return false;
-    }
-    return true;
-  }
-
-  static bool _listEquals(List<int> a, List<int> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
     }
     return true;
   }

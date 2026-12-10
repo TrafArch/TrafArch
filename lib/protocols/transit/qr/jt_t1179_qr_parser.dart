@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import '../../bytes.dart';
 import 'jt_t1179_certificate_parser.dart';
 
 /// JT/T 1179 表 2：交通一卡通二维码数据结构解析器。
@@ -77,8 +78,8 @@ class JtT1179QrParser {
     final version = readByte();
     if (version < minVersion) {
       throw FormatException(
-        '二维码版本错误：应不小于 0x${_hexByte(minVersion)}，'
-        '实际为 0x${_hexByte(version)}',
+        '二维码版本错误：应不小于 0x${formatHexByte(minVersion)}，'
+        '实际为 0x${formatHexByte(version)}',
       );
     }
 
@@ -168,9 +169,6 @@ class JtT1179QrParser {
       generationEpoch: generationEpoch,
     );
   }
-
-  static String _hexByte(int value) =>
-      value.toRadixString(16).padLeft(2, '0').toUpperCase();
 }
 
 enum QrValidity { pending, valid, expired }
@@ -281,13 +279,13 @@ class JtT1179QrData {
     return isQrExpired(instant) ? QrValidity.expired : QrValidity.valid;
   }
 
-  String get versionHex => '0x${_hexByte(version)}';
-  String get paymentAccountNumberHex => _hex(paymentAccountNumber);
-  String get userAccountNumberHex => _hex(userAccountNumber);
-  String get issuerCodeHex => _hex(issuerCode);
-  String get platformCodeHex => _hex(platformCode);
-  String get userPublicKeyHex => _hex(userPublicKey);
-  String get issuerDefinedDataHex => _hex(issuerDefinedData);
+  String get versionHex => '0x${formatHexByte(version)}';
+  String get paymentAccountNumberHex => compactHex(paymentAccountNumber);
+  String get userAccountNumberHex => compactHex(userAccountNumber);
+  String get issuerCodeHex => compactHex(issuerCode);
+  String get platformCodeHex => compactHex(platformCode);
+  String get userPublicKeyHex => compactHex(userPublicKey);
+  String get issuerDefinedDataHex => compactHex(issuerDefinedData);
 
   /// 用户账户号的可读文本（公开实现样本为 ASCII）；无法解释时返回 null。
   String? get userAccountNumberText => _asciiText(userAccountNumber);
@@ -301,7 +299,7 @@ class JtT1179QrData {
   Map<String, dynamic> toJson() => {
     'version': versionHex,
     'declaredLength': declaredLength,
-    'certificateHex': _hex(certificate),
+    'certificateHex': compactHex(certificate),
     'issuerCertificate': issuerCertificate.toJson(),
     'paymentAccountNumberHex': paymentAccountNumberHex,
     'userAccountNumberHex': userAccountNumberHex,
@@ -324,12 +322,6 @@ class JtT1179QrData {
     'generationEpoch': generationEpoch,
     'generationTimeUtc': generationTimeUtc.toIso8601String(),
   };
-
-  static String _hex(List<int> bytes) =>
-      bytes.map(_hexByte).join().toUpperCase();
-
-  static String _hexByte(int b) =>
-      b.toRadixString(16).padLeft(2, '0').toUpperCase();
 
   /// 按 ASCII 解释字节；遇 0x00/0xFF 填充截断，遇不可打印字节返回 null。
   static String? _asciiText(Uint8List bytes) {

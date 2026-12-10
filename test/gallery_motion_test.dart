@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_back_gesture.dart';
 import 'support/gallery_scroll.dart';
 
 class _EmptyGalleryFaceStore implements GalleryFaceStore {
@@ -25,30 +26,6 @@ class _EmptyGalleryFaceStore implements GalleryFaceStore {
 
   @override
   Future<void> delete(String cardId) async {}
-}
-
-Future<void> gestureEvent(
-  WidgetTester tester,
-  String method, [
-  double progress = 0,
-]) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    'flutter/backgesture',
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall(
-        method,
-        method == 'startBackGesture' || method == 'updateBackGestureProgress'
-            ? {
-                'touchOffset': <double>[5, 300],
-                'progress': progress,
-                'swipeEdge': 0,
-              }
-            : null,
-      ),
-    ),
-    (_) {},
-  );
-  await tester.pump();
 }
 
 void main() {
@@ -173,18 +150,18 @@ void main() {
       await mount(tester);
       final about = find.byKey(const ValueKey(GalleryPage.feedback));
       final original = c.navigationStack.map((e) => e.id).toList();
-      await gestureEvent(tester, 'startBackGesture');
-      await gestureEvent(tester, 'updateBackGestureProgress', .35);
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .35);
       final partial = tester.getTopLeft(about).dx;
       expect(partial, closeTo(412 * .35, .1));
       expect(c.navigationStack.map((e) => e.id), original);
-      await gestureEvent(tester, 'cancelBackGesture');
+      await sendBackGesture(tester, 'cancelBackGesture');
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.feedback);
       expect(tester.getTopLeft(about).dx, 0);
-      await gestureEvent(tester, 'startBackGesture');
-      await gestureEvent(tester, 'updateBackGestureProgress', .35);
-      await gestureEvent(tester, 'commitBackGesture');
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .35);
+      await sendBackGesture(tester, 'commitBackGesture');
       expect(c.page, GalleryPage.settings);
       expect(tester.getTopLeft(about).dx, closeTo(partial, .1));
       await tester.pump(const Duration(milliseconds: 30));
@@ -220,13 +197,13 @@ void main() {
       expect(partialY, greaterThan(restingY));
       // 打开动画只做下方平移，不再向内收缩。
       expect(partialWidth, closeTo(restingWidth, .1));
-      await gestureEvent(tester, 'startBackGesture');
-      await gestureEvent(tester, 'updateBackGestureProgress', .3);
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .3);
       expect(titleWidth(), closeTo(restingWidth, .1));
       expect(tester.getTopLeft(title).dy, greaterThan(restingY));
-      await gestureEvent(tester, 'updateBackGestureProgress', .8);
+      await sendBackGesture(tester, 'updateBackGestureProgress', .8);
       expect(tester.getTopLeft(title).dy, greaterThan(restingY));
-      await gestureEvent(tester, 'cancelBackGesture');
+      await sendBackGesture(tester, 'cancelBackGesture');
       await tester.pumpAndSettle();
       expect(c.overlay, GalleryOverlay.face);
       expect(tester.getTopLeft(title).dy, closeTo(restingY, .1));
@@ -268,9 +245,9 @@ void main() {
         expect(tester.widget<Opacity>(opacity).opacity, inExclusiveRange(0, 1));
         await tester.pumpAndSettle();
         final parentId = c.navigationStack[c.navigationStack.length - 2].id;
-        await gestureEvent(tester, 'startBackGesture');
-        await gestureEvent(tester, 'updateBackGestureProgress', .4);
-        await gestureEvent(tester, 'commitBackGesture');
+        await sendBackGesture(tester, 'startBackGesture');
+        await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+        await sendBackGesture(tester, 'commitBackGesture');
         expect(c.navigationStack.last.id, parentId);
         expect(route.hitTestable(), findsNothing);
         await tester.pumpAndSettle();
@@ -287,16 +264,16 @@ void main() {
     await mount(tester);
     c.qr.acquire('valid');
     await tester.pump();
-    await gestureEvent(tester, 'startBackGesture');
-    await gestureEvent(tester, 'updateBackGestureProgress', .2);
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .2);
     expect(c.qr.busy, isTrue);
-    await gestureEvent(tester, 'cancelBackGesture');
+    await sendBackGesture(tester, 'cancelBackGesture');
     await tester.pump(const Duration(milliseconds: 200));
     expect(c.qr.view, 'camera');
     expect(c.qr.busy, isTrue);
-    await gestureEvent(tester, 'startBackGesture');
-    await gestureEvent(tester, 'updateBackGestureProgress', .2);
-    await gestureEvent(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .2);
+    await sendBackGesture(tester, 'commitBackGesture');
     expect(c.qr.view, 'inspect');
     expect(c.qr.busy, isFalse);
     await tester.pump(const Duration(milliseconds: 900));
@@ -312,10 +289,10 @@ void main() {
     await preferences.setEnabled(false);
     await mount(tester);
     final page = find.byKey(const ValueKey(GalleryPage.settings));
-    await gestureEvent(tester, 'startBackGesture');
-    await gestureEvent(tester, 'updateBackGestureProgress', .5);
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
     expect(tester.getTopLeft(page).dx, 0);
-    await gestureEvent(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'commitBackGesture');
     await tester.pumpAndSettle();
     expect(c.page, GalleryPage.home);
     await preferences.setEnabled(true);
@@ -326,10 +303,10 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(tester.getTopLeft(page).dx, 0);
-    await gestureEvent(tester, 'startBackGesture');
-    await gestureEvent(tester, 'updateBackGestureProgress', .5);
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
     expect(tester.getTopLeft(page).dx, 0);
-    await gestureEvent(tester, 'cancelBackGesture');
+    await sendBackGesture(tester, 'cancelBackGesture');
     final reducedPop = tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await reducedPop;
@@ -341,11 +318,11 @@ void main() {
     (tester) async {
       c.navigate(GalleryPage.settings);
       await mount(tester);
-      await gestureEvent(tester, 'startBackGesture');
-      await gestureEvent(tester, 'updateBackGestureProgress', .4);
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
       c.reset();
       await tester.pumpAndSettle();
-      await gestureEvent(tester, 'commitBackGesture');
+      await sendBackGesture(tester, 'commitBackGesture');
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.home);
       expect(c.navigationStack, hasLength(1));
@@ -388,13 +365,13 @@ void main() {
       await mount(tester);
       c.qr.acquire('valid');
       await tester.pump();
-      await gestureEvent(tester, 'startBackGesture');
-      await gestureEvent(tester, 'updateBackGestureProgress', .4);
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
       await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
       expect(c.qr.result, isNotNull);
       expect(c.qr.view, 'inspect');
-      await gestureEvent(tester, 'commitBackGesture');
+      await sendBackGesture(tester, 'commitBackGesture');
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.qr);
       expect(c.qr.result, isNotNull);

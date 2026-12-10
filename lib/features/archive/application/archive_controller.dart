@@ -848,11 +848,6 @@ class ArchiveController extends OwnedNotifier {
     notifyListeners();
   }
 
-  void clearNotice() {
-    autoSaveNotice = null;
-    notifyListeners();
-  }
-
   Future<void> finishWrites({String? captureId}) async => Future.wait([
     for (final entry in _writes.entries)
       if (captureId == null || entry.value == captureId) entry.key,

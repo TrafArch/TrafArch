@@ -66,15 +66,6 @@ class TUnionApdu {
     0x02,
     0x04,
   ];
-
-  /// 取响应命令：读取 61XX 指示的剩余数据，CLA 与原命令一致。
-  static List<int> getResponse(int cla, int le) => [
-    cla,
-    0xC0,
-    0x00,
-    0x00,
-    le & 0xFF,
-  ];
 }
 
 /// ISO 7816-4 状态字（SW1SW2）判定与中文描述。

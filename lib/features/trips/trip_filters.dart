@@ -4,11 +4,6 @@ enum TripSourceFilter { transaction, cycle, record }
 
 enum TripModeFilter { rail, bus, other }
 
-const tripSourceLabels = <TripSourceFilter, String>{
-  TripSourceFilter.transaction: '0x18 交易',
-  TripSourceFilter.cycle: '0x1E 过程',
-  TripSourceFilter.record: '0x1A 记录',
-};
 const tripModeLabels = <TripModeFilter, String>{
   TripModeFilter.rail: '轨道交通',
   TripModeFilter.bus: '公共汽电车',

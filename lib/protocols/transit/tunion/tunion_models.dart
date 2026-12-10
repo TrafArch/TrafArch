@@ -55,9 +55,6 @@ class TUnionCardInfo {
     this.overdraftQueryRawHex,
   });
 
-  /// 逻辑卡号，即应用序列号。
-  String? get logicalCardNumber => applicationSerial;
-
   /// 展示用卡号：应用序列号按 10 字节 BCD 定长写入（20 位），有效卡面
   /// 卡号为 19 位（IIN 以 31 开头），首位为写卡时补齐的 0，展示时去除
   /// 前导 0；原始值仍保留在 [applicationSerial]，供专家模式核对原始数据。

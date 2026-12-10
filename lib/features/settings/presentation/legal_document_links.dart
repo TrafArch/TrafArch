@@ -13,12 +13,10 @@ class LegalDocumentLinks extends StatefulWidget {
   const LegalDocumentLinks({
     super.key,
     required this.openWebLink,
-    this.inline = false,
     this.onNotice,
   });
 
   final Future<void> Function(Uri) openWebLink;
-  final bool inline;
   final LegalLinkNotice? onNotice;
 
   @override
@@ -56,32 +54,16 @@ class _LegalDocumentLinksState extends State<LegalDocumentLinks> {
 
   @override
   Widget build(BuildContext context) {
-    Widget link(String label, String url, IconData icon) {
-      final onTap = _opening ? null : () => _open(url, label);
-      return widget.inline
-          ? TextButton(onPressed: onTap, child: Text(label))
-          : Card(
-              child: ListTile(
-                leading: Icon(icon),
-                title: Text(label),
-                enabled: !_opening,
-                onTap: onTap,
-              ),
-            );
-    }
+    Widget link(String label, String url) => TextButton(
+      onPressed: _opening ? null : () => _open(url, label),
+      child: Text(label),
+    );
 
-    final eula = link(
-      AppSupport.eulaLabel,
-      AppSupport.eula,
-      Icons.description_outlined,
+    return Wrap(
+      children: [
+        link(AppSupport.eulaLabel, AppSupport.eula),
+        link('隐私政策', AppSupport.privacy),
+      ],
     );
-    final privacy = link(
-      '隐私政策',
-      AppSupport.privacy,
-      Icons.privacy_tip_outlined,
-    );
-    return widget.inline
-        ? Wrap(children: [eula, privacy])
-        : Column(children: [privacy, const SizedBox(height: 8), eula]);
   }
 }

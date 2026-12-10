@@ -35,7 +35,6 @@ class ApduRecord {
   bool isOtherA = false;
   bool isOtherB = false;
   int cityCode = 0;
-  bool flagged = false;
   bool hasError = false;
   Uint8List? rawBody;
 
@@ -189,11 +188,6 @@ enum TripFile {
 class CardExtras {
   List<int>? dateRaw;
   int? amount;
-  int? bonus;
-  int? counter;
-  List<int>? recordBlob;
-  List<int>? lineCode;
-  bool lineDirection = false;
   final Map<String, Object?> slots = {};
 }
 

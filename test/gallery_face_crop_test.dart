@@ -11,29 +11,7 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
-Future<void> backGesture(
-  WidgetTester tester,
-  String method, [
-  double progress = 0,
-]) async {
-  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-    'flutter/backgesture',
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall(
-        method,
-        method == 'startBackGesture' || method == 'updateBackGestureProgress'
-            ? {
-                'touchOffset': <double>[5, 300],
-                'progress': progress,
-                'swipeEdge': 0,
-              }
-            : null,
-      ),
-    ),
-    (_) {},
-  );
-  await tester.pump();
-}
+import 'support/gallery_back_gesture.dart';
 
 class _FaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
@@ -557,17 +535,17 @@ void main() {
     mockPicker(() async => imagePath);
     await mountFace(tester);
     await pickAndFinish(tester);
-    await backGesture(tester, 'startBackGesture');
-    await backGesture(tester, 'updateBackGestureProgress', .5);
-    await backGesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    await sendBackGesture(tester, 'commitBackGesture');
     await tester.pumpAndSettle();
     expect(c.overlay, GalleryOverlay.face);
     expect(c.faceCrop, isNotNull);
     expect(c.faceCrop!.editing, isFalse);
     expect(find.text('更换卡面'), findsOneWidget);
-    await backGesture(tester, 'startBackGesture');
-    await backGesture(tester, 'updateBackGestureProgress', .6);
-    await backGesture(tester, 'commitBackGesture');
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .6);
+    await sendBackGesture(tester, 'commitBackGesture');
     await tester.pumpAndSettle();
     expect(c.overlay, isNull);
     expect(c.faceCrop, isNull);

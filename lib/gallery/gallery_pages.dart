@@ -2051,7 +2051,6 @@ extension _GalleryPages on _GalleryViewState {
     GalleryContributor contributor,
     int index, {
     double size = 34,
-    bool ring = true,
   }) {
     final (background, foreground) = switch (index % 3) {
       0 => (t.tone, t.onTone),
@@ -2074,7 +2073,7 @@ extension _GalleryPages on _GalleryViewState {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        border: ring ? Border.all(color: t.raised, width: 2) : null,
+        border: Border.all(color: t.raised, width: 2),
       ),
       child: ClipOval(
         child: asset == null

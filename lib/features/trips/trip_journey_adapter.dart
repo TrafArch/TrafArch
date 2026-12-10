@@ -18,7 +18,6 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
   TripEntryInfo info, {
   String? applicationRecordId,
   Map<String, int> processPositions = const {},
-  bool allowProcessBalance = true,
 }) {
   final TripModeFilter mode;
   final JourneyEventRole role;
@@ -241,7 +240,6 @@ JourneyEvent<TripEntryInfo> describeJourneyEvent(
     confirmedBalanceFen: confirmedBalanceFen,
     walletDeltaFen: walletDeltaFen,
     processBalance:
-        allowProcessBalance &&
             display.currency.code == 'CNY' &&
             balanceProcess != null &&
             processPositions.isNotEmpty

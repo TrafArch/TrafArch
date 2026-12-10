@@ -20,9 +20,6 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -30,6 +27,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/live_journey_events.dart';
 
 // The two fixture windows are separate physical reads. Transaction/process
 // payloads are captured evidence; public identity and GET BALANCE below are
@@ -91,7 +90,7 @@ void main() {
     expect(trip.isEntry, isFalse);
     expect(trip.lineLabel, isNull);
     expect(trip.stationLabel, isNull);
-    final events = _liveEvents(view, reference);
+    final events = liveJourneyEvents(view, reference);
     final unknown = events.singleWhere((event) => event.sequence == 2210);
     expect(unknown.role, JourneyEventRole.unknown);
     expect(unknown.mode, TripModeFilter.other);
@@ -119,7 +118,7 @@ void main() {
     final replay = await _readWindow(windows[0], balanceFen: 790);
     final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
     final journey = _journeyWithSequence(
-      projectJourneys(_liveEvents(view, reference)),
+      projectJourneys(liveJourneyEvents(view, reference)),
       2210,
     );
     _expectLushanJourney(journey);
@@ -162,7 +161,7 @@ void main() {
       _splitHex(windows[0]['cycles'] as String, 48).skip(2).map(_spacedHex),
     );
     final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
-    final journeys = projectJourneys(_liveEvents(view, reference));
+    final journeys = projectJourneys(liveJourneyEvents(view, reference));
     _expectLushanJourney(_journeyWithSequence(journeys, 2210));
     final earlier = _journeyWithSequence(journeys, 2208);
     expect(earlier.state, JourneyState.completed);
@@ -187,7 +186,7 @@ void main() {
         simulatedContinuationFrom: scenario.simulated ? windows[0] : null,
       );
       final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
-      final live = projectJourneys(_liveEvents(view, reference));
+      final live = projectJourneys(liveJourneyEvents(view, reference));
       final archived = await _archiveJourneys(
         view,
         'cq-window-${scenario.window}-simulated-${scenario.simulated}',
@@ -411,44 +410,6 @@ void _expectReferenceNames(
       );
     }
   }
-}
-
-List<JourneyEvent<TripEntryInfo>> _liveEvents(
-  ScanPresentation view,
-  ReferenceDataController reference,
-) {
-  final rails = [for (final r in view.transitProcessRecords) ?r.railTransit];
-  final buses = [for (final r in view.transitProcessRecords) ?r.busTransit];
-  final stream = buildTripStream(
-    trips: view.analysis!.trips,
-    rails: rails,
-    buses: buses,
-    processTrips: view.cycleProcessTrips,
-  );
-  final evidence = buildLiveJourneyEvidence(
-    stream: stream,
-    processRecords: view.transitProcessRecords,
-    rails: rails,
-    buses: buses,
-  );
-  final display = TripPresentationContext(
-    currency: view.cardCurrency,
-    cityNameOf: reference.cityNameOf,
-    resolveStationMatch: reference.resolveStationMatch,
-    resolveCycleStationMatch: reference.resolveCycleStationMatch,
-    resolveLineName: reference.resolveLineName,
-    resolveBusLocation: reference.resolveBusLocation,
-  );
-  return [
-    for (final entry in stream)
-      describeJourneyEvent(
-        entry,
-        display,
-        describeTripEntry(entry, display, remote: false),
-        applicationRecordId: evidence[entry]?.applicationRecordId,
-        processPositions: evidence[entry]?.processPositions ?? const {},
-      ),
-  ];
 }
 
 Future<List<JourneyPresentation<TripEntryInfo>>> _archiveJourneys(

@@ -15,14 +15,6 @@ enum CuTripSourceFilter {
   other,
 }
 
-const cuTripSourceLabels = {
-  CuTripSourceFilter.transaction: '0x18 交易',
-  CuTripSourceFilter.recharge: '0x10 充值',
-  CuTripSourceFilter.shanghaiForeign: '0x06 交易',
-  CuTripSourceFilter.foreign: '0x1A 交易',
-  CuTripSourceFilter.other: '其他文件',
-};
-
 List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
   List<CuTransactionView> transactions, {
   String? Function(String?)? cityNameOf,

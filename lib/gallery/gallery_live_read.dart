@@ -108,11 +108,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     this._now,
   ) {
     refreshCalendarDay();
-    final result = app.lastResult;
-    if (app.hasCompletedRead && result != null) {
-      lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-      _lastCardStamp = _readStamp(app);
-    }
     navigation.attachLive(this);
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
@@ -174,13 +169,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   List<_LiveArchiveCard>? _syncedArchive;
   List<GalleryCard>? _syncedCards;
   bool _syncedFresh = false;
-  String? _lastCardStamp;
   bool _freshCurrent = false;
   String? _archiveIssue;
   GalleryCard? _placeholder;
-  _LiveCardSummary? lastCard;
   ExpertReadTab expertTab = ExpertReadTab.information;
-  int manualSaveRequest = 0;
   Object? _attempt;
   String? _attemptStartedWith;
   bool _closing = false;
@@ -298,7 +290,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   /// the read stage through [_syncController], which returns [_current]
   /// unchanged while [busy], so the prompt repaints without a card reprojection.
   int? get readProgress => app.readProgress;
-  bool get hasCurrent => _current != null && !app.nfcReleaseFailed;
   bool get hasFreshCurrent =>
       _freshCurrent && _current != null && !app.nfcReleaseFailed;
   bool get _hasCompletedCurrentRead =>
@@ -319,14 +310,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       _error = _adapterInterruption;
     }
     _restoreRoutes();
-    final result = app.lastResult;
-    if (app.hasCompletedRead && result != null) {
-      final stamp = _readStamp(app);
-      if (stamp != _lastCardStamp) {
-        lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-        _lastCardStamp = stamp;
-      }
-    }
     _syncController();
     notifyListeners();
   }
@@ -692,11 +675,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     navigation.notifyListeners();
   }
 
-  void requestSave() {
-    manualSaveRequest++;
-    notifyListeners();
-  }
-
   String? get error {
     if (app.nfcReleaseFailed) return 'NFC 连接未确认关闭，请重试。';
     if (app.recoveredCapture == null &&
@@ -710,14 +688,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     }
     return _error;
   }
-
-  GalleryReadState get state => busy
-      ? GalleryReadState.reading
-      : error != null
-      ? GalleryReadState.failed
-      : hasCurrent
-      ? GalleryReadState.success
-      : GalleryReadState.unread;
 
   void _navigationChanged() {
     _watchArchives();
@@ -838,11 +808,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _fromCompletedRead() {
     final result = app.lastResult;
     if (result == null) return _current;
-    final summary = lastCard = _LiveCardSummary.fromRead(
+    final summary = _LiveCardSummary.fromRead(
       app,
       readAt: result.timestamp,
     );
-    _lastCardStamp = _readStamp(app);
     final fingerprint =
         app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint;
     final saved = _archive
@@ -1140,18 +1109,6 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
           ? saved?.card.applications ?? const []
           : applications,
     );
-    lastCard = _LiveCardSummary(
-      name: card.name,
-      balance: card.rawBalance,
-      readAt: readAt,
-      cardNumber: cardNumber,
-      city: card.city,
-      type: card.type,
-      currencyCode: currency,
-      fingerprint: fingerprint,
-      applications: card.applications,
-      valid: card.valid,
-    );
     return _LiveReadCard(
       card: card,
       fingerprint: fingerprint,
@@ -1342,9 +1299,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       );
       if (_disposed || !identical(_attempt, attempt)) return;
       final result = app.lastResult;
-      if (app.hasCompletedRead && result != null) {
-        lastCard = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
-      } else if (app.scan.failedForNfcAdapter) {
+      if (app.hasCompletedRead && result != null) return;
+      if (app.scan.failedForNfcAdapter) {
         _error = _adapterInterruption;
       } else if (app.error != null) {
         _error = '读取未完成，请重新贴卡。';

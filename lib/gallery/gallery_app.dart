@@ -765,11 +765,11 @@ class _GalleryViewState extends State<_GalleryView>
     reduceMotion: _reduceMotion,
   );
 
-  Widget _expandArrow(bool open, {double size = 18}) => AnimatedRotation(
+  Widget _expandArrow(bool open) => AnimatedRotation(
     turns: open ? .5 : 0,
     duration: GalleryMotion.duration(context, GalleryMotion.arrow),
     curve: GalleryMotion.standard,
-    child: Icon(Icons.keyboard_arrow_down_rounded, size: size),
+    child: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
   );
 
   @override
@@ -974,7 +974,6 @@ class _GalleryViewState extends State<_GalleryView>
   Widget _list(
     List<Widget> children, {
     String? id,
-    double? bottom,
     String? positionId,
     Widget? leadingSliver,
   }) {
@@ -985,10 +984,9 @@ class _GalleryViewState extends State<_GalleryView>
       16,
       6,
       16,
-      bottom ??
-          (_isMain
-              ? _navLayout.listBottom
-              : 30 + MediaQuery.paddingOf(context).bottom),
+      _isMain
+          ? _navLayout.listBottom
+          : 30 + MediaQuery.paddingOf(context).bottom,
     );
     if (positionId != null) {
       return _GalleryTabbedList(

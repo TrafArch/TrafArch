@@ -382,13 +382,3 @@ String _fmtTime(DateTime t) {
 String _fmtOpt(DateTime? t) => t == null ? '未写入' : _fmtTime(t);
 
 String _fmtOptText(String? v) => v == null || v.isEmpty ? '未写入' : v;
-
-/// 原始 HEX 按 4 字节分组（逐字节核对用）。
-String groupTripHex(String hex) {
-  final compact = hex.replaceAll(RegExp(r'\s'), '');
-  final parts = <String>[];
-  for (var i = 0; i < compact.length; i += 8) {
-    parts.add(compact.substring(i, (i + 8).clamp(0, compact.length)));
-  }
-  return parts.join('  ');
-}

@@ -13,10 +13,6 @@ extension JtT1179QrDisplay on JtT1179QrData {
   /// 出现填充位之外的非法半字节时返回 null。
   String? get paymentAccountDigits => _cnDigits(paymentAccountNumber);
 
-  /// 用户账户号按 Cn 编码解码的结果；无法解码时返回 null
-  /// （公开实现样本多为 ASCII，展示层优先 [JtT1179QrData.userAccountNumberText]）。
-  String? get userAccountDigits => _cnDigits(userAccountNumber);
-
   /// Cn（压缩数字）解码：逐半字节取十进制数字，遇 'F' 填充位截断；
   /// 出现其他非十进制半字节或填充位后仍有数字时返回 null。
   static String? _cnDigits(Uint8List bytes) {
