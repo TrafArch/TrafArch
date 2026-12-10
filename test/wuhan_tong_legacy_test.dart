@@ -76,6 +76,14 @@ void main() {
       expect(presentation.info.timeText, '2026-10-21 12:30');
     });
 
+    test('未记录的武汉通交易后余额不进入诊断', () async {
+      final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
+      final rows = captureParserRecords(TransitReadOutcome(result.parsedCard))
+          .map((r) => r['fields']).whereType<Map>().where((r) => r['type'] == 2);
+      expect(result.readResult.info.observedBalance, 1000);
+      expect(rows.single.containsKey('balanceAfter'), isFalse);
+    });
+
     test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
       final db = testDatabase();
       addTearDown(db.close);

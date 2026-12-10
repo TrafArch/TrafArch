@@ -93,7 +93,7 @@ Iterable<Map<String, Object?>> captureParserRecords(
               'balanceDelta': r.balanceDelta,
             'tripDelta': ?r.tripDelta,
             if (!local.info.isSuzhou && !local.info.isTFT)
-              'balanceAfter': r.balanceAfter,
+              'balanceAfter': ?r.observedBalanceAfter,
             'terminalHex': r.terminalHex,
             'time': r.timestamp.millisecondsSinceEpoch == 0
                 ? null

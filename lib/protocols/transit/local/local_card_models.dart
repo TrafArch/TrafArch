@@ -25,7 +25,9 @@ class ApduRecord {
   int balanceDelta = 0;
   /// Signed number of rides on a count-based record (CIKA or TFT DF 1002).
   int? tripDelta;
-  int balanceAfter = 0;
+  int? observedBalanceAfter;
+  int get balanceAfter => observedBalanceAfter ?? 0;
+  set balanceAfter(int value) => observedBalanceAfter = value;
   DateTime timestamp = DateTime.fromMillisecondsSinceEpoch(0);
   bool isMetro = false;
   bool isBus = false;
