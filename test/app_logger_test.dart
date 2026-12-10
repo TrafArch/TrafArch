@@ -1,5 +1,6 @@
 // test/app_logger_test.dart
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,21 @@ import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 import 'support/test_database.dart';
 
 void main() {
+  test('旧文本末尾的残缺字符不会挡住健康会话和可恢复的旧日志', () async {
+    final directory = await Directory.systemTemp.createTemp('legacy-log-');
+    addTearDown(() => directory.delete(recursive: true));
+    final logger = AppLogger(
+      store: FileLogStore(directory: () async => directory),
+    )..enabled = true;
+    addTearDown(logger.close);
+    logger.startSession('healthy').end(DiagnosticOutcome.success);
+    await File('${directory.path}/app_log.txt')
+        .writeAsBytes([...utf8.encode('已保存的旧记录'), 0xe4, 0xb8]);
+    final sessions = await logger.readSessions();
+    expect(sessions.any((s) => s.id == 'healthy'), isTrue);
+    expect(sessions.any((s) => s.raw.contains('已保存的旧记录')), isTrue);
+  });
+
   group('AppLogger 运行日志', () {
     test('默认关闭不写入；开启后结构化写入，关闭后停止写入', () async {
       final store = MemoryLogStore();

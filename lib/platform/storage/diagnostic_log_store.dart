@@ -154,7 +154,8 @@ class FileLogStore implements LogStore {
   @override
   Future<String?> readLegacy() async {
     final file = File('${(await _directory()).path}/$fileName');
-    return await file.exists() ? file.readAsString() : null;
+    if (!await file.exists()) return null;
+    return utf8.decode(await file.readAsBytes(), allowMalformed: true);
   }
 
   @override
