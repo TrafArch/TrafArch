@@ -26,6 +26,12 @@ class SettingsController extends OwnedNotifier {
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
   String? persistenceError;
+  final _unsaved = <String>{};
+  bool get hasUnsavedSettings => _unsaved.isNotEmpty;
+
+  Future<void> retryUnsavedSettings() => Future.wait([
+    for (final key in _unsaved.toList()) _set(key, _values[key]!),
+  ]);
   bool openingFeedbackSurvey = false;
   String? feedbackBrowserError;
 
@@ -168,16 +174,7 @@ class SettingsController extends OwnedNotifier {
     }
     _archiveConflictPolicyChosen = true;
     _archiveConflictPolicy = value;
-    notifyListeners();
-    return _writes = _writes.then((_) async {
-      try {
-        await store.write(SettingsKeys.archiveConflictPolicy, value.name);
-        if (!disposed) persistenceError = null;
-      } catch (e) {
-        if (!disposed) persistenceError = '$e';
-      }
-      notifyListeners();
-    });
+    return _set(SettingsKeys.archiveConflictPolicy, value.name);
   }
 
   Future<void> setIncludeShanghaiOverdraft(bool value) =>
@@ -204,22 +201,18 @@ class SettingsController extends OwnedNotifier {
     return _writes = _writes.then((_) async {
       // Coalesce stale pending values for this key; the latest intent wins.
       if (disposed || _revisions[key] != revision) return;
-      var errorChanged = false;
       try {
         await store.write(key, value);
-        if (!disposed && persistenceError != null) {
-          persistenceError = null;
-          errorChanged = true;
-        }
+        if (disposed || _revisions[key] != revision) return;
+        final recovered = _unsaved.remove(key);
+        if (_unsaved.isEmpty) persistenceError = null;
+        if (recovered) notifyListeners();
       } catch (e) {
-        if (!disposed && persistenceError != '$e') {
-          persistenceError = '$e';
-          errorChanged = true;
-        }
+        if (disposed || _revisions[key] != revision) return;
+        persistenceError = '$e';
+        _unsaved.add(key);
+        notifyListeners();
       }
-      // Avoid rebuilding the settings view a second time when the
-      // optimistic value was already rendered; notify only for an error change.
-      if (!disposed && errorChanged) notifyListeners();
     });
   }
 }

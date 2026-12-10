@@ -411,6 +411,32 @@ void main() {
     });
   }
 
+  testWidgets(
+    'failed appearance write stays visible until that choice is retried',
+    (tester) async {
+      final store = _FailThemeWrite();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        autoSave: false,
+        settingsStore: store,
+      );
+      final dark = find.text('深色');
+      await _openSettingsControl(tester, dark);
+      await tester.tap(dark);
+      await tester.pumpAndSettle();
+      expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      await fixture.app.settings.setHapticEnabled(false);
+      await tester.pumpAndSettle();
+      expect(find.text('部分设置尚未保存到本机').hitTestable(), findsOneWidget);
+      store.fail = false;
+      await tester.tap(find.text('重试保存'));
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.themeMode], 'dark');
+      expect(find.text('部分设置尚未保存到本机'), findsNothing);
+    },
+  );
+
   testWidgets('重启后恢复外观模式、手动配色和底栏样式', (tester) async {
     final store = MemorySettingsStore();
     final database = testDatabase();
@@ -726,14 +752,19 @@ void main() {
       } else {
         gate.release.complete();
       }
-      expect(await save,
-          failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created);
+      expect(
+        await save,
+        failed ? ArchiveSaveResult.failed : ArchiveSaveResult.created,
+      );
       expect(await kill, isTrue);
       final restored = RecoveryState.decode(memory.checkpoint!).capture!;
       expect(restored.canSave, failed);
       expect(restored.saveDisposition?.name, failed ? isNull : 'saved');
       expect(restored.pending!.pendingSaveId, item.pendingSaveId);
-      expect(await app.cardRepository.getAllCards(), failed ? isEmpty : hasLength(1));
+      expect(
+        await app.cardRepository.getAllCards(),
+        failed ? isEmpty : hasLength(1),
+      );
       if (failed) {
         app.archive.clearSession();
         app.recoveredCapture = restored;
@@ -2283,7 +2314,9 @@ void main() {
     expect(controller.current.face, 'amber');
     await _unmount(tester);
 
-    final reopened = GalleryPreferences(faceStore: fixture.preferences.faceStore);
+    final reopened = GalleryPreferences(
+      faceStore: fixture.preferences.faceStore,
+    );
     addTearDown(reopened.dispose);
     await tester.pumpWidget(
       GalleryApp(liveApp: fixture.app, preferences: reopened),
@@ -2746,7 +2779,9 @@ void main() {
       await tester.pumpAndSettle();
       // The save confirmation survives navigation and can cover the top menu item.
       if (find.text('已保存到卡包').evaluate().isNotEmpty) {
-        await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+        await tester.tap(
+          find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        );
         await tester.pumpAndSettle();
       }
       await tester.tap(find.text('重命名'));
@@ -3917,6 +3952,15 @@ void main() {
     notifier: notifier,
     controller: (notifier as dynamic).navigation as GalleryController,
   );
+}
+
+class _FailThemeWrite extends MemorySettingsStore {
+  bool fail = true;
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == SettingsKeys.themeMode && fail) throw StateError('disk full');
+    await super.write(key, value);
+  }
 }
 
 class _PendingSettingsStore implements SettingsStore {

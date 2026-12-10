@@ -1537,7 +1537,7 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _settings() {
     final live = _GalleryLiveScope.of(context);
-    return _list([
+    final body = _list([
       _header('设置', back: true),
       _sectionTitle('读卡与数据'),
       _panel(
@@ -1881,6 +1881,22 @@ extension _GalleryPages on _GalleryViewState {
       ),
       ..._contactError(),
     ]);
+    final settings = live?.app.settings;
+    return Column(
+      children: [
+        Expanded(child: body),
+        if (settings != null && settings.hasUnsavedSettings)
+          MaterialBanner(
+            content: const Text('部分设置尚未保存到本机'),
+            actions: [
+              TextButton(
+                onPressed: settings.retryUnsavedSettings,
+                child: const Text('重试保存'),
+              ),
+            ],
+          ),
+      ],
+    );
   }
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
