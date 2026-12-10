@@ -2232,48 +2232,23 @@ void _appendImportedRecords(
   List<GalleryRecord> records,
   ArchiveHistoryResult history,
 ) {
-  final native = <(String, int, String), List<int>>{};
-  for (final (index, row) in records.indexed) {
-    final keys =
-        (row['walletRecordKeys'] as Set<(String, int, String)>?) ?? const {};
-    for (final key in keys) {
-      (native[key] ??= []).add(index);
-    }
-  }
-  final importedKeys = <(String, int, String), int>{};
-  final candidates = <(int, GalleryRecord, (String, int, String)?)>[];
-  for (final (sourceIndex, row) in history.importedRecords.indexed) {
-    final originals = tuReaderOriginals(row);
-    if (originals.isEmpty) {
+  final matches = pairTuReaderWalletRows([
+    for (final (index, row) in records.indexed)
+      for (final key in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
+          const <TuReaderWalletKey>{})
+        (key, row['isoDate'] as String?, index),
+  ], history.importedRecords);
+  for (final (sourceIndex, imported) in history.importedRecords.indexed) {
+    if (tuReaderOriginals(imported).isEmpty) {
       if (history.card?.cardType == CardTypes.importedJson &&
-          !row.containsKey('tu_reader_originals')) {
-        records.add(_fieldJsonGalleryRecord(row));
+          !imported.containsKey('tu_reader_originals')) {
+        records.add(_fieldJsonGalleryRecord(imported));
       }
       continue;
     }
-    final keys = {
-      for (final source in originals)
-        if ((
-              tuReaderHex(source['selectedAid']),
-              tuReaderSfi(source['sfi']),
-              tuReaderHex(source['hex']),
-            )
-            case (final String aid, final int sfi, final String hex))
-          (aid, sfi, hex),
-    };
-    final key = keys.singleOrNull;
-    if (key != null) {
-      importedKeys.update(key, (count) => count + 1, ifAbsent: () => 1);
-    }
-    candidates.add((sourceIndex, _tuReaderGalleryRecord(row), key));
-  }
-  for (final (sourceIndex, row, key) in candidates) {
-    final index = key != null && importedKeys[key] == 1
-        ? native[key]?.singleOrNull
-        : null;
-    if (index == null ||
-        records[index]['isoDate'] != row['isoDate'] ||
-        row['isoDate'] == null) {
+    final row = _tuReaderGalleryRecord(imported);
+    final index = matches[sourceIndex];
+    if (index == null) {
       records.add(row);
       continue;
     }

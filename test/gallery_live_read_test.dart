@@ -13,6 +13,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -1884,6 +1886,16 @@ void main() {
       expect(combined.importedRecords, imported.importedRecords);
       expect(combined.cardExtensions, imported.cardExtensions);
       expect(combined.batches, hasLength(1));
+      final history = (await tester.runAsync(
+        () => ArchiveHistory(repository).load(id),
+      ))!;
+      final charges = projectArchiveRecords([history])
+          .where((row) => row['amount'] != null);
+      expect(charges, hasLength(2));
+      expect(
+        charges.map((row) => (row['time'] as String).substring(0, 10)).toSet(),
+        {'2024-04-01', '2024-05-01'},
+      );
       expect(controller.ledger(controller.selectedCard), hasLength(2));
       await _unmount(tester);
     },
