@@ -693,6 +693,9 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _cardMetadata(GalleryCard card, {required String id}) {
     final color = _walletForeground(card, secondary: true);
+    final caption = GalleryTypography.caption.copyWith(
+      shadows: card.image == null ? null : _faceImageTextShadows,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -716,7 +719,7 @@ extension _GalleryComponents on _GalleryViewState {
                 children: [
                   _text(
                     '${card.city} · ${card.type}',
-                    role: GalleryTypography.caption,
+                    role: caption,
                     size: 13,
                     height: 18 / 13,
                     color: color,
@@ -724,7 +727,7 @@ extension _GalleryComponents on _GalleryViewState {
                   const SizedBox(width: 12),
                   _text(
                     '最近读取 ${card.readDateLabel}',
-                    role: GalleryTypography.caption,
+                    role: caption,
                     size: 11,
                     height: 16 / 11,
                     color: color,
@@ -740,12 +743,14 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _face(GalleryCard card) {
     final foreground = _faceForegroundOf(card);
+    final shadows = card.image == null ? null : _faceImageTextShadows;
     final cardNumber = _faceCardNumberText(card);
     final balance = _balancePresentation(card);
     final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
     final numberStyle = GalleryTypography.amount.copyWith(
       inherit: false,
       color: foreground,
+      shadows: shadows,
       fontSize: 20,
       height: 26 / 20,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -753,6 +758,7 @@ extension _GalleryComponents on _GalleryViewState {
     final unitStyle = GalleryTypography.caption.copyWith(
       inherit: false,
       color: foreground,
+      shadows: shadows,
       fontSize: 14,
       height: 20 / 14,
     );
@@ -814,6 +820,7 @@ extension _GalleryComponents on _GalleryViewState {
                       key: ValueKey('face-title-${card.id}'),
                       style: GalleryTypography.card.copyWith(
                         color: foreground,
+                        shadows: shadows,
                         fontSize: 20,
                         height: 26 / 20,
                       ),
@@ -833,14 +840,6 @@ extension _GalleryComponents on _GalleryViewState {
                               const SizedBox(height: 4),
                               Container(
                                 key: ValueKey('face-card-number-${card.id}'),
-                                decoration: card.image != null && !t.dark
-                                    ? BoxDecoration(
-                                        color: Colors.black.withValues(
-                                          alpha: .35,
-                                        ),
-                                        borderRadius: BorderRadius.circular(6),
-                                      )
-                                    : null,
                                 child: Text(
                                   cardNumber,
                                   semanticsLabel: '卡号，$cardNumber',
@@ -851,6 +850,7 @@ extension _GalleryComponents on _GalleryViewState {
                                     height: 20 / 14,
                                     fontWeight: FontWeight.w500,
                                     color: foreground,
+                                    shadows: shadows,
                                   ),
                                 ),
                               ),

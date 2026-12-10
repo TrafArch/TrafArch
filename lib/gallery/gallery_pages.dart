@@ -1988,7 +1988,7 @@ extension _GalleryPages on _GalleryViewState {
         }
       }
       final ready = preview;
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showGalleryDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(ready.tuReaderPlan == null ? '导入卡片 JSON' : '导入行旅录数据库'),
@@ -2229,7 +2229,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
   late final destinations = selection.cardNames.entries.toList(growable: false);
 
   Future<String?> pickTarget(BuildContext context, String? selected) =>
-      showDialog<String>(
+      showGalleryDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('导入到'),
@@ -2250,7 +2250,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
         ),
       );
 
-  return showDialog<TuReaderCardChoices>(
+  return showGalleryDialog<TuReaderCardChoices>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, update) => AlertDialog(

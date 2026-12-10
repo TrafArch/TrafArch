@@ -25,6 +25,16 @@ part of 'gallery_app.dart';
   );
 }
 
+Rect _faceImageRect(Size window, Size source, GalleryFaceCrop crop) {
+  final layout = _faceCropLayout(window, source, crop);
+  return Rect.fromLTWH(
+    (window.width - layout.width) / 2 + layout.dx,
+    (window.height - layout.height) / 2 + layout.dy,
+    layout.width,
+    layout.height,
+  );
+}
+
 /// The cropped face image layer shared by the detail face, wallet rows and
 /// the cropper previews so all of them render one set of parameters the same
 /// way. The image always covers the window; no blank edge can appear.
@@ -38,80 +48,56 @@ class _FaceCropImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final bytes = card.image;
     if (bytes == null) return const SizedBox.shrink();
-    final source = card.imageSize;
+    final savedSize = card.imageSize;
+    final source = savedSize != null && savedSize.isFinite && !savedSize.isEmpty
+        ? savedSize
+        : null;
     final effective = crop ?? card.detailCrop;
     return LayoutBuilder(
       builder: (context, constraints) {
         final window = constraints.biggest;
-        Widget image;
-        if (source == null || source.width <= 0 || source.height <= 0) {
-          image = Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true);
-        } else {
-          final layout = _faceCropLayout(window, source, effective);
-          image = Stack(
-            children: [
-              Positioned(
-                left: (window.width - layout.width) / 2 + layout.dx,
-                top: (window.height - layout.height) / 2 + layout.dy,
-                width: layout.width,
-                height: layout.height,
-                child: Image.memory(
-                  bytes,
-                  fit: BoxFit.fill,
-                  gaplessPlayback: true,
-                ),
-              ),
-            ],
-          );
-        }
+        if (window.isEmpty || !window.isFinite) return const SizedBox.shrink();
+        final image = Image.memory(
+          bytes,
+          fit: source == null ? BoxFit.cover : BoxFit.fill,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        );
         return ClipRect(
           child: Stack(
             fit: StackFit.expand,
             children: [
-              image,
+              const ColoredBox(color: _faceImageMatte),
+              if (source == null)
+                image
+              else
+                Positioned.fromRect(
+                  rect: _faceImageRect(window, source, effective),
+                  child: image,
+                ),
               IgnorePointer(
                 child: _FaceImageScrim(
-                  style: Theme.of(context)
-                      .extension<GalleryTokens>()!
-                      .cardImageStyle,
+                  bytes: bytes,
+                  viewport: (
+                    aspect: window.aspectRatio,
+                    sourceAspect: source?.aspectRatio,
+                    scale: source == null
+                        ? 1.0
+                        : effective.scale.clamp(1.0, 4.0),
+                    x: source == null
+                        ? 0.0
+                        : effective.offsetX.clamp(-1.0, 1.0),
+                    y: source == null
+                        ? 0.0
+                        : effective.offsetY.clamp(-1.0, 1.0),
+                    wallet: crop != null,
+                  ),
                 ),
               ),
             ],
           ),
         );
       },
-    );
-  }
-}
-
-/// The single scrim layer shared by every custom-image card surface. A uniform
-/// light/dark scrim keeps text legible, and the light theme adds a soft
-/// top/bottom gradient only where text sits, leaving the middle untouched.
-class _FaceImageScrim extends StatelessWidget {
-  const _FaceImageScrim({required this.style});
-
-  final GalleryCardImageStyle style;
-
-  @override
-  Widget build(BuildContext context) {
-    const scrim = Color(0xff070c16);
-    final base = scrim.withValues(alpha: style.overlayAlpha);
-    final edge = Color.alphaBlend(
-      Colors.black.withValues(alpha: style.textGradientAlpha),
-      base,
-    );
-    return DecoratedBox(
-      key: const ValueKey('face-image-scrim'),
-      decoration: BoxDecoration(
-        gradient: style.textGradientAlpha == 0
-            ? LinearGradient(colors: [base, base])
-            : LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [edge, base, base, edge],
-                stops: const [0, .3, .7, 1],
-              ),
-      ),
     );
   }
 }
@@ -608,14 +594,17 @@ extension _GalleryFaceCropper on _GalleryViewState {
 
   Widget _walletAmount(GalleryCard card) {
     final value = _balancePresentation(card);
+    final shadows = card.image == null ? null : _faceImageTextShadows;
     final numberStyle = GalleryTypography.lead.copyWith(
       inherit: false,
       color: _walletForeground(card),
+      shadows: shadows,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final currencyStyle = GalleryTypography.caption.copyWith(
       inherit: false,
       color: _walletForeground(card, secondary: true),
+      shadows: shadows,
     );
     return Semantics(
       label: '余额，${value.displayText}',
@@ -623,7 +612,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
       child: !value.known
           ? _text(
               value.displayText,
-              role: GalleryTypography.label,
+              role: GalleryTypography.label.copyWith(shadows: shadows),
               color: _walletForeground(card, secondary: true),
             )
           : FittedBox(
@@ -706,7 +695,11 @@ extension _GalleryFaceCropper on _GalleryViewState {
                               card.name,
                               // 卡包列表卡名 18sp / 24 行高：比首页 face-title（24sp）
                               // 和旧版 20sp 更克制，w600 与颜色逻辑沿用 card 角色。
-                              role: GalleryTypography.card,
+                              role: GalleryTypography.card.copyWith(
+                                shadows: card.image == null
+                                    ? null
+                                    : _faceImageTextShadows,
+                              ),
                               size: 18,
                               height: 24 / 18,
                               color: _walletForeground(card),

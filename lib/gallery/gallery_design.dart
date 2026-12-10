@@ -192,30 +192,30 @@ class GalleryPalette {
   ColorScheme scheme(bool dark) => tokens(dark).scheme;
 }
 
-/// Card image scrim parameters. Light and dark are tuned independently so the
-/// light-theme face stays translucent while the dark-theme look is unchanged
-/// (spec 2.5 §4).
+/// Theme baselines for the neutral scrim over an uploaded card face.
 @immutable
 class GalleryCardImageStyle {
   const GalleryCardImageStyle({
     required this.overlayAlpha,
-    required this.textGradientAlpha,
+    required this.topAlpha,
+    required this.middleAlpha,
+    required this.bottomAlpha,
   });
   static const light = GalleryCardImageStyle(
-    overlayAlpha: .36,
-    textGradientAlpha: .10,
+    overlayAlpha: .10,
+    topAlpha: .05,
+    middleAlpha: 0,
+    bottomAlpha: .30,
   );
   static const dark = GalleryCardImageStyle(
-    overlayAlpha: .60,
-    textGradientAlpha: 0,
+    overlayAlpha: .30,
+    topAlpha: .20,
+    middleAlpha: .20,
+    bottomAlpha: .55,
   );
 
-  /// Uniform scrim over the whole image.
   final double overlayAlpha;
-
-  /// Extra scrim at the top and bottom edges where card text sits; fades to
-  /// zero across the middle so the photo keeps its original colour there.
-  final double textGradientAlpha;
+  final double topAlpha, middleAlpha, bottomAlpha;
 }
 
 @immutable

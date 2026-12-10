@@ -28,6 +28,35 @@ abstract final class GalleryMotion {
   static const theme = Duration(milliseconds: 200);
   static const themeColors = Duration(milliseconds: 260);
   static const themeColorCurve = Curves.easeInOutSine;
+  static const cardScrim = medium;
+  static const cardScrimCurve = themeColorCurve;
+  static const popupFast = Duration(milliseconds: 120);
+  static const popupStandard = Duration(milliseconds: 180);
+  static const popupContent = Duration(milliseconds: 200);
+  static const popupEnter = Duration(milliseconds: 260);
+  static const popupExit = popupStandard;
+  static const popupResize = Duration(milliseconds: 280);
+  static const popupRestore = Duration(milliseconds: 320);
+  static const popupScrimEnter = fast;
+  static const popupModeExit = Duration(milliseconds: 150);
+  static const popupModeEnter = popupStandard;
+  static const popupContentStagger = Duration(milliseconds: 16);
+  static const popupMaxStagger = Duration(milliseconds: 80);
+  static const popupEnterCurve = Curves.easeOutCubic;
+  static const popupExitCurve = Curves.easeInCubic;
+  static const popupStandardCurve = Curves.easeInOut;
+  static const popupResizeCurve = Curves.easeInOutCubic;
+  static const popupScale = .985;
+  static const popupEnterOffset = 18.0;
+  static const popupExitOffset = 12.0;
+  static const popupContentOffset = 8.0;
+  static const popupModeOffset = 7.0;
+  static const popupDismissRatio = .18;
+  static const popupDismissMin = 96.0;
+  static const popupDismissMax = 144.0;
+  static const popupDismissVelocity = 900.0;
+  static const popupDragFade = .22;
+  static const popupFlingSampleMaxAge = Duration(milliseconds: 50);
   static const page = medium;
   static const back = Duration(milliseconds: 260);
   static const sheet = Duration(milliseconds: 320);
@@ -62,9 +91,7 @@ abstract final class GalleryMotion {
   static const remove = normal;
   static const removalCurve = accelerate;
 
-  /// The confirmation surface opens vertically and keeps its width stable.
-  static const confirmationEnter = expand;
-  static const confirmationExit = collapse;
+  /// Reveal the confirmation content from its center during popup motion.
   static const confirmationClosedHeight = .72;
 
   /// Project the release a short distance before choosing a sheet stop.
@@ -130,7 +157,7 @@ class _GalleryPressFeedbackState extends State<GalleryPressFeedback> {
       scale: _pointer != null && !MediaQuery.disableAnimationsOf(context)
           ? GalleryMotion.pressedScale
           : 1,
-      duration: GalleryMotion.duration(context, GalleryMotion.instant),
+      duration: GalleryMotion.duration(context, GalleryMotion.popupFast),
       curve: GalleryMotion.decelerate,
       child: widget.child,
     ),

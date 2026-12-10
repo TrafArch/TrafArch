@@ -324,7 +324,7 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
     if (_editing) return;
     _editing = true;
     try {
-      await showDialog<void>(
+      await showGalleryDialog<void>(
         context: context,
         useRootNavigator: true,
         builder: (context) => _GlanceEditor(preferences: widget.preferences),

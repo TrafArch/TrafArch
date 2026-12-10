@@ -2,7 +2,7 @@
 
 [总览](01-overview.md) · [布局](02-layout.md) · [导航](04-navigation.md) · [模态](05-modal.md)
 
-本篇继承 TrafArch Motion 1.0.1 的 Token、语义和无障碍规则。Bottom Sheet 与 End Drawer 进入／退出为 320／240ms，共用 0.40 遮罩。可拖 Sheet 吸附为 260ms，Drawer 调宽为 220ms，Rail 展开与收起为 300ms。居中通用弹窗／菜单为 180／140ms，删除确认有独立的 260／220ms 展开收缩。同级页面切换为 200ms，子页进入／返回为 300／260ms。页面网格和 Master–Detail 的补充动效为拟议方向。 [Motion 1.0.1](../TrafArch_motion_system.md) · [GalleryMotion](../../../lib/gallery/gallery_motion.dart)
+本篇继承 TrafArch Motion 1.2 的 Token、语义和无障碍规则。Bottom Sheet 与 End Drawer 进入／退出为 320／240ms，共用 0.40 遮罩。可拖 Sheet 吸附为 260ms，Drawer 调宽为 220ms，Rail 展开与收起为 300ms。居中弹窗为 260／180ms，锚点菜单为 180／140ms。同级页面切换为 200ms，子页进入／返回为 300／260ms。页面网格和 Master–Detail 的补充动效为拟议方向。 [Motion 1.2](../TrafArch_motion_system.md) · [GalleryMotion](../../../lib/gallery/gallery_motion.dart)
 
 ## Token 继承
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | Bottom Sheet | 底部上移进入，沿同一路径返回，遮罩同步 | 容器与内容连续，拖动进度跟手并可反向，释放后吸附、关闭或回弹 |
 | End Drawer | 从主内容右侧进入并向右退出，遮罩同步 | 主页面位置稳定。内容可短暂延迟渐入。Drawer 边缘关闭手势为待验证条件 |
-| Centered Dialog | 居中淡入淡出，可配合轻微缩放 | 避免明显方向位移。主要通过按钮、遮罩或系统返回关闭，保留已有删除确认专用行为 |
+| Centered Dialog | 淡入时上移 18dp，淡出时下移 12dp，缩放 0.985–1 | 支持按钮、遮罩、系统返回及可关闭弹窗的下拉。删除确认的正文按可见高度裁切 |
 | Drawer 动态宽度 | 以共享曲线重算并平滑调整 | 保留滚动、焦点和选中项，内容随宽度重排。手势中优先跟手，避免背景横移、文字及图片闪烁 |
 
 转场控制与业务内容解耦。可参考原 spec 的 `ModalMotionController`、`ModalTransition` 及 Sheet、Drawer、Dialog、Dynamic Sizing 转场职责，沿用实际 Gallery 路由、Token 与可逆进度。

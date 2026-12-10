@@ -1,15 +1,44 @@
-# TrafArch Motion 1.0.1
+# TrafArch Motion 1.2
 
 全局运动设计系统与实现规范。适用范围：Flutter 2.x 界面（`lib/gallery/`），含独立样例预览与正式入口的实卡体验。
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 | 1.0.1 |
+| 版本 | 1.2 |
 | 蓝本 | `2.7_spec.md`（Trafficarch Motion 1.0 全文） |
 | 实现 | `lib/gallery/gallery_motion.dart`（`GalleryMotion`） |
 | 状态 | 现行 |
 
 动效只表达层级、状态和方向，不延迟操作。路由、滚动位置与业务状态不由过时的动画完成回调决定；动画结束回调不得覆盖更新的状态。
+
+## 1.2 弹窗、手势和自适应布局
+
+1.2 统一居中弹窗、导出弹窗和自定义居中模态的呈现。方向型半模态和侧抽屉的导航规则见 [Adaptive Motion](adaptive/06-motion.md)。下文保留较早的页面、菜单、阅读反馈和列表规范。
+
+| 角色 | 时长 | 曲线或用途 |
+| --- | ---: | --- |
+| `popupFast` | 120ms | 轻量交互 |
+| `popupStandard` | 180ms | `easeInOut` 状态切换 |
+| `popupContent` | 200ms | `easeOutCubic` 内容入场 |
+| `popupEnter` | 260ms | `easeOutCubic` 入场 |
+| `popupExit` | 180ms | `easeInCubic` 退场 |
+| `popupResize` | 280ms | `easeInOutCubic` 尺寸变化 |
+| `popupRestore` | 320ms | 手势取消后的弹簧恢复目标 |
+| `themeColors` | 260ms | 全局主题颜色 |
+
+弹窗入场由透明变为不透明，围绕中心从 0.985 缩放至 1，垂直位移由 18dp 收至 0。退出淡出并回到 0.985，向下移动 12dp。遮罩独立在 160ms 内显现，退场时随内容淡出。遮罩颜色随弹窗的表面角色选择，减少动态效果时直接应用目标值。
+
+内容首开可按标题、说明、主体、操作四组轻量淡入，垂直位移最多 8dp。错峰间距 16ms，上限 80ms。勾选、输入等更新仅作用于对应内容，保留焦点、选项和滚动。
+
+### 下拉关闭
+
+单指下拉按 1:1 跟手。距离阈值取 `clamp(弹窗高度 × 0.18, 96dp, 144dp)`。进度为距离除以阈值并限制在 0 到 1，面板不透明度按 `1 − 0.22 × 进度` 变化，遮罩按 `初始不透明度 × (1 − 进度)` 变化。下拉到阈值，或满足确切下拉方向及位移的释放速度达到 900dp/s 时关闭。取消后由弹簧恢复位移和透明度。内部内容优先滚动，到达顶部后的向下位移可交接给弹窗。Android 边缘返回由路由与 `PopScope` 处理。
+
+### JSON 导出模式
+
+「选择字段」和「完整备份」在同一路由切换。共用标题、范围信息、模式控制和底部操作区。内容高度以底线为锚点在 280ms 内更新，模式内容按 150ms 退出及 180ms 进入，位移为 7dp。可用高度由安全区、键盘和弹窗边距共同约束，超出时正文滚动。往返模式保留字段选择和列表位置，减少动态效果时直接切换。
+
+实现集中在 [GalleryMotion](../../lib/gallery/gallery_motion.dart)、[弹窗路由](../../lib/gallery/gallery_popup.dart) 和 [导出界面](../../lib/features/archive/presentation/archive_transfer_dialogs.dart)。Android 真机验收覆盖系统返回取消与提交、键盘遮挡、刷新率及连续拖动和模式切换。
 
 ## 版本说明（1.0.1）
 
@@ -399,7 +428,7 @@
 | 列表项插入 | `insert`（= `expand`） | 260ms | 3.9 |
 | 列表项移除 | `remove`（= `collapse`） | 220ms | 3.9 |
 | 可拖半模态吸附／速度投影 | `sheetSnap`／`sheetSnapProjection` | 260／100ms | 3.2 |
-| 删除确认展开／收缩 | `confirmationEnter`／`confirmationExit` | 260／220ms | 3.2 |
+| 删除确认进入／退出 | `popupEnter`／`popupExit` | 260／180ms | 1.2 弹窗 |
 | 左滑揭示与回弹 | `swipe` | 200ms | 3.9 |
 | 局部高亮／描边 | `highlight` | 180ms | 3.7 |
 
@@ -454,6 +483,7 @@ Flutter 测试至少覆盖：快速反向（展开、页面、菜单）、返回
 
 ## 10. 版本历史
 
+- **1.2**（2026-12-10）统一居中弹窗动画，补充下拉关闭、弹簧恢复和 JSON 导出模式高度切换。
 - **1.0.1**（2026-11-23）：按 `2.7_spec.md` 全文回写；补齐基础 Token 语义、场景运行规则、中断与反向、无障碍与验证边界；新增实现映射与差异清单。动效参数不变。
   - **1.0.1 内修订（US-009，2026-11-23）**：全量 Token 化落地——新增 `mainTab`／`swipe`／`insert`／`remove`／`highlight`／`readMorph`／`readFailure`／`readLoop`／`readCurve`，补 3.9 列表项与左滑场景，D1／D3／D4／D5 标记已对齐；参数值不变。
 - **1.0**：首版，基础 Token、场景时长与验证边界，随 2.x 界面迁入项目。

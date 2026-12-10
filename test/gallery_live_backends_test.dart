@@ -276,7 +276,7 @@ void main() {
     store.release.complete();
     await _waitUntil(tester, () => store.released);
     expect(find.text('日志管理器'), findsNothing);
-    expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
+    expect(find.byType(Dialog, skipOffstage: false), findsOneWidget);
     await _unmount(tester);
   });
 

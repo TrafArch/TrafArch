@@ -619,8 +619,7 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
     GalleryOverlay.mode,
   ].contains(configuration.entry.overlay);
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
-  bool get _confirmation =>
-      configuration.entry.overlay == GalleryOverlay.delete;
+  bool get _popup => !_menu && !_sheet;
   bool get _fadeOnly =>
       configuration.reduceMotion &&
       _usesAdaptiveModalShell(configuration.entry.overlay!);
@@ -646,6 +645,8 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
         _dragVisibility.value *
             (configuration.reduceMotion && !_fadeOnly
                 ? 1
+                : _popup
+                ? galleryPopupScrimProgress(animation!, this)
                 : motionProgress(animation!)),
       ),
       dismissible: barrierDismissible,
@@ -669,9 +670,7 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       ? _GalleryMotion.menu
       : _sheet
       ? _GalleryMotion.sheet
-      : _confirmation
-      ? GalleryMotion.confirmationEnter
-      : GalleryDialogMotion.enter;
+      : GalleryMotion.popupEnter;
   @override
   Duration get reverseTransitionDuration => configuration.reduceMotion
       ? _fadeOnly
@@ -681,9 +680,7 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
       ? _GalleryMotion.menuBack
       : _sheet
       ? _GalleryMotion.sheetBack
-      : _confirmation
-      ? GalleryMotion.confirmationExit
-      : GalleryDialogMotion.exit;
+      : GalleryMotion.popupExit;
   @override
   Widget buildPage(
     BuildContext context,
@@ -729,15 +726,9 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
         ),
       );
     }
-    if (_menu) return content;
-    if (_confirmation) return content;
-    return Opacity(
-      opacity: value,
-      child: Transform.scale(
-        scale: lerpDouble(GalleryDialogMotion.initialScale, 1, value)!,
-        child: content,
-      ),
-    );
+    return _menu || configuration.reduceMotion
+        ? content
+        : buildGalleryPopupTransition(this, animation, content);
   }
 
   bool get _faceCropping =>

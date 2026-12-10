@@ -39,7 +39,7 @@ extension _GalleryOctopusPrompt on _GalleryAppState {
     }
 
     var selected = savedFormat;
-    final route = DialogRoute<OctopusCardNumberFormat>(
+    final route = GalleryDialogRoute<OctopusCardNumberFormat>(
       context: navigator.context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
@@ -3293,7 +3293,7 @@ extension _GalleryLivePages on _GalleryViewState {
   }
 
   Future<void> _selectLiveConflictPolicy(AppDependencies app) async {
-    final selected = await showDialog<ArchiveConflictPolicy>(
+    final selected = await showGalleryDialog<ArchiveConflictPolicy>(
       context: context,
       builder: (dialogContext) => SimpleDialog(
         title: const Text('已存在的记录'),

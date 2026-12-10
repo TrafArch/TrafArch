@@ -148,16 +148,22 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Widget _overlaySurfaceTransition(GalleryOverlay type, Widget child) {
-    if (type != GalleryOverlay.delete || _reduceMotion) return child;
     final route = ModalRoute.of(context);
-    if (route is! _GalleryPopupRoute) return child;
+    if (route is! _GalleryPopupRoute || !route._popup) return child;
+    final panel = GalleryRoutePopupDrag(
+      route: route,
+      onProgressChanged: (progress) =>
+          route._dragVisibility.value = 1 - progress,
+      child: child,
+    );
+    if (type != GalleryOverlay.delete || _reduceMotion) return panel;
     final progress = route.animation!.drive(_ConfirmationProgress(route));
     return FadeTransition(
       opacity: progress,
       child: ClipRect(
         key: const ValueKey('gallery-confirmation-viewport'),
         clipper: _ConfirmationClipper(progress),
-        child: RepaintBoundary(child: child),
+        child: RepaintBoundary(child: panel),
       ),
     );
   }
@@ -436,7 +442,7 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<ArchiveConflictPolicy?> _resolveLiveConflict() =>
-      showDialog<ArchiveConflictPolicy>(
+      showGalleryDialog<ArchiveConflictPolicy>(
         context: context,
         builder: (context) => SimpleDialog(
           title: const Text('记录已存在'),
