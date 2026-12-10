@@ -39,6 +39,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('landscape calendar can confirm a date without overflow', (
+    tester,
+  ) async {
+    c.detailTab = 1;
+    await mount(tester);
+    await tester.tap(find.byKey(const ValueKey('spending-period-custom')));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(800, 360);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final confirm = find.byKey(const ValueKey('range-confirm'));
+    await tester.ensureVisible(confirm);
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('spending-range-dialog')), findsNothing);
+  });
+
   testWidgets(
     'card contracts continuously and keeps the selector and all capsule fields',
     (tester) async {
@@ -434,9 +452,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .getSize(
-              find.byKey(const ValueKey('detail-card-face-shanghai')),
-            )
+            .getSize(find.byKey(const ValueKey('detail-card-face-shanghai')))
             .height,
         lessThan(80),
       );
