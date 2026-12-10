@@ -48,11 +48,14 @@ void main() {
 
   test('福州滨海中央商务区按线路保留两个站码', () {
     final hits = index.search('滨海中央商务区')[GalleryKnowledgeKind.station]!;
-    expect({
-      for (final hit in hits)
-        if (hit.city.system == 'TU' && hit.city.code == '3910')
-          for (final (code, _) in hit.station!.codes) (hit.line!.name, code),
-    }, {('6号线', '39100648'), ('滨海快线', '39101543')});
+    expect(
+      {
+        for (final hit in hits)
+          if (hit.city.system == 'TU' && hit.city.code == '3910')
+            for (final (code, _) in hit.station!.codes) (hit.line!.name, code),
+      },
+      {('6号线', '39100648'), ('滨海快线', '39101543')},
+    );
   });
 
   test('line codes resolve to their own line with original spelling', () {
@@ -162,6 +165,32 @@ void main() {
   final entry = find.byKey(const ValueKey('knowledge-search-entry'));
   final input = find.byKey(const ValueKey('knowledge-search-input'));
 
+  testWidgets('nested knowledge cities retain their own route selection', (
+    tester,
+  ) async {
+    final controller = await openKnowledge(tester, () async => index);
+    final shanghai = index
+        .search('290000100018')[GalleryKnowledgeKind.code]!
+        .first;
+    final beijing = index.cities.firstWhere(
+      (city) => city.system == 'TU' && city.code == '1000',
+    );
+    controller.openKnowledgeResult(shanghai);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    controller.openKnowledgeCity(GalleryKnowledgeCityView.fromCity(beijing));
+    await tester.pumpAndSettle();
+    expect(controller.selectedKnowledgeCity?.code, '1000');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(controller.selectedKnowledgeCity?.code, '2900');
+    expect(controller.knowledgeCityCode, '290000100018');
+    expect(find.text('匹配编码 290000100018'), findsOneWidget);
+  });
+
   testWidgets('a route without station data shows an unknown count in search', (
     tester,
   ) async {
@@ -178,25 +207,26 @@ void main() {
     expect(find.text('站点未知').hitTestable(), findsWidgets);
   });
 
-  testWidgets('a code without a line opens its city and shows the matched code', (
-    tester,
-  ) async {
-    final controller = await openKnowledge(tester, () async => index);
-    await tester.tap(entry);
-    await tester.pumpAndSettle();
-    await tester.enterText(input, '51802');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '51802'));
-    await tester.pumpAndSettle();
-    expect(controller.page, GalleryPage.knowledgeCity);
-    expect(controller.selectedKnowledgeCity?.code, '5840');
-    expect(controller.knowledgeCityLine, isNull);
-    expect(find.text('51802').hitTestable(), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(input).controller!.text, '51802');
-  });
+  testWidgets(
+    'a code without a line opens its city and shows the matched code',
+    (tester) async {
+      final controller = await openKnowledge(tester, () async => index);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      await tester.enterText(input, '51802');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, '51802'));
+      await tester.pumpAndSettle();
+      expect(controller.page, GalleryPage.knowledgeCity);
+      expect(controller.selectedKnowledgeCity?.code, '5840');
+      expect(controller.knowledgeCityLine, isNull);
+      expect(find.text('51802').hitTestable(), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, '51802');
+    },
+  );
 
   testWidgets(
     'search debounces, preserves focus on theme changes and routes to the exact station',
@@ -263,7 +293,10 @@ void main() {
         Theme.of(tester.element(input)).extension<GalleryTokens>()!.dynamic,
         isTrue,
       );
-      expect(tester.widget<TextField>(input).controller, same(field.controller));
+      expect(
+        tester.widget<TextField>(input).controller,
+        same(field.controller),
+      );
       expect(field.focusNode!.hasFocus, isTrue);
       expect(loads, 1);
       await tester.tap(find.widgetWithText(ListTile, '290000100018').first);
@@ -284,7 +317,9 @@ void main() {
       );
       expect(stationIndex, greaterThanOrEqualTo(0));
       final row = find.byKey(
-        ValueKey('knowledge-city-station-${city.system}:$lineIndex:$stationIndex'),
+        ValueKey(
+          'knowledge-city-station-${city.system}:$lineIndex:$stationIndex',
+        ),
       );
       expect(row, findsOneWidget);
       final tokens = Theme.of(tester.element(row)).extension<GalleryTokens>()!;

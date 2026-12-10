@@ -71,6 +71,22 @@ enum GalleryReadState { unread, reading, success, failed }
 
 enum GalleryRouteKind { main, page, qrAcquisition, overlay }
 
+/// Selection retained by one city route, including its search highlight.
+class GalleryKnowledgeSelection {
+  GalleryKnowledgeSelection(
+    this.city, {
+    this.line,
+    this.station,
+    this.code,
+    required this.reveal,
+  });
+  final GalleryKnowledgeCityView city;
+  final String? line;
+  String? station;
+  String? code;
+  final int reveal;
+}
+
 /// A stable presentation entry. Payload belongs to this route, including while
 /// it is animating out; it must not be read from the next selected route.
 @immutable
@@ -83,6 +99,7 @@ class GalleryRouteEntry {
     this.qrView = 'inspect',
     this.overlay,
     this.trip,
+    this.knowledge,
     this.license,
     this.exportText = '',
     this.exportTitle = '',
@@ -96,6 +113,7 @@ class GalleryRouteEntry {
   final String qrView;
   final GalleryOverlay? overlay;
   final GalleryRecord? trip;
+  final GalleryKnowledgeSelection? knowledge;
   final LicenseEntry? license;
   final String exportText, exportTitle;
   final Rect? anchor;
@@ -181,22 +199,13 @@ class GalleryController extends ChangeNotifier {
   bool knowledgeMetadata = false;
   final Set<String> knowledgeExpanded = {};
 
-  /// 城市详情页的导航参数（体系 + 城市标识 + 线路/编码摘要）。
-  /// 首页城市卡片与搜索城市结果都写入这里，详情页据此渲染。
-  GalleryKnowledgeCityView? selectedKnowledgeCity;
+  GalleryKnowledgeSelection? _knowledge;
+  int _nextKnowledgeReveal = 0;
+  GalleryKnowledgeCityView? get selectedKnowledgeCity => _knowledge?.city;
+  String? get knowledgeCityLine => _knowledge?.line;
+  String? get knowledgeCityStation => _knowledge?.station;
+  String? get knowledgeCityCode => _knowledge?.code;
 
-  /// 从搜索结果进入城市页时要定位的线路／站点（名称）。首页城市卡入口为
-  /// null；城市页据此预先展开线路卡并滚动到卡片。
-  String? knowledgeCityLine;
-  String? knowledgeCityStation;
-
-  /// 编码搜索结果要原样展示的匹配值。两级 IA 下编码详情并入城市页
-  /// （spec §2.1、§12），原始编码在城市页的线路卡／站点行展示。
-  String? knowledgeCityCode;
-
-  /// 每次搜索定位自增一次，城市页只消费一次滚动（单调递增，不在 reset 里
-  /// 回退，避免与页面已消费的 token 撞号）。
-  int knowledgeCityReveal = 0;
   final Set<String> expanded = {};
   final List<String> logs = [];
   GalleryRecord? selectedTrip;
@@ -231,9 +240,8 @@ class GalleryController extends ChangeNotifier {
     final saved = cards.where((c) => c.saved).toList();
     if (_walletOrder.isEmpty) return saved;
     final remaining = {for (final card in saved) card.id: card};
-    final ranked = [
-      for (final id in _walletOrder) ?remaining.remove(id),
-    ].iterator;
+    final ranked = [for (final id in _walletOrder) ?remaining.remove(id)]
+        .iterator;
     // New cards retain their positions in the live index. Previously arranged
     // cards fill the other positions in the user's session order.
     return [
@@ -314,12 +322,21 @@ class GalleryController extends ChangeNotifier {
               (d.kind == GalleryRouteKind.main || old.page == d.page) &&
               old.qrView == d.qrView &&
               old.overlay == d.overlay;
-          if (prefixMatches) return old!;
+          final currentCity =
+              d.kind == GalleryRouteKind.page &&
+              d.page == GalleryPage.knowledgeCity &&
+              page == d.page &&
+              i == desired.length - (overlay == null ? 1 : 2);
+          if (prefixMatches &&
+              (!currentCity || identical(old!.knowledge, _knowledge))) {
+            return old!;
+          }
           return GalleryRouteEntry(
             id: '$generation:${_routeSerial++}',
             kind: d.kind,
             page: d.page,
             cardId: selectedCardId,
+            knowledge: d.page == GalleryPage.knowledgeCity ? _knowledge : null,
             qrView: d.qrView,
             overlay: d.overlay,
             trip: selectedTrip == null ? null : Map.unmodifiable(selectedTrip!),
@@ -350,11 +367,7 @@ class GalleryController extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  void beginFaceCrop(
-    String cardId,
-    Uint8List image,
-    Size sourceSize,
-  ) {
+  void beginFaceCrop(String cardId, Uint8List image, Size sourceSize) {
     faceCrop = GalleryFaceCropSession(
       cardId: cardId,
       image: image,
@@ -415,10 +428,7 @@ class GalleryController extends ChangeNotifier {
     knowledgeTab = 'tu';
     knowledgeMetadata = false;
     knowledgeExpanded.clear();
-    selectedKnowledgeCity = null;
-    knowledgeCityLine = null;
-    knowledgeCityStation = null;
-    knowledgeCityCode = null;
+    _knowledge = null;
     expanded.clear();
     logs.clear();
     selectedTrip = null;
@@ -478,6 +488,14 @@ class GalleryController extends ChangeNotifier {
     } else if (_history.isNotEmpty) {
       if (page == GalleryPage.qr) qr.cancel(notify: false);
       page = _history.removeLast();
+      if (page == GalleryPage.knowledgeCity) {
+        _knowledge = _routes
+            .lastWhere(
+              (route) =>
+                  route.kind == GalleryRouteKind.page && route.page == page,
+            )
+            .knowledge;
+      }
     }
     notifyListeners();
   }
@@ -513,11 +531,11 @@ class GalleryController extends ChangeNotifier {
 
   /// 首页城市卡片入口：携带城市标识进入二级城市详情页。
   void openKnowledgeCity(GalleryKnowledgeCityView city) {
-    selectedKnowledgeCity = city;
-    knowledgeCityLine = null;
-    knowledgeCityStation = null;
-    knowledgeCityCode = null;
-    navigate(GalleryPage.knowledgeCity);
+    _knowledge = GalleryKnowledgeSelection(
+      city,
+      reveal: ++_nextKnowledgeReveal,
+    );
+    _openKnowledgeCityRoute();
   }
 
   void openKnowledgeResult(GalleryKnowledgeResult result) {
@@ -526,20 +544,20 @@ class GalleryController extends ChangeNotifier {
     // 匹配编码，不再创建站点详情路由（spec §2.1）。
     final line = result.line;
     final city = GalleryKnowledgeCityView.fromCity(result.city);
-    selectedKnowledgeCity = city;
-    knowledgeCityLine = line?.name;
-    knowledgeCityStation = result.kind == GalleryKnowledgeKind.line
-        ? null
-        : result.station?.name;
-    knowledgeCityCode = result.kind == GalleryKnowledgeKind.code
-        ? result.code
-        : null;
+    _knowledge = GalleryKnowledgeSelection(
+      city,
+      line: line?.name,
+      station: result.kind == GalleryKnowledgeKind.line
+          ? null
+          : result.station?.name,
+      code: result.kind == GalleryKnowledgeKind.code ? result.code : null,
+      reveal: ++_nextKnowledgeReveal,
+    );
     if (line != null) {
       knowledgeExpanded.add(
         GalleryKnowledgeLineView.idFor(city.system, city.code, line.name),
       );
     }
-    knowledgeCityReveal++;
     _openKnowledgeCityRoute();
   }
 
