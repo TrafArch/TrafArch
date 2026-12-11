@@ -155,9 +155,11 @@ void main() {
     final view = await scanHarbinMirrorLedger();
     final card = view.parsedCard!;
     final mirrors = partitionShanghaiMirroredRecords(
-      parserId: card.parserId,
-      displayCardType: CardTypes.regionalTunionType(
-        card.info.applicationSerial,
+      wallet: MirroredWallet.identify(
+        parserId: card.parserId,
+        displayCardType: CardTypes.regionalTunionType(
+          card.info.applicationSerial,
+        ),
       ),
       tunionTransactions: card.transactions,
       cityUnionTransactions: view.cityUnionTransactions,

@@ -5,8 +5,7 @@ import '../application/archive_history.dart';
 import '../application/cu_archive_projection.dart';
 import '../domain/card_session_snapshot.dart';
 
-/// A verified recharge mirror can also explain an older observation of the
-/// exact CU row in the same Shanghai wallet after its TU row has rolled off.
+/// A CU row can outlast its verified TU counterpart in the same wallet.
 ShanghaiMirroredRecords partitionShanghaiArchiveMirroredRecords({
   required ArchiveHistoryResult history,
   required CuArchiveProjection cityUnion,
@@ -25,14 +24,30 @@ ShanghaiMirroredRecords partitionShanghaiArchiveMirroredRecords({
     }
   }
   final matchedCounts = <String, Map<CuTransactionView, int>>{};
+  final hangzhouTuRows = <String, Set<String>>{};
   for (final entry in observations.entries) {
     final snapshot = batches[entry.key]?.decoded.snapshot;
     if (ambiguousBatches.contains(entry.key) || snapshot == null) {
       continue;
     }
+    final context = snapshot.context;
+    final wallet = MirroredWallet.identify(
+      parserId: context.systemId,
+      applicationId: context.applicationId,
+      issuerCityCode: snapshot.cardCityCode,
+      displayCardType: context.displayCardType,
+    );
+    if (wallet == MirroredWallet.hangzhou) {
+      // Even an invalid TU projection is evidence that the row has not rolled off.
+      final rows = snapshot.extensions['trips'];
+      hangzhouTuRows[entry.key] = {
+        if (rows is List)
+          for (final row in rows)
+            if (row case {'rawHex': final String raw}) _compact(raw),
+      };
+    }
     final matched = partitionShanghaiMirroredRecords(
-      parserId: snapshot.context.systemId,
-      displayCardType: snapshot.context.displayCardType,
+      wallet: wallet,
       tunionTransactions: _capturedTransactions(snapshot),
       cityUnionTransactions: entry.value,
     );
@@ -56,32 +71,43 @@ ShanghaiMirroredRecords partitionShanghaiArchiveMirroredRecords({
           (entry) => matchedCounts[entry.key]?[view] == entry.value,
         );
     final record = view.record;
-    final repeatedRecharge =
+    final raw = _compact(record.rawHex);
+    final repeatedMirror =
         !supportedInEveryBatch &&
-        (record.sfi == 0x06 || record.sfi == 0x18) &&
-        record.transactionType == 0x02 &&
         needed.keys.any((id) => matchedCounts[id]?[view] == 1) &&
         needed.entries.every((entry) {
           final id = entry.key;
+          final snapshot = batches[id]?.decoded.snapshot;
+          if (snapshot == null) return false;
+          final context = snapshot.context;
+          final shanghaiCredit =
+              context.isShanghaiTunionWallet &&
+              (record.sfi == 0x06 || record.sfi == 0x18) &&
+              record.transactionType == 0x02;
+          final tuRows = hangzhouTuRows[id];
+          final verifiedOrRolledOff =
+              tuRows != null &&
+              (matchedCounts[id]?[view] == 1 || !tuRows.contains(raw));
           return entry.value == 1 &&
               !ambiguousBatches.contains(id) &&
-              batches[id]?.decoded.snapshot?.context.isShanghaiTunionWallet ==
-                  true &&
+              (shanghaiCredit || verifiedOrRolledOff) &&
               observations[id]!
                       .where(
                         (other) =>
                             other.record.sfi == record.sfi &&
-                            other.record.rawHex == record.rawHex,
+                            _compact(other.record.rawHex) == raw,
                       )
                       .length ==
                   1;
         });
-    (supportedInEveryBatch || repeatedRecharge ? mirrored : independent).add(
+    (supportedInEveryBatch || repeatedMirror ? mirrored : independent).add(
       view,
     );
   }
   return ShanghaiMirroredRecords(independent: independent, mirrored: mirrored);
 }
+
+String _compact(String raw) => raw.replaceAll(RegExp(r'\s'), '').toUpperCase();
 
 Iterable<TUnionTransaction> _capturedTransactions(
   CardSessionSnapshot snapshot,
@@ -103,7 +129,7 @@ Iterable<TUnionTransaction> _capturedTransactions(
         epoch is! int) {
       continue;
     }
-    final compact = raw.replaceAll(RegExp(r'\s'), '').toUpperCase();
+    final compact = _compact(raw);
     if (!RegExp(r'^[0-9A-F]{46}$').hasMatch(compact)) continue;
     final civil = _capturedCivil(fields);
     if (civil == null) continue;

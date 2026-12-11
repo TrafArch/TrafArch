@@ -32,19 +32,29 @@ class ScanPresentation {
       card?.cityUnionFiles ?? const [],
       knowledge,
     );
-    analysis = card != null && CardParserIds.isTUnionFamily(card.parserId)
-        ? AnalysisEngine(knowledge).analyze(
-            card,
-            walletMirrors: partitionShanghaiMirroredRecords(
-              parserId: card.parserId,
-              displayCardType: CardTypes.regionalTunionType(
-                card.info.applicationSerial,
-              ),
-              tunionTransactions: card.transactions,
-              cityUnionTransactions: cityUnionTransactions,
-            ).walletMirrors,
-          )
-        : null;
+    if (card != null && CardParserIds.isTUnionFamily(card.parserId)) {
+      final engine = AnalysisEngine(knowledge);
+      final identity = engine.identifier.identify(card.info);
+      final mirrors = partitionShanghaiMirroredRecords(
+        wallet: MirroredWallet.identify(
+          parserId: card.parserId,
+          applicationId: card.selectedAidHex,
+          issuerCityCode: identity.cityCode ?? card.info.cityCode,
+          displayCardType: CardTypes.regionalTunionType(
+            card.info.applicationSerial,
+          ),
+        ),
+        tunionTransactions: card.transactions,
+        cityUnionTransactions: cityUnionTransactions,
+      );
+      analysis = engine.analyze(
+        card,
+        identity: identity,
+        walletMirrors: mirrors.walletMirrors,
+      );
+    } else {
+      analysis = null;
+    }
     railTransitRecord = _deriveRail();
     busTransitRecord = _deriveBus();
     suicaTrips = List.unmodifiable(
@@ -84,6 +94,7 @@ class ScanPresentation {
     FelicaReadOutcome(:final card) => card,
     _ => null,
   };
+
   /// 本次会话逐应用探测证据（一芯多应用卡各应用并列保留）。
   List<ApplicationEvidence> get applications => switch (outcome) {
     TransitReadOutcome(:final applications) => applications,

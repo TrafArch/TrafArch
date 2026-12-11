@@ -1498,6 +1498,115 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('杭州双应用只显示一次相同的消费与充值，并保留独立流水', (tester) async {
+    // The two ledgers have different windows. Both contain the latest
+    // debits, while the CU recharge is stored separately in SFI 0x1A.
+    // All identities, terminals and dates in this replay are synthetic.
+    const debit = '0165000000000001C20912345600000120240504123000';
+    const zero = '0164000000000000000912345600000120240504113000';
+    const credit = '0009000000000013880200000000000120240503100000';
+    const earlierCredit = '0008000000000013880200000000000120240502100000';
+    // Only the counter differs from the TU zero-fare record.
+    const cuOnlyZero = '015C000000000000000912345600000120240504113000';
+    final files = {
+      ('tu', 0xC4): [debit, zero, credit],
+      ('cu', 0xC4): [debit, zero, cuOnlyZero],
+      ('cu', 0xD4): [credit, earlierCredit],
+    };
+    var wallet = '';
+    final reader = _Reader(
+      _CardKind.tu,
+      replayApdu: (frame) async {
+        final command = LocalHex.bytesToHex(frame);
+        if (frame[1] == 0xA4) {
+          final aid = frame.skip(5).take(frame[4]).toList();
+          wallet = switch (LocalHex.bytesToHex(aid)) {
+            'A000000632010105' => 'tu',
+            'A00000000386980701' => 'cu',
+            _ => '',
+          };
+          if (wallet.isNotEmpty) {
+            return _Reader._ok([
+              0x6F,
+              aid.length + 2,
+              0x84,
+              aid.length,
+              ...aid,
+            ]);
+          }
+          return listEquals(aid, [0x3F, 0]) ? _Reader._ok([]) : [0x6A, 0x82];
+        }
+        if (wallet.isEmpty) return [0x6A, 0x82];
+        if (command == '805C000204') return _Reader._ok([0, 0, 0x20, 0x08]);
+        if (frame[1] == 0xB0 && frame[2] == 0x95) {
+          return _Reader._ok(
+            LocalHex.hexToBytes(
+              wallet == 'tu'
+                  ? '01663310FFFFFFFF01010310488010000000000120240101203012310000'
+                  : '847531000000000001023100000000000000000120240101203012310000',
+            ),
+          );
+        }
+        if (wallet == 'tu' && frame[1] == 0xB0 && frame[2] == 0x97) {
+          return _Reader._ok([
+            0,
+            0,
+            1,
+            0x56,
+            0x33,
+            0,
+            0x33,
+            0x10,
+            ...List.filled(52, 0),
+          ]);
+        }
+        if (frame[1] == 0xB2) {
+          final rows = files[(wallet, frame[3])];
+          final index = frame[2] - 1;
+          if (rows != null && index >= 0 && index < rows.length) {
+            return _Reader._ok(LocalHex.hexToBytes(rows[index]));
+          }
+        }
+        return [0x6A, 0x83];
+      },
+    );
+    final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取');
+    expect(
+      fixture.app.applications
+          .where((app) => app.confirmed)
+          .map((app) => app.appId),
+      containsAll(['tu', 'cu']),
+    );
+    await _navigate(tester, 'trips');
+    final controller = _liveAdapter(tester).controller;
+    void checkRows(List<GalleryRecord> rows) {
+      expect(
+        rows.map(
+          (row) =>
+              (row['isoDate'], (row['amount'] as String).replaceAll(' ', '')),
+        ),
+        unorderedEquals([
+          ('2024-05-04', '-¥4.50'),
+          ('2024-05-04', '¥0.00'),
+          ('2024-05-04', '-¥0.00'),
+          ('2024-05-03', '+¥50.00'),
+          ('2024-05-02', '+¥50.00'),
+        ]),
+      );
+    }
+
+    checkRows(controller.trips);
+    await _navigate(tester, 'cards');
+    final saved = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    await tester.tap(find.text(saved.displayName));
+    await _settleIo(tester);
+    checkRows(controller.ledger(controller.selectedCard));
+    await _unmount(tester);
+  });
+
   testWidgets(
     'Shanghai TU/CU mirrors and CU-only older recharges appear once',
     (tester) async {
