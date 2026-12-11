@@ -77,6 +77,7 @@ extension _GalleryPages on _GalleryViewState {
                       ? true
                       : live.app.felicaReaderSupported,
                   failureMessage: live?.error,
+                  stage: live?.promptStage ?? _ReadPromptStage.reading,
                   progress: live?.readProgress,
                 )
               : _face(card),

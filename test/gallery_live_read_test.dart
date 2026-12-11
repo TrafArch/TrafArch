@@ -3099,7 +3099,20 @@ void main() {
         addTearDown(
           tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
         );
-        final fixture = await _showGallery(tester, _CardKind.tu);
+        final firstExchange = Completer<void>();
+        final card = _Reader(_CardKind.tu);
+        final reader = _Reader(
+          _CardKind.tu,
+          replayApdu: (frame) async {
+            await firstExchange.future;
+            return card.transceive(frame);
+          },
+        );
+        final fixture = await _showGallery(
+          tester,
+          _CardKind.tu,
+          reader: reader,
+        );
         final app = fixture.app;
         final bar = find.byKey(const ValueKey('home-read-progress'));
         LinearProgressIndicator indicator() =>
@@ -3110,10 +3123,24 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         // Discovery is still pending: no percentage exists, so the bar loops.
         expect(indicator().value, isNull);
-        expect(indicator().semanticsValue, '读取中');
+        expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
+        expect(find.textContaining('正在读取余额与行程'), findsNothing);
+        expect(indicator().semanticsLabel, '正在等待 NFC 卡片');
+        expect(indicator().semanticsValue, isNull);
         expect(find.text('42%'), findsNothing);
         // The caption row is already reserved, so the bar itself does not move.
         final loopTop = tester.getTopLeft(bar).dy;
+
+        response.complete(fixture.native.tag);
+        fixture.native.response = null;
+        await tester.idle();
+        await tester.pump();
+        expect(app.scan.tag, isNotNull);
+        expect(app.readProgress, isNull);
+        expect(find.textContaining('正在读取余额与行程'), findsOneWidget);
+        expect(find.text('正在等待 NFC 卡片'), findsNothing);
+        expect(indicator().semanticsLabel, '正在读取卡片');
+        expect(indicator().semanticsValue, '读取中');
 
         // ScanController.progress carries the reader's own percentage; the next
         // notification (here a settings toggle) repaints the prompt with it.
@@ -3131,8 +3158,7 @@ void main() {
         expect(find.text('80%'), findsOneWidget);
         expect(tester.getTopLeft(bar).dy, loopTop);
 
-        response.complete(fixture.native.tag);
-        fixture.native.response = null;
+        firstExchange.complete();
         await tester.pump();
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 40)),
@@ -3152,6 +3178,12 @@ void main() {
     final reader = _GatedProgressReader(_CardKind.tu);
     final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
     reader.app = fixture.app;
+    final processing = Completer<void>();
+    final onCompleted = fixture.app.scan.onCompleted!;
+    fixture.app.scan.onCompleted = (result, id, time, current) async {
+      await processing.future;
+      await onCompleted(result, id, time, current);
+    };
     final bar = find.byKey(const ValueKey('home-read-progress'));
     await tester.tap(find.widgetWithText(TextButton, '开始读取'));
     for (var frame = 0; frame < 5 && !reader.held; frame++) {
@@ -3171,6 +3203,14 @@ void main() {
     expect(fixture.app.hasCompletedRead, isFalse);
 
     reader.gate.complete();
+    await tester.pump();
+    expect(find.text('正在整理读卡结果'), findsOneWidget);
+    expect(find.textContaining('请保持贴卡'), findsNothing);
+    expect(
+      tester.widget<LinearProgressIndicator>(bar).semanticsLabel,
+      '正在整理读卡结果',
+    );
+    processing.complete();
     await tester.pump();
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 40)),
@@ -3607,7 +3647,21 @@ void main() {
   ) async {
     final fixture = await _showGallery(tester, _CardKind.octopus);
     fixture.native.closeFails = true;
-    await _read(tester, '开始读取');
+    final close = fixture.native.close = Completer<void>();
+    await tester.tap(find.widgetWithText(TextButton, '开始读取'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('正在读取余额与行程'), findsOneWidget);
+    final navigation = _liveAdapter(tester).controller;
+    close.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => navigation.readState == GalleryReadState.failed,
+      '关闭失败后应进入失败状态',
+    );
+    expect(find.byKey(const ValueKey('home-read-progress')), findsOneWidget);
+    expect(find.text('正在等待 NFC 卡片'), findsNothing);
+    await tester.pumpAndSettle();
     expect(fixture.app.nfcReleaseFailed, isTrue);
     expect(fixture.app.scanning, isFalse, reason: '显示重试操作时上次读卡已结束');
     expect(fixture.app.hasCompletedRead, isFalse);
@@ -3615,7 +3669,18 @@ void main() {
     expect(find.text('50.00'), findsNothing);
 
     fixture.native.closeFails = false;
-    await _read(tester, '重新读取');
+    final retry = fixture.native.response = Completer<NfcScanResult?>();
+    await tester.tap(find.widgetWithText(TextButton, '重新读取'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
+    retry.complete(fixture.native.tag);
+    await pumpUntilGalleryReady(
+      tester,
+      () => navigation.readState == GalleryReadState.success,
+      '重试后完成逐应用读取',
+    );
+    await tester.pumpAndSettle();
     expect(fixture.app.hasCompletedRead, isTrue);
     expect(find.text('50.00'), findsWidgets);
     expect(fixture.native.discoveries, 2);
@@ -3638,7 +3703,9 @@ void main() {
   testWidgets(
     'navigate away cancels one discovery and ignores its late reply',
     (tester) async {
-      final fixture = await _showGallery(tester, _CardKind.suica);
+      final reader = _GatedProgressReader(_CardKind.tu);
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      reader.app = fixture.app;
       final response = fixture.native.response = Completer<NfcScanResult?>();
       final close = fixture.native.close = Completer<void>();
       final start = find.text('开始读取');
@@ -3665,6 +3732,22 @@ void main() {
       expect(fixture.app.felicaResult, isNull);
       expect(fixture.app.pendingCardSave, isNull);
       expect(fixture.native.discoveries, 1);
+
+      reader.response = null;
+      await tester.tap(start);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(reader.held, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('正在读取余额与行程'), findsOneWidget);
+      _liveAdapter(tester).controller.cancelRead();
+      await tester.idle();
+      await tester.pump();
+      expect(find.textContaining('正在读取余额与行程'), findsOneWidget);
+      expect(find.text('正在等待 NFC 卡片'), findsNothing);
+      reader.gate.complete();
+      await tester.pumpAndSettle();
+      expect(fixture.app.hasCompletedRead, isFalse);
       await _unmount(tester);
     },
   );

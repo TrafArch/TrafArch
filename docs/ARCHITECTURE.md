@@ -49,9 +49,9 @@ Android 版本码直接使用 pubspec 的构建号，`force-version-code-ignorin
 
 ## 八达通本地余额读取
 
-逐应用探测将八达通 FeliCa 排在交通联合前。NFC-F 通过 Polling 选择系统 `8008`（请求系统码），以该系统返回的 IDm 执行 Request System Code，再用 Read Without Encryption 读取服务 `0117` 的块 0。普通八达通只需 NFC-F。全国通同次读取保存两种应用的独立证据，香港账户使用 HKD，TU 交易及 TU 侧读到的金额使用 CNY。
+逐应用探测的结果列表将八达通 FeliCa 排在交通联合前。NFC-F 通过 Polling 选择系统 `8008`（请求系统码），以该系统返回的 IDm 执行 Request System Code，再用 Read Without Encryption 读取服务 `0117` 的块 0。普通八达通只需 NFC-F。全国通同次读取保存两种应用的独立证据，香港账户使用 HKD，TU 交易及 TU 侧读到的金额使用 CNY。
 
-Android 优先发现 NFC-F。若系统先交付已连接的 NFC-A，则先保存这个接口的读取结果，再在同次读取内探测 NFC-F。两次无线发现的标识来自不同制式；组合全国通结果需要两侧产品证据相符，并重新发现起始接口核对其 UID。单侧成功的读数可独立保留。跨制式核对以一次只贴一张卡为前提；两张相同产品同时在场时，公开字段不足以唯一对应两侧卡号。
+Android 开始普通读卡时重新启动寻卡，同时轮询 NFC-A、B、F、V。系统先交付 ISO-DEP 时，先在该连接上完成逐应用探测，再尝试 NFC-F。先交付 NFC-F 时，先读取 FeliCa，发现八达通证据后再探测 ISO-DEP。组合全国通结果需要两侧产品证据相符，并重新发现起始接口核对其 UID。单侧成功的读数可独立保留。跨制式核对以一次只贴一张卡为前提；两张相同产品同时在场时，公开字段不足以唯一对应两侧卡号。
 
 16 字节余额块的前四字节为大端无符号数，单位为 0.1 港元，包含可透支额度。原始整数乘 10 得含额度港仙数，减去已识别产品的额度后得净余额，允许为零或负数。卡面号位数不参与计算。系统号、IDm 厂商部分与 PMm 芯片型号的组合用于匹配已有实卡样本；芯片型号本身不编码租售属性。匹配不到卡类时保留含额度的金额，净余额及额度显示未确认。[Sony FeliCa 技术资料](https://www.sony.co.jp/en/Products/felica/business/tech-support/) · [实卡样本表](https://github.com/ry4000/ptdex#felicity-cards-felica)
 

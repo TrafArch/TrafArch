@@ -120,6 +120,15 @@ class _GalleryReadFlowState extends State<_GalleryReadFlow>
   }
 }
 
+enum _ReadPromptStage {
+  waiting('把交通卡贴近手机背面', '正在等待 NFC 卡片', '正在等待 NFC 卡片'),
+  reading('把交通卡贴近手机背面', '正在读取余额与行程\n请保持贴卡，直到读取完成', '正在读取卡片'),
+  processing('正在整理读卡结果', '已读完卡片，可以移开', '正在整理读卡结果');
+
+  const _ReadPromptStage(this.title, this.subtitle, this.semanticsLabel);
+  final String title, subtitle, semanticsLabel;
+}
+
 /// The illustration stays mounted as the first step becomes the reading step.
 class _GalleryReadPrompt extends StatefulWidget {
   const _GalleryReadPrompt({
@@ -130,6 +139,7 @@ class _GalleryReadPrompt extends StatefulWidget {
     required this.noNfc,
     required this.felicaSupported,
     required this.failureMessage,
+    required this.stage,
     this.progress,
   });
   final bool reading, failed;
@@ -138,10 +148,10 @@ class _GalleryReadPrompt extends StatefulWidget {
   final bool noNfc;
   final bool? felicaSupported;
   final String? failureMessage;
+  final _ReadPromptStage stage;
 
   /// Reader percentage (0–100) of the attempt in flight. Null keeps the loop
-  /// animation: the card has not been discovered yet, so there is no honest
-  /// percentage to show.
+  /// animation until the first percentage is available.
   final int? progress;
 
   @override
@@ -216,12 +226,14 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).extension<GalleryTokens>()!;
-    final percent = widget.progress?.clamp(0, 100).toInt();
+    final percent = widget.stage == _ReadPromptStage.reading
+        ? widget.progress?.clamp(0, 100).toInt()
+        : null;
     final fraction = percent == null ? null : percent / 100;
     final title =
         widget.nfcMessage ??
         (widget.reading
-            ? '把交通卡贴近手机背面'
+            ? widget.stage.title
             : widget.failed
             ? '未能读到卡片'
             : '贴卡，了解你的每一次出行');
@@ -230,7 +242,7 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
         : widget.nfcMessage != null
         ? '打开 NFC 后即可读取实体交通卡'
         : widget.reading
-        ? '正在读取余额与行程\n请保持贴卡，直到读取完成'
+        ? widget.stage.subtitle
         : widget.failed
         ? widget.failureMessage ?? '调整卡片位置后再试一次'
         : switch (widget.felicaSupported) {
@@ -436,15 +448,17 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
                   enabled: !_reduceMotion,
                   child: LinearProgressIndicator(
                     key: const ValueKey('home-read-progress'),
-                    // A reported percentage is real progress; until the card is
-                    // discovered the bar keeps its indeterminate loop.
                     value: fraction,
                     minHeight: 4,
                     borderRadius: BorderRadius.circular(2),
                     color: t.action,
                     backgroundColor: t.tone,
-                    semanticsLabel: '正在读取卡片',
-                    semanticsValue: percent == null ? '读取中' : '$percent%',
+                    semanticsLabel: widget.stage.semanticsLabel,
+                    semanticsValue: percent != null
+                        ? '$percent%'
+                        : widget.stage == _ReadPromptStage.reading
+                        ? '读取中'
+                        : null,
                   ),
                 ),
               ],

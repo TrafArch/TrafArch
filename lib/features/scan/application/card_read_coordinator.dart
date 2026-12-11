@@ -52,8 +52,7 @@ class CardReadCoordinator {
         }
       }
     } else if (tag.isoDepConnected) {
-      // Android can deliver A even after the initial F-only discovery window.
-      // Read this live connection before switching so a random UID, card
+      // Read the first live connection before switching so a random UID, card
       // removal or absent second interface cannot erase the first result.
       aScan = await readA();
       if (selectRadio != null && aScan.terminalError == null) {
