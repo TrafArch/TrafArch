@@ -54,13 +54,19 @@ when that work executes. A legacy `stopScan()` still means "stop whichever sessi
 active when the request arrives"; native cannot infer which old Dart attempt sent it.
 The parent must use IDs for all new transports and cleanup paths.
 
-### Dedicated NFC-F entry point
+### Application probe discovery
+
+The ordinary scan first enables NFC-F reader mode. After 450 ms without a claimed F tag it enables the full reader mode. A card first discovered on ISO-DEP is read on that connection before the optional F probe, preserving the original application results. When NFC-F is available first, the Octopus application reads its purse before the transit applications.
+
+The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
+
+### Legacy dedicated NFC-F entry point
 
 Channel **`transit_card_analyzer/octopus_nfc`** accepts `scanOnce`,
 `transceiveFelica`, and `stopScan` with the session-aware arguments and success
 results above. Each call requires an explicit nonblank `sessionId`. `scanOnce`
 captures NFC-F reader mode and `FLAG_READER_SKIP_NDEF_CHECK` for that session.
-The dedicated reader supplies `EXTRA_READER_PRESENCE_CHECK_DELAY = 500` ms,
+The compatibility channel supplies `EXTRA_READER_PRESENCE_CHECK_DELAY = 500` ms,
 retained for the local Octopus balance reader. The Dart balance flow does not
 run network waits or periodic keep-alive exchanges. Other readers keep their
 existing options. Pause and resume retain these settings. The FeliCa exchange uses `frame` and
@@ -70,15 +76,14 @@ platform errors and treats a missing or empty exchange response as a failure.
 Both channels share the controller, ID history, active session, command queue,
 and retirement barrier. A scan on either channel retires the previous active
 session. An ID-scoped stop joins retirement for that ID, even after a later
-scan has been accepted. The Octopus coordinator owns card identity, command
-authorization, and cleanup. The controller skips raw frame logging for its
+scan has been accepted. The application probe coordinator checks card association. The scan controller owns session release. The controller skips raw frame logging for its
 NFC-F-only sessions.
 
 `NfcDiscoveryLifecycle` starts dedicated NFC-F discovery with a guarded
 `disableReaderMode` → `enableReaderMode` sequence. It checks active-session,
 foreground and stopped state before disabling and again before enabling. This
-reset applies only to the dedicated reader; ordinary reader activation and the
-shared physical-close barrier keep their existing behavior. A callback without
+reset also applies to radio-specific discovery. Full reader mode and the shared
+physical-close barrier retain their ordinary behavior. A callback without
 `android.nfc.tech.NfcF` is ignored before claiming `DISCOVERING`, so an incompatible
 old tag cannot consume the dedicated session's one discovery response.
 
@@ -247,8 +252,7 @@ felicaConnected, timestamp
 `stage`, `exception` (Java class name) and nullable `message`; failed optional probes
 do not discard the other metadata. `ats` remains an alias of historical bytes and
 is **not** the full ATS. Existing uppercase spaced-hex encoding and card descriptions
-are retained. ISO-DEP remains preferred; NFC-F is connected only if ISO-DEP did not
-connect. Timeouts remain ISO-DEP 5000 ms and NFC-F 3000 ms. The existing best-effort
+are retained. Full reader mode prefers ISO-DEP and falls back to NFC-F. NFC-F-only discovery explicitly selects NFC-F. Timeouts remain ISO-DEP 5000 ms and NFC-F 3000 ms. The existing best-effort
 MIFARE block-0 read is preserved; no authentication or new card capability is added.
 
 ISO-DEP historical bytes and the higher-layer response are captured from Android's

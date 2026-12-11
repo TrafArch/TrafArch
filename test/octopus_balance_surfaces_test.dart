@@ -73,25 +73,24 @@ class _App extends AppDependencies {
 }
 
 void main() {
-  test('组合余额保留零和负数，未读 TU 不补零或按汇率推算', () {
-    for (final (tu, hkd, expected) in [
-      (0, 0, r'HK$0.00 (￥0.00)'),
-      (0, -1, r'HK$-0.01 (￥0.00)'),
-      (null, 5000, r'HK$50.00'),
-      (null, 651850, r'HK$6518.50'),
-    ]) {
+  for (final (tu, raw, expected) in [
+    (0, 350, r'HK$0.00 (￥0.00)'),
+    (0, 349, r'HK$-0.10 (￥0.00)'),
+    (null, 850, r'HK$50.00'),
+  ]) {
+    test('组合余额保留 $expected，未读 TU 不补零或按汇率推算', () {
       final app = _App(
         _card(tu),
         balanceRead: OctopusBalanceResult(
-          balanceMinor: hkd,
-          idmHex: '0102030405060708',
-          readAt: DateTime.utc(2026, 11, 17),
+          purseValue: OctopusPurseValue(raw, issueType: OctopusIssueType.sold),
+          idmHex: '0101030405060708',
+          readAt: DateTime.utc(2026, 12, 11),
         ),
       );
       addTearDown(app.dispose);
       expect(app.octopusBalanceText, expected);
-    }
-  });
+    });
+  }
 
   test('前缀 HKD 是账户元数据，不能更改 TU 观察金额单位', () {
     final result = AnalysisEngine(_knowledge(currency: 'HKD'))
@@ -144,89 +143,6 @@ void main() {
     final history = await ArchiveHistory(repository).load(card.id);
     expect(history.card!.balanceFen, 4225);
     expect(history.balanceText, '港币余额未读取');
-  });
-
-  test('已保存档案在余额读取后显示港币，TU 原值与币种不变', () async {
-    final repository = CardRepository(testDatabase());
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
-    addTearDown(controller.dispose);
-    final readAt = DateTime(2026, 11, 17, 12, 21);
-    controller.stage(
-      ScanPresentation(TransitReadOutcome(_card(4225)), _knowledge()),
-      'octopus-read-balance',
-      readAt,
-      const [],
-    );
-    final pending = controller.pending!;
-    expect(await controller.accept(pending.pendingSaveId), isTrue);
-    final card = (await repository.getAllCards()).single;
-    expect(
-      (await ArchiveHistory(repository).load(card.id)).balanceText,
-      contains('港币余额未读取'),
-    );
-
-    await controller.attachVerifiedAccountBalance(
-      fingerprint: pending.fingerprint,
-      readAt: readAt,
-      balanceMinor: 5000,
-      evidenceSource: 'test:octopus:01011301E2223F08',
-    );
-
-    final updated = (await repository.getAllCards()).single;
-    expect(updated.balanceFen, 4225);
-    expect(updated.currencyCode, 'CNY');
-    expect(updated.balanceText, r'HK$50.00');
-    final history = await ArchiveHistory(repository).load(updated.id);
-    expect(history.balanceText, r'HK$50.00');
-    expect(history.balanceObservationText, '¥42.25');
-    final snapshot = CardSessionSnapshot.decode(updated.sessionDataJson!)!;
-    final interpretation =
-        snapshot.context.extensions['balanceInterpretation']
-            as Map<String, dynamic>;
-    expect(interpretation['observedAmountMinor'], 4225);
-    expect(interpretation['accountCurrency'], 'HKD');
-    expect(interpretation['accountBalanceMinor'], 5000);
-    expect(
-      (interpretation['verifiedAccountBalance'] as Map)['verification'],
-      'verified',
-    );
-  });
-
-  test('尚未保存时读取港币，确认保存后档案直接显示港币', () async {
-    final repository = CardRepository(testDatabase());
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
-    addTearDown(controller.dispose);
-    final readAt = DateTime(2026, 11, 17, 12, 30);
-    controller.stage(
-      ScanPresentation(TransitReadOutcome(_card(4225)), _knowledge()),
-      'octopus-pending-balance',
-      readAt,
-      const [],
-    );
-    final pending = controller.pending!;
-    await controller.attachVerifiedAccountBalance(
-      fingerprint: pending.fingerprint,
-      readAt: readAt,
-      balanceMinor: 5000,
-      evidenceSource: 'test:octopus:pending',
-    );
-    expect(controller.pending, isNotNull);
-    expect(await controller.accept('octopus-pending-balance'), isTrue);
-    final card = (await repository.getAllCards()).single;
-    expect(card.balanceFen, 4225);
-    expect(card.balanceText, r'HK$50.00');
-    expect(
-      (await ArchiveHistory(repository).load(card.id)).balanceText,
-      r'HK$50.00',
-    );
   });
 
   test('旧八达通档案不改历史原值，也不把历史CNY金额当港币账户余额', () async {

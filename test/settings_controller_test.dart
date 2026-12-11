@@ -103,6 +103,31 @@ void main() {
   });
 
   group('SettingsController 上海交通卡可透支余额', () {
+    test('旧设置沿用上海的值，八达通独立持久化', () async {
+      final store = MemorySettingsStore({
+        SettingsKeys.includeShanghaiOverdraft: 'true',
+      });
+      final controller = SettingsController(
+        store,
+        AppLogger(store: MemoryLogStore()),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      expect(controller.includeShanghaiOverdraft, isTrue);
+      expect(controller.includeOctopusOverdraft, isFalse);
+      await controller.setIncludeOctopusOverdraft(true);
+      await controller.setIncludeShanghaiOverdraft(false);
+
+      final reloaded = SettingsController(
+        store,
+        AppLogger(store: MemoryLogStore()),
+      );
+      addTearDown(reloaded.dispose);
+      await reloaded.initialize();
+      expect(reloaded.includeShanghaiOverdraft, isFalse);
+      expect(reloaded.includeOctopusOverdraft, isTrue);
+    });
+
     test('未保存过设置时默认关闭，初始化不会开启', () async {
       final controller = SettingsController(
         MemorySettingsStore(),

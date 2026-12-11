@@ -11,9 +11,11 @@ final class TransitReadOutcome extends CardReadOutcome {
   const TransitReadOutcome(
     this.card, {
     this.shanghai,
+    this.felica,
     this.applications = const [],
   });
   final ParsedCard card;
+  final FelicaScanResult? felica;
   final ShanghaiTransitUnionResult? shanghai;
 
   /// 本次会话逐应用探测证据（TU/CU/地方钱包等并列）。
@@ -21,7 +23,8 @@ final class TransitReadOutcome extends CardReadOutcome {
 }
 
 final class FelicaReadOutcome extends CardReadOutcome {
-  const FelicaReadOutcome(this.card);
+  const FelicaReadOutcome(this.card, {this.applications = const []});
+  final List<ApplicationEvidence> applications;
   final FelicaScanResult card;
 }
 

@@ -15,6 +15,7 @@ abstract interface class GalleryLiveAdapter {
   Future<void> rename(String name);
   Future<void> setAutoSave(bool value);
   Future<void> setIncludeOverdraft(bool value);
+  Future<void> setIncludeOctopusOverdraft(bool value);
   Future<void> setLogs(bool value);
   Future<void> setHaptic(bool value);
   Future<void> setMonet(bool value);
@@ -31,6 +32,7 @@ enum GalleryPage {
   footprints,
   detail,
   settings,
+  overdraftSettings,
   knowledge,
   qr,
   feedback,
@@ -182,6 +184,7 @@ class GalleryController extends ChangeNotifier {
   bool hasRead = false;
   bool autoSave = false;
   bool includeOverdraft = false;
+  bool includeOctopusOverdraft = false;
   bool monet = true;
   bool logsEnabled = false;
 
@@ -413,6 +416,7 @@ class GalleryController extends ChangeNotifier {
     overlay = null;
     readState = GalleryReadState.unread;
     hasRead = autoSave = includeOverdraft = logsEnabled = docked = false;
+    includeOctopusOverdraft = false;
     monet = true;
     hapticEnabled = true;
     themeMode = ThemeMode.system;
@@ -709,6 +713,25 @@ class GalleryController extends ChangeNotifier {
       return;
     }
     update(() => includeOverdraft = value, '修改上海透支显示');
+  }
+
+  void setIncludeOctopusOverdraft(bool value) {
+    if (live != null) {
+      unawaited(live!.setIncludeOctopusOverdraft(value));
+      return;
+    }
+    update(() => includeOctopusOverdraft = value, '修改八达通透支显示');
+  }
+
+  String balanceFor(GalleryCard card) {
+    if (includeOctopusOverdraft &&
+        card.currency == GalleryCurrency.hkd &&
+        card.applications.contains('octopus')) {
+      final amount = card.octopusInclusiveBalanceMinor;
+      if (amount != null) return GalleryCurrency.hkd.format(amount);
+      if (!card.unknownBalance) return '含透支额度余额未读取';
+    }
+    return card.balance(includeOverdraft);
   }
 
   void setLogs(bool value) {

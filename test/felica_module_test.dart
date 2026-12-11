@@ -309,7 +309,7 @@ void main() {
     expect(record.rawHex, isNotEmpty);
   });
 
-  test('八达通：只识别卡型，不读取未知服务、不显示 0 余额', () async {
+  test('八达通：余额读取无响应时保留卡型和失败状态', () async {
     final context = FelicaCardContext(
       idm: '012E3A4B5C6D7E8F',
       idmBytes: _idm,
@@ -319,7 +319,7 @@ void main() {
     const adapter = OctopusAdapter();
     expect(await adapter.matches(context), isTrue);
     final result = await adapter.read(context);
-    expect(result.state, FelicaReadState.unsupported);
+    expect(result.state, FelicaReadState.tagLost);
     expect(result.wallets.single.balanceMinorUnits, isNull);
     expect(result.wallets.single.balanceText, isNull);
   });
@@ -472,7 +472,7 @@ void main() {
     expect(result.wallets, hasLength(1));
     expect(result.wallets.single.kind, FelicaWalletKind.octopusHkd);
     expect(result.wallets.single.currency, 'HKD');
-    expect(result.wallets.single.readState, FelicaWalletReadState.unsupported);
+    expect(result.wallets.single.readState, FelicaWalletReadState.failed);
     expect(result.wallets.single.balanceText, isNull);
     expect(result.crossBorder, isNull);
     expect(result.transitCapability, isNull);
@@ -527,12 +527,10 @@ void main() {
     ]);
 
     expect(result.wallets.map((w) => w.currency), ['HKD', 'CNY']);
-    expect(
-      result.wallets.every(
-        (w) => w.readState == FelicaWalletReadState.unsupported,
-      ),
-      isTrue,
-    );
+    expect(result.wallets.map((w) => w.readState), [
+      FelicaWalletReadState.failed,
+      FelicaWalletReadState.unsupported,
+    ]);
     expect(result.wallets.every((w) => w.balanceText == null), isTrue);
     expect(result.crossBorder, isNull);
     expect(result.transitCapability, contains('岭南通'));

@@ -3,7 +3,6 @@ library;
 import 'cards/card_adapter_registry.dart';
 import 'cards/felica_card_adapter.dart';
 import 'cards/felica_card_profiles.dart';
-import 'cards/octopus_adapter.dart';
 import '../octopus/octopus_balance_reader.dart';
 import 'models/felica_models.dart';
 import 'felica_failure_mapping.dart';
@@ -42,9 +41,14 @@ class FelicaReader {
     try {
       onStage?.call('FeliCa 协议探测');
       onProgress?.call(5);
-      var polling = await protocol.polling(
-        systemCode: preferredSystemCode ?? FelicaCommand.systemCodeWildcard,
-      );
+      final octopusSelected =
+          preferredSystemCode == FelicaKnownSystemCodes.octopus;
+      var polling = octopusSelected
+          ? await OctopusBalanceReader.poll(protocol)
+          : await protocol.polling(
+              systemCode:
+                  preferredSystemCode ?? FelicaCommand.systemCodeWildcard,
+            );
       idmHex = polling.idmHex;
       onProgress?.call(20);
 
@@ -52,7 +56,9 @@ class FelicaReader {
       // would time out before an adapter can read these cards. Sony assigns IC
       // types F0/F1 and system 88B4; neither alone confirms an AIC product.
       var liteSelected = preferredSystemCode == FelicaKnownSystemCodes.lite;
-      if (!liteSelected && (polling.pmm[1] == 0xF0 || polling.pmm[1] == 0xF1)) {
+      if (!octopusSelected &&
+          !liteSelected &&
+          (polling.pmm[1] == 0xF0 || polling.pmm[1] == 0xF1)) {
         polling = await protocol.polling(
           systemCode: FelicaKnownSystemCodes.lite,
         );
@@ -94,6 +100,14 @@ class FelicaReader {
           );
         }
       }
+      if (octopusSelected &&
+          !systemCodes.contains(FelicaKnownSystemCodes.octopus)) {
+        throw const FelicaProtocolException(
+          'Request System Code',
+          '卡片未列出八达通系统 8008。',
+          reason: FelicaFailureReason.mismatchedRequest,
+        );
+      }
       if (systemCodes.isEmpty) {
         systemCodes = [preferredSystemCode ?? FelicaCommand.systemCodeWildcard];
       }
@@ -119,6 +133,7 @@ class FelicaReader {
       var context = FelicaCardContext(
         idm: idmHex,
         idmBytes: polling.idm,
+        pmm: polling.pmm,
         systemCodes: systemCodes,
         protocol: protocol,
         serviceProbes: {},
@@ -134,6 +149,7 @@ class FelicaReader {
         context = FelicaCardContext(
           idm: idmHex,
           idmBytes: polling.idm,
+          pmm: polling.pmm,
           systemCodes: systemCodes,
           protocol: protocol,
           serviceProbes: {},
@@ -191,23 +207,20 @@ class FelicaReader {
           'FeliCa 系统 ${code.toRadixString(16).padLeft(4, '0').toUpperCase()}',
         );
         final octopus = code == FelicaKnownSystemCodes.octopus;
-        final polling = await protocol.polling(
-          systemCode: code,
-          requestCode: octopus ? OctopusBalanceReader.pollingFrame[4] : 0,
-          timeSlot: octopus ? OctopusBalanceReader.pollingFrame[5] : 0,
-        );
+        final polling = octopus
+            ? await OctopusBalanceReader.poll(protocol)
+            : await protocol.polling(systemCode: code);
         selectedIdm = polling.idmHex;
         final context = FelicaCardContext(
           idm: selectedIdm,
           idmBytes: polling.idm,
+          pmm: polling.pmm,
           systemCodes: [code],
           protocol: protocol,
           serviceProbes: {},
         );
         final adapter = await _registry.select(context);
-        result = octopus && adapter is OctopusAdapter
-            ? await adapter.read(context, readSelectedBalance: true)
-            : await adapter.read(context);
+        result = await adapter.read(context);
       } on FelicaProtocolException catch (error) {
         result = _failure(
           error.readState,

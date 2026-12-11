@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../../protocols/octopus/octopus_balance.dart';
+import '../../../protocols/octopus/octopus_balance_reader.dart';
 import '../../../protocols/transit/local/cards/macau_pass_card.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../data/app_database.dart';
@@ -153,3 +155,115 @@ bool isOctopusArchiveCard(SavedCard card) {
 }
 
 const unknownHistoricalOctopusBalance = '港币余额未读取（历史金额口径待核验）';
+
+/// Prefer the FeliCa observation from this read, including a partial read
+/// with an unknown issue type. Fall back only to the source of a retained balance.
+OctopusPurseValue? _archivedOctopusPurse(
+  SavedCard card,
+  CardSessionSnapshot? latest,
+) {
+  final standalone = card.cardType == CardTypes.octopus;
+  if (!standalone && !isOctopusArchiveCard(card)) return null;
+  if (standalone && latest?.extensions['octopusPurse'] == null) {
+    final block = _legacyOctopusBlock(card, latest);
+    if (block != null) return block;
+  }
+  final snapshot = latest?.extensions['octopusPurse'] != null
+      ? latest
+      : retainedBalanceSnapshot(card, latest);
+  final entry = snapshot?.extensions['octopusPurse'];
+  if (entry is! Map) {
+    return standalone ? _legacyOctopusBlock(card, snapshot) : null;
+  }
+  final idm = entry['idm'];
+  if (standalone &&
+      card.cardFingerprint.toUpperCase() !=
+          'felica:octopus:idm:$idm'.toUpperCase()) {
+    return null;
+  }
+  if (entry['version'] == null && entry.containsKey('format')) {
+    final purse = _capturedOctopusRaw(entry);
+    if (purse == null) return null;
+    return standalone ? purse : purse.withIssueType(OctopusIssueType.sold);
+  }
+  return capturedOctopusPurse(snapshot);
+}
+
+/// Older single-system captures may contain the read block without a
+/// normalized purse. Only a complete block belonging to this card is usable.
+OctopusPurseValue? _legacyOctopusBlock(
+  SavedCard card,
+  CardSessionSnapshot? snapshot,
+) {
+  final systems = snapshot?.extensions['felicaSystems'];
+  final system = systems is Map ? systems['8008'] : null;
+  if (system is! Map || system['idm'] is! String) return null;
+  final idm = (system['idm'] as String).replaceAll(' ', '').toUpperCase();
+  if (!OctopusBalanceReader.isValidIdm(idm) ||
+      card.cardFingerprint.toUpperCase() != 'FELICA:OCTOPUS:IDM:$idm') {
+    return null;
+  }
+  final blocks = system['rawBlocks'];
+  if (blocks is! List) return null;
+  final block = blocks
+      .whereType<Map>()
+      .where((b) => b['label'] == '0117 / 0' && b['error'] == null)
+      .singleOrNull;
+  final bytes = block?['bytes'];
+  if (bytes is! List ||
+      bytes.length != OctopusBalanceReader.blockSize ||
+      !bytes.every((b) => b is int && b >= 0 && b <= 255)) {
+    return null;
+  }
+  return OctopusBalanceReader.decodeBalanceBlock(bytes.cast<int>());
+}
+
+OctopusPurseValue? _capturedOctopusRaw(Map entry) {
+  final raw = entry['raw'];
+  final idm = entry['idm'];
+  if (raw is! int ||
+      raw < 0 ||
+      raw > 0xFFFFFFFF ||
+      idm is! String ||
+      !OctopusBalanceReader.isValidIdm(idm)) {
+    return null;
+  }
+  return OctopusPurseValue(raw);
+}
+
+/// A v2 capture records the issue class alongside its IDm and raw purse.
+OctopusPurseValue? capturedOctopusPurse(CardSessionSnapshot? snapshot) {
+  final entry = snapshot?.extensions['octopusPurse'];
+  if (entry is! Map || entry['version'] != 2) return null;
+  final purse = _capturedOctopusRaw(entry);
+  if (purse == null) return null;
+  final type = OctopusIssueType.values
+      .where((type) => type.name == entry['issueType'])
+      .singleOrNull;
+  if (type == null) return null;
+  final classified = purse.withIssueType(type);
+  return entry['amountMinor'] == classified.balanceMinor &&
+          entry['reserveMinor'] == classified.reserveMinor
+      ? classified
+      : null;
+}
+
+int? archivedOctopusInclusiveBalanceMinor(
+  SavedCard card,
+  CardSessionSnapshot? latest,
+) => _archivedOctopusPurse(card, latest)?.includingReserveMinor;
+
+String? archivedOctopusNetBalanceText(
+  SavedCard card,
+  CardSessionSnapshot? latest,
+) {
+  final purse = _archivedOctopusPurse(card, latest);
+  if (purse == null) return null;
+  final net = purse.balanceMinor;
+  return net == null
+      ? '港币净余额未知（额度未确认）'
+      : const ArchiveContext(
+          currencyCode: 'HKD',
+          minorUnitDigits: 2,
+        ).formatAmount(net).replaceFirst('HK\$ ', 'HK\$');
+}

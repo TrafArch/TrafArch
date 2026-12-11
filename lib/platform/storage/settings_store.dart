@@ -23,6 +23,9 @@ abstract final class SettingsKeys {
   /// 开启显示包含固定 8 元可透支额度的余额，关闭时从余额中扣除该额度。
   static const includeShanghaiOverdraft = 'include_shanghai_overdraft';
 
+  /// 八达通余额是否包含可透支额度。缺省显示扣除额度后的余额。
+  static const includeOctopusOverdraft = 'include_octopus_overdraft';
+
   /// 「莫奈取色（动态取色）」开关（'true' / 'false'；缺省视为开启）。
   /// 开启后主题色跟随系统壁纸取色（Android 12+ Dynamic Color）；
   /// 关闭时使用应用内置固定主题色。

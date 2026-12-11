@@ -52,12 +52,15 @@ extension SavedCardDisplayName on SavedCard {
         retainedBalanceSnapshot(this, sessionSnapshot),
       );
     }
-    final interpretation = capturedBalanceInterpretation(this, sessionSnapshot);
+    final snapshot = sessionSnapshot;
+    final net = archivedOctopusNetBalanceText(this, snapshot);
+    if (net != null) return net;
+    final interpretation = capturedBalanceInterpretation(this, snapshot);
     if (interpretation != null) return interpretation.accountBalanceText;
     if (isOctopusArchiveCard(this)) return unknownHistoricalOctopusBalance;
     final fen = balanceFen;
     if (fen == null) return null;
-    final source = retainedBalanceSnapshot(this, sessionSnapshot);
+    final source = retainedBalanceSnapshot(this, snapshot);
     return (source?.context.minorUnitDigits != null
             ? source!.context
             : ArchiveContext(currencyCode: currencyCode, minorUnitDigits: 2))

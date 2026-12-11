@@ -10,7 +10,10 @@ Iterable<Map<String, Object?>> captureParserRecords(
   CardReadOutcome outcome,
 ) sync* {
   switch (outcome) {
-    case TransitReadOutcome(:final card, :final applications):
+    case TransitReadOutcome(:final card, :final applications, :final felica):
+      if (felica != null) {
+        yield* captureParserRecords(FelicaReadOutcome(felica));
+      }
       final parser = card.parserId;
       yield _record(parser, 'identity', {
         'parserName': card.parserName,

@@ -17,6 +17,7 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
     private val sessions = NfcSessionController(activity)
     private val channel = MethodChannel(messenger, "transit_card_analyzer/nfc")
     private val octopusChannel = MethodChannel(messenger, "transit_card_analyzer/octopus_nfc")
+    private val probeChannel = MethodChannel(messenger, "transit_card_analyzer/nfc_probe")
     private val statusChannel = EventChannel(messenger, "transit_card_analyzer/nfc_status")
     private val status = NfcAdapterStatusStream(sessions::adapterEnabled, sessions::onAdapterPowerChanged)
     private var disposed = false
@@ -31,6 +32,18 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
     init {
         bind(channel, felicaOnly = false)
         bind(octopusChannel, felicaOnly = true)
+        probeChannel.setMethodCallHandler { call, rawResult ->
+            val result = OnceResult(rawResult)
+            val args = call.arguments as? Map<*, *>
+            val id = args?.get("sessionId") as? String
+            val radio = args?.get("radio") as? String
+            when {
+                call.method != "scanOnce" -> result.notImplemented()
+                id.isNullOrBlank() || radio !in setOf("nfcF", "isoDep") ->
+                    result.error("BAD_ARGUMENT", "无效的 NFC 探测参数", null)
+                else -> sessions.start(id, result, felicaOnly = radio == "nfcF", probe = true)
+            }
+        }
         // This filter contains only Android's protected NFC system broadcast.
         activity.registerReceiver(powerReceiver, IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED))
         statusChannel.setStreamHandler(status)
@@ -101,6 +114,7 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
         statusChannel.setStreamHandler(null)
         channel.setMethodCallHandler(null)
         octopusChannel.setMethodCallHandler(null)
+        probeChannel.setMethodCallHandler(null)
         sessions.dispose()
     }
 }

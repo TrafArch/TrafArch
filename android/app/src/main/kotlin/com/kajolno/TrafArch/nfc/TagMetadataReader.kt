@@ -12,7 +12,7 @@ import java.util.Locale
 
 /** Metadata and the existing best-effort probes, called only by the session I/O worker. */
 internal class TagMetadataReader {
-    fun read(tag: Tag, access: SessionTagAccess): TagDiscovery {
+    fun read(tag: Tag, access: SessionTagAccess, preferFelica: Boolean = false): TagDiscovery {
         access.checkActive()
         val issues = mutableListOf<Map<String, String?>>()
         val uid = tag.id?.toHex() ?: ""
@@ -125,7 +125,7 @@ internal class TagMetadataReader {
             issue(issues, "ISO-DEP metadata", e)
             null
         }
-        if (isoDep != null) {
+        if (isoDep != null && !preferFelica) {
             // Activation data is cached by Android at discovery time. Read it
             // before connect so a later I/O failure cannot erase the evidence.
             try {

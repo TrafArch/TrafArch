@@ -21,7 +21,7 @@
 `CardProviderResolver` 分别查表，明确提取但未收录的备案码显示为「未知（备案码）」，
 数据缺失或布局未识别时显示「未提供」。重复备案码列出所有匹配机构。专家的「信息获取」使用统一的展开卡、字段行、间距和主题颜色。
 
-扫码使用 `QrReadContent`、`QrAcquisition` 与 `QrController`。`AppDependencies.runQrAcquisition` 先等待普通及八达通 NFC 会话关闭，并独占相机／相册获取；离开路由或内存恢复使在途结果失效。2.x 知识库以当前 `KnowledgeBase.packagePaths` 启动后台只读索引；已校验包的实例变更后废弃旧索引，独立预览加载器不参与实卡路径。2.x 的主要页、档案详情、扫码和设置映射为现有恢复路由；恢复只展示冻结读卡证据，不重查参考库或自动归档。诊断由既有 `DiagnosticsController` 写本机文件，反馈只打开用户主动选择的外部链接。
+扫码使用 `QrReadContent`、`QrAcquisition` 与 `QrController`。`AppDependencies.runQrAcquisition` 先等待读卡 NFC 会话关闭，并独占相机／相册获取；离开路由或内存恢复使在途结果失效。2.x 知识库以当前 `KnowledgeBase.packagePaths` 启动后台只读索引；已校验包的实例变更后废弃旧索引，独立预览加载器不参与实卡路径。2.x 的主要页、档案详情、扫码和设置映射为现有恢复路由；恢复只展示冻结读卡证据，不重查参考库或自动归档。诊断由既有 `DiagnosticsController` 写本机文件，反馈只打开用户主动选择的外部链接。
 
 `InternalPreviewApp` 承载样例模式：`GalleryApp` → `GalleryController` / `GalleryQrController` → 合成 fixtures，不连接真实读卡或档案。以下样例、模拟场景和设计回归说明只适用于该宿主的测试路径，不适用于 `lib/main_gallery.dart` 的实卡构建。
 
@@ -49,21 +49,15 @@ Android 版本码直接使用 pubspec 的构建号，`force-version-code-ignorin
 
 ## 八达通本地余额读取
 
-`FelicaReader` 探测多个系统时，在选中 `8008` 的步骤内读取八达通钱包。单系统识别及八达通全国通的 TU 入口沿用 `OctopusBalanceController`、纯 Dart `OctopusBalanceReader` 与专用 `OctopusNfcChannel`。后一条路径在普通 NFC 连接关闭后启动，关闭失败时保留基础信息并阻止后续会话。
+逐应用探测将八达通 FeliCa 排在交通联合前。NFC-F 通过 Polling 选择系统 `8008`（请求系统码），以该系统返回的 IDm 执行 Request System Code，再用 Read Without Encryption 读取服务 `0117` 的块 0。普通八达通只需 NFC-F。全国通同次读取保存两种应用的独立证据，香港账户使用 HKD，TU 交易及 TU 侧读到的金额使用 CNY。
 
-钱包读取使用 Polling 选择 `8008`，通过 Read Without Encryption 读取服务 `0117` 的块 0。两个入口都从 16 字节块的前四字节按无符号大端读取原始值。NFC 会话关闭后，读卡页让用户按卡面括号前的数字位数确认格式。8 位用 `(raw − 350) × 10`，9 位用 `(raw − 500) × 10`，结果均为整数港仙。取消选择时保留未确认状态。
+Android 优先发现 NFC-F。若系统先交付已连接的 NFC-A，则先保存这个接口的读取结果，再在同次读取内探测 NFC-F。两次无线发现的标识来自不同制式；组合全国通结果需要两侧产品证据相符，并重新发现起始接口核对其 UID。单侧成功的读数可独立保留。跨制式核对以一次只贴一张卡为前提；两张相同产品同时在场时，公开字段不足以唯一对应两侧卡号。
 
-用户确认的格式随本次手动或自动保存的卡片快照记录，并与八达通系统的 IDm 绑定。下一次读取同一张已保存的卡时，读卡页预选上次保存的格式，仍由用户确认。全国通的 TU 原始 `balanceFen` 与 CNY 币种独立保留。
+16 字节余额块的前四字节为大端无符号数，单位为 0.1 港元，包含可透支额度。原始整数乘 10 得含额度港仙数，减去已识别产品的额度后得净余额，允许为零或负数。卡面号位数不参与计算。系统号、IDm 厂商部分与 PMm 芯片型号的组合用于匹配已有实卡样本；芯片型号本身不编码租售属性。匹配不到卡类时保留含额度的金额，净余额及额度显示未确认。[Sony FeliCa 技术资料](https://www.sony.co.jp/en/Products/felica/business/tech-support/) · [实卡样本表](https://github.com/ry4000/ptdex#felicity-cards-felica)
 
-余额结果包含原始值、当前 NFC-F IDm 及读取时间，确认后还带有所选格式及 HKD 最小货币单位金额。新普通扫描清除上次选择。停止、切页、下一次扫描、销毁和内存恢复会作废在途请求。控制器在物理关闭后才发布读取结果，组合层在显示格式选择前和返回后核对当前读取。
+全国通实体卡为销售版，额度 HK$35。租用卡以 2017-10-01 为官方发行日期分界，此前 HK$35，当日起 HK$50。对已匹配为租用版但发行日期未知的卡，现按开发组指定的临时口径取 HK$50，等待后续讨论。这个数是按卡类推定的额度。[八达通种类](https://www.octopus.com.hk/en/consumer/customer-service/faq/get-your-octopus/octopus-types.html) · [全国通说明](https://www.octopus.com.hk/en/consumer/customer-service/faq/get-your-octopus/china-t-union.html)
 
-已有明确 `0x8008` NFC-F IDm 时，通过 `expectedCardIdm` 核对第二阶段，协议同时校验每个应答的 IDm。只有 TU 结果时，没有已验证的 TU 卡号与 NFC-F IDm 映射；此时组合显示依赖用户按提示保持同一张卡连续读取，不能宣称已完成跨接口身份验证。不会根据卡号格式猜测映射，也不会把 TU 金额换标签或用汇率倒算港币余额。
-
-余额控制器只允许结构有效的只读 NFC-F 命令：`0x8008` Polling、Request Service、Request Response、Read Without Encryption、Request System Code；禁止认证、写入及未知命令。请求发送前复制并冻结，防止排队期间变更。专用原生通道继续使用同一 sessionId、`frame` 参数、共享物理关闭屏障、500 ms presence-check 与受会话保护的 disable→enable 发现切换；不修改普通扫描或 Suica 读取。原生发现期限 55 秒、Dart 发现兜底 60 秒、余额操作上限 20 秒。
-
-诊断沿用既有本地开关及导出，只记录阶段、命令码、长度、耗时和白名单错误码；不记录余额、IDm、完整帧、异常原文或任何网络输入。日志异常不改变读卡或释放流程。
-
-首页「最近扫描」与行程顶部摘要使用相同 `octopusBalanceText`、`octopusReadNotice`。港币来自本次成功结果，括号内金额来自原始 TU 读取，如 `HK$50.00 (￥42.05)`；港币失败时明确保持未读取，TU 缺失时不补括号或零。行程即使没有记录也保留卡片摘要。所有汇率数值、更新按钮、独立在线面板与联网设置已移除；通用 FeliCa 摘要也不再渲染旧快照的汇率数值。旧档案、快照模型和数据库资产不改写。
+设置中的上海与八达通开关分别控制各自的余额显示。八达通快照保存含额度的原始整数及卡类依据，切换开关不改写快照；旧快照里的卡面号位数不再充当额度依据。TU 侧观察值和交易金额不参与港币净余额计算。
 
 ## 小窗与分屏布局
 

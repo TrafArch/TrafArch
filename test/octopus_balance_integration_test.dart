@@ -1,211 +1,319 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
-import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
-import 'package:transit_card_analyzer/features/settings/application/diagnostic_export.dart';
-import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
-import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
-import 'package:transit_card_analyzer/platform/nfc/octopus_channel.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
-import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 
 import 'support/test_database.dart';
 
-import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('统一读取的余额读取失败仍进入原日志导出且不包含余额卡片数据', () async {
-    final f = _Fixture(
-      execute: (_, _) async {
-        throw const OctopusBalanceException(
-          'raw failure',
-          code: 'invalid_response',
-        );
-      },
-    );
-    await f.app.settings.initialize();
-    await f.app.setLoggingEnabled(true);
-    await f.app.scanOnce();
-    final all = await f.app.diagnostics.sessions();
-    final balance = all
-        .where((s) => s.cardInfo?['cardName'] == '八达通余额读取')
-        .toList();
-    expect(balance, hasLength(1));
-    expect(balance.single.outcome, 'failed');
-    final exported = buildFullDiagnostics(balance, DateTime.utc(2026, 11, 17));
-    expect(exported, contains('invalid_response'));
-    expect(exported, isNot(contains('0102030405060708')));
-    expect(f.app.felicaResult, isNotNull);
+
+  for (final first in NfcProbeRadio.values) {
+    test('全国通从 ${first.name} 进入同一次逐应用读取', () async {
+      final radio = _Radio(first);
+      final app = radio.app();
+      await app.scanOnceForGallery();
+      expect(app.hasCompletedRead, isTrue, reason: app.error);
+      expect(app.currentOctopusResult?.balanceMinor, 0);
+      expect(app.currentOctopusResult?.purseValue.reserveMinor, 3500);
+      expect(app.parsedCard?.info.balanceFen, 4205);
+      expect(app.accountCurrency.code, 'HKD');
+      expect(app.cardCurrency.code, 'CNY');
+      final ids = app.applications
+          .where((a) => a.confirmed)
+          .map((a) => a.appId);
+      expect(ids, containsAllInOrder(['octopus', 'tu']));
+      expect(app.applications.first.observations['跨接口核对'], contains('首个接口'));
+      expect(app.pendingCardSave?.balanceFen, 4205);
+      final snapshot = CardSessionSnapshot.decode(
+        app.pendingCardSave!.sessionDataJson!,
+      )!;
+      expect((snapshot.extensions['octopusPurse'] as Map)['amountMinor'], 0);
+      expect(app.pendingCardSave?.currencyCode, 'CNY');
+      expect(radio.discoveries, [
+        first,
+        first == NfcProbeRadio.nfcF ? NfcProbeRadio.isoDep : NfcProbeRadio.nfcF,
+        first,
+      ]);
+      expect(radio.sessionIds.toSet().length, radio.discoveries.length);
+      expect(radio.activeId, isNull);
+    });
+  }
+
+  test('图 1 安卓元数据 08 80 进入空口 8008，随后读取全国通', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..metadataSystem = '08 80';
+    final app = radio.app();
+    await app.scanOnce();
+    expect(app.currentOctopusResult?.balanceMinor, 0);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(radio.fCommands, [0, 12, 6]);
   });
-  test('新读卡等待旧余额连接关闭并拒绝旧余额迟到结果', () async {
-    final entered = Completer<bool Function()>();
-    final late = Completer<OctopusBalanceResult>();
-    var executions = 0;
-    final f = _Fixture(
-      execute: (idm, cancelled) {
-        if (executions++ == 0) return Future.value(_result(idm));
-        entered.complete(cancelled);
-        return late.future;
-      },
+  test('先读 A 时 FeliCa 原始帧不继承 ISO-DEP AID 或目录', () async {
+    final app = _Radio(NfcProbeRadio.isoDep).app();
+    await app.settings.initialize();
+    await app.setLoggingEnabled(true);
+    await app.scanOnce();
+    final session = (await app.diagnostics.sessions()).single;
+    final frames = session.events.where(
+      (e) => e.type == 'physical_frame' && e.data['transport'] == 'nfc-f',
     );
-    await f.app.scanOnce();
-    expect(f.app.currentOctopusResult?.balanceMinor, 5000);
-    final balance = f.app.readOctopus();
-    final cancelled = await entered.future;
-    f.closeGate = Completer<void>();
-    f.octopusCard = false;
-    final next = f.app.scanOnce();
-    try {
-      await Future<void>.delayed(Duration.zero);
-      expect(cancelled(), isTrue);
-      expect(f.events.where((e) => e == 'plain-scan'), hasLength(1));
-    } finally {
-      f.closeGate!.complete();
-      await next;
-      late.complete(_result('0102030405060708'));
-      await balance;
-    }
-    expect(f.app.isOctopusCard, isFalse);
-    expect(f.app.currentOctopusResult, isNull);
-    expect(f.app.octopus.result, isNull);
+    expect(frames, hasLength(3));
+    expect(
+      frames.every(
+        (e) =>
+            e.data['selectedApplication'] == null &&
+            e.data['selectedDirectory'] == null,
+      ),
+      isTrue,
+    );
   });
-  test('HONOR KILL 取消统一读取的余额读取阶段但保留已读普通结果', () async {
-    final entered = Completer<bool Function()>();
-    final late = Completer<OctopusBalanceResult>();
-    final memory = _RecoveryMemory();
-    final f = _Fixture(
-      memoryPlatform: memory,
-      execute: (_, cancelled) {
-        entered.complete(cancelled);
-        return late.future;
-      },
-    );
-    await f.app.init();
-    final reading = f.app.scanOnce();
-    final cancelled = await entered.future;
-    final close = f.closeGate = Completer<void>();
-    try {
-      expect(await f.app.handleMemoryPressure(true), isTrue);
-      expect(cancelled(), isTrue);
-      expect(RecoveryState.decode(memory.text!).capture, isNotNull);
-    } finally {
-      late.complete(_result('0102030405060708'));
-      close.complete();
-      await reading;
-    }
-    expect(f.app.currentOctopusResult, isNull);
+
+  test('纯 FeliCa 取得图 1 港币余额，A 侧发现失败不丢失', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..failCompanion = true;
+    final app = radio.app();
+    await app.scanOnce();
+    expect(app.currentOctopusResult?.balanceMinor, 0);
+    expect(app.parsedCard, isNull);
+    expect(app.applications.single.appId, 'octopus');
+    expect(app.hasCompletedRead, isTrue);
+  });
+
+  test('普通 ISO-DEP 只连接一次，F 侧不存在也保留原钱包', () async {
+    final radio = _Radio(NfcProbeRadio.isoDep)..failCompanion = true;
+    final app = radio.app();
+    await app.scanOnce();
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.currentOctopusResult, isNull);
+    expect(radio.discoveries, [NfcProbeRadio.isoDep, NfcProbeRadio.nfcF]);
+    expect(app.hasCompletedRead, isTrue);
+  });
+
+  for (final first in NfcProbeRadio.values) {
+    test('${first.name} 身份复核改变时只归档原接口，排除另一张卡', () async {
+      final radio = _Radio(first)..differentOnReturn = true;
+      final app = radio.app();
+      await app.scanOnce();
+      expect(app.hasCompletedRead, isTrue);
+      final fFirst = first == NfcProbeRadio.nfcF;
+      expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
+      expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {
+        fFirst ? 'nfc-f' : 'iso-dep',
+      });
+    });
+  }
+
+  for (final ic in [0x0332, 0x0144, 0x0999]) {
+    test('同一 NFC 场内另一张八达通（IC ${ic.toRadixString(16)}）不绑定全国通', () async {
+      final radio = _Radio(NfcProbeRadio.isoDep)..ic = ic;
+      final app = radio.app();
+      await app.scanOnce();
+      expect(app.hasCompletedRead, isTrue);
+      expect(app.currentOctopusResult, isNull);
+      expect(app.parsedCard?.info.balanceFen, 4205);
+      expect(radio.discoveries, [NfcProbeRadio.isoDep, NfcProbeRadio.nfcF]);
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
+    });
+  }
+  test('二次发现回传其他会话编号时拒绝合并并关闭本次句柄', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..staleDiscovery = true;
+    final app = radio.app();
+    await app.scanOnce();
+    expect(app.hasCompletedRead, isFalse);
+    expect(app.error, isNotNull);
+    expect(app.pendingCardSave, isNull);
+    expect(radio.activeId, isNull);
+  });
+
+  test('定向发现中取消关闭正在使用的物理会话，迟到响应不发布', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..blocked = Completer<void>();
+    final app = radio.app();
+    final reading = app.scanOnce();
+    await radio.entered.future;
+    await app.stop();
+    expect(radio.activeId, isNull);
+    radio.blocked!.complete();
+    await reading;
+    expect(app.currentOctopusResult, isNull);
+    expect(app.pendingCardSave, isNull);
   });
 }
 
-OctopusBalanceResult _result(String idm) => OctopusBalanceResult(
-  balanceMinor: 5000,
-  idmHex: idm,
-  readAt: DateTime.utc(2026, 11, 17),
-);
+class _Radio implements NfcProbeChannel {
+  _Radio(this.first);
 
-class _Fixture implements OctopusNfcChannel, NfcChannel, FelicaChannel {
-  _Fixture({
-    Future<OctopusBalanceResult> Function(String, bool Function())? execute,
-    MemorySettingsStore? settings,
-    MemoryPlatform? memoryPlatform,
-  }) : settings = settings ?? MemorySettingsStore() {
-    final logger = AppLogger(store: MemoryLogStore());
-    app = AppDependencies(
+  final NfcProbeRadio first;
+  final discoveries = <NfcProbeRadio>[];
+  final sessionIds = <String>[];
+  String? activeId;
+  bool differentOnReturn = false;
+  bool staleDiscovery = false;
+  int ic = 0x043b;
+  String metadataSystem = '8008';
+  final fCommands = <int>[];
+  bool failCompanion = false;
+  Completer<void>? blocked;
+  final entered = Completer<void>();
+  bool selected = false;
+  static const idm = [1, 1, 2, 3, 4, 5, 6, 7];
+
+  AppDependencies app() {
+    final app = AppDependencies(
       channel: this,
-      felicaChannel: this,
+      felicaChannel: _F(this),
       database: testDatabase(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
       bundle: MissingTestAssets(),
-      settingsStore: this.settings,
-      logger: logger,
-      memoryPlatform: memoryPlatform,
-      octopusController: OctopusBalanceController(
-        channel: this,
-        diagnostics: logger,
-        execute:
-            ({
-              required transceiveFelica,
-              required isCancelled,
-              expectedCardIdm,
-            }) async {
-              await transceiveFelica([6, 0, 0x80, 8, 1, 0]);
-              if (execute != null) {
-                return execute('0102030405060708', isCancelled);
-              }
-              return _result('0102030405060708');
-            },
-      ),
     );
     addTearDown(app.dispose);
+    return app;
   }
 
-  late final AppDependencies app;
-  final MemorySettingsStore settings;
-  final events = <String>[];
-  Completer<void>? closeGate;
-  bool octopusCard = true;
-
   @override
-  Future<NfcScanResult?> scanSession(String sessionId) async {
-    events.add('octopus-scan');
+  Future<NfcScanResult?> scanSession(String sessionId) =>
+      open(sessionId, first);
+  @override
+  Future<NfcScanResult?> probeSession(String sessionId, NfcProbeRadio radio) =>
+      open(sessionId, radio);
+
+  Future<NfcScanResult?> open(String id, NfcProbeRadio radio) async {
+    expect(activeId, isNull, reason: 'close barrier before every successor');
+    activeId = id;
+    sessionIds.add(id);
+    discoveries.add(radio);
+    if (discoveries.length == 2) {
+      entered.complete();
+      await blocked?.future;
+      if (failCompanion) throw PlatformException(code: 'NFC_SCAN_FAILED');
+    }
+    final f = radio == NfcProbeRadio.nfcF;
     return NfcScanResult(
-      sessionId: sessionId,
-      uid: '01 02 03 04 05 06 07 08',
-      technologies: const ['NfcF'],
-      isoDepConnected: false,
-      felicaConnected: true,
-      timestamp: DateTime.utc(2026, 11, 17),
+      sessionId: staleDiscovery && discoveries.length == 2 ? 'wrong' : id,
+      uid: differentOnReturn && discoveries.length == 3
+          ? 'DEADBEEF'
+          : f
+          ? '0101020304050607'
+          : '12345678',
+      technologies: f ? ['NfcF'] : ['NfcA', 'IsoDep'],
+      isoDepConnected: !f,
+      felicaConnected: f,
+      nfcFSystemCode: f ? metadataSystem : null,
+      timestamp: DateTime.utc(2026, 12, 11),
     );
-  }
-
-  @override
-  Future<List<int>> exchangeSession(String sessionId, List<int> frame) async {
-    expect(frame, [6, 0, 0x80, 8, 1, 0]);
-    return [20, 1, 1, 2, 3, 4, 5, 6, 7, 8, ...List.filled(8, 0), 0x80, 8];
   }
 
   @override
   Future<void> closeSession(String sessionId) async {
-    events.add('octopus-close');
-    await closeGate?.future;
+    if (activeId == sessionId) activeId = null;
   }
 
   @override
-  Future<NfcScanResult?> scanOnce() async {
-    events.add('plain-scan');
-    return NfcScanResult(
-      uid: '0102030405060708',
-      technologies: ['NfcF'],
-      isoDepConnected: false,
-      felicaConnected: octopusCard,
-      nfcFSystemCode: '8008',
-      timestamp: DateTime.utc(2026, 11, 17),
-    );
+  Future<List<int>> exchangeSession(String sessionId, List<int> apdu) async {
+    expect(activeId, sessionId);
+    expect(discoveries.last, NfcProbeRadio.isoDep);
+    const rejected = [0x6a, 0x82];
+    if (apdu[1] == 0xa4) {
+      selected =
+          apdu.length >= 13 &&
+          apdu.skip(5).take(8).join(',') == '160,0,0,6,50,1,1,5';
+      return selected ? [0x90, 0] : rejected;
+    }
+    if (!selected) return rejected;
+    if (apdu[1] == 0xb0 && apdu[2] == 0x95) {
+      return [
+        0,
+        0,
+        0x03,
+        0x44,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0x03,
+        0x10,
+        0x48,
+        0x50,
+        0x00,
+        0x20,
+        0x01,
+        0x23,
+        0x45,
+        0x67,
+        0x20,
+        0x24,
+        1,
+        1,
+        0x20,
+        0x39,
+        1,
+        1,
+        0,
+        0,
+        0x90,
+        0,
+      ];
+    }
+    if (apdu[1] == 0x5c) return [0, 0, 0x10, 0x6d, 0x90, 0];
+    return rejected;
   }
 
   @override
-  Future<void> stopScan() async {
-    events.add('plain-close');
-  }
-
+  Future<NfcScanResult?> scanOnce() => throw UnimplementedError();
   @override
-  Future<List<int>> transceive(List<int> frame) async {
-    const id = [1, 2, 3, 4, 5, 6, 7, 8];
-    if (frame[1] == 0) return [20, 1, ...id, ...List.filled(8, 0), 0x80, 8];
-    if (frame[1] == 0x0c) return [13, 0x0d, ...id, 1, 0x80, 8];
-    throw StateError('Unexpected ordinary command');
-  }
+  Future<void> stopScan() => throw UnimplementedError();
+  @override
+  Future<List<int>> transceive(List<int> _) => throw UnimplementedError();
 }
 
-class _RecoveryMemory extends NoopMemoryPlatform {
-  String? text;
-
+class _F implements SessionFelicaChannel {
+  _F(this.radio);
+  final _Radio radio;
   @override
-  Future<void> writeRecovery(String content) async {
-    text = content;
+  Future<List<int>> transceive(List<int> _) => throw UnimplementedError();
+  @override
+  Future<List<int>> exchangeSession(String id, List<int> frame) async {
+    expect(radio.activeId, id);
+    expect(radio.discoveries.last, NfcProbeRadio.nfcF);
+    radio.fCommands.add(frame[1]);
+    if (frame[1] == 0 && frame.join(',') != '6,0,128,8,1,0') {
+      throw PlatformException(code: 'TRANSCEIVE_FAILED');
+    }
+    return switch (frame[1]) {
+      0 => [
+        20,
+        1,
+        ..._Radio.idm,
+        radio.ic >> 8,
+        radio.ic & 0xff,
+        ...List.filled(6, 0),
+        0x80,
+        8,
+      ],
+      12 => [13, 13, ..._Radio.idm, 1, 0x80, 8],
+      6 => [
+        29,
+        7,
+        ..._Radio.idm,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0x5e,
+        ...List.filled(12, 0),
+      ],
+      _ => throw StateError('Unexpected FeliCa command'),
+    };
   }
 }

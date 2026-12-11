@@ -29,7 +29,9 @@ Map<String, Object?> captureCardInfo(
       ],
     'identificationState': 'parser',
   },
-  FelicaReadOutcome(:final card) => {
+  FelicaReadOutcome(:final card, :final applications) => {
+    if (includeApplications && applications.isNotEmpty)
+      'applications': [for (final app in applications) app.toJson()],
     'cardNumber': null,
     'idm': card.idm,
     if (card.amusementIc case final data?) ...{

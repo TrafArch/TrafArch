@@ -1,11 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:drift/drift.dart' show Value, Variable;
 
 import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/multiapp/local_application_capture.dart';
-import '../../../protocols/octopus/octopus_balance.dart';
+import '../../../protocols/felica/models/felica_capture.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../../../shared/domain/archive_conflict_policy.dart';
@@ -126,7 +125,20 @@ class ArchiveController extends OwnedNotifier {
         notifyListeners();
         return;
       }
-      final balance = view.balanceInterpretation;
+      final octopus = view.octopusBalance;
+      final balance =
+          octopus?.balanceMinor != null &&
+              view.balanceInterpretation?.isOctopusTunion == true
+          ? BalanceInterpretation.fromParsedCard(
+              parsed,
+              metadataCurrency: view.accountCurrency.code,
+              verifiedAccountBalance: VerifiedAccountBalance(
+                amountMinor: octopus!.balanceMinor!,
+                currency: 'HKD',
+                evidenceSource: 'felica:8008:0117:0:${octopus.idmHex}',
+              ),
+            )
+          : view.balanceInterpretation;
       final separateObservation =
           CardParserIds.isTUnionFamily(parsed.parserId) &&
           balance?.semantics != BalanceSemantics.direct;
@@ -233,6 +245,9 @@ class ArchiveController extends OwnedNotifier {
         context: context,
         extensions: {
           'captureAttemptId': attemptId,
+          if (octopus != null) 'octopusPurse': captureOctopusPurse(octopus),
+          if (view.felicaResult case final system?)
+            'felicaSystems': captureFelicaSystems(system),
           if (parsed.expiryDate case final date?) ...{
             'cardExpiryDate': date.toIso8601String().split('T').first,
             'capturedAt': readAt.toUtc().toIso8601String(),
@@ -556,144 +571,6 @@ class ArchiveController extends OwnedNotifier {
     }
   }
 
-  bool stageOctopusBalance({
-    required String pendingSaveId,
-    required OctopusBalanceResult result,
-    required OctopusCardNumberFormat format,
-  }) {
-    final item = pending;
-    final purse = result.purseValue;
-    if (disposed ||
-        item == null ||
-        item.pendingSaveId != pendingSaveId ||
-        purse == null) {
-      return false;
-    }
-    final verified = VerifiedAccountBalance(
-      amountMinor: purse.minorFor(format),
-      currency: 'HKD',
-      evidenceSource:
-          'octopus.nfc-f:${result.idmHex}:${result.readAt.toUtc().toIso8601String()}',
-    );
-    final updated = withOctopusPurse(
-      item,
-      result,
-      format,
-      verifiedTuPayload: _withVerifiedAccountBalance(
-        item.sessionDataJson,
-        verified,
-      ),
-    );
-    if (updated == null) return false;
-    pending = updated;
-    notifyListeners();
-    return true;
-  }
-
-  Future<OctopusCardNumberFormat?> savedOctopusFormat(String idmHex) async {
-    try {
-      return await readSavedOctopusFormat(repository, idmHex);
-    } catch (e) {
-      log('八达通卡号格式读取失败：$e');
-      return null;
-    }
-  }
-
-  /// Add the locally read HKD wallet balance to this read's archive snapshot.
-  ///
-  /// The TU scalar stays in [SavedCards.balanceFen] as the original CNY
-  /// observation. The independent NFC-F reading is stored as a
-  /// [VerifiedAccountBalance] inside the captured balance interpretation, which
-  /// is what archive history uses to show the account balance. Only the current
-  /// read is updated: a card saved by this attempt is matched by `lastReadAt`,
-  /// and a still-pending save carries the same evidence when the user confirms.
-  Future<void> attachVerifiedAccountBalance({
-    required String fingerprint,
-    required DateTime readAt,
-    required int balanceMinor,
-    required String evidenceSource,
-    bool persistSaved = true,
-  }) async {
-    if (disposed || fingerprint != this.fingerprint) return;
-    final verified = VerifiedAccountBalance(
-      amountMinor: balanceMinor,
-      currency: 'HKD',
-      evidenceSource: evidenceSource,
-    );
-    final item = pending;
-    if (item != null && item.fingerprint == fingerprint) {
-      final updated = _withVerifiedAccountBalance(
-        item.sessionDataJson,
-        verified,
-      );
-      if (updated != null && updated != item.sessionDataJson) {
-        pending = PendingCardSave(
-          pendingSaveId: item.pendingSaveId,
-          readAt: item.readAt,
-          fingerprint: item.fingerprint,
-          identity: item.identity,
-          cardNumber: item.cardNumber,
-          balanceFen: item.balanceFen,
-          currencyCode: item.currencyCode,
-          transactionCount: item.transactionCount,
-          sessionDataJson: updated,
-        );
-        notifyListeners();
-      }
-    }
-    if (!persistSaved) return;
-    try {
-      final saved = await (repository.db.select(
-        repository.db.savedCards,
-      )..where((t) => t.cardFingerprint.equals(fingerprint))).getSingleOrNull();
-      if (saved == null || saved.lastReadAt != readAt.millisecondsSinceEpoch) {
-        return;
-      }
-      final updated = _withVerifiedAccountBalance(
-        saved.sessionDataJson,
-        verified,
-      );
-      if (updated == null || updated == saved.sessionDataJson) return;
-      await (repository.db.update(repository.db.savedCards)
-            ..where((t) => t.id.equals(saved.id)))
-          .write(SavedCardsCompanion(sessionDataJson: Value(updated)));
-      await repository.refreshDocument(saved.id);
-      if (!disposed) notifyListeners();
-    } catch (e) {
-      log('八达通余额写入档案失败：$e');
-    }
-  }
-
-  String? _withVerifiedAccountBalance(
-    String? payload,
-    VerifiedAccountBalance verified,
-  ) {
-    if (payload == null) return null;
-    final decoded = CardSessionSnapshot.decodeResult(payload);
-    if (decoded.formatVersion != 3 ||
-        decoded.status != SnapshotDecodeStatus.supported) {
-      return null;
-    }
-    final root = jsonDecode(payload);
-    if (root is! Map<String, dynamic>) return null;
-    final context = root['context'];
-    if (context is! Map<String, dynamic>) return null;
-    final raw = context['balanceInterpretation'];
-    if (raw is! Map<String, dynamic>) return null;
-    final interpretation = Map<String, dynamic>.of(raw)
-      ..['verifiedAccountBalance'] = verified.toJson()
-      ..['accountCurrency'] = 'HKD'
-      ..['accountBalanceMinor'] = verified.amountMinor;
-    final resolved = BalanceInterpretation.fromJson(interpretation);
-    if (!resolved.isOctopusTunion ||
-        resolved.accountBalanceMinor != verified.amountMinor) {
-      return null;
-    }
-    context['balanceInterpretation'] = interpretation;
-    root['context'] = context;
-    return jsonEncode(root);
-  }
-
   Future<bool> cardExists(String fingerprint) async {
     try {
       final match = await repository.db
@@ -774,7 +651,8 @@ class ArchiveController extends OwnedNotifier {
       final balanceObservedAt = time?.read<int>('observed_at');
       // Ordinary balance resolution excludes imported summaries. When selecting
       // by attempt, a matching displaced import also makes that link ambiguous.
-      final matchAttempt = item.balanceFen != null &&
+      final matchAttempt =
+          item.balanceFen != null &&
           readAt != null &&
           balanceObservedAt == readAt;
       final history = ArchiveHistory.project(

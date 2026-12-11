@@ -108,7 +108,7 @@ void main() {
     for (final item in [
       '读卡与数据',
       '读取后自动保存',
-      '上海交通卡可透支余额',
+      '余额与透支额度',
       '知识库',
       '数据与备份',
       '导出卡片记录',
@@ -144,6 +144,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(links, ['https://beian.miit.gov.cn/']);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('分别切换上海和八达通的额度显示，返回保留所选状态', (tester) async {
+    await mount(tester);
+    expect(find.text('上海交通卡可透支余额'), findsNothing);
+    await openSettingsRow(tester, '余额与透支额度');
+    final shanghai = find.widgetWithText(SwitchListTile, '上海交通卡可透支余额');
+    final octopus = find.widgetWithText(SwitchListTile, '八达通可透支余额');
+    await tester.tap(octopus);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(shanghai).value, isFalse);
+    expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await openSettingsRow(tester, '余额与透支额度');
+    expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
+    await tester.tap(shanghai);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(octopus).value, isTrue);
   });
 
   testWidgets('data and backup rows export and preview imported files', (
