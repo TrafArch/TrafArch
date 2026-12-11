@@ -211,6 +211,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       _preparingLedger;
   bool get closing => _closing;
 
+  _ReadPromptStage promptStage = _ReadPromptStage.waiting;
+
   /// Reader percentage (0–100) of the attempt in flight, or null while the tag
   /// is still being discovered. A progress-only notification ends in
   /// [notifyListeners] without touching the projection: [_appChanged] rebuilds
@@ -500,6 +502,14 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   /// controller directly (dismissing an overlay) without changing live data.
   void _syncController({bool publish = false}) {
     if (_disposed) return;
+    // A failed or cancelled attempt keeps its last caption while fading out.
+    promptStage = switch (app.scan.phase) {
+      ScanPhase.waiting => _ReadPromptStage.waiting,
+      ScanPhase.reading => _ReadPromptStage.reading,
+      ScanPhase.processing => _ReadPromptStage.processing,
+      _ when _hasCompletedCurrentRead => _ReadPromptStage.processing,
+      _ => promptStage,
+    };
     final live = _buildCurrent();
     // The data projection (cards, trips, ledgers, raw evidence and face
     // restore) is expensive and only changes with the read, the archive or the
@@ -1242,6 +1252,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       return;
     }
     final attempt = _attempt = Object();
+    promptStage = _ReadPromptStage.waiting;
     _ledgerInput = null;
     _readLedger = null;
     _attemptStartedWith = _readStamp(app);

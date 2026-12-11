@@ -56,7 +56,7 @@ The parent must use IDs for all new transports and cleanup paths.
 
 ### Application probe discovery
 
-The ordinary scan first enables NFC-F reader mode. After 450 ms without a claimed F tag it enables the full reader mode. A card first discovered on ISO-DEP is read on that connection before the optional F probe, preserving the original application results. When NFC-F is available first, the Octopus application reads its purse before the transit applications.
+The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. Active discovery allows Android's normal tag feedback. The first connected interface determines where the application probes start. An ISO-DEP card is read on its live connection before the optional NFC-F probe. When NFC-F is available first, the Octopus application can read its purse before the transit applications.
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
 
@@ -79,13 +79,11 @@ session. An ID-scoped stop joins retirement for that ID, even after a later
 scan has been accepted. The application probe coordinator checks card association. The scan controller owns session release. The controller skips raw frame logging for its
 NFC-F-only sessions.
 
-`NfcDiscoveryLifecycle` starts dedicated NFC-F discovery with a guarded
-`disableReaderMode` → `enableReaderMode` sequence. It checks active-session,
-foreground and stopped state before disabling and again before enabling. This
-reset also applies to radio-specific discovery. Full reader mode and the shared
-physical-close barrier retain their ordinary behavior. A callback without
-`android.nfc.tech.NfcF` is ignored before claiming `DISCOVERING`, so an incompatible
-old tag cannot consume the dedicated session's one discovery response.
+`NfcDiscoveryLifecycle` starts each discovery with a guarded `disableReaderMode` →
+`enableReaderMode` sequence. It checks active-session, foreground and stopped
+state before disabling and again before enabling. An NFC-F-only session requires
+`android.nfc.tech.NfcF` in the callback before claiming `DISCOVERING`. The
+ISO-DEP-specific probe likewise requires `android.nfc.tech.IsoDep`.
 
 The dedicated session has a **55-second native discovery deadline**, starting
 when the session is registered. Its callback acts only on that same active,

@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.kajolno.TrafArch.BuildConfig
+import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.FELICA_READER_FLAGS
+import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.ISO_DEP_READER_FLAGS
+import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.READER_FLAGS
 import com.kajolno.TrafArch.platform.OnceResult
 import java.io.IOException
 
@@ -20,7 +23,7 @@ import java.io.IOException
 internal class NfcSessionController(private val activity: Activity) {
     private enum class State { WAITING, DISCOVERING, CONNECTED, METADATA_ONLY, CLOSED }
 
-    private class Session(val id: String, val discovery: OnceResult, var readerFlags: Int) {
+    private class Session(val id: String, val discovery: OnceResult, val readerFlags: Int) {
         val gate = Any()
         @Volatile var stopped = false
         var state = State.WAITING // Main looper only.
@@ -81,19 +84,9 @@ internal class NfcSessionController(private val activity: Activity) {
             return
         }
         active?.let { retire(it) }
-        val readerFlags = if (probe && !felicaOnly) ISO_DEP_READER_FLAGS else FELICA_READER_FLAGS
+        val readerFlags = NfcDiscoveryLifecycle.readerFlags(felicaOnly, probe)
         val session = Session(id, result, readerFlags)
         active = session
-        if (!probe && !felicaOnly) {
-            // Prefer NFC-F on a card already in the field. Open discovery to
-            // every supported technology promptly when no F tag is present.
-            main.postDelayed({
-                if (active === session && session.state == State.WAITING) {
-                    session.readerFlags = READER_FLAGS
-                    if (foreground) enableDiscovery(session)
-                }
-            }, 450L)
-        }
         if (probe) {
             // The preceding interface has already been released. A bounded
             // window checks for a companion while the card remains in place.
@@ -137,17 +130,17 @@ internal class NfcSessionController(private val activity: Activity) {
                 }
             } else null
             NfcDiscoveryLifecycle.activate(
-                resetDiscovery = session.readerFlags != READER_FLAGS,
+                flags = session.readerFlags,
                 isCurrent = {
                     !disposed && foreground && active === session &&
                         !session.stopped && session.state == State.WAITING
                 },
                 disable = { adapter?.disableReaderMode(activity) },
-                enable = {
+                enable = { flags ->
                     // Capture the registering session; never claim a newer pending reply.
                     adapter?.enableReaderMode(activity, { tag ->
                         main.post { discovered(session, tag) }
-                    }, session.readerFlags, options)
+                    }, flags, options)
                 },
             )
         } catch (error: Exception) {
@@ -458,11 +451,5 @@ internal class NfcSessionController(private val activity: Activity) {
         private const val MAX_PENDING_COMMANDS = 64
         private const val CLOSE_ACK_TIMEOUT_MS = 10_000L
         private const val PROBE_WINDOW_MS = 900L
-        private const val ISO_DEP_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
-            NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
-        private const val FELICA_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_F or
-            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
-        private const val READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
-            NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_V or FELICA_READER_FLAGS
     }
 }
