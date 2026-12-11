@@ -411,8 +411,9 @@ class _GalleryThemeTween extends Tween<_ThemeTarget> {
   @override
   _ThemeTarget lerp(double t) {
     final target = end!;
-    if (target.instant || identical(begin!.tokens, target.tokens))
+    if (target.instant || identical(begin!.tokens, target.tokens)) {
       return target;
+    }
     return (tokens: begin!.tokens.lerp(target.tokens, t), instant: false);
   }
 }
