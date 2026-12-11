@@ -121,7 +121,7 @@ class FelicaWallet {
 
   bool get hasBalance => balanceVerified;
 
-  /// 余额展示文本；未确认卡面格式或缺失余额时，由调用方展示钱包备注。
+  /// 余额展示文本；未确认卡类或缺失余额时，由调用方展示钱包备注。
   String? get balanceText {
     final value = balanceMinorUnits;
     if (!balanceVerified || value == null) return null;
@@ -247,6 +247,7 @@ class FelicaScanResult {
 
   /// 产品类型；仅识别到 FeliCa 卡时为 [FelicaCardType.unknown]。
   final FelicaCardType cardProductType;
+  final OctopusPhysicalProfile octopusPhysicalProfile;
 
   final String? idm;
   final List<FelicaWallet> wallets;
@@ -274,6 +275,7 @@ class FelicaScanResult {
     required this.cardType,
     required this.displayName,
     this.cardProductType = FelicaCardType.unknown,
+    this.octopusPhysicalProfile = OctopusPhysicalProfile.unknown,
     this.idm,
     this.wallets = const [],
     this.transactions = const [],
@@ -340,6 +342,7 @@ class FelicaScanResult {
     cardType: cardType,
     displayName: displayName,
     cardProductType: cardProductType ?? this.cardProductType,
+    octopusPhysicalProfile: octopusPhysicalProfile,
     idm: idm,
     wallets: wallets ?? this.wallets,
     transactions: transactions ?? this.transactions,

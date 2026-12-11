@@ -1,59 +1,58 @@
-/// Number of printed digits preceding the check digit in parentheses.
-enum OctopusCardNumberFormat {
-  eightDigits('8+1', 350),
-  nineDigits('9+1', 500);
+/// Reserve in HKD cents for an identified Octopus issuance class.
+enum OctopusIssueType {
+  sold('销售版', 3500),
+  onLoan('租用版', 5000),
+  legacyOnLoan('旧版租用卡', 3500),
+  unknown('卡类未确认', null);
 
-  const OctopusCardNumberFormat(this.label, this.offsetTenths);
-
+  const OctopusIssueType(this.label, this.reserveMinor);
   final String label;
-  final int offsetTenths;
+  final int? reserveMinor;
 }
 
-/// Unsigned big-endian value from bytes 0..3 of service 0117, block 0.
+/// Physical product profile observed during Polling of the 8008 system.
+/// The companion ISO-DEP application, when present, is verified separately.
+enum OctopusPhysicalProfile {
+  chinaTUnion(OctopusIssueType.sold),
+  mini(OctopusIssueType.sold),
+  onLoan(OctopusIssueType.onLoan),
+  unknown(OctopusIssueType.unknown);
+
+  const OctopusPhysicalProfile(this.issueType);
+  final OctopusIssueType issueType;
+
+  bool get conflictsWithChinaTUnion => this == mini || this == onLoan;
+}
+
+/// Service 0117 block zero stores the amount including the reserve in HKD
+/// tenths. Subtraction only applies when the issuance class is known.
 class OctopusPurseValue {
-  const OctopusPurseValue(this.raw) : assert(raw >= 0 && raw <= 0xFFFFFFFF);
+  const OctopusPurseValue(this.raw, {this.issueType = OctopusIssueType.unknown})
+    : assert(raw >= 0 && raw <= 0xFFFFFFFF);
 
   final int raw;
+  final OctopusIssueType issueType;
+  int get includingReserveMinor => raw * 10;
+  int? get reserveMinor => issueType.reserveMinor;
+  int? get balanceMinor {
+    final reserve = reserveMinor;
+    return reserve == null ? null : includingReserveMinor - reserve;
+  }
 
-  int minorFor(OctopusCardNumberFormat format) =>
-      (raw - format.offsetTenths) * 10;
+  OctopusPurseValue withIssueType(OctopusIssueType type) =>
+      OctopusPurseValue(raw, issueType: type);
 }
 
-/// A read of the HKD wallet may still need the printed card-number format.
 class OctopusBalanceResult {
   const OctopusBalanceResult({
-    required int this.balanceMinor,
-    required this._idmHex,
+    required this.purseValue,
+    required this.idmHex,
     required this.readAt,
-  }) : purseValue = null,
-       format = null;
+  });
 
-  OctopusBalanceResult.fromPurse({
-    required OctopusPurseValue this.purseValue,
-    required this._idmHex,
-    required this.readAt,
-    this.format,
-  }) : balanceMinor = format == null ? null : purseValue.minorFor(format);
-
-  final int? balanceMinor;
-  final OctopusPurseValue? purseValue;
-  final OctopusCardNumberFormat? format;
-  final String _idmHex;
-  String get idmHex => _idmHex.toUpperCase();
+  final OctopusPurseValue purseValue;
+  final String idmHex;
   final DateTime readAt;
+
+  int? get balanceMinor => purseValue.balanceMinor;
 }
-
-class OctopusBalanceException implements Exception {
-  const OctopusBalanceException(this.message, {this.code = 'balance'});
-
-  final String message;
-  final String code;
-}
-
-/// The protocol owns polling and card identity checks; the owner supplies an
-/// exclusively read-only NFC-F transport and an immediate cancellation signal.
-typedef OctopusBalanceExecute = Future<OctopusBalanceResult> Function({
-  required Future<List<int>> Function(List<int>) transceiveFelica,
-  required bool Function() isCancelled,
-  String? expectedCardIdm,
-});

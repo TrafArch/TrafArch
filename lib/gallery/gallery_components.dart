@@ -606,15 +606,16 @@ extension _GalleryComponents on _GalleryViewState {
     Alignment alignment = Alignment.centerLeft,
   }) => LayoutBuilder(
     builder: (context, constraints) {
-      final value = card.balance(c.includeOverdraft);
+      final value = c.balanceFor(card);
+      final known = RegExp(r'\d').hasMatch(value);
       return Semantics(
-        label: card.unknownBalance ? '余额暂不可用' : '余额 $value',
+        label: known ? '余额 $value' : '余额暂不可用',
         child: FittedBox(
           fit: BoxFit.scaleDown,
           alignment: alignment,
           child: _text(
-            card.unknownBalance ? '余额暂不可用' : value,
-            size: card.unknownBalance
+            known ? value : '余额暂不可用',
+            size: !known
                 ? math.min(size, 19)
                 : value.length > 11
                 ? size * .78
@@ -660,7 +661,7 @@ extension _GalleryComponents on _GalleryViewState {
 
   GalleryBalancePresentation _balancePresentation(GalleryCard card) =>
       GalleryBalancePresentation.parse(
-        card.balance(c.includeOverdraft),
+        c.balanceFor(card),
         currencyCode: card.currency?.name.toUpperCase(),
       );
 

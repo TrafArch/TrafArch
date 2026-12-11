@@ -29,10 +29,11 @@ class AnalysisEngine {
   CardAnalysisResult analyze(
     ParsedCard card, {
     DateTime? now,
+    CardIdentity? identity,
     Map<TUnionTransaction, CuTransactionView> walletMirrors = const {},
   }) {
     final at = now ?? DateTime.now();
-    final identity = identifier.identify(card.info);
+    identity ??= identifier.identify(card.info);
     final currency = _resolveCurrency(card.info);
     final trips = _buildTrips(card, identity, currency, walletMirrors);
     return CardAnalysisResult(

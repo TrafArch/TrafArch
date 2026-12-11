@@ -1,8 +1,13 @@
+import 'felica_card_type.dart';
 import 'felica_models.dart';
 
 /// Frozen, system-bound evidence shared by both history and recovery. Older
 /// single-system captures have no systemResults key.
 Map<String, Object?> captureFelicaSystems(FelicaScanResult card) => {
+  if (card.systemResults.isEmpty &&
+      card.cardProductType.isOctopusFamily &&
+      card.systemCodes.contains(0x8008))
+    '8008': captureFelicaResult(card, includeFrames: true),
   for (final entry in card.systemResults.entries)
     entry.key.toRadixString(16).toUpperCase().padLeft(4, '0'):
         captureFelicaResult(entry.value, includeFrames: true),
@@ -30,6 +35,8 @@ Map<String, Object?> captureFelicaResult(
         },
     ],
   'productType': card.cardProductType.name,
+  if (card.cardProductType.isOctopusFamily)
+    'octopusPhysicalProfile': card.octopusPhysicalProfile.name,
   'idm': card.idm,
   'systemCodes': card.systemCodes,
   'scannedAt': card.scannedAt.toIso8601String(),
@@ -42,6 +49,13 @@ Map<String, Object?> captureFelicaResult(
         'kind': wallet.kind.name,
         'name': wallet.name,
         'balanceMinorUnits': wallet.balanceMinorUnits,
+        if (wallet.octopusPurseValue case final purse?)
+          'octopusPurse': {
+            'raw': purse.raw,
+            'includingReserveMinor': purse.includingReserveMinor,
+            'reserveMinor': purse.reserveMinor,
+            'issueType': purse.issueType.name,
+          },
         'currency': wallet.currency,
         'fractionDigits': wallet.fractionDigits,
         'readState': wallet.readState.name,

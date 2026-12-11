@@ -25,7 +25,6 @@ import 'package:transit_card_analyzer/features/archive/domain/card_name_extensio
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
-import 'package:transit_card_analyzer/features/octopus/octopus_balance_controller.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
@@ -40,11 +39,9 @@ import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
-import 'package:transit_card_analyzer/platform/nfc/octopus_channel.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
-import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
@@ -566,12 +563,7 @@ void main() {
         expect(find.text('读取自 NFC'), findsNothing);
         expect(find.byTooltip('扫码'), findsOneWidget);
 
-        if (kind == _CardKind.octopus) {
-          await _readOctopus(tester, '开始读取');
-          await _confirmEightDigitOctopus(tester);
-        } else {
-          await _read(tester, '开始读取');
-        }
+        await _read(tester, '开始读取');
         expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
         final balanceNumber = switch (kind) {
           _CardKind.tu || _CardKind.cu => '100.00',
@@ -1495,6 +1487,115 @@ void main() {
       ),
       findsOneWidget,
     );
+    await _unmount(tester);
+  });
+
+  testWidgets('杭州双应用只显示一次相同的消费与充值，并保留独立流水', (tester) async {
+    // The two ledgers have different windows. Both contain the latest
+    // debits, while the CU recharge is stored separately in SFI 0x1A.
+    // All identities, terminals and dates in this replay are synthetic.
+    const debit = '0165000000000001C20912345600000120240504123000';
+    const zero = '0164000000000000000912345600000120240504113000';
+    const credit = '0009000000000013880200000000000120240503100000';
+    const earlierCredit = '0008000000000013880200000000000120240502100000';
+    // Only the counter differs from the TU zero-fare record.
+    const cuOnlyZero = '015C000000000000000912345600000120240504113000';
+    final files = {
+      ('tu', 0xC4): [debit, zero, credit],
+      ('cu', 0xC4): [debit, zero, cuOnlyZero],
+      ('cu', 0xD4): [credit, earlierCredit],
+    };
+    var wallet = '';
+    final reader = _Reader(
+      _CardKind.tu,
+      replayApdu: (frame) async {
+        final command = LocalHex.bytesToHex(frame);
+        if (frame[1] == 0xA4) {
+          final aid = frame.skip(5).take(frame[4]).toList();
+          wallet = switch (LocalHex.bytesToHex(aid)) {
+            'A000000632010105' => 'tu',
+            'A00000000386980701' => 'cu',
+            _ => '',
+          };
+          if (wallet.isNotEmpty) {
+            return _Reader._ok([
+              0x6F,
+              aid.length + 2,
+              0x84,
+              aid.length,
+              ...aid,
+            ]);
+          }
+          return listEquals(aid, [0x3F, 0]) ? _Reader._ok([]) : [0x6A, 0x82];
+        }
+        if (wallet.isEmpty) return [0x6A, 0x82];
+        if (command == '805C000204') return _Reader._ok([0, 0, 0x20, 0x08]);
+        if (frame[1] == 0xB0 && frame[2] == 0x95) {
+          return _Reader._ok(
+            LocalHex.hexToBytes(
+              wallet == 'tu'
+                  ? '01663310FFFFFFFF01010310488010000000000120240101203012310000'
+                  : '847531000000000001023100000000000000000120240101203012310000',
+            ),
+          );
+        }
+        if (wallet == 'tu' && frame[1] == 0xB0 && frame[2] == 0x97) {
+          return _Reader._ok([
+            0,
+            0,
+            1,
+            0x56,
+            0x33,
+            0,
+            0x33,
+            0x10,
+            ...List.filled(52, 0),
+          ]);
+        }
+        if (frame[1] == 0xB2) {
+          final rows = files[(wallet, frame[3])];
+          final index = frame[2] - 1;
+          if (rows != null && index >= 0 && index < rows.length) {
+            return _Reader._ok(LocalHex.hexToBytes(rows[index]));
+          }
+        }
+        return [0x6A, 0x83];
+      },
+    );
+    final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取');
+    expect(
+      fixture.app.applications
+          .where((app) => app.confirmed)
+          .map((app) => app.appId),
+      containsAll(['tu', 'cu']),
+    );
+    await _navigate(tester, 'trips');
+    final controller = _liveAdapter(tester).controller;
+    void checkRows(List<GalleryRecord> rows) {
+      expect(
+        rows.map(
+          (row) =>
+              (row['isoDate'], (row['amount'] as String).replaceAll(' ', '')),
+        ),
+        unorderedEquals([
+          ('2024-05-04', '-¥4.50'),
+          ('2024-05-04', '¥0.00'),
+          ('2024-05-04', '-¥0.00'),
+          ('2024-05-03', '+¥50.00'),
+          ('2024-05-02', '+¥50.00'),
+        ]),
+      );
+    }
+
+    checkRows(controller.trips);
+    await _navigate(tester, 'cards');
+    final saved = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    await tester.tap(find.text(saved.displayName));
+    await _settleIo(tester);
+    checkRows(controller.ledger(controller.selectedCard));
     await _unmount(tester);
   });
 
@@ -3505,16 +3606,16 @@ void main() {
     tester,
   ) async {
     final fixture = await _showGallery(tester, _CardKind.octopus);
-    fixture.octopusChannel.closeFails = true;
+    fixture.native.closeFails = true;
     await _read(tester, '开始读取');
     expect(fixture.app.nfcReleaseFailed, isTrue);
+    expect(fixture.app.scanning, isFalse, reason: '显示重试操作时上次读卡已结束');
     expect(fixture.app.hasCompletedRead, isFalse);
     expect(find.text('未能读到卡片'), findsOneWidget);
     expect(find.text('50.00'), findsNothing);
 
-    fixture.octopusChannel.closeFails = false;
-    await _readOctopus(tester, '重新读取');
-    await _confirmEightDigitOctopus(tester);
+    fixture.native.closeFails = false;
+    await _read(tester, '重新读取');
     expect(fixture.app.hasCompletedRead, isTrue);
     expect(find.text('50.00'), findsWidgets);
     expect(fixture.native.discoveries, 2);
@@ -3522,45 +3623,15 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('Octopus confirms the printed format on each gallery read', (
-    tester,
-  ) async {
+  testWidgets('八达通每次在逐应用读取中直接取得港币余额', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.octopus);
-    final confirm = find.widgetWithText(FilledButton, '确认');
-    await _readOctopus(tester, '开始读取');
-    expect(find.text('确认八达通卡号格式'), findsOneWidget);
-    expect(find.text(r'HK$50.00'), findsOneWidget);
-    expect(find.text(r'HK$35.00'), findsOneWidget);
-    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
-    await tester.tap(find.text('9+1 位'));
-    await tester.pump();
-    await tester.tap(confirm);
-    await _settleIo(tester);
-    expect(find.text('35.00'), findsWidgets);
-
-    await _readOctopus(tester, '再次读取');
-    final group = tester.widget<RadioGroup<OctopusCardNumberFormat>>(
-      find.byType(RadioGroup<OctopusCardNumberFormat>),
-    );
-    expect(group.groupValue, OctopusCardNumberFormat.nineDigits);
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
-    await _settleIo(tester);
-    expect(fixture.app.currentOctopusResult?.balanceMinor, isNull);
-    expect(find.text('35.00'), findsNothing);
-    expect(find.text('50.00'), findsNothing);
-    expect(find.text('港币余额待确认'), findsWidgets);
-    await _unmount(tester);
-  });
-
-  testWidgets('stopping the read dismisses the Octopus format prompt', (
-    tester,
-  ) async {
-    final fixture = await _showGallery(tester, _CardKind.octopus);
-    await _readOctopus(tester, '开始读取');
-    await fixture.app.stop();
-    await _settleIo(tester);
-    expect(find.text('确认八达通卡号格式'), findsNothing);
-    expect(fixture.app.currentOctopusResult?.balanceMinor, isNull);
+    for (final label in ['开始读取', '再次读取']) {
+      await _read(tester, label);
+      expect(find.text('确认八达通卡号格式'), findsNothing);
+      expect(fixture.app.currentOctopusResult?.balanceMinor, 5000);
+      expect(find.text('50.00'), findsWidgets);
+    }
+    expect(fixture.native.discoveries, 2);
     await _unmount(tester);
   });
 
@@ -3683,6 +3754,112 @@ void main() {
   );
 
   group('settings toggles after a completed read', () {
+    testWidgets('八达通全国版专家页的账户货币是 HKD，TU 观察金额仍以人民币显示', (tester) async {
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.octopus,
+        reader: _OctopusTunionReader()..balanceFen = 4205,
+      );
+      await _read(tester, '开始读取');
+      expect(fixture.app.currentOctopusResult?.balanceMinor, 5000);
+      expect(fixture.app.parsedCard?.info.balanceFen, 4205);
+      await _navigate(tester, 'expert');
+      expect(find.text('HKD'), findsWidgets);
+      expect(find.text('CNY'), findsNothing);
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text('HKD'), findsWidgets);
+      expect(find.text(r'HK$50.00'), findsWidgets);
+      expect(find.text('TU侧金额'), findsOneWidget);
+      expect(find.text('¥42.05'), findsOneWidget);
+      await _unmount(tester);
+    });
+
+    testWidgets('八达通开关即时切换港币余额，卡包使用同一份已保存的读数', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.octopus);
+      await _read(tester, '开始读取');
+      expect(find.text('50.00'), findsWidgets);
+      final before = (await tester.runAsync(
+        fixture.app.cardRepository.getAllCards,
+      ))!.single;
+      final menu = find.text('余额与透支额度');
+      await _openSettingsControl(tester, menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(SwitchListTile, '八达通可透支余额'));
+      await tester.pumpAndSettle();
+      expect(fixture.app.includeOctopusOverdraft, isTrue);
+      expect(fixture.app.includeShanghaiOverdraft, isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('85.00'), findsWidgets);
+      await _navigate(tester, 'expert');
+      expect(find.text('HKD'), findsWidgets);
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$85.00'), findsWidgets);
+      expect(find.text('HKD'), findsWidgets);
+      await _navigate(tester, 'cards');
+      final value = find.byKey(ValueKey('wallet-number-${before.id}'));
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            value.evaluate().isNotEmpty &&
+            tester.widget<Text>(value).data == '85.00',
+        '卡包应显示含透支额度的港币余额',
+      );
+      final after = (await tester.runAsync(
+        fixture.app.cardRepository.getAllCards,
+      ))!.single;
+      expect(after.sessionDataJson, before.sessionDataJson);
+      expect(after.balanceFen, before.balanceFen);
+      expect(fixture.native.discoveries, 1);
+      await _unmount(tester);
+    });
+
+    testWidgets('冷启动后从 FeliCa 快照恢复两个金额和按卡类确定的额度', (tester) async {
+      final database = testDatabase();
+      final source = await _showGallery(
+        tester,
+        _CardKind.octopus,
+        database: database,
+      );
+      await _read(tester, '开始读取');
+      final saved = (await tester.runAsync(
+        source.app.cardRepository.getAllCards,
+      ))!.single;
+      await _unmount(tester);
+
+      final restored = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: database,
+      );
+      restored.app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {'cardName': saved.displayName},
+        frames: const [],
+        snapshotJson: saved.sessionDataJson,
+        canSave: false,
+      );
+      await restored.app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text('85.00'), findsWidgets);
+      await _navigate(tester, 'expert');
+      expect(find.text('HKD'), findsWidgets);
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$85.00'), findsWidgets);
+      expect(find.text(r'HK$35.00（按卡类）'), findsWidgets);
+      await restored.app.setIncludeOctopusOverdraft(false);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$50.00'), findsWidgets);
+      expect(restored.native.discoveries, 0);
+      await _unmount(tester);
+    });
+
     testWidgets('keep the read projection and publish once per tap', (
       tester,
     ) async {
@@ -3755,6 +3932,8 @@ void main() {
 
       // The overdraft interpretation genuinely reprojects the records, but only
       // once per change and still without duplicate publishes.
+      await tester.tap(find.text('余额与透支额度'));
+      await tester.pumpAndSettle();
       final beforeOverdraft = liveNotifies;
       final projected = controller.trips;
       await tester.tap(overdraft);
@@ -3765,6 +3944,8 @@ void main() {
       expect(liveNotifies, beforeOverdraft + 1);
       await tester.pumpAndSettle();
 
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         logs,
         200,
@@ -3874,6 +4055,8 @@ void main() {
       await tester.pump();
       final projected = controller.trips;
       expect(projected, isNotEmpty);
+      await tester.tap(find.text('余额与透支额度'));
+      await tester.pumpAndSettle();
       final overdraft = find.widgetWithText(SwitchListTile, '上海交通卡可透支余额');
       expect(overdraft, findsOneWidget);
       await tester.tap(overdraft);
@@ -4065,29 +4248,6 @@ Future<void> _read(WidgetTester tester, String label) async {
     '读取与行程整理应完成',
   );
   await tester.pumpAndSettle();
-}
-
-Future<void> _confirmEightDigitOctopus(WidgetTester tester) async {
-  await tester.tap(find.text('8+1 位'));
-  await tester.pump();
-  await tester.tap(find.widgetWithText(FilledButton, '确认'));
-  await _settleIo(tester);
-}
-
-Future<void> _readOctopus(WidgetTester tester, String label) async {
-  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-  await tester.tap(find.widgetWithText(TextButton, label));
-  for (var i = 0; i < 40; i++) {
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    if (find.text('确认八达通卡号格式').evaluate().isNotEmpty) {
-      await tester.pump(const Duration(milliseconds: 300));
-      return;
-    }
-  }
-  fail('读卡后未显示卡号格式选择');
 }
 
 Future<void> _navigate(WidgetTester tester, String page) async {
@@ -4288,27 +4448,38 @@ class _Fixture {
       settingsStore:
           settingsStore ??
           MemorySettingsStore({SettingsKeys.autoSaveEnabled: '$autoSave'}),
-      octopusController: OctopusBalanceController(
-        channel: octopusChannel,
-        execute:
-            ({
-              required transceiveFelica,
-              required isCancelled,
-              expectedCardIdm,
-            }) async => OctopusBalanceResult.fromPurse(
-              purseValue: const OctopusPurseValue(850),
-              idmHex: _idm,
-              readAt: _readAt,
-            ),
-      ),
     );
   }
 
   final _Reader native;
   final documents = _ArchiveFiles();
-  final octopusChannel = _OctopusChannel();
   late final AppDependencies app;
   late GalleryPreferences preferences;
+}
+
+class _OctopusTunionReader extends _Reader {
+  _OctopusTunionReader() : super(_CardKind.octopus);
+
+  @override
+  NfcScanResult get tag => NfcScanResult(
+    uid: super.tag.uid,
+    technologies: const ['NfcF', 'IsoDep'],
+    isoDepConnected: true,
+    felicaConnected: true,
+    nfcFSystemCode: '8008',
+    timestamp: readAt,
+  );
+
+  @override
+  Future<List<int>> transceive(List<int> frame) async {
+    if (frame[0] == frame.length) return _felica(frame);
+    final response = _apdu(frame);
+    if (frame[1] == 0xB0 && frame[2] == 0x95 && response.length > 20) {
+      return [...response]
+        ..setRange(10, 20, [0, 0x31, 0x04, 0x85, 0, 0, 0, 0, 0, 1]);
+    }
+    return response;
+  }
 }
 
 class _Reader implements NfcChannel, FelicaChannel {
@@ -4333,7 +4504,7 @@ class _Reader implements NfcChannel, FelicaChannel {
   String? historicalBytes;
 
   NfcScanResult get tag => NfcScanResult(
-    uid: _idm,
+    uid: kind == _CardKind.octopus ? '0101030405060708' : _idm,
     technologies: [isIsoDep ? 'IsoDep' : 'NfcF'],
     isoDepConnected: isIsoDep,
     felicaConnected: !isIsoDep,
@@ -4410,6 +4581,26 @@ class _Reader implements NfcChannel, FelicaChannel {
   }
 
   List<int> _felica(List<int> frame) {
+    if (kind == _CardKind.octopus) {
+      const idm = [1, 1, 3, 4, 5, 6, 7, 8];
+      return switch (frame[1]) {
+        0 => _packet([1, ...idm, 4, 0x3b, ...List.filled(6, 0), 0x80, 8]),
+        0x0c => _packet([0x0d, ...idm, 1, 0x80, 8]),
+        6 => _packet([
+          7,
+          ...idm,
+          0,
+          0,
+          1,
+          0,
+          0,
+          3,
+          0x52,
+          ...List.filled(12, 0),
+        ]),
+        _ => throw StateError('Unexpected Octopus command'),
+      };
+    }
     final system = kind == _CardKind.suica ? [0, 3] : [0x80, 8];
     return switch (frame[1]) {
       0 => _packet([1, ..._idmBytes, ...List.filled(8, 0), ...system]),
@@ -4748,29 +4939,6 @@ class _ShenzhenReader extends _Reader {
       }
     }
     return rejected;
-  }
-}
-
-class _OctopusChannel implements OctopusNfcChannel {
-  bool closeFails = false;
-
-  @override
-  Future<NfcScanResult?> scanSession(String sessionId) async => NfcScanResult(
-    sessionId: sessionId,
-    uid: _idm,
-    technologies: const ['NfcF'],
-    isoDepConnected: false,
-    felicaConnected: true,
-    timestamp: _readAt,
-  );
-
-  @override
-  Future<List<int>> exchangeSession(String sessionId, List<int> frame) async =>
-      [11, 5, ..._idmBytes, 0];
-
-  @override
-  Future<void> closeSession(String sessionId) async {
-    if (closeFails) throw StateError('close failed');
   }
 }
 

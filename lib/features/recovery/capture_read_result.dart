@@ -5,7 +5,8 @@ import '../scan/domain/card_read_outcome.dart';
 /// Freeze fields already produced by the reader. No protocol replay on restart.
 Map<String, Object?> captureReadResult(CardReadOutcome result) =>
     switch (result) {
-      TransitReadOutcome(:final card) => {
+      TransitReadOutcome(:final card, :final felica) => {
+        if (felica != null) 'systemResults': captureFelicaSystems(felica),
         'parserId': card.parserId,
         'parserName': card.parserName,
         'selectedAidHex': card.selectedAidHex,

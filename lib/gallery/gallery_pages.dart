@@ -1541,6 +1541,31 @@ extension _GalleryPages on _GalleryViewState {
     ),
   ]);
 
+  Widget _overdraftSettings() => _list([
+    _header('余额与透支额度', back: true),
+    _panel(
+      Column(
+        children: [
+          _switch(
+            '上海交通卡可透支余额',
+            c.includeOverdraft,
+            c.setIncludeOverdraft,
+            subtitle:
+                '总余额${c.includeOverdraft ? '包含' : '扣除'}固定 8 元额度，CU 余额不重复扣除',
+          ),
+          const Divider(),
+          _switch(
+            '八达通可透支余额',
+            c.includeOctopusOverdraft,
+            c.setIncludeOctopusOverdraft,
+            subtitle: '港币余额${c.includeOctopusOverdraft ? '包含' : '扣除'}该卡的可透支额度',
+          ),
+        ],
+      ),
+      padding: EdgeInsets.zero,
+    ),
+  ]);
+
   Widget _settings() {
     final live = _GalleryLiveScope.of(context);
     final body = _list([
@@ -1566,12 +1591,11 @@ extension _GalleryPages on _GalleryViewState {
               ),
             ],
             const Divider(),
-            _switch(
-              '上海交通卡可透支余额',
-              c.includeOverdraft,
-              c.setIncludeOverdraft,
-              subtitle:
-                  '总余额${c.includeOverdraft ? '包含' : '扣除'}固定 8 元额度，CU 余额不重复扣除',
+            _settingRow(
+              '余额与透支额度',
+              () => c.navigate(GalleryPage.overdraftSettings),
+              subtitle: '分别设置上海交通卡和八达通的余额是否包含可透支额度',
+              icon: Icons.account_balance_wallet_outlined,
             ),
             const Divider(),
             _settingRow(

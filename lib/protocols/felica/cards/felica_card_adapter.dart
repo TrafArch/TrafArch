@@ -10,6 +10,7 @@ class FelicaCardContext {
   final String? idm;
   final List<int> idmBytes;
   final List<int> systemCodes;
+  final List<int> pmm;
   final FelicaProtocol protocol;
 
   /// Optional scan-local probe cache. Omitted by legacy/manual contexts.
@@ -20,6 +21,7 @@ class FelicaCardContext {
     required this.idmBytes,
     required this.systemCodes,
     required this.protocol,
+    this.pmm = const [],
     this.serviceProbes,
   });
 }

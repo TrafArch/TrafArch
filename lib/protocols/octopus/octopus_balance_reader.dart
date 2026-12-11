@@ -1,154 +1,87 @@
-library;
-
 import 'dart:typed_data';
 
+import '../felica/cards/felica_card_profiles.dart';
 import '../felica/protocol/felica_command.dart';
-import '../felica/protocol/felica_response.dart';
+import '../felica/protocol/felica_protocol.dart';
 import 'octopus_balance.dart';
 
-/// Read-only Octopus wallet balance over FeliCa.
-///
-/// The frame flow was recovered from `com.yeahh.octopus` 1.0.13 (Dart AOT)
-/// and confirmed against the user's own card on 2026-11-17:
-///
-/// 1. Poll FeliCa system `8008` (request code `01`, time slot `17`).
-/// 2. Read service `0117`, block list element `8000` without encryption.
-/// 3. The first four block bytes encode tenths of HKD plus a reserve.
-///    Choosing the reserve requires the printed card-number format.
-///
-/// This reader only sends the two observed read-only frames. It never writes,
-/// authenticates, or opens a network connection.
-class OctopusBalanceReader {
-  const OctopusBalanceReader();
-
-  static const pollingFrame = <int>[0x06, 0x00, 0x80, 0x08, 0x01, 0x17];
-  static const readResponseCode = 0x07;
+/// The 8008 public purse uses service 0117, block 0. Amounts are unsigned
+/// big-endian HKD tenths and include the reserve. No printed number is needed.
+abstract final class OctopusBalanceReader {
   static const serviceCode = 0x0117;
   static const blockListElement = 0x8000;
-  static const blockSize = 16;
-  static const blockDataLength = 2 + 1 + blockSize;
+  static const blockSize = FelicaCommand.blockSize;
 
-  Future<OctopusBalanceResult> execute({
-    required Future<List<int>> Function(List<int>) transceiveFelica,
-    required bool Function() isCancelled,
-    String? expectedCardIdm,
-  }) async {
-    final expectedIdm = expectedCardIdm?.trim().toUpperCase();
-    if (expectedIdm != null && !isValidIdm(expectedIdm)) {
-      throw const OctopusBalanceException('本次卡片标识无效，请重新读卡。', code: 'identity');
-    }
-
-    final polling = _parse(
-      await _exchange(transceiveFelica, isCancelled, pollingFrame),
+  static Future<FelicaPollingResult> poll(FelicaProtocol protocol) async {
+    final polling = await protocol.polling(
+      systemCode: FelicaKnownSystemCodes.octopus,
+      requestCode: 1,
     );
-    if (polling.code != 0x01) {
-      throw const OctopusBalanceException(
-        '八达通 Polling 响应无效。',
-        code: 'invalid_response',
+    final data = polling.requestData;
+    if (data.length != 2 || data[0] != 0x80 || data[1] != 0x08) {
+      throw const FelicaProtocolException(
+        'Polling',
+        '应答未确认八达通系统 8008',
+        reason: FelicaFailureReason.mismatchedRequest,
       );
     }
-    if (polling.data.length < 8) {
-      throw const OctopusBalanceException(
-        '八达通 Polling 响应缺少卡片数据。',
-        code: 'invalid_response',
+    if (!isValidIdm(polling.idmHex)) {
+      throw const FelicaProtocolException(
+        'Polling',
+        '八达通返回的 IDm 无效',
+        reason: FelicaFailureReason.mismatchedRequest,
       );
     }
-    final idm = polling.idmHex;
-    if (!isValidIdm(idm)) {
-      throw const OctopusBalanceException('八达通返回的卡片标识无效。', code: 'identity');
-    }
-    if (expectedIdm != null && idm != expectedIdm) {
-      throw const OctopusBalanceException(
-        '请贴上与本次读取相同的同一张八达通卡。',
-        code: 'identity',
-      );
-    }
+    return polling;
+  }
 
-    final command = FelicaCommand.readWithoutEncryption(
-      idm: polling.idm,
-      serviceCodes: const [serviceCode],
-      blockListElements: const [blockListElement],
-    );
-    final read = _parse(
-      await _exchange(transceiveFelica, isCancelled, command),
-    );
-    if (read.code != readResponseCode) {
-      throw const OctopusBalanceException(
-        '八达通读取余额响应无效。',
-        code: 'invalid_response',
-      );
+  /// Physical product observations on system 8008 from PTDex:
+  /// https://github.com/ry4000/ptdex#felicity-cards-felica
+  /// 0101 + 043B China T-Union, 0101 + 0144 Mini, 0101 + 0332 On-Loan.
+  /// IC code denotes the silicon, so these are product profile matches.
+  /// An undated On-Loan match uses the current class limit by user preference.
+  static OctopusPhysicalProfile physicalProfile(List<int> idm, List<int> pmm) {
+    if (idm.length != 8 ||
+        pmm.length != 8 ||
+        (idm.first & 0x0f) != 1 ||
+        idm[1] != 1) {
+      return OctopusPhysicalProfile.unknown;
     }
-    if (read.idmHex != idm) {
-      throw const OctopusBalanceException('返回余额与本次卡片身份不一致。', code: 'identity');
-    }
-
-    final data = read.data;
-    if (data.length < 2) {
-      throw const OctopusBalanceException(
-        '八达通响应缺少状态字节。',
-        code: 'invalid_response',
-      );
-    }
-    final status = (data[0] << 8) | data[1];
-    if (status != 0) {
-      throw OctopusBalanceException(
-        '八达通拒绝读取余额（状态 0x${status.toRadixString(16).padLeft(4, '0').toUpperCase()}）。',
-        code: 'protocol',
-      );
-    }
-    if (data.length != blockDataLength || data[2] != 1) {
-      throw const OctopusBalanceException(
-        '八达通余额块数量无效。',
-        code: 'invalid_response',
-      );
-    }
-
-    return OctopusBalanceResult.fromPurse(
-      purseValue: decodeBalanceBlock(data.sublist(3)),
-      idmHex: idm,
-      readAt: DateTime.now(),
-    );
+    return switch ((pmm[0] << 8) | pmm[1]) {
+      0x043b => OctopusPhysicalProfile.chinaTUnion,
+      0x0144 => OctopusPhysicalProfile.mini,
+      0x0332 => OctopusPhysicalProfile.onLoan,
+      _ => OctopusPhysicalProfile.unknown,
+    };
   }
 
   static bool isValidIdm(String idm) =>
       RegExp(r'^[0-9A-F]{16}$').hasMatch(idm) && idm != '0000000000000000';
 
-  static OctopusPurseValue decodeBalanceBlock(List<int> block) {
+  static Future<FelicaBlockReadResult> readBlock(
+    FelicaProtocol protocol,
+    List<int> idm,
+  ) => protocol.readWithoutEncryption(
+    idm: idm,
+    serviceCodes: const [serviceCode],
+    blockListElements: const [blockListElement],
+  );
+
+  static OctopusPurseValue decodeBalanceBlock(
+    List<int> block, {
+    OctopusIssueType issueType = OctopusIssueType.unknown,
+  }) {
     if (block.length != blockSize) {
-      throw const OctopusBalanceException(
+      throw const FelicaProtocolException(
+        '八达通港币余额',
         '八达通余额块长度无效。',
-        code: 'invalid_response',
+        reason: FelicaFailureReason.malformed,
       );
     }
     final data = ByteData.sublistView(Uint8List.fromList(block));
-    return OctopusPurseValue(data.getUint32(0, Endian.big));
-  }
-
-  Future<List<int>> _exchange(
-    Future<List<int>> Function(List<int>) transceiveFelica,
-    bool Function() isCancelled,
-    List<int> frame,
-  ) async {
-    if (isCancelled()) throw _cancelled;
-    final response = await transceiveFelica(List<int>.unmodifiable(frame));
-    if (isCancelled()) throw _cancelled;
-    return List<int>.unmodifiable(response);
-  }
-
-  FelicaResponse _parse(List<int> frame) {
-    try {
-      return FelicaResponse.parse(frame);
-    } on FormatException catch (error) {
-      throw OctopusBalanceException(error.message, code: 'invalid_response');
-    }
+    return OctopusPurseValue(
+      data.getUint32(0, Endian.big),
+      issueType: issueType,
+    );
   }
 }
-
-extension on FelicaResponse {
-  String get idmHex => idm
-      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-      .join()
-      .toUpperCase();
-}
-
-const _cancelled = OctopusBalanceException('本次操作已取消。', code: 'cancelled');

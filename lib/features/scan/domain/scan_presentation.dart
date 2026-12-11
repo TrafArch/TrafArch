@@ -1,3 +1,5 @@
+import '../../../protocols/octopus/octopus_balance.dart';
+import '../../../protocols/octopus/octopus_balance_reader.dart';
 import '../../transit_analysis/tunion_analysis_engine.dart';
 import '../../transit_analysis/cu_transaction_analysis.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
@@ -32,19 +34,29 @@ class ScanPresentation {
       card?.cityUnionFiles ?? const [],
       knowledge,
     );
-    analysis = card != null && CardParserIds.isTUnionFamily(card.parserId)
-        ? AnalysisEngine(knowledge).analyze(
-            card,
-            walletMirrors: partitionShanghaiMirroredRecords(
-              parserId: card.parserId,
-              displayCardType: CardTypes.regionalTunionType(
-                card.info.applicationSerial,
-              ),
-              tunionTransactions: card.transactions,
-              cityUnionTransactions: cityUnionTransactions,
-            ).walletMirrors,
-          )
-        : null;
+    if (card != null && CardParserIds.isTUnionFamily(card.parserId)) {
+      final engine = AnalysisEngine(knowledge);
+      final identity = engine.identifier.identify(card.info);
+      final mirrors = partitionShanghaiMirroredRecords(
+        wallet: MirroredWallet.identify(
+          parserId: card.parserId,
+          applicationId: card.selectedAidHex,
+          issuerCityCode: identity.cityCode ?? card.info.cityCode,
+          displayCardType: CardTypes.regionalTunionType(
+            card.info.applicationSerial,
+          ),
+        ),
+        tunionTransactions: card.transactions,
+        cityUnionTransactions: cityUnionTransactions,
+      );
+      analysis = engine.analyze(
+        card,
+        identity: identity,
+        walletMirrors: mirrors.walletMirrors,
+      );
+    } else {
+      analysis = null;
+    }
     railTransitRecord = _deriveRail();
     busTransitRecord = _deriveBus();
     suicaTrips = List.unmodifiable(
@@ -82,13 +94,15 @@ class ScanPresentation {
   ReadResult? get localReadResult => parsedCard?.localCard;
   FelicaScanResult? get felicaResult => switch (outcome) {
     FelicaReadOutcome(:final card) => card,
+    TransitReadOutcome(:final felica) => felica,
     _ => null,
   };
+
   /// 本次会话逐应用探测证据（一芯多应用卡各应用并列保留）。
   List<ApplicationEvidence> get applications => switch (outcome) {
     TransitReadOutcome(:final applications) => applications,
     UnsupportedReadOutcome(:final applications) => applications,
-    _ => const [],
+    FelicaReadOutcome(:final applications) => applications,
   };
   CjT331PublicInfo? get cityUnionPublicInfo {
     for (final file in cityUnionFiles) {
@@ -101,11 +115,61 @@ class ScanPresentation {
     cityCode: cityUnionPublicInfo?.cityCode,
     rawHex: cityUnionPublicInfo?.rawHex.replaceAll(' ', ''),
   );
-  Currency get cardCurrency =>
-      felicaResult?.cardProductType == FelicaCardType.suica
-      ? Currency.jpy
-      : analysis?.currency ??
-            Currency.fromCode(localReadResult?.info.currencyCode);
+
+  /// Currency of the primary application's raw monetary observations.
+  Currency get cardCurrency {
+    if (parsedCard == null) {
+      final product = felicaResult?.cardProductType;
+      if (product?.isOctopusFamily == true) return Currency.hkd;
+      if (product == FelicaCardType.suica) return Currency.jpy;
+    }
+    return analysis?.currency ??
+        Currency.fromCode(localReadResult?.info.currencyCode);
+  }
+
+  /// The Hong Kong account and the mainland TU observation use different units.
+  Currency get accountCurrency =>
+      felicaResult?.cardProductType.isOctopusFamily == true ||
+          balanceInterpretation?.isOctopusTunion == true
+      ? Currency.hkd
+      : cardCurrency;
+
+  FelicaScanResult? get octopusSystem {
+    final card = felicaResult;
+    if (card == null) return null;
+    final system = card.systemResults[0x8008] ?? card;
+    return system.cardProductType.isOctopusFamily &&
+            system.systemCodes.contains(0x8008)
+        ? system
+        : null;
+  }
+
+  OctopusBalanceResult? get octopusBalance {
+    final system = octopusSystem;
+    final idm = system?.idm?.replaceAll(' ', '').toUpperCase();
+    if (system == null ||
+        idm == null ||
+        !OctopusBalanceReader.isValidIdm(idm)) {
+      return null;
+    }
+    final wallet = system.wallets
+        .where(
+          (w) => w.kind == FelicaWalletKind.octopusHkd && w.currency == 'HKD',
+        )
+        .singleOrNull;
+    final purse = wallet?.octopusPurseValue;
+    if (purse == null) return null;
+    return OctopusBalanceResult(
+      purseValue:
+          purse.issueType == OctopusIssueType.unknown &&
+              balanceInterpretation?.isOctopusTunion == true
+          ? purse.withIssueType(OctopusIssueType.sold)
+          : purse,
+      idmHex: idm,
+      readAt: system.scannedAt,
+    );
+  }
+
   BalanceInterpretation? get balanceInterpretation => parsedCard == null
       ? null
       : BalanceInterpretation.fromParsedCard(
