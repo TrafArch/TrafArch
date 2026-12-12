@@ -96,6 +96,7 @@ import 'gallery_data.dart';
 import 'gallery_theme.dart';
 import 'gallery_design.dart';
 import 'gallery_layout.dart';
+import '../platform/storage/settings_store.dart';
 import 'gallery_preferences.dart';
 import 'gallery_feedback.dart';
 import 'gallery_knowledge_index.dart';
@@ -182,6 +183,9 @@ class _GalleryAppState extends State<GalleryApp> {
   late final AppLifecycleListener _systemColorLifecycle;
   GalleryMonetColors? _systemMonet;
   int _systemColorRequest = 0;
+
+  /// The encoded palette persisted by an earlier run; `null` until it is read.
+  String? _cachedMonet;
   final _appearance = _GalleryAppearance();
   final _rootBackStack = _GalleryBackStack();
   late final _rootObservers = <NavigatorObserver>[_rootBackStack];
@@ -272,8 +276,50 @@ class _GalleryAppState extends State<GalleryApp> {
     // The adapter's first projection must already have the final theme mode.
     // Recovery and reference data can finish after the home page is usable.
     if (!app.settings.initialized) await app.settings.initializeAppearance();
+    // The home page is still behind the start-up placeholder, so whatever is
+    // resolved here is already the first visible theme.
+    if (mounted && app.monetEnabled) await _restoreStartupMonet(app);
     if (mounted) _liveRead = _GalleryLiveRead(app, controller, widget.now);
     return controller;
+  }
+
+  /// Resolve the wallpaper palette before the first visible frame. The palette
+  /// resolved on the previous run paints the first frame exactly; the platform
+  /// read that starts in [initState] then confirms it or replaces it.
+  ///
+  /// The read itself is never awaited: a vendor Dynamic Color service may
+  /// answer late or never, and the start-up placeholder would then hang. An
+  /// unanswered read keeps the cached palette and the existing fallback.
+  Future<void> _restoreStartupMonet(AppDependencies app) async {
+    String? raw;
+    try {
+      raw = await app.settings.store.read(SettingsKeys.galleryMonetPalette);
+    } catch (_) {
+      raw = null;
+    }
+    _cachedMonet = raw;
+    final restored = decodeGalleryMonetColors(raw);
+    if (restored != null && mounted) _systemMonet = restored;
+  }
+
+  /// Persist the palette for the next cold start. Only a real change is
+  /// written, so unrelated settings writes keep their existing count.
+  Future<void> _cacheSystemMonet(
+    AppDependencies app,
+    GalleryMonetColors? monet,
+  ) async {
+    if (!app.monetEnabled) return;
+    final encoded = monet == null ? '' : encodeGalleryMonetColors(monet);
+    if (encoded == (_cachedMonet ?? '')) return;
+    _cachedMonet = encoded;
+    try {
+      await app.settings.store.write(
+        SettingsKeys.galleryMonetPalette,
+        encoded,
+      );
+    } catch (_) {
+      // A failed cache write only costs the next launch its first frame.
+    }
   }
 
   Future<void> _refreshSystemMonet() async {
@@ -289,11 +335,15 @@ class _GalleryAppState extends State<GalleryApp> {
           palette.tertiary,
         );
       }
-    } on PlatformException {
+    } catch (_) {
+      // Dynamic color is optional, including missing plugins and invalid
+      // palettes from vendor implementations.
       monet = null;
     }
-    if (mounted && request == _systemColorRequest && monet != _systemMonet) {
-      setState(() => _systemMonet = monet);
+    if (!mounted || request != _systemColorRequest) return;
+    if (monet != _systemMonet) setState(() => _systemMonet = monet);
+    if (widget.liveApp case final app?) {
+      unawaited(_cacheSystemMonet(app, monet));
     }
   }
 
