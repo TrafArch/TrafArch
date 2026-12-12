@@ -316,7 +316,9 @@ class GalleryPreferences extends ChangeNotifier {
   final _cachedFaceSizes = <String, int>{};
   int _cachedBytes = 0;
   final _faceRevisions = <String, int>{};
-  final _appliedFaceRevision = Expando<int>();
+  // One storage read per id, one application per projection. A caller joining
+  // an in-flight restore needs the application future, not just the revision.
+  final _faceRestores = Expando<({int revision, Future<void> done})>();
   final _unpersisted = <String>{};
   final _faceWrites = <String, Future<bool>>{};
   bool enabled = true;
@@ -443,20 +445,22 @@ class GalleryPreferences extends ChangeNotifier {
 
   // A visible page shares attempts across rebuilds for the duration of one
   // visit. Explicit restores can retry immediately after a storage failure.
-  Future<void> restoreFaceImage(
-    GalleryCard card, {
-    Expando<int>? attempts,
-  }) async {
-    final id = card.id;
-    final revision = _faceRevisions[id] ?? 0;
-    if (_disposed ||
-        _appliedFaceRevision[card] == revision ||
-        attempts?[card] == revision ||
-        revision == 0 && card.image != null) {
-      return;
+  Future<void> restoreFaceImage(GalleryCard card, {Expando<int>? attempts}) {
+    if (_disposed) return Future.value();
+    final revision = _faceRevisions[card.id] ?? 0;
+    final restore = _faceRestores[card];
+    if (restore != null && restore.revision == revision) return restore.done;
+    if (attempts?[card] == revision || revision == 0 && card.image != null) {
+      return Future.value();
     }
     attempts?[card] = revision;
-    _appliedFaceRevision[card] = revision;
+    final done = _applyFaceImage(card, revision);
+    _faceRestores[card] = (revision: revision, done: done);
+    return done;
+  }
+
+  Future<void> _applyFaceImage(GalleryCard card, int revision) async {
+    final id = card.id;
     final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
     try {
       final saved = await read;
@@ -477,7 +481,7 @@ class GalleryPreferences extends ChangeNotifier {
     } catch (_) {
       if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
       if (identical(_faceReads[id], read)) _faceReads.remove(id);
-      _appliedFaceRevision[card] = null;
+      _faceRestores[card] = null;
       // A later rebuild may retry. Repeated failures must not trigger another rebuild.
       if (faceError == '无法恢复已保存的卡面图片。') return;
       faceError = '无法恢复已保存的卡面图片。';
@@ -499,7 +503,10 @@ class GalleryPreferences extends ChangeNotifier {
             list: card.listCrop,
           );
     final write = persistFaceSnapshot(card.id, snapshot);
-    _appliedFaceRevision[card] = _faceRevisions[card.id];
+    _faceRestores[card] = (
+      revision: _faceRevisions[card.id]!,
+      done: Future<void>.value(),
+    );
     return write;
   }
 

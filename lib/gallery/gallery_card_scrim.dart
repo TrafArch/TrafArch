@@ -250,53 +250,85 @@ _FaceFeatures _measureFaceViewport(
   );
 }
 
+// Debug counters only; no image data, keys or per-frame work.
+@visibleForTesting
+({int samples, int viewports}) get debugFaceAnalysisCounts => (
+  samples: _FaceAnalysisCache._sampleCount,
+  viewports: _FaceAnalysisCache._viewportCount,
+);
+
+// The weak image identity also joins work evicted during a fast scroll.
+// It must not retain the sample or results once the last request finishes.
+class _FaceImageKey {
+  _FaceAnalysisCache? inFlight;
+}
+
 class _FaceAnalysisCache {
+  _FaceAnalysisCache(this._key);
+
+  final _FaceImageKey _key;
+  static int _sampleCount = 0;
+  static int _viewportCount = 0;
   static const _version = 2;
   static const _maxImages = 16;
   static const _maxViewports = 12;
 
   // The resolver, previews and projections share an immutable byte buffer.
   // Use its identity without holding on to encoded private images in the LRU.
-  static final _imageIds = Expando<Object>();
-  static final _images = <(int, Object), _FaceAnalysisCache>{};
+  static final _imageIds = Expando<_FaceImageKey>();
+  static final _images = <(int, _FaceImageKey), _FaceAnalysisCache>{};
 
   static _FaceAnalysisCache forImage(Uint8List bytes) {
-    final key = (_version, _imageIds[bytes] ??= Object());
-    final entry = _images.remove(key) ?? _FaceAnalysisCache();
+    final id = _imageIds[bytes] ??= _FaceImageKey();
+    final key = (_version, id);
+    final entry = _images.remove(key) ?? id.inFlight ?? _FaceAnalysisCache(id);
     _images[key] = entry;
     if (_images.length > _maxImages) _images.remove(_images.keys.first);
     return entry;
   }
 
   Future<_FaceSample?>? _sample;
-  final _results = <_FaceViewport, _FaceFeatures?>{};
+  final _results = <_FaceViewport, _FaceFeatures>{};
   final _pending = <_FaceViewport, Future<_FaceFeatures?>>{};
 
   bool hasResult(_FaceViewport viewport) => _results.containsKey(viewport);
 
-  _FaceFeatures? result(_FaceViewport viewport) {
-    final result = _results.remove(viewport);
+  _FaceFeatures result(_FaceViewport viewport) {
+    final result = _results.remove(viewport)!;
     _results[viewport] = result;
     return result;
+  }
+
+  Future<_FaceSample?> _loadSample(Uint8List bytes) async {
+    final sample = await _decodeFaceSample(bytes);
+    assert(++_sampleCount > 0);
+    // Release a failed decode once, before any waiting viewport resumes.
+    // The next explicit request can retry without a per-frame retry loop.
+    if (sample == null) _sample = null;
+    return sample;
   }
 
   Future<_FaceFeatures?> analyze(Uint8List bytes, _FaceViewport viewport) {
     if (hasResult(viewport)) return Future.value(result(viewport));
     return _pending.putIfAbsent(viewport, () async {
+      _key.inFlight = this;
       _FaceFeatures? features;
       try {
-        final sample = await (_sample ??= _decodeFaceSample(bytes));
+        final sample = await (_sample ??= _loadSample(bytes));
         if (sample != null) {
           features = await compute(_measureFaceViewport, (
             sample: sample,
             viewport: viewport,
           ), debugLabel: 'card image crop luminance');
+          assert(++_viewportCount > 0);
         }
       } catch (_) {
         // An unavailable sample or worker result uses the normal fallback.
       } finally {
         _pending.remove(viewport);
+        if (_pending.isEmpty) _key.inFlight = null;
       }
+      if (features == null) return null;
       _results[viewport] = features;
       if (_results.length > _maxViewports) _results.remove(_results.keys.first);
       return features;
@@ -612,7 +644,10 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
         setState(() => _ink = null);
       }
       _debounce = Timer(GalleryMotion.instant, () async {
-        apply(await cache.analyze(bytes, viewport));
+        // The LRU may have rotated while this viewport was debouncing.
+        apply(
+          await _FaceAnalysisCache.forImage(bytes).analyze(bytes, viewport),
+        );
       });
     });
   }
