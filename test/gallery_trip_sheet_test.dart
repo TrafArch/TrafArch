@@ -8,6 +8,8 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_capture.dart';
+
 void main() {
   late GalleryController controller;
 
@@ -22,7 +24,7 @@ void main() {
 
   tearDown(() => controller.dispose());
 
-  Future<void> pumpSheet(WidgetTester tester, Map<String, dynamic> trip) async {
+  Future<void> pumpSheet(WidgetTester tester, [GalleryRecord? trip]) async {
     tester.view.physicalSize = const Size(412, 892);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -30,7 +32,7 @@ void main() {
     controller.navigate(GalleryPage.trips);
     await tester.pumpWidget(GalleryApp(controller: controller));
     await tester.pumpAndSettle();
-    if (trip['kind'] == 'event') {
+    if (trip != null) {
       controller.showOverlay(GalleryOverlay.trip, trip: trip);
       await tester.pumpAndSettle();
     } else {
@@ -38,11 +40,319 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(controller.overlay, GalleryOverlay.trip);
-    expect(find.text('行程详情'), findsWidgets);
+    expect(
+      find.text(
+        trip?['kind'] == 'other' || trip?['kind'] == 'recharge'
+            ? '交易详情'
+            : '行程详情',
+      ),
+      findsWidgets,
+    );
   }
 
+  final surface = find.byKey(const ValueKey('gallery-modal-surface'));
+  Finder inDetail(String value) =>
+      find.descendant(of: surface, matching: find.text(value));
+
+  testWidgets('行程与卡包复用同一份精简详情，窄屏和宽屏均保留终端来源', (tester) async {
+    final output = Platform.environment['GALLERY_TRIP_CAPTURE_DIR'];
+    final boundary = GlobalKey();
+    if (output != null) {
+      await prepareGalleryCapture(tester, outputDirectory: output);
+    }
+    Future<void> capture(String name) async {
+      if (output == null) return;
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: name,
+        outputDirectory: output,
+      );
+    }
+
+    final trip = <String, dynamic>{
+      ...controller.trips.first,
+      'sources': ['交易明细', '过程记录'],
+      'terminalNumbers': const <(String, String?, String)>[
+        ('过程记录', '进站', '000001234501'),
+        ('交易明细', '出站', '0000AB345602'),
+      ],
+      'rawHex': '0000DEADBEEF',
+      'events': [
+        {
+          'source': '交易明细',
+          'fields': [
+            ['交易序号', '000987'],
+          ],
+        },
+      ],
+    };
+    final card = controller.savedCards.first;
+    controller
+      ..monet = false
+      ..hasRead = true
+      ..currentCardId = card.id
+      ..trips = [trip]
+      ..liveLedgers = {
+        card.id: [trip],
+      }
+      ..navigate(GalleryPage.trips);
+    tester.view.physicalSize = const Size(412, 892);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: GalleryApp(controller: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const labels = [
+      '日期',
+      '记录来源',
+      '交通方式',
+      '受理城市',
+      '交易金额',
+      '交易后余额',
+      '终端编号',
+      '过程记录 · 进站',
+      '交易明细 · 出站',
+    ];
+    List<String>? first;
+    for (final archived in [false, true]) {
+      if (archived) {
+        await tester.tap(find.byKey(const ValueKey('nav-cards')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
+        await tester.pumpAndSettle();
+        expect(find.text('最近交易'), findsOneWidget);
+      }
+      final station = find.text('陆家嘴');
+      final endpoints = find.byKey(const ValueKey('trip-endpoints'));
+      expect(find.descendant(of: endpoints, matching: station), findsOneWidget);
+      await tester.ensureVisible(station);
+      await tester.pumpAndSettle();
+      await capture(archived ? 'wallet-list' : 'trip-list');
+      await tester.tap(station);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
+      if (!archived) await capture('trip-enter');
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('gallery-sheet-handle')),
+        findsOneWidget,
+      );
+      void expectFieldsOnly() {
+        for (final label in [
+          '轨道交通',
+          '徐家汇',
+          '陆家嘴',
+          '08:07',
+          '08:42',
+          '未记录换乘站',
+        ]) {
+          expect(inDetail(label), findsNothing, reason: label);
+        }
+        for (final key in [
+          'trip-endpoints',
+          'trip-direction-arrow',
+          'trip-entry-line-badge',
+          'trip-exit-line-badge',
+          'trip-one-way',
+        ]) {
+          expect(
+            find.descendant(of: surface, matching: find.byKey(ValueKey(key))),
+            findsNothing,
+            reason: key,
+          );
+        }
+        for (final label in ['−¥4.00', '上海', '¥86.50', '城市轨道交通']) {
+          expect(inDetail(label), findsOneWidget, reason: label);
+        }
+        final divider = find.descendant(
+          of: surface,
+          matching: find.byType(Divider),
+        );
+        expect(divider, findsOneWidget);
+        final firstRow = find.byKey(const ValueKey('trip-detail-field-日期'));
+        expect(
+          tester.getTopLeft(firstRow).dy - tester.getBottomLeft(divider).dy,
+          inInclusiveRange(0.0, 16.0),
+        );
+        expect(tester.widget<Container>(firstRow).decoration, isNull);
+      }
+
+      expectFieldsOnly();
+      final texts = tester
+          .widgetList<Text>(
+            find.descendant(of: surface, matching: find.byType(Text)),
+          )
+          .map((item) => item.data)
+          .whereType<String>()
+          .toList();
+      expect(texts.where(labels.contains), orderedEquals(labels));
+      expect(texts, containsAllInOrder(['000001234501', '0000AB345602']));
+      for (final extra in [
+        '交易信息',
+        '技术信息',
+        '000987',
+        '交易原码',
+        '0000DEADBEEF',
+        '交易时间',
+      ]) {
+        expect(inDetail(extra), findsNothing);
+      }
+      first ??= texts;
+      expect(texts, orderedEquals(first));
+      await capture(archived ? 'wallet-sheet' : 'trip-sheet');
+      if (archived) {
+        tester.view.physicalSize = const Size(1200, 900);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(surface).right, 1200);
+        expect(
+          find.byKey(const ValueKey('gallery-sheet-handle')),
+          findsNothing,
+        );
+        expect(inDetail('0000AB345602'), findsOneWidget);
+        for (final value in ['陆家嘴', '徐家汇', '08:07', '08:42', '未记录换乘站']) {
+          expect(inDetail(value), findsOneWidget);
+        }
+        expect(
+          find.descendant(of: surface, matching: endpoints),
+          findsOneWidget,
+        );
+        await capture('wallet-drawer');
+        tester.view.physicalSize = const Size(1200, 480);
+        await tester.pumpAndSettle();
+      }
+      await tester.ensureVisible(inDetail('0000AB345602'));
+      await tester.pumpAndSettle();
+      expect(inDetail('0000AB345602').hitTestable(), findsOneWidget);
+      if (archived) {
+        tester.view.physicalSize = const Size(412, 892);
+        await tester.pumpAndSettle();
+        expectFieldsOnly();
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tap(find.byTooltip('关闭'));
+      }
+      await tester.pumpAndSettle();
+      expect(surface, findsNothing);
+      expect(find.text('陆家嘴'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('字段 JSON 仅按导入顺序列出实际字段，空值和前导零不丢失', (tester) async {
+    await pumpSheet(tester, {
+      'kind': 'other',
+      'title': '导入记录',
+      'time': '未记录',
+      'sub': '',
+      'fieldJson': {
+        'entry_station_code': '00018',
+        'terminal': '0000B2',
+        'balance': null,
+      },
+    });
+    for (final value in [
+      '导入来源',
+      'TrafArch 字段 JSON',
+      '进入站点编码',
+      '00018',
+      '终端编码',
+      '0000B2',
+      '余额',
+      '未知',
+    ]) {
+      expect(inDetail(value), findsOneWidget);
+    }
+    for (final value in [
+      '交易后余额',
+      '终端编号',
+      '受理城市',
+      '日期',
+      '记录来源',
+      '交易时间',
+      '技术信息',
+    ]) {
+      expect(inDetail(value), findsNothing);
+    }
+  });
+
+  testWidgets('旋转后字段导入的端点仍在抽屉中，半模态仅列原始字段', (tester) async {
+    await pumpSheet(tester, {
+      'kind': 'other',
+      'title': '导入行程',
+      'fieldJson': {
+        'entry_station': '测试甲站',
+        'exit_station': '测试乙站',
+        'entry_time': '11:21',
+        'exit_time': '11:45',
+        'terminal': '000088',
+      },
+    });
+    final path = find.descendant(
+      of: surface,
+      matching: find.byKey(const ValueKey('trip-endpoints')),
+    );
+    for (final size in const [
+      Size(412, 892),
+      Size(1200, 700),
+      Size(412, 892),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final wide = size.width > size.height;
+      expect(path, wide ? findsOneWidget : findsNothing);
+      expect(inDetail('导入行程'), wide ? findsOneWidget : findsNothing);
+      for (final value in ['测试甲站', '测试乙站', '11:21', '11:45']) {
+        expect(inDetail(value), findsNWidgets(wide ? 2 : 1));
+        if (wide) {
+          expect(
+            find.descendant(of: path, matching: find.text(value)),
+            findsOneWidget,
+          );
+        }
+      }
+      expect(inDetail('000088'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('充值保留交易类型和时间，行旅录明细与原码只出现一次', (tester) async {
+    await pumpSheet(tester, {
+      'kind': 'recharge',
+      'title': '充值',
+      'time': '12:30:15',
+      'amount': '¥10.00',
+      'balanceAfter': '—',
+      'source': '行旅录',
+      'tuReaderDetails': const [('行旅录原值', '00003')],
+      'tuReaderRaw': '000012AB',
+    });
+    for (final value in [
+      '交易类型',
+      '交易时间',
+      '行旅录原值',
+      '00003',
+      '交易原码',
+      '000012AB',
+    ]) {
+      expect(inDetail(value), findsOneWidget);
+    }
+    expect(inDetail('交通方式'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('trip-detail-field-交易后余额')),
+        matching: find.text('未知'),
+      ),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('行程弹层显示单次交易后余额', (tester) async {
-    await pumpSheet(tester, controller.trips.first);
+    await pumpSheet(tester);
     expect(find.text('交易后余额'), findsOneWidget);
     expect(find.text('¥86.50'), findsOneWidget);
   });

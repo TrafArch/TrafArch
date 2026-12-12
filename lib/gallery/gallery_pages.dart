@@ -598,7 +598,6 @@ extension _GalleryPages on _GalleryViewState {
     GalleryRecord trip, {
     GalleryCard? card,
     bool interactive = true,
-    bool detailPath = false,
   }) {
     final rail = trip['kind'] == 'rail';
     final bus = trip['kind'] == 'bus';
@@ -621,6 +620,9 @@ extension _GalleryPages on _GalleryViewState {
     }
 
     final projected = trip.containsKey('infoFields');
+    // Only the detail ticket needs to distinguish missing endpoint evidence
+    // from the list subtitle and to stack endpoints in a narrow modal.
+    final detailPath = !interactive;
     final entry =
         facility?.nameLabel ??
         trip['entryStation'] as String? ??
@@ -905,8 +907,7 @@ extension _GalleryPages on _GalleryViewState {
                           _chip('异地用卡', weight: FontWeight.w400),
                       ],
                     ),
-                    if (interactive || rail)
-                      _text(amount, role: GalleryJourneyTypography.amount),
+                    _text(amount, role: GalleryJourneyTypography.amount),
                   ],
                 ),
                 _gap(12),
@@ -914,29 +915,27 @@ extension _GalleryPages on _GalleryViewState {
               ],
             ),
     );
-    return interactive
-        ? Semantics(
-            button: true,
-            label: facility != null
-                ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
-                : bus
-                ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
-                : '${trip['title']}，${trip['sub']}，$amount',
-            child: InkWell(
-              onTap: () => c.showOverlay(
-                GalleryOverlay.trip,
-                trip: trip,
-                card:
-                    card ??
-                    (_entry.kind == GalleryRouteKind.page &&
-                            _entry.page == GalleryPage.detail
-                        ? _selectedCard
-                        : c.current),
-              ),
-              child: body,
-            ),
-          )
-        : body;
+    return Semantics(
+      button: true,
+      label: facility != null
+          ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
+          : bus
+          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
+          : '${trip['title']}，${trip['sub']}，$amount',
+      child: InkWell(
+        onTap: () => c.showOverlay(
+          GalleryOverlay.trip,
+          trip: trip,
+          card:
+              card ??
+              (_entry.kind == GalleryRouteKind.page &&
+                      _entry.page == GalleryPage.detail
+                  ? _selectedCard
+                  : c.current),
+        ),
+        child: body,
+      ),
+    );
   }
 
   Widget _tripTransportIcon(GalleryRecord trip) {

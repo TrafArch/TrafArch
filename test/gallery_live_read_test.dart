@@ -1358,15 +1358,16 @@ void main() {
     await tester.ensureVisible(ticket);
     await tester.tap(ticket);
     await tester.pumpAndSettle();
-    final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
-    expect(
-      find.descendant(of: sheet, matching: find.text('电梯')),
-      findsNWidgets(2),
-    );
-    expect(
-      find.descendant(of: sheet, matching: find.text('凯旋路电梯')),
-      findsOneWidget,
-    );
+    final surface = find.byKey(const ValueKey('gallery-modal-surface'));
+    Finder detail(String value) =>
+        find.descendant(of: surface, matching: find.text(value));
+    expect(detail('电梯'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('-¥ 1.00'), findsOneWidget);
+    tester.view.physicalSize = const Size(1200, 900);
+    await tester.pumpAndSettle();
+    expect(detail('电梯'), findsNWidgets(2));
+    expect(detail('凯旋路电梯'), findsOneWidget);
     await _unmount(tester);
   });
 
