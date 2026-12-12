@@ -14,6 +14,7 @@ const int kWalletAnchoredBalanceParseVersion = 8;
 
 /// 行程解析口径版本：解析 / 关联规则变更时递增，随读取批次持久化，
 /// 历史数据据此识别产出批次所用的解析口径。
+/// v20 杭州通按同批钱包原文关联 TU 与 CU 消费及充值，并保留 CU 消费地点证据。
 /// v19 澳门通按原始钱包单位换算余额，从交易原码识别序号、类型、澳门分金额和当地时间。
 /// v18 按逐应用探测取得的 TU 钱包身份识别上海本地终端，并保留同笔 CU 流水的地点证据。
 /// v17 识别 CU 0x06 的充值，并按原文合并上海钱包跨文件的充值副本。
@@ -22,7 +23,7 @@ const int kWalletAnchoredBalanceParseVersion = 8;
 /// v14 纳入城际铁路分类与绍兴限定的1A/1E同侧展示关联。
 /// v13 接入沈阳受理方限定的 0x15/0x16 进出站语义；历史捕获不重写。
 /// v12 已按受理方证据识别沈阳 EP 轨道金额的小端布局。
-const int kTripParseVersion = 19;
+const int kTripParseVersion = 20;
 
 /// 识别证据：来源、说明与权重（0 表示"出场但未命中"）。
 class Evidence {

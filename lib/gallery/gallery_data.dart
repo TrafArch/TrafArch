@@ -158,6 +158,7 @@ class GalleryCard {
       tail = json['tail'] as String,
       pan = json['pan'] as String,
       rawBalance = json['balance'] as String,
+      octopusInclusiveBalanceMinor = null,
       city = json['city'] as String,
       type = json['type'] as String,
       valid = json['valid'] as String,
@@ -192,6 +193,7 @@ class GalleryCard {
     required this.tail,
     required this.pan,
     required this.rawBalance,
+    this.octopusInclusiveBalanceMinor,
     required this.city,
     required this.type,
     required this.valid,
@@ -211,6 +213,7 @@ class GalleryCard {
   final String tail;
   final String pan;
   String rawBalance;
+  final int? octopusInclusiveBalanceMinor;
   final String city;
   final String type;
   final String valid;
@@ -241,6 +244,7 @@ class GalleryCard {
        tail = other.tail,
        pan = other.pan,
        rawBalance = other.rawBalance,
+       octopusInclusiveBalanceMinor = other.octopusInclusiveBalanceMinor,
        city = other.city,
        type = other.type,
        valid = other.valid,

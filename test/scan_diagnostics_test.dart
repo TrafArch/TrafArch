@@ -292,6 +292,7 @@ class _NoIoCoordinator extends CardReadCoordinator {
     required Future<List<int>> Function(List<int>) felica,
     required void Function(String) onStage,
     required void Function(int) onProgress,
+    Future<NfcScanResult?> Function(NfcProbeRadio)? selectRadio,
   }) async => const UnsupportedReadOutcome();
 }
 
@@ -314,6 +315,7 @@ class _OneExchangeCoordinator extends _NoIoCoordinator {
     required Future<List<int>> Function(List<int>) felica,
     required void Function(String) onStage,
     required void Function(int) onProgress,
+    Future<NfcScanResult?> Function(NfcProbeRadio)? selectRadio,
   }) async {
     if (reads++ == 0) await apdu([0, 0xA4, 0, 0]);
     return const UnsupportedReadOutcome();

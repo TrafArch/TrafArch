@@ -131,9 +131,7 @@ extension _GalleryInspection on _GalleryViewState {
     String value(List row) {
       final label = row[0] as String;
       if (['余额', '记录余额'].contains(label)) {
-        return c.current.unknownBalance
-            ? '未知'
-            : c.current.balance(c.includeOverdraft);
+        return c.balanceFor(c.current);
       }
       if (label == '卡片名称') return c.current.name;
       if (label == '交易记录' && kind == 'transit') {
@@ -166,7 +164,7 @@ extension _GalleryInspection on _GalleryViewState {
         '余额读取 (GET BALANCE)',
         c.current.unknownBalance
             ? '未读到余额'
-            : '余额 ${c.current.balance(c.includeOverdraft)}',
+            : '余额 ${c.balanceFor(c.current)}',
         c.current.unknownBalance ? '待核验' : '通过',
       ],
       [

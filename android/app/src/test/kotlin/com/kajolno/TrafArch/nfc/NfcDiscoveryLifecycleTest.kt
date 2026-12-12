@@ -1,5 +1,6 @@
 package com.kajolno.TrafArch.nfc
 
+import android.nfc.NfcAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,7 +9,7 @@ import org.junit.Test
 class NfcDiscoveryLifecycleTest {
     private class PresentTagReader {
         val events = mutableListOf<String>()
-        var presenceLatched = true
+        private var presenceLatched = false
         var discoveries = 0
 
         fun closeTechnology() {
@@ -18,6 +19,8 @@ class NfcDiscoveryLifecycleTest {
 
         fun idle() {
             events.add("idle-enable")
+            // The silent callback saw the card before a scan session was waiting.
+            presenceLatched = true
         }
 
         fun disable() {
@@ -25,10 +28,10 @@ class NfcDiscoveryLifecycleTest {
             presenceLatched = false
         }
 
-        fun enableFelica() {
-            events.add("felica-enable")
+        fun enable(flags: Int, tagTechnology: Int = NfcAdapter.FLAG_READER_NFC_F) {
+            events.add("enable")
             // Changing nonzero reader flags does not retire a present old tag.
-            if (!presenceLatched) {
+            if (!presenceLatched && flags and tagTechnology != 0) {
                 presenceLatched = true
                 discoveries++
             }
@@ -41,27 +44,62 @@ class NfcDiscoveryLifecycleTest {
         reader.closeTechnology()
         reader.idle()
 
-        NfcDiscoveryLifecycle.activate(true, { true }, reader::disable, reader::enableFelica)
+        val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly = true, probe = false)
+        NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable) { reader.enable(it) }
 
         assertEquals(1, reader.discoveries)
         assertEquals(
-            listOf("technology-close", "idle-enable", "disable", "felica-enable"),
+            listOf("technology-close", "idle-enable", "disable", "enable"),
             reader.events,
         )
     }
 
     @Test
-    fun ordinaryDiscoveryDoesNotResetTheReader() {
+    fun ordinaryScanPollsEverySupportedTechnologyOnItsFirstRegistration() {
+        val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = false)
+        val technologies = listOf(
+            NfcAdapter.FLAG_READER_NFC_A, NfcAdapter.FLAG_READER_NFC_B,
+            NfcAdapter.FLAG_READER_NFC_F, NfcAdapter.FLAG_READER_NFC_V,
+        )
+        for (technology in technologies) {
+            val reader = PresentTagReader()
+            NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable) { reader.enable(it, technology) }
+            assertEquals("first registration for technology $technology", 1, reader.discoveries)
+        }
+        assertTrue(flags and NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK != 0)
+        assertEquals(0, flags and NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS)
+    }
+
+    @Test
+    fun fullReaderRediscoversCardAlreadyPresentDuringIdleMode() {
         val reader = PresentTagReader()
-        NfcDiscoveryLifecycle.activate(false, { true }, reader::disable, reader::enableFelica)
-        assertEquals(listOf("felica-enable"), reader.events)
-        assertTrue(reader.presenceLatched)
+        reader.idle()
+        NfcDiscoveryLifecycle.activate(NfcDiscoveryLifecycle.READER_FLAGS, { true }, reader::disable) {
+            reader.enable(it, NfcAdapter.FLAG_READER_NFC_A)
+        }
+        assertEquals(1, reader.discoveries)
+    }
+
+    @Test
+    fun directedScansKeepTheirRadioFilter() {
+        val skipNdef = NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+        assertEquals(
+            skipNdef or NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B,
+            NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = true),
+        )
+        for (probe in listOf(false, true)) {
+            assertEquals(
+                skipNdef or NfcAdapter.FLAG_READER_NFC_F,
+                NfcDiscoveryLifecycle.readerFlags(felicaOnly = true, probe = probe),
+            )
+        }
     }
 
     @Test
     fun cancelledOrReplacedSessionCannotChangeReaderMode() {
         val reader = PresentTagReader()
-        NfcDiscoveryLifecycle.activate(true, { false }, reader::disable, reader::enableFelica)
+        val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = false)
+        NfcDiscoveryLifecycle.activate(flags, { false }, reader::disable) { reader.enable(it) }
         assertTrue(reader.events.isEmpty())
     }
 
@@ -69,10 +107,11 @@ class NfcDiscoveryLifecycleTest {
     fun cancellationDuringResetDoesNotReenableDiscovery() {
         val reader = PresentTagReader()
         var current = true
-        NfcDiscoveryLifecycle.activate(true, { current }, {
+        val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = false)
+        NfcDiscoveryLifecycle.activate(flags, { current }, {
             reader.disable()
             current = false
-        }, reader::enableFelica)
+        }) { reader.enable(it) }
         assertEquals(listOf("disable"), reader.events)
         assertEquals(0, reader.discoveries)
     }
@@ -82,7 +121,8 @@ class NfcDiscoveryLifecycleTest {
         var enabled = false
         var failed = false
         try {
-            NfcDiscoveryLifecycle.activate(true, { true }, {
+            val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly = true, probe = false)
+            NfcDiscoveryLifecycle.activate(flags, { true }, {
                 throw IllegalStateException("reset failed")
             }, { enabled = true })
         } catch (_: IllegalStateException) {

@@ -12,7 +12,7 @@ void main() {
   test('哈尔滨双应用仅将原文完全匹配的 CU 记录折叠展示', () {
     final view = _cu(_bytes());
     final result = partitionShanghaiMirroredRecords(
-      parserId: CardParserIds.harbinTunion,
+      wallet: MirroredWallet.identify(parserId: CardParserIds.harbinTunion),
       tunionTransactions: [_tu(view)],
       cityUnionTransactions: [view],
     );
@@ -48,7 +48,7 @@ void main() {
       () {
         final view = _cu(_bytes());
         final result = partitionShanghaiMirroredRecords(
-          parserId: parserId,
+          wallet: MirroredWallet.identify(parserId: parserId),
           tunionTransactions: [_tu(view)],
           cityUnionTransactions: [view],
         );
@@ -210,7 +210,7 @@ void main() {
       expect(cuOnly.independent, [older, extraSlot, debit, main]);
       expect(cuOnly.mirrored, [copy]);
       final harbin = partitionShanghaiMirroredRecords(
-        parserId: CardParserIds.harbinTunion,
+        wallet: MirroredWallet.identify(parserId: CardParserIds.harbinTunion),
         tunionTransactions: [_tu(main)],
         cityUnionTransactions: rows,
       );
@@ -239,7 +239,7 @@ ShanghaiMirroredRecords _partition(
   Iterable<TUnionTransaction> tu,
   Iterable<CuTransactionView> cu,
 ) => partitionShanghaiMirroredRecords(
-  parserId: CardParserIds.shanghaiTunion,
+  wallet: MirroredWallet.identify(parserId: CardParserIds.shanghaiTunion),
   tunionTransactions: tu,
   cityUnionTransactions: cu,
 );

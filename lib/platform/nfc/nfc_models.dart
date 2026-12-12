@@ -1,3 +1,5 @@
+enum NfcProbeRadio { nfcF, isoDep }
+
 /// A failed optional native probe must remain distinguishable from missing data.
 class NfcMetadataIssue {
   const NfcMetadataIssue({

@@ -1,299 +1,170 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
-import 'package:transit_card_analyzer/protocols/octopus/octopus_balance_reader.dart';
+import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
-/// Frames captured from the user's own Octopus card with `com.yeahh.octopus`
-/// 1.0.13 on 2026-11-17 (HK$50.00).
-const _idm = [0x01, 0x01, 0x13, 0x01, 0xE2, 0x22, 0x3F, 0x08];
+// The card identifier is synthetic. All three command/response payloads follow
+// the supplied NFC-F trace, including the 16-byte 0117 block and its counter.
+const _idm = [0x01, 0x01, 0x13, 0x01, 0x11, 0x22, 0x33, 0x44];
+const _poll = [6, 0, 0x80, 8, 1, 0];
 const _pollingResponse = [
-  0x14, 0x01, //
-  0x01, 0x01, 0x13, 0x01, 0xE2, 0x22, 0x3F, 0x08,
-  0x04, 0x3B, 0x46, 0x85, 0x84, 0x82, 0xCC, 0xFF, 0x80, 0x08,
+  20,
+  1,
+  ..._idm,
+  4,
+  0x3b,
+  0x46,
+  0x85,
+  0x84,
+  0x82,
+  0xcc,
+  0xff,
+  0x80,
+  8,
 ];
-const _readBalanceCommand = [
-  0x10, 0x06, //
-  0x01, 0x01, 0x13, 0x01, 0xE2, 0x22, 0x3F, 0x08,
-  0x01, 0x17, 0x01, //
-  0x01, 0x80, 0x00,
-];
+const _systems = [10, 0x0c, ..._idm];
+const _systemResponse = [13, 0x0d, ..._idm, 1, 0x80, 8];
+const _readBalanceCommand = [16, 6, ..._idm, 1, 0x17, 1, 1, 0x80, 0];
 const _readResponse = [
-  0x1D, 0x07, //
-  0x01, 0x01, 0x13, 0x01, 0xE2, 0x22, 0x3F, 0x08,
-  0x00, 0x00, 0x01, //
-  0x00, 0x00, 0x03, 0x52, 0x00, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+  29,
+  7,
+  ..._idm,
+  0,
+  0,
+  1,
+  0,
+  0,
+  1,
+  0x5e,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0x38,
 ];
+
+List<int> _response(List<int> command, [List<int> read = _readResponse]) =>
+    switch (command[1]) {
+      0 => _pollingResponse,
+      0x0c => _systemResponse,
+      _ => read,
+    };
 
 void main() {
-  test('实卡帧：读取 0117/8000，8+1 对应实测 HK\$50.00', () async {
+  test('逐系统探测入口按实卡三帧读取八达通港币钱包', () async {
     final frames = <List<int>>[];
-    final result = await _reader().execute(
-      transceiveFelica: (frame) async {
-        frames.add(List<int>.of(frame));
-        return frames.length == 1 ? _pollingResponse : _readResponse;
-      },
-      isCancelled: () => false,
-    );
-
-    expect(frames, [OctopusBalanceReader.pollingFrame, _readBalanceCommand]);
-    expect(result.idmHex, '01011301E2223F08');
-    expect(result.balanceMinor, isNull);
-    final purse = result.purseValue!;
-    expect(purse.minorFor(OctopusCardNumberFormat.eightDigits), 5000);
-    expect(purse.minorFor(OctopusCardNumberFormat.nineDigits), 3500);
-    expect(result.readAt, isA<DateTime>());
+    final result = await FelicaReader((frame) async {
+      frames.add(frame);
+      return _response(frame);
+    }).read(preferredSystemCode: 0x8008);
+    expect(frames, [_poll, _systems, _readBalanceCommand]);
+    final wallet = result.wallets.single;
+    expect(wallet.balanceMinorUnits, 0);
+    expect(wallet.currency, 'HKD');
+    expect(wallet.octopusPurseValue!.raw, 350);
+    expect(result.octopusPhysicalProfile.name, 'chinaTUnion');
+    expect(result.octopusPhysicalProfile.conflictsWithChinaTUnion, isFalse);
+    final systems = captureFelicaSystems(result);
+    expect(systems.keys, ['8008']);
+    expect((systems['8008'] as Map)['frames'], hasLength(3));
+    final captured = captureFelicaResult(result);
+    expect(captured['octopusPhysicalProfile'], 'chinaTUnion');
+    expect((captured['wallets'] as List).single['octopusPurse'], {
+      'raw': 350,
+      'includingReserveMinor': 3500,
+      'reserveMinor': 3500,
+      'issueType': 'sold',
+    });
   });
 
-  test('预期标识与卡片不一致时不进行余额读取', () async {
-    final frames = <List<int>>[];
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async {
-          frames.add(List<int>.of(frame));
-          return _pollingResponse;
-        },
-        isCancelled: () => false,
-        expectedCardIdm: '0102030405060708',
-      ),
-      throwsA(
-        isA<OctopusBalanceException>().having(
-          (e) => e.code,
-          'code',
-          'identity',
-        ),
-      ),
-    );
-    expect(frames, [OctopusBalanceReader.pollingFrame]);
-  });
-
-  test('预期标识命中时继续读取', () async {
-    final result = await _reader().execute(
-      transceiveFelica: (frame) async =>
-          frame.length == OctopusBalanceReader.pollingFrame.length
-          ? _pollingResponse
-          : _readResponse,
-      isCancelled: () => false,
-      expectedCardIdm: ' 01011301e2223f08 ',
-    );
-    expect(result.purseValue, isNotNull);
-    expect(result.balanceMinor, isNull);
-  });
-
-  test('余额响应标识与 Polling 不一致时拒绝发布', () async {
-    final wrongIdm = List<int>.of(_idm)..[7] = 0x09;
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async =>
-            frame.length == OctopusBalanceReader.pollingFrame.length
-            ? _pollingResponse
-            : _readResponseWith(idm: wrongIdm),
-        isCancelled: () => false,
-      ),
-      throwsA(
-        isA<OctopusBalanceException>().having(
-          (e) => e.code,
-          'code',
-          'identity',
-        ),
-      ),
-    );
-  });
-
-  test('状态字节非零时不把块内容当作余额', () async {
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async =>
-            frame.length == OctopusBalanceReader.pollingFrame.length
-            ? _pollingResponse
-            : _readResponseWith(status: const [0x00, 0xA8]),
-        isCancelled: () => false,
-      ),
-      throwsA(
-        isA<OctopusBalanceException>()
-            .having((e) => e.code, 'code', 'protocol')
-            .having((e) => e.message, 'message', contains('0x00A8')),
-      ),
-    );
-  });
-
-  test('块数量不是 1 时拒绝读取', () async {
-    for (final count in [0, 2]) {
-      await expectLater(
-        _reader().execute(
-          transceiveFelica: (frame) async =>
-              frame.length == OctopusBalanceReader.pollingFrame.length
-              ? _pollingResponse
-              : _readResponseWith(count: count),
-          isCancelled: () => false,
-        ),
-        throwsA(
-          isA<OctopusBalanceException>().having(
-            (e) => e.code,
-            'code',
-            'invalid_response',
-          ),
-        ),
-      );
-    }
-  });
-
-  test('声明长度、响应码和截断响应均被拒绝', () async {
-    final malformed = <List<int>>[
-      [0x1E, ..._readResponse],
-      [0x1D, 0x02, ..._readResponse.sublist(2)],
+  test('读块校验 IDm、状态、块数、应答码和帧长，失败时不发布余额', () async {
+    final responses = [
+      _readResponseWith(idm: [..._idm.take(7), 0x55]),
+      _readResponseWith(status: const [0, 0xA8]),
+      _readResponseWith(count: 0),
+      _readResponseWith(count: 2),
+      [0x1e, ..._readResponse.sublist(1)],
+      [0x1d, 2, ..._readResponse.sublist(2)],
       _readResponse.sublist(0, 14),
-      const [],
+      <int>[],
     ];
-    for (final response in malformed) {
-      await expectLater(
-        _reader().execute(
-          transceiveFelica: (frame) async =>
-              frame.length == OctopusBalanceReader.pollingFrame.length
-              ? _pollingResponse
-              : response,
-          isCancelled: () => false,
-        ),
-        throwsA(
-          isA<OctopusBalanceException>().having(
-            (e) => e.code,
-            'code',
-            'invalid_response',
-          ),
-        ),
-      );
+    for (final response in responses) {
+      final result = await FelicaReader(
+        (frame) async => _response(frame, response),
+      ).read(preferredSystemCode: 0x8008);
+      expect(result.wallets.single.octopusPurseValue, isNull);
+      expect(result.wallets.single.balanceMinorUnits, isNull);
+      expect(result.statuses.last.state.isFailure, isTrue);
+      expect(result.frames.last.response, response);
     }
   });
 
-  test('取消后不再发送下一帧', () async {
-    var cancelled = false;
-    final frames = <List<int>>[];
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async {
-          frames.add(List<int>.of(frame));
-          cancelled = true;
-          return _pollingResponse;
-        },
-        isCancelled: () => cancelled,
-      ),
-      throwsA(
-        isA<OctopusBalanceException>().having(
-          (e) => e.code,
-          'code',
-          'cancelled',
-        ),
-      ),
-    );
-    expect(frames, [OctopusBalanceReader.pollingFrame]);
-  });
-
-  test('开始前已取消时不发起任何交换', () async {
-    var calls = 0;
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async {
-          calls++;
-          return _pollingResponse;
-        },
-        isCancelled: () => true,
-      ),
-      throwsA(
-        isA<OctopusBalanceException>().having(
-          (e) => e.code,
-          'code',
-          'cancelled',
-        ),
-      ),
-    );
-    expect(calls, 0);
-  });
-
-  test('钱包原始值包含块首四个大端字节', () async {
-    final result = await _reader().execute(
-      transceiveFelica: (frame) async => frame[1] == 0
-          ? _pollingResponse
-          : _readResponseWith(raw: 0x01020352),
-      isCancelled: () => false,
-    );
-    expect(result.purseValue!.raw, 16909138);
-  });
-
-  test('Polling 响应缺少 PMm 数据时拒绝读取', () async {
-    await expectLater(
-      _reader().execute(
-        transceiveFelica: (frame) async => [0x0A, 0x01, ..._idm],
-        isCancelled: () => false,
-      ),
-      throwsA(
-        isA<OctopusBalanceException>().having(
-          (e) => e.code,
-          'code',
-          'invalid_response',
-        ),
-      ),
-    );
-  });
-
-  test('按印刷卡号位数换算港币分，包含零、负数和实测余额', () async {
-    for (final (raw, eightDigitCents, nineDigitCents) in [
-      (0, -3500, -5000),
-      (350, 0, -1500),
-      (355, 50, -1450),
-      (464, 1140, -360),
-      (500, 1500, 0),
-      (521, 1710, 210),
-      (855, 5050, 3550),
-      (65535, 651850, 650350),
+  test('Polling 须确认卡标识、PMm 和请求的具体系统', () async {
+    for (final polling in [
+      [10, 1, ..._idm],
+      [20, 1, ...List.filled(8, 0), ..._pollingResponse.sublist(10)],
+      [20, ..._pollingResponse.sublist(1, 18), 0, 3],
     ]) {
-      final result = await _reader().execute(
-        transceiveFelica: (frame) async =>
-            frame.length == OctopusBalanceReader.pollingFrame.length
-            ? _pollingResponse
-            : _readResponseWith(raw: raw),
-        isCancelled: () => false,
-      );
-      expect(result.balanceMinor, isNull);
-      final purse = result.purseValue!;
-      expect(purse.raw, raw);
-      expect(
-        purse.minorFor(OctopusCardNumberFormat.eightDigits),
-        eightDigitCents,
-        reason: '8+1, raw=$raw',
-      );
-      expect(
-        purse.minorFor(OctopusCardNumberFormat.nineDigits),
-        nineDigitCents,
-        reason: '9+1, raw=$raw',
-      );
+      final result = await FelicaReader((_) async => polling)
+          .read(preferredSystemCode: 0x8008);
+      expect(result.frames, hasLength(1));
+      expect(result.hasVerifiedBalance, isFalse);
+      expect(result.state.isFailure, isTrue);
     }
   });
 
-  test('预期标识格式无效时不发起任何交换', () async {
-    for (final idm in ['', '0102', 'ZZ011301E2223F08', '0000000000000000']) {
-      var calls = 0;
-      await expectLater(
-        _reader().execute(
-          transceiveFelica: (frame) async {
-            calls++;
-            return _pollingResponse;
-          },
-          isCancelled: () => false,
-          expectedCardIdm: idm,
-        ),
-        throwsA(
-          isA<OctopusBalanceException>().having(
-            (e) => e.code,
-            'code',
-            'identity',
-          ),
-        ),
-      );
-      expect(calls, 0, reason: 'idm=$idm');
+  test('不同卡类按对应额度计算净余额，未知卡类保留原值', () async {
+    for (final (rom, chip, reserve, net) in [
+      (0x04, 0x3b, 3500, 0),
+      (0x01, 0x44, 3500, 0),
+      (0x03, 0x32, 5000, -1500),
+      (0x55, 0x32, null, null),
+    ]) {
+      final result = await FelicaReader((frame) async {
+        if (frame[1] == 0) {
+          return List.of(_pollingResponse)
+            ..[10] = rom
+            ..[11] = chip;
+        }
+        return _response(frame);
+      }).read(preferredSystemCode: 0x8008);
+      final wallet = result.wallets.single;
+      expect(wallet.balanceMinorUnits, net);
+      expect(wallet.octopusPurseValue!.includingReserveMinor, 3500);
+      expect(wallet.octopusPurseValue!.reserveMinor, reserve);
     }
+  });
+
+  test('已识别的租用卡和 Mini 不能因读钱包失败被合并为全国通', () async {
+    for (final (rom, chip) in [(3, 0x32), (1, 0x44)]) {
+      final result = await FelicaReader((frame) async {
+        if (frame[1] == 0) {
+          return List.of(_pollingResponse)
+            ..[10] = rom
+            ..[11] = chip;
+        }
+        return _response(frame, _readResponseWith(status: const [0, 0xA8]));
+      }).read(preferredSystemCode: 0x8008);
+      expect(result.wallets.single.octopusPurseValue, isNull);
+      expect(result.octopusPhysicalProfile.conflictsWithChinaTUnion, isTrue);
+    }
+  });
+
+  test('系统码应答不含 8008 时停止读取', () async {
+    final commands = <List<int>>[];
+    final result = await FelicaReader((frame) async {
+      commands.add(frame);
+      return frame[1] == 0 ? _pollingResponse : [13, 0x0d, ..._idm, 1, 0, 3];
+    }).read(preferredSystemCode: 0x8008);
+    expect(commands, [_poll, _systems]);
+    expect(result.hasVerifiedBalance, isFalse);
   });
 }
-
-OctopusBalanceReader _reader() => const OctopusBalanceReader();
 
 List<int> _readResponseWith({
   List<int> idm = _idm,

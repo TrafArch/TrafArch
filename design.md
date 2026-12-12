@@ -6,13 +6,13 @@ TrafArch 以 Android NFC 读卡、行程查询和本地卡片档案为主。正�
 
 ### 配色与层级
 
-Android 默认开启莫奈，启动和回到前台时读取系统壁纸配色，缺少有效配色时使用靛蓝。关闭莫奈后恢复手动预设。六套预设为靛蓝、青绿、藤紫、蔷薇、麦金和雾灰。卡面图片与应用主题独立。`GalleryColorEngine` 以 HCT 生成交互、状态及图表色，以 OKLCH 生成表面色。浅色画布轻染主题色，内容卡片采用中性白。暗色画布接近中性，内容卡片及浮层按层级染色。全局颜色同步过渡并保留路由、焦点、滚动和业务状态。色值与生成规则见 [莫奈配色专题](docs/design/TrafArch_monet_design.md)。
+Android 默认开启莫奈，启动和回到前台时读取系统壁纸配色，缺少有效配色时使用靛蓝。关闭莫奈后恢复手动预设。六套预设为靛蓝、青绿、藤紫、蔷薇、麦金和雾灰。卡面图片与应用主题独立。Monet Adoptive Canvas 1.4 保留 1.2x 的浅色轻染画布和中性白卡片。暗色以原始种子的 OKLCH 恢复 1.1 的微染表面与主交互色，正文采用冷中性色。弹窗、半模态与普通卡片同色，不额外增加亮度和色度。辅助色、语义色和图表仍由 HCT 生成。全局颜色同步过渡并保留路由、焦点、滚动和业务状态。色值与生成规则见 [莫奈配色专题](docs/design/TrafArch_monet_design.md)。
 
 | 角色 | 使用位置 |
 | --- | --- |
 | Canvas | 页面底色，状态栏图标按画布明暗切换 |
-| Surface / Surface Elevated | 内容卡片、输入框及弹层各自的表面 |
-| Surface Container / High | 嵌套区、分段底轨、选中和强调区域 |
+| Surface / Surface Elevated | 内容卡片、菜单、弹窗和半模态 |
+| Surface Container / High | 暗色输入框、嵌套区和强调区域；分段底轨用 Low |
 | Outline | 按层级表达分隔、边界与焦点 |
 | Primary / On Primary | 主要动作与相应前景 |
 | Success / Warning / Error / Info | 固定语义与图标配合，独立于预设色相 |

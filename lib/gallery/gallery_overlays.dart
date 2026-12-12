@@ -985,7 +985,7 @@ class _GallerySheetState extends State<_GallerySheet> {
                                       width: 40,
                                       height: 4,
                                       decoration: BoxDecoration(
-                                        color: t.muted.withValues(alpha: .4),
+                                        color: t.mutedText,
                                         borderRadius: BorderRadius.circular(2),
                                       ),
                                     ),

@@ -5,7 +5,6 @@ import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
-import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 
 List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
 
@@ -19,11 +18,12 @@ void main() {
         if (cmd[1] == 0) {
           current = (cmd[2] << 8) | cmd[3];
           polls.add(current);
-          if (current == 0x8008) expect(cmd, [6, 0, 0x80, 8, 1, 0x17]);
+          if (current == 0x8008) expect(cmd, [6, 0, 0x80, 8, 1, 0]);
           return _packet([
             1,
             ...List.filled(8, current & 255),
             ...List.filled(8, 0),
+            if (current == 0x8008) ...[0x80, 8],
           ]);
         }
         final idm = List.filled(8, current & 255);
@@ -75,8 +75,8 @@ void main() {
       expect(wallet.balanceMinorUnits, isNull);
       final purse = wallet.octopusPurseValue!;
       expect(purse.raw, 850);
-      expect(purse.minorFor(OctopusCardNumberFormat.eightDigits), 5000);
-      expect(purse.minorFor(OctopusCardNumberFormat.nineDigits), 3500);
+      expect(purse.includingReserveMinor, 8500);
+      expect(purse.reserveMinor, isNull);
       expect(result.wallets.single.currency, 'JPY');
       expect(result.systemResults[0x88B4]!.idm, 'B4B4B4B4B4B4B4B4');
       expect(result.systemResults[0x88B4]!.rawBlocks, hasLength(1));
@@ -102,7 +102,12 @@ void main() {
     final result = await FelicaReader((cmd) async {
       switch (cmd[1]) {
         case 0x00:
-          return _packet([1, ...idm, ...List.filled(8, 0)]);
+          return _packet([
+            1,
+            ...idm,
+            ...List.filled(8, 0),
+            if (cmd[4] == 1) ...[0x80, 8],
+          ]);
         case 0x0C:
           return _packet([0x0D, ...idm, 2, 0x80, 8, 0x12, 0x34]);
         case 0x06:

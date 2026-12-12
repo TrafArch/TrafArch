@@ -4,13 +4,13 @@
 
 ## 版本继承
 
-本篇是 **Monet Adoptive Canvas 1.2x 的自适应布局扩展**。配色专题保留 V1.1（2.6）的设计记录，其「1.2x 当前实现」及 2.x 设计规范描述现行配色。该版本链继续提供种子色、色阶、Token、持久化 ID 和全局过渡。本篇增加大屏角色映射及对应验收。 [Monet Adoptive System](../TrafArch_monet_design.md) · [2.x 设计规范](../../../design.md)
+本篇是 **Monet Adoptive Canvas 1.4 的自适应布局扩展**。配色专题保留 V1.1（2.6）的设计记录，其「1.4 当前实现」及 2.x 设计规范描述现行配色。该版本链继续提供种子色、色阶、Token、持久化 ID 和全局过渡。本篇增加大屏角色映射及对应验收。 [Monet Adoptive System](../TrafArch_monet_design.md) · [2.x 设计规范](../../../design.md)
 
 ## 现行引擎与表面
 
-- HCT 构建交互、固定语义及图表色阶。OKLCH 生成 Canvas 与表面色，并通过降低色度映射至 sRGB。交互色随主题，成功、警告、错误和信息的语义保持稳定。 [颜色引擎](../../../lib/gallery/gallery_color_engine.dart) · [图表色板](../../../lib/gallery/gallery_chart_palette.dart)
+- HCT 构建亮色交互、辅助色、固定语义及图表色阶。OKLCH 生成暗色主交互色、Canvas 与表面色，并通过降低色度映射至 sRGB。交互色随主题，成功、警告、错误和信息的语义保持稳定。 [颜色引擎](../../../lib/gallery/gallery_color_engine.dart) · [图表色板](../../../lib/gallery/gallery_chart_palette.dart)
 - Android 默认启用壁纸莫奈，启动及回到前台读取系统 Primary、Secondary、Tertiary。辅助色缺失由主色生成，系统主色不可用时回退靛蓝，关闭莫奈恢复手动预设。预设为靛蓝、青绿、藤紫、蔷薇、麦金、雾灰，共用相同语义角色。卡面及其裁切与应用取色独立。
-- 亮色 Canvas 低彩度染色，OKLCH 明度 0.972，彩色种子的画布色度范围 0.008–0.018。普通内容卡片保持中性白。暗色 Canvas 近中性，明度 0.145、彩色种子色度 0.003，内容卡片与浮层分层染色，明度分别为 0.239、0.350。以上为现行专题中的基准。
+- 亮色 Canvas 低彩度染色，OKLCH 明度 0.972，彩色种子的画布色度范围 0.008–0.018。普通内容卡片保持中性白。暗色 Canvas 明度 0.19，色度不超过 0.015；内容卡片、半模态和侧抽屉共用明度 0.23 的表面，色度不超过 0.018。暗色输入框采用明度 0.26 的容器色。以上为现行专题中的基准。
 - 复用 Canvas、Surface、Surface Elevated、Surface Container／High、Outline、Primary／On Primary 和现有语义前景。浅影配细线，悬浮面与模态各用对应表面、阴影和遮罩，暗色通过表面明度和细边界分层。 [主题实现](../../../lib/gallery/gallery_theme.dart)
 
 ## 拟议的大屏组件映射

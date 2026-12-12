@@ -97,6 +97,174 @@ void main() {
   });
 
   const aid = 'A000000632010105';
+  for (final (sfi, recharge) in [(0x18, false), (0x1A, true)]) {
+    final source = 'CU 0x${sfi.toRadixString(16).toUpperCase()}';
+    ArchiveBatchEvidence walletRead(
+      String id, {
+      bool includeTu = true,
+      String applicationId = aid,
+      String? mode,
+    }) => _batch(
+      id,
+      parser: CardParserIds.tunion,
+      cardCityCode: '3310',
+      applicationId: applicationId,
+      sfi: sfi,
+      recharge: recharge,
+      includeTu: includeTu,
+      mode: mode,
+    );
+    test('杭州通同批 $source 镜像只展示及计费一次，字段导出保留来源', () async {
+      final full = walletRead('full');
+      final batches = [full];
+      final history = ArchiveHistoryResult(
+        card: null,
+        batches: batches,
+        records: ArchiveHistory.projectRecords(batches),
+      );
+      final cu = projectCuArchive(history);
+      expect(cu.transactions, hasLength(1));
+      final partition = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: cu,
+      );
+      expect(partition.mirrored, cu.transactions);
+      expect(partition.independent, isEmpty);
+      expect(projectGalleryArchiveSpending(history).total, recharge ? 0 : 400);
+      final imported = await reimportArchiveFields(full.decoded.rawJson);
+      final row = imported.importedRecords.singleWhere(
+        (r) => r['source'] == source,
+      );
+      expect(row['record_type'], contains('镜像记录'));
+      expect(row['amount_raw'], '400');
+      expect(row['amount'], isNull);
+      expect(projectGalleryArchiveSpending(imported).total, recharge ? 0 : 400);
+    });
+
+    test('杭州通已证实的 $source 镜像在 TU 记录滚出后仍保留两次来源', () {
+      final batches = [
+        walletRead('cu-only', includeTu: false),
+        walletRead('full'),
+      ];
+      final history = ArchiveHistoryResult(
+        card: null,
+        batches: batches,
+        records: ArchiveHistory.projectRecords(batches),
+      );
+      final cu = projectCuArchive(history);
+      final partition = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: cu,
+      );
+      expect(partition.independent, isEmpty);
+      expect(cu.sources[partition.mirrored.single]!.map((s) => s.batchId), [
+        'cu-only',
+        'full',
+      ]);
+      expect(projectGalleryArchiveSpending(history).total, recharge ? 0 : 400);
+    });
+
+    test('杭州通同批 $source 原文相同但选中其他 AID 时保留 CU', () {
+      final history = ArchiveHistoryResult(
+        card: null,
+        batches: [walletRead('wrong-aid', applicationId: 'A00000000386980701')],
+      );
+      final cu = projectCuArchive(history);
+      expect(cu.transactions, hasLength(1));
+      final partition = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: cu,
+      );
+      expect(partition.independent, cu.transactions);
+    });
+
+    for (final invalid in ['wrong-amount', 'bad-date']) {
+      test('杭州通重读 $source 时相同 TU 原文的 $invalid 冲突使 CU 保持独立', () {
+        final history = ArchiveHistoryResult(
+          card: null,
+          batches: [walletRead('conflict', mode: invalid), walletRead('full')],
+        );
+        final cu = projectCuArchive(history);
+        final view = cu.transactions.single;
+        expect(cu.sources[view]!.map((s) => s.batchId), ['conflict', 'full']);
+        final partition = partitionShanghaiArchiveMirroredRecords(
+          history: history,
+          cityUnion: cu,
+        );
+        expect(partition.independent, [view]);
+      });
+    }
+  }
+
+  for (final cardType in ['shanghai_transit_union', 'harbin_transit_union']) {
+    test('杭州通发卡城市与 $cardType 卡种冲突时保留 CU 0x1A 充值', () {
+      final history = ArchiveHistoryResult(
+        card: null,
+        batches: [
+          _batch(
+            'conflict',
+            parser: CardParserIds.tunion,
+            applicationId: aid,
+            cardCityCode: '3310',
+            displayCardType: cardType,
+            sfi: 0x1A,
+            recharge: true,
+          ),
+        ],
+      );
+      final cu = projectCuArchive(history);
+      expect(cu.transactions, hasLength(1));
+      final partition = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: cu,
+      );
+      expect(partition.independent, cu.transactions);
+    });
+  }
+
+  test('杭州通未配对的交易及有重复 CU 槽位的重读保留独立记录', () {
+    final full = _batch(
+      'full',
+      parser: CardParserIds.tunion,
+      applicationId: aid,
+      cardCityCode: '3310',
+    );
+    final twoSlots = _batch(
+      'cu-only',
+      parser: CardParserIds.tunion,
+      applicationId: aid,
+      cardCityCode: '3310',
+      includeTu: false,
+      duplicateCu: true,
+    );
+    final differentWallet = _batch(
+      'other-wallet',
+      parser: CardParserIds.tunion,
+      applicationId: 'another-wallet',
+      cardCityCode: '3310',
+      includeTu: false,
+    );
+    final unmatched = _batch(
+      'different-raw',
+      parser: CardParserIds.tunion,
+      applicationId: aid,
+      cardCityCode: '3310',
+      mode: 'wrong-raw',
+    );
+    for (final (batches, expected) in [
+      ([unmatched], 1),
+      ([twoSlots, full], 2),
+      ([differentWallet, full], 1),
+    ]) {
+      final history = ArchiveHistoryResult(card: null, batches: batches);
+      final partition = partitionShanghaiArchiveMirroredRecords(
+        history: history,
+        cityUnion: projectCuArchive(history),
+      );
+      expect(partition.independent, hasLength(expected));
+    }
+  });
+
   for (final testCase in [
     (credit: true, newAid: aid, expected: 1),
     (credit: true, newAid: 'another-wallet', expected: 2),
@@ -417,12 +585,14 @@ ArchiveBatchEvidence _batch(
   bool recharge = false,
   int sfi = 0x18,
   String? displayCardType,
+  String? cardCityCode,
   String? applicationId,
   int capturedOffsetMinutes = 480,
   String? mode,
 }) {
   final view = _view(sfi: sfi, recharge: recharge);
   final snapshot = CardSessionSnapshot(
+    cardCityCode: cardCityCode,
     context: ArchiveContext(
       systemId: parser,
       applicationId: applicationId,

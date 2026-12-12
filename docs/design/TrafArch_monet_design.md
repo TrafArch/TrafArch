@@ -4,15 +4,35 @@
 文档类型： UI Design & Development Specification  
 适用平台： Flutter  Material 3  
 设计模块： Theme System  Monet Color Extraction  Adaptive Surface  
-版本： V1.1（2.6）  
-以下保留 V1.1 实现记录。应用配色沿用 Monet Adoptive Canvas 1.2x，自定义卡面遮罩按 1.3 更新。 [2.x 设计规范](../../design.md)
+版本：Monet Adoptive Canvas 1.4
 
-## 1.2x 当前实现
+## 1.4 当前实现
+
+暗色恢复 1.1 的表面、主交互色和中性文字。亮色、辅助色、语义色与图表保留 1.2x 的生成方式，自定义卡面继续使用 1.3 遮罩。以下「项目背景与设计目标」起保留 V1.1（2.6）的设计记录，现行参数以本节和 [2.x 设计规范](../../design.md) 为准。
 
 - 系统莫奈使用 Android 调色板提供的 Primary、Secondary 与 Tertiary。缺少辅助色时由主色生成。系统主色不可用时使用靛蓝，关闭莫奈后恢复已保存的手动预设。
-- 预设沿用六个种子色和持久化 ID。HCT 生成交互和语义色阶。OKLCH 负责亮色主题画布与中性白卡片、暗色近中性画布与染色卡片，并通过降低色度将结果映射到 sRGB。
-- 亮色画布初始 OKLCH 明度为 0.972，彩色种子的色度范围为 0.008–0.018。暗色画布明度为 0.145，彩色种子的色度为 0.003。暗色内容卡片明度为 0.239，浮层为 0.350。
+- 六套预设的种子和持久化 ID 不变。亮色仍以 HCT 生成交互色，画布 OKLCH 明度为 0.972，彩色种子画布色度为 0.008–0.018，内容卡片保持白色。
+- 暗色直接读取壁纸 Primary 或预设种子的 OKLCH 色度 C 与色相，不先转调至 HCT Tone 65。C < 0.008 时下表色度均归零；超出 sRGB 色域时只压缩色度。Secondary、Tertiary、状态色仍由 HCT 生成。
 - 图表按实际表面适配离散、连续和发散色阶。环形图使用固定分类 ID，柱状图按数值读取连续色阶。标准模式以图形 3:1、小字号文字 4.5:1 为目标。主题颜色同步过渡 260ms。
+
+### 暗色参数（标准对比度）
+
+| 角色 | OKLCH L | 目标色度 |
+| --- | ---: | --- |
+| Canvas | 0.19 | clamp(C × 0.08, 0.006, 0.015) |
+| Surface / Surface Elevated | 0.23 | clamp(C × 0.08, 0.008, 0.018) |
+| Surface Container | 0.26 | clamp(C × 0.12, 0.010, 0.020) |
+| Surface Container High | 0.30 | clamp(C × 0.14, 0.010, 0.022) |
+| Outline Soft | 0.355 | clamp(C × 0.08, 0.006, 0.014) |
+| Outline | 0.40 | clamp(C × 0.10, 0.008, 0.018) |
+| Outline Strong | 0.48 | clamp(C × 0.12, 0.010, 0.020) |
+| Primary | 0.72 | clamp(C × 0.55, 0.035, 0.10) |
+| Primary Container | 0.30 | min(C, 0.05) |
+| On Primary Container | 0.85 | C × 0.60 |
+
+- 普通卡片、弹窗、半模态、菜单和侧抽屉共用底色，以遮罩、细边界和阴影区分空间。暗色输入框使用 Surface Container；分段底轨从 Surface 向 Surface Container 插值 25%。
+- 正文 `#EEF2F6`、辅助文字 `#B1BCC7`、装饰性弱提示 `#8995A1`、禁用文字 `#697582`、主按钮前景 `#18212B`。正文、辅助文字及文字操作在实际背景上校正对比度；高对比度模式目标为 7:1，Outline Strong 明度升至 0.76。
+- 回归样本：以 `#FBC02D` 为系统主色时，暗色画布 `#16130D`、卡片与浮层 `#201C16`、输入框 `#282319`、主按钮 `#BFA062`、选中底色 `#392B0C`。这些是样本输出，不是固定配色。
 
 实现入口见 [颜色引擎](../../lib/gallery/gallery_color_engine.dart) 和 [图表色板](../../lib/gallery/gallery_chart_palette.dart)。
 

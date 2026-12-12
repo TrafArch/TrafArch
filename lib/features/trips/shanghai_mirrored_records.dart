@@ -24,21 +24,49 @@ class ShanghaiMirroredRecords {
   int get mirroredCount => mirrored.length;
 }
 
+enum MirroredWallet {
+  shanghai,
+  harbin,
+  hangzhou;
+
+  static MirroredWallet? identify({
+    required String? parserId,
+    String? displayCardType,
+    String? applicationId,
+    String? issuerCityCode,
+  }) {
+    if (parserId == CardParserIds.shanghaiTunion) return shanghai;
+    if (parserId == CardParserIds.harbinTunion) return harbin;
+    if (parserId != CardParserIds.tunion) return null;
+    return switch (displayCardType) {
+      CardTypes.shanghaiTransitUnion => shanghai,
+      CardTypes.harbinTransitUnion => harbin,
+      null || CardTypes.chinaTunion
+          when applicationId == 'A000000632010105' &&
+              issuerCityCode == '3310' =>
+        hangzhou,
+      _ => null,
+    };
+  }
+}
+
+// The Hangzhou CU wallet keeps purchases and top-ups in separate files.
+bool _hangzhouWalletRow(CityUnionWalletTransaction row) => switch (row.sfi) {
+  CityUnionFileIds.walletLocalConsumption =>
+    row.kind == CityUnionTransactionKind.consumption &&
+        (row.transactionType == 0x06 || row.transactionType == 0x09),
+  CityUnionFileIds.walletRecharge =>
+    row.kind == CityUnionTransactionKind.recharge &&
+        row.transactionType == 0x02,
+  _ => false,
+};
+
 ShanghaiMirroredRecords partitionShanghaiMirroredRecords({
-  required String? parserId,
-  String? displayCardType,
+  required MirroredWallet? wallet,
   required Iterable<TUnionTransaction> tunionTransactions,
   required Iterable<CuTransactionView> cityUnionTransactions,
 }) {
-  final shanghai =
-      parserId == CardParserIds.shanghaiTunion ||
-      (parserId == CardParserIds.tunion &&
-          displayCardType == CardTypes.shanghaiTransitUnion);
-  final harbin =
-      parserId == CardParserIds.harbinTunion ||
-      (parserId == CardParserIds.tunion &&
-          displayCardType == CardTypes.harbinTransitUnion);
-  if (!shanghai && !harbin) {
+  if (wallet == null) {
     return ShanghaiMirroredRecords(
       independent: cityUnionTransactions,
       mirrored: const [],
@@ -70,17 +98,21 @@ ShanghaiMirroredRecords partitionShanghaiMirroredRecords({
   final folded = <int>{};
   for (final (index, view) in cu.indexed) {
     final row = view.record;
-    if (row.sfi != 0x18) continue;
+    final eligible = wallet == MirroredWallet.hangzhou
+        ? _hangzhouWalletRow(row)
+        : row.sfi == 0x18;
+    if (!eligible) continue;
     final raw = _cuRaw(row);
     if (raw == null) continue;
     final uniqueTu = tuRows[raw]?.singleOrNull;
     if (_take(tuCounts, raw)) {
       folded.add(index);
-      if (uniqueTu != null) walletMirrors[uniqueTu] = view;
+      if (uniqueTu != null && row.sfi == 0x18) walletMirrors[uniqueTu] = view;
     } else {
       // A repeated CU row cannot establish which physical slot supplied the match.
       if (uniqueTu != null) walletMirrors.remove(uniqueTu);
-      if (row.kind == CityUnionTransactionKind.recharge &&
+      if (wallet == MirroredWallet.shanghai &&
+          row.kind == CityUnionTransactionKind.recharge &&
           row.transactionType == 0x02) {
         rechargeCounts.update(raw, (n) => n + 1, ifAbsent: () => 1);
       }
@@ -91,7 +123,7 @@ ShanghaiMirroredRecords partitionShanghaiMirroredRecords({
   for (final (index, view) in cu.indexed) {
     final row = view.record;
     final copy =
-        shanghai &&
+        wallet == MirroredWallet.shanghai &&
         row.sfi == 0x06 &&
         row.transactionType == 0x02 &&
         row.kind == CityUnionTransactionKind.recharge &&

@@ -300,6 +300,13 @@ class ArchiveHistoryResult {
     if (saved != null && saved.cardType == CardTypes.macauPass) {
       return archivedMacauBalanceText(saved, balanceSource?.snapshot);
     }
+    if (saved != null) {
+      final net = archivedOctopusNetBalanceText(
+        saved,
+        latestCapture?.snapshot ?? balanceSource?.snapshot,
+      );
+      if (net != null) return net;
+    }
     if (balanceInterpretation case final interpretation?) {
       return interpretation.accountBalanceText;
     }

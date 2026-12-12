@@ -2,6 +2,8 @@
 
 本页按时间保留设计取舍与实现记录。当前页面规则、配色和动效入口见 [2.x 设计规范](../design.md)。
 
+2026-12-12 Monet Adoptive Canvas 1.4 的暗色视觉以 1.1 为基准：卡片与浮层同色，主色从原始种子生成，正文和辅助文字不随壁纸偏色。保留 1.2x 亮色、图表与 1.3 卡面遮罩。 [莫奈配色专题](design/TrafArch_monet_design.md)
+
 2026-12-10 居中弹窗采用 TrafArch Motion 1.2，260ms 进入、180ms 退出，遮罩独立淡入。下拉跟手并允许取消恢复。JSON 导出在同一弹窗切换模式，保持底部操作位置和已选字段。 [动效规范](design/TrafArch_motion_system.md)
 
 2026-12-10 自定义卡面遮罩采用 Monet Adoptive Canvas 1.3。亮暗模式各自使用中性黑基础遮罩，按整图亮度及实际裁切中的文字区域平滑修正。切换亮暗时复用图片和亮度特征，减少动态效果开启时直接更新。 [自适应卡面遮罩](design/TrafArch_monet_design.md#自定义卡面遮罩)

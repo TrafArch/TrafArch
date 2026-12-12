@@ -509,6 +509,7 @@ class _Coordinator extends CardReadCoordinator {
     required Future<List<int>> Function(List<int>) felica,
     required void Function(String) onStage,
     required void Function(int) onProgress,
+    Future<NfcScanResult?> Function(NfcProbeRadio)? selectRadio,
   }) async {
     reads++;
     return const UnsupportedReadOutcome();

@@ -44,7 +44,7 @@ abstract final class FelicaKnownSystemCodes {
   /// Suica / PASMO 等日本铁路系 IC 卡。
   static const int suica = 0x0003;
 
-  /// 八达通使用的 FeliCa 系统（服务码未公开）。
+  /// 八达通 FeliCa 系统；港币钱包通过 0117 服务块 0 读取。
   /// 该码只用于路由到八达通族，不能用来区分全国通 / 岭南通 / 深港互通行。
   static const int octopus = 0x8008;
 }

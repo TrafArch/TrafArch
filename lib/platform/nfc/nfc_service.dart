@@ -53,7 +53,26 @@ abstract interface class SessionNfcChannel implements NfcChannel {
   Future<List<int>> exchangeSession(String sessionId, List<int> apdu);
 }
 
-class MethodChannelNfcChannel implements NfcChannel, SessionNfcChannel {
+/// Directional discovery of a second RF interface during one logical read.
+abstract interface class NfcProbeChannel implements SessionNfcChannel {
+  Future<NfcScanResult?> probeSession(String sessionId, NfcProbeRadio radio);
+}
+
+class MethodChannelNfcChannel implements NfcProbeChannel {
+  static const _probes = MethodChannel('transit_card_analyzer/nfc_probe');
+
+  @override
+  Future<NfcScanResult?> probeSession(
+    String sessionId,
+    NfcProbeRadio radio,
+  ) async {
+    final raw = await _probes.invokeMapMethod<Object?, Object?>('scanOnce', {
+      'sessionId': sessionId,
+      'radio': radio.name,
+    });
+    return raw == null ? null : NfcScanResult.fromMap(raw);
+  }
+
   static const _channel = MethodChannel('transit_card_analyzer/nfc');
 
   const MethodChannelNfcChannel();

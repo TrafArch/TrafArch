@@ -35,6 +35,7 @@ import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/application/suica_archive_projection.dart';
 import '../features/archive/data/app_database.dart';
 import '../features/archive/data/card_repository.dart';
+import '../features/archive/domain/archive_balance.dart';
 import '../features/archive/domain/archive_export_options.dart';
 import '../features/archive/domain/card_name_extension.dart';
 import '../features/archive/domain/card_session_snapshot.dart';
@@ -77,7 +78,6 @@ import '../platform/storage/archive_document_store.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
-import '../protocols/octopus/octopus_balance.dart';
 import '../protocols/transit/card_parser.dart';
 import '../protocols/transit/city_union/city_union_models.dart';
 import '../protocols/transit/multiapp/application_evidence.dart';
@@ -250,7 +250,6 @@ class _GalleryAppState extends State<GalleryApp> {
       _liveRead = _GalleryLiveRead(
         app,
         controller,
-        _chooseOctopusFormat,
         widget.now,
       );
       _ready = Future.value(controller);
@@ -970,6 +969,7 @@ class _GalleryViewState extends State<_GalleryView>
       GalleryPage.footprints => _footprints(),
       GalleryPage.detail => _detail(),
       GalleryPage.settings => _settings(),
+      GalleryPage.overdraftSettings => _overdraftSettings(),
       GalleryPage.knowledge => _knowledge(),
       GalleryPage.knowledgeSearch => _GalleryKnowledgeSearch(
         load: widget.loadKnowledge,

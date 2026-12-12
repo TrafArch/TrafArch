@@ -37,6 +37,8 @@ class SettingsController extends OwnedNotifier {
   ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
   bool get includeShanghaiOverdraft =>
       _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
+  bool get includeOctopusOverdraft =>
+      _values[SettingsKeys.includeOctopusOverdraft] == 'true';
   bool get monetEnabled =>
       (_values[SettingsKeys.monetEnabled] ?? 'true') == 'true';
   bool get hapticEnabled =>
@@ -67,6 +69,7 @@ class SettingsController extends OwnedNotifier {
       SettingsKeys.loggingEnabled,
       SettingsKeys.autoSaveEnabled,
       SettingsKeys.includeShanghaiOverdraft,
+      SettingsKeys.includeOctopusOverdraft,
       SettingsKeys.monetEnabled,
       SettingsKeys.hapticEnabled,
       SettingsKeys.themeMode,
@@ -118,6 +121,8 @@ class SettingsController extends OwnedNotifier {
 
   Future<void> setIncludeShanghaiOverdraft(bool value) =>
       _set(SettingsKeys.includeShanghaiOverdraft, value.toString());
+  Future<void> setIncludeOctopusOverdraft(bool value) =>
+      _set(SettingsKeys.includeOctopusOverdraft, value.toString());
   Future<void> setMonetEnabled(bool value) =>
       _set(SettingsKeys.monetEnabled, value.toString());
   Future<void> setHapticEnabled(bool value) =>

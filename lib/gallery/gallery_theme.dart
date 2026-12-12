@@ -75,9 +75,12 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
 
   /// Neutrals are checked against the extreme surface once, so every component
   /// that paints text on Canvas, Surface or a container keeps 4.5:1.
-  Color get _textSurface => dark ? raised : surfaceContainerHigh;
   Color get text => roles.onSurface;
   Color get muted => roles.onSurfaceVariant;
+
+  /// Decorative hints only. Use [muted] for secondary information.
+  Color get mutedText =>
+      Color.lerp(muted.withValues(alpha: .4), const Color(0xff8995a1), _depth)!;
 
   /// Disabled labels use their own neutral instead of fading the active color.
   Color get disabledText =>
@@ -125,12 +128,13 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get onDangerFill => scheme.onError;
   late final Color ok =
       _success ??
-      GalleryColorEngine.readable(GallerySemantic.success, _textSurface);
+      GalleryColorEngine.readable(GallerySemantic.success, roles.textSurface);
   late final Color warn =
       _warning ??
-      GalleryColorEngine.readable(GallerySemantic.warning, _textSurface);
+      GalleryColorEngine.readable(GallerySemantic.warning, roles.textSurface);
   late final Color info =
-      _info ?? GalleryColorEngine.readable(GallerySemantic.info, _textSurface);
+      _info ??
+      GalleryColorEngine.readable(GallerySemantic.info, roles.textSurface);
 
   late final GalleryChartPalette cardChart = _cardChart ?? _chartFor(surface);
   late final GalleryChartPalette canvasChart =
@@ -291,7 +295,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
       iconButtonTheme: IconButtonThemeData(style: flatButton),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: surface,
+        fillColor: Color.lerp(surface, inputContainer, _depth),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: outlineSoft),
@@ -344,9 +348,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
     if (other == null || t <= 0) return this;
     if (t >= 1) return other;
     final roles = GallerySchemeTokens.lerp(this.roles, other.roles, t);
-    final textSurface = roles.canvas.computeLuminance() < .18
-        ? roles.surfaceElevated
-        : roles.surfaceContainerHigh;
+    final textSurface = roles.textSurface;
     Color status(Color a, Color b) => GalleryColorEngine.readable(
       GalleryColorSpace.lerp(a, b, t),
       textSurface,
@@ -411,8 +413,9 @@ class _GalleryThemeTween extends Tween<_ThemeTarget> {
   @override
   _ThemeTarget lerp(double t) {
     final target = end!;
-    if (target.instant || identical(begin!.tokens, target.tokens))
+    if (target.instant || identical(begin!.tokens, target.tokens)) {
       return target;
+    }
     return (tokens: begin!.tokens.lerp(target.tokens, t), instant: false);
   }
 }
