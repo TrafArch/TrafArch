@@ -541,4 +541,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(decoration().border, isNull);
   });
+  testWidgets('切走再返回时首帧即复用已解析的遮罩，不再先露原图', (tester) async {
+    final bytes = await testImage(tester, const Size(24, 24), (canvas) {
+      canvas.drawColor(Colors.white, BlendMode.src);
+    });
+    final card = c.savedCards.first;
+    card.image = bytes;
+    c.navigate(GalleryPage.cards);
+    await mount(tester, reduced: true, height: 900);
+    await pumpUntilGalleryReady(
+      tester,
+      () => wash(tester).color.a > 0,
+      'first resolved mask',
+    );
+
+    c.navigate(GalleryPage.home);
+    await tester.pumpAndSettle();
+    c.navigate(GalleryPage.cards);
+    await tester.pump();
+    // 重新挂载的第一帧就带着上次的遮罩，而不是先画裸图再补。
+    expect(wash(tester).color.a, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
 }

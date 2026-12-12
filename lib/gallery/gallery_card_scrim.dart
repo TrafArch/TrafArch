@@ -278,6 +278,9 @@ class _FaceAnalysisCache {
   static final _imageIds = Expando<_FaceImageKey>();
   static final _images = <(int, _FaceImageKey), _FaceAnalysisCache>{};
 
+  /// The immutable buffer's identity, shared with the remount memory below.
+  static Object identityOf(Uint8List bytes) => _imageIds[bytes] ??= _FaceImageKey();
+
   static _FaceAnalysisCache forImage(Uint8List bytes) {
     final id = _imageIds[bytes] ??= _FaceImageKey();
     final key = (_version, id);
@@ -333,6 +336,39 @@ class _FaceAnalysisCache {
       if (_results.length > _maxViewports) _results.remove(_results.keys.first);
       return features;
     });
+  }
+}
+
+/// The last protection resolved for an unchanged image and crop. A face that
+/// remounts (page refresh, tab return) paints the same mask on its first frame
+/// instead of showing bare artwork until the post-frame measure returns.
+class _FaceInkMemory {
+  static const _limit = 8;
+  static final _entries =
+      <Object, ({_FaceViewport viewport, _FaceFeatures? features})>{};
+
+  static Object key(Uint8List bytes, GalleryFaceCrop crop, bool wallet) => (
+    _FaceAnalysisCache.identityOf(bytes),
+    wallet,
+    crop.scale,
+    crop.offsetX,
+    crop.offsetY,
+  );
+
+  static ({_FaceViewport viewport, _FaceFeatures? features})? read(Object key) {
+    final value = _entries.remove(key);
+    if (value != null) _entries[key] = value;
+    return value;
+  }
+
+  static void write(
+    Object key,
+    _FaceViewport viewport,
+    _FaceFeatures? features,
+  ) {
+    _entries.remove(key);
+    _entries[key] = (viewport: viewport, features: features);
+    if (_entries.length > _limit) _entries.remove(_entries.keys.first);
   }
 }
 
@@ -566,15 +602,31 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
   _FaceFeatures? _features;
   _FaceInk? _ink;
   GalleryCardImageStyle? _style;
+  Object? _memoryKey;
+  ({_FaceViewport viewport, _FaceFeatures? features})? _remembered;
+
+  @override
+  void initState() {
+    super.initState();
+    _seedMemory();
+  }
+
+  void _seedMemory() {
+    _memoryKey = _FaceInkMemory.key(widget.bytes, widget.crop, widget.wallet);
+    _remembered = _FaceInkMemory.read(_memoryKey!);
+  }
 
   @override
   void didUpdateWidget(_AdaptiveFace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.bytes, oldWidget.bytes)) {
+    if (!identical(widget.bytes, oldWidget.bytes) ||
+        oldWidget.crop != widget.crop ||
+        oldWidget.wallet != widget.wallet) {
       _debounce?.cancel();
       _features = null;
       _viewport = null;
       _ink = null;
+      _seedMemory();
     }
   }
 
@@ -620,6 +672,9 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       );
       if (viewport == _viewport) return;
       _viewport = viewport;
+      // Remember the geometry immediately; a remount can protect its very
+      // first frame while the sample is still resolving.
+      _remember(viewport, _features);
       _debounce?.cancel();
       final bytes = widget.bytes;
       final cache = _FaceAnalysisCache.forImage(bytes);
@@ -629,6 +684,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
             viewport != _viewport) {
           return;
         }
+        _remember(viewport, features);
         setState(() {
           _features = features;
           _ink = null;
@@ -636,7 +692,9 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       }
 
       if (cache.hasResult(viewport)) {
-        apply(cache.result(viewport));
+        final cached = cache.result(viewport);
+        _remember(viewport, cached);
+        apply(cached);
         return;
       }
       // Hold the last valid contrast while a crop gesture is in progress.
@@ -652,10 +710,20 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
     });
   }
 
+  void _remember(_FaceViewport viewport, _FaceFeatures? features) {
+    final key = _memoryKey;
+    if (key == null) return;
+    _remembered = (viewport: viewport, features: features);
+    _FaceInkMemory.write(key, viewport, features);
+  }
+
   _FaceInk _resolve(GalleryCardImageStyle style) {
-    final v = _viewport;
+    // Before the post-frame measure runs, reuse the mask resolved for the same
+    // image and crop so a remount never paints bare artwork first.
+    final reused = _viewport == null ? _remembered : null;
+    final v = _viewport ?? reused?.viewport;
     if (v == null) return _FaceInk(_keys, false, false, null);
-    final f = _features;
+    final f = _viewport == null ? reused?.features : _features;
     final global =
         style.overlayAlpha + style.range * ((f?.overall ?? .5) * 2 - 1);
     final top = (f?.title ?? 0) * (1 - global),
