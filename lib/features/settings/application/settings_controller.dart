@@ -22,6 +22,7 @@ class SettingsController extends OwnedNotifier {
       ArchiveConflictPolicy.overwrite;
   bool _archiveConflictPolicyChosen = false;
   Future<void>? _initialization;
+  Future<void>? _appearance;
   bool _initialized = false;
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
@@ -64,29 +65,45 @@ class SettingsController extends OwnedNotifier {
 
   Future<void> openWebLink(Uri url) => _browser.open(url);
 
+  // Start the first-frame read independently of unrelated settings and share
+  // it with the live UI. Apply the timeout to the read, not the assignment:
+  // a late disk response must never repaint the already visible theme.
+  Future<void> initializeAppearance() => _appearance ??= Future.wait<void>([
+    for (final key in [
+      SettingsKeys.themeMode,
+      SettingsKeys.monetEnabled,
+      SettingsKeys.manualPalette,
+      SettingsKeys.dockedNavigation,
+    ])
+      _restore(key, timeout: const Duration(seconds: 1)),
+  ]);
+
+  Future<void> _restore(String key, {Duration? timeout}) async {
+    try {
+      final read = store.read(key);
+      final value = await (timeout == null ? read : read.timeout(timeout));
+      if (!disposed && value != null && !_revisions.containsKey(key)) {
+        _values[key] = value;
+      }
+    } catch (e) {
+      if (!disposed) persistenceError = '$e';
+    }
+  }
+
   Future<void> initialize() => _initialization ??= () async {
+    final appearance = initializeAppearance();
     for (final key in [
       SettingsKeys.loggingEnabled,
       SettingsKeys.autoSaveEnabled,
       SettingsKeys.includeShanghaiOverdraft,
       SettingsKeys.includeOctopusOverdraft,
-      SettingsKeys.monetEnabled,
       SettingsKeys.hapticEnabled,
-      SettingsKeys.themeMode,
-      SettingsKeys.manualPalette,
-      SettingsKeys.dockedNavigation,
     ]) {
-      try {
-        final value = await store.read(key);
-        if (disposed) return;
-        // 未保存过的键保留 getter 的默认值，不能被 null 覆盖成 false。
-        if (value != null && !_revisions.containsKey(key)) {
-          _values[key] = value;
-        }
-      } catch (e) {
-        if (!disposed) persistenceError = '$e';
-      }
+      await _restore(key);
+      if (disposed) return;
     }
+    await appearance;
+    if (disposed) return;
     try {
       final raw = await store.read(SettingsKeys.archiveConflictPolicy);
       if (!disposed && !_archiveConflictPolicyChosen && raw != null) {

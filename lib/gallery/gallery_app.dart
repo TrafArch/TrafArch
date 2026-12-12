@@ -25,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_info.dart';
 import '../app/app_dependencies.dart';
+import '../app/startup_placeholder.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/tu_reader_card_info.dart';
@@ -248,12 +249,7 @@ class _GalleryAppState extends State<GalleryApp> {
     _preferences = widget.preferences ?? GalleryPreferences();
     if (widget.liveApp case final app?) {
       final controller = _owned = GalleryController(GalleryData.live());
-      _liveRead = _GalleryLiveRead(
-        app,
-        controller,
-        widget.now,
-      );
-      _ready = Future.value(controller);
+      _ready = _prepareLive(app, controller);
       return;
     }
     _ready = widget.controller != null
@@ -267,6 +263,17 @@ class _GalleryAppState extends State<GalleryApp> {
             }
             return controller;
           });
+  }
+
+  Future<GalleryController> _prepareLive(
+    AppDependencies app,
+    GalleryController controller,
+  ) async {
+    // The adapter's first projection must already have the final theme mode.
+    // Recovery and reference data can finish after the home page is usable.
+    if (!app.settings.initialized) await app.settings.initializeAppearance();
+    if (mounted) _liveRead = _GalleryLiveRead(app, controller, widget.now);
+    return controller;
   }
 
   Future<void> _refreshSystemMonet() async {
@@ -305,6 +312,9 @@ class _GalleryAppState extends State<GalleryApp> {
     builder: (context, snapshot) {
       final c = snapshot.data;
       if (c == null) {
+        if (widget.liveApp != null && !snapshot.hasError) {
+          return const StartupPlaceholder();
+        }
         return MaterialApp(
           home: Scaffold(
             body: Center(

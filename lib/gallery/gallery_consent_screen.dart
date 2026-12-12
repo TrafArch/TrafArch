@@ -12,7 +12,7 @@ import 'gallery_theme.dart';
 class GalleryConsentScreen extends StatelessWidget {
   const GalleryConsentScreen(this.prompt, {super.key});
 
-  final LegalConsentPrompt? prompt;
+  final LegalConsentPrompt prompt;
   static final _light = GalleryTokens.forPalette('blue', dark: false).theme();
   static final _dark = GalleryTokens.forPalette('blue', dark: true).theme();
   static final _lightHighContrast = GalleryTokens.forPalette(
@@ -48,11 +48,7 @@ class GalleryConsentScreen extends StatelessWidget {
       ),
       child: child!,
     ),
-    home: Scaffold(
-      body: prompt == null
-          ? const Center(child: CircularProgressIndicator())
-          : _ConsentDialog(prompt: prompt!),
-    ),
+    home: Scaffold(body: _ConsentDialog(prompt: prompt)),
   );
 }
 
