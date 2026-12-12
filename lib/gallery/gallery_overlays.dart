@@ -156,7 +156,9 @@ extension _GalleryOverlays on _GalleryViewState {
           route._dragVisibility.value = 1 - progress,
       child: child,
     );
-    if (type != GalleryOverlay.delete || _reduceMotion) return panel;
+    // Every centered card in this route shares the reveal used by the delete
+    // confirmation, so save, rename and delete enter and leave the same way.
+    if (_reduceMotion) return panel;
     final progress = route.animation!.drive(_ConfirmationProgress(route));
     return FadeTransition(
       opacity: progress,
