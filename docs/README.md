@@ -6,6 +6,7 @@
 | --- | --- |
 | [项目首页](../README.md) · [支持的卡片](../SUPPORTEDCARDS.md) · [更新日志](../CHANGELOG.md) | 安装、读卡、档案管理、兼容性与版本记录 |
 | [2.x 设计规范](../design.md) | 页面规则、排版、主题、导航与无障碍验收 |
+| [Adaptive Design Overview](design/adaptive/01-overview.md) | 平板与折叠屏适配总纲、基础系统及五个页面规范 |
 | [莫奈配色](design/TrafArch_monet_design.md) · [Motion 动效规范](design/TrafArch_motion_system.md) | 色阶、主题 Token、动效参数与实现映射 |
 | [Gallery 指南](GALLERY.md) | 正式、实卡测试与内部样例入口，以及验证方法 |
 | [卡面与品牌素材来源](../assets/gallery/BRAND_SOURCES.md) · [线路色号来源](../third_party/railmapgen_palette/README.md) | 资源署名、来源与许可 |

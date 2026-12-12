@@ -325,7 +325,7 @@ extension _GalleryDetail on _GalleryViewState {
                       )
                     : _button(
                         number == null ? '填写卡面编号' : '修改卡面编号',
-                        () => showDialog<void>(
+                        () => showGalleryDialog<void>(
                           context: context,
                           barrierDismissible: false,
                           builder: (_) => _GallerySuicaManualNumberDialog(
@@ -430,8 +430,9 @@ extension _GalleryDetail on _GalleryViewState {
     }
     final first = _spendingSelection.start ?? galleryCalendarDay(now);
     final last = _spendingSelection.end ?? first;
-    final selected = await showDialog<DateTimeRange>(
+    final selected = await showGalleryDialog<DateTimeRange>(
       context: context,
+      useSurfaceTransition: true,
       builder: (_) => _GalleryRangePickerDialog(
         initialStart: first,
         initialEnd: last,
@@ -1058,16 +1059,15 @@ class _GalleryDetailFace extends StatelessWidget {
   final _DetailCardLayout layout;
 
   @override
-  Widget build(BuildContext context) {
-    final tokens = Theme.of(context).extension<GalleryTokens>()!;
+  Widget build(BuildContext context) => _withFaceInk(card, _content);
+
+  Widget _content(_FaceInk? ink) {
     final face = GalleryCardFace.byId(card.face);
-    final foreground = card.image == null
-        ? face.foreground
-        : GalleryCardFace.imageForeground;
+    final foreground = ink?.primary ?? face.foreground;
     final nameStyle = GalleryTypography.card.copyWith(
       fontSize: 24,
       height: 30 / 24,
-      color: foreground,
+      color: ink?.title ?? foreground,
     );
     final amountStyle = GalleryTypography.amount.copyWith(
       color: foreground,
@@ -1076,7 +1076,7 @@ class _GalleryDetailFace extends StatelessWidget {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final unitStyle = GalleryTypography.caption.copyWith(
-      color: foreground,
+      color: ink?.secondary ?? foreground,
       fontSize: 16,
       height: 22 / 16,
     );
@@ -1085,7 +1085,7 @@ class _GalleryDetailFace extends StatelessWidget {
       fontSize: 14,
       height: 20 / 14,
       fontWeight: FontWeight.w500,
-      color: foreground,
+      color: ink?.secondary ?? foreground,
     );
     final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
     final cardNumber = _faceCardNumberText(card);
@@ -1144,15 +1144,21 @@ class _GalleryDetailFace extends StatelessWidget {
             fit: StackFit.passthrough,
             children: [
               if (card.image != null)
-                Positioned.fill(child: _FaceCropImage(card: card)),
+                Positioned.fill(
+                  child: _FaceCropImage(card: card, ink: ink!),
+                ),
               Positioned(
                 left: 20,
                 top: 20,
                 right: 20,
-                child: Text(
-                  card.name,
-                  key: ValueKey('face-title-${card.id}'),
-                  style: nameStyle,
+                child: _faceRegion(
+                  ink,
+                  _FaceField.title,
+                  Text(
+                    card.name,
+                    key: ValueKey('face-title-${card.id}'),
+                    style: nameStyle,
+                  ),
                 ),
               ),
               Positioned(
@@ -1163,21 +1169,19 @@ class _GalleryDetailFace extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    amount,
+                    _faceRegion(ink, _FaceField.amount, amount),
                     const SizedBox(height: 4),
-                    Container(
-                      key: ValueKey('face-card-number-${card.id}'),
-                      decoration: card.image != null && !tokens.dark
-                          ? BoxDecoration(
-                              color: Colors.black.withValues(alpha: .35),
-                              borderRadius: BorderRadius.circular(6),
-                            )
-                          : null,
-                      child: Text(
-                        cardNumber,
-                        semanticsLabel: '卡号，$cardNumber',
-                        textAlign: TextAlign.left,
-                        style: cardNumberStyle,
+                    _faceRegion(
+                      ink,
+                      _FaceField.number,
+                      Container(
+                        key: ValueKey('face-card-number-${card.id}'),
+                        child: Text(
+                          cardNumber,
+                          semanticsLabel: '卡号，$cardNumber',
+                          textAlign: TextAlign.left,
+                          style: cardNumberStyle,
+                        ),
                       ),
                     ),
                   ],
@@ -1447,7 +1451,7 @@ class _GalleryRangePickerDialogState extends State<_GalleryRangePickerDialog> {
     final t = Theme.of(context).extension<GalleryTokens>()!;
     final daysInMonth = DateTime(_month.year, _month.month + 1, 0).day;
     final leading = DateTime(_month.year, _month.month, 1).weekday - 1;
-    return Dialog(
+    return GalleryPanelDialog(
       key: const ValueKey('spending-range-dialog'),
       backgroundColor: t.surface,
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),

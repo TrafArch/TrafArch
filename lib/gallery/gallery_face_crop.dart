@@ -25,11 +25,23 @@ part of 'gallery_app.dart';
   );
 }
 
+Rect _faceImageRect(Size window, Size source, GalleryFaceCrop crop) {
+  final layout = _faceCropLayout(window, source, crop);
+  return Rect.fromLTWH(
+    (window.width - layout.width) / 2 + layout.dx,
+    (window.height - layout.height) / 2 + layout.dy,
+    layout.width,
+    layout.height,
+  );
+}
+
 /// The cropped face image layer shared by the detail face, wallet rows and
 /// the cropper previews so all of them render one set of parameters the same
 /// way. The image always covers the window; no blank edge can appear.
 class _FaceCropImage extends StatelessWidget {
-  const _FaceCropImage({required this.card, this.crop});
+  const _FaceCropImage({required this.card, required this.ink, this.crop});
+
+  final _FaceInk ink;
 
   final GalleryCard card;
   final GalleryFaceCrop? crop;
@@ -38,80 +50,38 @@ class _FaceCropImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final bytes = card.image;
     if (bytes == null) return const SizedBox.shrink();
-    final source = card.imageSize;
+    final savedSize = card.imageSize;
+    final source = savedSize != null && savedSize.isFinite && !savedSize.isEmpty
+        ? savedSize
+        : null;
     final effective = crop ?? card.detailCrop;
     return LayoutBuilder(
       builder: (context, constraints) {
         final window = constraints.biggest;
-        Widget image;
-        if (source == null || source.width <= 0 || source.height <= 0) {
-          image = Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true);
-        } else {
-          final layout = _faceCropLayout(window, source, effective);
-          image = Stack(
-            children: [
-              Positioned(
-                left: (window.width - layout.width) / 2 + layout.dx,
-                top: (window.height - layout.height) / 2 + layout.dy,
-                width: layout.width,
-                height: layout.height,
-                child: Image.memory(
-                  bytes,
-                  fit: BoxFit.fill,
-                  gaplessPlayback: true,
-                ),
-              ),
-            ],
-          );
-        }
+        if (window.isEmpty || !window.isFinite) return const SizedBox.shrink();
+        final image = Image.memory(
+          bytes,
+          fit: source == null ? BoxFit.cover : BoxFit.fill,
+          gaplessPlayback: true,
+          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        );
         return ClipRect(
           child: Stack(
             fit: StackFit.expand,
             children: [
-              image,
-              IgnorePointer(
-                child: _FaceImageScrim(
-                  style: Theme.of(context)
-                      .extension<GalleryTokens>()!
-                      .cardImageStyle,
+              const ColoredBox(color: _faceImageMatte),
+              if (source == null)
+                image
+              else
+                Positioned.fromRect(
+                  rect: _faceImageRect(window, source, effective),
+                  child: image,
                 ),
-              ),
+              IgnorePointer(child: ink.scrim(context)),
             ],
           ),
         );
       },
-    );
-  }
-}
-
-/// The single scrim layer shared by every custom-image card surface. A uniform
-/// light/dark scrim keeps text legible, and the light theme adds a soft
-/// top/bottom gradient only where text sits, leaving the middle untouched.
-class _FaceImageScrim extends StatelessWidget {
-  const _FaceImageScrim({required this.style});
-
-  final GalleryCardImageStyle style;
-
-  @override
-  Widget build(BuildContext context) {
-    const scrim = Color(0xff070c16);
-    final base = scrim.withValues(alpha: style.overlayAlpha);
-    final edge = Color.alphaBlend(
-      Colors.black.withValues(alpha: style.textGradientAlpha),
-      base,
-    );
-    return DecoratedBox(
-      key: const ValueKey('face-image-scrim'),
-      decoration: BoxDecoration(
-        gradient: style.textGradientAlpha == 0
-            ? LinearGradient(colors: [base, base])
-            : LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [edge, base, base, edge],
-                stops: const [0, .3, .7, 1],
-              ),
-      ),
     );
   }
 }
@@ -606,16 +576,16 @@ extension _GalleryFaceCropper on _GalleryViewState {
     c.back();
   }
 
-  Widget _walletAmount(GalleryCard card) {
+  Widget _walletAmount(GalleryCard card, _FaceInk? ink) {
     final value = _balancePresentation(card);
     final numberStyle = GalleryTypography.lead.copyWith(
       inherit: false,
-      color: _walletForeground(card),
+      color: ink?.primary ?? t.cardTextPrimary,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final currencyStyle = GalleryTypography.caption.copyWith(
       inherit: false,
-      color: _walletForeground(card, secondary: true),
+      color: ink?.secondary ?? t.cardTextSecondary,
     );
     return Semantics(
       label: '余额，${value.displayText}',
@@ -624,7 +594,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
           ? _text(
               value.displayText,
               role: GalleryTypography.label,
-              color: _walletForeground(card, secondary: true),
+              color: ink?.secondary ?? t.cardTextSecondary,
             )
           : FittedBox(
               fit: BoxFit.scaleDown,
@@ -666,9 +636,21 @@ extension _GalleryFaceCropper on _GalleryViewState {
   Widget _walletCardSurface(
     GalleryCard card, {
     required String id,
-    Widget? trailing,
+    Widget Function(Color)? trailing,
     VoidCallback? onTap,
-  }) => Container(
+  }) => _withFaceInk(
+    card,
+    (ink) => _walletSurfaceContent(card, ink, id, trailing, onTap),
+    wallet: true,
+  );
+
+  Widget _walletSurfaceContent(
+    GalleryCard card,
+    _FaceInk? ink,
+    String id,
+    Widget Function(Color)? trailing,
+    VoidCallback? onTap,
+  ) => Container(
     key: ValueKey('$id-card-${card.id}'),
     clipBehavior: Clip.antiAlias,
     decoration: card.image == null
@@ -682,7 +664,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
       children: [
         if (card.image != null)
           Positioned.fill(
-            child: _FaceCropImage(card: card, crop: card.listCrop),
+            child: _FaceCropImage(card: card, ink: ink!, crop: card.listCrop),
           ),
         Material(
           type: MaterialType.transparency,
@@ -696,33 +678,43 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 children: [
                   Row(
                     children: [
-                      _cardBadge(card, id: id),
+                      _cardBadge(card, ink, id: id),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _text(
-                              card.name,
-                              // 卡包列表卡名 18sp / 24 行高：比首页 face-title（24sp）
-                              // 和旧版 20sp 更克制，w600 与颜色逻辑沿用 card 角色。
-                              role: GalleryTypography.card,
-                              size: 18,
-                              height: 24 / 18,
-                              color: _walletForeground(card),
+                            _faceRegion(
+                              ink,
+                              _FaceField.title,
+                              _text(
+                                card.name,
+                                role: GalleryTypography.card,
+                                size: 18,
+                                height: 24 / 18,
+                                color: ink?.primary ?? t.cardTextPrimary,
+                              ),
                             ),
                             _gap(1),
-                            _walletAmount(card),
+                            _faceRegion(
+                              ink,
+                              _FaceField.amount,
+                              _walletAmount(card, ink),
+                            ),
                           ],
                         ),
                       ),
                       if (trailing != null) ...[
                         const SizedBox(width: 8),
-                        trailing,
+                        _faceRegion(
+                          ink,
+                          _FaceField.handle,
+                          trailing(ink?.secondary ?? t.cardTextSecondary),
+                        ),
                       ],
                     ],
                   ),
-                  _cardMetadata(card, id: id),
+                  _cardMetadata(card, ink, id: id),
                 ],
               ),
             ),

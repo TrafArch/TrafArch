@@ -39,6 +39,9 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
           'false',
       writeEnabled: (value) =>
           store.write(SettingsKeys.galleryPredictiveBackEnabled, '$value'),
+      readGlance: () => store.read(SettingsKeys.gallerySidebarGlance),
+      writeGlance: (value) =>
+          store.write(SettingsKeys.gallerySidebarGlance, value),
     )..load();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());

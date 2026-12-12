@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +10,10 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
+import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
+
+import 'support/gallery_async.dart';
 
 void main() {
   late GalleryController c;
@@ -25,10 +29,13 @@ void main() {
   });
   tearDown(() => c.dispose());
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(WidgetTester tester, {bool reduced = false}) async {
     tester.view.physicalSize = const Size(360, 2400);
     tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: reduced);
     addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pumpWidget(GalleryApp(controller: c));
     await tester.pumpAndSettle();
   }
@@ -45,6 +52,71 @@ void main() {
   }
 
   Uint8List faceImage() => File('assets/icon/app_icon.png').readAsBytesSync();
+
+  final scrim = find.byKey(const ValueKey('face-image-scrim'));
+
+  ColoredBox wash(WidgetTester tester, {Finder? onCard}) =>
+      tester.widget<ColoredBox>(
+        onCard == null ? scrim : find.descendant(of: onCard, matching: scrim),
+      );
+
+  // Sample the actual composited protection, independently of glyph rasterization.
+  Future<Color Function(int, int)> paintedMask(
+    WidgetTester tester,
+    Color base,
+  ) async {
+    final box = wash(tester);
+    final size = tester.getSize(scrim);
+    final local = box.child! as CustomPaint;
+    final bytes = await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawColor(base, BlendMode.src);
+      canvas.drawRect(Offset.zero & size, Paint()..color = box.color);
+      local.painter!.paint(canvas, size);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(
+        size.width.ceil(),
+        size.height.ceil(),
+      );
+      try {
+        return (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+      } finally {
+        image.dispose();
+        picture.dispose();
+      }
+    });
+    return (x, y) {
+      final offset = (y * size.width.ceil() + x) * 4;
+      return Color.fromARGB(
+        255,
+        bytes!.getUint8(offset),
+        bytes.getUint8(offset + 1),
+        bytes.getUint8(offset + 2),
+      );
+    };
+  }
+
+  Future<Uint8List> testImage(
+    WidgetTester tester,
+    Size size,
+    void Function(Canvas) draw,
+  ) async => (await tester.runAsync(() async {
+    final recorder = ui.PictureRecorder();
+    draw(Canvas(recorder));
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(
+      size.width.toInt(),
+      size.height.toInt(),
+    );
+    try {
+      return (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer
+          .asUint8List();
+    } finally {
+      image.dispose();
+      picture.dispose();
+    }
+  }))!;
 
   testWidgets('wallet balance follows the card tokens in both themes', (
     tester,
@@ -76,38 +148,242 @@ void main() {
     expect(textColor(tester, number), isNot(const Color(0xff18263a)));
   });
 
+  testWidgets('invalid images keep a neutral fallback and an animated wash', (
+    tester,
+  ) async {
+    final card = c.savedCards.first;
+    card.image = Uint8List.fromList([0, 1, 2, 3]);
+    c.openCard(card);
+    await mount(tester);
+    expect(wash(tester).color.a, closeTo(.03, 1e-6));
+    final pixel = await paintedMask(tester, Colors.white);
+    expect(
+      contrast(GalleryCardFace.imageSecondaryForeground, pixel(28, 32)),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(pixel(28, 32).r, pixel(28, 32).b);
+    c.update(() => c.themeMode = ThemeMode.dark);
+    await tester.pump();
+    await tester.pump(
+      GalleryMotion.themeColors + const Duration(milliseconds: 1),
+    );
+    await tester.pump(GalleryMotion.cardScrim ~/ 2);
+    expect(wash(tester).color.a, inExclusiveRange(.03, .14));
+    await tester.pumpAndSettle();
+    expect(wash(tester).color.a, closeTo(.14, 1e-6));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
-    'custom image scrim is lighter in light mode, unchanged in dark',
+    'white art uses dark ink without any horizontal stripe in either theme',
     (tester) async {
       final card = c.savedCards.first;
-      c.update(() => card.image = faceImage());
+      card.image = await testImage(
+        tester,
+        const Size(328, 204),
+        (canvas) => canvas.drawColor(Colors.white, BlendMode.src),
+      );
+      c.openCard(card);
+      await mount(tester, reduced: true);
+      final title = find.byKey(ValueKey('face-title-${card.id}'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => textColor(tester, title) == GalleryCardFace.imageDarkForeground,
+        'sample white artwork',
+      );
+      final image = find.byWidgetPredicate(
+        (w) =>
+            w is Image &&
+            w.image is MemoryImage &&
+            identical((w.image as MemoryImage).bytes, card.image),
+      );
+      final renderImage = tester.element(image);
+      for (final mode in ThemeMode.values.where((m) => m != ThemeMode.system)) {
+        c.update(() => c.themeMode = mode);
+        await tester.pumpAndSettle();
+        final pixel = await paintedMask(tester, Colors.white);
+        expect(
+          wash(tester).color.a,
+          closeTo(mode == ThemeMode.light ? .06 : .20, 1e-5),
+        );
+        expect(textColor(tester, title), GalleryCardFace.imageDarkForeground);
+        expect(
+          textColor(tester, find.byKey(ValueKey('face-number-${card.id}'))),
+          GalleryCardFace.imageDarkForeground,
+        );
+        expect(
+          contrast(GalleryCardFace.imageDarkSecondary, pixel(40, 172)),
+          greaterThanOrEqualTo(4.5),
+        );
+        for (int y = 1; y < 203; y++) {
+          expect(pixel(40, y), pixel(300, 100), reason: 'band at y=$y');
+        }
+        expect(tester.element(image), same(renderImage));
+      }
+      final washColor = wash(tester).color;
+      c.update(() => c.palette = 'teal');
+      await tester.pumpAndSettle();
+      expect(wash(tester).color, washColor);
+    },
+  );
+
+  for (final brightSpot in [true, false]) {
+    testWidgets(
+      'local ${brightSpot ? 'highlight' : 'shadow'} protects only nearby text',
+      (tester) async {
+        final card = c.savedCards.first;
+        final spot = brightSpot ? Colors.white : Colors.black;
+        card.image = await testImage(tester, const Size(328, 204), (canvas) {
+          canvas.drawColor(
+            brightSpot ? Colors.black : Colors.white,
+            BlendMode.src,
+          );
+          canvas.drawRect(
+            const Rect.fromLTWH(20, 20, 14, 20),
+            Paint()..color = spot,
+          );
+        });
+        c.openCard(card);
+        await mount(tester, reduced: true);
+        await pumpUntilGalleryReady(
+          tester,
+          () => brightSpot
+              ? wash(tester).color.a < .02
+              : wash(tester).color.a > .05,
+          'sample small patch',
+        );
+        final title = find.byKey(ValueKey('face-title-${card.id}'));
+        final ink = textColor(tester, title)!;
+        expect(
+          ink,
+          brightSpot
+              ? GalleryCardFace.imageForeground
+              : GalleryCardFace.imageDarkForeground,
+        );
+        final pixel = await paintedMask(tester, spot);
+        expect(contrast(ink, pixel(26, 32)), greaterThanOrEqualTo(4.5));
+        expect(pixel(270, 32), pixel(270, 96));
+        expect(pixel(26, 32), isNot(pixel(270, 32)));
+        expect(pixel(26, 94), pixel(270, 94));
+      },
+    );
+  }
+
+  testWidgets('isolated white title and dark balance may use opposite ink', (
+    tester,
+  ) async {
+    final card = c.savedCards.first;
+    card.image = await testImage(tester, const Size(328, 204), (canvas) {
+      canvas.drawColor(Colors.black, BlendMode.src);
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, 328, 80),
+        Paint()..color = Colors.white,
+      );
+    });
+    c.openCard(card);
+    await mount(tester, reduced: true);
+    final title = find.byKey(ValueKey('face-title-${card.id}'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => textColor(tester, title) == GalleryCardFace.imageDarkForeground,
+      'sample separate regions',
+    );
+    expect(
+      textColor(tester, find.byKey(ValueKey('face-number-${card.id}'))),
+      GalleryCardFace.imageForeground,
+    );
+  });
+
+  testWidgets(
+    'wallet and detail sample their own crops and reuse cached results',
+    (tester) async {
+      final card = c.savedCards.first;
+      const size = Size(640, 80);
+      card.image = await testImage(tester, size, (canvas) {
+        canvas.drawColor(Colors.black, BlendMode.src);
+        canvas.drawRect(
+          const Rect.fromLTWH(0, 0, 320, 80),
+          Paint()..color = Colors.white,
+        );
+      });
+      card.imageSize = size;
+      card.detailCrop = const GalleryFaceCrop(offsetX: 1);
+      card.listCrop = const GalleryFaceCrop(offsetX: -1);
       c.navigate(GalleryPage.cards);
-      await mount(tester);
-      final scrim = find.byKey(const ValueKey('face-image-scrim'));
-      expect(scrim, findsWidgets);
-
-      LinearGradient gradient() {
-        final box = tester.widget<DecoratedBox>(scrim.first);
-        return (box.decoration as BoxDecoration).gradient! as LinearGradient;
-      }
-
-      double baseAlpha() {
-        final colors = gradient().colors;
-        return colors[colors.length ~/ 2].a;
-      }
-
-      c.update(() => c.themeMode = ThemeMode.light);
-      await tester.pumpAndSettle();
-      final light = baseAlpha();
-      c.update(() => c.themeMode = ThemeMode.dark);
-      await tester.pumpAndSettle();
-      final dark = baseAlpha();
-      expect(light, lessThan(dark));
-      expect(light, closeTo(GalleryCardImageStyle.light.overlayAlpha, 1e-6));
-      expect(dark, closeTo(0x99 / 255, 1e-6));
+      await mount(tester, reduced: true);
+      final row = find.byKey(ValueKey('wallet-card-${card.id}'));
+      double alpha(Finder onCard) => wash(tester, onCard: onCard).color.a;
+      await pumpUntilGalleryReady(
+        tester,
+        () => alpha(row) < .001,
+        'The wallet crop selects the black side',
+      );
+      final wallet = wash(tester, onCard: row).color;
       expect(
-        GalleryCardImageStyle.light.overlayAlpha,
-        lessThan(GalleryCardImageStyle.dark.overlayAlpha),
+        textColor(tester, find.byKey(ValueKey('wallet-number-${card.id}'))),
+        GalleryCardFace.imageForeground,
+      );
+      c.openCard(card);
+      await tester.pumpAndSettle();
+      final detail = find.byKey(ValueKey('card-face-${card.id}'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => alpha(detail) > .055,
+        'The detail crop selects the white side',
+      );
+      final title = find.byKey(ValueKey('face-title-${card.id}'));
+      expect(textColor(tester, title), GalleryCardFace.imageDarkForeground);
+      c.update(() => card.detailCrop = const GalleryFaceCrop(offsetX: -1));
+      await pumpUntilGalleryReady(
+        tester,
+        () => alpha(detail) < .001,
+        'The changed crop selects the black side',
+      );
+      expect(textColor(tester, title), GalleryCardFace.imageForeground);
+      c.back();
+      await tester.pumpAndSettle();
+      expect(wash(tester, onCard: row).color, wallet);
+    },
+  );
+
+  testWidgets(
+    'changing to a white wallet face also flips the drag handle and secondary ink',
+    (tester) async {
+      final card = c.savedCards.first;
+      final image = await testImage(
+        tester,
+        const Size(328, 127),
+        (canvas) => canvas.drawColor(Colors.white, BlendMode.src),
+      );
+      c.navigate(GalleryPage.cards);
+      await mount(tester, reduced: true);
+      c.update(() => card.image = image);
+      final amount = find.byKey(ValueKey('wallet-number-${card.id}'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => textColor(tester, amount) == GalleryCardFace.imageDarkForeground,
+        'wallet ink adapts to new photo',
+      );
+      final currency = find.byKey(ValueKey('wallet-currency-${card.id}'));
+      final drag = find.descendant(
+        of: find.byKey(ValueKey('wallet-drag-${card.id}')),
+        matching: find.byType(Icon),
+      );
+      expect(textColor(tester, currency), GalleryCardFace.imageDarkSecondary);
+      expect(
+        tester.widget<Icon>(drag).color,
+        GalleryCardFace.imageDarkSecondary,
+      );
+      final pixel = await paintedMask(tester, Colors.white);
+      for (int y = 1; y < tester.getSize(scrim).height.floor(); y++) {
+        expect(pixel(120, y), pixel(220, 15));
+      }
+      c.update(() => card.image = null);
+      await tester.pumpAndSettle();
+      expect(scrim, findsNothing);
+      expect(
+        textColor(tester, amount),
+        tokensAt(tester, amount).cardTextPrimary,
       );
     },
   );

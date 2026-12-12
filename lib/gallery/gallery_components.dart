@@ -628,18 +628,6 @@ extension _GalleryComponents on _GalleryViewState {
     },
   );
 
-  /// Text colour for wallet rows and other plain surfaces. Image faces keep
-  /// the light foreground because the photo scrim darkens them; plain cards
-  /// follow the semantic card tokens in both themes (spec 2.5 §3).
-  Color _walletForeground(GalleryCard card, {bool secondary = false}) {
-    if (card.image != null) {
-      return secondary
-          ? GalleryCardFace.imageSecondaryForeground
-          : GalleryCardFace.imageForeground;
-    }
-    return secondary ? t.cardTextSecondary : t.cardTextPrimary;
-  }
-
   List<Color> _faceColors(String face) {
     final palette = GalleryCardFace.byId(face);
     return [palette.start, palette.end];
@@ -665,7 +653,7 @@ extension _GalleryComponents on _GalleryViewState {
         currencyCode: card.currency?.name.toUpperCase(),
       );
 
-  Widget _cardBadge(GalleryCard card, {required String id}) {
+  Widget _cardBadge(GalleryCard card, _FaceInk? ink, {required String id}) {
     final brands = _faceBrands(card);
     Widget logo(String brand) => _brandLogo(card, brand, id: id, t: t);
     return SizedBox(
@@ -673,11 +661,15 @@ extension _GalleryComponents on _GalleryViewState {
       width: 48,
       height: 56,
       child: brands.isEmpty
-          ? Icon(
-              Icons.contactless_outlined,
-              key: ValueKey('$id-contactless-${card.id}'),
-              size: 32,
-              color: card.image == null ? t.onTone : _faceForegroundOf(card),
+          ? _faceRegion(
+              ink,
+              _FaceField.badge,
+              Icon(
+                Icons.contactless_outlined,
+                key: ValueKey('$id-contactless-${card.id}'),
+                size: 32,
+                color: ink?.primary ?? t.onTone,
+              ),
             )
           : brands.length == 1
           ? Center(child: logo(brands.single))
@@ -692,8 +684,9 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _cardMetadata(GalleryCard card, {required String id}) {
-    final color = _walletForeground(card, secondary: true);
+  Widget _cardMetadata(GalleryCard card, _FaceInk? ink, {required String id}) {
+    final color = ink?.secondary ?? t.cardTextSecondary;
+    const caption = GalleryTypography.caption;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -715,20 +708,28 @@ extension _GalleryComponents on _GalleryViewState {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _text(
-                    '${card.city} · ${card.type}',
-                    role: GalleryTypography.caption,
-                    size: 13,
-                    height: 18 / 13,
-                    color: color,
+                  _faceRegion(
+                    ink,
+                    _FaceField.number,
+                    _text(
+                      '${card.city} · ${card.type}',
+                      role: caption,
+                      size: 13,
+                      height: 18 / 13,
+                      color: color,
+                    ),
                   ),
                   const SizedBox(width: 12),
-                  _text(
-                    '最近读取 ${card.readDateLabel}',
-                    role: GalleryTypography.caption,
-                    size: 11,
-                    height: 16 / 11,
-                    color: color,
+                  _faceRegion(
+                    ink,
+                    _FaceField.date,
+                    _text(
+                      '最近读取 ${card.readDateLabel}',
+                      role: caption,
+                      size: 11,
+                      height: 16 / 11,
+                      color: color,
+                    ),
                   ),
                 ],
               ),
@@ -739,8 +740,11 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _face(GalleryCard card) {
-    final foreground = _faceForegroundOf(card);
+  Widget _face(GalleryCard card) =>
+      _withFaceInk(card, (ink) => _homeFace(card, ink));
+
+  Widget _homeFace(GalleryCard card, _FaceInk? ink) {
+    final foreground = ink?.primary ?? _faceForegroundOf(card);
     final cardNumber = _faceCardNumberText(card);
     final balance = _balancePresentation(card);
     final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
@@ -753,7 +757,7 @@ extension _GalleryComponents on _GalleryViewState {
     );
     final unitStyle = GalleryTypography.caption.copyWith(
       inherit: false,
-      color: foreground,
+      color: ink?.secondary ?? foreground,
       fontSize: 14,
       height: 20 / 14,
     );
@@ -801,7 +805,9 @@ extension _GalleryComponents on _GalleryViewState {
         fit: StackFit.passthrough,
         children: [
           if (card.image != null)
-            Positioned.fill(child: _FaceCropImage(card: card)),
+            Positioned.fill(
+              child: _FaceCropImage(card: card, ink: ink!),
+            ),
           Padding(
             padding: const EdgeInsets.all(20),
             child: IntrinsicHeight(
@@ -810,13 +816,17 @@ extension _GalleryComponents on _GalleryViewState {
                 children: [
                   Align(
                     alignment: Alignment.topLeft,
-                    child: Text(
-                      card.name,
-                      key: ValueKey('face-title-${card.id}'),
-                      style: GalleryTypography.card.copyWith(
-                        color: foreground,
-                        fontSize: 20,
-                        height: 26 / 20,
+                    child: _faceRegion(
+                      ink,
+                      _FaceField.title,
+                      Text(
+                        card.name,
+                        key: ValueKey('face-title-${card.id}'),
+                        style: GalleryTypography.card.copyWith(
+                          color: ink?.title ?? foreground,
+                          fontSize: 20,
+                          height: 26 / 20,
+                        ),
                       ),
                     ),
                   ),
@@ -830,28 +840,24 @@ extension _GalleryComponents on _GalleryViewState {
                             mainAxisAlignment: MainAxisAlignment.end,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              amount,
+                              _faceRegion(ink, _FaceField.amount, amount),
                               const SizedBox(height: 4),
-                              Container(
-                                key: ValueKey('face-card-number-${card.id}'),
-                                decoration: card.image != null && !t.dark
-                                    ? BoxDecoration(
-                                        color: Colors.black.withValues(
-                                          alpha: .35,
-                                        ),
-                                        borderRadius: BorderRadius.circular(6),
-                                      )
-                                    : null,
-                                child: Text(
-                                  cardNumber,
-                                  semanticsLabel: '卡号，$cardNumber',
-                                  textAlign: TextAlign.left,
-                                  style: GalleryTypography.field.copyWith(
-                                    fontFamily: 'monospace',
-                                    fontSize: 14,
-                                    height: 20 / 14,
-                                    fontWeight: FontWeight.w500,
-                                    color: foreground,
+                              _faceRegion(
+                                ink,
+                                _FaceField.number,
+                                Container(
+                                  key: ValueKey('face-card-number-${card.id}'),
+                                  child: Text(
+                                    cardNumber,
+                                    semanticsLabel: '卡号，$cardNumber',
+                                    textAlign: TextAlign.left,
+                                    style: GalleryTypography.field.copyWith(
+                                      fontFamily: 'monospace',
+                                      fontSize: 14,
+                                      height: 20 / 14,
+                                      fontWeight: FontWeight.w500,
+                                      color: ink?.secondary ?? foreground,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -876,13 +882,8 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _navigation() {
     const pages = GalleryController.visibleMainPages;
-    const names = ['首页', '行程', '专家', '卡包'];
-    const icons = [
-      Icons.home_outlined,
-      Icons.route_outlined,
-      Icons.science_outlined,
-      Icons.credit_card_outlined,
-    ];
+    const names = _galleryDestinationLabels;
+    const icons = _galleryDestinationIcons;
     final selectedIndex = pages.indexOf(c.mainPage);
     final layout = _navLayout;
     final windowWidth =
