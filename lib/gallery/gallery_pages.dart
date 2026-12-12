@@ -1058,9 +1058,7 @@ extension _GalleryPages on _GalleryViewState {
         (_) => _walletArrival = null,
       );
     }
-    Color foreground(GalleryCard card, {bool secondary = false}) =>
-        _walletForeground(card, secondary: secondary);
-    Widget handle(GalleryCard card, int index) => Semantics(
+    Widget handle(GalleryCard card, int index, Color color) => Semantics(
       container: true,
       excludeSemantics: true,
       label: '${card.name}，长按拖动排序',
@@ -1084,10 +1082,7 @@ extension _GalleryPages on _GalleryViewState {
               key: ValueKey('wallet-drag-${card.id}'),
               width: 44,
               height: 48,
-              child: Icon(
-                Icons.drag_indicator_rounded,
-                color: foreground(card, secondary: true),
-              ),
+              child: Icon(Icons.drag_indicator_rounded, color: color),
             ),
           ),
         ),
@@ -1236,8 +1231,8 @@ extension _GalleryPages on _GalleryViewState {
                                 child: _walletCardSurface(
                                   card,
                                   id: 'wallet',
-                                  trailing: canReorder
-                                      ? handle(card, index)
+                                  trailing: (color) => canReorder
+                                      ? handle(card, index, color)
                                       : const SizedBox(width: 44, height: 48),
                                   onTap: () => c.openCard(card),
                                 ),
@@ -1314,7 +1309,7 @@ extension _GalleryPages on _GalleryViewState {
                 child: _walletCardSurface(
                   departure.card,
                   id: 'wallet',
-                  trailing: const SizedBox(width: 44, height: 48),
+                  trailing: (_) => const SizedBox(width: 44, height: 48),
                 ),
               ),
             ),

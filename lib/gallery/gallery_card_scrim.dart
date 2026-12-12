@@ -1,38 +1,45 @@
 part of 'gallery_app.dart';
 
 const _faceImageMatte = Color(0xff242424);
-const _faceImageTextShadows = [
-  Shadow(color: Color(0x73000000), offset: Offset(0, 1), blurRadius: 3),
-];
+
+enum _FaceField { title, amount, number, date, handle, badge }
 
 typedef _FaceViewport = ({
-  double aspect,
+  Size size,
   double? sourceAspect,
   double scale,
   double x,
   double y,
   bool wallet,
+  Rect? title,
+  Rect? amount,
+  Rect? number,
+  Rect? date,
+  Rect? handle,
+  Rect? badge,
 });
 
-typedef _FaceLuminance = ({double mean, double percentile, double peak});
-typedef _FaceLocalLuminance = ({
-  _FaceLuminance title,
-  _FaceLuminance balance,
-  _FaceLuminance information,
-});
-typedef _FaceFeatures = ({_FaceLuminance overall, _FaceLocalLuminance local});
 typedef _FaceSample = ({
   int width,
   int height,
   double aspect,
   Float32List luminance,
-  _FaceLuminance overall,
+  Float32List luma,
 });
 
-// Normalized text bands on the full face and compact wallet surfaces. Sample
-// across the width to include wrapped text and the wallet's trailing metadata.
-const _fullFaceBands = [(0.0, .36), (.56, .82), (.76, 1.0)];
-const _walletFaceBands = [(0.0, .42), (.32, .64), (.64, 1.0)];
+typedef _FacePatch = ({
+  Rect rect,
+  double darkest,
+  double brightest,
+  bool title,
+});
+typedef _FaceFeatures = ({
+  double overall,
+  double title,
+  double body,
+  bool separated,
+  List<_FacePatch> patches,
+});
 
 double _faceLinearChannel(double value) => value <= .04045
     ? value / 12.92
@@ -42,66 +49,31 @@ double _faceSrgbChannel(double value) => value <= .0031308
     ? value * 12.92
     : 1.055 * math.pow(value, 1 / 2.4).toDouble() - .055;
 
-_FaceLuminance _summarizeFaceLuminance(
-  Float32List luminance,
-  int stride,
-  int left,
-  int top,
-  int right,
-  int bottom,
-  double percentile,
-) {
-  const buckets = 64;
-  final histogram = List<int>.filled(buckets, 0);
-  var total = 0.0;
-  var peak = 0.0;
-  for (var y = top; y < bottom; y++) {
-    for (var x = left; x < right; x++) {
-      final value = luminance[y * stride + x];
-      total += value;
-      peak = math.max(peak, value);
-      histogram[(value * (buckets - 1)).round()]++;
-    }
-  }
-  final count = (right - left) * (bottom - top);
-  final rank = (count * percentile).ceil();
-  var seen = 0;
-  var bucket = 0;
-  while ((seen += histogram[bucket]) < rank) {
-    bucket++;
-  }
-  return (mean: total / count, percentile: bucket / (buckets - 1), peak: peak);
-}
-
 _FaceSample _measureFaceSample(
   ({Uint8List rgba, int width, int height, double aspect}) input,
 ) {
   final luminance = Float32List(input.width * input.height);
+  final luma = Float32List(luminance.length);
   final rgba = input.rgba;
   for (var i = 0; i < luminance.length; i++) {
     final pixel = i * 4;
-    // The engine returns premultiplied sRGB. Match the neutral backing used
-    // for translucent artwork and image load failures.
     final matte = (1 - rgba[pixel + 3] / 255) * _faceImageMatte.r;
+    final r = rgba[pixel] / 255 + matte;
+    final g = rgba[pixel + 1] / 255 + matte;
+    final b = rgba[pixel + 2] / 255 + matte;
     luminance[i] =
-        .2126 * _faceLinearChannel(rgba[pixel] / 255 + matte) +
-        .7152 * _faceLinearChannel(rgba[pixel + 1] / 255 + matte) +
-        .0722 * _faceLinearChannel(rgba[pixel + 2] / 255 + matte);
+        .2126 * _faceLinearChannel(r) +
+        .7152 * _faceLinearChannel(g) +
+        .0722 * _faceLinearChannel(b);
+    // Weighted sRGB is a conservative lower bound when blending toward white.
+    luma[i] = .2126 * r + .7152 * g + .0722 * b;
   }
   return (
     width: input.width,
     height: input.height,
     aspect: input.aspect,
     luminance: luminance,
-    overall: _summarizeFaceLuminance(
-      luminance,
-      input.width,
-      0,
-      0,
-      input.width,
-      input.height,
-      .75,
-    ),
+    luma: luma,
   );
 }
 
@@ -154,61 +126,132 @@ Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
   }
 }
 
+// Choose ink from the distribution under the text, not the brightest pixel
+// anywhere in a full-width band. Only the nearby patch needs peak protection.
+class _FaceDistribution {
+  final _histogram = List<int>.filled(64, 0);
+  int _count = 0;
+  double _sum = 0;
+
+  void add(double value) {
+    _histogram[(value * 63).round()]++;
+    _count++;
+    _sum += value;
+  }
+
+  double _percentile(double p) {
+    var n = (_count * p).ceil();
+    for (var i = 0; i < 64; i++) {
+      n -= _histogram[i];
+      if (n <= 0) return _faceSrgbChannel(i / 63);
+    }
+    return 1;
+  }
+
+  double get brightness => _count == 0
+      ? 0
+      : .4 * _faceSrgbChannel(_sum / _count) +
+            .3 * _percentile(.5) +
+            .15 * (_percentile(.1) + _percentile(.9));
+}
+
 _FaceFeatures _measureFaceViewport(
   ({_FaceSample sample, _FaceViewport viewport}) input,
 ) {
   final sample = input.sample;
-  final viewport = input.viewport;
-  final window = Size(viewport.aspect, 1);
+  final v = input.viewport;
   final image = _faceImageRect(
-    window,
-    Size(viewport.sourceAspect ?? sample.aspect, 1),
-    GalleryFaceCrop(
-      scale: viewport.scale,
-      offsetX: viewport.x,
-      offsetY: viewport.y,
-    ),
+    v.size,
+    Size(v.sourceAspect ?? sample.aspect, 1),
+    GalleryFaceCrop(scale: v.scale, offsetX: v.x, offsetY: v.y),
   );
-  final widthScale = sample.width / image.width;
-  final heightScale = sample.height / image.height;
-  final left = (-image.left * widthScale).floor().clamp(0, sample.width - 1);
-  final right = ((window.width - image.left) * widthScale).ceil().clamp(
-    left + 1,
-    sample.width,
-  );
-  _FaceLuminance band((double, double) band) {
-    final top = ((band.$1 - image.top) * heightScale).floor().clamp(
+  final sx = sample.width / image.width;
+  final sy = sample.height / image.height;
+  final overall = _FaceDistribution();
+  final title = _FaceDistribution();
+  final body = _FaceDistribution();
+  final patches = <_FacePatch>[];
+  void sampleRect(Rect rect, _FaceDistribution group, {bool protect = true}) {
+    final x0 = ((rect.left - image.left) * sx).floor().clamp(
+      0,
+      sample.width - 1,
+    );
+    final x1 = ((rect.right - image.left) * sx).ceil().clamp(
+      x0 + 1,
+      sample.width,
+    );
+    final y0 = ((rect.top - image.top) * sy).floor().clamp(
       0,
       sample.height - 1,
     );
-    final bottom = ((band.$2 - image.top) * heightScale).ceil().clamp(
-      top + 1,
+    final y1 = ((rect.bottom - image.top) * sy).ceil().clamp(
+      y0 + 1,
       sample.height,
     );
-    return _summarizeFaceLuminance(
-      sample.luminance,
-      sample.width,
-      left,
-      top,
-      right,
-      bottom,
-      .90,
-    );
+    var low = 1.0, high = 0.0;
+    for (var y = y0; y < y1; y++) {
+      for (var x = x0; x < x1; x++) {
+        final i = y * sample.width + x;
+        group.add(sample.luminance[i]);
+        if (protect) {
+          low = math.min(low, sample.luma[i]);
+          high = math.max(high, sample.luminance[i]);
+        }
+      }
+    }
+    if (protect) {
+      patches.add((
+        rect: rect,
+        darkest: low,
+        brightest: high,
+        title: group == title,
+      ));
+    }
   }
 
-  final bands = viewport.wallet ? _walletFaceBands : _fullFaceBands;
+  sampleRect(Offset.zero & v.size, overall, protect: false);
+  void field(Rect? bounds, _FaceDistribution group) {
+    if (bounds == null) return;
+    for (double x = bounds.left; x < bounds.right; x += 12) {
+      for (double y = bounds.top; y < bounds.bottom; y += 12) {
+        sampleRect(
+          Rect.fromLTRB(
+            x,
+            y,
+            math.min(bounds.right, x + 12),
+            math.min(bounds.bottom, y + 12),
+          ),
+          group,
+        );
+      }
+    }
+  }
+
+  field(v.title, title);
+  field(v.amount, body);
+  field(v.number, body);
+  field(v.date, body);
+  // Protect the dots, not the surrounding touch target.
+  if (v.handle case final handle?) {
+    field(Rect.fromCenter(center: handle.center, width: 20, height: 24), body);
+  }
+  field(v.badge, body);
   return (
-    overall: sample.overall,
-    local: (
-      title: band(bands[0]),
-      balance: band(bands[1]),
-      information: band(bands[2]),
-    ),
+    overall: overall.brightness,
+    title: title.brightness,
+    body: body.brightness,
+    separated:
+        !v.wallet &&
+        v.amount != null &&
+        v.title != null &&
+        // Allow the two inks only when neither halo reaches the other text.
+        v.amount!.top - v.title!.bottom >= 48,
+    patches: patches,
   );
 }
 
 class _FaceAnalysisCache {
-  static const _version = 1;
+  static const _version = 2;
   static const _maxImages = 16;
   static const _maxViewports = 12;
 
@@ -261,151 +304,373 @@ class _FaceAnalysisCache {
   }
 }
 
-double _faceScrimCorrection(
-  double lightness,
-  double low,
-  double high,
-  double limit,
-) {
-  final t = ((lightness - low) / (high - low)).clamp(0.0, 1.0);
-  return limit * (2 * t * t * (3 - 2 * t) - 1);
-}
+// Signed mesh: white behind dark ink, black behind light ink. A six-dp
+// lattice gives a smooth 2-D falloff without a blur layer or additive halos.
+class _FaceMask {
+  _FaceMask(this.global, this.size, this.columns, this.rows, this.alpha);
+  final double global;
+  final Size size;
+  final int columns, rows;
+  final Float32List alpha;
 
-double _combineFaceScrim(double global, double local) =>
-    1 - (1 - global) * (1 - local);
-
-double _faceContrastAlpha(double backgroundPeak) {
-  const target = 4.5;
-  final foreground = GalleryCardFace.imageSecondaryForeground
-      .computeLuminance();
-  final limit = (foreground + .05) / target - .05;
-  if (backgroundPeak <= limit) return 0;
-  // For sRGB source-over black, using white attenuation is conservative for
-  // saturated channels too. Reserve one 8-bit alpha step for quantization.
-  return 1 - _faceSrgbChannel(limit / backgroundPeak) + 1 / 255;
-}
-
-LinearGradient _faceScrimGradient(
-  GalleryCardImageStyle style,
-  _FaceFeatures? features,
-  bool wallet,
-) {
-  final overall = features?.overall;
-  final global =
-      style.overlayAlpha +
-      (overall == null
-          ? 0
-          : _faceScrimCorrection(
-              _faceSrgbChannel(.75 * overall.mean + .25 * overall.percentile),
-              .22,
-              .78,
-              .05,
-            ));
-  double textAlpha(double base, _FaceLuminance? region) {
-    final correction = region == null
-        ? 0.0
-        : _faceScrimCorrection(
-            _faceSrgbChannel(.4 * region.mean + .6 * region.percentile),
-            .25,
-            .80,
-            .08,
-          );
-    final styled = _combineFaceScrim(
-      global,
-      (base + correction).clamp(0.0, 1.0),
+  static _FaceMask resolve(
+    double global,
+    Size size,
+    List<_FacePatch> patches,
+    bool darkTitle,
+    bool darkBody,
+  ) {
+    final columns = (size.width / 6).ceil().clamp(1, 160);
+    final rows = (size.height / 6).ceil().clamp(1, 160);
+    final values = Float32List((columns + 1) * (rows + 1));
+    final dx = size.width / columns, dy = size.height / rows;
+    final whiteLimit =
+        (GalleryCardFace.imageSecondaryForeground.computeLuminance() + .05) /
+            4.5 -
+        .05;
+    final blackLimit = _faceSrgbChannel(
+      (GalleryCardFace.imageDarkSecondary.computeLuminance() + .05) * 4.5 - .05,
     );
-    // A bounded local floor protects text even on white images, including
-    // while analysis is pending. It leaves the global and middle layers alone.
-    return math
-        .max(styled, _faceContrastAlpha(region?.peak ?? 1))
-        .clamp(0.0, .76);
+    for (final patch in patches) {
+      final dark = patch.title ? darkTitle : darkBody;
+      final low = patch.darkest * (1 - global);
+      final needed = dark
+          ? (low >= blackLimit ? 0.0 : (blackLimit - low) / (1 - low))
+          : (patch.brightest <= whiteLimit
+                ? 0.0
+                : 1 -
+                      _faceSrgbChannel(whiteLimit / patch.brightest) /
+                          (1 - global));
+      if (needed <= 0) continue;
+      final amount = (needed + 1 / 255).clamp(0.0, 1.0);
+      // All four vertices around a text pixel must provide its minimum.
+      final rect = patch.rect.inflate(math.max(dx, dy));
+      const feather = 34.0;
+      final left = math.max(0, ((rect.left - feather) / dx).floor());
+      final right = math.min(columns, ((rect.right + feather) / dx).ceil());
+      final top = math.max(0, ((rect.top - feather) / dy).floor());
+      final bottom = math.min(rows, ((rect.bottom + feather) / dy).ceil());
+      for (var y = top; y <= bottom; y++) {
+        final vy = math.max(
+          0.0,
+          math.max(rect.top - y * dy, y * dy - rect.bottom),
+        );
+        for (var x = left; x <= right; x++) {
+          final vx = math.max(
+            0.0,
+            math.max(rect.left - x * dx, x * dx - rect.right),
+          );
+          final distance = math.sqrt(vx * vx + vy * vy) / feather;
+          if (distance >= 1) continue;
+          final a = amount * (1 - distance * distance * (3 - 2 * distance));
+          final index = y * (columns + 1) + x;
+          if (a > values[index].abs()) values[index] = dark ? a : -a;
+        }
+      }
+    }
+    return _FaceMask(global, size, columns, rows, values);
+  }
+}
+
+class _FaceMaskTween extends Tween<_FaceMask> {
+  _FaceMaskTween({required super.end});
+  @override
+  _FaceMask lerp(double t) {
+    final a = begin!, b = end!;
+    if (a.size != b.size) return b;
+    final values = Float32List(b.alpha.length);
+    for (var i = 0; i < values.length; i++) {
+      values[i] = lerpDouble(a.alpha[i], b.alpha[i], t)!;
+    }
+    return _FaceMask(
+      lerpDouble(a.global, b.global, t)!,
+      b.size,
+      b.columns,
+      b.rows,
+      values,
+    );
+  }
+}
+
+class _FaceProtectionPainter extends CustomPainter {
+  _FaceProtectionPainter(this.mask);
+  final _FaceMask mask;
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!mask.alpha.any((a) => a != 0)) return;
+    // Keep the per-frame buffers flat: no Offset/Color/List per vertex.
+    final stride = mask.columns + 1;
+    final points = Float32List(mask.alpha.length * 2);
+    final colors = Int32List(mask.alpha.length);
+    // The 160 x 160 grid cap also keeps every index within 16 bits.
+    final indices = Uint16List(mask.columns * mask.rows * 6);
+    var index = 0;
+    for (var y = 0; y <= mask.rows; y++) {
+      for (var x = 0; x <= mask.columns; x++) {
+        final i = y * stride + x;
+        points[2 * i] = x * size.width / mask.columns;
+        points[2 * i + 1] = y * size.height / mask.rows;
+        final a = mask.alpha[i];
+        colors[i] = ((a.abs() * 255).round() << 24) | (a > 0 ? 0xffffff : 0);
+        if (x < mask.columns && y < mask.rows) {
+          indices[index++] = i;
+          indices[index++] = i + 1;
+          indices[index++] = i + stride;
+          indices[index++] = i + stride;
+          indices[index++] = i + 1;
+          indices[index++] = i + stride + 1;
+        }
+      }
+    }
+    final mesh = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      points,
+      colors: colors,
+      indices: indices,
+    );
+    canvas.drawVertices(mesh, BlendMode.dst, Paint());
+    mesh.dispose();
   }
 
-  final top = textAlpha(style.topAlpha, features?.local.title);
-  final balance = textAlpha(style.bottomAlpha, features?.local.balance);
-  final info = textAlpha(style.bottomAlpha, features?.local.information);
-  final middle = _combineFaceScrim(global, style.middleAlpha);
-  final stops = wallet
-      ? const [0.0, .26, .32, .42, .58, .64, .72, 1.0]
-      : const [0.0, .36, .46, .49, .56, .72, .76, .82, 1.0];
-  final alphas = wallet
-      ? [
-          top,
-          top,
-          math.max(top, balance),
-          math.max(top, balance),
-          balance,
-          math.max(balance, info),
-          info,
-          info,
-        ]
-      : [
-          top,
-          top,
-          middle,
-          middle,
-          balance,
-          balance,
-          math.max(balance, info),
-          info,
-          info,
-        ];
-  return LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [for (final alpha in alphas) Colors.black.withValues(alpha: alpha)],
-    stops: stops,
+  @override
+  bool shouldRepaint(_FaceProtectionPainter oldDelegate) =>
+      oldDelegate.mask != mask;
+}
+
+class _FaceInk {
+  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.mask);
+  final Map<_FaceField, GlobalKey> keys;
+  final bool darkTitle, darkBody;
+  final _FaceMask? mask;
+  Color get title => darkTitle
+      ? GalleryCardFace.imageDarkForeground
+      : GalleryCardFace.imageForeground;
+  Color get primary => darkBody
+      ? GalleryCardFace.imageDarkForeground
+      : GalleryCardFace.imageForeground;
+  Color get secondary => darkBody
+      ? GalleryCardFace.imageDarkSecondary
+      : GalleryCardFace.imageSecondaryForeground;
+
+  Widget scrim(BuildContext context) {
+    Widget layer(_FaceMask? value) => ColoredBox(
+      key: const ValueKey('face-image-scrim'),
+      color: Colors.black.withValues(alpha: value?.global ?? 0),
+      child: value == null
+          ? null
+          : CustomPaint(painter: _FaceProtectionPainter(value)),
+    );
+    final duration = GalleryMotion.duration(context, GalleryMotion.cardScrim);
+    if (mask == null || duration == Duration.zero) return layer(mask);
+    // A polarity change must replace ink and protection atomically rather
+    // than animating through grey-on-grey text.
+    return TweenAnimationBuilder<_FaceMask>(
+      key: ValueKey((darkTitle, darkBody)),
+      duration: duration,
+      curve: GalleryMotion.cardScrimCurve,
+      tween: _FaceMaskTween(end: mask!),
+      builder: (context, value, _) => layer(value),
+    );
+  }
+}
+
+Widget _faceRegion(_FaceInk? ink, _FaceField field, Widget child) {
+  if (ink == null) return child;
+  final target = KeyedSubtree(key: ink.keys[field], child: child);
+  return field == _FaceField.title || field == _FaceField.amount
+      ? Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: target,
+        )
+      : target;
+}
+
+Widget _withFaceInk(
+  GalleryCard card,
+  Widget Function(_FaceInk? ink) builder, {
+  bool wallet = false,
+}) {
+  final bytes = card.image;
+  if (bytes == null) return builder(null);
+  final size = card.imageSize;
+  final hasSize = size != null && size.isFinite && !size.isEmpty;
+  return _AdaptiveFace(
+    bytes: bytes,
+    wallet: wallet,
+    sourceAspect: hasSize ? size.aspectRatio : null,
+    crop: !hasSize
+        ? const GalleryFaceCrop()
+        : wallet
+        ? card.listCrop
+        : card.detailCrop,
+    builder: builder,
   );
 }
 
-class _FaceImageScrim extends StatefulWidget {
-  const _FaceImageScrim({required this.bytes, required this.viewport});
-
+class _AdaptiveFace extends StatefulWidget {
+  const _AdaptiveFace({
+    required this.bytes,
+    required this.wallet,
+    required this.crop,
+    required this.sourceAspect,
+    required this.builder,
+  });
   final Uint8List bytes;
-  final _FaceViewport viewport;
-
+  final GalleryFaceCrop crop;
+  final double? sourceAspect;
+  final bool wallet;
+  final Widget Function(_FaceInk? ink) builder;
   @override
-  State<_FaceImageScrim> createState() => _FaceImageScrimState();
+  State<_AdaptiveFace> createState() => _AdaptiveFaceState();
 }
 
-class _FaceImageScrimState extends State<_FaceImageScrim> {
+class _AdaptiveFaceState extends State<_AdaptiveFace> {
+  final _keys = {for (final field in _FaceField.values) field: GlobalKey()};
   Timer? _debounce;
+  bool _scheduled = false;
+  _FaceViewport? _viewport;
   _FaceFeatures? _features;
+  _FaceInk? _ink;
+  GalleryCardImageStyle? _style;
 
   @override
-  void initState() {
-    super.initState();
-    _scheduleAnalysis();
-  }
-
-  @override
-  void didUpdateWidget(_FaceImageScrim oldWidget) {
+  void didUpdateWidget(_AdaptiveFace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.bytes, widget.bytes) ||
-        oldWidget.viewport != widget.viewport) {
-      _scheduleAnalysis();
+    if (!identical(widget.bytes, oldWidget.bytes)) {
+      _debounce?.cancel();
+      _features = null;
+      _viewport = null;
+      _ink = null;
     }
   }
 
-  void _scheduleAnalysis() {
-    _debounce?.cancel();
-    final bytes = widget.bytes;
-    final viewport = widget.viewport;
-    final cache = _FaceAnalysisCache.forImage(bytes);
-    if (cache.hasResult(viewport)) {
-      _features = cache.result(viewport);
-      return;
-    }
-    _features = null;
-    // Wait for the crop/aspect to settle instead of analyzing each drag frame.
-    _debounce = Timer(GalleryMotion.instant, () async {
-      final features = await cache.analyze(bytes, viewport);
-      if (mounted &&
-          identical(bytes, widget.bytes) &&
-          viewport == widget.viewport) {
-        setState(() => _features = features);
+  void _scheduleMeasure() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted) return;
+      final box = context.findRenderObject() as RenderBox?;
+      if (box == null ||
+          !box.hasSize ||
+          box.size.isEmpty ||
+          !box.size.isFinite) {
+        return;
       }
+      Rect? bounds(_FaceField field) {
+        final child =
+            _keys[field]?.currentContext?.findRenderObject() as RenderBox?;
+        if (child == null || !child.hasSize) return null;
+        final rect = MatrixUtils.transformRect(
+          child.getTransformTo(box),
+          Offset.zero & child.size,
+        ).intersect(Offset.zero & box.size);
+        return rect.isEmpty || !rect.isFinite ? null : rect;
+      }
+
+      final crop = widget.crop;
+      final viewport = (
+        // Debug RenderBox.size retains its owner, which cannot cross isolates.
+        size: Size(box.size.width, box.size.height),
+        sourceAspect: widget.sourceAspect,
+        scale: crop.scale.clamp(1.0, 4.0),
+        x: crop.offsetX.clamp(-1.0, 1.0),
+        y: crop.offsetY.clamp(-1.0, 1.0),
+        wallet: widget.wallet,
+        title: bounds(_FaceField.title),
+        amount: bounds(_FaceField.amount),
+        number: bounds(_FaceField.number),
+        date: bounds(_FaceField.date),
+        handle: bounds(_FaceField.handle),
+        badge: bounds(_FaceField.badge),
+      );
+      if (viewport == _viewport) return;
+      _viewport = viewport;
+      _debounce?.cancel();
+      final bytes = widget.bytes;
+      final cache = _FaceAnalysisCache.forImage(bytes);
+      void apply(_FaceFeatures? features) {
+        if (!mounted ||
+            !identical(bytes, widget.bytes) ||
+            viewport != _viewport) {
+          return;
+        }
+        setState(() {
+          _features = features;
+          _ink = null;
+        });
+      }
+
+      if (cache.hasResult(viewport)) {
+        apply(cache.result(viewport));
+        return;
+      }
+      // Hold the last valid contrast while a crop gesture is in progress.
+      if (_ink?.mask == null) {
+        setState(() => _ink = null);
+      }
+      _debounce = Timer(GalleryMotion.instant, () async {
+        apply(await cache.analyze(bytes, viewport));
+      });
     });
+  }
+
+  _FaceInk _resolve(GalleryCardImageStyle style) {
+    final v = _viewport;
+    if (v == null) return _FaceInk(_keys, false, false, null);
+    final f = _features;
+    final global =
+        style.overlayAlpha + style.range * ((f?.overall ?? .5) * 2 - 1);
+    final top = (f?.title ?? 0) * (1 - global),
+        bottom = (f?.body ?? 0) * (1 - global);
+    final split = f != null && f.separated && (top - bottom).abs() > .34;
+    // Compare the correction for a representative tone with each ink.
+    bool preferDark(double tone) {
+      final minLight = _faceSrgbChannel(
+        (GalleryCardFace.imageDarkSecondary.computeLuminance() + .05) * 4.5 -
+            .05,
+      );
+      final maxDark = _faceSrgbChannel(
+        (GalleryCardFace.imageSecondaryForeground.computeLuminance() + .05) /
+                4.5 -
+            .05,
+      );
+      if (tone >= minLight) return true;
+      if (tone <= maxDark) return false;
+      return (minLight - tone) / (1 - tone) < (tone - maxDark) / tone;
+    }
+
+    final common = preferDark(.35 * top + .65 * bottom);
+    final darkTitle = split ? preferDark(top) : common,
+        darkBody = split ? preferDark(bottom) : common;
+    // Until the sample arrives (or decoding fails), protect only the fields.
+    final patches =
+        f?.patches ??
+        [
+          for (final rect in [
+            v.title,
+            v.amount,
+            v.number,
+            v.date,
+            v.handle,
+            v.badge,
+          ])
+            if (rect != null)
+              (
+                rect: rect,
+                darkest: 0.0,
+                brightest: 1.0,
+                title: rect == v.title,
+              ),
+        ];
+    return _FaceInk(
+      _keys,
+      darkTitle,
+      darkBody,
+      _FaceMask.resolve(global, v.size, patches, darkTitle, darkBody),
+    );
   }
 
   @override
@@ -416,20 +681,27 @@ class _FaceImageScrimState extends State<_FaceImageScrim> {
 
   @override
   Widget build(BuildContext context) {
+    _scheduleMeasure();
     final style = Theme.of(context).extension<GalleryTokens>()!.cardImageStyle;
-    final decoration = BoxDecoration(
-      gradient: _faceScrimGradient(style, _features, widget.viewport.wallet),
-    );
-    const key = ValueKey('face-image-scrim');
-    final duration = GalleryMotion.duration(context, GalleryMotion.cardScrim);
-    if (duration == Duration.zero) {
-      return DecoratedBox(key: key, decoration: decoration);
+    if (_style != style) {
+      _style = style;
+      _ink = null;
     }
-    return TweenAnimationBuilder<Decoration>(
-      duration: duration,
-      curve: GalleryMotion.cardScrimCurve,
-      tween: DecorationTween(end: decoration),
-      builder: (context, value, _) => DecoratedBox(key: key, decoration: value),
+    final ink = _ink ??= _resolve(style);
+    return NotificationListener<SizeChangedLayoutNotification>(
+      onNotification: (_) {
+        _scheduleMeasure();
+        return false;
+      },
+      child: SizeChangedLayoutNotifier(
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (n) {
+            if (n.metrics.axis == Axis.horizontal) _scheduleMeasure();
+            return false;
+          },
+          child: widget.builder(ink),
+        ),
+      ),
     );
   }
 }

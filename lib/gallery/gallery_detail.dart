@@ -1059,28 +1059,24 @@ class _GalleryDetailFace extends StatelessWidget {
   final _DetailCardLayout layout;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _withFaceInk(card, _content);
+
+  Widget _content(_FaceInk? ink) {
     final face = GalleryCardFace.byId(card.face);
-    final foreground = card.image == null
-        ? face.foreground
-        : GalleryCardFace.imageForeground;
-    final shadows = card.image == null ? null : _faceImageTextShadows;
+    final foreground = ink?.primary ?? face.foreground;
     final nameStyle = GalleryTypography.card.copyWith(
       fontSize: 24,
       height: 30 / 24,
-      color: foreground,
-      shadows: shadows,
+      color: ink?.title ?? foreground,
     );
     final amountStyle = GalleryTypography.amount.copyWith(
       color: foreground,
-      shadows: shadows,
       fontSize: 23,
       height: 28 / 23,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final unitStyle = GalleryTypography.caption.copyWith(
-      color: foreground,
-      shadows: shadows,
+      color: ink?.secondary ?? foreground,
       fontSize: 16,
       height: 22 / 16,
     );
@@ -1089,8 +1085,7 @@ class _GalleryDetailFace extends StatelessWidget {
       fontSize: 14,
       height: 20 / 14,
       fontWeight: FontWeight.w500,
-      color: foreground,
-      shadows: shadows,
+      color: ink?.secondary ?? foreground,
     );
     final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
     final cardNumber = _faceCardNumberText(card);
@@ -1149,15 +1144,21 @@ class _GalleryDetailFace extends StatelessWidget {
             fit: StackFit.passthrough,
             children: [
               if (card.image != null)
-                Positioned.fill(child: _FaceCropImage(card: card)),
+                Positioned.fill(
+                  child: _FaceCropImage(card: card, ink: ink!),
+                ),
               Positioned(
                 left: 20,
                 top: 20,
                 right: 20,
-                child: Text(
-                  card.name,
-                  key: ValueKey('face-title-${card.id}'),
-                  style: nameStyle,
+                child: _faceRegion(
+                  ink,
+                  _FaceField.title,
+                  Text(
+                    card.name,
+                    key: ValueKey('face-title-${card.id}'),
+                    style: nameStyle,
+                  ),
                 ),
               ),
               Positioned(
@@ -1168,15 +1169,19 @@ class _GalleryDetailFace extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    amount,
+                    _faceRegion(ink, _FaceField.amount, amount),
                     const SizedBox(height: 4),
-                    Container(
-                      key: ValueKey('face-card-number-${card.id}'),
-                      child: Text(
-                        cardNumber,
-                        semanticsLabel: '卡号，$cardNumber',
-                        textAlign: TextAlign.left,
-                        style: cardNumberStyle,
+                    _faceRegion(
+                      ink,
+                      _FaceField.number,
+                      Container(
+                        key: ValueKey('face-card-number-${card.id}'),
+                        child: Text(
+                          cardNumber,
+                          semanticsLabel: '卡号，$cardNumber',
+                          textAlign: TextAlign.left,
+                          style: cardNumberStyle,
+                        ),
                       ),
                     ),
                   ],

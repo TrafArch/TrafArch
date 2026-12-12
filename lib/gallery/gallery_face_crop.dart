@@ -39,7 +39,9 @@ Rect _faceImageRect(Size window, Size source, GalleryFaceCrop crop) {
 /// the cropper previews so all of them render one set of parameters the same
 /// way. The image always covers the window; no blank edge can appear.
 class _FaceCropImage extends StatelessWidget {
-  const _FaceCropImage({required this.card, this.crop});
+  const _FaceCropImage({required this.card, required this.ink, this.crop});
+
+  final _FaceInk ink;
 
   final GalleryCard card;
   final GalleryFaceCrop? crop;
@@ -75,25 +77,7 @@ class _FaceCropImage extends StatelessWidget {
                   rect: _faceImageRect(window, source, effective),
                   child: image,
                 ),
-              IgnorePointer(
-                child: _FaceImageScrim(
-                  bytes: bytes,
-                  viewport: (
-                    aspect: window.aspectRatio,
-                    sourceAspect: source?.aspectRatio,
-                    scale: source == null
-                        ? 1.0
-                        : effective.scale.clamp(1.0, 4.0),
-                    x: source == null
-                        ? 0.0
-                        : effective.offsetX.clamp(-1.0, 1.0),
-                    y: source == null
-                        ? 0.0
-                        : effective.offsetY.clamp(-1.0, 1.0),
-                    wallet: crop != null,
-                  ),
-                ),
-              ),
+              IgnorePointer(child: ink.scrim(context)),
             ],
           ),
         );
@@ -592,19 +576,16 @@ extension _GalleryFaceCropper on _GalleryViewState {
     c.back();
   }
 
-  Widget _walletAmount(GalleryCard card) {
+  Widget _walletAmount(GalleryCard card, _FaceInk? ink) {
     final value = _balancePresentation(card);
-    final shadows = card.image == null ? null : _faceImageTextShadows;
     final numberStyle = GalleryTypography.lead.copyWith(
       inherit: false,
-      color: _walletForeground(card),
-      shadows: shadows,
+      color: ink?.primary ?? t.cardTextPrimary,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final currencyStyle = GalleryTypography.caption.copyWith(
       inherit: false,
-      color: _walletForeground(card, secondary: true),
-      shadows: shadows,
+      color: ink?.secondary ?? t.cardTextSecondary,
     );
     return Semantics(
       label: '余额，${value.displayText}',
@@ -612,8 +593,8 @@ extension _GalleryFaceCropper on _GalleryViewState {
       child: !value.known
           ? _text(
               value.displayText,
-              role: GalleryTypography.label.copyWith(shadows: shadows),
-              color: _walletForeground(card, secondary: true),
+              role: GalleryTypography.label,
+              color: ink?.secondary ?? t.cardTextSecondary,
             )
           : FittedBox(
               fit: BoxFit.scaleDown,
@@ -655,9 +636,21 @@ extension _GalleryFaceCropper on _GalleryViewState {
   Widget _walletCardSurface(
     GalleryCard card, {
     required String id,
-    Widget? trailing,
+    Widget Function(Color)? trailing,
     VoidCallback? onTap,
-  }) => Container(
+  }) => _withFaceInk(
+    card,
+    (ink) => _walletSurfaceContent(card, ink, id, trailing, onTap),
+    wallet: true,
+  );
+
+  Widget _walletSurfaceContent(
+    GalleryCard card,
+    _FaceInk? ink,
+    String id,
+    Widget Function(Color)? trailing,
+    VoidCallback? onTap,
+  ) => Container(
     key: ValueKey('$id-card-${card.id}'),
     clipBehavior: Clip.antiAlias,
     decoration: card.image == null
@@ -671,7 +664,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
       children: [
         if (card.image != null)
           Positioned.fill(
-            child: _FaceCropImage(card: card, crop: card.listCrop),
+            child: _FaceCropImage(card: card, ink: ink!, crop: card.listCrop),
           ),
         Material(
           type: MaterialType.transparency,
@@ -685,37 +678,43 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 children: [
                   Row(
                     children: [
-                      _cardBadge(card, id: id),
+                      _cardBadge(card, ink, id: id),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _text(
-                              card.name,
-                              // 卡包列表卡名 18sp / 24 行高：比首页 face-title（24sp）
-                              // 和旧版 20sp 更克制，w600 与颜色逻辑沿用 card 角色。
-                              role: GalleryTypography.card.copyWith(
-                                shadows: card.image == null
-                                    ? null
-                                    : _faceImageTextShadows,
+                            _faceRegion(
+                              ink,
+                              _FaceField.title,
+                              _text(
+                                card.name,
+                                role: GalleryTypography.card,
+                                size: 18,
+                                height: 24 / 18,
+                                color: ink?.primary ?? t.cardTextPrimary,
                               ),
-                              size: 18,
-                              height: 24 / 18,
-                              color: _walletForeground(card),
                             ),
                             _gap(1),
-                            _walletAmount(card),
+                            _faceRegion(
+                              ink,
+                              _FaceField.amount,
+                              _walletAmount(card, ink),
+                            ),
                           ],
                         ),
                       ),
                       if (trailing != null) ...[
                         const SizedBox(width: 8),
-                        trailing,
+                        _faceRegion(
+                          ink,
+                          _FaceField.handle,
+                          trailing(ink?.secondary ?? t.cardTextSecondary),
+                        ),
                       ],
                     ],
                   ),
-                  _cardMetadata(card, id: id),
+                  _cardMetadata(card, ink, id: id),
                 ],
               ),
             ),
