@@ -807,9 +807,29 @@ void main() {
       final drawer = find.byKey(const ValueKey('gallery-modal-surface'));
       expect(
         find.descendant(of: drawer, matching: find.text('未记录换乘站')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: drawer,
+          matching: find.byKey(const ValueKey('trip-endpoints')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: drawer, matching: find.text('0x18 交易 / 0x1E 过程')),
         findsOneWidget,
       );
-      expect(find.text('0x18 交易 / 0x1E 过程'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('trip-endpoints')),
+          matching: find.text('陆家嘴'),
+        ),
+        findsOneWidget,
+      );
       expect(jsonEncode(controller.trips), original);
       expect(tester.takeException(), isNull);
     },

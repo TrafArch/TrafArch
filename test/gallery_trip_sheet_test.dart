@@ -54,14 +54,18 @@ void main() {
   Finder inDetail(String value) =>
       find.descendant(of: surface, matching: find.text(value));
 
-  testWidgets('行程与卡包复用同一份精简详情，窄屏和宽屏均保留终端来源', (tester) async {
+  testWidgets('行程与卡包列表保留票面；两处详情首次打开与跨断点均只显示明细', (tester) async {
     final output = Platform.environment['GALLERY_TRIP_CAPTURE_DIR'];
     final boundary = GlobalKey();
     if (output != null) {
       await prepareGalleryCapture(tester, outputDirectory: output);
     }
-    Future<void> capture(String name) async {
+    Future<void> capture(String name, Finder area) async {
       if (output == null) return;
+      final rect = tester.getRect(area);
+      debugPrint(
+        'trip-crop $name ${rect.left} ${rect.top} ${rect.right} ${rect.bottom}',
+      );
       await captureGalleryFrame(
         tester,
         boundary: boundary,
@@ -127,24 +131,38 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('最近交易'), findsOneWidget);
       }
+      final source = archived ? 'wallet' : 'trip';
       final station = find.text('陆家嘴');
       final endpoints = find.byKey(const ValueKey('trip-endpoints'));
-      expect(find.descendant(of: endpoints, matching: station), findsOneWidget);
-      await tester.ensureVisible(station);
-      await tester.pumpAndSettle();
-      await capture(archived ? 'wallet-list' : 'trip-list');
-      await tester.tap(station);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 160));
-      if (!archived) await capture('trip-enter');
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('gallery-sheet-handle')),
-        findsOneWidget,
-      );
+      final ticket = find
+          .ancestor(of: endpoints, matching: find.byType(InkWell))
+          .first;
+      void expectListTicket() {
+        expect(surface, findsNothing);
+        for (final value in ['徐家汇', '陆家嘴', '08:07', '08:42', '上海', '−¥4.00']) {
+          expect(
+            find.descendant(of: ticket, matching: find.text(value)),
+            findsOneWidget,
+            reason: value,
+          );
+        }
+        for (final key in [
+          'trip-entry-line-badge',
+          'trip-exit-line-badge',
+          'trip-direction-arrow',
+        ]) {
+          expect(
+            find.descendant(of: endpoints, matching: find.byKey(ValueKey(key))),
+            findsOneWidget,
+            reason: key,
+          );
+        }
+      }
+
       void expectFieldsOnly() {
         for (final label in [
           '轨道交通',
+          card.type,
           '徐家汇',
           '陆家嘴',
           '08:07',
@@ -174,72 +192,90 @@ void main() {
           matching: find.byType(Divider),
         );
         expect(divider, findsOneWidget);
-        final firstRow = find.byKey(const ValueKey('trip-detail-field-日期'));
+        final firstRow = find.descendant(
+          of: surface,
+          matching: find.byKey(const ValueKey('trip-detail-field-日期')),
+        );
         expect(
           tester.getTopLeft(firstRow).dy - tester.getBottomLeft(divider).dy,
           inInclusiveRange(0.0, 16.0),
         );
         expect(tester.widget<Container>(firstRow).decoration, isNull);
+        final texts = tester
+            .widgetList<Text>(
+              find.descendant(of: surface, matching: find.byType(Text)),
+            )
+            .map((item) => item.data)
+            .whereType<String>()
+            .toList();
+        expect(texts.where(labels.contains), orderedEquals(labels));
+        expect(texts, containsAllInOrder(['000001234501', '0000AB345602']));
+        for (final extra in [
+          '交易信息',
+          '技术信息',
+          '000987',
+          '交易原码',
+          '0000DEADBEEF',
+          '交易时间',
+        ]) {
+          expect(inDetail(extra), findsNothing);
+        }
+        expect(texts, orderedEquals(first ??= texts));
       }
 
-      expectFieldsOnly();
-      final texts = tester
-          .widgetList<Text>(
-            find.descendant(of: surface, matching: find.byType(Text)),
-          )
-          .map((item) => item.data)
-          .whereType<String>()
-          .toList();
-      expect(texts.where(labels.contains), orderedEquals(labels));
-      expect(texts, containsAllInOrder(['000001234501', '0000AB345602']));
-      for (final extra in [
-        '交易信息',
-        '技术信息',
-        '000987',
-        '交易原码',
-        '0000DEADBEEF',
-        '交易时间',
-      ]) {
-        expect(inDetail(extra), findsNothing);
-      }
-      first ??= texts;
-      expect(texts, orderedEquals(first));
-      await capture(archived ? 'wallet-sheet' : 'trip-sheet');
-      if (archived) {
-        tester.view.physicalSize = const Size(1200, 900);
+      const phone = Size(412, 892);
+      const wide = Size(1200, 900);
+      final handle = find.byKey(const ValueKey('gallery-sheet-handle'));
+      // Open independently from each layout, then resize the same route in
+      // both directions. The ticket behind the modal remains in the tree.
+      for (final start in [phone, wide]) {
+        tester.view.physicalSize = start;
         await tester.pumpAndSettle();
-        expect(tester.getRect(surface).right, 1200);
-        expect(
-          find.byKey(const ValueKey('gallery-sheet-handle')),
-          findsNothing,
-        );
-        expect(inDetail('0000AB345602'), findsOneWidget);
-        for (final value in ['陆家嘴', '徐家汇', '08:07', '08:42', '未记录换乘站']) {
-          expect(inDetail(value), findsOneWidget);
+        await tester.ensureVisible(station);
+        await tester.pumpAndSettle();
+        expectListTicket();
+        final layout = start == phone ? 'sheet' : 'drawer';
+        await capture('$source-$layout-list', ticket);
+        await tester.tap(station);
+        await tester.pumpAndSettle();
+        final route = controller.navigationStack.last;
+        for (final size in [
+          start,
+          start == phone ? wide : phone,
+          const Size(1200, 480),
+          start,
+        ]) {
+          if (tester.view.physicalSize != size) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+          }
+          expect(controller.navigationStack.last, same(route));
+          expect(surface, findsOneWidget);
+          expect(handle, size == phone ? findsOneWidget : findsNothing);
+          if (size != phone) {
+            expect(tester.getRect(surface).right, size.width);
+            expect(tester.getRect(surface).width, lessThan(size.width));
+          }
+          expectFieldsOnly();
+          expect(tester.takeException(), isNull);
         }
-        expect(
-          find.descendant(of: surface, matching: endpoints),
-          findsOneWidget,
-        );
-        await capture('wallet-drawer');
-        tester.view.physicalSize = const Size(1200, 480);
+        await capture('$source-$layout', surface);
+        await tester.ensureVisible(inDetail('0000AB345602'));
         await tester.pumpAndSettle();
-      }
-      await tester.ensureVisible(inDetail('0000AB345602'));
-      await tester.pumpAndSettle();
-      expect(inDetail('0000AB345602').hitTestable(), findsOneWidget);
-      if (archived) {
-        tester.view.physicalSize = const Size(412, 892);
+        expect(inDetail('0000AB345602').hitTestable(), findsOneWidget);
+        if (archived) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.tap(
+            find.descendant(of: surface, matching: find.byTooltip('关闭')),
+          );
+        }
         await tester.pumpAndSettle();
-        expectFieldsOnly();
-        await tester.binding.handlePopRoute();
-      } else {
-        await tester.tap(find.byTooltip('关闭'));
+        expectListTicket();
+        expect(tester.takeException(), isNull);
       }
+      tester.view.physicalSize = phone;
       await tester.pumpAndSettle();
-      expect(surface, findsNothing);
-      expect(find.text('陆家嘴'), findsOneWidget);
-      expect(tester.takeException(), isNull);
     }
   });
 
@@ -280,7 +316,7 @@ void main() {
     }
   });
 
-  testWidgets('旋转后字段导入的端点仍在抽屉中，半模态仅列原始字段', (tester) async {
+  testWidgets('字段导入跨断点仅列原始字段，不重建路径卡', (tester) async {
     await pumpSheet(tester, {
       'kind': 'other',
       'title': '导入行程',
@@ -303,17 +339,10 @@ void main() {
     ]) {
       tester.view.physicalSize = size;
       await tester.pumpAndSettle();
-      final wide = size.width > size.height;
-      expect(path, wide ? findsOneWidget : findsNothing);
-      expect(inDetail('导入行程'), wide ? findsOneWidget : findsNothing);
+      expect(path, findsNothing);
+      expect(inDetail('导入行程'), findsNothing);
       for (final value in ['测试甲站', '测试乙站', '11:21', '11:45']) {
-        expect(inDetail(value), findsNWidgets(wide ? 2 : 1));
-        if (wide) {
-          expect(
-            find.descendant(of: path, matching: find.text(value)),
-            findsOneWidget,
-          );
-        }
+        expect(inDetail(value), findsOneWidget);
       }
       expect(inDetail('000088'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -404,5 +433,26 @@ void main() {
                 .arguments
             as Map<dynamic, dynamic>;
     expect(style['systemNavigationBarColor'], fill.toARGB32());
+  });
+
+  testWidgets('行程详情半模态按内容定高，短明细不留大片空白，长明细到上限才滚动', (
+    tester,
+  ) async {
+    const screen = Size(412, 892);
+    await pumpSheet(tester);
+    final short = tester.getRect(surface);
+    // 标题＋字段行＋底部安全区决定高度，不再占用固定的 82%。
+    expect(short.top, greaterThan(screen.height * .25));
+    expect(short.bottom, screen.height);
+    expect(short.height, lessThan(screen.height * .75));
+    expect(inDetail('交易金额'), findsOneWidget);
+
+    // 放大字号后内容变高，仍按内容增长，并在 90% 上限内滚动。
+    tester.platformDispatcher.textScaleFactorTestValue = 2.2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    final tall = tester.getRect(surface);
+    expect(tall.height, greaterThan(short.height));
+    expect(tall.height, lessThanOrEqualTo(screen.height * .9 + .1));
   });
 }

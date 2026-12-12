@@ -1297,7 +1297,7 @@ void main() {
     });
   }
 
-  testWidgets('重庆一票制设施在卡包最近交易和详情中显示设施与编号', (tester) async {
+  testWidgets('重庆一票制设施在最近交易展示设施与编号，详情只列字段', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final snapshot = CardSessionSnapshot(
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -1366,8 +1366,18 @@ void main() {
     expect(detail('-¥ 1.00'), findsOneWidget);
     tester.view.physicalSize = const Size(1200, 900);
     await tester.pumpAndSettle();
-    expect(detail('电梯'), findsNWidgets(2));
-    expect(detail('凯旋路电梯'), findsOneWidget);
+    expect(detail('电梯'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('703'), findsNothing);
+    expect(detail('-¥ 1.00'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: surface,
+        matching: find.byIcon(Icons.elevator_outlined),
+      ),
+      findsNothing,
+    );
+    expect(find.descendant(of: surface, matching: ticket), findsNothing);
     await _unmount(tester);
   });
 

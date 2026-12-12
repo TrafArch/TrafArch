@@ -761,9 +761,10 @@ class _GallerySheetState extends State<_GallerySheet> {
   static const medium = .57;
   static const minimum = .42;
   static const expanded = .9;
-  double get _initial => widget.trip ? .82 : medium;
+  double get _initial => medium;
 
   final _sheetController = DraggableScrollableController();
+  final _sizedScroll = ScrollController();
   VelocityTracker? _velocity;
   int? _pointer;
   double? _target;
@@ -896,9 +897,88 @@ class _GallerySheetState extends State<_GallerySheet> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  /// Trip details carry only a short field list. Reserve the content height on
+  /// the first visible frame instead of a fixed share of the screen; the 90%
+  /// ceiling still scrolls long terminal lists or enlarged text.
+  Widget _contentSizedSheet() {
+    final t = widget.tokens;
+    const corners = BorderRadius.vertical(top: Radius.circular(24));
+    return KeyedSubtree(
+      key: const ValueKey('gallery-sheet'),
+      child: LayoutBuilder(
+        builder: (context, constraints) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: constraints.maxHeight * expanded,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: corners,
+              boxShadow: t.shadows(GalleryElevation.modal),
+            ),
+            child: Material(
+              key: const ValueKey('gallery-modal-surface'),
+              color: t.raised,
+              shape: RoundedRectangleBorder(
+                borderRadius: corners,
+                side: BorderSide(color: t.line),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 8),
+                    child: Center(
+                      child: Container(
+                        key: const ValueKey('gallery-sheet-handle'),
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: t.mutedText,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: GalleryTypography.section.copyWith(
+                              color: t.text,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '关闭',
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close_rounded, size: 21),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: t.line),
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: widget.content(_sizedScroll),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _sheetController.dispose();
+    _sizedScroll.dispose();
     super.dispose();
   }
 
@@ -944,7 +1024,9 @@ class _GallerySheetState extends State<_GallerySheet> {
                 onPointerCancel: _releasePointer,
                 child: NotificationListener<DraggableScrollableNotification>(
                   onNotification: _onExtent,
-                  child: DraggableScrollableSheet(
+                  child: widget.trip && !drawer
+                      ? _contentSizedSheet()
+                      : DraggableScrollableSheet(
                     key: const ValueKey('gallery-sheet'),
                     controller: _sheetController,
                     expand: false,
