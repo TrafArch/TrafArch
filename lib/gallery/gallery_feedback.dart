@@ -203,7 +203,11 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
-    final navigation = GalleryNavigationLayout(media, docked: widget.docked);
+    final navigation = GalleryNavigationLayout(
+      media,
+      docked: widget.docked,
+      sideRail: GalleryNavigationLayout.showsRail(media),
+    );
     final top = navigation.feedbackTop(mainPage: widget.mainPage);
     final bottom =
         media.viewInsets.bottom +

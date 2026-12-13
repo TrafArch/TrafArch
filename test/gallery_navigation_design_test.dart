@@ -651,6 +651,46 @@ void main() {
     },
   );
 
+  testWidgets('dark gold wallpaper on home, trip sheet and rename dialog', (
+    tester,
+  ) async {
+    mockGalleryWallpaper(tester, () => const Color(0xfffbc02d));
+    c.themeMode = ThemeMode.dark;
+    await mount(tester);
+    final brand = find.byKey(const ValueKey('gallery-brand-mark'));
+    final t = Theme.of(tester.element(brand)).extension<GalleryTokens>()!;
+    expect(t.dynamic, isTrue);
+    expect(t.surface.toARGB32(), 0xff201c16);
+    final read = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, '开始读取'),
+    );
+    expect(read.style!.backgroundColor!.resolve({}), t.action);
+    final capsule = tester.widget<DecoratedBox>(
+      find.byKey(const ValueKey('nav-capsule')),
+    );
+    expect((capsule.decoration as ShapeDecoration).color, t.tone);
+
+    final panel = find.byKey(const ValueKey('gallery-modal-surface'));
+    c.hasRead = true;
+    c.showOverlay(GalleryOverlay.trip, trip: c.trips.first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Material>(panel).color, t.surface);
+    final handle = tester.widget<Container>(
+      find.byKey(const ValueKey('gallery-sheet-handle')),
+    );
+    expect((handle.decoration! as BoxDecoration).color, t.mutedText);
+    c.back();
+    await tester.pumpAndSettle();
+    c.showOverlay(GalleryOverlay.rename, card: c.current);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Material>(panel).color, t.surface);
+    final input = tester.widget<InputDecorator>(
+      find.descendant(of: panel, matching: find.byType(InputDecorator)),
+    );
+    expect(input.decoration.fillColor, t.inputContainer);
+    expect(input.decoration.focusedBorder!.borderSide.color, t.action);
+  });
+
   testWidgets(
     'wallpaper drives independent light and dark schemes, not faces',
     (tester) async {

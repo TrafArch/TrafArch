@@ -7,7 +7,7 @@ extension _GalleryLiveArchive on _GalleryViewState {
     try {
       final preview = await transfer.previewTuReaderRematch(cardId);
       if (!mounted) return;
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showGalleryDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,

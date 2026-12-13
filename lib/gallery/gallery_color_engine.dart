@@ -91,6 +91,13 @@ class _HctPalette {
       : _statusPalette(source);
 }
 
+typedef _AccentColors = ({
+  Color fill,
+  Color onFill,
+  Color container,
+  Color onContainer,
+});
+
 typedef _SurfaceColors = ({
   Color canvas,
   Color surface,
@@ -124,6 +131,8 @@ class GallerySchemeTokens {
   Color get surfaceContainer => scheme.surfaceContainer;
   Color get surfaceContainerHigh => scheme.surfaceContainerHigh;
   Color get surfaceElevated => scheme.surfaceBright;
+  Color get textSurface =>
+      _textSurface(canvas, surfaceContainerHigh, surfaceElevated);
   Color get outlineSoft => scheme.outlineVariant;
   Color get outlineStrong => scheme.outline;
   Color get primary => scheme.primary;
@@ -252,7 +261,7 @@ typedef GalleryGeneratedColors = ({
 });
 
 abstract final class GalleryColorEngine {
-  static const _version = 12;
+  static const _version = 14;
   static final _cache = <_ThemeKey, GalleryGeneratedColors>{};
   static final _success = _HctPalette._statusPalette(GallerySemantic.success);
   static final _warning = _HctPalette._statusPalette(GallerySemantic.warning);
@@ -289,9 +298,10 @@ abstract final class GalleryColorEngine {
 
     final context = _ThemeColorContext(key);
     final palette = _HctPalette(context);
-    final surfaces = dark
-        ? _darkSurfaces(context, palette)
-        : _lightSurfaces(context, palette);
+    final classic = dark ? _DarkPalette(key.sourceSeed) : null;
+    final surfaces =
+        classic?.surfaces(highContrast: highContrast) ??
+        _lightSurfaces(context, palette);
     final foregroundSurface = _textSurface(
       surfaces.canvas,
       surfaces.high,
@@ -302,9 +312,7 @@ abstract final class GalleryColorEngine {
     Color foreground(TonalPalette palette, int value, Color background) =>
         readable(tone(palette, value), background, target: textContrast);
 
-    ({Color fill, Color onFill, Color container, Color onContainer}) accent(
-      TonalPalette palette,
-    ) {
+    _AccentColors accent(TonalPalette palette) {
       final fill = tone(
         palette,
         dark ? (highContrast ? 86 : 80) : (highContrast ? 32 : 40),
@@ -318,7 +326,9 @@ abstract final class GalleryColorEngine {
       );
     }
 
-    final primary = accent(palette.primary);
+    final primary =
+        classic?.primary(foregroundSurface, textContrast) ??
+        accent(palette.primary);
     final secondary = accent(palette.secondary);
     final tertiary = accent(palette.tertiary);
     final error = accent(_HctPalette.error);
@@ -344,12 +354,20 @@ abstract final class GalleryColorEngine {
       errorContainer: error.container,
       onErrorContainer: error.onContainer,
       surface: surfaces.surface,
-      onSurface: foreground(palette.neutral, dark ? 95 : 17, foregroundSurface),
-      onSurfaceVariant: foreground(
-        palette.neutralVariant,
-        dark ? 77 : 40,
-        foregroundSurface,
-      ),
+      onSurface: dark
+          ? readable(
+              const Color(0xffeef2f6),
+              foregroundSurface,
+              target: textContrast,
+            )
+          : foreground(palette.neutral, 17, foregroundSurface),
+      onSurfaceVariant: dark
+          ? readable(
+              const Color(0xffb1bcc7),
+              foregroundSurface,
+              target: textContrast,
+            )
+          : foreground(palette.neutralVariant, 40, foregroundSurface),
       surfaceDim: dark ? surfaces.canvas : surfaces.high,
       surfaceBright: surfaces.elevated,
       surfaceContainerLowest: surfaces.canvas,
@@ -411,26 +429,61 @@ abstract final class GalleryColorEngine {
       outlineStrong: role(context.highContrast ? .50 : .69, tint),
     );
   }
+}
 
-  static _SurfaceColors _darkSurfaces(
-    _ThemeColorContext context,
-    _HctPalette palette,
-  ) {
-    final accent = oklch(Color(palette.primary.get(65)));
-    final neutral = context.chroma == 0;
-    Color role(double l, double c) =>
-        GalleryColorSpace.fromOklch((l: l, c: neutral ? 0 : c, h: accent.h));
-    final tint = (accent.c * .42).clamp(.015, .044);
+/// Monet 1.4 restores the 1.1 dark surfaces and primary from the original
+/// wallpaper/preset seed, not a re-toned HCT swatch. Other accents stay HCT.
+class _DarkPalette {
+  _DarkPalette(Color source) : seed = GalleryColorSpace.toOklch(source);
+
+  final OklchColor seed;
+
+  Color _color(double lightness, double chroma) => GalleryColorSpace.fromOklch((
+    l: lightness,
+    c: seed.c < .008 ? 0 : chroma,
+    h: seed.h,
+  ));
+
+  _SurfaceColors surfaces({required bool highContrast}) {
+    Color role(double l, double factor, double min, double max) =>
+        _color(l, (seed.c * factor).clamp(min, max));
+    final surface = role(.23, .08, .008, .018);
+    final container = role(.26, .12, .010, .020);
     return (
-      canvas: role(.145, .003),
-      surface: role(.239, tint),
-      low: role(.259, tint * .90),
-      container: role(.286, tint * 1.13),
-      high: role(.323, tint * 1.25),
-      elevated: role(.350, tint * 1.12),
-      outlineSoft: role(.355, tint * .75),
-      outline: role(.409, tint * .88),
-      outlineStrong: role(context.highContrast ? .76 : .58, tint),
+      canvas: role(.19, .08, .006, .015),
+      surface: surface,
+      low: Color.lerp(surface, container, .25)!,
+      container: container,
+      high: role(.30, .14, .010, .022),
+      // Dialogs and sheets use the card colour; the scrim separates them.
+      elevated: surface,
+      outlineSoft: role(.355, .08, .006, .014),
+      outline: role(.40, .10, .008, .018),
+      outlineStrong: role(highContrast ? .76 : .48, .12, .010, .020),
+    );
+  }
+
+  _AccentColors primary(Color background, double target) {
+    // Primary is also used as text (e.g. Cancel) on dark surfaces.
+    final fill = GalleryColorSpace.readable(
+      _color(.72, (seed.c * .55).clamp(.035, .10)),
+      background,
+      target: target,
+    );
+    final container = _color(.30, math.min(seed.c, .05));
+    return (
+      fill: fill,
+      onFill: GalleryColorSpace.readable(
+        const Color(0xff18212b),
+        fill,
+        target: target,
+      ),
+      container: container,
+      onContainer: GalleryColorSpace.readable(
+        _color(.85, seed.c * .60),
+        container,
+        target: target,
+      ),
     );
   }
 }

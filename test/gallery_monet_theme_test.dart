@@ -70,14 +70,37 @@ void main() {
           final canvas = GalleryColorSpace.toOklch(roles.canvas);
           final surface = GalleryColorSpace.toOklch(roles.surface);
           if (dark) {
-            expect(canvas.l, inInclusiveRange(.10, .15));
-            expect(canvas.c, lessThan(.008));
-            expect(surface.l, greaterThan(canvas.l));
-            if (monet == null) expect(surface.c, greaterThan(canvas.c));
+            expect(canvas.l, closeTo(.19, .00001));
+            expect(canvas.c, lessThanOrEqualTo(.01501));
+            expect(surface.l, closeTo(.23, .00001));
+            expect(surface.c, lessThanOrEqualTo(.01801));
+            expect(roles.surfaceElevated, roles.surface);
+            expect(roles.textSurface, roles.surfaceContainerHigh);
             expect(
-              roles.surfaceElevated.computeLuminance(),
-              greaterThan(roles.surfaceContainerHigh.computeLuminance()),
+              roles.surfaceContainerLow,
+              Color.lerp(roles.surface, roles.surfaceContainer, .25),
             );
+            for (final (color, lightness, maxChroma) in [
+              (roles.surfaceContainer, .26, .020),
+              (roles.surfaceContainerHigh, .30, .022),
+              (roles.outlineSoft, .355, .014),
+              (roles.outline, .40, .018),
+              (roles.outlineStrong, highContrast ? .76 : .48, .020),
+              (roles.primaryContainer, .30, .05),
+            ]) {
+              final value = GalleryColorSpace.toOklch(color);
+              expect(value.l, closeTo(lightness, .00001));
+              expect(value.c, lessThanOrEqualTo(maxChroma + .00001));
+            }
+            expect(roles.onSurface, const Color(0xffeef2f6));
+            expect(roles.onPrimary, const Color(0xff18212b));
+            if (!highContrast) {
+              expect(roles.onSurfaceVariant, const Color(0xffb1bcc7));
+              expect(
+                GalleryColorSpace.toOklch(roles.primary).l,
+                closeTo(.72, .00001),
+              );
+            }
           } else {
             expect(canvas.l, inInclusiveRange(.965, .985));
             expect(canvas.c, lessThanOrEqualTo(.01801));
@@ -96,6 +119,7 @@ void main() {
             for (final fg in [
               roles.onSurface,
               roles.onSurfaceVariant,
+              if (dark) roles.primary,
               result.success,
               result.warning,
               result.info,
@@ -109,6 +133,13 @@ void main() {
           }
           expect(
             GalleryColorSpace.contrast(roles.onPrimary, roles.primary),
+            greaterThanOrEqualTo(textTarget),
+          );
+          expect(
+            GalleryColorSpace.contrast(
+              roles.onPrimaryContainer,
+              roles.primaryContainer,
+            ),
             greaterThanOrEqualTo(textTarget),
           );
           for (final palette in [result.cardChart, result.canvasChart]) {
@@ -159,6 +190,46 @@ void main() {
       }
     });
   }
+
+  test('1.4 keeps the 1.1 dark gold palette without re-toning the seed', () {
+    final t = GalleryTokens.forPalette(
+      'blue',
+      dark: true,
+      monetSeed: const Color(0xfffbc02d),
+    );
+    // Reference sRGB values from the 1.1 OKLCH equations, not HCT tone 65.
+    expect(t.canvas.toARGB32(), 0xff16130d);
+    expect(t.surface.toARGB32(), 0xff201c16);
+    expect(t.inputContainer.toARGB32(), 0xff282319);
+    expect(t.surfaceContainerHigh.toARGB32(), 0xff332d21);
+    expect(t.action.toARGB32(), 0xffbfa062);
+    expect(t.tone.toARGB32(), 0xff392b0c);
+    expect(t.onTone.toARGB32(), 0xffebc983);
+    expect(t.mutedText.toARGB32(), 0xff8995a1);
+    expect(t.disabledText.toARGB32(), 0xff697582);
+    expect(t.cardChart.tooltipSurface, t.surface);
+    expect(t.canvasChart.tooltipSurface, t.surface);
+  });
+
+  test('near-neutral seeds do not get a minimum dark tint', () {
+    final t = GalleryTokens.forPalette(
+      'blue',
+      dark: true,
+      monetSeed: const Color(0xff80817f),
+    );
+    for (final color in [
+      t.canvas,
+      t.surface,
+      t.surface2,
+      t.surfaceContainerHigh,
+      t.outline,
+      t.action,
+      t.tone,
+      t.onTone,
+    ]) {
+      expect(GalleryColorSpace.toOklch(color).c, lessThan(.00001));
+    }
+  });
 
   test('available Monet accents affect only the corresponding tonal roles', () {
     const seed = Color(0xff806c98);

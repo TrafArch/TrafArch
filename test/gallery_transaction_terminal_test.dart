@@ -146,8 +146,14 @@ Finder _sheetText(String value) =>
     find.descendant(of: _sheet, matching: find.text(value));
 
 void _expectField(String label, String value) {
-  final row = find.ancestor(of: _sheetText(label), matching: find.byType(Row));
-  expect(row, findsOneWidget);
+  final row = find
+      .ancestor(
+        of: _sheetText(label),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Row && widget.children.firstOrNull is SizedBox,
+        ),
+      )
+      .first;
   expect(find.descendant(of: row, matching: find.text(value)), findsOneWidget);
 }
 

@@ -192,30 +192,16 @@ class GalleryPalette {
   ColorScheme scheme(bool dark) => tokens(dark).scheme;
 }
 
-/// Card image scrim parameters. Light and dark are tuned independently so the
-/// light-theme face stays translucent while the dark-theme look is unchanged
-/// (spec 2.5 §4).
+/// Neutral black wash for uploaded images. The local contrast treatment is
+/// independent of the wallpaper hue and may be either black or white.
 @immutable
 class GalleryCardImageStyle {
-  const GalleryCardImageStyle({
-    required this.overlayAlpha,
-    required this.textGradientAlpha,
-  });
-  static const light = GalleryCardImageStyle(
-    overlayAlpha: .36,
-    textGradientAlpha: .10,
-  );
-  static const dark = GalleryCardImageStyle(
-    overlayAlpha: .60,
-    textGradientAlpha: 0,
-  );
+  const GalleryCardImageStyle(this.overlayAlpha, this.range);
+  static const light = GalleryCardImageStyle(.03, .03);
+  static const dark = GalleryCardImageStyle(.14, .06);
 
-  /// Uniform scrim over the whole image.
   final double overlayAlpha;
-
-  /// Extra scrim at the top and bottom edges where card text sits; fades to
-  /// zero across the middle so the photo keeps its original colour there.
-  final double textGradientAlpha;
+  final double range;
 }
 
 @immutable
@@ -225,6 +211,8 @@ class GalleryCardFace {
   final Color start, end;
   static const imageForeground = Colors.white;
   static const imageSecondaryForeground = Color(0xfff7f9fc);
+  static const imageDarkForeground = Color(0xff17191d);
+  static const imageDarkSecondary = Color(0xff30343b);
   Color get foreground => const Color(0xff18263a);
   Color get secondaryForeground => const Color(0xff304057);
 

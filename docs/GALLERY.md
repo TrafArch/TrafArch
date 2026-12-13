@@ -61,6 +61,15 @@ Windows Flutter 3.47.1–3.47.7 曾出现 `flutter_tester.exe` 间歇性以 `0xC
 
 组件回归覆盖冻结场景、读卡与扫码的取消及重置、档案操作、弹层与导航、滚动恢复、大字体和预测性返回。帧耗时、输入法和系统手势另在 Android 真机验收。
 
+### 莫奈 1.4 配色回归
+
+```bash
+flutter test --no-pub test/gallery_monet_theme_test.dart test/gallery_navigation_design_test.dart
+```
+
+- 色阶测试覆盖六套预设、系统颜色样本、近灰种子和高对比度模式。检查暗色浮层与卡片同色，正文和主要操作在实际背景上可读，亮色卡片仍为白色。
+- 组件测试 `dark gold wallpaper on home, trip sheet and rename dialog` 模拟系统主色 `#FBC02D`，检查首页「开始读取」和导航选中胶囊、行程详情半模态和拖动把手、重命名弹窗和输入框聚焦边框。样本色值见 [莫奈配色专题](design/TrafArch_monet_design.md#14-当前实现)。
+
 ### 本地截图复核
 
 Windows 上可使用本机微软雅黑、Consolas 和 Material Icons 生成独立 PNG。截图只显示 Flutter 界面，系统小白条以 24dp 安全区进行布局模拟，不代表 Android 真机帧率验收。

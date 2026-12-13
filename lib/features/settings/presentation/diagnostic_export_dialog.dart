@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../gallery/gallery_popup.dart';
+
 import '../../../app/app_dependencies.dart';
 import '../../../platform/storage/app_logger.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
@@ -26,7 +28,7 @@ Future<void> showDiagnosticExportDialog(
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
     presenting = true;
-    await showDialog<void>(
+    await showGalleryDialog<void>(
       context: context,
       builder: (_) =>
           _DiagnosticExportDialog(app: app, sessions: sessions, pruned: pruned),
@@ -148,7 +150,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   }
 
   Future<void> _delete() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showGalleryDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('清理所选日志？'),

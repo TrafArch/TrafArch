@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+
+import '../../gallery/gallery_popup.dart';
+
 import 'package:url_launcher/url_launcher.dart';
 
 import 'update_service.dart';
@@ -124,7 +127,7 @@ Future<void> showUpdateDialog(
   final navigator = Navigator.of(context, rootNavigator: true);
   final visible = _visibleUpdates[navigator] ??= {};
   return visible[manifest.build] ??=
-      showDialog<void>(
+      showGalleryDialog<void>(
         context: context,
         builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
       ).whenComplete(() {

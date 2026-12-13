@@ -233,17 +233,79 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   });
 }
 
+enum GalleryGlanceType {
+  cardCount,
+  todaySpending,
+  todayTrips,
+  monthSpending,
+  knowledge,
+  recentCard,
+}
+
+@immutable
+class GalleryGlanceConfig {
+  GalleryGlanceConfig({
+    required Iterable<GalleryGlanceType> types,
+    required this.hideAmounts,
+  }) : types = List.unmodifiable(types.toSet().take(limit));
+
+  const GalleryGlanceConfig.defaults()
+    : types = const [
+        GalleryGlanceType.cardCount,
+        GalleryGlanceType.todayTrips,
+        GalleryGlanceType.todaySpending,
+        GalleryGlanceType.recentCard,
+      ],
+      hideAmounts = true;
+
+  static const limit = 4;
+  final List<GalleryGlanceType> types;
+  final bool hideAmounts;
+
+  factory GalleryGlanceConfig.decode(String? text) {
+    if (text == null) return const GalleryGlanceConfig.defaults();
+    final data = jsonDecode(text);
+    if (data is! Map || data['types'] is! List) {
+      throw const FormatException('Invalid sidebar glance configuration');
+    }
+    final names = data['types'] as List;
+    final byName = GalleryGlanceType.values.asNameMap();
+    final types = [for (final name in names) ?byName[name]];
+    return GalleryGlanceConfig(
+      types: types.isEmpty && names.isNotEmpty
+          ? const GalleryGlanceConfig.defaults().types
+          : types,
+      hideAmounts: data['hideAmounts'] != false,
+    );
+  }
+
+  String encode() => jsonEncode({
+    'types': types.map((type) => type.name).toList(),
+    'hideAmounts': hideAmounts,
+  });
+}
+
 /// The host supplies preference persistence; card-face persistence defaults to
 /// app-private storage and can be replaced by an in-memory test store.
 class GalleryPreferences extends ChangeNotifier {
   GalleryPreferences({
     this.readEnabled,
     this.writeEnabled,
+    this.readGlance,
+    this.writeGlance,
     GalleryFaceStore? faceStore,
   }) : faceStore = faceStore ?? FileGalleryFaceStore();
 
   final Future<bool> Function()? readEnabled;
   final Future<void> Function(bool)? writeEnabled;
+  final Future<String?> Function()? readGlance;
+  final Future<void> Function(String)? writeGlance;
+  GalleryGlanceConfig _glance = const GalleryGlanceConfig.defaults();
+  GalleryGlanceConfig get glance => _glance;
+  bool glanceLoading = false;
+  String? glanceError;
+  int _glanceRevision = 0;
+  Future<void> _glanceWrites = Future.value();
   final GalleryFaceStore faceStore;
   String? faceError;
   final Map<String, Future<GalleryFaceSnapshot?>> _faceReads = {};
@@ -266,6 +328,52 @@ class GalleryPreferences extends ChangeNotifier {
   Future<void>? _writes;
 
   Future<void> load() async {
+    await Future.wait([_loadEnabled(), _loadGlance()]);
+  }
+
+  Future<void> _loadGlance() async {
+    final read = readGlance;
+    if (_disposed || glanceLoading || read == null) return;
+    glanceLoading = true;
+    final revision = _glanceRevision;
+    notifyListeners();
+    try {
+      final saved = GalleryGlanceConfig.decode(await read());
+      if (!_disposed && revision == _glanceRevision) {
+        _glance = saved;
+        glanceError = null;
+      }
+    } catch (_) {
+      if (!_disposed && revision == _glanceRevision) {
+        glanceError = '无法读取速览设置。';
+      }
+    } finally {
+      if (!_disposed) {
+        glanceLoading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> setGlance(GalleryGlanceConfig value) {
+    if (_disposed) return Future.value();
+    final revision = ++_glanceRevision;
+    _glance = value;
+    glanceError = null;
+    notifyListeners();
+    return _glanceWrites = _glanceWrites.then((_) async {
+      try {
+        await writeGlance?.call(value.encode());
+      } catch (_) {
+        if (!_disposed && revision == _glanceRevision) {
+          glanceError = '速览设置未保存，当前选择仅在本次会话生效。';
+          notifyListeners();
+        }
+      }
+    });
+  }
+
+  Future<void> _loadEnabled() async {
     if (_disposed || loading || readEnabled == null) return;
     loading = true;
     final revision = _revision;
@@ -469,7 +577,7 @@ class GalleryPreferences extends ChangeNotifier {
     });
   }
 
-  Future<void> retry() => _readFailed ? load() : setEnabled(enabled);
+  Future<void> retry() => _readFailed ? _loadEnabled() : setEnabled(enabled);
 
   @override
   void dispose() {
