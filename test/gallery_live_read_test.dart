@@ -1371,7 +1371,7 @@ void main() {
   });
 
   testWidgets('厦门 BRT 档案按乘车端城市码显示标识', (tester) async {
-    const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
+    const asset = 'assets/Line_Icon/3930/3930_Line_21.svg';
     final catalog = await tester.runAsync(() async {
       await const SvgAssetLoader(asset).loadBytes(null);
       // A bundle future cached by an earlier widget test belongs to its clock.

@@ -283,7 +283,7 @@ void main() {
       await mount(tester, railLineCatalog: bundledRailLineCatalog);
 
       for (final (key, asset) in [
-        ('trip-entry-line-badge', 'assets/Line_Icon/3910/3910_Line_4.svg'),
+        ('trip-entry-line-badge', 'assets/Line_Icon/3910/3910_Line_04.svg'),
         ('trip-exit-line-badge', 'assets/Line_Icon/3910/3910_Line_F1.svg'),
       ]) {
         final badge = find.byKey(ValueKey(key));
