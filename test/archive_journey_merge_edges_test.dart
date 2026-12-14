@@ -1,12 +1,83 @@
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_partial_capture_merge.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 
 void main() {
+  test('独立行程和部分重读只按对应证据找候选，保留所有来源', () {
+    final fixture = _MergeFixture();
+    final captures = <ArchiveJourney>[];
+    final observations = <ArchiveJourneyEntry, ArchiveTransactionObservation>{};
+    for (var i = 0; i < 128; i++) {
+      final ride = fixture.completed(
+        batch: 'complete-$i',
+        entryKeys: {'in-$i'},
+        exitKeys: {'out-$i'},
+      );
+      final partial = fixture.exitOnly(
+        batch: 'extra-$i',
+        keys: i.isEven ? {'out-$i'} : {},
+      );
+      captures.addAll([ride, partial]);
+      for (final event in [...ride.events, ...partial.events]) {
+        final key = '${event.role.name}-$i';
+        observations[event.payload] = ArchiveTransactionObservation(
+          sources: [
+            ArchiveRecordSource(event.sourceIds.single, 'trips[0]', 20, null),
+          ],
+          occurrenceIdentity: key,
+          identity: key,
+          balanceFen: null,
+          balanceIsRecorded: false,
+          hasWalletMirror: false,
+        );
+      }
+    }
+    final operationKeys = _CountedLookups(fixture.keys);
+    final transactions = _CountedLookups(observations);
+    final merged = mergeArchiveJourneys(
+      captures,
+      operationKeys,
+      transactionObservations: transactions,
+    );
+    expect(merged, hasLength(128));
+    for (final journey in merged) {
+      expect(journey.state, JourneyState.completed);
+      final sources = journey.events.map((event) => event.sourceIds.single);
+      final suffix = sources.first.split('-').last;
+      expect(sources, [
+        'complete-$suffix',
+        'complete-$suffix',
+        'extra-$suffix',
+      ]);
+    }
+    // Count evidence reads rather than setting a device-dependent time limit.
+    expect(operationKeys.reads, lessThan(fixture.keys.length * 12));
+    expect(transactions.reads, lessThan(observations.length * 12));
+  });
+
+  test('同一操作有多个别名时按原始批次顺序合并，再沿别名传递', () {
+    final fixture = _MergeFixture();
+    final merged = mergeArchiveJourneys([
+      fixture.exitOnly(batch: 'a', keys: {'z', 'x'}),
+      fixture.exitOnly(batch: 'b', keys: {'x', 'y'}),
+      fixture.exitOnly(batch: 'c', keys: {'z'}),
+      fixture.exitOnly(batch: 'd', keys: {'y'}),
+    ], fixture.keys);
+    expect(merged.single.events.map((event) => event.sourceIds.single), [
+      'a',
+      'b',
+      'c',
+      'd',
+    ]);
+  });
+
   test('一个旧余额冲突不能把八次相同出站观察放大为八张重复卡', () {
     for (final conflictFirst in [false, true]) {
       final fixture = _MergeFixture();
@@ -316,6 +387,18 @@ void main() {
 
 /// These journeys have already been paired inside distinct original captures.
 /// Literal operation witnesses isolate the later display merge from parsing.
+class _CountedLookups<K, V> extends MapView<K, V> {
+  _CountedLookups(super.map);
+
+  int reads = 0;
+
+  @override
+  V? operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
+}
+
 class _MergeFixture {
   final keys = <ArchiveJourneyEntry, Set<String>>{};
 

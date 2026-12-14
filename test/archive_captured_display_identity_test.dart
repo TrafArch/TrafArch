@@ -1,11 +1,104 @@
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 
 void main() {
+  test('当前快照只解码一次，相同原文的批次仍保留独立的解析版本和诊断', () {
+    final raw = _payload('trips');
+    final history = ArchiveHistory.project(
+      ArchiveRows(
+        card: _card.copyWith(sessionDataJson: Value(raw)),
+        batches: [
+          for (final version in [7, 8])
+            CardReadBatch(
+              id: 'v$version',
+              cardId: _card.id,
+              cardFingerprint: _card.cardFingerprint,
+              readAt: version,
+              parseVersion: version,
+              payloadJson: raw,
+            ),
+        ],
+      ),
+    );
+    expect(history.records.single.sources.map((s) => s.batchId), ['v8', 'v7']);
+    expect(history.batches.first.decoded, same(history.latestCapture));
+    expect(history.batches.last.decoded, same(history.latestCapture));
+    expect(
+      history.batches.first.issues.where((i) => i.path == 'parseVersion'),
+      isEmpty,
+    );
+    expect(
+      history.batches.last.issues.where((i) => i.path == 'parseVersion'),
+      hasLength(1),
+    );
+    expect(
+      () => history.records.single.sources.clear(),
+      throwsUnsupportedError,
+    );
+  });
+
+  test('幸存的损坏快照也只解码一次，诊断和原文可追溯', () {
+    final history = ArchiveHistory.project(
+      ArchiveRows(
+        card: _card.copyWith(sessionDataJson: const Value('{broken')),
+        batches: const [],
+      ),
+    );
+    expect(history.batches.single.decoded, same(history.latestCapture));
+    expect(history.batches.single.decoded.rawJson, '{broken');
+    expect(history.batches.single.issues, isNotEmpty);
+    expect(history.records, isEmpty);
+  });
+
+  test('当前余额复用已核验的快照，币种不符时仍拒绝该来源', () {
+    final captured = jsonDecode(_payload('trips')) as Map<String, dynamic>;
+    captured['context']['observedFields'] = {'balanceFen': true};
+    captured['observations'] = {'balanceFen': 9000, 'currencyCode': 'CNY'};
+    final card = _card.copyWith(
+      sessionDataJson: Value(jsonEncode(captured)),
+      currencyCode: const Value('CNY'),
+      balanceFen: const Value(9000),
+    );
+    final history = ArchiveHistory.project(
+      ArchiveRows(card: card, batches: []),
+    );
+    final snapshot = history.latestCapture!.snapshot!;
+    expect(history.balanceSnapshot, same(snapshot));
+    final other = ArchiveHistory.project(
+      ArchiveRows(
+        card: card.copyWith(currencyCode: const Value('HKD')),
+        batches: [],
+      ),
+    );
+    expect(other.balanceSnapshot, isNull);
+  });
+
+  test('单个批次内的相同原文按路径保留，两批同名路径仍核对全部字段', () {
+    final envelope = jsonDecode(_payload('trips')) as Map<String, dynamic>;
+    final rows = envelope['trips'] as List;
+    rows.addAll([null, rows.single]);
+    final batch = _history([jsonEncode(envelope)]).batches.single;
+    final other = _history([_payload('trips', raw: '001100')]).batches.single;
+    final one = ArchiveHistory.projectRecords([
+      batch,
+    ], preserveOccurrences: true);
+    expect(one.map((r) => r.sources.single.path), ['trips[0]', 'trips[2]']);
+    final both = ArchiveHistory.projectRecords([
+      batch,
+      other,
+    ], preserveOccurrences: true);
+    expect(both, hasLength(3));
+    expect(
+      both.map((r) => r.fields['rawHex']),
+      unorderedEquals(['000001', '000001', '001100']),
+    );
+  });
+
   for (final section in ['trips', 'rails', 'buses', 'cycle']) {
     test('$section新显示证据不拆分同一原始记录且保留各批原文来源', () {
       final payloads = [

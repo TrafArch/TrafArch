@@ -14,6 +14,36 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('同日交易只解析一次日期，保留每笔的时间和金额并隔离无效日期', () {
+    final summary = projectGalleryArchiveSpending(
+      _fieldHistory([
+        for (final time in [
+          '2026-12-01T08:15:00',
+          '2026-12-01T08:30:00',
+          '2026-02-30T08:30:00',
+          '2026-02-30T08:00:00',
+        ])
+          {
+            'source': 'TU 0x18',
+            'record_type': '消费',
+            'amount': '-1.25',
+            'currency': 'CNY',
+            'time': time,
+          },
+      ]),
+    );
+    expect(summary.total, 500);
+    expect(summary.undatedCount, 2);
+    expect(summary.daily, {DateTime.utc(2026, 12, 1): 250});
+    expect(summary.entries[0].date, same(summary.entries[1].date));
+    expect(summary.entries.map((e) => e.record['time']), [
+      '08:30',
+      '08:15',
+      null,
+      null,
+    ]);
+  });
+
   test('交通联合独立过程扣款按默认字段往返后仍有消费金额', () async {
     final snapshot = CardSessionSnapshot(
       processTrips: [

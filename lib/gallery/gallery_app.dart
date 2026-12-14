@@ -40,6 +40,7 @@ import '../features/archive/data/app_database.dart';
 import '../features/archive/data/card_repository.dart';
 import '../features/archive/domain/archive_balance.dart';
 import '../features/archive/domain/archive_export_options.dart';
+import '../features/archive/domain/card_archive_document.dart';
 import '../features/archive/domain/card_name_extension.dart';
 import '../features/archive/domain/card_session_snapshot.dart';
 import '../features/archive/domain/card_types.dart';
@@ -604,8 +605,16 @@ class _GalleryViewState extends State<_GalleryView>
 
   void _restorePageFace(GalleryCard card, GalleryPage page) {
     if (page == _faceReadPage) {
+      // A re-read may still have a temporary id. Use the same saved source
+      // as _prepareFace so this pass cannot clear the image it just loaded.
       unawaited(
-        _preferences.restoreFaceImage(card, attempts: _faceReadAttempts),
+        _preferences.restoreFaceImage(
+          card,
+          attempts: _faceReadAttempts,
+          sourceId: card.saved
+              ? null
+              : _GalleryLiveScope.of(context)?._faceSources[card],
+        ),
       );
     }
   }

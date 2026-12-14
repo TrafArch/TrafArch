@@ -85,6 +85,8 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | 厦门有 9 号线图标就能查到站点吗？ | [厦门](transit-data/lines/3930.md)分别列出参考表和 SVG，不能用素材推断站点或开通状态。 |
 | 深圳终端后缀 `24000002` 能否一直匹配 M292？ | [CU 5180 历史记录](transit-data/cu/bus_routes-5180-05.md)带时间上限、交易类型、站点缺失和查询开关条件。 |
 | 交通联合和八达通卡面标志从哪里来？ | [品牌标志来源](../assets/gallery/BRAND_SOURCES.md)保留来源与处理方式。 |
+| 南京上秦淮西与无锡锡士路的站码是什么？ | [南京 3 号线 `3010000700EF`](transit-data/tu/region-7.md) 与[无锡 4 号线 `302004002C`](transit-data/tu/region-24.md)。 |
+| 重庆璧铜线深色图标的文件名是什么？ | [重庆线路图标](transit-data/lines/6900.md)列出 `6900_Line_72_black.svg` 及对应摘要。 |
 
 [生成器](../.cnb/transit_knowledge.py)只读打开 TU、CU 和独立公交资料，核对 TU／CU 发布清单与两处深圳历史映射，并根据线路映射、SVG 和城市标志生成可检索的 Markdown。修改参考包、图标、地铁标志映射、色板或收录的技术版本后，从根目录执行以下命令。
 
@@ -95,6 +97,8 @@ python -X utf8 -m unittest discover -s .cnb
 ```
 
 把生成的 [docs/transit-data](transit-data/README.md) 与来源改动一起提交。只改 SVG 而路径不变时，也要刷新摘要。`--check` 只报告差异，不会更新文件。CNB 在 `main` 校验通过后执行 [knowledge:update](https://docs.cnb.cool/zh/build/internal-steps/knowledge/update.html)，按明确列出的文档范围索引，关闭 Issue 同步。首次新增索引范围会触发全量重建。
+
+索引前的测试会展开 `include` 中的文件模式，核对匹配结果是否恰好覆盖全部生成页面和 12 份指定公开文档。新增同前缀的文档可能使范围检查失败，请先核对实际文件清单。当前筛选条件按逗号连接后为 246 字节，沿用本仓库已成功创建索引的配置长度。
 
 知识库任务使用独立的 `trafarch-transit-knowledge` 锁排队。若写入前主分支已有更新，[`skipIfModify`](https://docs.cnb.cool/zh/build/grammar.html) 会跳过旧提交的索引步骤。请查看最新提交的任务结果。角色从默认分支的 [NPC 配置](../.cnb/settings.yml) 读取。[角色配置说明](https://docs.cnb.cool/zh/repo/settings-npc.html)
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
@@ -207,12 +208,15 @@ void main() {
       await tester.tap(find.byKey(ValueKey('wallet-delete-${card.id}')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 70));
-      final dialog = find.byKey(
-        const ValueKey('gallery-confirmation-viewport'),
-      );
+      final dialog = find.byKey(const ValueKey('gallery-modal-surface'));
+      final popupReveal = find.byKey(const ValueKey('gallery-popup-reveal'));
       final openingSize = tester.getSize(dialog);
-      double visibleHeight() =>
-          tester.widget<ClipRect>(dialog).clipper!.getClip(openingSize).height;
+      double visibleHeight() {
+        final transition = tester.renderObject<RenderProxyBox>(popupReveal);
+        final clip = transition.describeApproximatePaintClip(transition.child!);
+        return clip?.height ?? tester.getRect(dialog).height;
+      }
+
       final openingHeight = visibleHeight();
       final dialogBody = tester.element(find.textContaining('将删除本卡'));
       final previousRebuildHook = debugOnRebuildDirtyWidget;

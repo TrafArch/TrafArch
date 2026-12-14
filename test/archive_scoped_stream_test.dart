@@ -177,6 +177,79 @@ void main() {
     addTearDown(db.close);
   });
 
+  test('卡包摘要只取卡面需要的来源字段，保留应用序列号的缺失、空值与原码', () async {
+    for (final (index, header) in const <Map<String, dynamic>>[
+      {},
+      {'rawApplicationSerial': null},
+      {'rawApplicationSerial': '00000123'},
+    ].indexed) {
+      final id = 'preview-$index';
+      final doc = _document(id);
+      final payload = CardSessionSnapshot(
+        recordProvenance: {
+          ...header,
+          for (var i = 0; i < 256; i++)
+            'trips[$i]': {'rawHex': 'unaltered-evidence-$i'},
+        },
+      ).encode();
+      await repository.importDocuments([
+        doc.copyWith(
+          card: doc.card.copyWith(
+            sessionDataJson: Value(payload),
+            lastReadAt: const Value(1),
+          ),
+        ),
+      ]);
+      read.values.clear();
+      final row = await repository.walletPreview(id);
+      final summary = CardSessionSnapshot.decode(row!.card.sessionDataJson!)!;
+      expect(
+        read.values.whereType<String>().any(
+          (v) => v.contains('unaltered-evidence'),
+        ),
+        isFalse,
+      );
+      expect(summary.recordProvenance, header);
+      final full = await repository.getArchiveRows(id);
+      expect(full.card!.sessionDataJson, payload);
+      expect(full.importedRecords, doc.importedRecords);
+    }
+  });
+
+  test('重开详情核对完整存档，等长同时间的新原文、改名和删除均使复用失效', () async {
+    final original = _document('selected', fingerprint: 'felica:test');
+    await repository.importDocuments([original, _document('other')]);
+    final cache = ArchiveDetailCache();
+    Future<ArchiveRows?> open() async =>
+        (await repository
+                .watchArchiveRowsForDetail('selected', cache: cache)
+                .first)
+            .singleOrNull;
+    final before = (await open())!;
+    await repository.renameCard('other', '仅变更另一张卡');
+    read.values.clear();
+    expect(await open(), same(before));
+    expect(read.values, contains('felica:test'), reason: '每次打开仍需读库核验身份和内容');
+
+    final changed = original.copyWith(
+      importedRecords: [
+        {'note': 'updated-ledger-selected'},
+      ],
+    );
+    expect(changed.encode().length, original.encode().length);
+    await db.customStatement(
+      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+      [changed.encode(), 'selected'],
+    );
+    final fresh = (await open())!;
+    expect(fresh, isNot(same(before)));
+    expect(fresh.importedRecords, changed.importedRecords);
+    await repository.renameCard('selected', '新卡名');
+    expect((await open())!.card!.customName, '新卡名');
+    await repository.deleteCard('selected');
+    expect(await open(), null);
+  });
+
   test('大档案解码期间可改名，详情返回重新核对过的读取结果', () async {
     final document = _document('selected', fingerprint: 'felica:test').copyWith(
       importedRecords: [

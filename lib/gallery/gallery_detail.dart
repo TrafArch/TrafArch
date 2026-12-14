@@ -26,7 +26,14 @@ extension _GalleryDetail on _GalleryViewState {
         (live._detailLoading ||
             live._detailIssue != null ||
             !live._detail.containsKey(_entry.cardId));
-    if (live != null && (target == null || archiveUnavailable)) {
+    // Only the visible wallet row can supply the interim card. Missing ids,
+    // errors and direct navigation never borrow the previous card's face.
+    final preview = archived && live._detailLoading && target != null
+        ? live._detailPreview
+        : null;
+    if (live != null &&
+        preview == null &&
+        (target == null || archiveUnavailable)) {
       return _list([
         _header('卡片详情', back: true),
         if (archived && live._detailLoading)
@@ -39,16 +46,18 @@ extension _GalleryDetail on _GalleryViewState {
           _empty('未找到这张卡片', '请返回后重新选择卡片。'),
       ]);
     }
-    final card = target ?? _selectedCard;
-    final ledger = c.ledger(card);
+    final loading = preview != null;
+    final card = preview ?? target ?? _selectedCard;
+    final ledger = loading ? const <GalleryRecord>[] : c.ledger(card);
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final tripRows = c.detailTab == 0 ? _tripGroupRows(ledger) : const [];
-    final periods = c.detailTab == 1
+    final periods = !loading && c.detailTab == 1
         ? _spendingPeriods(
             live == null ? GalleryController.clock : DateTime.now(),
           )
         : null;
     final body = switch (c.detailTab) {
+      _ when loading => const <Widget>[],
       1 => _spendingChildren(card),
       2 => [_cardInformation(card)],
       _ => <Widget>[
@@ -110,16 +119,21 @@ extension _GalleryDetail on _GalleryViewState {
         );
         final tabs = SizedBox(
           height: tabsHeight,
-          child: _tabs(
-            ['最近交易', '消费统计', '卡片信息'],
-            c.detailTab,
-            (index) => c.update(() => c.detailTab = index),
-            id: 'detail-tabs',
-          ),
+          child: loading
+              ? _detailLoadingStatus()
+              : _tabs(
+                  ['最近交易', '消费统计', '卡片信息'],
+                  c.detailTab,
+                  (index) => c.update(() => c.detailTab = index),
+                  id: 'detail-tabs',
+                ),
         );
         final pinnedPeriods = pinPeriods ? _detailSwipe(periods) : null;
         return CustomScrollView(
-          key: PageStorageKey('gallery-${c.generation}-detail-${card.id}'),
+          key: loading
+              ? ValueKey('opening-detail-${card.id}')
+              : PageStorageKey('gallery-${c.generation}-detail-${card.id}'),
+          physics: loading ? const NeverScrollableScrollPhysics() : null,
           slivers: [
             SliverPersistentHeader(
               pinned: true,
@@ -133,7 +147,7 @@ extension _GalleryDetail on _GalleryViewState {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Column(
                       children: [
-                        _detailNav(progress, card, navHeight),
+                        _detailNav(progress, card, navHeight, loading: loading),
                         SizedBox(
                           key: ValueKey('detail-card-face-${card.id}'),
                           height: _detailLerp(
@@ -192,9 +206,36 @@ extension _GalleryDetail on _GalleryViewState {
     );
   }
 
+  Widget _detailLoadingStatus() {
+    const label = '正在加载卡片档案';
+    return Center(
+      child: _reduceMotion
+          ? Semantics(
+              liveRegion: true,
+              child: _text(
+                label,
+                role: GalleryTypography.label,
+                color: t.muted,
+              ),
+            )
+          : LinearProgressIndicator(
+              minHeight: 3,
+              color: t.action,
+              backgroundColor: t.tone,
+              borderRadius: BorderRadius.circular(2),
+              semanticsLabel: label,
+            ),
+    );
+  }
+
   /// Top navigation whose title crossfades from the page name to the card
   /// identity (name · tail) as the face collapses (spec 2.2 §13, user mock).
-  Widget _detailNav(double progress, GalleryCard card, double height) {
+  Widget _detailNav(
+    double progress,
+    GalleryCard card,
+    double height, {
+    required bool loading,
+  }) {
     final titleHeight = MediaQuery.textScalerOf(context).scale(32);
     return Container(
       height: height,
@@ -238,52 +279,53 @@ extension _GalleryDetail on _GalleryViewState {
               ),
             ),
           ),
-          _actionGroup('page', [
-            _menuAnchor(
-              'detail-card-${card.id}',
-              _icon(
-                Icons.more_horiz_rounded,
-                '${card.name} 管理',
-                () => _openDropdown(
-                  GalleryOverlay.cardMenu,
-                  'detail-card-${card.id}',
-                  card: card,
+          if (!loading)
+            _actionGroup('page', [
+              _menuAnchor(
+                'detail-card-${card.id}',
+                _icon(
+                  Icons.more_horiz_rounded,
+                  '${card.name} 管理',
+                  () => _openDropdown(
+                    GalleryOverlay.cardMenu,
+                    'detail-card-${card.id}',
+                    card: card,
+                  ),
+                  outlined: false,
+                  grouped: true,
                 ),
+              ),
+              _icon(
+                Icons.download_outlined,
+                '导出本卡记录',
+                () {
+                  final live = _GalleryLiveScope.of(context);
+                  if (live == null) {
+                    c.export();
+                    return;
+                  }
+                  final saved = live.savedCardFor(card.id);
+                  if (saved != null) {
+                    unawaited(
+                      exportArchiveJson(
+                        context,
+                        live.app,
+                        card: saved,
+                        onNotice: (message, failed) => _toast(
+                          message,
+                          type: failed
+                              ? GalleryFeedbackType.error
+                              : GalleryFeedbackType.success,
+                        ),
+                      ),
+                    );
+                  }
+                },
                 outlined: false,
                 grouped: true,
+                color: t.text,
               ),
-            ),
-            _icon(
-              Icons.download_outlined,
-              '导出本卡记录',
-              () {
-                final live = _GalleryLiveScope.of(context);
-                if (live == null) {
-                  c.export();
-                  return;
-                }
-                final saved = live.savedCardFor(card.id);
-                if (saved != null) {
-                  unawaited(
-                    exportArchiveJson(
-                      context,
-                      live.app,
-                      card: saved,
-                      onNotice: (message, failed) => _toast(
-                        message,
-                        type: failed
-                            ? GalleryFeedbackType.error
-                            : GalleryFeedbackType.success,
-                      ),
-                    ),
-                  );
-                }
-              },
-              outlined: false,
-              grouped: true,
-              color: t.text,
-            ),
-          ]),
+            ]),
         ],
       ),
     );

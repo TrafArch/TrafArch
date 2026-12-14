@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
@@ -26,6 +28,100 @@ import 'support/test_database.dart';
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
 
 void main() {
+  test('重复证据按规范化原文筛选，仍逐笔保留来源、金额差异和未知字段', () {
+    final history = _history([
+      for (var i = 0; i < 6; i++)
+        _snapshot(
+          trips: [
+            _trip(entry: true, balance: i == 3 ? 9800 : 9700),
+            if (i == 0) _trip(entry: false),
+          ],
+          marker: 'read-$i',
+        ),
+    ]);
+    final input = <ArchiveJourneyEntry, ArchiveHistoryRecord>{};
+    for (final batch in history.batches) {
+      for (final record in ArchiveHistory.projectRecords([batch])) {
+        final raw = record.fields['rawHex'] as String;
+        final row = ArchiveHistoryRecord(
+          kind: record.kind,
+          fields: {
+            ...record.fields,
+            if (batch.id == 'read-1') 'rawHex': ' ${raw.toLowerCase()} ',
+            if (batch.id == 'read-2') 'extra': {'v': 1},
+            // Ignored annotations can hold out-of-range numbers from JSON.
+            if (batch.id == 'read-4') 'capturedDisplay': {'x': double.infinity},
+          },
+          context: record.context,
+          sources: record.sources,
+          cardCityCode: record.cardCityCode,
+        );
+        input[presentArchiveTrips([row]).entries.single] = row;
+      }
+    }
+    final repeated = repeatedArchiveTransactions(input).toList();
+    expect(input, hasLength(7));
+    expect(repeated, hasLength(6));
+    expect(repeated.map((item) => item.operationKey).toSet(), hasLength(2));
+    for (final item in repeated) {
+      final event = item.entry.journeyEvent!;
+      final record = input[item.entry]!;
+      expect(
+        item.operationKey,
+        archiveJourneyOperationKey(record, side: null, event: event),
+      );
+      final expected = archiveTransactionObservation(record, event: event)!;
+      final observation = item.observation!;
+      expect(observation.sources, same(record.sources));
+      expect(observation.occurrenceIdentity, expected.occurrenceIdentity);
+      expect(observation.identity, expected.identity);
+      expect(observation.balanceFen, expected.balanceFen);
+      expect(observation.balanceIsRecorded, expected.balanceIsRecorded);
+      expect(observation.hasWalletMirror, expected.hasWalletMirror);
+    }
+  });
+
+  test('详情只按原始批次还原行程，不重复构建汇总交易的详情', () {
+    final history = _history([
+      for (var i = 0; i < 3; i++)
+        _snapshot(
+          trips: [_trip(entry: true), _trip(entry: false)],
+          marker: 'read-$i',
+        ),
+    ]);
+    final fields = [
+      for (final record in history.records) _CountedFields(record.fields),
+    ];
+    final aggregate = [
+      for (final (i, record) in history.records.indexed)
+        ArchiveHistoryRecord(
+          kind: record.kind,
+          fields: fields[i],
+          context: record.context,
+          cardCityCode: record.cardCityCode,
+          sources: record.sources,
+        ),
+    ];
+    final detail = presentArchiveJourneys(aggregate, batches: history.batches);
+    final ride = detail.journeys.single;
+    expect(ride.state, JourneyState.completed);
+    expect(ride.events, hasLength(6));
+    expect(detail.repeatedTransactionSources(ride), hasLength(4));
+    expect(detail.independentFares(aggregate), isEmpty);
+    expect(fields.map((map) => map.reads), everyElement(0));
+
+    // An adapter with no batches still projects its aggregate and its entries.
+    final fallback = presentArchiveTrips(aggregate);
+    expect(fallback.entries, hasLength(2));
+    final noBatches = presentArchiveJourneys(aggregate, batches: const []);
+    expect(
+      noBatches.journeys.single.amountText,
+      fallback.journeys.single.amountText,
+    );
+    expect(fallback.journeys.single.amountText, ride.amountText);
+    expect(fields.map((map) => map.reads), everyElement(greaterThan(0)));
+  });
+
   test('重庆设施的1A两侧分别计次，同一乘坐的1E和重复读取不增加次数', () {
     // Synthetic direction-tagged evidence for two rides eight minutes apart.
     final raw = List.filled(88, 0);
@@ -727,6 +823,17 @@ void main() {
     expect(journeys.every((journey) => journey.events.length == 1), isTrue);
     _expectUnchanged(history, payloads, before);
   });
+}
+
+class _CountedFields extends MapView<String, dynamic> {
+  _CountedFields(super.map);
+  int reads = 0;
+
+  @override
+  dynamic operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
 }
 
 List<_Journey> _journeys(ArchiveHistoryResult history) => presentArchiveTrips(

@@ -4,6 +4,7 @@ import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../reference_data/domain/tunion_terminal_decoder.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../trips/journey_presentation.dart';
+import '../../trips/trip_filters.dart';
 import '../../trips/trip_card_presentation.dart';
 import '../application/archive_history.dart';
 import '../domain/captured_transaction_balance.dart';
@@ -14,6 +15,83 @@ import 'archive_partial_capture_merge.dart';
 typedef ArchiveJourney =
     JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
 typedef ArchiveJourneyEntry = TripCardPresentation<ArchiveRecordKind>;
+
+/// A transaction operation and its partial-read witness both require the
+/// same complete 0x18 bytes. A singleton can never match another occurrence.
+/// Count the actual per-capture events, including duplicates in one batch.
+/// Hidden process and application witnesses are handled independently.
+Iterable<
+  ({
+    ArchiveJourneyEntry entry,
+    String? operationKey,
+    ArchiveTransactionObservation? observation,
+  })
+>
+repeatedArchiveTransactions(
+  Map<ArchiveJourneyEntry, ArchiveHistoryRecord> transactions,
+) sync* {
+  final byRaw = <String, List<ArchiveJourneyEntry>>{};
+  for (final MapEntry(key: entry, value: record) in transactions.entries) {
+    final raw = _hex(record.fields['rawHex']);
+    if (raw == null || raw.length < 46) continue;
+    (byRaw[raw] ??= []).add(entry);
+  }
+  for (final group in byRaw.values) {
+    if (group.length < 2) continue;
+    // Rolling histories often contain the exact same operation many times.
+    // Reuse only the keys, and only for an exact match of all inputs. The
+    // original source, role and money of each occurrence stay independent.
+    String? previous;
+    String? operationKey;
+    ArchiveTransactionObservation? observation;
+    for (final entry in group) {
+      final record = transactions[entry]!;
+      final event = entry.journeyEvent!;
+      if (event.scopeKey == null || event.endpoint.time == null) continue;
+      String? signature;
+      if (group.length > 2 && record.sources.length == 1) {
+        try {
+          signature = jsonEncode([
+            record.fields,
+            record.context.toJson(),
+            record.cardCityCode,
+            record.sources.single.capturedParseVersion,
+            event.scopeKey,
+            event.cityCode,
+            event.mode.name,
+            event.role.name,
+          ]);
+        } on JsonUnsupportedObjectError {
+          // Out-of-range values in ignored annotations must not prevent
+          // projecting a supported operation. Fall back to its regular keys.
+        }
+      }
+      if (signature == null || signature != previous) {
+        operationKey = archiveJourneyOperationKey(
+          record,
+          side: null,
+          event: event,
+        );
+        observation = archiveTransactionObservation(record, event: event);
+        previous = signature;
+      } else if (observation != null) {
+        observation = ArchiveTransactionObservation(
+          sources: record.sources,
+          occurrenceIdentity: observation.occurrenceIdentity,
+          identity: observation.identity,
+          balanceFen: observation.balanceFen,
+          balanceIsRecorded: observation.balanceIsRecorded,
+          hasWalletMirror: observation.hasWalletMirror,
+        );
+      }
+      yield (
+        entry: entry,
+        operationKey: operationKey,
+        observation: observation,
+      );
+    }
+  }
+}
 
 /// Unlike an operation key, this can witness an unclassified interrupted read.
 /// City, mode and role remain strict in the normal journey merge below.
@@ -231,6 +309,17 @@ const _transactionAnnotations = {
   'matchedProcess',
 };
 
+// A complete match needs *both* endpoints. A single-sided match needs
+// its only role. The last field isolates conflicting fact variants.
+typedef _JourneyKey = (
+  TripModeFilter,
+  JourneyState,
+  JourneyEventRole,
+  String,
+  String?,
+  String?,
+);
+
 /// Every input has already been paired and financially checked inside one
 /// original capture. This function only joins repeated presentations and never
 /// runs the matcher or extends a balance ledger after combining evidence.
@@ -245,11 +334,6 @@ List<ArchiveJourney> mergeArchiveJourneys(
     for (final event in journey.events)
       if (event.role == role) ...?operationKeys[event.payload],
   };
-  bool sameOperation(
-    ArchiveJourney a,
-    ArchiveJourney b,
-    JourneyEventRole role,
-  ) => keys(a, role).any(keys(b, role).contains);
   JourneyEventRole? onlyRole(ArchiveJourney journey) {
     final roles = journey.events.map((event) => event.role).toSet();
     return roles.length == 1 ? roles.single : null;
@@ -270,47 +354,66 @@ List<ArchiveJourney> mergeArchiveJourneys(
       if (candidates.length > 1) ...candidates,
   };
 
-  bool sameJourney(ArchiveJourney a, ArchiveJourney b) {
-    if (ambiguous.contains(a) || ambiguous.contains(b)) return false;
-    if (a.mode != b.mode || a.state != b.state) return false;
-    if (a.state == JourneyState.completed) {
-      final role = a.startsWithFareAdjustment
+  Iterable<_JourneyKey> matchKeys(ArchiveJourney journey, String? facts) sync* {
+    if (ambiguous.contains(journey)) return;
+    final mode = journey.mode;
+    final state = journey.state;
+    if (state == JourneyState.completed) {
+      final role = journey.startsWithFareAdjustment
           ? JourneyEventRole.fareAdjustment
           : JourneyEventRole.entry;
-      return a.startsWithFareAdjustment == b.startsWithFareAdjustment &&
-          sameOperation(a, b, role) &&
-          sameOperation(a, b, JourneyEventRole.exit);
+      final exits = keys(journey, JourneyEventRole.exit);
+      for (final start in keys(journey, role)) {
+        for (final exit in exits) {
+          yield (mode, state, role, start, exit, facts);
+        }
+      }
+    } else {
+      final role = onlyRole(journey);
+      if (role == null) return;
+      for (final key in keys(journey, role)) {
+        yield (mode, state, role, key, null, facts);
+      }
     }
-    final role = onlyRole(a);
-    return role != null && role == onlyRole(b) && sameOperation(a, b, role);
   }
 
-  // Find all equivalent observations before choosing a presentation. A null
-  // field cannot act as a bridge that hides two conflicting known balances.
-  List<ArchiveJourney> takeGroup(
-    Set<ArchiveJourney> pending, {
-    Map<ArchiveJourney, String>? facts,
-  }) {
-    final group = <ArchiveJourney>[pending.first];
-    pending.remove(group.first);
-    for (var i = 0; i < group.length; i++) {
-      final related = pending
-          .where(
-            (candidate) =>
-                (facts == null || facts[group[i]] == facts[candidate]) &&
-                sameJourney(group[i], candidate),
-          )
-          .toList();
-      group.addAll(related);
-      pending.removeAll(related);
+  // Each alias connects every observation in its bucket. Visit it once,
+  // preserving breadth-first capture order even when several aliases match.
+  Iterable<List<ArchiveJourney>> connectedGroups(
+    List<ArchiveJourney> items, {
+    bool splitFacts = false,
+  }) sync* {
+    final byKey = <_JourneyKey, List<int>>{};
+    final byIndex = <List<_JourneyKey>>[];
+    for (final (index, item) in items.indexed) {
+      final matches = matchKeys(
+        item,
+        splitFacts ? _factsKey(item) : null,
+      ).toList();
+      byIndex.add(matches);
+      for (final key in matches) {
+        (byKey[key] ??= []).add(index);
+      }
     }
-    return group;
+    final visited = <int>{};
+    for (var start = 0; start < items.length; start++) {
+      if (!visited.add(start)) continue;
+      final queue = [start];
+      for (var i = 0; i < queue.length; i++) {
+        final next = [
+          for (final key in byIndex[queue[i]])
+            for (final index in byKey.remove(key) ?? const <int>[])
+              if (visited.add(index)) index,
+        ];
+        if (next.length > 1) next.sort();
+        queue.addAll(next);
+      }
+      yield [for (final index in queue) items[index]];
+    }
   }
 
-  final pending = captures.toSet();
   final groups = <List<ArchiveJourney>>[];
-  while (pending.isNotEmpty) {
-    final group = takeGroup(pending);
+  for (final group in connectedGroups(captures.toSet().toList())) {
     final batches = <String>{};
     final uniqueCaptures = group.every((journey) {
       final sources = _batches(journey);
@@ -318,7 +421,9 @@ List<ArchiveJourney> mergeArchiveJourneys(
       batches.addAll(sources);
       return sources.isNotEmpty && !overlap;
     });
-    if (!uniqueCaptures) {
+    if (group.length == 1) {
+      groups.add(group);
+    } else if (!uniqueCaptures) {
       groups.addAll(group.map((journey) => [journey]));
     } else if (_consistentFacts(group)) {
       groups.add(group);
@@ -327,10 +432,7 @@ List<ArchiveJourney> mergeArchiveJourneys(
       // repeat into its own card. Keep exact fact variants separate (including
       // null), then recompute connectivity within each variant: a different
       // balance/unknown bridge cannot establish equivalence for its neighbours.
-      final facts = {for (final journey in group) journey: _factsKey(journey)};
-      final variants = group.toSet();
-      while (variants.isNotEmpty) {
-        final variant = takeGroup(variants, facts: facts);
+      for (final variant in connectedGroups(group, splitFacts: true)) {
         if (_consistentFacts(variant)) {
           groups.add(variant);
         } else {
@@ -340,9 +442,20 @@ List<ArchiveJourney> mergeArchiveJourneys(
     }
   }
 
-  final completed = groups
-      .where((group) => group.first.state == JourneyState.completed)
-      .toList();
+  // Include even ambiguous completed rides in the candidate count. They
+  // block an attachment; filtering them here would invent a unique match.
+  final completed =
+      <(TripModeFilter, JourneyEventRole, String), Set<List<ArchiveJourney>>>{};
+  for (final group in groups) {
+    if (group.first.state != JourneyState.completed) continue;
+    for (final journey in group) {
+      for (final event in journey.events) {
+        for (final key in operationKeys[event.payload] ?? const <String>{}) {
+          (completed[(journey.mode, event.role, key)] ??= {}).add(group);
+        }
+      }
+    }
+  }
   final absorbed = <List<ArchiveJourney>>{};
   final attachments = <List<ArchiveJourney>, List<List<ArchiveJourney>>>{};
   for (final group in groups) {
@@ -354,17 +467,11 @@ List<ArchiveJourney> mergeArchiveJourneys(
     if (role != JourneyEventRole.entry && role != JourneyEventRole.exit) {
       continue;
     }
-    final matches = completed.where((target) {
-      final witness = target.first;
-      if (group.first.mode != witness.mode ||
-          !group.any(
-            (source) =>
-                target.any((known) => sameOperation(source, known, role!)),
-          )) {
-        return false;
-      }
-      return true;
-    }).toList();
+    final matches = {
+      for (final item in group)
+        for (final key in keys(item, role!))
+          ...?completed[(item.mode, role, key)],
+    };
     if (matches.length != 1) continue;
     final target = matches.single;
     final targetBatches = {for (final item in target) ..._batches(item)};
