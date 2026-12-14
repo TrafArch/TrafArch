@@ -156,18 +156,10 @@ extension _GalleryOverlays on _GalleryViewState {
           route._dragVisibility.value = 1 - progress,
       child: child,
     );
-    // Every centered card in this route shares the reveal used by the delete
-    // confirmation, so save, rename and delete enter and leave the same way.
-    if (_reduceMotion) return panel;
-    final progress = route.animation!.drive(_ConfirmationProgress(route));
-    return FadeTransition(
-      opacity: progress,
-      child: ClipRect(
-        key: const ValueKey('gallery-confirmation-viewport'),
-        clipper: _ConfirmationClipper(progress),
-        child: RepaintBoundary(child: panel),
-      ),
-    );
+    // The centered reveal lives in [buildGalleryPopupTransition], which the
+    // route already applies to this page. Repeating the clip and fade here
+    // would reveal and dim the surface twice.
+    return panel;
   }
 
   String _overlayTitle(GalleryOverlay type) => switch (type) {
@@ -700,40 +692,6 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 }
 
-class _ConfirmationProgress extends Animatable<double> {
-  _ConfirmationProgress(this.route);
-
-  final _GalleryPopupRoute route;
-
-  @override
-  double transform(double t) => route.motionProgress(route.animation!);
-}
-
-/// Reveal the already-laid-out surface without rebuilding or relaying out
-/// the dialog content on the route ticker.
-class _ConfirmationClipper extends CustomClipper<Rect> {
-  _ConfirmationClipper(this.progress) : super(reclip: progress);
-
-  final Animation<double> progress;
-
-  @override
-  Rect getClip(Size size) {
-    final value = progress.value;
-    if (value == 1) return Rect.largest; // Preserve the full modal shadow.
-    return Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: size.width,
-      height:
-          size.height *
-          lerpDouble(GalleryMotion.confirmationClosedHeight, 1, value)!,
-    );
-  }
-
-  @override
-  bool shouldReclip(_ConfirmationClipper oldClipper) =>
-      oldClipper.progress != progress;
-}
-
 /// The same scrollable body and focus scope stay mounted across presentations.
 class _GallerySheet extends StatefulWidget {
   const _GallerySheet({
@@ -1189,6 +1147,12 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
 
   Future<void> _submit(String value) async {
     if (_submitting || value.trim().isEmpty) return;
+    final route = ModalRoute.of(context);
+    if (route is _GalleryPopupRoute &&
+        route.configuration.controller.navigationStack.last.id !=
+            route.configuration.entry.id) {
+      return;
+    }
     setState(() => _submitting = true);
     try {
       await widget.onSubmit(value);

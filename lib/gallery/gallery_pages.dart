@@ -1351,6 +1351,7 @@ extension _GalleryPages on _GalleryViewState {
         return;
       }
       final faceCleared = await preferences.clearFaceImage(cardId);
+      live._forgetSavedFace(cardId);
       if (!live._disposed &&
           detailRouteId != null &&
           controller.navigationStack.lastOrNull?.id == detailRouteId) {

@@ -609,7 +609,9 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
   }
 }
 
-class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
+class _GalleryPopupRoute extends PopupRoute<void>
+    with _GalleryPredictiveRoute
+    implements GalleryPopupMotionRoute {
   _GalleryPopupRoute(_GalleryRoutePage page) : super(settings: page);
   final _dragVisibility = ValueNotifier(1.0);
   bool _menuEntered = false;
@@ -620,6 +622,8 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
   ].contains(configuration.entry.overlay);
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
   bool get _popup => !_menu && !_sheet;
+  @override
+  bool get reducePopupMotion => configuration.reduceMotion;
   bool get _fadeOnly =>
       configuration.reduceMotion &&
       _usesAdaptiveModalShell(configuration.entry.overlay!);
@@ -779,6 +783,72 @@ class _GalleryPopupRoute extends PopupRoute<void> with _GalleryPredictiveRoute {
     controller?.removeStatusListener(_cropGestureSettled);
     super.dispose();
     _dragVisibility.dispose();
+  }
+}
+
+/// Sink the floating navigation while a subpage page route covers the main
+/// entry.
+///
+/// [_GalleryPageRoute] drives [ModalRoute.secondaryAnimation] for the route
+/// below and its `canTransitionTo` ignores popup routes, so the bar follows
+/// only main → subpage transitions, in both directions and during predictive
+/// back. Sibling tabs do not push routes, so they leave the bar in place.
+class _GalleryNavSink extends StatelessWidget {
+  const _GalleryNavSink({
+    required this.route,
+    required this.distance,
+    required this.animate,
+    required this.child,
+  });
+
+  final ModalRoute<void>? route;
+  final double distance;
+  final bool animate;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!animate) return child;
+    final route = this.route;
+    final progressAnimation = route?.secondaryAnimation;
+    if (progressAnimation == null) return child;
+    return AnimatedBuilder(
+      animation: progressAnimation,
+      child: child,
+      builder: (context, child) {
+        // Share the page's easing and its linear predictive-back progress.
+        // No independent controller can restart when the route reverses.
+        final double progress;
+        if (MediaQuery.disableAnimationsOf(context)) {
+          progress = switch (progressAnimation.status) {
+            AnimationStatus.dismissed || AnimationStatus.reverse => 0,
+            AnimationStatus.forward || AnimationStatus.completed => 1,
+          };
+        } else {
+          progress =
+              (route is _GalleryPageRoute
+                      ? route.motionProgress(progressAnimation)
+                      : progressAnimation.value)
+                  .clamp(0.0, 1.0);
+        }
+        final hidden = progress > 0;
+        // Keep the layout slot; only the painted bar leaves the screen, and
+        // once it has started it stops taking taps, focus or semantics.
+        return ExcludeSemantics(
+          excluding: hidden,
+          child: ExcludeFocus(
+            excluding: hidden,
+            child: IgnorePointer(
+              ignoring: hidden,
+              child: Transform.translate(
+                offset: Offset(0, progress * distance),
+                child: child,
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }
 

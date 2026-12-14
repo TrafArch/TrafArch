@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -10,8 +11,11 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
+import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_back_gesture.dart';
+import 'support/gallery_capture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 
@@ -73,12 +77,449 @@ void main() {
     );
   });
   tearDown(() => c.dispose());
-  Future<void> mount(WidgetTester tester, {double width = 412}) async {
-    tester.view.physicalSize = Size(width, 892);
+  Future<void> mount(
+    WidgetTester tester, {
+    double width = 412,
+    double height = 892,
+    GlobalKey? boundary,
+  }) async {
+    tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(GalleryApp(controller: c));
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: GalleryApp(controller: c),
+      ),
+    );
     await tester.pumpAndSettle();
+  }
+
+  // The main route remains mounted offstage after an opaque subpage settles.
+  // Include it when measuring the retained bar and its interaction guards.
+  final navigation = find.byKey(
+    const ValueKey('gallery-navigation'),
+    skipOffstage: false,
+  );
+  double navigationTop(WidgetTester tester) => tester.getTopLeft(navigation).dy;
+  void expectNavigationBlocked(WidgetTester tester, bool blocked) {
+    expect(navigation, findsOneWidget);
+    expect(
+      tester
+          .widget<IgnorePointer>(
+            find
+                .ancestor(
+                  of: navigation,
+                  matching: find.byType(IgnorePointer, skipOffstage: false),
+                )
+                .first,
+          )
+          .ignoring,
+      blocked,
+    );
+    expect(
+      tester
+          .widget<ExcludeFocus>(
+            find
+                .ancestor(
+                  of: navigation,
+                  matching: find.byType(ExcludeFocus, skipOffstage: false),
+                )
+                .first,
+          )
+          .excluding,
+      blocked,
+    );
+    expect(
+      tester
+          .widget<ExcludeSemantics>(
+            find
+                .ancestor(
+                  of: navigation,
+                  matching: find.byType(ExcludeSemantics, skipOffstage: false),
+                )
+                .first,
+          )
+          .excluding,
+      blocked,
+    );
+  }
+
+  testWidgets(
+    'floating navigation sinks with subpage routes and returns in place',
+    (tester) async {
+      tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      await mount(tester);
+      final resting = navigationTop(tester);
+      expectNavigationBlocked(tester, false);
+
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pump();
+      expect(navigationTop(tester), closeTo(resting, .1));
+      await tester.pump(const Duration(milliseconds: 130));
+      final entering = navigationTop(tester);
+      expect(entering, greaterThan(resting + 8));
+      expect(entering, lessThan(resting + 62 + 24 + 18 + 8));
+      final route = ModalRoute.of(tester.element(navigation))!;
+      expect(
+        entering - resting,
+        closeTo(
+          (62 + 24 + 18 + GalleryMotion.distance) *
+              GalleryMotion.curve.transform(route.secondaryAnimation!.value),
+          .1,
+        ),
+      );
+      expectNavigationBlocked(tester, true);
+      await tester.pumpAndSettle();
+      final sunk = navigationTop(tester);
+      expect(sunk - resting, closeTo(62 + 24 + 18 + 8, .1));
+      expectNavigationBlocked(tester, true);
+
+      // Use the settings entry to reach the next level of the actual stack.
+      await tester.ensureVisible(find.text('知识库'));
+      await tester.tap(find.text('知识库'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(c.page, GalleryPage.knowledge);
+      expect(navigationTop(tester), closeTo(sunk, .1));
+      await tester.pumpAndSettle();
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      expect(navigationTop(tester), closeTo(sunk, .1));
+      await sendBackGesture(tester, 'cancelBackGesture');
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(sunk, .1));
+
+      c.back();
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(sunk, .1));
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      final preview = navigationTop(tester);
+      expect(preview, closeTo((resting + sunk) / 2, .1));
+      expectNavigationBlocked(tester, true);
+      await sendBackGesture(tester, 'cancelBackGesture');
+      expect(navigationTop(tester), closeTo(preview, .1));
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(sunk, .1));
+      expect(c.page, GalleryPage.settings);
+
+      c.back();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(navigationTop(tester), inExclusiveRange(resting, sunk));
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(resting, .1));
+      expectNavigationBlocked(tester, false);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('main tab switches and popups leave the floating bar in place', (
+    tester,
+  ) async {
+    await mount(tester);
+    final resting = navigationTop(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-cards')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(navigationTop(tester), closeTo(resting, .1));
+    await tester.pumpAndSettle();
+    expect(navigationTop(tester), closeTo(resting, .1));
+
+    for (final overlay in [GalleryOverlay.cardMenu, GalleryOverlay.rename]) {
+      c.showOverlay(
+        overlay,
+        card: c.savedCards.first,
+        anchor: const Rect.fromLTWH(330, 180, 36, 36),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(navigationTop(tester), closeTo(resting, .1));
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(resting, .1));
+      c.back();
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(resting, .1));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('docked navigation ignores subpage route progress', (
+    tester,
+  ) async {
+    c.docked = true;
+    await mount(tester);
+    final resting = navigationTop(tester);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(navigationTop(tester), closeTo(resting, .1));
+    await tester.pumpAndSettle();
+    expect(navigationTop(tester), closeTo(resting, .1));
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    expect(navigationTop(tester), closeTo(resting, .1));
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    c.back();
+    await tester.pumpAndSettle();
+    expect(navigationTop(tester), closeTo(resting, .1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion hides the floating bar without a transition', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await mount(tester);
+    final resting = navigationTop(tester);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pump();
+    expect(navigationTop(tester) - resting, closeTo(62 + 18 + 8, .1));
+    expectNavigationBlocked(tester, true);
+    c.back();
+    await tester.pump();
+    expect(navigationTop(tester), closeTo(resting, .1));
+    expectNavigationBlocked(tester, false);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('enabling reduced motion snaps an active navigation transition', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await mount(tester);
+    final resting = navigationTop(tester);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(navigationTop(tester), inExclusiveRange(resting, resting + 88));
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pump();
+    expect(navigationTop(tester), closeTo(resting + 88, .1));
+    expectNavigationBlocked(tester, true);
+    c.back();
+    await tester.pump();
+    expect(navigationTop(tester), closeTo(resting, .1));
+    await tester.pumpAndSettle();
+    expectNavigationBlocked(tester, false);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'floating navigation preserves selection and scroll through card detail',
+    (tester) async {
+      await mount(tester, height: 520);
+      await tester.tap(find.byKey(const ValueKey('nav-cards')));
+      await tester.pumpAndSettle();
+      final wallet = galleryVerticalScroll();
+      final position = tester.state<ScrollableState>(wallet).position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      position.jumpTo(position.maxScrollExtent.clamp(0.0, 120.0));
+      await tester.pump();
+      final resting = navigationTop(tester);
+      final card = c.savedCards[2];
+      await tester.ensureVisible(find.text(card.name).first);
+      final savedOffset = position.pixels;
+      await tester.tap(find.text(card.name).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(c.page, GalleryPage.detail);
+      expect(navigationTop(tester), greaterThan(resting));
+      await tester.pumpAndSettle();
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+      final preview = navigationTop(tester);
+      await sendBackGesture(tester, 'commitBackGesture');
+      expect(navigationTop(tester), closeTo(preview, .1));
+      await tester.pumpAndSettle();
+      expect(c.mainPage, GalleryPage.cards);
+      expect(navigationTop(tester), closeTo(resting, .1));
+      expect(position.pixels, closeTo(savedOffset, .1));
+      expect(savedOffset, greaterThan(0));
+      expect(
+        tester.state<ScrollableState>(galleryVerticalScroll()).position,
+        same(position),
+      );
+
+      // Reverse an entry before it completes, then immediately open another.
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      final entering = navigationTop(tester);
+      c.back();
+      await tester.pump();
+      expect(navigationTop(tester), closeTo(entering, .1));
+      await tester.pump(const Duration(milliseconds: 30));
+      final returning = navigationTop(tester);
+      expect(returning, lessThan(entering));
+      c.navigate(GalleryPage.settings);
+      await tester.pump();
+      expect(navigationTop(tester), closeTo(returning, .1));
+      await tester.pumpAndSettle();
+      c.back();
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(resting, .1));
+      expectNavigationBlocked(tester, false);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'hidden floating navigation rejects pointer focus and semantics',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await mount(tester);
+      final home = find.byKey(const ValueKey('nav-home'), skipOffstage: false);
+      final gesture = find.descendant(
+        of: home,
+        matching: find.byType(GestureDetector, skipOffstage: false),
+      );
+      final focus = Focus.of(tester.element(gesture));
+      focus.requestFocus();
+      await tester.pump();
+      expect(focus.hasFocus, isTrue);
+      expect(find.semantics.byLabel('首页'), findsOne);
+      final oldHit = tester.getCenter(home);
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 30));
+      expectNavigationBlocked(tester, true);
+      expect(home.hitTestable(), findsNothing);
+      expect(focus.canRequestFocus, isFalse);
+      expect(focus.hasFocus, isFalse);
+      expect(find.semantics.byLabel('首页'), findsNothing);
+      await tester.tapAt(oldHit);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(c.page, GalleryPage.settings);
+      await tester.pumpAndSettle();
+      c.back();
+      await tester.pumpAndSettle();
+      expectNavigationBlocked(tester, false);
+      expect(home.hitTestable(), findsOneWidget);
+      focus.requestFocus();
+      await tester.pump();
+      expect(focus.hasFocus, isTrue);
+      expect(find.semantics.byLabel('首页'), findsOne);
+      semantics.dispose();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'floating navigation recomputes safe area orientation and keyboard geometry',
+    (tester) async {
+      await mount(tester);
+      for (final size in [const Size(412, 892), const Size(720, 412)]) {
+        for (final safe in [0.0, 24.0, 48.0]) {
+          tester.view.physicalSize = size;
+          tester.view.viewPadding = FakeViewPadding(bottom: safe);
+          tester.view.padding = FakeViewPadding(bottom: safe);
+          await tester.pumpAndSettle();
+          final resting = navigationTop(tester);
+          await tester.tap(find.byTooltip('设置'));
+          await tester.pumpAndSettle();
+          expect(
+            navigationTop(tester) - resting,
+            closeTo(62 + safe + 18 + 8, .1),
+          );
+          expect(navigationTop(tester), greaterThan(size.height));
+          tester.view.viewInsets = const FakeViewPadding(bottom: 160);
+          tester.view.padding = const FakeViewPadding();
+          await tester.pumpAndSettle();
+          expect(navigationTop(tester), greaterThan(size.height - 160));
+          c.back();
+          await tester.pumpAndSettle();
+          expect(
+            navigationTop(tester),
+            closeTo(size.height - 160 - 62 - 18, .1),
+          );
+          expectNavigationBlocked(tester, false);
+          tester.view.viewInsets = const FakeViewPadding();
+          tester.view.padding = FakeViewPadding(bottom: safe);
+          await tester.pumpAndSettle();
+          expect(navigationTop(tester), closeTo(resting, .1));
+        }
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('side rail ignores subpage route progress', (tester) async {
+    await mount(tester, width: 1024);
+    final resting = tester.getRect(navigation);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(tester.getRect(navigation), resting);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(navigation), resting);
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    expect(tester.getRect(navigation), resting);
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    c.back();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(navigation), resting);
+    expect(tester.takeException(), isNull);
+  });
+
+  final navCaptureDir = Platform.environment['GALLERY_NAV_CAPTURE_DIR'];
+  if (navCaptureDir != null) {
+    testWidgets('capture the floating bar sinking into a subpage', (
+      tester,
+    ) async {
+      await prepareGalleryCapture(tester, outputDirectory: navCaptureDir);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      final boundary = GlobalKey();
+      await mount(tester, boundary: boundary);
+      Future<void> capture(String name) async {
+        debugPrint(
+          '$name navigationTop=${navigationTop(tester).toStringAsFixed(3)}',
+        );
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: name,
+          outputDirectory: navCaptureDir,
+        );
+      }
+
+      final resting = navigationTop(tester);
+      await capture('nav-rest');
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(navigationTop(tester), greaterThan(resting + 8));
+      await capture('nav-entering');
+      await tester.pumpAndSettle();
+      final sunk = navigationTop(tester);
+      expect(sunk - resting, closeTo(62 + 24 + 18 + 8, .1));
+      await capture('nav-sunk');
+      await sendBackGesture(tester, 'startBackGesture');
+      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      await capture('nav-back-preview');
+      await sendBackGesture(tester, 'cancelBackGesture');
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(sunk, .1));
+      await capture('nav-back-cancelled');
+      c.back();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(navigationTop(tester), inExclusiveRange(resting, sunk));
+      await capture('nav-returning');
+      await tester.pumpAndSettle();
+      expect(navigationTop(tester), closeTo(resting, .1));
+      await capture('nav-restored');
+      expect(tester.takeException(), isNull);
+    });
   }
 
   Future<void> swipe(WidgetTester tester, double dx) async {

@@ -125,6 +125,19 @@ void main() {
     },
   );
 
+  test('restore cache separates source ids for the same card', () async {
+    final store = _MemoryFaceStore();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    store.values['saved-a'] = _photo(1);
+    store.values['saved-b'] = _photo(2);
+    final card = _photoCard('live:fp');
+    await prefs.restoreFaceImage(card, sourceId: 'saved-a');
+    expect(card.image, [1]);
+    await prefs.restoreFaceImage(card, sourceId: 'saved-b');
+    expect(card.image, [2]);
+  });
+
   test('late read cannot replace a newer same-id edit or clear', () async {
     for (final clear in [false, true]) {
       final store = _DeferredFaceRead();

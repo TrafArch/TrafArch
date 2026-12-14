@@ -67,7 +67,7 @@ Future<ArchiveExportOptions?> showArchiveExportDialog(
   context: context,
   useSurfaceTransition: true,
   builder: (context) => GalleryPanelDialog(
-    alignment: Alignment.bottomCenter,
+    alignment: Alignment.center,
     insetPadding: const EdgeInsets.all(16),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(24)),
@@ -125,7 +125,8 @@ class _ArchiveExportDialogContentState extends State<ArchiveExportDialogContent>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        ModalRoute.of(context) is GalleryPopupMotionRoute) {
       _entrance.value = 1;
     } else if (_entrance.isDismissed && !_entrance.isAnimating) {
       _entrance.forward();
@@ -192,7 +193,7 @@ class _ArchiveExportDialogContentState extends State<ArchiveExportDialogContent>
                 child: reducedMotion
                     ? viewport
                     : AnimatedSize(
-                        alignment: Alignment.bottomCenter,
+                        alignment: Alignment.center,
                         duration: GalleryMotion.popupResize,
                         curve: GalleryMotion.popupResizeCurve,
                         child: viewport,

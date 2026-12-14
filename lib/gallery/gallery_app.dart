@@ -25,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_info.dart';
 import '../app/app_dependencies.dart';
+import '../app/legal_consent_gate.dart';
 import '../app/startup_placeholder.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
@@ -183,6 +184,8 @@ class _GalleryAppState extends State<GalleryApp> {
   late final AppLifecycleListener _systemColorLifecycle;
   GalleryMonetColors? _systemMonet;
   int _systemColorRequest = 0;
+  Completer<void>? _startupMonet;
+  bool _monetEnabled = false;
 
   /// The encoded palette persisted by an earlier run; `null` until it is read.
   String? _cachedMonet;
@@ -249,6 +252,14 @@ class _GalleryAppState extends State<GalleryApp> {
         unawaited(_refreshSystemMonet());
       },
     );
+    // Both production entry points hand off from the consent gate, including
+    // after first-time consent. Standalone galleries have no launch handoff.
+    if (widget.liveApp != null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        context.findAncestorWidgetOfExactType<LegalConsentGate>() != null) {
+      _startupMonet = Completer<void>();
+    }
     unawaited(_refreshSystemMonet());
     _preferences = widget.preferences ?? GalleryPreferences();
     if (widget.liveApp case final app?) {
@@ -276,30 +287,62 @@ class _GalleryAppState extends State<GalleryApp> {
     // The adapter's first projection must already have the final theme mode.
     // Recovery and reference data can finish after the home page is usable.
     if (!app.settings.initialized) await app.settings.initializeAppearance();
-    // The home page is still behind the start-up placeholder, so whatever is
-    // resolved here is already the first visible theme.
-    if (mounted && app.monetEnabled) await _restoreStartupMonet(app);
-    if (mounted) _liveRead = _GalleryLiveRead(app, controller, widget.now);
+    if (mounted && _startupMonet != null) {
+      _monetEnabled = app.monetEnabled;
+      app.settings.addListener(_onMonetChanged);
+      if (_monetEnabled) {
+        await _restoreStartupMonet(app);
+      } else {
+        ++_systemColorRequest;
+        _systemMonet = null;
+      }
+      _startupMonet = null;
+    }
+    if (mounted) {
+      _liveRead = _GalleryLiveRead(app, controller, widget.now, _preferences);
+    }
     return controller;
   }
 
-  /// Resolve the wallpaper palette before the first visible frame. The palette
-  /// resolved on the previous run paints the first frame exactly; the platform
-  /// read that starts in [initState] then confirms it or replaces it.
-  ///
-  /// The read itself is never awaited: a vendor Dynamic Color service may
-  /// answer late or never, and the start-up placeholder would then hang. An
-  /// unanswered read keeps the cached palette and the existing fallback.
+  void _onMonetChanged() {
+    final enabled = widget.liveApp!.monetEnabled;
+    if (_monetEnabled == enabled) return;
+    _monetEnabled = enabled;
+    if (enabled) {
+      unawaited(_refreshSystemMonet());
+    } else {
+      ++_systemColorRequest;
+      _finishStartupMonet();
+    }
+  }
+
+  void _finishStartupMonet() {
+    final startup = _startupMonet;
+    if (startup != null && !startup.isCompleted) startup.complete();
+  }
+
+  // Only sample the cache while waiting for the in-flight platform request.
+  // Disk I/O never gates the first frame or updates the visible palette.
   Future<void> _restoreStartupMonet(AppDependencies app) async {
     String? raw;
+    unawaited(() async {
+      try {
+        raw = await app.settings.store.read(SettingsKeys.galleryMonetPalette);
+      } catch (_) {
+        // The cache is optional.
+      }
+    }());
     try {
-      raw = await app.settings.store.read(SettingsKeys.galleryMonetPalette);
-    } catch (_) {
-      raw = null;
+      await _startupMonet!.future.timeout(const Duration(milliseconds: 400));
+    } on TimeoutException {
+      ++_systemColorRequest;
+      _cachedMonet = raw;
+      _systemMonet = decodeGalleryMonetColors(raw);
+      return;
     }
+    if (!mounted || !app.monetEnabled) return;
     _cachedMonet = raw;
-    final restored = decodeGalleryMonetColors(raw);
-    if (restored != null && mounted) _systemMonet = restored;
+    unawaited(_cacheSystemMonet(app, _systemMonet));
   }
 
   /// Persist the palette for the next cold start. Only a real change is
@@ -313,10 +356,7 @@ class _GalleryAppState extends State<GalleryApp> {
     if (encoded == (_cachedMonet ?? '')) return;
     _cachedMonet = encoded;
     try {
-      await app.settings.store.write(
-        SettingsKeys.galleryMonetPalette,
-        encoded,
-      );
+      await app.settings.store.write(SettingsKeys.galleryMonetPalette, encoded);
     } catch (_) {
       // A failed cache write only costs the next launch its first frame.
     }
@@ -341,6 +381,11 @@ class _GalleryAppState extends State<GalleryApp> {
       monet = null;
     }
     if (!mounted || request != _systemColorRequest) return;
+    if (_startupMonet != null) {
+      _systemMonet = monet;
+      _finishStartupMonet();
+      return;
+    }
     if (monet != _systemMonet) setState(() => _systemMonet = monet);
     if (widget.liveApp case final app?) {
       unawaited(_cacheSystemMonet(app, monet));
@@ -350,6 +395,8 @@ class _GalleryAppState extends State<GalleryApp> {
   @override
   void dispose() {
     _systemColorLifecycle.dispose();
+    widget.liveApp?.settings.removeListener(_onMonetChanged);
+    _finishStartupMonet();
     _liveRead?.dispose();
     _owned?.dispose();
     if (widget.preferences == null) _preferences.dispose();
@@ -899,6 +946,9 @@ class _GalleryViewState extends State<_GalleryView>
         ),
       );
     }
+    // Subscribe at the cached page boundary, so route-status changes do not
+    // rebuild the covered main content through its LayoutBuilder.
+    final navigationRoute = _isMain ? ModalRoute.of<void>(context) : null;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: _gallerySystemOverlayStyle(
         t,
@@ -980,11 +1030,18 @@ class _GalleryViewState extends State<_GalleryView>
                             ),
                           ),
                           if (_isMain && !_GalleryRailScope.activeOf(context))
-                            Align(
-                              alignment: Alignment.bottomCenter,
-                              child: RepaintBoundary(
-                                key: const ValueKey('gallery-navigation'),
-                                child: _navigation(),
+                            _GalleryNavSink(
+                              route: navigationRoute,
+                              distance:
+                                  _navLayout.occupiedHeight +
+                                  GalleryMotion.distance,
+                              animate: !c.docked,
+                              child: Align(
+                                alignment: Alignment.bottomCenter,
+                                child: RepaintBoundary(
+                                  key: const ValueKey('gallery-navigation'),
+                                  child: _navigation(),
+                                ),
                               ),
                             ),
                         ],

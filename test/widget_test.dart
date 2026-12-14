@@ -35,105 +35,112 @@ void main() {
     (ThemeMode.dark, Brightness.light, Brightness.dark),
     (ThemeMode.system, Brightness.dark, Brightness.dark),
   ]) {
-    testWidgets('莫奈首帧：$mode 解析后缓存，重启首帧直接使用壁纸色', (tester) async {
+    testWidgets('莫奈首帧：$mode 首次及换壁纸重启等 120ms，首帧起逐帧稳定', (tester) async {
       final directory = Platform.environment['TRAFARCH_STARTUP_CAPTURE'];
       if (directory != null) {
         await prepareGalleryCapture(tester, outputDirectory: directory);
       }
       final boundary = GlobalKey();
-      final store = _Store()..values.remove(SettingsKeys.monetEnabled);
-      final wallpaper = Completer<Color?>();
-      var calls = 0;
-      _wallpaper(tester, () {
-        calls++;
-        return wallpaper.future;
-      });
-      await _start(tester, store, system, boundary);
-      expect(calls, 1);
-      store.mode.complete(mode.name);
-      await tester.pump();
-      wallpaper.complete(gold);
-      await tester.pumpAndSettle();
-      _expectHome(tester, target, seed: gold);
-      expect(store.values[SettingsKeys.galleryMonetPalette], isNotEmpty);
-      await _stop(tester, store);
-
-      // 同一台设备再次冷启动：平台读取尚未返回，首帧已经是缓存的金色。
-      // 重启用同一份持久化数据；不能带入 _Store 构造里的默认键。
-      final restored = _Store()
-        ..values.clear()
-        ..values.addAll(store.values);
-      final pending = Completer<Color?>();
-      _wallpaper(tester, () => pending.future);
-      await _start(tester, restored, system, boundary);
-      restored.mode.complete(mode.name);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 16));
-      _expectHome(tester, target, seed: gold);
-      if (directory != null) {
-        await captureGalleryFrame(
-          tester,
-          boundary: boundary,
-          name: 'us006-${mode.name}-restart-16',
-          outputDirectory: directory,
+      var store = _Store()..values.remove(SettingsKeys.monetEnabled);
+      for (final (stage, seed) in [('cold', gold), ('restart', green)]) {
+        final wallpaper = Completer<Color?>();
+        var calls = 0;
+        _wallpaper(tester, () {
+          calls++;
+          return wallpaper.future;
+        });
+        await _start(tester, store, system, boundary);
+        expect(calls, 1);
+        store.mode.complete(mode.name);
+        await tester.pump();
+        // Appearance is ready, but even a valid old seed must stay hidden.
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.binding.sendFramesToEngine, isFalse);
+        expect(find.byType(MaterialApp), findsNothing);
+        wallpaper.complete(seed);
+        await tester.pump();
+        if (!tester.binding.sendFramesToEngine) await tester.pump();
+        for (var frame = 0; frame <= 20; frame++) {
+          if (frame > 0) await tester.pump(const Duration(milliseconds: 16));
+          _expectHome(tester, target, seed: seed);
+          if (directory != null && const {0, 8, 20}.contains(frame)) {
+            await captureGalleryFrame(
+              tester,
+              boundary: boundary,
+              name: 'us006-${mode.name}-$stage-$frame',
+              outputDirectory: directory,
+            );
+          }
+        }
+        expect(calls, 1);
+        expect(store.other.isCompleted, isFalse);
+        expect(
+          decodeGalleryMonetColors(
+            store.values[SettingsKeys.galleryMonetPalette],
+          )?.primary,
+          seed,
         );
+        await _stop(tester, store);
+        store = _Store()
+          ..values.clear()
+          ..values.addAll(store.values);
       }
-      pending.complete(gold);
-      await tester.pumpAndSettle();
-      _expectHome(tester, target, seed: gold);
-      if (directory != null) {
-        await captureGalleryFrame(
-          tester,
-          boundary: boundary,
-          name: 'us006-${mode.name}-settled',
-          outputDirectory: directory,
-        );
-      }
-      await _stop(tester, restored);
     });
   }
 
-  testWidgets('莫奈首帧：壁纸换色后按新色平滑更新，缓存随之刷新', (tester) async {
-    final directory = Platform.environment['TRAFARCH_STARTUP_CAPTURE'];
-    if (directory != null) {
-      await prepareGalleryCapture(tester, outputDirectory: directory);
-    }
-    final boundary = GlobalKey();
+  final cachedGold = encodeGalleryMonetColors((
+    primary: gold,
+    secondary: null,
+    tertiary: null,
+  ));
+  testWidgets('莫奈首帧：缓存阻塞不挡系统色，迟到旧缓存不能覆盖', (tester) async {
+    final cache = Completer<String?>();
     final store = _Store()
       ..values[SettingsKeys.monetEnabled] = 'true'
-      ..values[SettingsKeys.galleryMonetPalette] = encodeGalleryMonetColors((
-        primary: gold,
-        secondary: null,
-        tertiary: null,
-      ));
+      ..cache = cache;
     final pending = Completer<Color?>();
     _wallpaper(tester, () => pending.future);
-    await _start(tester, store, Brightness.light, boundary);
+    await _start(tester, store, Brightness.light, GlobalKey());
     store.mode.complete('system');
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 16));
-    _expectHome(tester, Brightness.light, seed: gold);
-    if (directory != null) {
-      await captureGalleryFrame(
-        tester,
-        boundary: boundary,
-        name: 'us006-change-cached',
-        outputDirectory: directory,
-      );
-    }
     pending.complete(green);
+    await tester.pump();
+    await tester.pump();
+    _expectHome(tester, Brightness.light, seed: green);
+    cache.complete(cachedGold);
     await tester.pumpAndSettle();
     _expectHome(tester, Brightness.light, seed: green);
-    if (directory != null) {
-      await captureGalleryFrame(
-        tester,
-        boundary: boundary,
-        name: 'us006-change-new',
-        outputDirectory: directory,
-      );
-    }
+    expect(
+      decodeGalleryMonetColors(store.values[SettingsKeys.galleryMonetPalette])
+          ?.primary,
+      green,
+    );
     await _stop(tester, store);
   });
+
+  for (final cached in [false, true]) {
+    testWidgets('莫奈首帧：平台超时有界回退，缓存可用=$cached', (tester) async {
+      final store = _Store()..values[SettingsKeys.monetEnabled] = 'true';
+      if (cached) {
+        store.values[SettingsKeys.galleryMonetPalette] = cachedGold;
+      } else {
+        store.cache = Completer<String?>();
+      }
+      final pending = Completer<Color?>();
+      _wallpaper(tester, () => pending.future);
+      await _start(tester, store, Brightness.light, GlobalKey());
+      store.mode.complete('system');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      _expectHome(tester, Brightness.light, seed: cached ? gold : null);
+      pending.complete(green);
+      store.cache?.complete(cachedGold);
+      await tester.pumpAndSettle();
+      _expectHome(tester, Brightness.light, seed: cached ? gold : null);
+      await _stop(tester, store);
+    });
+  }
 
   for (final failure in [false, true]) {
     testWidgets('莫奈首帧：系统色${failure ? '异常' : '缺失'}回退靛蓝', (tester) async {
@@ -152,7 +159,7 @@ void main() {
     });
   }
 
-  testWidgets('莫奈首帧：缓存损坏时回退靛蓝且不阻断启动', (tester) async {
+  testWidgets('莫奈首帧：缓存损坏时仍使用有效系统色', (tester) async {
     final store = _Store()
       ..values[SettingsKeys.monetEnabled] = 'true'
       ..values[SettingsKeys.galleryMonetPalette] = 'not-a-palette';
@@ -178,6 +185,42 @@ void main() {
     pending.complete(gold);
     await tester.pumpAndSettle();
     _expectHome(tester, Brightness.light, palette: 'teal');
+    await _stop(tester, store);
+  });
+
+  testWidgets('莫奈首帧：手动开启使用新请求，启动响应晚到不覆盖', (tester) async {
+    final store = _Store()..values[SettingsKeys.manualPalette] = 'teal';
+    final first = Completer<Color?>();
+    var calls = 0;
+    _wallpaper(tester, () => ++calls == 1 ? first.future : Future.value(green));
+    await _start(tester, store, Brightness.light, GlobalKey());
+    store.mode.complete('light');
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, palette: 'teal');
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(SwitchListTile, '莫奈取色');
+    await tester.scrollUntilVisible(
+      toggle,
+      250,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, seed: green);
+    first.complete(gold);
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, seed: green);
+    expect(
+      decodeGalleryMonetColors(store.values[SettingsKeys.galleryMonetPalette])
+          ?.primary,
+      green,
+    );
     await _stop(tester, store);
   });
 
@@ -353,6 +396,7 @@ class _Store extends MemorySettingsStore {
       });
 
   Completer<String?>? receipt;
+  Completer<String?>? cache;
   final mode = Completer<String?>();
   final other = Completer<void>();
   int reads = 0;
@@ -361,6 +405,9 @@ class _Store extends MemorySettingsStore {
   Future<String?> read(String key) async {
     if (key == SettingsKeys.legalConsent && receipt != null) {
       return receipt!.future;
+    }
+    if (key == SettingsKeys.galleryMonetPalette && cache != null) {
+      return cache!.future;
     }
     if (key == SettingsKeys.themeMode) {
       reads++;

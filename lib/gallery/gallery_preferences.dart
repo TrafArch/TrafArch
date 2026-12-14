@@ -318,7 +318,8 @@ class GalleryPreferences extends ChangeNotifier {
   final _faceRevisions = <String, int>{};
   // One storage read per id, one application per projection. A caller joining
   // an in-flight restore needs the application future, not just the revision.
-  final _faceRestores = Expando<({int revision, Future<void> done})>();
+  final _faceRestores =
+      Expando<({String id, int revision, Future<void> done})>();
   final _unpersisted = <String>{};
   final _faceWrites = <String, Future<bool>>{};
   bool enabled = true;
@@ -445,22 +446,40 @@ class GalleryPreferences extends ChangeNotifier {
 
   // A visible page shares attempts across rebuilds for the duration of one
   // visit. Explicit restores can retry immediately after a storage failure.
-  Future<void> restoreFaceImage(GalleryCard card, {Expando<int>? attempts}) {
+  Future<void> restoreFaceImage(
+    GalleryCard card, {
+    Expando<int>? attempts,
+    String? sourceId,
+  }) {
     if (_disposed) return Future.value();
-    final revision = _faceRevisions[card.id] ?? 0;
+    final id = sourceId ?? card.id;
+    final revision = _faceRevisions[id] ?? 0;
     final restore = _faceRestores[card];
-    if (restore != null && restore.revision == revision) return restore.done;
-    if (attempts?[card] == revision || revision == 0 && card.image != null) {
+    if (restore != null && restore.id == id && restore.revision == revision) {
+      return restore.done;
+    }
+    final replacingSource = restore != null && restore.id != id;
+    if (attempts?[card] == revision ||
+        revision == 0 && card.image != null && !replacingSource) {
       return Future.value();
     }
     attempts?[card] = revision;
-    final done = _applyFaceImage(card, revision);
-    _faceRestores[card] = (revision: revision, done: done);
+    final done = _applyFaceImage(
+      card,
+      id,
+      revision,
+      replacingSource: replacingSource,
+    );
+    _faceRestores[card] = (id: id, revision: revision, done: done);
     return done;
   }
 
-  Future<void> _applyFaceImage(GalleryCard card, int revision) async {
-    final id = card.id;
+  Future<void> _applyFaceImage(
+    GalleryCard card,
+    String id,
+    int revision, {
+    bool replacingSource = false,
+  }) async {
     final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
     try {
       final saved = await read;
@@ -469,7 +488,7 @@ class GalleryPreferences extends ChangeNotifier {
         _cacheFace(id, saved);
       }
       if (saved == null && card.image == null ||
-          card.image != null && revision == 0) {
+          card.image != null && revision == 0 && !replacingSource) {
         return;
       }
       card.image = saved?.image;
@@ -504,6 +523,7 @@ class GalleryPreferences extends ChangeNotifier {
           );
     final write = persistFaceSnapshot(card.id, snapshot);
     _faceRestores[card] = (
+      id: card.id,
       revision: _faceRevisions[card.id]!,
       done: Future<void>.value(),
     );

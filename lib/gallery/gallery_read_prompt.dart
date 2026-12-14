@@ -39,6 +39,8 @@ class _GalleryReadFlowState extends State<_GalleryReadFlow>
         oldWidget.hasRead != widget.hasRead) {
       if (_reduced) {
         _showImmediately();
+      } else if (widget.state == GalleryReadState.success) {
+        _showSuccess();
       } else {
         _transition();
       }
@@ -50,6 +52,20 @@ class _GalleryReadFlowState extends State<_GalleryReadFlow>
     _displayed = widget.state;
     _hasRead = widget.hasRead;
     if (_visibility.value != 1) _visibility.value = 1;
+  }
+
+  /// Skip the exit/fade-out of the previous progress stage on success. The
+  /// completed result replaces it immediately and enters only once.
+  void _showSuccess() {
+    _visibility.stop(canceled: true);
+    _displayed = widget.state;
+    _hasRead = widget.hasRead;
+    _visibility.value = 0;
+    _visibility.animateTo(
+      1,
+      duration: _GalleryMotion.slow,
+      curve: _GalleryMotion.decelerate,
+    );
   }
 
   void _transition() {
