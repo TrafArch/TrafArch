@@ -127,6 +127,51 @@ void main() {
     }
   });
 
+  test('重庆云巴1号线的15个站码保留原始数据并与地铁1号线区分', () {
+    const stations = [
+      '成渝高铁站',
+      '沙坡',
+      '高观音',
+      '刘家嘴',
+      '莲花湖',
+      '双鱼',
+      '聚金大道',
+      '儿童公园',
+      '东岳公园',
+      '秀水湾',
+      '秀湖公园',
+      '千层岩',
+      '景山路',
+      '科创小镇',
+      '1号地铁站',
+    ];
+    for (final (index, station) in stations.indexed) {
+      final suffix = (index + 1)
+          .toRadixString(16)
+          .toUpperCase()
+          .padLeft(4, '0');
+      final field = '0001${suffix}000000';
+      final match = controller.resolveCycleStationMatch(
+        '6900',
+        field,
+        appType: 1,
+      );
+      expect(match.confidence, StationMatchConfidence.exact, reason: field);
+      expect(match.lineName, '云巴1号线', reason: field);
+      expect(match.stationName, station, reason: field);
+      expect(match.entry?.sourceKey, '69000001$suffix');
+      expect(match.entry?.sourceField, 'M0.e0.a');
+      expect(match.entry?.rawValueJson, '["","","$station"]');
+    }
+    final metro = controller.resolveCycleStationMatch(
+      '6900',
+      '01010000000000',
+      appType: 1,
+    );
+    expect(metro.lineName, '1号线');
+    expect(metro.stationName, '朝天门');
+  });
+
   test('unknown and absent stations retain only the proven line prefix', () {
     for (final field in ['1800FF00000000', '18000000000000']) {
       final match = controller.resolveCycleStationMatch(

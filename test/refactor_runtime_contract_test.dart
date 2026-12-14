@@ -209,7 +209,7 @@ void main() {
       try {
         expect(
           package.hash,
-          '5823b5e5e53cfa1cadf8ce0a9f9e1c8c5c2933601b0253d37f285caa4704d24b',
+          'bd89f513f11bc3038e7884f60cd39628aee5f844a06a02355167bca9b83ca5f2',
         );
         expect(
           package.db
