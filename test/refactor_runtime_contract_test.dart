@@ -41,7 +41,7 @@ void main() {
       expect(kb.cities.lookup('1210')!.name, contains('石家庄'));
       expect(kb.cuCities!.lookup('1210')!.name, contains('锦州'));
       expect(kb.cuRepository!.busRouteCount, 13852);
-      expect(kb.tuStations!.stationCount, 8136);
+      expect(kb.tuStations!.stationCount, 8174);
       expect(kb.cities.lookup('5210')!.name, '武汉');
       expect(kb.cities.lookup('5840')!.name, '深圳');
       final package = await ReferencePackage.open('CU', bundle: rootBundle);
@@ -209,13 +209,13 @@ void main() {
       try {
         expect(
           package.hash,
-          'de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d',
+          '5823b5e5e53cfa1cadf8ce0a9f9e1c8c5c2933601b0253d37f285caa4704d24b',
         );
         expect(
           package.db
               .select('SELECT COUNT(*) AS c FROM all_records')
               .single['c'],
-          8136,
+          8174,
         );
         expect(
           File('${cache.path}/tu-${package.hash}.sqlite').existsSync(),
