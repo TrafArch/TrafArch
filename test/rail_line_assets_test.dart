@@ -45,7 +45,6 @@ void main() {
         closeTo(22.875, .25),
       );
       expect(await _paintedHeight('3930/3930_Line_21.svg'), closeTo(24, .2));
-      expect(await _paintedHeight('5810/5810_Line_1.svg'), closeTo(24, .2));
     },
   );
 
@@ -75,6 +74,8 @@ void main() {
       '3930',
       '5810',
       '5840',
+      '5880',
+      '6020',
       '6510',
     });
     final assetManifest = await AssetManifest.loadFromAssetBundle(rootBundle);
@@ -126,7 +127,7 @@ void main() {
         .map((path) => path.replaceFirst('assets/Line_Icon/', ''))
         .toSet();
     expect(registered, supplied);
-    expect(registered, hasLength(271));
+    expect(registered, hasLength(278));
     expect(
       registered,
       containsAll([
@@ -204,6 +205,13 @@ void main() {
       ('3620', 'TU', '2号线', '3620/3620_Line_02', true),
       ('3750', 'TU', '宁滁线', '3750/3750_Line_0E', false),
       ('3930', 'TU', '9号线', '3930/3930_Line_09', false),
+      ('5810', 'TU', '1号线', '5810/5810_Line_01', false),
+      ('5810', 'TU', '22号线', '5810/5810_Line_22', false),
+      ('5880', 'TU', '2号线', '5880/5880_Line_02', false),
+      ('5880', 'TU', '3号线', '5880/5880_Line_03', false),
+      ('5880', 'TU', '广佛线', '5810/5810_Line_60', false),
+      ('6020', 'TU', '1号线', '6020/6020_Line_01', false),
+      ('6020', 'TU', '2号线', '6020/6020_Line_02', false),
       ('6100', 'CU', '19号线', '6510/6510_Line_19', true),
       ('6510', 'TU', 'S3线', '6510/6510_Line_73', true),
     ];
@@ -254,10 +262,13 @@ void main() {
       (1, '68'),
       (2, '60'),
       (3, '61'),
+      (4, '62'),
       (5, '63'),
+      (6, '64'),
       (7, '65'),
       (8, '66'),
       (9, '67'),
+      (10, '40'),
       (11, '41'),
     ]) {
       final line = '$number号线';

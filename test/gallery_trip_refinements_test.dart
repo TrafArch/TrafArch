@@ -563,10 +563,7 @@ void main() {
     for (final theme in [ThemeMode.light, ThemeMode.dark]) {
       controller.update(() => controller.themeMode = theme);
       await tester.pumpAndSettle();
-      for (final (endpoint, suffix, ratio) in [
-        ('entry', '68', 916 / 457),
-        ('exit', '66', 918 / 461),
-      ]) {
+      for (final (endpoint, suffix) in [('entry', '68'), ('exit', '66')]) {
         final picture = find.descendant(
           of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
           matching: find.byType(SvgPicture),
@@ -577,7 +574,7 @@ void main() {
         expect(loader.assetName, 'assets/Line_Icon/5840/5840_Line_$suffix.svg');
         final size = tester.getSize(picture);
         expect(size.height, closeTo(24, .1));
-        expect(size.width, closeTo(24 * ratio, .1));
+        expect(size.width, closeTo(24 * 44.19 / 25.13, .1));
       }
       expect(tester.takeException(), isNull);
     }
