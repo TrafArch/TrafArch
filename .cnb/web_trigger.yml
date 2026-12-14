@@ -12,3 +12,8 @@ branch:
         event: web_trigger_apk
         env:
           APK_MODE: universal
+  - reg: '^main$'
+    buttons:
+      - name: 更新 transit 知识库
+        description: 校验并同步 main 的知识库资料，不触发 APK 构建或发布
+        event: web_trigger_update_transit
