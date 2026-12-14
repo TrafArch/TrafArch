@@ -177,6 +177,13 @@ android {
     namespace = "com.kajolno.TrafArch"
     compileSdk = 37
     ndkVersion = "30.0.16248370"
+    // CNB releases add the universal output to Flutter's three ABI APKs in one build.
+    if (providers.gradleProperty("trafarchUniversalWithSplits").orNull == "true") {
+        check(splits.abi.isEnable) { "Universal + ABI output requires --split-per-abi" }
+        splits.abi.isUniversalApk = true
+        // Some plugins ship 32-bit x86 libraries without a matching Flutter runtime.
+        packaging.jniLibs.excludes.add("lib/x86/**")
+    }
     buildFeatures {
         buildConfig = true
     }

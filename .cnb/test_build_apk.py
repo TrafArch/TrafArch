@@ -69,17 +69,21 @@ class BuildOutputTest(unittest.TestCase):
         self.flutter_output = Path("build/app/outputs/flutter-apk")
         self.flutter_output.mkdir(parents=True)
 
-    def simulate_flutter(self, command, *, check):
+    def simulate_flutter(self, command, *, check, env=None):
         self.assertTrue(check)
         self.assertEqual(command[:2], ["flutter", "build"])
         self.assertIn("--release", command)
         self.assertIn("--no-pub", command)
         self.assertEqual(command[command.index("--target") + 1], "lib/main.dart")
         self.assertEqual(command[command.index("--target-platform") + 1], "android-arm,android-arm64,android-x64")
-        if "--split-per-abi" in command:
-            files = {f"app-{abi}-release.apk": [abi] for abi in ("armeabi-v7a", "arm64-v8a", "x86_64")}
-        else:
-            files = {"app-release.apk": ["armeabi-v7a", "arm64-v8a", "x86_64"]}
+        abis = ("armeabi-v7a", "arm64-v8a", "x86_64")
+        split = "--split-per-abi" in command
+        with_universal = (env or {}).get("ORG_GRADLE_PROJECT_trafarchUniversalWithSplits") == "true"
+        files = {}
+        if split:
+            files.update({f"app-{abi}-release.apk": [abi] for abi in abis})
+        if not split or with_universal:
+            files["app-release.apk"] = abis
         for name, abis in files.items():
             with zipfile.ZipFile(self.flutter_output / name, "w") as archive:
                 for abi in abis:
@@ -87,7 +91,7 @@ class BuildOutputTest(unittest.TestCase):
                         archive.writestr(f"lib/{abi}/{library}", b"fixture")
         Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2346\n", encoding="utf-8")
 
-    def run_build(self, mode, signing=SIGNATURE):
+    def run_build(self, mode, signing=SIGNATURE, flutter=None):
         def android_tools(command, **kwargs):
             tool = Path(command[0]).stem
             if tool == "aapt":
@@ -98,9 +102,11 @@ class BuildOutputTest(unittest.TestCase):
             return ""
 
         with patch.dict(os.environ, ANDROID_HOME=os.getcwd()), \
-                patch("subprocess.run", side_effect=self.simulate_flutter), \
+                patch("subprocess.run", side_effect=flutter or self.simulate_flutter) as run, \
                 patch("subprocess.check_output", side_effect=android_tools), patch("builtins.print"):
             build_apk.build(mode)
+        run.assert_called_once()
+        self.assertEqual(build_apk.source_version(), ("2.0.0-beta2", 2346))
 
     def check_published(self, mode, variants):
         self.run_build(mode)
@@ -108,7 +114,8 @@ class BuildOutputTest(unittest.TestCase):
         apks = sorted(directory.glob("*.apk"))
         self.assertEqual([f"TrafArch-2.0.0-beta2-2345-{abi}.apk" for abi in sorted(variants)],
                          [apk.name for apk in apks])
-        manifest = directory / f"SHA256SUMS-2345-{mode}.txt"
+        manifest = directory / ("SHA256SUMS-2345.txt" if mode == "all" else f"SHA256SUMS-2345-{mode}.txt")
+        self.assertEqual(list(directory.glob("*.txt")), [manifest])
         self.assertEqual(sorted(manifest.read_text().splitlines()),
                          sorted(f"{hashlib.sha256(apk.read_bytes()).hexdigest()}  {apk.name}" for apk in apks))
 
@@ -117,6 +124,34 @@ class BuildOutputTest(unittest.TestCase):
 
     def test_universal_publishes_one_checked_apk(self):
         self.check_published("universal", ["universal"])
+
+    def test_release_builds_all_four_apks_once_with_one_checksum_file(self):
+        self.check_published("all", ["universal", "armeabi-v7a", "arm64-v8a", "x86_64"])
+
+    def test_universal_cannot_advertise_an_unsupported_architecture(self):
+        def with_extra_abi(*args, **kwargs):
+            self.simulate_flutter(*args, **kwargs)
+            with zipfile.ZipFile(self.flutter_output / "app-release.apk", "a") as archive:
+                archive.writestr("lib/x86/libplugin.so", b"fixture")
+
+        with self.assertRaisesRegex(ValueError, "app-release.apk contains .*'x86'"):
+            self.run_build("all", flutter=with_extra_abi)
+        self.assertFalse(Path("build/cnb-apk").exists())
+
+    def test_release_missing_one_output_cannot_reuse_an_older_apk(self):
+        stale = self.flutter_output / "app-x86_64-release.apk"
+        stale.write_bytes(b"an earlier build")
+
+        def missing_last_apk(*args, **kwargs):
+            self.assertFalse(stale.exists())
+            self.simulate_flutter(*args, **kwargs)
+            stale.unlink()
+
+        with patch.object(build_apk, "verify_apk") as verify, \
+                self.assertRaisesRegex(FileNotFoundError, "app-x86_64-release.apk"):
+            self.run_build("all", flutter=missing_last_apk)
+        verify.assert_not_called()
+        self.assertFalse(Path("build/cnb-apk").exists())
 
     def test_a_failed_signature_publishes_nothing_and_removes_stale_attachments(self):
         output = Path("build/cnb-apk")

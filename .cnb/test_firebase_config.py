@@ -36,8 +36,8 @@ class FirebaseBuildConfigTest(unittest.TestCase):
         return subprocess.run(["bash", str(self.script), mode], cwd=self.root,
                               env=self.env, capture_output=True)
 
-    def test_both_modes_receive_the_config_only_during_the_build(self):
-        for mode in ("split", "universal"):
+    def test_all_modes_receive_the_config_only_during_the_build(self):
+        for mode in ("split", "universal", "all"):
             with self.subTest(mode=mode):
                 (self.root / "observed").unlink(missing_ok=True)
                 result = self.invoke(mode)

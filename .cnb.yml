@@ -17,7 +17,7 @@
           timeout: 1h
           script: |
             set -eu
-            case "$APK_MODE" in split|universal) ;; *) echo 'APK_MODE must be split or universal' >&2; exit 2 ;; esac
+            case "$APK_MODE" in split|universal|all) ;; *) echo 'APK_MODE must be split, universal or all' >&2; exit 2 ;; esac
             install -Dm644 .cnb/gradle-repositories.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/trafarch-repositories.init.gradle"
             flutter --version
             "$ANDROID_HOME/build-tools/37.0.0/aapt" version
@@ -47,12 +47,12 @@
 main:
   push:
     # The existing GitHub mirror pushes refs/heads/main. Do not publish on tag_push.
-    - name: 发布 Android 通用安装包
+    - name: 发布 Android 通用及分架构安装包
       runner: *androidRunner
       docker: *androidDocker
       env:
         GRADLE_USER_HOME: /root/.gradle
-        APK_MODE: universal
+        APK_MODE: all
       lock:
         key: trafarch-main-release
         wait: true
@@ -67,7 +67,7 @@ main:
           exports:
             tag: RELEASE_TAG
             title: RELEASE_TITLE
-            apk: RELEASE_APK
+            prefix: RELEASE_APK_PREFIX
             sums: RELEASE_SUMS
         - name: 防止重用已有标签
           script: |
@@ -82,12 +82,15 @@ main:
             description: 安装包上传中，请等待发布完成后再下载。
             preRelease: true
             latest: false
-        - name: 上传通用安装包和 SHA256 清单至 Release
+        - name: 上传四个 APK 和共用 SHA256 清单至 Release
           image: *attachments
           settings:
             tag: ${RELEASE_TAG}
             attachments:
-              - ${RELEASE_APK}
+              - ${RELEASE_APK_PREFIX}-universal.apk
+              - ${RELEASE_APK_PREFIX}-armeabi-v7a.apk
+              - ${RELEASE_APK_PREFIX}-arm64-v8a.apk
+              - ${RELEASE_APK_PREFIX}-x86_64.apk
               - ${RELEASE_SUMS}
         - name: 检查本次提交是否仍为 main 最新提交
           script: |
