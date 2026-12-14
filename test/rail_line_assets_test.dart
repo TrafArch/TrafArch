@@ -77,6 +77,7 @@ void main() {
       '5880',
       '6020',
       '6510',
+      '6900',
     });
     final assetManifest = await AssetManifest.loadFromAssetBundle(rootBundle);
     final bundled = assetManifest.listAssets().toSet();
@@ -127,7 +128,7 @@ void main() {
         .map((path) => path.replaceFirst('assets/Line_Icon/', ''))
         .toSet();
     expect(registered, supplied);
-    expect(registered, hasLength(278));
+    expect(registered, hasLength(346));
     expect(
       registered,
       containsAll([
@@ -214,6 +215,14 @@ void main() {
       ('6020', 'TU', '2号线', '6020/6020_Line_02', false),
       ('6100', 'CU', '19号线', '6510/6510_Line_19', true),
       ('6510', 'TU', 'S3线', '6510/6510_Line_73', true),
+      ('6900', 'TU', '3号线', '6900/6900_Line_03', true),
+      ('6900', 'TU', '6号线', '6900/6900_Line_06', true),
+      ('6900', 'TU', '29号线', '6900/6900_Line_29', true),
+      ('6900', 'TU', '空港线', '6900/6900_Line_03_Konggang', true),
+      ('6900', 'TU', '环线', '6900/6900_Line_50', true),
+      ('6900', 'TU', '江跳线', '6900/6900_Line_51', true),
+      ('6900', 'TU', '國博線', '6900/6900_Line_56', true),
+      ('6900', 'TU', '璧铜线', '6900/6900_Line_72', true),
     ];
     for (final (code, system, label, asset, hasDark) in examples) {
       final city = catalog.tuCode(code, null, system)!;

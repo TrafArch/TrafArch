@@ -1,7 +1,7 @@
 name: transit_card_analyzer
 description: "TrafArch - NFC 交通卡读取与分析"
 publish_to: 'none'
-version: 2.0.0-beta.5+2299
+version: 2.0.0-beta.5+2300
 
 environment:
   sdk: ^3.13.5
@@ -85,3 +85,4 @@ flutter:
     - assets/Line_Icon/5880/
     - assets/Line_Icon/6020/
     - assets/Line_Icon/6510/
+    - assets/Line_Icon/6900/
