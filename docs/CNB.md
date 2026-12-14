@@ -22,6 +22,7 @@ Get-ChildItem -File -Filter 'TrafArch-*-universal.apk' | Get-FileHash -Algorithm
 | 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
 | 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
 | 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 继续使用 `web_trigger_apk`，产物在对应提交的附件里，不会更改 Release 或 Latest。 |
+| 在 CNB 的 `main` 分支详情页点「更新 transit 知识库」 | `web_trigger_update_transit` 复用自动更新的资料校验、索引范围与排队锁。仅更新知识库，不占用 Android 版本码，不构建 APK 或发布 Release。 |
 
 GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变动触发，重复同步同一个提交而远端引用未变时，没有新的推送事件。要让新配置生效，需将配置、脚本和生成文档一并合入 GitHub 的 `main`。[CNB 触发规则](https://docs.cnb.cool/zh/build/trigger-rule.html) · [手动触发](https://docs.cnb.cool/zh/build/web-trigger.html)
 

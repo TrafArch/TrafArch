@@ -117,7 +117,8 @@ main:
             <<: *finalRelease
             latest: false
 
-    - name: 更新 transit 知识库
+    - &transitKnowledge
+      name: 更新 transit 知识库
       docker:
         image: python:3.12-slim
       lock:
@@ -149,3 +150,6 @@ main:
               - docs/CITY_DATABASE_UPDATE.md
               - docs/MIGRATION.md
               - docs/GALLERY.md
+
+  web_trigger_update_transit:
+    - *transitKnowledge
