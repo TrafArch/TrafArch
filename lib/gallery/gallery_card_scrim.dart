@@ -24,21 +24,13 @@ typedef _FaceSample = ({
   int height,
   double aspect,
   Float32List luminance,
-  Float32List luma,
 });
 
-typedef _FacePatch = ({
-  Rect rect,
-  double darkest,
-  double brightest,
-  bool title,
-});
 typedef _FaceFeatures = ({
   double overall,
   double title,
   double body,
   bool separated,
-  List<_FacePatch> patches,
 });
 
 double _faceLinearChannel(double value) => value <= .04045
@@ -53,7 +45,6 @@ _FaceSample _measureFaceSample(
   ({Uint8List rgba, int width, int height, double aspect}) input,
 ) {
   final luminance = Float32List(input.width * input.height);
-  final luma = Float32List(luminance.length);
   final rgba = input.rgba;
   for (var i = 0; i < luminance.length; i++) {
     final pixel = i * 4;
@@ -65,15 +56,12 @@ _FaceSample _measureFaceSample(
         .2126 * _faceLinearChannel(r) +
         .7152 * _faceLinearChannel(g) +
         .0722 * _faceLinearChannel(b);
-    // Weighted sRGB is a conservative lower bound when blending toward white.
-    luma[i] = .2126 * r + .7152 * g + .0722 * b;
   }
   return (
     width: input.width,
     height: input.height,
     aspect: input.aspect,
     luminance: luminance,
-    luma: luma,
   );
 }
 
@@ -126,8 +114,8 @@ Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
   }
 }
 
-// Choose ink from the distribution under the text, not the brightest pixel
-// anywhere in a full-width band. Only the nearby patch needs peak protection.
+// The visible crop sets one wash for the whole image. Individual fields
+// contribute only to the choice of light or dark foreground.
 class _FaceDistribution {
   final _histogram = List<int>.filled(64, 0);
   int _count = 0;
@@ -170,8 +158,8 @@ _FaceFeatures _measureFaceViewport(
   final overall = _FaceDistribution();
   final title = _FaceDistribution();
   final body = _FaceDistribution();
-  final patches = <_FacePatch>[];
-  void sampleRect(Rect rect, _FaceDistribution group, {bool protect = true}) {
+  void sampleRect(Rect? rect, _FaceDistribution group) {
+    if (rect == null) return;
     final x0 = ((rect.left - image.left) * sx).floor().clamp(
       0,
       sample.width - 1,
@@ -188,54 +176,26 @@ _FaceFeatures _measureFaceViewport(
       y0 + 1,
       sample.height,
     );
-    var low = 1.0, high = 0.0;
     for (var y = y0; y < y1; y++) {
       for (var x = x0; x < x1; x++) {
-        final i = y * sample.width + x;
-        group.add(sample.luminance[i]);
-        if (protect) {
-          low = math.min(low, sample.luma[i]);
-          high = math.max(high, sample.luminance[i]);
-        }
-      }
-    }
-    if (protect) {
-      patches.add((
-        rect: rect,
-        darkest: low,
-        brightest: high,
-        title: group == title,
-      ));
-    }
-  }
-
-  sampleRect(Offset.zero & v.size, overall, protect: false);
-  void field(Rect? bounds, _FaceDistribution group) {
-    if (bounds == null) return;
-    for (double x = bounds.left; x < bounds.right; x += 12) {
-      for (double y = bounds.top; y < bounds.bottom; y += 12) {
-        sampleRect(
-          Rect.fromLTRB(
-            x,
-            y,
-            math.min(bounds.right, x + 12),
-            math.min(bounds.bottom, y + 12),
-          ),
-          group,
-        );
+        group.add(sample.luminance[y * sample.width + x]);
       }
     }
   }
 
-  field(v.title, title);
-  field(v.amount, body);
-  field(v.number, body);
-  field(v.date, body);
-  // Protect the dots, not the surrounding touch target.
+  sampleRect(Offset.zero & v.size, overall);
+  sampleRect(v.title, title);
+  sampleRect(v.amount, body);
+  sampleRect(v.number, body);
+  sampleRect(v.date, body);
+  // Sample the dots without the surrounding touch target.
   if (v.handle case final handle?) {
-    field(Rect.fromCenter(center: handle.center, width: 20, height: 24), body);
+    sampleRect(
+      Rect.fromCenter(center: handle.center, width: 20, height: 24),
+      body,
+    );
   }
-  field(v.badge, body);
+  sampleRect(v.badge, body);
   return (
     overall: overall.brightness,
     title: title.brightness,
@@ -244,9 +204,7 @@ _FaceFeatures _measureFaceViewport(
         !v.wallet &&
         v.amount != null &&
         v.title != null &&
-        // Allow the two inks only when neither halo reaches the other text.
         v.amount!.top - v.title!.bottom >= 48,
-    patches: patches,
   );
 }
 
@@ -279,7 +237,8 @@ class _FaceAnalysisCache {
   static final _images = <(int, _FaceImageKey), _FaceAnalysisCache>{};
 
   /// The immutable buffer's identity, shared with the remount memory below.
-  static Object identityOf(Uint8List bytes) => _imageIds[bytes] ??= _FaceImageKey();
+  static Object identityOf(Uint8List bytes) =>
+      _imageIds[bytes] ??= _FaceImageKey();
 
   static _FaceAnalysisCache forImage(Uint8List bytes) {
     final id = _imageIds[bytes] ??= _FaceImageKey();
@@ -339,13 +298,11 @@ class _FaceAnalysisCache {
   }
 }
 
-/// The last protection resolved for an unchanged image and crop. A face that
-/// remounts (page refresh, tab return) paints the same mask on its first frame
-/// instead of showing bare artwork until the post-frame measure returns.
+/// Reuse the last colours on the first frame after remounting the same crop.
+/// Only brightness statistics are retained, never the image or widget keys.
 class _FaceInkMemory {
   static const _limit = 8;
-  static final _entries =
-      <Object, ({_FaceViewport viewport, _FaceFeatures? features})>{};
+  static final _entries = <Object, _FaceFeatures>{};
 
   static Object key(Uint8List bytes, GalleryFaceCrop crop, bool wallet) => (
     _FaceAnalysisCache.identityOf(bytes),
@@ -355,161 +312,25 @@ class _FaceInkMemory {
     crop.offsetY,
   );
 
-  static ({_FaceViewport viewport, _FaceFeatures? features})? read(Object key) {
+  static _FaceFeatures? read(Object key) {
     final value = _entries.remove(key);
     if (value != null) _entries[key] = value;
     return value;
   }
 
-  static void write(
-    Object key,
-    _FaceViewport viewport,
-    _FaceFeatures? features,
-  ) {
+  static void write(Object key, _FaceFeatures? features) {
     _entries.remove(key);
-    _entries[key] = (viewport: viewport, features: features);
+    if (features == null) return;
+    _entries[key] = features;
     if (_entries.length > _limit) _entries.remove(_entries.keys.first);
   }
 }
 
-// Signed mesh: white behind dark ink, black behind light ink. A six-dp
-// lattice gives a smooth 2-D falloff without a blur layer or additive halos.
-class _FaceMask {
-  _FaceMask(this.global, this.size, this.columns, this.rows, this.alpha);
-  final double global;
-  final Size size;
-  final int columns, rows;
-  final Float32List alpha;
-
-  static _FaceMask resolve(
-    double global,
-    Size size,
-    List<_FacePatch> patches,
-    bool darkTitle,
-    bool darkBody,
-  ) {
-    final columns = (size.width / 6).ceil().clamp(1, 160);
-    final rows = (size.height / 6).ceil().clamp(1, 160);
-    final values = Float32List((columns + 1) * (rows + 1));
-    final dx = size.width / columns, dy = size.height / rows;
-    final whiteLimit =
-        (GalleryCardFace.imageSecondaryForeground.computeLuminance() + .05) /
-            4.5 -
-        .05;
-    final blackLimit = _faceSrgbChannel(
-      (GalleryCardFace.imageDarkSecondary.computeLuminance() + .05) * 4.5 - .05,
-    );
-    for (final patch in patches) {
-      final dark = patch.title ? darkTitle : darkBody;
-      final low = patch.darkest * (1 - global);
-      final needed = dark
-          ? (low >= blackLimit ? 0.0 : (blackLimit - low) / (1 - low))
-          : (patch.brightest <= whiteLimit
-                ? 0.0
-                : 1 -
-                      _faceSrgbChannel(whiteLimit / patch.brightest) /
-                          (1 - global));
-      if (needed <= 0) continue;
-      final amount = (needed + 1 / 255).clamp(0.0, 1.0);
-      // All four vertices around a text pixel must provide its minimum.
-      final rect = patch.rect.inflate(math.max(dx, dy));
-      const feather = 34.0;
-      final left = math.max(0, ((rect.left - feather) / dx).floor());
-      final right = math.min(columns, ((rect.right + feather) / dx).ceil());
-      final top = math.max(0, ((rect.top - feather) / dy).floor());
-      final bottom = math.min(rows, ((rect.bottom + feather) / dy).ceil());
-      for (var y = top; y <= bottom; y++) {
-        final vy = math.max(
-          0.0,
-          math.max(rect.top - y * dy, y * dy - rect.bottom),
-        );
-        for (var x = left; x <= right; x++) {
-          final vx = math.max(
-            0.0,
-            math.max(rect.left - x * dx, x * dx - rect.right),
-          );
-          final distance = math.sqrt(vx * vx + vy * vy) / feather;
-          if (distance >= 1) continue;
-          final a = amount * (1 - distance * distance * (3 - 2 * distance));
-          final index = y * (columns + 1) + x;
-          if (a > values[index].abs()) values[index] = dark ? a : -a;
-        }
-      }
-    }
-    return _FaceMask(global, size, columns, rows, values);
-  }
-}
-
-class _FaceMaskTween extends Tween<_FaceMask> {
-  _FaceMaskTween({required super.end});
-  @override
-  _FaceMask lerp(double t) {
-    final a = begin!, b = end!;
-    if (a.size != b.size) return b;
-    final values = Float32List(b.alpha.length);
-    for (var i = 0; i < values.length; i++) {
-      values[i] = lerpDouble(a.alpha[i], b.alpha[i], t)!;
-    }
-    return _FaceMask(
-      lerpDouble(a.global, b.global, t)!,
-      b.size,
-      b.columns,
-      b.rows,
-      values,
-    );
-  }
-}
-
-class _FaceProtectionPainter extends CustomPainter {
-  _FaceProtectionPainter(this.mask);
-  final _FaceMask mask;
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (!mask.alpha.any((a) => a != 0)) return;
-    // Keep the per-frame buffers flat: no Offset/Color/List per vertex.
-    final stride = mask.columns + 1;
-    final points = Float32List(mask.alpha.length * 2);
-    final colors = Int32List(mask.alpha.length);
-    // The 160 x 160 grid cap also keeps every index within 16 bits.
-    final indices = Uint16List(mask.columns * mask.rows * 6);
-    var index = 0;
-    for (var y = 0; y <= mask.rows; y++) {
-      for (var x = 0; x <= mask.columns; x++) {
-        final i = y * stride + x;
-        points[2 * i] = x * size.width / mask.columns;
-        points[2 * i + 1] = y * size.height / mask.rows;
-        final a = mask.alpha[i];
-        colors[i] = ((a.abs() * 255).round() << 24) | (a > 0 ? 0xffffff : 0);
-        if (x < mask.columns && y < mask.rows) {
-          indices[index++] = i;
-          indices[index++] = i + 1;
-          indices[index++] = i + stride;
-          indices[index++] = i + stride;
-          indices[index++] = i + 1;
-          indices[index++] = i + stride + 1;
-        }
-      }
-    }
-    final mesh = ui.Vertices.raw(
-      ui.VertexMode.triangles,
-      points,
-      colors: colors,
-      indices: indices,
-    );
-    canvas.drawVertices(mesh, BlendMode.dst, Paint());
-    mesh.dispose();
-  }
-
-  @override
-  bool shouldRepaint(_FaceProtectionPainter oldDelegate) =>
-      oldDelegate.mask != mask;
-}
-
 class _FaceInk {
-  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.mask);
+  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.overlayAlpha);
   final Map<_FaceField, GlobalKey> keys;
   final bool darkTitle, darkBody;
-  final _FaceMask? mask;
+  final double overlayAlpha;
   Color get title => darkTitle
       ? GalleryCardFace.imageDarkForeground
       : GalleryCardFace.imageForeground;
@@ -521,22 +342,17 @@ class _FaceInk {
       : GalleryCardFace.imageSecondaryForeground;
 
   Widget scrim(BuildContext context) {
-    Widget layer(_FaceMask? value) => ColoredBox(
+    Widget layer(double alpha) => ColoredBox(
       key: const ValueKey('face-image-scrim'),
-      color: Colors.black.withValues(alpha: value?.global ?? 0),
-      child: value == null
-          ? null
-          : CustomPaint(painter: _FaceProtectionPainter(value)),
+      color: Colors.black.withValues(alpha: alpha),
     );
     final duration = GalleryMotion.duration(context, GalleryMotion.cardScrim);
-    if (mask == null || duration == Duration.zero) return layer(mask);
-    // A polarity change must replace ink and protection atomically rather
-    // than animating through grey-on-grey text.
-    return TweenAnimationBuilder<_FaceMask>(
+    if (duration == Duration.zero) return layer(overlayAlpha);
+    return TweenAnimationBuilder<double>(
       key: ValueKey((darkTitle, darkBody)),
       duration: duration,
       curve: GalleryMotion.cardScrimCurve,
-      tween: _FaceMaskTween(end: mask!),
+      tween: Tween<double>(end: overlayAlpha),
       builder: (context, value, _) => layer(value),
     );
   }
@@ -602,8 +418,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
   _FaceFeatures? _features;
   _FaceInk? _ink;
   GalleryCardImageStyle? _style;
-  Object? _memoryKey;
-  ({_FaceViewport viewport, _FaceFeatures? features})? _remembered;
+  late Object _memoryKey;
 
   @override
   void initState() {
@@ -613,7 +428,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
 
   void _seedMemory() {
     _memoryKey = _FaceInkMemory.key(widget.bytes, widget.crop, widget.wallet);
-    _remembered = _FaceInkMemory.read(_memoryKey!);
+    _features = _FaceInkMemory.read(_memoryKey);
   }
 
   @override
@@ -623,7 +438,6 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
         oldWidget.crop != widget.crop ||
         oldWidget.wallet != widget.wallet) {
       _debounce?.cancel();
-      _features = null;
       _viewport = null;
       _ink = null;
       _seedMemory();
@@ -672,9 +486,6 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       );
       if (viewport == _viewport) return;
       _viewport = viewport;
-      // Remember the geometry immediately; a remount can protect its very
-      // first frame while the sample is still resolving.
-      _remember(viewport, _features);
       _debounce?.cancel();
       final bytes = widget.bytes;
       final cache = _FaceAnalysisCache.forImage(bytes);
@@ -684,7 +495,8 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
             viewport != _viewport) {
           return;
         }
-        _remember(viewport, features);
+        _FaceInkMemory.write(_memoryKey, features);
+        if (_features == features) return;
         setState(() {
           _features = features;
           _ink = null;
@@ -692,14 +504,8 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       }
 
       if (cache.hasResult(viewport)) {
-        final cached = cache.result(viewport);
-        _remember(viewport, cached);
-        apply(cached);
+        apply(cache.result(viewport));
         return;
-      }
-      // Hold the last valid contrast while a crop gesture is in progress.
-      if (_ink?.mask == null) {
-        setState(() => _ink = null);
       }
       _debounce = Timer(GalleryMotion.instant, () async {
         // The LRU may have rotated while this viewport was debouncing.
@@ -710,20 +516,8 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
     });
   }
 
-  void _remember(_FaceViewport viewport, _FaceFeatures? features) {
-    final key = _memoryKey;
-    if (key == null) return;
-    _remembered = (viewport: viewport, features: features);
-    _FaceInkMemory.write(key, viewport, features);
-  }
-
   _FaceInk _resolve(GalleryCardImageStyle style) {
-    // Before the post-frame measure runs, reuse the mask resolved for the same
-    // image and crop so a remount never paints bare artwork first.
-    final reused = _viewport == null ? _remembered : null;
-    final v = _viewport ?? reused?.viewport;
-    if (v == null) return _FaceInk(_keys, false, false, null);
-    final f = _viewport == null ? reused?.features : _features;
+    final f = _features;
     final global =
         style.overlayAlpha + style.range * ((f?.overall ?? .5) * 2 - 1);
     final top = (f?.title ?? 0) * (1 - global),
@@ -748,32 +542,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
     final common = preferDark(.35 * top + .65 * bottom);
     final darkTitle = split ? preferDark(top) : common,
         darkBody = split ? preferDark(bottom) : common;
-    // Until the sample arrives (or decoding fails), protect only the fields.
-    final patches =
-        f?.patches ??
-        [
-          for (final rect in [
-            v.title,
-            v.amount,
-            v.number,
-            v.date,
-            v.handle,
-            v.badge,
-          ])
-            if (rect != null)
-              (
-                rect: rect,
-                darkest: 0.0,
-                brightest: 1.0,
-                title: rect == v.title,
-              ),
-        ];
-    return _FaceInk(
-      _keys,
-      darkTitle,
-      darkBody,
-      _FaceMask.resolve(global, v.size, patches, darkTitle, darkBody),
-    );
+    return _FaceInk(_keys, darkTitle, darkBody, global);
   }
 
   @override

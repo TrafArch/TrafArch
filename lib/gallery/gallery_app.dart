@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
-import 'dart:typed_data' show Uint16List;
-import 'dart:ui' as ui show FrameInfo, VertexMode, Vertices;
 import 'dart:math' as math;
+import 'dart:ui' as ui show FrameInfo;
 import 'dart:ui'
     show
         ImageDescriptor,

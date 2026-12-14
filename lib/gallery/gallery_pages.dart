@@ -1128,8 +1128,10 @@ extension _GalleryPages on _GalleryViewState {
                             child: _departingWalletCard(departure),
                           );
                         }
-                        return _WalletCardPreview(
-                          key: ValueKey(card.id),
+                        // Move the loaded preview into the drag overlay and
+                        // back without restarting the async wallet lookup.
+                        final preview = _WalletCardPreview(
+                          key: GlobalObjectKey<_WalletCardPreviewState>(card),
                           card: card,
                           builder: (card, ready) {
                             _restorePageFace(card, GalleryPage.cards);
@@ -1172,6 +1174,10 @@ extension _GalleryPages on _GalleryViewState {
                               ),
                             );
                           },
+                        );
+                        return KeyedSubtree(
+                          key: ValueKey(card.id),
+                          child: preview,
                         );
                       },
                     ),

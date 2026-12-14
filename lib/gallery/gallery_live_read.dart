@@ -1787,8 +1787,21 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     final input = (live.app, card, live.app.includeShanghaiOverdraft);
     if (_input != input) {
       _input = input;
-      _placeholder = GalleryCard.preview(card);
-      _future = _load(live.app, card.id);
+      final placeholder = GalleryCard.preview(card);
+      _placeholder = placeholder;
+      _future = _load(live.app, card.id).then((header) {
+        // The face can arrive before the balance and brands. Keep it on
+        // the very first header frame, including inside the drag overlay.
+        if (header != null && placeholder.image != null) {
+          header
+            ..face = placeholder.face
+            ..image = placeholder.image
+            ..imageSize = placeholder.imageSize
+            ..listCrop = placeholder.listCrop
+            ..detailCrop = placeholder.detailCrop;
+        }
+        return header;
+      });
     }
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
