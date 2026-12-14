@@ -1,4 +1,4 @@
-"""Export the two published reference packages as searchable CNB Markdown."""
+"""Export public reference tables and bundled artwork as searchable CNB Markdown."""
 
 import argparse
 import hashlib
@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 import sys
+from collections import Counter, defaultdict
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
@@ -135,6 +136,193 @@ def cu_terminal_documents(db):
                 page += 1
 
 
+def artwork_link(path):
+    # Hash the normalized SVG text so redraws with unchanged filenames are indexed
+    # and a CRLF checkout on Windows produces the same documents as Linux.
+    digest = hashlib.sha256(path.read_text("utf-8").encode("utf-8")).hexdigest()[:12]
+    return f"[{path.name}](../../../{path.relative_to(ROOT).as_posix()}) `{digest}`"
+
+
+def metro_document():
+    dart = ROOT / "lib/features/trips/journey_transport_icon.dart"
+    source = dart.read_text("utf-8")
+    mapping = re.search(r"const _metroLogos = <String, String>\{(.*?)\};", source, re.S)
+    if not mapping:
+        raise ValueError(f"Missing city logo mapping in {dart}")
+    logos = re.findall(r"'([^']+)':\s*'([a-z0-9_]+)'", mapping[1])
+    folder = ROOT / "assets/metro"
+    if not logos or {f"metro_logo_{slug}.svg" for _, slug in logos} != {p.name for p in folder.glob("*.svg")}:
+        raise ValueError("City logo files and JourneyTransportIcon disagree")
+    return table_document("城市轨道交通标志",
+                          "按已识别的乘车城市选取。跨城、城市不明或缺失时使用通用图标。"
+                          "[城市映射](../../../lib/features/trips/journey_transport_icon.dart) · "
+                          "[线路图标与品牌来源](../../LINE_ASSETS.md)",
+                          ["城市", "城市标志与内容摘要"],
+                          ((city, artwork_link(folder / f"metro_logo_{slug}.svg")) for city, slug in logos))
+
+
+def line_order(label):
+    """Sort embedded numbers naturally without changing e.g. S2/宁马线 or 01."""
+    parts = re.split(r"(\d+)", label or "")
+    return (not label, [int(p) if p.isdecimal() else p for p in parts], label or "")
+
+
+def station_notes(db, table_sql, code, name, path):
+    # Some station codes have "medium" confidence even when their provenance
+    # says they were inferred. Keep that distinction near the line summary.
+    sections = {
+        "3910": [
+            ("6号线", "39100646", "39100651", "万寿之后为东调段。滨海中央商务区、十八孔闸是补录依据，另三站按站序推算。"),
+        ],
+        "3930": [
+            ("4号线", "39300401", "39300412", "洪坑是补录依据，其余站码按站序推算。"),
+            ("6号线", "39300601", "39300623", "以官任为依据按站序推算。"),
+        ],
+    }
+    text = ""
+    for line, first, last, note in sections.get(code, []):
+        rows = db.execute(f"""SELECT station_name, source_key FROM {table_sql}
+                              WHERE line_name = ? AND source_key BETWEEN ? AND ?
+                              ORDER BY source_key, station_id""", (line, first, last)).fetchall()
+        # These three documented additions use contiguous decimal sequences.
+        # A changed range needs a fresh check of the accompanying explanation.
+        if [raw for _, raw in rows] != [str(n) for n in range(int(first), int(last) + 1)]:
+            raise ValueError(f"Review the station notes for TU {code} {line}")
+        stations = "、".join(f"{cell(station)} `{cell(raw)}`" for station, raw in rows)
+        text += (f"\n## TU {name} {code} {line}补录依据\n\n{note}\n\n"
+                 f"[{cell(rows[0][0])}至{cell(rows[-1][0])}原始记录](../{path}) · "
+                 f"[站码来源说明](../../LINE_ASSETS.md#补录站码的依据)\n\n{stations}\n")
+    return text
+
+
+def line_documents(files, index, regions, notes):
+    folder = ROOT / "assets/Line_Icon"
+    icons = json.loads((folder / "icons.json").read_bytes())
+    palette = json.loads((ROOT / "third_party/railmapgen_palette/tu_colors.json").read_bytes())
+    pubspec = (ROOT / "pubspec.yaml").read_text("utf-8")
+    cities = defaultdict(list)
+    names = {}
+    for protocol, name, code, path, rows in regions:
+        # The app only translates CU codes for display. Keep raw CU and TU rows separate.
+        key = code if protocol == "TU" else palette["cuToTu"].get(code, f"cu-{code}")
+        names.setdefault(key, name)
+        cities[key].append((f"{protocol} {name} {code}", path, rows))
+
+    files["lines/metro.md"] = metro_document()
+    all_files = set(folder.rglob("*.svg"))
+    dark_files = {p for p in all_files if p.name.endswith("_black.svg")}
+    index.extend([
+        "", "## 线路与图标", "",
+        "[城市地铁标志](lines/metro.md) · [重绘记录、官方标识来源与检索示例](../LINE_ASSETS.md)",
+        "", f"已收录 {len(icons)} 个城市的线路图标，共 {len(all_files - dark_files)} 个常规 SVG 和 "
+        f"{len(dark_files)} 个深色 SVG。跨城共用时只计一次。"
+        f"另有 {len(list((ROOT / 'assets/metro').glob('*.svg')))} 个城市地铁标志。",
+        "", "按城市查看两库原线路名和记录数，再查 SVG、别名、跨城共用、深色版及已映射的色号。"
+        "图标、颜色和文件名都不能证明卡内编码、站点覆盖或线路开通。摘要为 SVG 文本换行统一为 LF 后的 SHA256 前 12 位。",
+        "", "| 线路资料 | 参考库地区 | 本地线路 SVG | 跨城共用 | 深色版（含共用） |",
+        "|---|---|---|---|---|",
+    ])
+    referenced = set()
+    for key in sorted(cities.keys() | icons.keys()):
+        city = icons.get(key, {})
+        own = city.get("icons", {})
+        shared = city.get("sharedIcons", {})
+        colors = palette["cities"].get(key, {}).get("colors", {})
+        if city and f"- assets/Line_Icon/{key}/" not in pubspec:
+            raise ValueError(f"Missing Flutter asset directory for {key}")
+        sources = cities[key]
+        label = city.get("name") or names[key]
+        aliases = defaultdict(list)
+        for alias, line in city.get("aliases", {}).items():
+            aliases[line].append(alias)
+        links = " · ".join(f"[{area} 原码与站点](../{path})" for area, path, _ in sources)
+        rows = ((area, *row) for area, _, records in sources
+                for row in sorted(records, key=lambda r: line_order(r[0])))
+        page = table_document(
+            f"{label}线路与图标 {key}", links + " · [识别规则与来源](../../LINE_ASSETS.md)\n\n"
+            "下表按原线路名和交通类型统计城市表记录，含别名、兼容副本及占位。记录数不能当作实际车站数。",
+            ["归属", "库内线路名", "交通类型", "记录数", "来源字段"], rows,
+        )
+        page += notes.get(key, "")
+        page += f"\n## {label}线路图标与配色 {key}\n\n"
+        dark_count = 0
+        display = own.keys() | shared.keys() | aliases.keys() | city.get("colors", {}).keys() | colors.keys()
+        if display:
+            page += ("下表使用展示键。SVG 优先，色号仅列明确映射。— 表示该列未登记。"
+                     "仅有素材的线路也会列出。\n\n"
+                     "| 城市 | 展示键 | 别名 | 素材归属 | 常规 SVG | 深色 SVG | 配置色号 | RMG 色号 |\n"
+                     "|---|---|---|---|---|---|---|---|\n")
+        else:
+            page += "该城市暂未登记线路图标或配色。站点和线路资料见上表。\n"
+        for line in sorted(display, key=line_order):
+            owner, original = (key, line) if line in own else shared.get(line, (key, line))
+            normal = dark = origin = "—"
+            if line in own or line in shared:
+                filename, _, _ = icons[owner]["icons"][original]
+                path = folder / owner / filename
+                normal = artwork_link(path)
+                referenced.add(path)
+                origin = "本城" if owner == key else f"共用 {icons[owner]['name']} {owner} {original}"
+                black = path.with_name(f"{path.stem}_black.svg")
+                if black.is_file():
+                    dark_count += 1
+                    dark = artwork_link(black)
+                    referenced.add(black)
+            fields = [f"{label} {key}", line, "、".join(aliases[line]) or "—", origin, normal, dark,
+                      city.get("colors", {}).get(line, "—"), colors.get(line, "—")]
+            page += "| " + " | ".join(map(cell, fields)) + " |\n"
+        relative = f"lines/{key}.md"
+        files[relative] = page
+        areas = "、".join(area for area, _, _ in sources) or "—"
+        index.append(f"| [{label}]({relative}) | {areas} | {len(own)} | {len(shared)} | {dark_count} |")
+    extra = all_files - referenced
+    if extra:
+        raise ValueError(f"Unindexed line SVGs: {sorted(extra)}")
+
+
+def bus_documents(files, index, cu_history):
+    path = ASSETS / "TrafArch_Bus_TU.sqlite"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        # Keep CU's richer conditions and avoid embedding the same 13k mappings twice.
+        history = Counter(db.execute(
+            """SELECT field_id, entry_index, lookup_code, route_name, carrier_code, lookup_before_ms
+               FROM bus_entries WHERE code_system='深圳终端' AND effective=1"""
+        ))
+        if history != cu_history:
+            raise ValueError("Shenzhen bus sources diverged. Review before sharing the CU history index.")
+        index.extend([
+            "", "## 独立公交资料", "",
+            f"`{path.name}` 的 SHA256 为 `{digest}`。资料来自独立的 Trip Reader 简体中文公交库，"
+            "以下文件供查询 [standalone/bus_tu](../../standalone/bus_tu/bus_tu.dart) 使用。"
+            "该库未列入应用的 Flutter 资产，不代表正式入口已接入。",
+            "", f"深圳 {sum(history.values())} 条历史终端映射逐条核对后复用上方 CU 5180 的 bus_routes 分页。"
+            "查询其他公交资料时以各行的编码体系、来源字段和适用条件为准，不能从分表名推断协议。", "",
+            "| 城市 | TU 分表码 | 原表记录数 | 本页记录数 |", "|---|---|---|---|",
+        ])
+        for code, name, count in db.execute(
+                "SELECT tu_city_code, city_name, entry_count FROM regions ORDER BY tu_city_code"):
+            if not re.fullmatch(r"[0-9]{4}", code):
+                raise ValueError(f"Unexpected bus city code {code}")
+            rows = list(db.execute(
+                """SELECT city, code_system, mode, record_type, lookup_code, route_name, stop_name,
+                          operator_name, area_label, vehicle_label, network_label, service_name,
+                          carrier_code, classification_key, lookup_before_ms, effective, field_id, entry_index
+                   FROM bus_entries WHERE tu_city_code=? AND NOT (code_system='深圳终端' AND effective=1)
+                   ORDER BY field_id, entry_index""", (code,)))
+            if len(rows) + (sum(history.values()) if code == "5840" else 0) != count:
+                raise ValueError(f"Unexpected standalone bus count for {code}")
+            relative = f"bus/{code}.md"
+            files[relative] = table_document(
+                f"独立公交资料 {name} {code}",
+                f"来自 `{path.name}` 的 `TU_{code}`。以编码体系为准。匹配占位或运营单位不能当作线路或站点。"
+                "仅供独立查询，参见[公交资料范围](../README.md#独立公交资料)。",
+                ["城市", "编码体系", "方式", "记录类型", "原查询码", "线路", "站点", "运营单位", "区域",
+                 "车辆", "网络", "服务", "carrier", "分类键", "截止毫秒（不含）", "有效标记", "来源字段", "来源序号"],
+                rows)
+            index.append(f"| [{name}]({relative}) | {code} | {count} | {len(rows)} |")
+
+
 def technology_notes():
     def version(path, pattern):
         match = re.search(pattern, (ROOT / path).read_text("utf-8"), flags=re.MULTILINE)
@@ -186,9 +374,12 @@ def technology_notes():
 def make_documents():
     manifest = json.loads((ASSETS / "reference_manifest.json").read_bytes())
     files = {}
+    regions = []
+    notes = {}
     index = [
         "# transit 交通卡资料目录", "", GENERATED, "",
-        "本目录供 CNB 知识库检索。来源为 TrafArch 随应用发布的两份公开参考库。"
+        "[TU 原码](#tu-参考库) · [CU 原码](#cu-参考库) · [线路与图标](#线路与图标) · [独立公交资料](#独立公交资料)", "",
+        "本目录供 CNB 知识库检索。TU 和 CU 对应 TrafArch 随应用发布的两份公开参考库。"
         "城市表收录库内的站点、线路和部分运营商或终端兼容记录；地理覆盖以各包的实际记录为准。",
         "", "## 如何判断命中", "",
         "- 先分清 TU（交通联合）与 CU（城市一卡通），再用地区码和原始字段缩小范围。"
@@ -226,6 +417,11 @@ def make_documents():
         index.extend(["", f"## {protocol} 参考库", "", f"来源 `{filename}`，SHA256 为 `{digest}`。", ""])
         directory = protocol.lower()
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            if protocol == "CU":
+                cu_history = Counter(db.execute(
+                    """SELECT source_field, source_entry_index, terminal_suffix, route_number,
+                              required_transaction_type, valid_before_unix_ms
+                       FROM bus_routes WHERE region_code='5180'"""))
             for table, body in dictionary_documents(db, protocol):
                 relative = f"{directory}/{table}.md"
                 files[relative] = body
@@ -238,6 +434,15 @@ def make_documents():
                 files[relative] = city_document(db, protocol, name, code, table)
                 count = package["tables"][table]
                 index.append(f"| [{cell(name)}]({relative}) | {cell(code)} | `{table}` | {count} |")
+                table_sql = '"' + table.replace('"', '""') + '"'
+                if protocol == "TU":
+                    notes[code] = station_notes(db, table_sql, code, name, relative)
+                rows = db.execute(f"""SELECT line_name, transport_type, count(*), group_concat(DISTINCT source_field)
+                                      FROM (SELECT * FROM {table_sql} ORDER BY source_field, station_id)
+                                      GROUP BY line_name, transport_type ORDER BY line_name, transport_type""").fetchall()
+                regions.append((protocol, name, code, relative, rows))
+    line_documents(files, index, regions, notes)
+    bus_documents(files, index, cu_history)
     files["README.md"] = "\n".join(index) + "\n"
     return files
 
@@ -267,7 +472,7 @@ def synchronize(check):
             path.write_bytes(expected[name].encode("utf-8"))
         for path in extra:
             path.unlink()
-    print(f"{len(expected)} transit knowledge documents verified against TU and CU.")
+    print(f"{len(expected)} transit knowledge documents verified against TU, CU, bus data and artwork.")
     return 0
 
 

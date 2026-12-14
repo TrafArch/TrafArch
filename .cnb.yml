@@ -1,10 +1,10 @@
 "**":
   web_trigger_apk:
     - name: 构建 Android 安装包
-      runner:
+      runner: &androidRunner
         tags: cnb:arch:amd64
         cpus: 64
-      docker:
+      docker: &androidDocker
         build: .cnb/android.Dockerfile
         volumes:
           - /root/.gradle/wrapper/dists:copy-on-write
@@ -12,7 +12,8 @@
       env:
         GRADLE_USER_HOME: /root/.gradle
       stages:
-        - name: 准备 Flutter 和 Android 工具链
+        - &prepareAndroid
+          name: 准备 Flutter 和 Android 工具链
           timeout: 1h
           script: |
             set -eu
@@ -21,20 +22,22 @@
             flutter --version
             "$ANDROID_HOME/build-tools/37.0.0/aapt" version
             flutter pub get --enforce-lockfile
-        - name: 分配 Android 版本码
+        - &reserveVersion
+          name: 分配 Android 版本码
           lock:
             key: trafarch-android-version-code
             wait: true
             expires: 300
             timeout: 600
           script: python3 .cnb/reserve_version.py
-        - name: 签名并核验 APK
+        - &signApk
+          name: 签名并核验 APK
           timeout: 2h
           imports:
             - https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml
           script: bash .cnb/build_apk.sh "$APK_MODE"
         - name: 上传 APK 和 SHA256 校验清单
-          image: cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
+          image: &attachments cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
           settings:
             commit: ${CNB_COMMIT}
             attachments:
@@ -43,13 +46,88 @@
 
 main:
   push:
+    # The existing GitHub mirror pushes refs/heads/main. Do not publish on tag_push.
+    - name: 发布 Android 通用安装包
+      runner: *androidRunner
+      docker: *androidDocker
+      env:
+        GRADLE_USER_HOME: /root/.gradle
+        APK_MODE: universal
+      lock:
+        key: trafarch-main-release
+        wait: true
+        expires: 14400
+        timeout: 14400
+      stages:
+        - *prepareAndroid
+        - *reserveVersion
+        - *signApk
+        - name: 核对安装包摘要并生成发布说明
+          script: python3 .cnb/prepare_release.py
+          exports:
+            tag: RELEASE_TAG
+            title: RELEASE_TITLE
+            apk: RELEASE_APK
+            sums: RELEASE_SUMS
+        - name: 防止重用已有标签
+          script: |
+            set -eu
+            existing=$(git ls-remote --refs https://cnb.cool/TrafArch/TrafArch.git "refs/tags/$RELEASE_TAG")
+            test -z "$existing"
+        - name: 创建待上传附件的预发布
+          type: git:release
+          options:
+            tag: ${RELEASE_TAG}
+            title: ${RELEASE_TITLE}
+            description: 安装包上传中，请等待发布完成后再下载。
+            preRelease: true
+            latest: false
+        - name: 上传通用安装包和 SHA256 清单至 Release
+          image: *attachments
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
+              - ${RELEASE_APK}
+              - ${RELEASE_SUMS}
+        - name: 检查本次提交是否仍为 main 最新提交
+          script: |
+            set -eu
+            head=$(git ls-remote --exit-code https://cnb.cool/TrafArch/TrafArch.git refs/heads/main)
+            if [ "$(printf '%s' "$head" | cut -f1)" = "$CNB_COMMIT" ]; then
+              printf true
+            else
+              printf false
+            fi
+          exports:
+            stdout: RELEASE_LATEST
+        - name: 发布当前主分支版本并更新 Latest
+          if: '[ "$RELEASE_LATEST" = "true" ]'
+          type: git:release
+          options: &finalRelease
+            tag: ${RELEASE_TAG}
+            title: ${RELEASE_TITLE}
+            overlying: true
+            descriptionFromFile: build/cnb-release.md
+            preRelease: false
+            latest: true
+        - name: 发布较早提交的版本并保留现有 Latest
+          if: '[ "$RELEASE_LATEST" != "true" ]'
+          type: git:release
+          options:
+            <<: *finalRelease
+            latest: false
+
     - name: 更新 transit 知识库
       docker:
         image: python:3.12-slim
+      lock:
+        key: trafarch-transit-knowledge
+        wait: true
       stages:
-        - name: 核对 TU 和 CU 知识库资料
+        - name: 核对原码、公交资料、线路和图标
           script: python3 -X utf8 .cnb/transit_knowledge.py --check
         - name: 索引交通卡资料和项目技术文档
+          skipIfModify: true
           type: knowledge:update
           options:
             issueSyncEnabled: false
@@ -57,6 +135,13 @@ main:
               - docs/transit-data/README.md
               - docs/transit-data/tu/*.md
               - docs/transit-data/cu/*.md
+              - docs/transit-data/lines/*.md
+              - docs/transit-data/bus/*.md
+              - docs/LINE_ASSETS.md
+              - assets/gallery/BRAND_SOURCES.md
+              - third_party/railmapgen_palette/README.md
+              - docs/CNB.md
+              - SUPPORTEDCARDS.md
               - README.md
               - docs/ARCHITECTURE.md
               - docs/NATIVE_SESSION_CONTRACT.md

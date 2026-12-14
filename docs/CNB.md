@@ -1,101 +1,100 @@
-# 在 CNB 构建 TrafArch 和使用 transit
+# 在 CNB 下载、发布 TrafArch 和维护 transit
 
-## 构建与下载
+[最新发布页](https://cnb.cool/TrafArch/TrafArch/-/releases/latest) · [全部版本](https://cnb.cool/TrafArch/TrafArch/-/releases) · [下载二维码原图](../.github/assets/cnb-release-qr.png) · [流水线配置](../.cnb.yml)
 
-1. 将本次提交推到 GitHub，等仓库已有的「Sync to CNB」工作流完成；直接推到 CNB 的分支也可以。GitHub 镜像同步使用已有的 `CNB_GIT_TOKEN`。
-2. 在 CNB 打开要打包的**分支详情页**，展开自定义按钮，进入「Android 安装包」。两个按钮共用现有开发者签名。
-3. 点击「构建分架构 APK」获得 `armeabi-v7a`、`arm64-v8a`、`x86_64` 三个可独立安装的 APK。点击「构建 Universal APK」获得一份同时包含这三种 ABI 的 APK。两种模式均为 Release，使用正式入口 `lib/main.dart`。
-4. 打开本次构建对应的 **Commit → 附件**。安装包名称含版本名、实际版本码和架构，可用同页的 `SHA256SUMS-<版本码>-<模式>.txt` 核对下载。Windows 可以执行 `Get-FileHash -Algorithm SHA256 -LiteralPath '.\下载的文件.apk'`。
+## 现场安装
 
-按钮对应手动事件。普通 push 只在 `main` 更新知识库。按钮触发权限及提交附件的规则见 [CNB 手动触发文档](https://docs.cnb.cool/zh/build/web-trigger.html) 与 [CNB 附件插件](https://cnb.cool/cnb/plugins/cnbcool/attachments)。
+用手机浏览器打开最新发布页，在附件里选以 `-universal.apk` 结尾的文件。通用 APK 同时支持 `armeabi-v7a`、`arm64-v8a` 和 `x86_64` 三种架构，适用于 Android 8.0 及以上版本。只需安装一个 APK。读取实体卡需要 NFC。
 
-两个 APK 按钮共用仓库中的 Android 构建环境。CNB 首次使用该 Dockerfile 时会下载 Flutter 和 Android SDK 并构建镜像，之后可复用缓存。升级工具链时，应选用所有文件 UID 和 GID 均在 0–65535 范围内的基础镜像，并在解压 Flutter 时保留 `--no-same-owner`。超出范围会导致 CNB 在签名步骤开始前就无法加载镜像。[Android 构建镜像](../.cnb/android.Dockerfile) · [CNB 构建环境](https://docs.cnb.cool/zh/build/build-env.html) · [CNB 常见问题](https://docs.cnb.cool/zh/faq.html)
+投屏或印刷时使用[固定二维码](../.github/assets/cnb-release-qr.png)，保留四周白边。它指向最新发布页。每次活动前用未登录 CNB 的手机扫描一次，确认版本、APK 附件及校验清单。若页面还显示旧版，请检查下面的发布流水线。历史版本可能只提供分架构安装包。
 
-云端准备步骤会把仓库中的 Gradle 初始化脚本安装到本次构建的 `GRADLE_USER_HOME/init.d`。应用及 Flutter SDK 的独立插件构建都优先从 Google Cloud 的 Maven Central 镜像和阿里云 Gradle 插件镜像解析插件与依赖。更新镜像时，可先用项目的 Gradle `help` 任务验证插件加载。[云端 Gradle 配置](../.cnb/gradle-repositories.init.gradle) · [Gradle 插件镜像说明](https://plugins.gradle.org/docs/mirroring)
+把同一次发布的 APK 和校验清单放在空目录中，进入该目录执行 `sha256sum -c SHA256SUMS-*-universal.txt`。在 Windows 上也可以运行以下 PowerShell 命令，与清单中的值比较。
 
-构建镜像预装了 release 打包实际用到的 NDK 28.2.13676358、Android SDK Platform 35 和 CMake 3.22.1。流水线成功后，CNB 会保存 Gradle 发行包和 Maven 依赖，供同一节点上的后续构建复用。比较提速效果时，分别记录工具链镜像拉取耗时和日志中 `assembleRelease` 的秒数，并区分首次制作镜像和后续运行。[CNB 流水线缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html)
+```powershell
+Get-ChildItem -File -Filter 'TrafArch-*-universal.apk' | Get-FileHash -Algorithm SHA256
+```
 
-## 开发者签名与 Firebase 配置
+## 哪些事件会发布
 
-「签名并核验 APK」步骤通过 `.cnb.yml` 的 `imports` 引用密钥仓库 `TrafArch/taKeystore` 的 `main/androidSigning.yml`。CNB 将以下三个字段注入该步骤。[构建配置](../.cnb.yml) · [密钥仓库配置](https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml) · [CNB 密钥仓库说明](https://docs.cnb.cool/zh/repo/secret.html)
-
-| 导入的环境变量 | 解码后的文件 |
+| 触发条件 | 流水线结果 |
 | --- | --- |
-| `KEYSTORE_JKS_BASE64` | `upload-keystore.jks` |
-| `KEY_PROPERTIES_BASE64` | `key.properties` |
-| `GOOGLE_SERVICES_BASE64` | `google-services.json` |
+| GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动「发布 Android 通用安装包」与「更新 transit 知识库」两条独立流水线。 |
+| 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
+| 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
+| 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 继续使用 `web_trigger_apk`，产物在对应提交的附件里，不会更改 Release 或 Latest。 |
 
-云端解码后把临时 `key.properties` 的 `storeFile` 指向同目录的 `upload-keystore.jks`，其余签名属性沿用原文件。若 CNB 报密钥引用权限不足，可核对密钥仓库对 `TrafArch/TrafArch`、目标分支和 `web_trigger_apk` 事件的授权。
+GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变动触发，重复同步同一个提交而远端引用未变时，没有新的推送事件。要让新配置生效，需将配置、脚本和生成文档一并合入 GitHub 的 `main`。[CNB 触发规则](https://docs.cnb.cool/zh/build/trigger-rule.html) · [手动触发](https://docs.cnb.cool/zh/build/web-trigger.html)
 
-分架构和 Universal 构建都会解码 Firebase 配置，并临时将 `android/app/google-services.json` 链接到解码后的文件。配置须包含包名为 `com.kajolno.TrafArch` 的 Android 客户端。脚本退出时会清理本次创建的链接和临时文件。用户同意协议并允许「Firebase 分析」后，应用才启用采集，之后可在「设置 → 隐私」更改选择。
+## 发布流程
 
-签名材料仅由签名步骤在临时目录还原。附件上传前，每个 APK 都要通过 Android 工具对实际应用名 `TrafArch`、包名 `com.kajolno.TrafArch`、版本名与版本码、开发者原证书、ABI、ZIP 完整性和对齐的检查。
+1. **共用构建环境。** 自动发布和手动构建复用同一个 [Android 镜像](../.cnb/android.Dockerfile)、[Gradle 仓库配置](../.cnb/gradle-repositories.init.gradle)、版本码锁与签名步骤。先执行 `flutter pub get --enforce-lockfile`。若依赖无法还原，先核对 Flutter SDK 与锁文件。
+2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。三种分架构包同次共用一个号，失败、取消或重新构建可能跳号。
+3. **签名和验收。** [签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。构建入口为 `lib/main.dart`。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
+4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 使用已核验 APK 的文件名和 SHA256 清单，核对构建后的待用号。说明列出安装方法、包名、版本、文件摘要、源码提交和对应的变更记录。
+5. **发布附件。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 按同一标签上传两个文件。最后以 `overlying: true` 在原 Release 上更新说明、保留附件。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
 
-## 云构建的版本码
+以已通过 APK 核验的 `2.0.0-beta.5+2297` 为例，只有标题会简写 `beta.5`。
 
-两个按钮共用同一个仓库锁和计数。脚本取源码 `pubspec.yaml` 的待用号与上次云端预留号加一中的较大值，将它写入本次临时检出，再由项目既有 Gradle 逻辑同步 AppInfo 并预留下一个号。一次分架构构建的三个包共用一个版本码。
+| 项目 | 示例 |
+| --- | --- |
+| 标题 | `TrafArch 2.0.0-beta5(2297)` |
+| 标签 | `v2.0.0-beta.5-2297` |
+| 安装包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
+| 校验清单 | `SHA256SUMS-2297-universal.txt` |
+| 构建后临时检出的下一号 | `2298` |
 
-已预留的号记录在项目初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的元数据 `trafarch-android-last-version-code` 中。失败或取消可能留下跳号。云端更新的是 CNB 元数据；之后若要从本地发行覆盖升级包，应先把本地待用号提到最新云端预留号以上。[版本码脚本](../.cnb/reserve_version.py) · [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html)
+## 签名权限与发布排查
 
-## 使用和更新 transit
+签名步骤通过 [CNB 密钥仓库](https://docs.cnb.cool/zh/repo/secret.html) 的 `imports` 引用 `TrafArch/taKeystore` 下 `main/androidSigning.yml`。要允许自动发布，请核对该仓库对 `TrafArch/TrafArch` 的 **main 分支 push 事件**授权，同时保留原有 `web_trigger_apk` 授权。无需把签名值填进本仓库或 GitHub Actions。
 
-CNB 仓库的默认分支是 `main`。把配置和派生文档合入并推送到 `main` 后，等「更新 transit 知识库」流水线成功。在仓库主页点「问 transit」，或在 Issue / PR 中输入 `@TrafArch/TrafArch(transit)`。
+| 变量 | 临时用途 |
+| --- | --- |
+| `KEYSTORE_JKS_BASE64` | 开发者签名库 `upload-keystore.jks` |
+| `KEY_PROPERTIES_BASE64` | 临时 `key.properties`，签名库路径指向同目录 |
+| `GOOGLE_SERVICES_BASE64` | `google-services.json`，须包含当前 Android 包名对应的客户端 |
 
-可试问「TU 重庆原码 69001501 对应哪个站？」或「正式入口在哪里，Flutter 如何把 APDU 交给 Android？」前者应定位到重庆 15 号线曾家，后者应引用正式入口与原生通道契约。[参考资料目录](transit-data/README.md) · [原生通道契约](NATIVE_SESSION_CONTRACT.md)
+临时文件和 Firebase 链接在签名脚本退出时清理。发布步骤仅传附件和公开版本信息。应用内 Firebase 分析受首次确认与隐私设置控制。
 
-索引只收录指定的公开资料和技术文档。TU、CU 原库或清单，以及影响索引的技术版本变动后，在仓库根目录执行以下命令，将生成的 Markdown 随源文件一起提交。`--check` 会校验发布包哈希并报告缺失、过时或多余的文档。
+| 现象 | 核对位置 |
+| --- | --- |
+| 同步后没有流水线 | 比对 GitHub 和 CNB 的 `main` 提交、该提交内的 `.cnb.yml`、镜像运行结果及跳过 CI 的标志。 |
+| 版本分配、签名或发布失败 | 检查推送身份对应的元数据、标签、Release 和附件写入权限，以及密钥仓库的事件范围。不要在日志中打印环境变量或密钥内容。 |
+| Release 显示上传中 | 检查上传和最终发布步骤。确认两个附件完整后再展示。整条重跑会使用新号，已有标签不会被覆盖。 |
+| 本地包无法覆盖云构建版本 | 核对原签名和实际 versionCode。本地发版需选用高于最新云端预留号的版本码。先备份卡包，直接卸载可能丢失数据。 |
+
+升级构建环境时保持 Android 工具版本和核验脚本一致。CNB 镜像中的 UID/GID 应在 0–65535 范围内，解压 Flutter 时保留 `--no-same-owner`。Gradle 发行包及 Maven 依赖可复用缓存。[构建环境](https://docs.cnb.cool/zh/build/build-env.html) · [流水线缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) · [常见问题](https://docs.cnb.cool/zh/faq.html)
+
+## 更新 transit 知识库
+
+在 [CNB 仓库](https://cnb.cool/TrafArch/TrafArch)主页点击 transit 按钮，或在 Issue / PR 中输入 `@TrafArch/TrafArch(transit)`。请用公开原码提问，不要附原始读卡日志、完整卡号或个人行程。
+
+| 检索样例 | 可核对的结果 |
+| --- | --- |
+| 福州滨海中央商务区有几个 TU 站码？ | [6 号线 `39100648` 与滨海快线 `39101543`](transit-data/tu/region-32.md)。 |
+| 南京 S4 线和佛山广佛线各借用哪里的图标？ | [南京](transit-data/lines/3010.md)共用滁州宁滁线，[佛山](transit-data/lines/5880.md)共用广州广佛线。 |
+| 厦门有 9 号线图标就能查到站点吗？ | [厦门](transit-data/lines/3930.md)分别列出参考表和 SVG，不能用素材推断站点或开通状态。 |
+| 深圳终端后缀 `24000002` 能否一直匹配 M292？ | [CU 5180 历史记录](transit-data/cu/bus_routes-5180-05.md)带时间上限、交易类型、站点缺失和查询开关条件。 |
+| 交通联合和八达通卡面标志从哪里来？ | [品牌标志来源](../assets/gallery/BRAND_SOURCES.md)保留来源与处理方式。 |
+
+[生成器](../.cnb/transit_knowledge.py)只读打开 TU、CU 和独立公交资料，核对 TU／CU 发布清单与两处深圳历史映射，并根据线路映射、SVG 和城市标志生成可检索的 Markdown。修改参考包、图标、地铁标志映射、色板或收录的技术版本后，从根目录执行以下命令。
 
 ```sh
 python -X utf8 .cnb/transit_knowledge.py
 python -X utf8 .cnb/transit_knowledge.py --check
+python -X utf8 -m unittest discover -s .cnb
 ```
 
-CNB 按提交差异索引支持的文档格式；角色定义来自默认分支。[知识库更新机制](https://docs.cnb.cool/zh/build/internal-steps/knowledge/update.html) · [NPC 角色配置](https://docs.cnb.cool/zh/repo/settings-npc.html)
+把生成的 [docs/transit-data](transit-data/README.md) 与来源改动一起提交。只改 SVG 而路径不变时，也要刷新摘要。`--check` 只报告差异，不会更新文件。CNB 在 `main` 校验通过后执行 [knowledge:update](https://docs.cnb.cool/zh/build/internal-steps/knowledge/update.html)，按明确列出的文档范围索引，关闭 Issue 同步。首次新增索引范围会触发全量重建。
 
-## 可改文案清单
+知识库任务使用独立的 `trafarch-transit-knowledge` 锁排队。若写入前主分支已有更新，[`skipIfModify`](https://docs.cnb.cool/zh/build/grammar.html) 会跳过旧提交的索引步骤。请查看最新提交的任务结果。角色从默认分支的 [NPC 配置](../.cnb/settings.yml) 读取。[角色配置说明](https://docs.cnb.cool/zh/repo/settings-npc.html)
 
-直接编辑下表所指的配置文件。以下 PowerShell 命令可从当前工作树输出**全部构建按钮、流水线名称、步骤标题、NPC 标语、完整提示词和知识库入口文案**，方便复制给协作者或自行改写。
+## 维护入口
 
-```powershell
-Get-Content -Encoding utf8 .cnb/web_trigger.yml
-Select-String -Encoding utf8 -Path .cnb.yml -Pattern '^\s*- name:' | ForEach-Object { $_.Line.Trim() }
-Get-Content -Encoding utf8 .cnb/settings.yml
-```
+| 需要改动的内容 | 对应文件 |
+| --- | --- |
+| 分支按钮文案、模式和事件 | [.cnb/web_trigger.yml](../.cnb/web_trigger.yml) |
+| 流水线名称、步骤、附件和知识库范围 | [.cnb.yml](../.cnb.yml) |
+| NPC 名称、提示词、默认角色、入口及工作空间按钮 | [.cnb/settings.yml](../.cnb/settings.yml) |
+| 城市与线路映射规则、补录依据、重绘记录 | [线路与图标说明](LINE_ASSETS.md) |
 
-| 显示位置 | 字段 | 当前文案 |
-| --- | --- | --- |
-| 云原生开发按钮名称 | `workspace.launch.button.name` | 一键启动 1000 万以内最好的云原生平台 |
-| 云原生开发按钮说明 | `workspace.launch.button.description` | 啊这个这个这个 |
-| 构建按钮分组 | 两个按钮的 `groupName` | Android 安装包 |
-| 分架构按钮 | 第一个按钮的 `name` | 构建分架构 APK |
-| 分架构按钮说明及构建标题 | 第一个按钮的 `description` | 分别生成 ARMv7、ARM64、x86_64 安装包 |
-| 通用按钮 | 第二个按钮的 `name` | 构建 Universal APK |
-| 通用按钮说明及构建标题 | 第二个按钮的 `description` | 生成一个包含三种架构的通用安装包 |
-| 构建流水线 | `web_trigger_apk` 下的 `name` | 构建 Android 安装包 |
-| 构建步骤 1 | `stages` 中的 `name` | 准备 Flutter 和 Android 工具链 |
-| 构建步骤 2 | 同上 | 分配 Android 版本码 |
-| 构建步骤 3 | 同上 | 签名并核验 APK |
-| 构建步骤 4 | 同上 | 上传 APK 和 SHA256 校验清单 |
-| 知识库流水线 | `main.push` 下的 `name` | 更新 transit 知识库 |
-| 知识库步骤 1 | `stages` 中的 `name` | 核对 TU 和 CU 知识库资料 |
-| 知识库步骤 2 | 同上 | 索引交通卡资料和项目技术文档 |
-| NPC 显示名及默认角色 | `npc.roles[0].name` 和 `npc.defaultRole` | transit |
-| NPC 卡片标语 | `npc.roles[0].slogan` | 查交通卡原码，读 TrafArch 源码 |
-| NPC 完整角色提示词 | `npc.roles[0].prompt` | 默认全文见下方，可调整口吻、回答形式、引用和追问方式 |
-| 知识库入口按钮 | `npc.button.name` | 问 transit |
-| 知识库按钮说明 | `npc.button.description` | 查询交通卡参考资料与 TrafArch 技术实现 |
-
-随本次配置提供的角色提示词如下。
-
-```text
-你是 TrafArch 的交通卡资料助手 transit。用提问者的语言回答，先给结论，再附资料或代码链接。
-查询城市、线路、站点、终端、发卡机构或卡种时，先查当前版本的 docs/transit-data。区分 TU（交通联合）与 CU（城市一卡通），逐位比对原码并保留前导零。
-给出协议、地区码、原始字段、匹配名称和适用条件。同码有多个候选时全部列出，说明还需要哪个字段才能区分。标明推算记录、兼容副本和缺失信息。
-区分参考库记载、软件解析结果和实体卡验证。运营状态、票价、时刻表和实时余额需要各自的来源。
-回答技术问题时，引用对应版本的项目源码、架构说明、原生通道契约或参考数据工具文档。
-举例使用公开原码或合成数据。遇到完整卡号、UID、个人行程、原始读卡日志或凭据，请提醒提问者脱敏，避免复述敏感内容。
-```
-
-按钮文案、构建步骤标题与 NPC 文案分别存放于三个文件。角色改名时同步 `defaultRole` 和提示词中的自称；`defaultRepo` 填实际 CNB 仓库路径。事件名 `web_trigger_apk` 与密钥允许的事件关联，`split`、`universal` 与脚本的模式参数关联。[按钮原文](../.cnb/web_trigger.yml) · [流水线原文](../.cnb.yml) · [NPC 完整原文](../.cnb/settings.yml)
-
-若还要调整附件命名、日志提示或知识文档的标题与表头，分别在 [成品核验和命名](../.cnb/build_apk.py)、[签名脚本](../.cnb/build_apk.sh)、[版本码脚本](../.cnb/reserve_version.py) 和 [知识文档生成器](../.cnb/transit_knowledge.py) 修改。城市、站名和原码由发布库产生；仅修改派生 Markdown 会被下一次核对检出。
+更改 `web_trigger_apk` 事件名须同步核对密钥仓库授权。更改 NPC 名称时同步更新 `defaultRole` 和提示词中的自称。

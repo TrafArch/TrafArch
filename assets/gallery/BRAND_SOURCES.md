@@ -2,9 +2,10 @@
 
 标志仅用于识别对应交通卡，商标权归各品牌所有，不表示合作或背书。运行时读取本地文件，不联网获取标志。
 
-- `tunion-logo.svg`：沿用项目已有交通联合官方原色 SVG。
-- `suica-logo.svg`：[Wikimedia Commons · Suica logo.svg](https://commons.wikimedia.org/wiki/File:Suica_logo.svg)，保留原始单色字标路径，去掉字腔内多余的白色填充以保持透明；暗色与图片卡面使用浅色单色版本保证可见性。
-- `octopus-logo.svg`：[Wikipedia · Octopus Card.svg](https://en.wikipedia.org/wiki/File:Octopus_Card.svg)，来源记录指向[八达通官方宣传材料](https://www.octopus.com.hk/en/document/order-mpos-posm.pdf)。从原 SVG 提取彩色无限环标志，保留路径与原色，去掉卡片灰底和附属白色字标。
-- `city-union-logo.png`：用户于 2026-11-21 提供的原始 PNG，包含蓝色图形、红色 City Union 字样、白底和边框。
+- 交通联合 [tunion-logo.svg](tunion-logo.svg) 沿用项目已有的官方原色 SVG。
+- Suica [suica-logo.svg](suica-logo.svg) 来自 [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Suica_logo.svg)。保留原始单色字标路径，去掉字腔内多余的白色填充以保持透明。暗色与图片卡面使用浅色单色版本保证可见性。
+- 八达通 [octopus-logo.svg](octopus-logo.svg) 来自 [Wikipedia](https://en.wikipedia.org/wiki/File:Octopus_Card.svg)，来源记录指向[八达通官方宣传材料](https://www.octopus.com.hk/en/document/order-mpos-posm.pdf)。从原 SVG 提取彩色无限环标志，保留路径与原色，去掉卡片灰底和附属白色字标。
+- 城市一卡通 [city-union-logo.png](city-union-logo.png) 为 2026-11-21 提供的原始 PNG，包含蓝色图形、红色 City Union 字样、白底和边框。
+- [lingnan-tong-logo.png](lingnan-tong-logo.png) 和 [shenzhen-tong-logo.png](shenzhen-tong-logo.png) 为 2026-11-22 提供的岭南通、深圳通透明 PNG。项目在 [e040bb2](https://github.com/TrafArch/TrafArch/commit/e040bb2) 接入，未附运营方原始下载地址。
 
-素材检索日期：2026-11-12。
+Suica 与八达通的外部素材检索于 2026-11-12。其余素材按各条记录追溯。交通联合与本地应用同时存在时可同时显示两个品牌，判定见[卡面组件](../../lib/gallery/gallery_components.dart)。品牌标志与[线路、城市标志](../../docs/LINE_ASSETS.md)分别管理。
