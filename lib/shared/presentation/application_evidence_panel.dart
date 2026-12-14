@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../features/archive/domain/archive_context.dart';
+import '../../gallery/gallery_popup.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 
@@ -181,7 +182,9 @@ class _ApplicationRow extends StatelessWidget {
 
 void _showRecords(BuildContext context, ApplicationEvidence application) {
   final records = application.rawRecords.toList();
-  showDialog<void>(
+  // The expert page is a Gallery route like every other entry; use the shared
+  // centered reveal instead of the bare Material dialog fade/scale.
+  showGalleryDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text('${application.displayName} · 记录原码'),

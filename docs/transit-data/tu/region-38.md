@@ -8,21 +8,21 @@
 
 | 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| TU 重庆 6900 | 690000010001 | ∅ | 成渝高铁站 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 1 |
-| TU 重庆 6900 | 690000010002 | ∅ | 沙坡 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 2 |
-| TU 重庆 6900 | 690000010003 | ∅ | 高观音 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 3 |
-| TU 重庆 6900 | 690000010004 | ∅ | 刘家嘴 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 4 |
-| TU 重庆 6900 | 690000010005 | ∅ | 莲花湖 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 5 |
-| TU 重庆 6900 | 690000010006 | ∅ | 双鱼 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 6 |
-| TU 重庆 6900 | 690000010007 | ∅ | 聚金大道 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 7 |
-| TU 重庆 6900 | 690000010008 | ∅ | 儿童公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 8 |
-| TU 重庆 6900 | 690000010009 | ∅ | 东岳公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 9 |
-| TU 重庆 6900 | 69000001000A | ∅ | 秀水湾 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 10 |
-| TU 重庆 6900 | 69000001000B | ∅ | 秀湖公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 11 |
-| TU 重庆 6900 | 69000001000C | ∅ | 千层岩 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 12 |
-| TU 重庆 6900 | 69000001000D | ∅ | 景山路 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 13 |
-| TU 重庆 6900 | 69000001000E | ∅ | 科创小镇 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 14 |
-| TU 重庆 6900 | 69000001000F | ∅ | 1号地铁站 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 15 |
+| TU 重庆 6900 | 690000010001 | 云巴1号线 | 成渝高铁站 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 1 |
+| TU 重庆 6900 | 690000010002 | 云巴1号线 | 沙坡 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 2 |
+| TU 重庆 6900 | 690000010003 | 云巴1号线 | 高观音 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 3 |
+| TU 重庆 6900 | 690000010004 | 云巴1号线 | 刘家嘴 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 4 |
+| TU 重庆 6900 | 690000010005 | 云巴1号线 | 莲花湖 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 5 |
+| TU 重庆 6900 | 690000010006 | 云巴1号线 | 双鱼 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 6 |
+| TU 重庆 6900 | 690000010007 | 云巴1号线 | 聚金大道 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 7 |
+| TU 重庆 6900 | 690000010008 | 云巴1号线 | 儿童公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 8 |
+| TU 重庆 6900 | 690000010009 | 云巴1号线 | 东岳公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 9 |
+| TU 重庆 6900 | 69000001000A | 云巴1号线 | 秀水湾 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 10 |
+| TU 重庆 6900 | 69000001000B | 云巴1号线 | 秀湖公园 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 11 |
+| TU 重庆 6900 | 69000001000C | 云巴1号线 | 千层岩 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 12 |
+| TU 重庆 6900 | 69000001000D | 云巴1号线 | 景山路 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 13 |
+| TU 重庆 6900 | 69000001000E | 云巴1号线 | 科创小镇 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 14 |
+| TU 重庆 6900 | 69000001000F | 云巴1号线 | 1号地铁站 | ∅ | metro | M0.e0.a | medium | native | TU | station_mapping | TU | 15 |
 | TU 重庆 6900 | 69000101 | 1号线 | 朝天门 | ∅ | metro | M0.e0.a | high | native | TU | station_mapping | TU | 62 |
 | TU 重庆 6900 | 69000102 | 1号线 | 小什字 | ∅ | metro | M0.e0.a | high | native | TU | station_mapping | TU | 63 |
 | TU 重庆 6900 | 69000103 | 1号线 | 较场口 | ∅ | metro | M0.e0.a | high | native | TU | station_mapping | TU | 64 |

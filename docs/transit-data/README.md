@@ -54,7 +54,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 
 ## TU 参考库
 
-来源 `TrafArch_Database_TU.sqlite`，SHA256 为 `de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d`。
+来源 `TrafArch_Database_TU.sqlite`，SHA256 为 `bd89f513f11bc3038e7884f60cd39628aee5f844a06a02355167bca9b83ca5f2`。
 
 - [TU 卡号前缀](tu/card_prefixes.md)
 - [TU 发卡机构](tu/issuer_city_codes.md)
@@ -68,7 +68,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | [佛山](tu/region-4.md) | 5880 | `region_佛山_5880` | 70 |
 | [兰州 / 兰州新区](tu/region-5.md) | 8210 | `region_兰州_兰州新区_8210` | 22 |
 | [北京](tu/region-6.md) | 1000 | `region_北京_1000` | 650 |
-| [南京](tu/region-7.md) | 3010 | `region_南京_3010` | 273 |
+| [南京](tu/region-7.md) | 3010 | `region_南京_3010` | 305 |
 | [南昌](tu/region-8.md) | 4210 | `region_南昌_4210` | 57 |
 | [南通](tu/region-9.md) | 3060 | `region_南通_3060` | 45 |
 | [厦门](tu/region-10.md) | 3930 | `region_厦门_3930` | 158 |
@@ -84,7 +84,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | [广州](tu/region-21.md) | 5810 | `region_广州_5810` | 484 |
 | [徐州](tu/region-22.md) | 3030 | `region_徐州_3030` | 55 |
 | [成都](tu/region-23.md) | 6510 | `region_成都_6510` | 771 |
-| [无锡](tu/region-24.md) | 3020 | `region_无锡_3020` | 98 |
+| [无锡](tu/region-24.md) | 3020 | `region_无锡_3020` | 104 |
 | [昆明](tu/region-25.md) | 7310 | `region_昆明_7310` | 114 |
 | [杭州](tu/region-26.md) | 3310 | `region_杭州_3310` | 311 |
 | [沈阳](tu/region-27.md) | 2210 | `region_沈阳_2210` | 137 |
@@ -163,7 +163,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 
 [城市地铁标志](lines/metro.md) · [重绘记录、官方标识来源与检索示例](../LINE_ASSETS.md)
 
-已收录 24 个城市的线路图标，共 206 个常规 SVG 和 72 个深色 SVG。跨城共用时只计一次。另有 54 个城市地铁标志。
+已收录 25 个城市的线路图标，共 240 个常规 SVG 和 106 个深色 SVG。跨城共用时只计一次。另有 54 个城市地铁标志。
 
 按城市查看两库原线路名和记录数，再查 SVG、别名、跨城共用、深色版及已映射的色号。图标、颜色和文件名都不能证明卡内编码、站点覆盖或线路开通。摘要为 SVG 文本换行统一为 LF 后的 SHA256 前 12 位。
 
@@ -205,7 +205,7 @@ Flutter 和 Dart 实现界面、读卡协议解析与业务逻辑，Android Kotl
 | [佛山](lines/5880.md) | TU 佛山 5880 | 2 | 1 | 0 |
 | [东莞](lines/6020.md) | TU 东莞 6020 | 2 | 0 | 0 |
 | [成都](lines/6510.md) | TU 成都 6510、CU 成都 6100 | 17 | 0 | 17 |
-| [重庆](lines/6900.md) | TU 重庆 6900 | 0 | 0 | 0 |
+| [重庆](lines/6900.md) | TU 重庆 6900 | 34 | 0 | 34 |
 | [贵阳](lines/7010.md) | TU 贵阳 7010 | 0 | 0 | 0 |
 | [昆明](lines/7310.md) | TU 昆明 7310 | 0 | 0 | 0 |
 | [西安](lines/7910.md) | TU 西安 7910 | 0 | 0 | 0 |

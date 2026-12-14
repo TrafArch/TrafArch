@@ -38,6 +38,35 @@ GalleryMonetColors? galleryMonetColors(
         );
 }
 
+/// Round-trip the resolved wallpaper palette through the settings store.
+String encodeGalleryMonetColors(GalleryMonetColors colors) => [
+  colors.primary.toARGB32().toRadixString(16),
+  colors.secondary?.toARGB32().toRadixString(16) ?? '',
+  colors.tertiary?.toARGB32().toRadixString(16) ?? '',
+].join(',');
+
+GalleryMonetColors? decodeGalleryMonetColors(String? value) {
+  if (value == null || value.isEmpty) return null;
+  final parts = value.split(',');
+  if (parts.length != 3) return null;
+  Color? parse(String text) {
+    if (text.isEmpty) return null;
+    final argb = int.tryParse(text, radix: 16);
+    // Older entries without alpha would render fully transparent surfaces.
+    return argb == null || (argb & 0xff000000) != 0xff000000
+        ? null
+        : Color(argb);
+  }
+
+  final primary = parse(parts[0]);
+  if (primary == null) return null;
+  return (
+    primary: primary,
+    secondary: parse(parts[1]),
+    tertiary: parse(parts[2]),
+  );
+}
+
 typedef _ThemeKey = ({
   String id,
   Color sourceSeed,

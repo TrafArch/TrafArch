@@ -19,11 +19,7 @@ class _GalleryLiveScope extends InheritedNotifier<_GalleryLiveRead> {
 }
 
 class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
-  _GalleryLiveRead(
-    this.app,
-    this.navigation,
-    this._now,
-  ) {
+  _GalleryLiveRead(this.app, this.navigation, this._now, this.preferences) {
     refreshCalendarDay();
     navigation.attachLive(this);
     app.addListener(_appChanged);
@@ -35,6 +31,12 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final AppDependencies app;
   final GalleryController navigation;
   final DateTime Function() _now;
+  final GalleryPreferences preferences;
+  final _faceReady = Expando<bool>();
+  final _facePending = Expando<bool>();
+  final _faceSources = Expando<String>();
+  final _knownSavedFaces = <String, ({String id, String face})>{};
+  bool _resyncFromFace = false;
   DateTime? _today;
   Timer? _midnight;
 
@@ -332,12 +334,47 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     ]);
   }
 
+  void _rememberArchiveFaces() {
+    if (_archive.isNotEmpty) {
+      for (final item in _archive) {
+        if (!item.card.saved) continue;
+        _knownSavedFaces[item.saved.cardFingerprint] = (
+          id: item.card.id,
+          face: item.card.face,
+        );
+      }
+      final watched = _watchedFingerprint;
+      if (watched != null &&
+          !_archive.any(
+            (item) =>
+                item.card.saved &&
+                item.saved.cardFingerprint == watched,
+          )) {
+        _knownSavedFaces.remove(watched);
+      }
+      return;
+    }
+    // The read-scoped archive query briefly clears while a read starts; only a
+    // query still scoped to a fingerprint is authoritative when it is empty.
+    if (_attempt != null || app.scanning || _preparingLedger) return;
+    final watched = _watchedFingerprint;
+    if (watched != null) _knownSavedFaces.remove(watched);
+  }
+
+  void _forgetSavedFace(String cardId) {
+    _knownSavedFaces.removeWhere((_, value) => value.id == cardId);
+  }
+
   void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
     _archiveOverdraft = includeOverdraft;
     // A new query can confirm the same absence of a saved card, e.g. after
     // changing overdraft display. The current read already used this setting.
-    if (archive.isEmpty && _archive.isEmpty && _archiveIssue == null) return;
+    if (archive.isEmpty && _archive.isEmpty && _archiveIssue == null) {
+      _rememberArchiveFaces();
+      return;
+    }
     _archive = archive;
+    _rememberArchiveFaces();
     _tuReaderByFingerprint = {};
     for (final item in _archive) {
       if (item.tuReaderArchiveId != item.saved.id) continue;
@@ -498,6 +535,34 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       ...?byFingerprint[raw],
   }.singleOrNull;
 
+  /// Load a card's persisted face before exposing the result card. Failed
+  /// storage restores complete through the normal fallback path.
+  bool _prepareFace(GalleryCard card) {
+    if (_faceReady[card] == true) return false;
+    if (_facePending[card] == true) return true;
+    final source = card.saved ? null : _faceSources[card];
+    if (!card.saved && source == null) {
+      _faceReady[card] = true;
+      return false;
+    }
+    _facePending[card] = true;
+    unawaited(
+      preferences
+          .restoreFaceImage(card, sourceId: source)
+          .timeout(const Duration(seconds: 1))
+          .then<void>((_) {}, onError: (Object _) {})
+          .whenComplete(() {
+            _facePending[card] = false;
+            _faceReady[card] = true;
+            if (_disposed) return;
+            _resyncFromFace = true;
+            _syncController();
+            notifyListeners();
+          }),
+    );
+    return true;
+  }
+
   /// [publish] forces a controller notification for callers that mutated the
   /// controller directly (dismissing an overlay) without changing live data.
   void _syncController({bool publish = false}) {
@@ -511,11 +576,19 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       _ => promptStage,
     };
     final live = _buildCurrent();
+    if (live != null && _prepareFace(live.card)) {
+      _current = live;
+      _resyncFromFace = true;
+      return;
+    }
     // The data projection (cards, trips, ledgers, raw evidence and face
     // restore) is expensive and only changes with the read, the archive or the
     // overdraft interpretation. Toggling auto-save/logs leaves all of them
     // untouched, so publish just the light scalar flags in that case.
+    final resync = _resyncFromFace;
+    _resyncFromFace = false;
     final dataChanged =
+        resync ||
         !identical(live, _current) ||
         !identical(_archive, _syncedArchive) ||
         !identical(_walletCards, _syncedWallet) ||
@@ -751,10 +824,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   _LiveReadCard? _fromCompletedRead() {
     final result = app.lastResult;
     if (result == null) return _current;
-    final summary = _LiveCardSummary.fromRead(
-      app,
-      readAt: result.timestamp,
-    );
+    final summary = _LiveCardSummary.fromRead(app, readAt: result.timestamp);
     final fingerprint =
         app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint;
     final saved = _archive
@@ -813,6 +883,26 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
           ? const []
           : _galleryRecords(history, overdraft);
     }
+    if (saved != null && fingerprint != null) {
+      _knownSavedFaces[fingerprint] = (
+        id: saved.card.id,
+        face: saved.card.face,
+      );
+    }
+    // The read-scoped archive query briefly clears while a read starts, so
+    // reuse the saved face source already known for this card identity.
+    final previousCard = _current?.card;
+    final knownFace = fingerprint == null
+        ? null
+        : _knownSavedFaces[fingerprint];
+    final rememberedFace = !sameSavedRead && saved == null
+        ? knownFace ??
+              (previousCard != null &&
+                      previousCard.saved &&
+                      _current?.fingerprint == fingerprint
+                  ? (id: previousCard.id, face: previousCard.face)
+                  : null)
+        : null;
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -837,8 +927,12 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         if (sameSavedRead)
           ...tuReaderApplicationBrands(saved.history.cardExtensions),
       }.toList(),
-      face: saved?.card.face,
+      face: saved?.card.face ?? rememberedFace?.face,
     );
+    if (!sameSavedRead) {
+      final faceSource = saved?.card.id ?? rememberedFace?.id;
+      if (faceSource != null) _faceSources[card] = faceSource;
+    }
     return _LiveReadCard(
       card: card,
       fingerprint: fingerprint,
@@ -1073,6 +1167,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
           ? saved?.card.applications ?? const []
           : applications,
     );
+    if (!sameSavedRead && saved != null) {
+      _faceSources[card] = saved.card.id;
+    }
     return _LiveReadCard(
       card: card,
       fingerprint: fingerprint,
@@ -2194,8 +2291,9 @@ void _appendImportedRecords(
 ) {
   final matches = pairTuReaderWalletRows([
     for (final (index, row) in records.indexed)
-      for (final key in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
-          const <TuReaderWalletKey>{})
+      for (final key
+          in (row['walletRecordKeys'] as Set<TuReaderWalletKey>?) ??
+              const <TuReaderWalletKey>{})
         (key, row['isoDate'] as String?, index),
   ], history.importedRecords);
   for (final (sourceIndex, imported) in history.importedRecords.indexed) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart'
@@ -52,6 +53,7 @@ import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
 import 'shanghai_local_terminal_regression_test.dart'
     show scanHarbinMirrorLedger;
 import 'support/gallery_async.dart';
+import 'support/gallery_capture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/test_database.dart';
@@ -180,9 +182,11 @@ class _DelayedRenameRepository extends CardRepository {
 
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
+  Completer<void>? readGate;
 
   @override
   Future<GalleryFaceSnapshot?> read(String cardId) async {
+    if (readGate case final gate?) await gate.future;
     if (failReads) throw StateError('face storage temporarily unavailable');
     return values[cardId];
   }
@@ -1297,7 +1301,7 @@ void main() {
     });
   }
 
-  testWidgets('重庆一票制设施在卡包最近交易和详情中显示设施与编号', (tester) async {
+  testWidgets('重庆一票制设施在最近交易展示设施与编号，详情只列字段', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final snapshot = CardSessionSnapshot(
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -1358,15 +1362,26 @@ void main() {
     await tester.ensureVisible(ticket);
     await tester.tap(ticket);
     await tester.pumpAndSettle();
-    final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
+    final surface = find.byKey(const ValueKey('gallery-modal-surface'));
+    Finder detail(String value) =>
+        find.descendant(of: surface, matching: find.text(value));
+    expect(detail('电梯'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('-¥ 1.00'), findsOneWidget);
+    tester.view.physicalSize = const Size(1200, 900);
+    await tester.pumpAndSettle();
+    expect(detail('电梯'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('703'), findsNothing);
+    expect(detail('-¥ 1.00'), findsOneWidget);
     expect(
-      find.descendant(of: sheet, matching: find.text('电梯')),
-      findsNWidgets(2),
+      find.descendant(
+        of: surface,
+        matching: find.byIcon(Icons.elevator_outlined),
+      ),
+      findsNothing,
     );
-    expect(
-      find.descendant(of: sheet, matching: find.text('凯旋路电梯')),
-      findsOneWidget,
-    );
+    expect(find.descendant(of: surface, matching: ticket), findsNothing);
     await _unmount(tester);
   });
 
@@ -4249,6 +4264,248 @@ void main() {
     expect(find.text('还没有保存的卡片'), findsNothing);
     await _unmount(tester);
   });
+
+  testWidgets('首页读卡结果首帧复用已保存卡面且通知不重播入场', (tester) async {
+    final captureDir = Platform.environment['GALLERY_LIVE_READ_CAPTURE_DIR'];
+    final captureBoundary = captureDir == null ? null : GlobalKey();
+    if (captureDir != null) {
+      await prepareGalleryCapture(tester, outputDirectory: captureDir);
+    }
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      captureBoundary: captureBoundary,
+    );
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    final card = controller.current;
+    expect(card.saved, isTrue);
+    final id = card.id;
+    final png = (await tester.runAsync(
+      () => rootBundle.load('assets/icon/app_icon.png'),
+    ))!;
+    final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+    const crop = GalleryFaceCrop(scale: 1.5, offsetX: .25, offsetY: -.2);
+    controller.update(() {
+      final liveCard = controller.current;
+      liveCard.image = bytes;
+      liveCard.imageSize = const Size(64, 64);
+      liveCard.detailCrop = crop;
+      liveCard.listCrop = const GalleryFaceCrop();
+    });
+    await tester.pumpAndSettle();
+    final warmBefore = debugFaceAnalysisCounts;
+    final titleFinder = find.byKey(ValueKey('face-title-$id'));
+    final initialInk = tester.widget<Text>(titleFinder).style?.color;
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          debugFaceAnalysisCounts != warmBefore &&
+          tester.widget<Text>(titleFinder).style?.color != initialInk,
+      '已保存的卡面在首页完成解析',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('face-image-scrim')), findsOneWidget);
+    final foregroundBefore = tester.widget<Text>(titleFinder).style?.color;
+    await tester.runAsync(
+      () => fixture.preferences.saveFaceImage(controller.current),
+    );
+    final analysisBefore = debugFaceAnalysisCounts;
+
+    await tester.tap(find.widgetWithText(TextButton, '再次读取'));
+    await tester.pump();
+    expect(controller.readState, GalleryReadState.reading);
+    final stage = find.byKey(const ValueKey('home-read-stage'));
+    var sawSuccess = false;
+    double? previousOpacity;
+    void expectFace(String faceId, {String? reason}) {
+      final current = controller.current;
+      expect(current.id, faceId);
+      expect(
+        current.image,
+        same(bytes),
+        reason: 'id=${current.id} saved=${current.saved}',
+      );
+      expect(current.detailCrop.scale, crop.scale);
+      expect(current.detailCrop.offsetX, crop.offsetX);
+      expect(current.detailCrop.offsetY, crop.offsetY);
+      final face = find.byKey(ValueKey('card-face-$faceId'));
+      expect(face, findsOneWidget, reason: reason);
+      expect(find.byKey(const ValueKey('home-read-prompt')), findsNothing);
+      expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+      final images = tester.widgetList<Image>(
+        find.descendant(of: face, matching: find.byType(Image)),
+      );
+      expect(
+        images.any(
+          (image) =>
+              image.image is MemoryImage &&
+              identical((image.image as MemoryImage).bytes, bytes),
+        ),
+        isTrue,
+      );
+      final faceWidth = tester.getSize(face).width;
+      final positioned = tester.widgetList<Positioned>(
+        find.descendant(of: face, matching: find.byType(Positioned)),
+      );
+      expect(
+        positioned.any((item) => item.width != null && item.width! > faceWidth),
+        isTrue,
+        reason: 'result frame uses the saved crop scale',
+      );
+      expect(
+        find.descendant(
+          of: face,
+          matching: find.byKey(const ValueKey('face-image-scrim')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(ValueKey('face-title-$faceId')))
+            .style
+            ?.color,
+        foregroundBefore,
+      );
+      final opacity = tester.widget<FadeTransition>(stage).opacity.value;
+      if (previousOpacity != null) {
+        expect(
+          opacity,
+          greaterThanOrEqualTo(previousOpacity!),
+          reason: 'result entrance must not replay',
+        );
+      }
+      previousOpacity = opacity;
+    }
+
+    for (var frame = 0; frame < 250; frame++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      if (controller.readState != GalleryReadState.success) continue;
+      sawSuccess = true;
+      expectFace(controller.current.id, reason: 'first result frame');
+      if (captureDir != null) {
+        // The success frame starts the fade from zero; advance one frame so
+        // the captured artifact shows the first visibly painted result.
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          tester.widget<FadeTransition>(stage).opacity.value,
+          greaterThan(0),
+        );
+        await captureGalleryFrame(
+          tester,
+          boundary: captureBoundary!,
+          name: 'live-read-result-first-visible',
+          outputDirectory: captureDir,
+        );
+      }
+      break;
+    }
+    expect(sawSuccess, isTrue);
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.current.id == id,
+      '自动保存结果合并到已保存卡面',
+    );
+    expectFace(id, reason: 'auto-save result');
+    await tester.pumpAndSettle();
+    expect(debugFaceAnalysisCounts, analysisBefore);
+    expect(tester.widget<FadeTransition>(stage).opacity.value, 1);
+    if (captureDir != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: captureBoundary!,
+        name: 'live-read-result-stable',
+        outputDirectory: captureDir,
+      );
+    }
+    final stableFace = tester.element(find.byKey(ValueKey('card-face-$id')));
+    final stableTitle = tester
+        .widget<Text>(find.byKey(ValueKey('face-title-$id')))
+        .style
+        ?.color;
+    await tester.runAsync(() async {
+      await fixture.app.setHapticEnabled(!fixture.app.hapticEnabled);
+    });
+    await tester.pump();
+    expect(tester.widget<FadeTransition>(stage).opacity.value, 1);
+    expect(
+      tester.element(find.byKey(ValueKey('card-face-$id'))),
+      same(stableFace),
+    );
+    expect(
+      tester.widget<Text>(find.byKey(ValueKey('face-title-$id'))).style?.color,
+      stableTitle,
+    );
+    expect(debugFaceAnalysisCounts, analysisBefore);
+    expect(find.byKey(const ValueKey('home-read-prompt')), findsNothing);
+    expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('删除已保存卡片后再次读卡不沿用已删除卡面', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    final savedId = controller.current.id;
+    final png = (await tester.runAsync(
+      () => rootBundle.load('assets/icon/app_icon.png'),
+    ))!;
+    final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+    controller.update(() {
+      final card = controller.current;
+      card.image = bytes;
+      card.imageSize = const Size(64, 64);
+      card.face = 'amber';
+      card.detailCrop = const GalleryFaceCrop(scale: 1.5);
+      card.listCrop = const GalleryFaceCrop();
+    });
+    await tester.runAsync(
+      () => fixture.preferences.saveFaceImage(controller.current),
+    );
+    await tester.runAsync(() => fixture.app.setAutoSaveEnabled(false));
+    await tester.runAsync(() async {
+      await fixture.app.cardRepository.deleteCard(savedId);
+      await fixture.preferences.clearFaceImage(savedId);
+    });
+    await _settleIo(tester);
+    expect(controller.current.id, isNot(savedId));
+    fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+    await _read(tester, '再次读取');
+    await _settleIo(tester);
+    expect(controller.current.image, isNull);
+    expect(controller.current.face, 'blue');
+    await _unmount(tester);
+  });
+
+  testWidgets('保存卡面读取挂起不会永久挡住自动保存结果', (tester) async {
+    final blocked = Completer<void>();
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      faceStore: _MemoryFaceStore()..readGate = blocked,
+    );
+    await _read(tester, '开始读取');
+    await _settleIo(tester);
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.readState, GalleryReadState.success);
+    final saved = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(controller.current.id, saved.id);
+    expect(controller.current.saved, isTrue);
+    blocked.complete();
+    await _settleIo(tester);
+    expect(controller.readState, GalleryReadState.success);
+    await _unmount(tester);
+  });
 }
 
 /// The live shell is created inside [GalleryApp]; its adapter exposes the
@@ -4416,6 +4673,8 @@ Future<_Fixture> _showGallery(
   Stream<NfcAdapterState>? nfcAdapterStates,
   Future<bool?> Function()? felicaReaderSupport,
   GalleryRailLineCatalog? railLineCatalog,
+  GlobalKey? captureBoundary,
+  GalleryFaceStore? faceStore,
 }) async {
   _size(tester);
   final fixture = _Fixture(
@@ -4432,16 +4691,21 @@ Future<_Fixture> _showGallery(
   addTearDown(fixture.app.dispose);
   await tester.runAsync(fixture.app.init);
   expect(fixture.app.autoSaveEnabled, autoSave);
-  final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+  final preferences = GalleryPreferences(
+    faceStore: faceStore ?? _MemoryFaceStore(),
+  );
   addTearDown(preferences.dispose);
   fixture.preferences = preferences;
+  final gallery = GalleryApp(
+    liveApp: fixture.app,
+    now: now,
+    preferences: preferences,
+    railLineCatalog: railLineCatalog,
+  );
   await tester.pumpWidget(
-    GalleryApp(
-      liveApp: fixture.app,
-      now: now,
-      preferences: preferences,
-      railLineCatalog: railLineCatalog,
-    ),
+    captureBoundary == null
+        ? gallery
+        : RepaintBoundary(key: captureBoundary, child: gallery),
   );
   await tester.pumpAndSettle();
   return fixture;

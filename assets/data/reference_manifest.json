@@ -14,6 +14,22 @@
     "source": "User supplied station names/order and 690015xx code rule",
     "table": "region_重庆_6900"
   },
+  "chongqing_yunba_line1_update": {
+    "city_code": "6900",
+    "cu_sha256_preserved": "77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3",
+    "date": "2026-12-14",
+    "first_code": "690000010001",
+    "last_code": "69000001000F",
+    "line_name": "云巴1号线",
+    "previous_manifest_sha256": "be413e026dd4e1908d0db4a15e0c63465f1f0139239f133fa5647d5ae1328533",
+    "previous_tu_sha256": "5823b5e5e53cfa1cadf8ce0a9f9e1c8c5c2933601b0253d37f285caa4704d24b",
+    "raw_values_preserved": true,
+    "rows_labeled": 15,
+    "screenshot_sha256": "6d18ebe48245120de4842072d1e2115f694cd1316a8c5a76e8c59d1b2a6afdbd",
+    "source": "User-specified line name for the existing station records identified in the screenshot",
+    "source_provenance_preserved": true,
+    "table": "region_重庆_6900"
+  },
   "city_database_update": {
     "baseline_manifest_sha256": "ecf13ce39d816c43c09ac60df3afe1dff51ae03811bd5da066794baa4a9e546b",
     "city_business_rows_preserved": true,
@@ -111,6 +127,38 @@
     "station_count": 52,
     "table": "region_济南_2500",
     "tu_bytes_preserved": true
+  },
+  "nanjing_lines_3_5_10_update": {
+    "city_code": "3010",
+    "cu_sha256_preserved": "77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3",
+    "date": "2026-12-14",
+    "lines": {
+      "10号线": {
+        "line_code": "0004",
+        "rows_added": 9
+      },
+      "3号线": {
+        "line_code": "0007",
+        "rows_added": 2
+      },
+      "5号线": {
+        "line_code": "000F",
+        "rows_added": 21
+      }
+    },
+    "physical_card_verified": false,
+    "previous_manifest_sha256": "a9f912cdfec978ad4b2cd07fec9540480d0ee1efefe4624847c3f8706fefd8a9",
+    "previous_tu_sha256": "e1f5efb55d806a809d7f2a3f756a2f2ca9e9cd04567fe79918d5d40eea1377c4",
+    "rows_added": 32,
+    "source": {
+      "bytes": 989,
+      "file": "南京地铁3.5.10部分站点_071055.txt",
+      "origin": "User-provided station list",
+      "sha256": "7ed25dc1d2b329c7be1c32fc09c308ffc51ff140881b99bb8210e5392f6a27da"
+    },
+    "source_key_rule": "3010 + the eight hexadecimal digits in the source file",
+    "sqlite_version": "3.55.0",
+    "table": "region_南京_3010"
   },
   "normalization": {
     "conflicts": [
@@ -81642,15 +81690,15 @@
       }
     },
     "TU": {
-      "bytes": 6344704,
-      "content_version": "6e16f218f513eded8a84355531d54990d09dbe4e06cd039497e09214f2905575",
+      "bytes": 6373376,
+      "content_version": "db0470f94ed31765dadd355e8c176f6c233d2c503fd202585116f676cc27cbd2",
       "file": "TrafArch_Database_TU.sqlite",
-      "sha256": "de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d",
+      "sha256": "bd89f513f11bc3038e7884f60cd39628aee5f844a06a02355167bca9b83ca5f2",
       "tables": {
         "card_prefixes": 429,
         "issuer_city_codes": 347,
         "protocol_region_codes": 3224,
-        "record_provenance": 8136,
+        "record_provenance": 8174,
         "reference_documents": 6,
         "reference_package": 4,
         "region_10_transport_summary": 4,
@@ -81703,7 +81751,7 @@
         "region_佛山_5880": 70,
         "region_兰州_兰州新区_8210": 22,
         "region_北京_1000": 650,
-        "region_南京_3010": 273,
+        "region_南京_3010": 305,
         "region_南昌_4210": 57,
         "region_南通_3060": 45,
         "region_厦门_3930": 158,
@@ -81719,7 +81767,7 @@
         "region_广州_5810": 484,
         "region_徐州_3030": 55,
         "region_成都_6510": 771,
-        "region_无锡_3020": 98,
+        "region_无锡_3020": 104,
         "region_昆明_7310": 114,
         "region_杭州_3310": 311,
         "region_武汉_5210": 282,
@@ -81895,13 +81943,37 @@
   "tool_sha256": "5cbe962a2227602fbc3b668c885f4bb00edb9219dcc5358c637a14c22dcd0302",
   "tool_version": "1.0.0",
   "tu_manifest_sync": {
-    "city_records": 8136,
+    "city_records": 8174,
     "database_bytes_preserved": true,
     "origin": "User-updated TU asset; existing provenance retained; no physical-card verification",
-    "package_sha256": "de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d",
-    "previous_manifest_sha256": "44db855cbadc71036053c2b6ba41a301de89b156983b0dcae3fe04d65b119759",
-    "previous_package_sha256": "54ef7483f6fbba901e4a93a7d891323f63dd1b523e8b8cd7e527ed46df20e143",
+    "package_sha256": "bd89f513f11bc3038e7884f60cd39628aee5f844a06a02355167bca9b83ca5f2",
+    "previous_manifest_sha256": "be413e026dd4e1908d0db4a15e0c63465f1f0139239f133fa5647d5ae1328533",
+    "previous_package_sha256": "5823b5e5e53cfa1cadf8ce0a9f9e1c8c5c2933601b0253d37f285caa4704d24b",
     "publisher_sha256": "56a76d0e50a13535064f804544df73d89edd663bac418517ffccfe642d70f384"
+  },
+  "wuxi_line4_update": {
+    "anchor_code": "3020040026",
+    "anchor_station": "博览中心",
+    "city_code": "3020",
+    "cu_sha256_preserved": "77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3",
+    "date": "2026-12-14",
+    "line": "4号线",
+    "physical_card_verified": false,
+    "previous_manifest_sha256": "1c2d15e18728856b674c438cfc58ab631e3f64c442da148c6ce063847f4559ec",
+    "previous_tu_sha256": "de19459b9c14d38831530d9ed71b43cf3e8f19e1afbf3a65cd2edccdbf4e379d",
+    "rows_added": 6,
+    "source": "User-supplied Wuxi Line 4 station codes and names",
+    "source_key_rule": "3020 + two-digit line code + 00 + two-digit hexadecimal station code",
+    "sqlite_version": "3.55.0",
+    "table": "region_无锡_3020",
+    "user_supplied_codes": {
+      "0427": "瑞景道",
+      "0428": "华庄",
+      "0429": "交响音乐厅",
+      "042A": "新安",
+      "042B": "无锡新区站",
+      "042C": "锡士路"
+    }
   },
   "xiamen_line4_update": {
     "anchor_code": "39300408",

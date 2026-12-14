@@ -100,6 +100,15 @@
 | TU 南京 3010 | 30100004003E | 10号线 | 龙华路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 12 |
 | TU 南京 3010 | 30100004003F | 10号线 | 文德路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 13 |
 | TU 南京 3010 | 301000040040 | 10号线 | 雨山路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 14 |
+| TU 南京 3010 | 301000040068 | 10号线 | 卡子门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 883 |
+| TU 南京 3010 | 3010000400F1 | 10号线 | 东麒路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 877 |
+| TU 南京 3010 | 3010000400F2 | 10号线 | 石杨路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 878 |
+| TU 南京 3010 | 3010000400F3 | 10号线 | 杨庄 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 879 |
+| TU 南京 3010 | 3010000400F4 | 10号线 | 高桥门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 880 |
+| TU 南京 3010 | 3010000400F5 | 10号线 | 承天大道 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 881 |
+| TU 南京 3010 | 3010000400F6 | 10号线 | 机场跑道旧址 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 882 |
+| TU 南京 3010 | 3010000400F7 | 10号线 | 雨花台 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 884 |
+| TU 南京 3010 | 3010000400F8 | 10号线 | 共青团路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 885 |
 | TU 南京 3010 | 30100005002C | S1线 | 南京南站 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 160 |
 | TU 南京 3010 | 301000050041 | S1线 | 禄口机场 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 161 |
 | TU 南京 3010 | 301000050042 | S1线 | 翔宇路南 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 162 |
@@ -110,6 +119,11 @@
 | TU 南京 3010 | 301000050047 | S1线 | 翠屏山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 167 |
 | TU 南京 3010 | 30100005009F | S1线 | 空港新城江宁 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 168 |
 | TU 南京 3010 | 301000060048 | S8线 | 泰山新村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 210 |
+
+## TU 南京 3010 · 第 97 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 301000060049 | S8线 | 泰冯路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 211 |
 | TU 南京 3010 | 30100006004A | S8线 | 高新开发区 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 212 |
 | TU 南京 3010 | 30100006004B | S8线 | 信息工程大学 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 213 |
@@ -119,11 +133,6 @@
 | TU 南京 3010 | 30100006004F | S8线 | 长芦 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 217 |
 | TU 南京 3010 | 301000060050 | S8线 | 化工园 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 218 |
 | TU 南京 3010 | 301000060051 | S8线 | 六合开发区 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 219 |
-
-## TU 南京 3010 · 第 97 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 301000060052 | S8线 | 龙池 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 220 |
 | TU 南京 3010 | 301000060053 | S8线 | 雄州 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 221 |
 | TU 南京 3010 | 301000060054 | S8线 | 凤凰山公园 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 222 |
@@ -139,6 +148,11 @@
 | TU 南京 3010 | 301000070049 | 3号线 | 泰冯路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 80 |
 | TU 南京 3010 | 301000070059 | 3号线 | 林场 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 81 |
 | TU 南京 3010 | 30100007005A | 3号线 | 星火路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 82 |
+
+## TU 南京 3010 · 第 121 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 30100007005B | 3号线 | 东大成贤学院 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 83 |
 | TU 南京 3010 | 30100007005C | 3号线 | 天润城 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 84 |
 | TU 南京 3010 | 30100007005D | 3号线 | 柳洲东路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 85 |
@@ -148,11 +162,6 @@
 | TU 南京 3010 | 301000070061 | 3号线 | 南京林业大学·新庄 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 89 |
 | TU 南京 3010 | 301000070062 | 3号线 | 鸡鸣寺 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 90 |
 | TU 南京 3010 | 301000070063 | 3号线 | 浮桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 91 |
-
-## TU 南京 3010 · 第 121 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 301000070064 | 3号线 | 常府街 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 92 |
 | TU 南京 3010 | 301000070065 | 3号线 | 夫子庙 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 93 |
 | TU 南京 3010 | 301000070066 | 3号线 | 武定门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 94 |
@@ -167,6 +176,13 @@
 | TU 南京 3010 | 30100007006F | 3号线 | 诚信大道 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 103 |
 | TU 南京 3010 | 301000070070 | 3号线 | 东大九龙湖校区 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 104 |
 | TU 南京 3010 | 301000070071 | 3号线 | 秣周东路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 105 |
+| TU 南京 3010 | 3010000700EF | 3号线 | 上秦淮西 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 875 |
+
+## TU 南京 3010 · 第 145 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| TU 南京 3010 | 3010000700F0 | 3号线 | 秣陵 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 876 |
 | TU 南京 3010 | 30100008000B | 4号线 | 鼓楼 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 106 |
 | TU 南京 3010 | 301000080022 | 4号线 | 金马路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 107 |
 | TU 南京 3010 | 301000080062 | 4号线 | 鸡鸣寺 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 108 |
@@ -177,11 +193,6 @@
 | TU 南京 3010 | 301000080075 | 4号线 | 九华山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 112 |
 | TU 南京 3010 | 301000080076 | 4号线 | 岗子村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 113 |
 | TU 南京 3010 | 301000080077 | 4号线 | 蒋王庙 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 114 |
-
-## TU 南京 3010 · 第 145 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 301000080078 | 4号线 | 王家湾 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 115 |
 | TU 南京 3010 | 301000080079 | 4号线 | 聚宝山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 116 |
 | TU 南京 3010 | 30100008007A | 4号线 | 徐庄 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 117 |
@@ -195,6 +206,11 @@
 | TU 南京 3010 | 301000090011 | S3线 | 油坊桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 169 |
 | TU 南京 3010 | 30100009002C | S3线 | 南京南站 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 170 |
 | TU 南京 3010 | 301000090081 | S3线 | 景明佳园 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 171 |
+
+## TU 南京 3010 · 第 169 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 301000090082 | S3线 | 铁心桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 172 |
 | TU 南京 3010 | 301000090083 | S3线 | 春江路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 173 |
 | TU 南京 3010 | 301000090084 | S3线 | 贾西 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 174 |
@@ -206,11 +222,6 @@
 | TU 南京 3010 | 30100009008A | S3线 | 刘村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 180 |
 | TU 南京 3010 | 30100009008B | S3线 | 马骡圩 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 181 |
 | TU 南京 3010 | 30100009008C | S3线 | 兰花塘 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 182 |
-
-## TU 南京 3010 · 第 169 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 30100009008D | S3线 | 双垅 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 183 |
 | TU 南京 3010 | 30100009008E | S3线 | 石碛河 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 184 |
 | TU 南京 3010 | 30100009008F | S3线 | 桥林新城 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 185 |
@@ -224,6 +235,11 @@
 | TU 南京 3010 | 3010000A0096 | S9线 | 铜山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 234 |
 | TU 南京 3010 | 3010000B0097 | S7线 | 无想山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 201 |
 | TU 南京 3010 | 3010000B0098 | S7线 | 幸庄 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 202 |
+
+## TU 南京 3010 · 第 193 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 3010000B0099 | S7线 | 中山湖 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 203 |
 | TU 南京 3010 | 3010000B009A | S7线 | 溧水 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 204 |
 | TU 南京 3010 | 3010000B009B | S7线 | 卧龙湖 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 205 |
@@ -235,11 +251,6 @@
 | TU 南京 3010 | 3010000C00A4 | S6线 | 百水桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 189 |
 | TU 南京 3010 | 3010000C00A5 | S6线 | 麒麟门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 190 |
 | TU 南京 3010 | 3010000C00A6 | S6线 | 东郊小镇 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 191 |
-
-## TU 南京 3010 · 第 193 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 3010000C00A7 | S6线 | 古泉 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 192 |
 | TU 南京 3010 | 3010000C00A8 | S6线 | 南京猿人洞 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 193 |
 | TU 南京 3010 | 3010000C00A9 | S6线 | 汤山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 194 |
@@ -253,6 +264,11 @@
 | TU 南京 3010 | 3010000D0017 | 7号线 | 莫愁湖 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 134 |
 | TU 南京 3010 | 3010000D005F | 7号线 | 五塘广场 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 135 |
 | TU 南京 3010 | 3010000D0073 | 7号线 | 草场门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 136 |
+
+## TU 南京 3010 · 第 217 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 3010000D0085 | 7号线 | 永初路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 137 |
 | TU 南京 3010 | 3010000D00A3 | 7号线 | 螺塘路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 138 |
 | TU 南京 3010 | 3010000D00B2 | 7号线 | 幕府西路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 139 |
@@ -264,11 +280,6 @@
 | TU 南京 3010 | 3010000D00B8 | 7号线 | 尧化新村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 145 |
 | TU 南京 3010 | 3010000D00B9 | 7号线 | 尧化门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 146 |
 | TU 南京 3010 | 3010000D00BA | 7号线 | 仙新路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 147 |
-
-## TU 南京 3010 · 第 217 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 3010000D00BF | 7号线 | 西善桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 148 |
 | TU 南京 3010 | 3010000D00C0 | 7号线 | 太清路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 149 |
 | TU 南京 3010 | 3010000D00C1 | 7号线 | 嘉陵江东街 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 150 |
@@ -281,23 +292,49 @@
 | TU 南京 3010 | 3010000D00DC | 7号线 | 古平岗 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 157 |
 | TU 南京 3010 | 3010000D00DD | 7号线 | 福建路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 158 |
 | TU 南京 3010 | 3010000D00DE | 7号线 | 钟阜路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 159 |
+| TU 南京 3010 | 3010000F0007 | 5号线 | 三山街 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 862 |
+
+## TU 南京 3010 · 第 241 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| TU 南京 3010 | 3010000F0019 | 5号线 | 上海路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 864 |
 | TU 南京 3010 | 3010000F0032 | 5号线 | 竹山路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 124 |
 | TU 南京 3010 | 3010000F0045 | 5号线 | 吉印大道 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 125 |
+| TU 南京 3010 | 3010000F0065 | 5号线 | 夫子庙 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 861 |
 | TU 南京 3010 | 3010000F006F | 5号线 | 诚信大道 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 126 |
+| TU 南京 3010 | 3010000F0074 | 5号线 | 云南路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 866 |
 | TU 南京 3010 | 3010000F00D3 | 5号线 | 九龙湖南 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 127 |
 | TU 南京 3010 | 3010000F00D4 | 5号线 | 前庄 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 128 |
 | TU 南京 3010 | 3010000F00D5 | 5号线 | 科宁路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 129 |
 | TU 南京 3010 | 3010000F00D6 | 5号线 | 新亭路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 130 |
 | TU 南京 3010 | 3010000F00D7 | 5号线 | 东山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 131 |
 | TU 南京 3010 | 3010000F00D8 | 5号线 | 文靖路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 132 |
-| TU 南京 3010 | 3010001000BF | S2/宁马线 | 西善桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 818 |
-| TU 南京 3010 | 3010001000F9 | S2/宁马线 | 太白 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 833 |
-| TU 南京 3010 | 3010001000FA | S2/宁马线 | 姑孰 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 832 |
+| TU 南京 3010 | 3010000F00DD | 5号线 | 福建路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 869 |
+| TU 南京 3010 | 3010000F00DF | 5号线 | 东山香樟园 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 854 |
+| TU 南京 3010 | 3010000F00E0 | 5号线 | 神机营 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 855 |
+| TU 南京 3010 | 3010000F00E1 | 5号线 | 大校场 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 856 |
+| TU 南京 3010 | 3010000F00E2 | 5号线 | 七桥瓮 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 857 |
+| TU 南京 3010 | 3010000F00E3 | 5号线 | 石门坎 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 858 |
+| TU 南京 3010 | 3010000F00E4 | 5号线 | 光华门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 859 |
+| TU 南京 3010 | 3010000F00E5 | 5号线 | 通济门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 860 |
+| TU 南京 3010 | 3010000F00E6 | 5号线 | 朝天宫 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 863 |
+| TU 南京 3010 | 3010000F00E7 | 5号线 | 五台山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 865 |
+| TU 南京 3010 | 3010000F00E8 | 5号线 | 青春广场 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 867 |
+| TU 南京 3010 | 3010000F00E9 | 5号线 | 虹桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 868 |
 
-## TU 南京 3010 · 第 241 条起
+## TU 南京 3010 · 第 265 条起
 
 | 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| TU 南京 3010 | 3010000F00EA | 5号线 | 盐仓桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 870 |
+| TU 南京 3010 | 3010000F00EB | 5号线 | 下关 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 871 |
+| TU 南京 3010 | 3010000F00EC | 5号线 | 静海寺 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 872 |
+| TU 南京 3010 | 3010000F00ED | 5号线 | 南京西站 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 873 |
+| TU 南京 3010 | 3010000F00EE | 5号线 | 方家营 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 874 |
+| TU 南京 3010 | 3010001000BF | S2/宁马线 | 西善桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 818 |
+| TU 南京 3010 | 3010001000F9 | S2/宁马线 | 太白 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 833 |
+| TU 南京 3010 | 3010001000FA | S2/宁马线 | 姑孰 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 832 |
 | TU 南京 3010 | 3010001000FB | S2/宁马线 | 马鞍山经开区 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 831 |
 | TU 南京 3010 | 3010001000FC | S2/宁马线 | 阳湖 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 830 |
 | TU 南京 3010 | 3010001000FD | S2/宁马线 | 雨山东路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 829 |
@@ -314,6 +351,11 @@
 | TU 南京 3010 | 30100011001C | 6号线 | 明故宫 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 841 |
 | TU 南京 3010 | 30100011002C | 6号线 | 南京南站 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 834 |
 | TU 南京 3010 | 301000110076 | 6号线 | 岗子村 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 843 |
+
+## TU 南京 3010 · 第 289 条起
+
+| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 3010001100B5 | 6号线 | 万寿 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 847 |
 | TU 南京 3010 | 3010001100F4 | 6号线 | 光华门 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 840 |
 | TU 南京 3010 | 3010001100F6 | 6号线 | 机场跑道旧址 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 836 |
@@ -322,11 +364,6 @@
 | TU 南京 3010 | 30100011010A | 6号线 | 应天东街 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 838 |
 | TU 南京 3010 | 30100011010B | 6号线 | 中和桥 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 839 |
 | TU 南京 3010 | 30100011010C | 6号线 | 富贵山 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 842 |
-
-## TU 南京 3010 · 第 265 条起
-
-| 归属 | 原码 source_key | 线路 | 站名 | 系统 | 交通类型 | 来源字段 | 置信度 | 记录归类 | 查询命名空间 | 记录类型 | 原生归属 | station_id |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | TU 南京 3010 | 30100011010D | 6号线 | 花园路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 844 |
 | TU 南京 3010 | 30100011010E | 6号线 | 红山新城 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 845 |
 | TU 南京 3010 | 30100011010F | 6号线 | 营苑南路 | ∅ | metro | M0.W.a | high | native | TU | station_mapping | TU | 846 |

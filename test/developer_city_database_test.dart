@@ -123,7 +123,7 @@ void main() {
     () {
       expect(
         tu.select('SELECT COUNT(*) AS c FROM all_records').single['c'],
-        8136,
+        8174,
       );
       final xiamen = repository.findStations(
         regionCode: '3930',
@@ -143,7 +143,7 @@ void main() {
       );
       expect(
         tu.select('SELECT COUNT(*) AS c FROM "region_南京_3010"').single['c'],
-        273,
+        305,
       );
       expect(
         tu.select(

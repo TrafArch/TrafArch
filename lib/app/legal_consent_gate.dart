@@ -7,6 +7,7 @@ import '../platform/analytics/firebase_collection.dart';
 import '../platform/browser/feedback_browser.dart';
 import '../platform/storage/settings_store.dart';
 import '../gallery/gallery_consent_screen.dart';
+import 'startup_placeholder.dart';
 
 class LegalConsentGate extends StatefulWidget {
   const LegalConsentGate({super.key, required this.child, this.settingsStore});
@@ -40,7 +41,9 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     try {
       _analyticsAvailable = await FirebaseCollection.available();
       _analyticsEnabled = _analyticsAvailable;
-      final receipt = await _store.read(SettingsKeys.legalConsent);
+      final receipt = await _store
+          .read(SettingsKeys.legalConsent)
+          .timeout(const Duration(seconds: 3));
       final hasChoice =
           receipt == _withAnalytics || receipt == _withoutAnalytics;
       final accepted = hasChoice || (receipt == 'true' && !_analyticsAvailable);
@@ -128,9 +131,8 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   @override
   Widget build(BuildContext context) {
     if (_accepted == true) return _scope(widget.child, _updateAnalytics);
-    final prompt = _accepted == null
-        ? null
-        : LegalConsentPrompt._(_saving ? null : _accept, _error);
+    if (_accepted == null) return const StartupPlaceholder();
+    final prompt = LegalConsentPrompt._(_saving ? null : _accept, _error);
     return _scope(GalleryConsentScreen(prompt), _selectAnalytics);
   }
 

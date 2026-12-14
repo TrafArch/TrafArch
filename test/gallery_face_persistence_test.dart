@@ -70,7 +70,97 @@ GalleryCard _photoCard(String id) => GalleryCard.live(
   currencyCode: null,
 );
 
+class _DeferredFaceRead extends _MemoryFaceStore {
+  final pending = Completer<GalleryFaceSnapshot?>();
+
+  @override
+  Future<GalleryFaceSnapshot?> read(String cardId) {
+    reads.add(cardId);
+    return pending.future;
+  }
+}
+
+GalleryFaceSnapshot _photo(int value) => GalleryFaceSnapshot(
+  image: Uint8List.fromList([value]),
+  width: 1,
+  height: 1,
+  detail: const GalleryFaceCrop(),
+  list: const GalleryFaceCrop(),
+);
+
 void main() {
+  test(
+    'concurrent restores await one read and one apply per projection',
+    () async {
+      final store = _DeferredFaceRead();
+      final prefs = GalleryPreferences(faceStore: store);
+      addTearDown(prefs.dispose);
+      final card = _photoCard('same');
+      final row = _photoCard(card.id);
+      final attempts = Expando<int>();
+      var notifications = 0;
+      prefs.addListener(() => notifications++);
+      final first = prefs.restoreFaceImage(card, attempts: attempts);
+      final again = prefs
+          .restoreFaceImage(card, attempts: attempts)
+          .then((_) => card.image);
+      final wallet = prefs.restoreFaceImage(row);
+      await Future<void>.delayed(Duration.zero);
+      final saved = _photo(1);
+      store.pending.complete(saved);
+      await Future.wait([first, wallet]);
+      expect(
+        await again,
+        same(saved.image),
+        reason: 'a joined restore returned before the image was ready',
+      );
+      expect(row.image, same(card.image));
+      expect(notifications, 2);
+      for (var frame = 0; frame < 20; frame++) {
+        await prefs.restoreFaceImage(card);
+        await prefs.restoreFaceImage(row);
+      }
+      expect(notifications, 2);
+      expect(store.reads, ['same']);
+    },
+  );
+
+  test('restore cache separates source ids for the same card', () async {
+    final store = _MemoryFaceStore();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    store.values['saved-a'] = _photo(1);
+    store.values['saved-b'] = _photo(2);
+    final card = _photoCard('live:fp');
+    await prefs.restoreFaceImage(card, sourceId: 'saved-a');
+    expect(card.image, [1]);
+    await prefs.restoreFaceImage(card, sourceId: 'saved-b');
+    expect(card.image, [2]);
+  });
+
+  test('late read cannot replace a newer same-id edit or clear', () async {
+    for (final clear in [false, true]) {
+      final store = _DeferredFaceRead();
+      final prefs = GalleryPreferences(faceStore: store);
+      addTearDown(prefs.dispose);
+      final card = _photoCard('same');
+      final old = prefs.restoreFaceImage(card);
+      final current = _photo(2);
+      await prefs.persistFaceSnapshot(card.id, current);
+      await prefs.restoreFaceImage(card);
+      expect(card.image, same(current.image));
+      if (clear) {
+        await prefs.clearFaceImage(card.id);
+        await prefs.restoreFaceImage(card);
+      }
+      store.pending.complete(_photo(1));
+      await old;
+      await prefs.restoreFaceImage(card);
+      expect(card.image, same(clear ? null : current.image));
+      expect(store.reads, ['same']);
+    }
+  });
+
   testWidgets('theme frames do not retry failed faces until wallet reentry', (
     tester,
   ) async {

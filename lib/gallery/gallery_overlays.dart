@@ -156,16 +156,10 @@ extension _GalleryOverlays on _GalleryViewState {
           route._dragVisibility.value = 1 - progress,
       child: child,
     );
-    if (type != GalleryOverlay.delete || _reduceMotion) return panel;
-    final progress = route.animation!.drive(_ConfirmationProgress(route));
-    return FadeTransition(
-      opacity: progress,
-      child: ClipRect(
-        key: const ValueKey('gallery-confirmation-viewport'),
-        clipper: _ConfirmationClipper(progress),
-        child: RepaintBoundary(child: panel),
-      ),
-    );
+    // The centered reveal lives in [buildGalleryPopupTransition], which the
+    // route already applies to this page. Repeating the clip and fade here
+    // would reveal and dim the surface twice.
+    return panel;
   }
 
   String _overlayTitle(GalleryOverlay type) => switch (type) {
@@ -698,40 +692,6 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 }
 
-class _ConfirmationProgress extends Animatable<double> {
-  _ConfirmationProgress(this.route);
-
-  final _GalleryPopupRoute route;
-
-  @override
-  double transform(double t) => route.motionProgress(route.animation!);
-}
-
-/// Reveal the already-laid-out surface without rebuilding or relaying out
-/// the dialog content on the route ticker.
-class _ConfirmationClipper extends CustomClipper<Rect> {
-  _ConfirmationClipper(this.progress) : super(reclip: progress);
-
-  final Animation<double> progress;
-
-  @override
-  Rect getClip(Size size) {
-    final value = progress.value;
-    if (value == 1) return Rect.largest; // Preserve the full modal shadow.
-    return Rect.fromCenter(
-      center: size.center(Offset.zero),
-      width: size.width,
-      height:
-          size.height *
-          lerpDouble(GalleryMotion.confirmationClosedHeight, 1, value)!,
-    );
-  }
-
-  @override
-  bool shouldReclip(_ConfirmationClipper oldClipper) =>
-      oldClipper.progress != progress;
-}
-
 /// The same scrollable body and focus scope stay mounted across presentations.
 class _GallerySheet extends StatefulWidget {
   const _GallerySheet({
@@ -761,9 +721,10 @@ class _GallerySheetState extends State<_GallerySheet> {
   static const medium = .57;
   static const minimum = .42;
   static const expanded = .9;
-  double get _initial => widget.trip ? .82 : medium;
+  double get _initial => medium;
 
   final _sheetController = DraggableScrollableController();
+  final _sizedScroll = ScrollController();
   VelocityTracker? _velocity;
   int? _pointer;
   double? _target;
@@ -896,9 +857,88 @@ class _GallerySheetState extends State<_GallerySheet> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  /// Trip details carry only a short field list. Reserve the content height on
+  /// the first visible frame instead of a fixed share of the screen; the 90%
+  /// ceiling still scrolls long terminal lists or enlarged text.
+  Widget _contentSizedSheet() {
+    final t = widget.tokens;
+    const corners = BorderRadius.vertical(top: Radius.circular(24));
+    return KeyedSubtree(
+      key: const ValueKey('gallery-sheet'),
+      child: LayoutBuilder(
+        builder: (context, constraints) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: constraints.maxHeight * expanded,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: corners,
+              boxShadow: t.shadows(GalleryElevation.modal),
+            ),
+            child: Material(
+              key: const ValueKey('gallery-modal-surface'),
+              color: t.raised,
+              shape: RoundedRectangleBorder(
+                borderRadius: corners,
+                side: BorderSide(color: t.line),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 8),
+                    child: Center(
+                      child: Container(
+                        key: const ValueKey('gallery-sheet-handle'),
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: t.mutedText,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            style: GalleryTypography.section.copyWith(
+                              color: t.text,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '关闭',
+                          onPressed: widget.onClose,
+                          icon: const Icon(Icons.close_rounded, size: 21),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: t.line),
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: widget.content(_sizedScroll),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _sheetController.dispose();
+    _sizedScroll.dispose();
     super.dispose();
   }
 
@@ -944,7 +984,9 @@ class _GallerySheetState extends State<_GallerySheet> {
                 onPointerCancel: _releasePointer,
                 child: NotificationListener<DraggableScrollableNotification>(
                   onNotification: _onExtent,
-                  child: DraggableScrollableSheet(
+                  child: widget.trip && !drawer
+                      ? _contentSizedSheet()
+                      : DraggableScrollableSheet(
                     key: const ValueKey('gallery-sheet'),
                     controller: _sheetController,
                     expand: false,
@@ -1105,6 +1147,12 @@ class _GalleryNameFormState extends State<_GalleryNameForm> {
 
   Future<void> _submit(String value) async {
     if (_submitting || value.trim().isEmpty) return;
+    final route = ModalRoute.of(context);
+    if (route is _GalleryPopupRoute &&
+        route.configuration.controller.navigationStack.last.id !=
+            route.configuration.entry.id) {
+      return;
+    }
     setState(() => _submitting = true);
     try {
       await widget.onSubmit(value);
