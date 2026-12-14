@@ -69,6 +69,8 @@ GallerySpendingSummary projectGalleryArchiveSpending(
 }) {
   final currencies = <(String, int)>{};
   final entries = <GallerySpendingEntry>[];
+  final days = <String, DateTime?>{};
+  final currencyPattern = RegExp(r'^[A-Z]{3}$');
   void addDebit(
     int amount,
     String code,
@@ -77,7 +79,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     String kind,
     String title,
   ) {
-    if (amount <= 0 || !RegExp(r'^[A-Z]{3}$').hasMatch(code) || code == 'XXX') {
+    if (amount <= 0 || !currencyPattern.hasMatch(code) || code == 'XXX') {
       return;
     }
     currencies.add((code, digits));
@@ -93,7 +95,12 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       },
       'amount': '−${currency.format(amount)}',
     };
-    final date = galleryRecordedDate(presentation);
+    // Only the calendar day is shared. Keep each debit and its original
+    // clock separate, including entries with invalid or absent dates.
+    final day = presentation['isoDate'];
+    final date = day is String
+        ? days.putIfAbsent(day, () => galleryRecordedDate(presentation))
+        : null;
     if (date == null) presentation.remove('time');
     entries.add(
       GallerySpendingEntry(presentation, date, amount, entries.length),
@@ -112,7 +119,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       );
   if (needsFares ||
       (repeatedTransactionSources == null && history.batches.length > 1)) {
-    final projection = presentArchiveTrips(
+    final projection = presentArchiveJourneys(
       history.records,
       batches: history.batches,
       cardType: history.card?.cardType,
@@ -408,6 +415,15 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
     if (record.kind != ArchiveRecordKind.transaction) continue;
     if (record.sources.isEmpty) {
       yield record;
+      continue;
+    }
+    if (record.sources.length == 1) {
+      final source = record.sources.single;
+      if (repeated == null ||
+          repeated.isEmpty ||
+          !repeated.contains((source.batchId, source.path))) {
+        yield record;
+      }
       continue;
     }
     // Exact aggregate records may contain two slots in a single capture.

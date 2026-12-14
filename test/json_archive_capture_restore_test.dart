@@ -146,6 +146,14 @@ void main() {
       expect(history.card!.id, localId);
       expect(history.balanceSource!.batchId, 'preserved-batch-id');
       expect(history.balanceSource!.payloadJson, captured);
+      final balanceBatch = history.batches.singleWhere(
+        (batch) => batch.id == 'preserved-batch-id',
+      );
+      expect(history.balanceSnapshot, same(balanceBatch.decoded.snapshot));
+      expect(
+        history.balanceSnapshot,
+        isNot(same(history.latestCapture?.snapshot)),
+      );
       expect(history.records.single.fields['stationLabel'], '读取时站点');
       final cuHistory = projectCuArchive(history);
       expect(cuHistory.issues, isEmpty);

@@ -18,8 +18,11 @@ class _GalleryLiveScope extends InheritedNotifier<_GalleryLiveRead> {
       context.dependOnInheritedWidgetOfExactType<_GalleryLiveScope>()?.notifier;
 }
 
-class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
+class _GalleryLiveRead extends ChangeNotifier
+    with WidgetsBindingObserver
+    implements GalleryLiveAdapter {
   _GalleryLiveRead(this.app, this.navigation, this._now, this.preferences) {
+    WidgetsBinding.instance.addObserver(this);
     refreshCalendarDay();
     navigation.attachLive(this);
     app.addListener(_appChanged);
@@ -33,7 +36,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   final DateTime Function() _now;
   final GalleryPreferences preferences;
   final _faceReady = Expando<bool>();
-  final _facePending = Expando<bool>();
+  final _facePending = Map<GalleryCard, Timer>.identity();
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
   bool _resyncFromFace = false;
@@ -62,6 +65,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   Map<String, _LiveArchiveCard>? _syncedDetail;
   String? _detailId;
   bool? _detailOverdraft;
+  GalleryCard? _detailPreview;
+  _WalletDetailCache? _lastDetail;
+  int _detailRequest = 0;
   bool _detailLoading = false;
   String? _detailIssue;
   String? _walletIssue;
@@ -247,10 +253,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
 
   // Only immutable query results and the monetary display option cross into
   // the worker. NFC, SQLite, controllers and the selected route stay on the UI.
-  static Stream<List<_LiveArchiveCard>> _projectArchives(
-    Stream<List<ArchiveRows>> source,
+  static FutureOr<List<_LiveArchiveCard>> _projectArchives(
+    List<ArchiveRows> rows,
     bool includeOverdraft,
-  ) => source.asyncMap((rows) {
+  ) {
     if (rows.isEmpty) return const <_LiveArchiveCard>[];
     final input = (rows, includeOverdraft);
     if (rows.length == 1) {
@@ -273,7 +279,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       input,
       debugLabel: 'TrafArch archive journeys',
     );
-  });
+  }
 
   static List<_LiveArchiveCard> _projectArchiveRows(
     (List<ArchiveRows>, bool) input,
@@ -319,6 +325,7 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         imported.history,
       );
     }
+    final ledgers = Map<ArchiveHistoryResult, List<GalleryRecord>>.identity();
     return List.unmodifiable([
       for (final item in archive)
         if ((histories[item.saved.id] ??
@@ -326,7 +333,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             case final history?)
           item.withHistory(
             history,
-            includeOverdraft,
+            ledgers.putIfAbsent(
+              history,
+              () => _galleryRecords(history, includeOverdraft),
+            ),
             sources[item.saved.id] ?? item.saved.id,
           )
         else
@@ -435,27 +445,31 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
       fingerprint: fingerprint,
       tuReaderFingerprints: cu,
     );
-    _archiveSubscription = _projectArchives(stream, includeOverdraft).listen(
-      (archive) {
-        if (_disposed || request != _archiveRequest) return;
-        _archiveChanged(archive, includeOverdraft);
-      },
-      onError: (Object error) {
-        if (_disposed || request != _archiveRequest) return;
-        _archive = const [];
-        _archiveById = const {};
-        _tuReaderByFingerprint = const {};
-        _currentKey = null;
-        _archiveIssue = '$error';
-        _syncController(publish: true);
-        notifyListeners();
-      },
-    );
+    _archiveSubscription = stream
+        .asyncMap((rows) => _projectArchives(rows, includeOverdraft))
+        .listen(
+          (archive) {
+            if (_disposed || request != _archiveRequest) return;
+            _archiveChanged(archive, includeOverdraft);
+          },
+          onError: (Object error) {
+            if (_disposed || request != _archiveRequest) return;
+            _archive = const [];
+            _archiveById = const {};
+            _tuReaderByFingerprint = const {};
+            _currentKey = null;
+            _archiveIssue = '$error';
+            _syncController(publish: true);
+            notifyListeners();
+          },
+        );
   }
 
   void _watchWallet(bool enabled) {
     if (_watchingWallet == enabled) return;
     _watchingWallet = enabled;
+    _detailPreview = null;
+    _lastDetail = null;
     _walletIssue = null;
     _walletLoading = enabled;
     _walletCards = const [];
@@ -467,6 +481,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         if (_disposed || !_watchingWallet) return;
         _walletLoading = false;
         _walletIssue = null;
+        _detailPreview = null;
+        if (_detailId == null) _lastDetail = null;
         _walletCards = [for (final row in rows) _WalletIndexCard(row)];
         _syncController();
         notifyListeners();
@@ -476,6 +492,8 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         _walletCards = const [];
         _walletLoading = false;
         _walletIssue = '$error';
+        _detailPreview = null;
+        _lastDetail = null;
         _syncController(publish: true);
         notifyListeners();
       },
@@ -488,6 +506,10 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
         (id == null || _detailOverdraft == includeOverdraft)) {
       return;
     }
+    if (id != _detailPreview?.id || _detailId != null || !_watchingWallet) {
+      _detailPreview = null;
+    }
+    final request = ++_detailRequest;
     _detailId = id;
     _detailOverdraft = includeOverdraft;
     _detailLoading = id != null;
@@ -496,13 +518,26 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
     unawaited(_detailSubscription?.cancel());
     _detailSubscription = null;
     if (id == null) return;
-    _detailSubscription =
-        _projectArchives(
-          app.cardRepository.watchArchiveRowsForDetail(id),
-          includeOverdraft,
-        ).listen(
+    if (_watchingWallet &&
+        (_lastDetail?.id != id ||
+            _lastDetail?.includeOverdraft != includeOverdraft)) {
+      _lastDetail = _WalletDetailCache(id, includeOverdraft);
+    }
+    final cache = _lastDetail;
+    final stream = app.cardRepository.watchArchiveRowsForDetail(
+      id,
+      cache: cache?.input,
+    );
+    _detailSubscription = stream
+        .asyncMap(
+          (rows) => cache == null
+              ? _projectArchives(rows, includeOverdraft)
+              : cache.project(rows),
+        )
+        .listen(
           (archive) {
-            if (_disposed || id != _detailId) return;
+            if (_disposed || request != _detailRequest) return;
+            _detailPreview = null;
             _detailLoading = false;
             _detailIssue = null;
             _detail = {for (final item in archive) item.card.id: item};
@@ -510,7 +545,9 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
             notifyListeners();
           },
           onError: (Object error) {
-            if (_disposed || id != _detailId) return;
+            if (_disposed || request != _detailRequest) return;
+            _detailPreview = null;
+            _lastDetail = null;
             _detailLoading = false;
             _detailIssue = '$error';
             _detail = const {};
@@ -539,26 +576,30 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   /// storage restores complete through the normal fallback path.
   bool _prepareFace(GalleryCard card) {
     if (_faceReady[card] == true) return false;
-    if (_facePending[card] == true) return true;
+    if (_facePending.containsKey(card)) return true;
     final source = card.saved ? null : _faceSources[card];
     if (!card.saved && source == null) {
       _faceReady[card] = true;
       return false;
     }
-    _facePending[card] = true;
+    // Storage may outlive the view. The first completion wins, including
+    // the original one-second fallback, and dispose can cancel the timer.
+    void finish() {
+      final timer = _facePending.remove(card);
+      if (timer == null) return;
+      timer.cancel();
+      _faceReady[card] = true;
+      if (_disposed) return;
+      _resyncFromFace = true;
+      _syncController();
+      notifyListeners();
+    }
+
+    _facePending[card] = Timer(const Duration(seconds: 1), finish);
     unawaited(
       preferences
           .restoreFaceImage(card, sourceId: source)
-          .timeout(const Duration(seconds: 1))
-          .then<void>((_) {}, onError: (Object _) {})
-          .whenComplete(() {
-            _facePending[card] = false;
-            _faceReady[card] = true;
-            if (_disposed) return;
-            _resyncFromFace = true;
-            _syncController();
-            notifyListeners();
-          }),
+          .then<void>((_) => finish(), onError: (Object _) => finish()),
     );
     return true;
   }
@@ -1394,8 +1435,19 @@ class _GalleryLiveRead extends ChangeNotifier implements GalleryLiveAdapter {
   }
 
   @override
+  void didHaveMemoryPressure() {
+    _lastDetail = null;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _lastDetail = null;
     _disposed = true;
+    for (final timer in _facePending.values) {
+      timer.cancel();
+    }
+    _facePending.clear();
     _midnight?.cancel();
     unawaited(_walletSubscription?.cancel());
     unawaited(_detailSubscription?.cancel());
@@ -1658,7 +1710,7 @@ class _WalletCardPreview extends StatefulWidget {
   });
 
   final GalleryCard card;
-  final Widget Function(GalleryCard) builder;
+  final Widget Function(GalleryCard, bool ready) builder;
 
   @override
   State<_WalletCardPreview> createState() => _WalletCardPreviewState();
@@ -1683,18 +1735,42 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     final needsEarlierBalance =
         saved.balanceFen != null &&
         latest?.snapshot?.context.observedFields['balanceFen'] != true;
-    final history = needsEarlierBalance
-        ? ArchiveHistory.project(
-            await repo.getArchiveRows(id),
-            includeRecords: false,
-          )
-        : ArchiveHistoryResult(
-            card: saved,
-            latestCapture: latest,
-            cardExtensions: row.extensions,
-          );
+    if (needsEarlierBalance) {
+      final payload = await repo.readArchivePayload(id);
+      final input = (payload, saved, app.includeShanghaiOverdraft);
+      if (payload == null || payload.length <= 8 * 1024) {
+        return _retainedBalanceHeader(input);
+      }
+      return compute(
+        _retainedBalanceHeader,
+        input,
+        debugLabel: 'TrafArch wallet balance',
+      );
+    }
+    final history = ArchiveHistoryResult(
+      card: saved,
+      latestCapture: latest,
+      cardExtensions: row.extensions,
+    );
     return _LiveArchiveCard.header(
       app.includeShanghaiOverdraft,
+      saved,
+      history,
+      null,
+    );
+  }
+
+  static GalleryCard _retainedBalanceHeader((String?, SavedCard, bool) input) {
+    final (payload, saved, includeOverdraft) = input;
+    final document = payload == null
+        ? null
+        : CardArchiveDocument.decode(payload);
+    final history = ArchiveHistory.project(
+      ArchiveRows.fromDocument(document),
+      includeRecords: false,
+    );
+    return _LiveArchiveCard.header(
+      includeOverdraft,
       history.card ?? saved,
       history,
       null,
@@ -1705,7 +1781,9 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
   Widget build(BuildContext context) {
     final live = _GalleryLiveScope.of(context);
     final card = widget.card;
-    if (live == null || card is! _WalletIndexCard) return widget.builder(card);
+    if (live == null || card is! _WalletIndexCard) {
+      return widget.builder(card, true);
+    }
     final input = (live.app, card, live.app.includeShanghaiOverdraft);
     if (_input != input) {
       _input = input;
@@ -1716,8 +1794,52 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
       key: ObjectKey(_future),
       future: _future,
       builder: (context, result) =>
-          widget.builder(result.data ?? _placeholder!),
+          widget.builder(result.data ?? _placeholder!, result.hasData),
     );
+  }
+}
+
+/// Keep only the last single-card projection while the wallet is open.
+/// A new subscription checks SQLite before returning the same row object.
+/// Extra imports can change matching and always require a new projection.
+class _WalletDetailCache {
+  _WalletDetailCache(this.id, this.includeOverdraft);
+  final String id;
+  final bool includeOverdraft;
+  final input = ArchiveDetailCache();
+  ArchiveRows? _row;
+  _LiveArchiveCard? _result;
+
+  Future<List<_LiveArchiveCard>> project(List<ArchiveRows> rows) async {
+    final row = rows.singleOrNull;
+    if (row == null || row.card?.id != id || row.documentReadIssue != null) {
+      _row = null;
+      _result = null;
+      return _GalleryLiveRead._projectArchives(rows, includeOverdraft);
+    }
+    var item = _result;
+    if (item == null || !identical(_row, row)) {
+      final archive = await _GalleryLiveRead._projectArchives(
+        rows,
+        includeOverdraft,
+      );
+      item = archive.singleOrNull;
+      _row = row;
+      _result = item;
+      if (item == null) return archive;
+    }
+    // The UI can rename a card and restore or edit its artwork. Each route
+    // gets a fresh header, never a previous route's mutable card or crop.
+    return [
+      _LiveArchiveCard(
+        saved: item.saved,
+        history: item.history,
+        card: GalleryCard.preview(item.card),
+        records: item.records,
+        tuReaderArchiveId: item.tuReaderArchiveId,
+        importedFingerprints: item.importedFingerprints,
+      ),
+    ];
   }
 }
 
@@ -1793,10 +1915,11 @@ class _LiveArchiveCard {
         .nonNulls
         .toSet()
         .singleOrNull;
+    final balanceSnapshot = history.balanceSnapshot;
     final capturedBalance = archiveCardBalanceText(
       saved,
       includeShanghaiOverdraft: includeOverdraft,
-      balanceSnapshot: history.balanceSource?.snapshot,
+      balanceSnapshot: balanceSnapshot,
       capturedText: history.balanceText,
     );
     final importedBalance = capturedBalance == null
@@ -1819,7 +1942,7 @@ class _LiveArchiveCard {
       balance: balance,
       octopusInclusiveBalanceMinor: archivedOctopusInclusiveBalanceMinor(
         saved,
-        history.latestCapture?.snapshot ?? history.balanceSource?.snapshot,
+        history.latestCapture?.snapshot ?? balanceSnapshot,
       ),
       currencyCode: importedBalance != null
           ? 'CNY'
@@ -1862,13 +1985,13 @@ class _LiveArchiveCard {
 
   _LiveArchiveCard withHistory(
     ArchiveHistoryResult combined,
-    bool includeOverdraft,
+    List<GalleryRecord> combinedRecords,
     String sourceArchiveId,
   ) => _LiveArchiveCard(
     saved: saved,
     history: combined,
     card: card,
-    records: _galleryRecords(combined, includeOverdraft),
+    records: combinedRecords,
     tuReaderArchiveId: sourceArchiveId,
     importedFingerprints: importedFingerprints,
   );
@@ -2132,7 +2255,7 @@ List<GalleryRecord> _galleryRecords(
 ) {
   final records = <GalleryRecord>[];
   final cardType = history.card?.cardType;
-  final tu = presentArchiveTrips(
+  final tu = presentArchiveJourneys(
     history.records,
     batches: history.batches,
     includeShanghaiOverdraft: includeOverdraft,
@@ -2227,8 +2350,15 @@ List<GalleryRecord> _galleryRecords(
     return '${record['isoDate'] ?? ''} ${time ?? ''}';
   }
 
-  // Equal or absent clocks keep the existing order from the card history.
-  mergeSort(records, compare: (a, b) => sortKey(b).compareTo(sortKey(a)));
+  // Extract each clock once. Equal or absent clocks keep the existing
+  // order from the card history, including at a Suica day boundary.
+  if (records.length > 1) {
+    final timed = [for (final record in records) (record, sortKey(record))];
+    mergeSort(timed, compare: (a, b) => b.$2.compareTo(a.$2));
+    for (final (index, item) in timed.indexed) {
+      records[index] = item.$1;
+    }
+  }
   if (suicaRecords.isNotEmpty) {
     // 090F blocks are newest first even when only some have a minute clock.
     // Across wallets the civil day is their shared ordering precision.

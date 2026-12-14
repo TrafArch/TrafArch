@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,6 +15,43 @@ class TransitDocumentsTest(unittest.TestCase):
     def page(self, name):
         self.assertTrue(name in self.files, f"Missing transit document: {name}")
         return self.files[name]
+
+    def test_knowledge_update_covers_only_the_public_corpus_with_a_compact_filter(self):
+        config = (knowledge.ROOT / ".cnb.yml").read_text("utf-8")
+        options = config.split("type: knowledge:update", 1)[1]
+        include = re.search(r"^ +include:\n((?: +- \S+\n)+)", options, re.M)
+        self.assertIsNotNone(include)
+        patterns = [line.strip()[2:] for line in include[1].splitlines()]
+        actual = {
+            path.relative_to(knowledge.ROOT).as_posix()
+            for pattern in patterns for path in knowledge.ROOT.glob(pattern)
+        }
+        expected = {
+            "README.md", "SUPPORTEDCARDS.md", "assets/gallery/BRAND_SOURCES.md",
+            "third_party/railmapgen_palette/README.md", "docs/LINE_ASSETS.md",
+            "docs/CNB.md", "docs/ARCHITECTURE.md", "docs/NATIVE_SESSION_CONTRACT.md",
+            "docs/REFERENCE_DATA_TOOLING.md", "docs/CITY_DATABASE_UPDATE.md",
+            "docs/MIGRATION.md", "docs/GALLERY.md",
+        }
+        expected.update(f"docs/transit-data/{name}" for name in self.files)
+        self.assertEqual(actual, expected)
+        # CNB sends one comma-separated string. Keep within the size verified
+        # when creating this repository's index, not a presumed platform limit.
+        self.assertLessEqual(len(",".join(patterns).encode()), 246)
+
+    def test_latest_station_codes_and_chongqing_light_and_dark_artwork(self):
+        nanjing = self.page("tu/region-7.md")
+        self.assertIn("3010000700EF | 3号线 | 上秦淮西", nanjing)
+        self.assertIn("3010000F00DF | 5号线 | 东山香樟园", nanjing)
+        self.assertIn("3010000400F1 | 10号线 | 东麒路", nanjing)
+        self.assertIn("302004002C | 4号线 | 锡士路", self.page("tu/region-24.md"))
+        self.assertIn("690000010001 | 云巴1号线 | 成渝高铁站", self.page("tu/region-38.md"))
+        chongqing = self.page("lines/6900.md")
+        self.assertIn("云巴1号线 | metro | 15", chongqing)
+        suffixes = [f"{number:02d}" for number in range(1, 30)]
+        for suffix in suffixes + ["03_Konggang", "50", "51", "56", "72"]:
+            for theme in ["", "_black"]:
+                self.assertIn(f"/6900/6900_Line_{suffix}{theme}.svg", chongqing)
 
     def test_new_lines_have_independent_record_counts_and_station_sources(self):
         fuzhou = self.page("lines/3910.md")

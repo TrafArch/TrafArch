@@ -969,6 +969,11 @@ extension _GalleryPages on _GalleryViewState {
     final previous = _previousWalletCards;
     _previousWalletCards = cards;
     final rows = _walletRows(cards, previous);
+    // SliverReorderableList can ask for every mounted child's position in a
+    // single rebuild. Build the lookup only when the first request arrives.
+    late final positions = {
+      for (final (index, card) in rows.indexed) ValueKey(card.id): index,
+    };
     final canReorder = _walletDepartures.isEmpty;
     // Animate individual saves/undo. Zero-height rows for an entire import
     // would make the sliver build every card to try to fill the viewport.
@@ -1087,12 +1092,7 @@ extension _GalleryPages on _GalleryViewState {
                     )
                   : SliverReorderableList(
                       itemCount: rows.length,
-                      findChildIndexCallback: (key) {
-                        final index = rows.indexWhere(
-                          (card) => ValueKey(card.id) == key,
-                        );
-                        return index == -1 ? null : index;
-                      },
+                      findChildIndexCallback: (key) => positions[key],
                       onReorderItem: (from, to) {
                         if (canReorder) c.reorderSavedCards(from, to);
                       },
@@ -1131,7 +1131,7 @@ extension _GalleryPages on _GalleryViewState {
                         return _WalletCardPreview(
                           key: ValueKey(card.id),
                           card: card,
-                          builder: (card) {
+                          builder: (card, ready) {
                             _restorePageFace(card, GalleryPage.cards);
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
@@ -1158,7 +1158,16 @@ extension _GalleryPages on _GalleryViewState {
                                   trailing: (color) => canReorder
                                       ? handle(card, index, color)
                                       : const SizedBox(width: 44, height: 48),
-                                  onTap: () => c.openCard(card),
+                                  onTap: () {
+                                    if (live is _GalleryLiveRead) {
+                                      live._detailPreview =
+                                          ready &&
+                                              card.id != live._current?.card.id
+                                          ? card
+                                          : null;
+                                    }
+                                    c.openCard(card);
+                                  },
                                 ),
                               ),
                             );

@@ -607,6 +607,8 @@ class CardRepository {
   ) => db.transaction(() async {
     // Transfer only header evidence to Dart. Construct a transient display
     // snapshot so balance and application rules stay owned by their decoders.
+    // Keep an absent serial distinct from an explicitly recorded null. The
+    // per-transaction provenance belongs to the complete archive, not a row.
     final summary = await db
         .customSelect(
           'SELECT $_walletColumns, balance_fen, currency_code, '
@@ -617,7 +619,11 @@ class CardRepository {
           'context', j -> '$.context', 'observations', j -> '$.observations',
           'macauPass', CASE WHEN json_type(j, '$.macauPass')='object' THEN
              json_object('version', j -> '$.macauPass.version', 'balance', j -> '$.macauPass.balance') END,
-          'recordProvenance', j -> '$.recordProvenance',
+          'recordProvenance', CASE
+            WHEN json_type(j, '$.recordProvenance.rawApplicationSerial') IS NOT NULL
+              THEN json_object('rawApplicationSerial', j -> '$.recordProvenance.rawApplicationSerial')
+            WHEN json_type(j, '$.recordProvenance')='object' THEN json('{}')
+            ELSE j -> '$.recordProvenance' END,
           'applicationEvidence', CASE WHEN json_type(j, '$.applicationEvidence')='array'
             THEN (SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
               'appId', e.value -> '$.appId', 'displayName', e.value -> '$.displayName',
@@ -671,33 +677,36 @@ class CardRepository {
 
   /// Include competing imports as well as reverse matches when opening an old
   /// standalone import. Ambiguous identities must remain separate in detail.
-  Stream<List<ArchiveRows>> watchArchiveRowsForDetail(String id) {
-    List<_ArchiveListInput> previous = const [];
-    ArchiveRows? selectedRow;
-    Set<String> selectedIdentities = const {};
-    Set<String> importIdentities = const {};
+  Stream<List<ArchiveRows>> watchArchiveRowsForDetail(
+    String id, {
+    ArchiveDetailCache? cache,
+  }) {
+    final detail = cache ?? ArchiveDetailCache();
     return _archiveChanges
         .asyncMap(
           (_) => _withArchiveLookups((lookup) async {
             final selected = await _listInputs(cardIds: {id});
-            if (!_sameArchiveListInputs(previous, selected)) {
-              final selection = selected.isEmpty
-                  ? null
-                  : lookup(selected.single);
-              if (selected.isNotEmpty && selection == null) return null;
-              previous = selected;
-              selectedRow = selection?.row;
-              selectedIdentities = selection == null
-                  ? const {}
-                  : {selection.row.card!.cardFingerprint, ...selection.cu};
-              importIdentities = selection?.imported ?? const {};
+            final entry = selected.singleOrNull;
+            final cached = detail._selected;
+            if (entry == null) {
+              detail._selected = null;
+            } else if (cached == null ||
+                !_sameArchiveListInput(cached.$1, entry)) {
+              final selection = lookup(entry);
+              if (selection == null) return null;
+              detail._selected = (entry, selection);
             }
+            final selection = detail._selected?.$2;
+            final selectedRow = selection?.row;
+            final importIdentities = selection?.imported ?? const <String>{};
             final reverse = importIdentities.isEmpty
                 ? <String>{}
                 : await _matchingCapturedIds(importIdentities);
             reverse.remove(id);
             final candidates = await _listInputs(cardIds: reverse);
-            final identities = {...selectedIdentities};
+            final identities = selection == null
+                ? <String>{}
+                : {selection.row.card!.cardFingerprint, ...selection.cu};
             final decoded = <String, ArchiveRows>{id: ?selectedRow};
             for (final candidate in candidates) {
               final match = lookup(candidate);
@@ -903,7 +912,7 @@ class CardRepository {
     _ArchiveListIdentity? lookup(_ArchiveListInput entry) {
       if (!_largeListInput(entry)) return _archiveListIdentity(entry);
       final known = ready[entry.card.id];
-      if (known != null && _sameArchiveListInputs([entry], [known.$1])) {
+      if (known != null && _sameArchiveListInput(entry, known.$1)) {
         return known.$2;
       }
       pending.add(entry);
@@ -966,13 +975,16 @@ class CardRepository {
 
   Future<ArchiveRows> getArchiveRows(String cardId) => db.transaction(() async {
     final document = await ArchiveDocumentStore(db).read(cardId);
-    return ArchiveRows(
-      card: document?.card,
-      batches: document?.batches ?? const [],
-      importedRecords: document?.importedRecords ?? const [],
-      retainedSummaries: document?.retainedSummaries ?? const [],
-      cardExtensions: document?.cardExtensions ?? const {},
-    );
+    return ArchiveRows.fromDocument(document);
+  });
+
+  /// A partial wallet preview can need an earlier balance. Transfer just
+  /// the selected document to the worker, retaining the store's dirty-row
+  /// repair path and releasing the read transaction before decoding it.
+  Future<String?> readArchivePayload(String cardId) => db.transaction(() async {
+    final payloads = await ArchiveDocumentStore(db)
+        .readJsons(cardIds: {cardId});
+    return payloads[cardId];
   });
 
   Future<void> refreshDocument(String cardId) => db.transaction(() async {
@@ -1052,6 +1064,13 @@ typedef _ArchiveListIdentity = ({
   Set<String> imported,
 });
 
+/// One selected document for a wallet session. The repository always reads
+/// SQLite first. Only an exact input match reuses the same decoded row, and
+/// reverse matches and competing TU Reader imports are queried afresh.
+class ArchiveDetailCache {
+  (_ArchiveListInput, _ArchiveListIdentity)? _selected;
+}
+
 // Compare before decoding the document or projecting trips. Raw payload
 // equality also detects imports or legacy writes with identical timestamps.
 bool _sameArchiveListInputs(
@@ -1060,17 +1079,20 @@ bool _sameArchiveListInputs(
 ) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
-    final left = a[i];
-    final right = b[i];
-    if (left.card != right.card ||
-        left.payload != right.payload ||
-        left.dirty != right.dirty ||
-        left.batches.length != right.batches.length) {
-      return false;
-    }
-    for (var j = 0; j < left.batches.length; j++) {
-      if (left.batches[j] != right.batches[j]) return false;
-    }
+    if (!_sameArchiveListInput(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool _sameArchiveListInput(_ArchiveListInput left, _ArchiveListInput right) {
+  if (left.card != right.card ||
+      left.payload != right.payload ||
+      left.dirty != right.dirty ||
+      left.batches.length != right.batches.length) {
+    return false;
+  }
+  for (var j = 0; j < left.batches.length; j++) {
+    if (left.batches[j] != right.batches[j]) return false;
   }
   return true;
 }
@@ -1104,6 +1126,15 @@ class ArchiveRows {
     this.cardExtensions = const {},
     this.documentReadIssue,
   });
+
+  factory ArchiveRows.fromDocument(CardArchiveDocument? document) =>
+      ArchiveRows(
+        card: document?.card,
+        batches: document?.batches ?? const [],
+        importedRecords: document?.importedRecords ?? const [],
+        retainedSummaries: document?.retainedSummaries ?? const [],
+        cardExtensions: document?.cardExtensions ?? const {},
+      );
 }
 
 Value<T> _observed<T>(T? value) =>

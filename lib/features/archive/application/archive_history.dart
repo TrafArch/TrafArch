@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -71,9 +72,14 @@ class ArchiveHistoryRecord {
     required this.sources,
   });
 
-  DateTime? get time {
+  int? get _timeMillis {
     final millis = fields['time'] ?? fields['exitTime'] ?? fields['entryTime'];
-    return millis is int ? DateTime.fromMillisecondsSinceEpoch(millis) : null;
+    return millis is int ? millis : null;
+  }
+
+  DateTime? get time {
+    final millis = _timeMillis;
+    return millis == null ? null : DateTime.fromMillisecondsSinceEpoch(millis);
   }
 
   String? capturedDisplay(String key, {String? side}) =>
@@ -282,14 +288,27 @@ class ArchiveHistoryResult {
     );
   }
 
+  /// Reuse a decoded capture only after the normal evidence checks selected
+  /// the source. A matching amount alone says nothing about wallet or units.
+  CardSessionSnapshot? get balanceSnapshot {
+    final source = balanceSource;
+    if (source == null) return null;
+    final latest = latestCapture?.snapshot;
+    if (latest?.originalJson == source.payloadJson) return latest;
+    for (final batch in batches) {
+      if (source.batchId != null && source.batchId != batch.id) continue;
+      final captured = batch.decoded.snapshot;
+      if (captured?.originalJson == source.payloadJson) return captured;
+    }
+    return source.snapshot;
+  }
+
   BalanceInterpretation? get balanceInterpretation {
     final saved = card;
     if (saved == null) return null;
     return capturedBalanceInterpretation(
       saved,
-      saved.balanceFen == null
-          ? latestCapture?.snapshot
-          : balanceSource?.snapshot,
+      saved.balanceFen == null ? latestCapture?.snapshot : balanceSnapshot,
     );
   }
 
@@ -298,12 +317,12 @@ class ArchiveHistoryResult {
   String? get balanceText {
     final saved = card;
     if (saved != null && saved.cardType == CardTypes.macauPass) {
-      return archivedMacauBalanceText(saved, balanceSource?.snapshot);
+      return archivedMacauBalanceText(saved, balanceSnapshot);
     }
     if (saved != null) {
       final net = archivedOctopusNetBalanceText(
         saved,
-        latestCapture?.snapshot ?? balanceSource?.snapshot,
+        latestCapture?.snapshot ?? balanceSnapshot,
       );
       if (net != null) return net;
     }
@@ -314,7 +333,7 @@ class ArchiveHistoryResult {
       return unknownHistoricalOctopusBalance;
     }
     if (saved == null || saved.balanceFen == null) return null;
-    final source = balanceSource?.snapshot;
+    final source = balanceSnapshot;
     if (source?.context.minorUnitDigits != null) {
       return source!.context.formatAmount(saved.balanceFen!);
     }
@@ -392,15 +411,19 @@ class ArchiveHistory {
     final card = rows.card;
     if (card == null) return const ArchiveHistoryResult(card: null);
     final batches = <ArchiveBatchEvidence>[];
+    final scalar = card.sessionDataJson;
+    final latest = scalar == null
+        ? null
+        : CardSessionSnapshot.decodeResult(scalar);
+    var hasScalarBatch = false;
     void add(
       String id,
       int at,
       int parser,
-      String raw, {
+      SnapshotDecodeResult decoded, {
       String? origin,
       String? timeSource,
     }) {
-      final decoded = CardSessionSnapshot.decodeResult(raw);
       final legacy = id.startsWith('legacy-scalar-v6:');
       final issues = <SnapshotIssue>[...decoded.issues];
       if (decoded.snapshot case final snapshot?) {
@@ -434,15 +457,23 @@ class ArchiveHistory {
     }
 
     for (final batch in rows.batches) {
-      add(batch.id, batch.readAt, batch.parseVersion, batch.payloadJson);
+      final samePayload = latest != null && batch.payloadJson == scalar;
+      if (samePayload) hasScalarBatch = true;
+      add(
+        batch.id,
+        batch.readAt,
+        batch.parseVersion,
+        samePayload
+            ? latest
+            : CardSessionSnapshot.decodeResult(batch.payloadJson),
+      );
     }
-    final scalar = card.sessionDataJson;
-    if (scalar != null && !rows.batches.any((b) => b.payloadJson == scalar)) {
+    if (latest != null && !hasScalarBatch) {
       add(
         'surviving-scalar:${card.id}',
         card.lastReadAt ?? card.updatedAt,
-        CardSessionSnapshot.decodeResult(scalar).snapshot?.parseVersion ?? 1,
-        scalar,
+        latest.snapshot?.parseVersion ?? 1,
+        latest,
         origin: 'unbackfilled_saved_cards.session_data_json',
         timeSource: card.lastReadAt == null ? 'updated_at' : 'last_read_at',
       );
@@ -464,11 +495,14 @@ class ArchiveHistory {
       final identity = sha256.convert(
         utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );
+      final decoded = latest != null && raw == scalar
+          ? latest
+          : CardSessionSnapshot.decodeResult(raw);
       add(
         'retained-summary:$identity',
         fields[timeField] as int,
-        CardSessionSnapshot.decodeResult(raw).snapshot?.parseVersion ?? 1,
-        raw,
+        decoded.snapshot?.parseVersion ?? 1,
+        decoded,
         origin: 'imported_summary',
         timeSource: 'summary.$timeField',
       );
@@ -480,15 +514,15 @@ class ArchiveHistory {
     return ArchiveHistoryResult(
       card: card,
       batches: List.unmodifiable(batches),
-      records: includeRecords ? projectRecords(batches) : const [],
+      records: includeRecords
+          ? _projectRecords(batches, freshlyDecoded: true)
+          : const [],
       localCardRecords: includeRecords
           ? projectLocalCardRecords(batches)
           : const [],
       importedRecords: rows.importedRecords,
       cardExtensions: rows.cardExtensions,
-      latestCapture: scalar == null
-          ? null
-          : CardSessionSnapshot.decodeResult(scalar),
+      latestCapture: latest,
       balanceObservedAt: balanceObservedAt,
       documentReadIssue: rows.documentReadIssue,
     );
@@ -700,16 +734,34 @@ class ArchiveHistory {
     Iterable<ArchiveBatchEvidence> batches, {
     bool preserveOccurrences = false,
   }) {
-    final records = <String, ArchiveHistoryRecord>{};
+    return _projectRecords(batches, preserveOccurrences: preserveOccurrences);
+  }
+
+  static List<ArchiveHistoryRecord> _projectRecords(
+    Iterable<ArchiveBatchEvidence> batches, {
+    bool preserveOccurrences = false,
+    bool freshlyDecoded = false,
+  }) {
+    final byIdentity = <String, List<ArchiveRecordSource>>{};
+    final sorted = <ArchiveHistoryRecord>[];
+    // One decoded array slot has exactly one path. Multiple batches may
+    // share a batch id and path, and still require the full identity check.
+    final pathIsIdentity =
+        preserveOccurrences &&
+        batches is List<ArchiveBatchEvidence> &&
+        batches.length == 1;
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
-      final envelope =
-          jsonDecode(batch.decoded.rawJson) as Map<String, dynamic>;
-      final recoveredProcessSlots = _recoverPhysicalProcessSlots(
-        snapshot,
-        envelope,
-      );
+      // decodeResult retains the complete envelope, including unknown keys.
+      // Only reuse it inside project(), before callers can access nested maps.
+      final envelope = freshlyDecoded
+          ? snapshot.extensions
+          : jsonDecode(batch.decoded.rawJson) as Map<String, dynamic>;
+      final cycle = envelope['cycle'];
+      final recoveredProcessSlots = cycle is List && cycle.isNotEmpty
+          ? _recoverPhysicalProcessSlots(snapshot, envelope)
+          : const <String, _PhysicalProcessSlot>{};
       for (final section in const {
         'trips': ArchiveRecordKind.transaction,
         'rails': ArchiveRecordKind.rail,
@@ -752,44 +804,60 @@ class ArchiveHistory {
           );
           // Exact complete records + context only. Incomplete historical keys
           // must not collapse distinct raw bytes/currencies/operators/cities.
-          final balance = section.value == ArchiveRecordKind.transaction
+          final balance =
+              !pathIsIdentity && section.value == ArchiveRecordKind.transaction
               ? capturedTransactionBalance(fields, snapshot.parseVersion)
               : null;
-          final key = jsonEncode(
-            canonicalArchiveJson({
-              'kind': section.key,
-              if (preserveOccurrences) 'occurrence': [batch.id, path],
-              // v8 persists a source flag that older writers omitted. Compare
-              // its interpreted meaning below, not its serialization shape.
-              // Display captures can improve between reads of the same raw
-              // record. Keep them in fields and original batches, but they do
-              // not establish a distinct record identity.
-              'fields': {
-                for (final entry in fields.entries)
-                  if (entry.key != 'capturedDisplay' &&
-                      !(section.value == ArchiveRecordKind.transaction &&
-                          entry.key == 'balanceAfterIsRecorded'))
-                    entry.key: entry.value,
-              },
-              // Equal raw fields may have different balance semantics across
-              // parser versions. Unknown balances have no displayed source.
-              if (balance != null && balance.fen != null)
-                'balanceSemantics': {
-                  'fen': balance.fen,
-                  'isRecorded': balance.isRecorded,
-                },
-              'context': {
-                'systemId': context.systemId,
-                'applicationId': context.applicationId,
-                'currencyCode': context.currencyCode,
-                'minorUnitDigits': context.minorUnitDigits,
-                'timeZoneOffsetMinutes': context.timeZoneOffsetMinutes,
-                'clockBasis': context.clockBasis,
-              },
-              'cardCityCode': snapshot.cardCityCode,
-            }),
-          );
-          final previous = records[key];
+          final key = pathIsIdentity
+              ? path
+              : jsonEncode(
+                  canonicalArchiveJson({
+                    'kind': section.key,
+                    if (preserveOccurrences) 'occurrence': [batch.id, path],
+                    // v8 persists a source flag that older writers omitted. Compare
+                    // its interpreted meaning below, not its serialization shape.
+                    // Display captures can improve between reads of the same raw
+                    // record. Keep them in fields and original batches, but they do
+                    // not establish a distinct record identity.
+                    'fields': {
+                      for (final entry in fields.entries)
+                        if (entry.key != 'capturedDisplay' &&
+                            !(section.value == ArchiveRecordKind.transaction &&
+                                entry.key == 'balanceAfterIsRecorded'))
+                          entry.key: entry.value,
+                    },
+                    // Equal raw fields may have different balance semantics across
+                    // parser versions. Unknown balances have no displayed source.
+                    if (balance != null && balance.fen != null)
+                      'balanceSemantics': {
+                        'fen': balance.fen,
+                        'isRecorded': balance.isRecorded,
+                      },
+                    'context': {
+                      'systemId': context.systemId,
+                      'applicationId': context.applicationId,
+                      'currencyCode': context.currencyCode,
+                      'minorUnitDigits': context.minorUnitDigits,
+                      'timeZoneOffsetMinutes': context.timeZoneOffsetMinutes,
+                      'clockBasis': context.clockBasis,
+                    },
+                    'cardCityCode': snapshot.cardCityCode,
+                  }),
+                );
+          final sources = byIdentity[key] ??= <ArchiveRecordSource>[];
+          if (sources.isEmpty) {
+            // Keep the newest capture's fields and parser interpretation.
+            // Grow its source list once, never copy every preceding source.
+            sorted.add(
+              ArchiveHistoryRecord(
+                kind: section.value,
+                fields: Map.unmodifiable(fields),
+                context: context,
+                cardCityCode: snapshot.cardCityCode,
+                sources: UnmodifiableListView(sources),
+              ),
+            );
+          }
           final capturedProvenance =
               snapshot.recordProvenance[path] ??
               {
@@ -798,46 +866,37 @@ class ArchiveHistory {
                 'location': fields['location'],
                 'stationConfidence': fields['stationConfidence'],
               };
-          records[key] = ArchiveHistoryRecord(
-            kind: section.value,
-            // Sources start with the newest capture. Keep its exact fields so
-            // the first source's parser version always interprets that capture.
-            fields: previous?.fields ?? Map.unmodifiable(fields),
-            context: previous?.context ?? context,
-            cardCityCode: snapshot.cardCityCode,
-            sources: List.unmodifiable([
-              ...?previous?.sources,
-              ArchiveRecordSource(
-                batch.id,
-                path,
-                snapshot.parseVersion,
-                {
-                  'referencePackages': captured.referencePackages,
-                  'record': section.value == ArchiveRecordKind.process
-                      ? _withPhysicalProcessSlot(
-                          capturedProvenance,
-                          fields,
-                          recoveredProcessSlots[_evidenceHex(fields['rawHex'])],
-                        )
-                      : capturedProvenance,
-                },
-                busDisplay: section.value == ArchiveRecordKind.bus
-                    ? fields['capturedDisplay']
-                    : null,
-              ),
-            ]),
+          sources.add(
+            ArchiveRecordSource(
+              batch.id,
+              path,
+              snapshot.parseVersion,
+              {
+                'referencePackages': captured.referencePackages,
+                'record': section.value == ArchiveRecordKind.process
+                    ? _withPhysicalProcessSlot(
+                        capturedProvenance,
+                        fields,
+                        recoveredProcessSlots[_evidenceHex(fields['rawHex'])],
+                      )
+                    : capturedProvenance,
+              },
+              busDisplay: section.value == ArchiveRecordKind.bus
+                  ? fields['capturedDisplay']
+                  : null,
+            ),
           );
         }
       }
     }
-    final sorted = records.values.toList()
-      ..sort((a, b) {
-        final time = (b.time?.millisecondsSinceEpoch ?? -8640000000000000)
-            .compareTo(a.time?.millisecondsSinceEpoch ?? -8640000000000000);
-        return time != 0
-            ? time
-            : a.sources.first.path.compareTo(b.sources.first.path);
-      });
+    sorted.sort((a, b) {
+      final time = (b._timeMillis ?? -8640000000000000).compareTo(
+        a._timeMillis ?? -8640000000000000,
+      );
+      return time != 0
+          ? time
+          : a.sources.first.path.compareTo(b.sources.first.path);
+    });
     return List.unmodifiable(sorted);
   }
 }

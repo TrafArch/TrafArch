@@ -41,6 +41,10 @@ attachArchivePartialCaptures(
   >
   observations,
 }) {
+  if (observations.isEmpty ||
+      journeys.every((journey) => journey.state == JourneyState.completed)) {
+    return journeys.toList();
+  }
   ArchiveTransactionObservation? observation(_Event event) =>
       event.payload.source == ArchiveRecordKind.transaction
       ? observations[event.payload]
@@ -119,13 +123,17 @@ attachArchivePartialCaptures(
   Set<String> batches(_Journey journey) => {
     for (final event in journey.events) ...event.sourceIds,
   };
-  final completed = journeys
-      .where((j) => j.state == JourneyState.completed)
-      .toList();
+  final completed = <String, Set<_Journey>>{};
   final classifiedMirrors = <String, List<_Journey>>{};
   for (final journey in journeys) {
-    if (journey.state == JourneyState.completed ||
-        journey.mode == TripModeFilter.other ||
+    if (journey.state == JourneyState.completed) {
+      for (final event in journey.events) {
+        final id = observation(event)?.occurrenceIdentity;
+        if (id != null) (completed[id] ??= {}).add(journey);
+      }
+      continue;
+    }
+    if (journey.mode == TripModeFilter.other ||
         !journey.events.any((e) => observation(e)?.hasWalletMirror == true)) {
       continue;
     }
@@ -150,14 +158,10 @@ attachArchivePartialCaptures(
     if (ids.length != partial.events.length) continue;
     // Count structural choices before checking balances, batch overlap or
     // ambiguity. A conflicting candidate must not manufacture uniqueness.
-    final candidates = completed.where((target) {
-      final known = {
-        for (final event in target.events)
-          if (observation(event) case final witness?)
-            witness.occurrenceIdentity,
-      };
-      return ids.every(known.contains);
-    }).toList();
+    final candidates = [
+      for (final target in completed[ids.first] ?? const <_Journey>{})
+        if (ids.every((id) => completed[id]?.contains(target) == true)) target,
+    ];
     // Older captures of a standalone debit can lack both mode and location.
     // Match only one raw operation, leaving classified or conflicting rows alone.
     if (candidates.isEmpty &&
