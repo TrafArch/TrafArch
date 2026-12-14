@@ -234,24 +234,94 @@ void main() {
         final route = find.byKey(
           ValueKey('route-${c.navigationStack.last.id}'),
         );
-        final opacity = find
-            .ancestor(
-              of: overlay == GalleryOverlay.source
-                  ? find.byKey(const ValueKey('gallery-dropdown'))
-                  : route,
-              matching: find.byType(Opacity),
-            )
-            .first;
-        expect(tester.widget<Opacity>(opacity).opacity, inExclusiveRange(0, 1));
+        final menu = overlay == GalleryOverlay.source;
+        final surface = find.descendant(
+          of: route,
+          matching: find.byKey(
+            ValueKey(menu ? 'gallery-dropdown' : 'gallery-modal-surface'),
+          ),
+        );
+        expect(surface, findsOneWidget);
+        final popupRoute = ModalRoute.of(tester.element(surface))!;
+        double expectSurfaceMotion() {
+          if (menu) {
+            final opacity = find
+                .ancestor(of: surface, matching: find.byType(Opacity))
+                .first;
+            final alpha = tester.renderObject<RenderOpacity>(opacity).opacity;
+            expect(alpha, inExclusiveRange(0, 1));
+            return alpha;
+          }
+          final reveal = find.ancestor(
+            of: surface,
+            matching: find.byKey(const ValueKey('gallery-popup-reveal')),
+          );
+          expect(reveal, findsOneWidget);
+          final transition = tester.renderObject<RenderProxyBox>(reveal);
+          final box = tester.renderObject<RenderBox>(surface);
+          final bounds = MatrixUtils.transformRect(
+            box.getTransformTo(transition.child),
+            Offset.zero & box.size,
+          );
+          final animation = popupRoute.animation!;
+          final progress = popupRoute.popGestureInProgress
+              ? animation.value
+              : (animation.status == AnimationStatus.reverse
+                        ? GalleryMotion.popupExitCurve.flipped
+                        : GalleryMotion.popupEnterCurve)
+                    .transform(animation.value);
+          expect(progress, inExclusiveRange(0, 1));
+          final expectedClip = Rect.fromCenter(
+            center: bounds.center,
+            width: bounds.width,
+            height:
+                bounds.height *
+                (GalleryMotion.confirmationClosedHeight +
+                    (1 - GalleryMotion.confirmationClosedHeight) * progress),
+          );
+          final clips = tester.layers.whereType<ClipRectLayer>().where(
+            (layer) =>
+                (layer.clipRect!.width - expectedClip.width).abs() < .01 &&
+                (layer.clipRect!.height - expectedClip.height).abs() < .01,
+          );
+          expect(clips, hasLength(1));
+          expect(clips.single.clipRect!.center, expectedClip.center);
+          Layer? layer = clips.single.parent;
+          while (layer != null && layer is! OpacityLayer) {
+            layer = layer.parent;
+          }
+          expect(layer, isA<OpacityLayer>());
+          final alpha = (layer! as OpacityLayer).alpha!;
+          expect(alpha, (progress * 255).round());
+          expect(alpha, inExclusiveRange(0, 255));
+          return alpha / 255;
+        }
+
+        expectSurfaceMotion();
+        final entering = tester.getRect(surface);
         await tester.pumpAndSettle();
+        final resting = tester.getRect(surface);
+        final layoutSize = tester.getSize(surface);
+        expect(entering.width, lessThan(resting.width));
+        expect(entering.height, lessThan(resting.height));
         final parentId = c.navigationStack[c.navigationStack.length - 2].id;
         await sendBackGesture(tester, 'startBackGesture');
         await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+        expectSurfaceMotion();
+        expect(tester.getSize(surface), layoutSize);
+        expect(tester.getRect(surface).width, lessThan(resting.width));
         await sendBackGesture(tester, 'commitBackGesture');
         expect(c.navigationStack.last.id, parentId);
         expect(route.hitTestable(), findsNothing);
+        final leavingAlpha = expectSurfaceMotion();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(route, findsOneWidget);
+        expect(expectSurfaceMotion(), lessThan(leavingAlpha));
+        expect(tester.getSize(surface), layoutSize);
+        expect(tester.getRect(surface).width, lessThan(resting.width));
         await tester.pumpAndSettle();
         expect(route, findsNothing);
+        expect(surface, findsNothing);
       }
     },
   );
@@ -1002,6 +1072,9 @@ void main() {
     const timers = {
       'gallery_controller.dart': {1600, 700},
       'gallery_knowledge_search.dart': {280},
+      // 启动时等待平台系统色的有界 I/O 上限（gallery_app.dart:334），
+      // 属业务超时而非动效时长。
+      'gallery_app.dart': {400},
     };
     final rawCurves = <String>[];
     final rawDurations = <String>[];

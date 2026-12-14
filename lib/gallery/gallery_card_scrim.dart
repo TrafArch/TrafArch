@@ -250,57 +250,125 @@ _FaceFeatures _measureFaceViewport(
   );
 }
 
+// Debug counters only; no image data, keys or per-frame work.
+@visibleForTesting
+({int samples, int viewports}) get debugFaceAnalysisCounts => (
+  samples: _FaceAnalysisCache._sampleCount,
+  viewports: _FaceAnalysisCache._viewportCount,
+);
+
+// The weak image identity also joins work evicted during a fast scroll.
+// It must not retain the sample or results once the last request finishes.
+class _FaceImageKey {
+  _FaceAnalysisCache? inFlight;
+}
+
 class _FaceAnalysisCache {
+  _FaceAnalysisCache(this._key);
+
+  final _FaceImageKey _key;
+  static int _sampleCount = 0;
+  static int _viewportCount = 0;
   static const _version = 2;
   static const _maxImages = 16;
   static const _maxViewports = 12;
 
   // The resolver, previews and projections share an immutable byte buffer.
   // Use its identity without holding on to encoded private images in the LRU.
-  static final _imageIds = Expando<Object>();
-  static final _images = <(int, Object), _FaceAnalysisCache>{};
+  static final _imageIds = Expando<_FaceImageKey>();
+  static final _images = <(int, _FaceImageKey), _FaceAnalysisCache>{};
+
+  /// The immutable buffer's identity, shared with the remount memory below.
+  static Object identityOf(Uint8List bytes) => _imageIds[bytes] ??= _FaceImageKey();
 
   static _FaceAnalysisCache forImage(Uint8List bytes) {
-    final key = (_version, _imageIds[bytes] ??= Object());
-    final entry = _images.remove(key) ?? _FaceAnalysisCache();
+    final id = _imageIds[bytes] ??= _FaceImageKey();
+    final key = (_version, id);
+    final entry = _images.remove(key) ?? id.inFlight ?? _FaceAnalysisCache(id);
     _images[key] = entry;
     if (_images.length > _maxImages) _images.remove(_images.keys.first);
     return entry;
   }
 
   Future<_FaceSample?>? _sample;
-  final _results = <_FaceViewport, _FaceFeatures?>{};
+  final _results = <_FaceViewport, _FaceFeatures>{};
   final _pending = <_FaceViewport, Future<_FaceFeatures?>>{};
 
   bool hasResult(_FaceViewport viewport) => _results.containsKey(viewport);
 
-  _FaceFeatures? result(_FaceViewport viewport) {
-    final result = _results.remove(viewport);
+  _FaceFeatures result(_FaceViewport viewport) {
+    final result = _results.remove(viewport)!;
     _results[viewport] = result;
     return result;
+  }
+
+  Future<_FaceSample?> _loadSample(Uint8List bytes) async {
+    final sample = await _decodeFaceSample(bytes);
+    assert(++_sampleCount > 0);
+    // Release a failed decode once, before any waiting viewport resumes.
+    // The next explicit request can retry without a per-frame retry loop.
+    if (sample == null) _sample = null;
+    return sample;
   }
 
   Future<_FaceFeatures?> analyze(Uint8List bytes, _FaceViewport viewport) {
     if (hasResult(viewport)) return Future.value(result(viewport));
     return _pending.putIfAbsent(viewport, () async {
+      _key.inFlight = this;
       _FaceFeatures? features;
       try {
-        final sample = await (_sample ??= _decodeFaceSample(bytes));
+        final sample = await (_sample ??= _loadSample(bytes));
         if (sample != null) {
           features = await compute(_measureFaceViewport, (
             sample: sample,
             viewport: viewport,
           ), debugLabel: 'card image crop luminance');
+          assert(++_viewportCount > 0);
         }
       } catch (_) {
         // An unavailable sample or worker result uses the normal fallback.
       } finally {
         _pending.remove(viewport);
+        if (_pending.isEmpty) _key.inFlight = null;
       }
+      if (features == null) return null;
       _results[viewport] = features;
       if (_results.length > _maxViewports) _results.remove(_results.keys.first);
       return features;
     });
+  }
+}
+
+/// The last protection resolved for an unchanged image and crop. A face that
+/// remounts (page refresh, tab return) paints the same mask on its first frame
+/// instead of showing bare artwork until the post-frame measure returns.
+class _FaceInkMemory {
+  static const _limit = 8;
+  static final _entries =
+      <Object, ({_FaceViewport viewport, _FaceFeatures? features})>{};
+
+  static Object key(Uint8List bytes, GalleryFaceCrop crop, bool wallet) => (
+    _FaceAnalysisCache.identityOf(bytes),
+    wallet,
+    crop.scale,
+    crop.offsetX,
+    crop.offsetY,
+  );
+
+  static ({_FaceViewport viewport, _FaceFeatures? features})? read(Object key) {
+    final value = _entries.remove(key);
+    if (value != null) _entries[key] = value;
+    return value;
+  }
+
+  static void write(
+    Object key,
+    _FaceViewport viewport,
+    _FaceFeatures? features,
+  ) {
+    _entries.remove(key);
+    _entries[key] = (viewport: viewport, features: features);
+    if (_entries.length > _limit) _entries.remove(_entries.keys.first);
   }
 }
 
@@ -534,15 +602,31 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
   _FaceFeatures? _features;
   _FaceInk? _ink;
   GalleryCardImageStyle? _style;
+  Object? _memoryKey;
+  ({_FaceViewport viewport, _FaceFeatures? features})? _remembered;
+
+  @override
+  void initState() {
+    super.initState();
+    _seedMemory();
+  }
+
+  void _seedMemory() {
+    _memoryKey = _FaceInkMemory.key(widget.bytes, widget.crop, widget.wallet);
+    _remembered = _FaceInkMemory.read(_memoryKey!);
+  }
 
   @override
   void didUpdateWidget(_AdaptiveFace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.bytes, oldWidget.bytes)) {
+    if (!identical(widget.bytes, oldWidget.bytes) ||
+        oldWidget.crop != widget.crop ||
+        oldWidget.wallet != widget.wallet) {
       _debounce?.cancel();
       _features = null;
       _viewport = null;
       _ink = null;
+      _seedMemory();
     }
   }
 
@@ -588,6 +672,9 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       );
       if (viewport == _viewport) return;
       _viewport = viewport;
+      // Remember the geometry immediately; a remount can protect its very
+      // first frame while the sample is still resolving.
+      _remember(viewport, _features);
       _debounce?.cancel();
       final bytes = widget.bytes;
       final cache = _FaceAnalysisCache.forImage(bytes);
@@ -597,6 +684,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
             viewport != _viewport) {
           return;
         }
+        _remember(viewport, features);
         setState(() {
           _features = features;
           _ink = null;
@@ -604,7 +692,9 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
       }
 
       if (cache.hasResult(viewport)) {
-        apply(cache.result(viewport));
+        final cached = cache.result(viewport);
+        _remember(viewport, cached);
+        apply(cached);
         return;
       }
       // Hold the last valid contrast while a crop gesture is in progress.
@@ -612,15 +702,28 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
         setState(() => _ink = null);
       }
       _debounce = Timer(GalleryMotion.instant, () async {
-        apply(await cache.analyze(bytes, viewport));
+        // The LRU may have rotated while this viewport was debouncing.
+        apply(
+          await _FaceAnalysisCache.forImage(bytes).analyze(bytes, viewport),
+        );
       });
     });
   }
 
+  void _remember(_FaceViewport viewport, _FaceFeatures? features) {
+    final key = _memoryKey;
+    if (key == null) return;
+    _remembered = (viewport: viewport, features: features);
+    _FaceInkMemory.write(key, viewport, features);
+  }
+
   _FaceInk _resolve(GalleryCardImageStyle style) {
-    final v = _viewport;
+    // Before the post-frame measure runs, reuse the mask resolved for the same
+    // image and crop so a remount never paints bare artwork first.
+    final reused = _viewport == null ? _remembered : null;
+    final v = _viewport ?? reused?.viewport;
     if (v == null) return _FaceInk(_keys, false, false, null);
-    final f = _features;
+    final f = _viewport == null ? reused?.features : _features;
     final global =
         style.overlayAlpha + style.range * ((f?.overall ?? .5) * 2 - 1);
     final top = (f?.title ?? 0) * (1 - global),

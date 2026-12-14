@@ -257,6 +257,51 @@ void main() {
     expect(find.text('保存卡片'), findsOneWidget);
   });
 
+  testWidgets(
+    'success bypasses the reading exit and enters the result only once',
+    (tester) async {
+      await mount(tester);
+      c.read();
+      await tester.pump();
+      final stage = find.byKey(const ValueKey('home-read-stage'));
+      final prompt = find.byKey(const ValueKey('home-read-prompt'));
+      final result = find.byKey(const ValueKey('card-face-shanghai'));
+      var sawSuccess = false;
+      double? previousOpacity;
+      for (var frame = 0; frame < 220; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (!c.hasRead) {
+          expect(prompt, findsOneWidget);
+          expect(result, findsNothing);
+          continue;
+        }
+        final fade = tester.widget<FadeTransition>(stage);
+        sawSuccess = true;
+        expect(prompt, findsNothing, reason: 'frame $frame');
+        expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+        expect(result, findsOneWidget, reason: 'frame $frame');
+        expect(find.text('开始读取'), findsNothing, reason: 'frame $frame');
+        if (previousOpacity != null) {
+          expect(
+            fade.opacity.value,
+            greaterThanOrEqualTo(previousOpacity),
+            reason: 'result entrance must not replay at frame $frame',
+          );
+        }
+        previousOpacity = fade.opacity.value;
+      }
+      expect(sawSuccess, isTrue);
+      expect(previousOpacity, 1);
+      final face = tester.element(result);
+      c.update(() {});
+      await tester.pump();
+      expect(tester.widget<FadeTransition>(stage).opacity.value, 1);
+      expect(tester.element(result), same(face));
+      expect(prompt, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('failure animates, keeps the previous result and retries', (
     tester,
   ) async {

@@ -594,12 +594,7 @@ extension _GalleryPages on _GalleryViewState {
     ),
   );
 
-  Widget _trip(
-    GalleryRecord trip, {
-    GalleryCard? card,
-    bool interactive = true,
-    bool detailPath = false,
-  }) {
+  Widget _trip(GalleryRecord trip, {GalleryCard? card}) {
     final rail = trip['kind'] == 'rail';
     final bus = trip['kind'] == 'bus';
     final facility = trip['facility'] as TuTransitFacility?;
@@ -620,27 +615,22 @@ extension _GalleryPages on _GalleryViewState {
       return label;
     }
 
-    final projected = trip.containsKey('infoFields');
     final entry =
         facility?.nameLabel ??
         trip['entryStation'] as String? ??
-        (detailPath && projected ? '未记录' : stationFallback(sub.first));
+        stationFallback(sub.first);
     final exit =
         trip['exitStation'] as String? ??
         (sub.length > 1 ? stationFallback(sub.last) : '未记录');
     final entryLine =
         facility?.routeNumber ??
         trip['entryLine'] as String? ??
-        (detailPath && (projected || (!rail && !bus))
-            ? ''
-            : rail
+        (rail
             ? (trip['title'] as String).replaceFirst('地铁 ', '')
             : (trip['title'] as String).replaceFirst('公交 ', ''));
     final exitLine =
         trip['exitLine'] as String? ??
-        ((detailPath && projected) || (rail && trip['isCrossCity'] == true)
-            ? ''
-            : entryLine);
+        (rail && trip['isCrossCity'] == true ? '' : entryLine);
     final city = trip['city'] as String? ?? '';
     Widget lineBadge(String line, {required bool isEntry}) {
       Widget busLabel() => Container(
@@ -655,9 +645,6 @@ extension _GalleryPages on _GalleryViewState {
           color: t.tripBadgeOnBus,
         ),
       );
-      if (!rail && !bus) {
-        return _text(line, role: GalleryJourneyTypography.line, color: t.muted);
-      }
       if (!rail && !_isBrtLine(line)) return busLabel();
 
       final key = isEntry ? 'entryLineCity' : 'exitLineCity';
@@ -692,19 +679,11 @@ extension _GalleryPages on _GalleryViewState {
       final badge = line.trim().isEmpty
           ? null
           : lineBadge(line, isEntry: isEntry);
-      final label = rail
-          ? (isEntry ? '进站' : '出站')
-          : bus
-          ? (isEntry ? '上车' : '下车')
-          : (isEntry ? '进入' : '离开');
+      final label = rail ? (isEntry ? '进站' : '出站') : (isEntry ? '上车' : '下车');
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (detailPath) ...[
-            _text(label, role: GalleryTypography.caption, color: t.muted),
-            _gap(4),
-          ],
-          if (rail || detailPath)
+          if (rail)
             Wrap(
               spacing: 8,
               runSpacing: 4,
@@ -730,114 +709,62 @@ extension _GalleryPages on _GalleryViewState {
           _text(station, role: GalleryJourneyTypography.station),
         ],
       );
-      return detailPath ? content : Semantics(label: label, child: content);
+      return Semantics(label: label, child: content);
     }
 
     Widget journeyPath() {
-      final exitOnly =
-          detailPath &&
-          oneWay &&
-          trip['entryStation'] == null &&
-          trip['entryTime'] == null &&
-          (projected || trip['entryLine'] == null) &&
-          (trip['exitStation'] != null ||
-              trip['exitTime'] != null ||
-              trip['exitLine'] != null);
-      final path = oneWay
-          ? detailPath
-                ? endpoint(
-                    exitOnly ? exitLine : entryLine,
-                    exitOnly ? trip['exitTime'] as String? ?? '未记录' : boarding,
-                    exitOnly ? trip['exitStation'] as String? ?? '未记录' : entry,
-                    isEntry: !exitOnly,
-                  )
-                : Wrap(
-                    key: const ValueKey('trip-one-way'),
-                    spacing: rail ? 8 : 10,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: _text(
-                          _tripClock(boarding),
-                          role: GalleryJourneyTypography.oneWayTime,
-                          lines: 1,
-                        ),
-                      ),
-                      if (entryLine.trim().isNotEmpty)
-                        lineBadge(entryLine, isEntry: true),
-                      _text(entry, role: GalleryJourneyTypography.station),
-                    ],
-                  )
-          : LayoutBuilder(
-              builder: (_, constraints) {
-                final stacked =
-                    detailPath &&
-                    constraints.maxWidth < 266 + 120 * _extraTextScale;
-                final from = endpoint(
-                  entryLine,
-                  boarding,
-                  entry,
-                  isEntry: true,
-                );
-                final to = endpoint(
-                  exitLine,
-                  trip['exitTime'] as String? ??
-                      (detailPath && projected
-                          ? '未记录'
-                          : trip['time'] as String? ?? '未记录'),
-                  exit,
-                  isEntry: false,
-                );
-                final arrow = Container(
-                  key: const ValueKey('trip-direction-arrow'),
-                  padding: const EdgeInsets.all(5),
-                  decoration: BoxDecoration(
-                    color: t.tone.withValues(alpha: .5),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    stacked
-                        ? Icons.arrow_downward_rounded
-                        : Icons.arrow_forward_rounded,
-                    size: 20,
-                    color: t.muted,
-                  ),
-                );
-                const key = ValueKey('trip-endpoints');
-                if (stacked) {
-                  return Column(
-                    key: key,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [from, _gap(8), arrow, _gap(8), to],
-                  );
-                }
-                return Row(
-                  key: key,
-                  children: [
-                    Expanded(child: from),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: arrow,
-                    ),
-                    Expanded(child: to),
-                  ],
-                );
-              },
-            );
-      if (!rail || trip['transferKnown'] != false || interactive) return path;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      if (oneWay) {
+        return Wrap(
+          key: const ValueKey('trip-one-way'),
+          spacing: rail ? 8 : 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: _text(
+                _tripClock(boarding),
+                role: GalleryJourneyTypography.oneWayTime,
+                lines: 1,
+              ),
+            ),
+            if (entryLine.trim().isNotEmpty)
+              lineBadge(entryLine, isEntry: true),
+            _text(entry, role: GalleryJourneyTypography.station),
+          ],
+        );
+      }
+      return Row(
+        key: const ValueKey('trip-endpoints'),
         children: [
-          path,
-          _gap(10),
-          _text('未记录换乘站', role: GalleryTypography.caption, color: t.onTone),
+          Expanded(child: endpoint(entryLine, boarding, entry, isEntry: true)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Container(
+              key: const ValueKey('trip-direction-arrow'),
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                color: t.tone.withValues(alpha: .5),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.arrow_forward_rounded,
+                size: 20,
+                color: t.muted,
+              ),
+            ),
+          ),
+          Expanded(
+            child: endpoint(
+              exitLine,
+              trip['exitTime'] as String? ?? trip['time'] as String? ?? '未记录',
+              exit,
+              isEntry: false,
+            ),
+          ),
         ],
       );
     }
-
-    if (detailPath) return journeyPath();
 
     final body = Padding(
       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -905,8 +832,7 @@ extension _GalleryPages on _GalleryViewState {
                           _chip('异地用卡', weight: FontWeight.w400),
                       ],
                     ),
-                    if (interactive || rail)
-                      _text(amount, role: GalleryJourneyTypography.amount),
+                    _text(amount, role: GalleryJourneyTypography.amount),
                   ],
                 ),
                 _gap(12),
@@ -914,29 +840,27 @@ extension _GalleryPages on _GalleryViewState {
               ],
             ),
     );
-    return interactive
-        ? Semantics(
-            button: true,
-            label: facility != null
-                ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
-                : bus
-                ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
-                : '${trip['title']}，${trip['sub']}，$amount',
-            child: InkWell(
-              onTap: () => c.showOverlay(
-                GalleryOverlay.trip,
-                trip: trip,
-                card:
-                    card ??
-                    (_entry.kind == GalleryRouteKind.page &&
-                            _entry.page == GalleryPage.detail
-                        ? _selectedCard
-                        : c.current),
-              ),
-              child: body,
-            ),
-          )
-        : body;
+    return Semantics(
+      button: true,
+      label: facility != null
+          ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
+          : bus
+          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
+          : '${trip['title']}，${trip['sub']}，$amount',
+      child: InkWell(
+        onTap: () => c.showOverlay(
+          GalleryOverlay.trip,
+          trip: trip,
+          card:
+              card ??
+              (_entry.kind == GalleryRouteKind.page &&
+                      _entry.page == GalleryPage.detail
+                  ? _selectedCard
+                  : c.current),
+        ),
+        child: body,
+      ),
+    );
   }
 
   Widget _tripTransportIcon(GalleryRecord trip) {
@@ -1427,6 +1351,7 @@ extension _GalleryPages on _GalleryViewState {
         return;
       }
       final faceCleared = await preferences.clearFaceImage(cardId);
+      live._forgetSavedFace(cardId);
       if (!live._disposed &&
           detailRouteId != null &&
           controller.navigationStack.lastOrNull?.id == detailRouteId) {

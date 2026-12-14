@@ -29,8 +29,12 @@ void main() {
   });
   tearDown(() => c.dispose());
 
-  Future<void> mount(WidgetTester tester, {bool reduced = false}) async {
-    tester.view.physicalSize = const Size(360, 2400);
+  Future<void> mount(
+    WidgetTester tester, {
+    bool reduced = false,
+    double height = 2400,
+  }) async {
+    tester.view.physicalSize = Size(360, height);
     tester.view.devicePixelRatio = 1;
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         FakeAccessibilityFeatures(disableAnimations: reduced);
@@ -147,6 +151,137 @@ void main() {
     // The old dark-on-light face foreground must never leak into dark mode.
     expect(textColor(tester, number), isNot(const Color(0xff18263a)));
   });
+
+  testWidgets('in-flight work survives eviction from the 16-image LRU', (
+    tester,
+  ) async {
+    final bytes = await testImage(tester, const Size(16, 16), (canvas) {
+      canvas.drawColor(Colors.white, BlendMode.src);
+    });
+    // The outer two rows have identical geometry and bytes. Sixteen other
+    // identities force eviction before both debounced loads can finish.
+    c.cards.clear();
+    for (var i = 0; i < 18; i++) {
+      c.cards.add(
+        GalleryCard.fromJson({
+          ...c.data.cards.first,
+          'id': 'pressure-$i',
+          'saved': true,
+        })..image = i == 0 || i == 17 ? bytes : Uint8List.fromList([0, i]),
+      );
+    }
+    final before = debugFaceAnalysisCounts;
+    c.navigate(GalleryPage.cards);
+    await mount(tester, reduced: true, height: 4200);
+    expect(scrim, findsNWidgets(18));
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          debugFaceAnalysisCounts.samples >= before.samples + 17 &&
+          debugFaceAnalysisCounts.viewports > before.viewports,
+      'both rows await the same successful viewport analysis',
+    );
+    final first = find.byKey(const ValueKey('wallet-number-pressure-0'));
+    final last = find.byKey(const ValueKey('wallet-number-pressure-17'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => [first, last].every(
+        (number) =>
+            textColor(tester, number) == GalleryCardFace.imageDarkForeground,
+      ),
+      'both rows applied the resolved ink',
+    );
+    expect(debugFaceAnalysisCounts.samples, before.samples + 17);
+    expect(debugFaceAnalysisCounts.viewports, before.viewports + 1);
+  });
+
+  testWidgets('failed sample can retry on reentry but not every frame', (
+    tester,
+  ) async {
+    final card = c.savedCards.first;
+    final invalid = Uint8List.fromList([0, 1, 2, 3]);
+    final before = debugFaceAnalysisCounts;
+    card.image = invalid;
+    c.openCard(card);
+    await mount(tester, reduced: true);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugFaceAnalysisCounts.samples == before.samples + 1,
+      'first failed sample',
+    );
+    for (var i = 0; i < 5; i++) {
+      c.update(() {});
+      await tester.pump(GalleryMotion.instant);
+    }
+    expect(debugFaceAnalysisCounts.samples, before.samples + 1);
+    c.update(() => card.image = null);
+    await tester.pumpAndSettle();
+    c.update(() => card.image = invalid);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugFaceAnalysisCounts.samples == before.samples + 2,
+      'a failed sample is not a cached result',
+    );
+    expect(debugFaceAnalysisCounts.viewports, before.viewports);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'same image reuses analysis across refresh, crop reset and resize',
+    (tester) async {
+      final card = c.savedCards.first;
+      const size = Size(640, 80);
+      final white = await testImage(tester, size, (canvas) {
+        canvas.drawColor(Colors.white, BlendMode.src);
+      });
+      final black = await testImage(tester, size, (canvas) {
+        canvas.drawColor(Colors.black, BlendMode.src);
+      });
+      card.image = white;
+      card.imageSize = size;
+      c.openCard(card);
+      final before = debugFaceAnalysisCounts;
+      Future<void> check(int samples, int viewports) async {
+        final expected = (
+          samples: before.samples + samples,
+          viewports: before.viewports + viewports,
+        );
+        await pumpUntilGalleryReady(
+          tester,
+          () => debugFaceAnalysisCounts == expected,
+          'completed sample and viewport work: $expected',
+        );
+        await tester.pumpAndSettle(GalleryMotion.instant);
+        expect(debugFaceAnalysisCounts, expected);
+      }
+
+      await mount(tester, reduced: true);
+      await check(1, 1);
+      for (var i = 0; i < 5; i++) {
+        c.update(
+          () => c.themeMode = i.isEven ? ThemeMode.dark : ThemeMode.light,
+        );
+        await tester.pumpAndSettle(GalleryMotion.instant);
+      }
+      await check(1, 1);
+      expect(wash(tester).color.a, closeTo(.20, 1e-5));
+      c.update(() => card.detailCrop = const GalleryFaceCrop(scale: 2));
+      await check(1, 2);
+      c.update(() => card.detailCrop = const GalleryFaceCrop());
+      await check(1, 2);
+      tester.view.physicalSize = const Size(400, 2400);
+      await check(1, 3);
+      tester.view.physicalSize = const Size(360, 2400);
+      await check(1, 3);
+      c.update(() => card.image = black);
+      await check(2, 4);
+      final title = find.byKey(ValueKey('face-title-${card.id}'));
+      expect(textColor(tester, title), GalleryCardFace.imageForeground);
+      c.update(() => card.image = white);
+      await check(2, 4);
+      expect(textColor(tester, title), GalleryCardFace.imageDarkForeground);
+    },
+  );
 
   testWidgets('invalid images keep a neutral fallback and an animated wash', (
     tester,
@@ -405,5 +540,27 @@ void main() {
     c.update(() => card.image = faceImage());
     await tester.pumpAndSettle();
     expect(decoration().border, isNull);
+  });
+  testWidgets('切走再返回时首帧即复用已解析的遮罩，不再先露原图', (tester) async {
+    final bytes = await testImage(tester, const Size(24, 24), (canvas) {
+      canvas.drawColor(Colors.white, BlendMode.src);
+    });
+    final card = c.savedCards.first;
+    card.image = bytes;
+    c.navigate(GalleryPage.cards);
+    await mount(tester, reduced: true, height: 900);
+    await pumpUntilGalleryReady(
+      tester,
+      () => wash(tester).color.a > 0,
+      'first resolved mask',
+    );
+
+    c.navigate(GalleryPage.home);
+    await tester.pumpAndSettle();
+    c.navigate(GalleryPage.cards);
+    await tester.pump();
+    // 重新挂载的第一帧就带着上次的遮罩，而不是先画裸图再补。
+    expect(wash(tester).color.a, greaterThan(0));
+    expect(tester.takeException(), isNull);
   });
 }

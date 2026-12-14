@@ -1,7 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import 'gallery_motion.dart';
 import 'gallery_popup_drag.dart';
+
+/// A route whose surface is painted by [buildGalleryPopupTransition].
+///
+/// Both the Gallery overlay route and [GalleryDialogRoute] share the centered
+/// reveal; the flag lets that single transition skip clipping and scaling when
+/// the platform asks for reduced motion.
+abstract interface class GalleryPopupMotionRoute {
+  bool get reducePopupMotion;
+}
 
 Future<T?> showGalleryDialog<T>({
   required BuildContext context,
@@ -22,7 +32,8 @@ Future<T?> showGalleryDialog<T>({
   );
 }
 
-class GalleryDialogRoute<T> extends DialogRoute<T> {
+class GalleryDialogRoute<T> extends DialogRoute<T>
+    implements GalleryPopupMotionRoute {
   GalleryDialogRoute({
     required super.context,
     required super.builder,
@@ -37,6 +48,9 @@ class GalleryDialogRoute<T> extends DialogRoute<T> {
 
   final bool _reduceMotion;
   final bool useSurfaceTransition;
+
+  @override
+  bool get reducePopupMotion => _reduceMotion;
   final _dragProgress = ValueNotifier(0.0);
   AnimationStatusListener? _settleListener;
 
@@ -274,6 +288,12 @@ Widget buildGalleryPopupTransition(
   Animation<double> animation,
   Widget child,
 ) {
+  // Reduced motion keeps the final surface: no clip, scale, offset or fade.
+  final reduceMotion = switch (route) {
+    GalleryPopupMotionRoute(:final reducePopupMotion) => reducePopupMotion,
+    _ => false,
+  };
+  if (reduceMotion) return child;
   final tracking = route.popGestureInProgress;
   final closing = animation.status == AnimationStatus.reverse || tracking;
   final curve = closing
@@ -285,16 +305,154 @@ Widget buildGalleryPopupTransition(
   final offset = closing
       ? GalleryMotion.popupExitOffset
       : GalleryMotion.popupEnterOffset;
-  return Opacity(
-    opacity: progress,
-    child: Transform.translate(
-      offset: Offset(0, offset * (1 - progress)),
-      child: Transform.scale(
-        scale:
-            GalleryMotion.popupScale +
-            (1 - GalleryMotion.popupScale) * progress,
-        child: child,
-      ),
-    ),
+  return _GalleryPopupTransition(
+    key: const ValueKey('gallery-popup-reveal'),
+    progress: progress,
+    offset: offset * (1 - progress),
+    child: child,
   );
+}
+
+class _GalleryPopupTransition extends SingleChildRenderObjectWidget {
+  const _GalleryPopupTransition({
+    super.key,
+    required this.progress,
+    required this.offset,
+    required super.child,
+  });
+
+  final double progress;
+  final double offset;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderGalleryPopupTransition(progress, offset);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderGalleryPopupTransition renderObject,
+  ) => renderObject.update(progress, offset);
+}
+
+/// DialogRoute includes a full-window SafeArea/Align around its Material.
+/// Find the outer Material's laid-out bounds so the same reveal works for both
+/// native Material dialogs and Gallery overlays without animating that layout.
+class _RenderGalleryPopupTransition extends RenderProxyBox {
+  _RenderGalleryPopupTransition(this._progress, this._offset);
+
+  double _progress;
+  double _offset;
+
+  @override
+  bool get alwaysNeedsCompositing => child != null;
+
+  void update(double progress, double offset) {
+    if (_progress == progress && _offset == offset) return;
+    _progress = progress;
+    _offset = offset;
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  Rect get _surfaceBounds {
+    RenderBox? surface;
+    void visit(RenderObject node) {
+      if (surface != null) return;
+      if (node is RenderPhysicalShape || node is RenderPhysicalModel) {
+        surface = node as RenderBox;
+        return;
+      }
+      node.visitChildren(visit);
+    }
+
+    if (child == null) return Rect.zero;
+    visit(child!);
+    final target = surface;
+    if (target == null) return Offset.zero & child!.size;
+    return MatrixUtils.transformRect(
+      target.getTransformTo(child),
+      Offset.zero & target.size,
+    );
+  }
+
+  Matrix4 get _transform {
+    final center = _surfaceBounds.center;
+    final scale =
+        GalleryMotion.popupScale + (1 - GalleryMotion.popupScale) * _progress;
+    return Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy + _offset, 0, 1)
+      ..scaleByDouble(scale, scale, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+
+  Rect get _revealBounds {
+    final bounds = _surfaceBounds;
+    return _PopupRevealClipper(_progress)
+        .getClip(bounds.size)
+        .shift(bounds.topLeft);
+  }
+
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) =>
+      _progress < 1 ? _revealBounds : null;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null || _progress <= 0) return;
+    if (_progress >= 1) {
+      super.paint(context, offset);
+      return;
+    }
+    final clip = _revealBounds;
+    context.pushOpacity(offset, (_progress * 255).round(), (context, offset) {
+      context.pushTransform(needsCompositing, offset, _transform, (
+        context,
+        offset,
+      ) {
+        context.pushClipRect(needsCompositing, offset, clip, super.paint);
+      });
+    });
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.multiply(_transform);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      result.addWithPaintTransform(
+        transform: _transform,
+        position: position,
+        hitTest: (result, position) =>
+            _progress > 0 &&
+            (_progress >= 1 || _revealBounds.contains(position)) &&
+            super.hitTestChildren(result, position: position),
+      );
+}
+
+/// Centered cards grow from the middle of their own height, the motion already
+/// used by the delete confirmation, so every pop-up enters and leaves alike.
+class _PopupRevealClipper extends CustomClipper<Rect> {
+  _PopupRevealClipper(this.progress);
+
+  final double progress;
+
+  @override
+  Rect getClip(Size size) {
+    if (progress >= 1) return Rect.largest;
+    return Rect.fromCenter(
+      center: size.center(Offset.zero),
+      width: size.width,
+      height:
+          size.height *
+          (GalleryMotion.confirmationClosedHeight +
+              (1 - GalleryMotion.confirmationClosedHeight) * progress),
+    );
+  }
+
+  @override
+  bool shouldReclip(_PopupRevealClipper oldClipper) =>
+      oldClipper.progress != progress;
 }

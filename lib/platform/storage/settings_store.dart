@@ -33,6 +33,10 @@ abstract final class SettingsKeys {
   /// 开启后主题色跟随系统壁纸取色（Android 12+ Dynamic Color）；
   /// 关闭时使用应用内置固定主题色。
   static const monetEnabled = 'monet_enabled';
+
+  /// Last palette resolved from the Android wallpaper. Cached so a cold
+  /// start can paint the correct theme before the platform read returns.
+  static const galleryMonetPalette = 'gallery_monet_palette';
   static const themeMode = 'theme_mode';
   static const manualPalette = 'manual_palette';
   static const dockedNavigation = 'docked_navigation';

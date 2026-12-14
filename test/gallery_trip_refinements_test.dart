@@ -725,7 +725,7 @@ void main() {
     final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
     expect(
       find.descendant(of: sheet, matching: find.text('−¥2.47')),
-      findsNWidgets(2),
+      findsOneWidget,
     );
     expect(
       find.descendant(of: sheet, matching: find.text('¥61.39')),
@@ -798,8 +798,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.overlay, GalleryOverlay.trip);
       expect(find.textContaining('本行程为内置样例摘要'), findsNothing);
-      expect(find.text('未记录换乘站'), findsOneWidget);
-      expect(find.text('0x18 交易 / 0x1E 过程'), findsOneWidget);
+      expect(find.text('未记录换乘站'), findsNothing);
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      final drawer = find.byKey(const ValueKey('gallery-modal-surface'));
+      expect(
+        find.descendant(of: drawer, matching: find.text('未记录换乘站')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: drawer,
+          matching: find.byKey(const ValueKey('trip-endpoints')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: drawer, matching: find.text('0x18 交易 / 0x1E 过程')),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('trip-endpoints')),
+          matching: find.text('陆家嘴'),
+        ),
+        findsOneWidget,
+      );
       expect(jsonEncode(controller.trips), original);
       expect(tester.takeException(), isNull);
     },

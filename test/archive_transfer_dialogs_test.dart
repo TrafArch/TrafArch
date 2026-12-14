@@ -4,7 +4,18 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/presentation/archive_transfer_dialogs.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 
+import 'support/gallery_capture.dart';
+
 final _panel = find.byType(ArchiveExportDialogContent);
+final _surface = find
+    .ancestor(
+      of: _panel,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Material && widget.shape is RoundedRectangleBorder,
+      ),
+    )
+    .first;
 final _save = find.widgetWithText(FilledButton, '选择保存位置');
 final _backupMode = find.text('完整备份');
 final _fieldsMode = find.text('选择字段');
@@ -13,9 +24,25 @@ final _viewport = find.descendant(
   matching: find.byType(Scrollable),
 );
 
+Rect _expectCentered(WidgetTester tester) {
+  // Read the window, not the MediaQuery already inset by the dialog route.
+  final window = MediaQueryData.fromView(tester.view);
+  final available = (window.padding + window.viewInsets).deflateRect(
+    Offset.zero & window.size,
+  );
+  final panel = tester.getRect(_surface);
+  expect(panel.center.dy, closeTo(available.center.dy, 1));
+  expect(panel.top, greaterThanOrEqualTo(available.top));
+  expect(panel.bottom, lessThanOrEqualTo(available.bottom));
+  expect(tester.getRect(_panel), panel);
+  return panel;
+}
+
 Future<void> _openExport(
   WidgetTester tester, {
   Size size = const Size(400, 700),
+  String? cardName,
+  GlobalKey? boundary,
   bool reducedMotion = false,
   TextScaler textScaler = TextScaler.noScaling,
   ValueChanged<ArchiveExportOptions?>? onResult,
@@ -24,32 +51,36 @@ Future<void> _openExport(
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(
-    MaterialApp(
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(disableAnimations: reducedMotion, textScaler: textScaler),
-        child: child!,
-      ),
-      home: Scaffold(
-        body: Builder(
-          builder: (context) => TextButton(
-            onPressed: () async {
-              final result = await showArchiveExportDialog(context);
-              onResult?.call(result);
-            },
-            child: const Text('打开导出'),
-          ),
+  final app = MaterialApp(
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(disableAnimations: reducedMotion, textScaler: textScaler),
+      child: child!,
+    ),
+    home: Scaffold(
+      body: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async {
+            final result = await showArchiveExportDialog(
+              context,
+              cardName: cardName,
+            );
+            onResult?.call(result);
+          },
+          child: const Text('打开导出'),
         ),
       ),
     ),
+  );
+  await tester.pumpWidget(
+    boundary == null ? app : RepaintBoundary(key: boundary, child: app),
   );
   await tester.tap(find.text('打开导出'));
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('导出模式平滑缩短，按钮固定，字段与滚动位置恢复', (tester) async {
+  testWidgets('导出模式居中缩放，字段与滚动位置恢复', (tester) async {
     ArchiveExportOptions? result;
     await _openExport(tester, onResult: (value) => result = value);
     await tester.tap(find.text('清空选择'));
@@ -61,27 +92,25 @@ void main() {
 
     final position = tester.state<ScrollableState>(_viewport).position;
     final selectedOffset = position.pixels;
-    final selectedRect = tester.getRect(_panel);
-    final saveCenter = tester.getCenter(_save);
+    final selectedRect = _expectCentered(tester);
     expect(selectedOffset, greaterThan(0));
 
     await tester.tap(_backupMode);
     await tester.pump();
-    expect(tester.getSize(_panel).height, closeTo(selectedRect.height, 1));
+    expect(_expectCentered(tester).height, closeTo(selectedRect.height, 1));
     expect(terminal.hitTestable(), findsNothing);
     await tester.pump(GalleryMotion.popupResize * .5);
-    final midpoint = tester.getRect(_panel);
-    expect(midpoint.top, greaterThan(selectedRect.top));
-    expect(tester.getCenter(_save), saveCenter);
+    final midpoint = _expectCentered(tester);
+    expect(midpoint.height, lessThan(selectedRect.height));
     await tester.pumpAndSettle();
-    expect(tester.getRect(_panel).top, greaterThan(midpoint.top));
-    expect(tester.getCenter(_save), saveCenter);
+    expect(_expectCentered(tester).height, lessThan(midpoint.height));
+    expect(_save.hitTestable(), findsOneWidget);
     expect(terminal, findsNothing);
     expect(tester.state<ScrollableState>(_viewport).position.pixels, 0);
 
     await tester.tap(_fieldsMode);
     await tester.pumpAndSettle();
-    expect(tester.getRect(_panel), selectedRect);
+    expect(_expectCentered(tester), selectedRect);
     expect(
       tester.state<ScrollableState>(_viewport).position.pixels,
       closeTo(selectedOffset, 1),
@@ -93,6 +122,78 @@ void main() {
     expect(result?.mode, ArchiveExportMode.selectedRecords);
     expect(result?.fields, {ArchiveExportField.terminal});
   });
+
+  for (final cardName in [null, '通勤卡']) {
+    final scope = cardName == null ? 'all' : 'single';
+    testWidgets('$scope 导出双向切换在同一路由内居中缩放 280ms', (tester) async {
+      const output = String.fromEnvironment('ARCHIVE_EXPORT_CAPTURE_DIR');
+      final boundary = output.isEmpty ? null : GlobalKey();
+      if (boundary != null) {
+        await prepareGalleryCapture(tester, outputDirectory: output);
+      }
+      tester.view.viewPadding = const FakeViewPadding(top: 40, bottom: 20);
+      tester.view.padding = const FakeViewPadding(top: 40, bottom: 20);
+      addTearDown(tester.view.resetViewPadding);
+      addTearDown(tester.view.resetPadding);
+      await _openExport(
+        tester,
+        size: const Size(412, 892),
+        cardName: cardName,
+        boundary: boundary,
+      );
+      final route = ModalRoute.of(tester.element(_panel));
+      expect(route, isNotNull);
+      expect(find.text('导出：${cardName ?? '全部已保存卡片'}'), findsOneWidget);
+      final resize = find
+          .ancestor(of: _viewport.first, matching: find.byType(AnimatedSize))
+          .first;
+      const half = Duration(milliseconds: 140);
+      expect(tester.widget<AnimatedSize>(resize).duration, half * 2);
+
+      Future<double> sample(String name) async {
+        expect(ModalRoute.of(tester.element(_panel)), same(route));
+        final panel = _expectCentered(tester);
+        final child = tester.widget<AnimatedSize>(resize).child!;
+        expect(
+          tester.getCenter(find.byWidget(child)).dy,
+          closeTo(tester.getCenter(resize).dy, 1),
+        );
+        if (boundary != null) {
+          debugPrint(
+            '$scope-$name: center=${panel.center.dy}, height=${panel.height}',
+          );
+          await captureGalleryFrame(
+            tester,
+            boundary: boundary,
+            name: '$scope-$name',
+            outputDirectory: output,
+          );
+        }
+        return panel.height;
+      }
+
+      final fields = await sample('01-fields');
+      await tester.tap(_backupMode);
+      await tester.pump();
+      expect(_expectCentered(tester).height, closeTo(fields, 1));
+      await tester.pump(half);
+      final shrinking = await sample('02-shrink-140ms');
+      await tester.pump(half);
+      final backup = await sample('03-backup-280ms');
+      expect(shrinking, inExclusiveRange(backup, fields));
+      await tester.pumpAndSettle();
+      expect(_expectCentered(tester).height, closeTo(backup, 1));
+      await tester.tap(_fieldsMode);
+      await tester.pump();
+      expect(_expectCentered(tester).height, closeTo(backup, 1));
+      await tester.pump(half);
+      expect(await sample('04-expand-140ms'), inExclusiveRange(backup, fields));
+      await tester.pump(half);
+      expect(await sample('05-return-280ms'), closeTo(fields, 1));
+      await tester.pumpAndSettle();
+      expect(_expectCentered(tester).height, closeTo(fields, 1));
+    });
+  }
 
   testWidgets('快速反向切换时保留同一弹窗，字段操作不重播入场', (tester) async {
     await _openExport(tester);
@@ -110,9 +211,18 @@ void main() {
     );
 
     for (final mode in [_backupMode, _fieldsMode, _backupMode, _fieldsMode]) {
+      final before = _expectCentered(tester);
       await tester.tap(mode);
       await tester.pump();
+      expect(_expectCentered(tester).height, closeTo(before.height, 1));
       await tester.pump(const Duration(milliseconds: 40));
+      final height = _expectCentered(tester).height;
+      expect(
+        height,
+        mode == _backupMode
+            ? lessThan(before.height)
+            : greaterThan(before.height),
+      );
       expect(tester.state(_panel), same(state));
       expect(tester.takeException(), isNull);
     }
@@ -126,19 +236,19 @@ void main() {
 
   testWidgets('减少动态效果即时切换模式并保留字段', (tester) async {
     await _openExport(tester, reducedMotion: true);
-    final selected = tester.getRect(_panel);
+    final selected = _expectCentered(tester);
     await tester.tap(find.text('清空选择'));
     await tester.pump();
     await tester.tap(_backupMode);
     await tester.pump();
-    expect(tester.getRect(_panel).top, greaterThan(selected.top));
-    expect(tester.getRect(_panel).bottom, selected.bottom);
+    final backup = _expectCentered(tester);
+    expect(backup.height, lessThan(selected.height));
     expect(find.byType(CheckboxListTile), findsNothing);
     expect(tester.widget<FilledButton>(_save).onPressed, isNotNull);
 
     await tester.tap(_fieldsMode);
     await tester.pump();
-    expect(tester.getRect(_panel), selected);
+    expect(_expectCentered(tester), selected);
     expect(tester.widget<FilledButton>(_save).onPressed, isNull);
     expect(tester.takeException(), isNull);
   });
@@ -166,15 +276,7 @@ void main() {
   testWidgets('拖动导出标题时弹窗表面跟手，取消后回到原位', (tester) async {
     await _openExport(tester);
     final title = find.text('导出卡片 JSON');
-    final surface = find
-        .ancestor(
-          of: _panel,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Material && widget.shape is RoundedRectangleBorder,
-          ),
-        )
-        .first;
+    final surface = _surface;
     final surfaceTop = tester.getTopLeft(surface).dy;
     final titleTop = tester.getTopLeft(title).dy;
     final drag = await tester.startGesture(tester.getCenter(title));
@@ -202,15 +304,20 @@ void main() {
       size: const Size(360, 600),
       textScaler: TextScaler.linear(2),
     );
-    expect(tester.getRect(_panel).bottom, lessThanOrEqualTo(576));
+    expect(_expectCentered(tester).bottom, lessThanOrEqualTo(576));
     tester.view.viewInsets = const FakeViewPadding(bottom: 390);
     tester.view.padding = const FakeViewPadding(top: 30);
     await tester.pump();
-    expect(tester.getRect(_panel).top, greaterThanOrEqualTo(30));
+    expect(_expectCentered(tester).top, greaterThanOrEqualTo(30));
     expect(tester.getRect(_panel).bottom, lessThanOrEqualTo(210));
     await tester.ensureVisible(_backupMode);
     await tester.tap(_backupMode);
+    await tester.pump();
+    _expectCentered(tester);
+    await tester.pump(GalleryMotion.popupResize * .5);
+    _expectCentered(tester);
     await tester.pumpAndSettle();
+    _expectCentered(tester);
     await tester.ensureVisible(_save);
     expect(_save.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -270,8 +377,14 @@ void main() {
       await tester.tap(find.text('打开导出'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('完整备份'));
+      _expectCentered(tester);
       await tester.tap(find.text('完整备份'));
+      await tester.pump();
+      _expectCentered(tester);
+      await tester.pump(GalleryMotion.popupResize * .5);
+      _expectCentered(tester);
       await tester.pumpAndSettle();
+      _expectCentered(tester);
       expect(tester.takeException(), isNull);
       await tester.tap(save);
       await tester.pumpAndSettle();
