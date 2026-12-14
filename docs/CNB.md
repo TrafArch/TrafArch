@@ -4,21 +4,27 @@
 
 ## 现场安装
 
-用手机浏览器打开最新发布页，在附件里选以 `-universal.apk` 结尾的文件。通用 APK 同时支持 `armeabi-v7a`、`arm64-v8a` 和 `x86_64` 三种架构，适用于 Android 8.0 及以上版本。只需安装一个 APK。读取实体卡需要 NFC。
+用手机浏览器打开最新发布页，**只需下载并安装一个 APK**。不确定设备架构时选 `-universal.apk`，通用包已包含 `armeabi-v7a`、`arm64-v8a` 和 `x86_64` 三种架构。知道设备架构时，可以选择对应的分架构包，下载量更小。每个包都能独立安装，适用于 Android 8.0 及以上版本。读取实体卡需要 NFC。
 
 投屏或印刷时使用[固定二维码](../.github/assets/cnb-release-qr.png)，保留四周白边。它指向最新发布页。每次活动前用未登录 CNB 的手机扫描一次，确认版本、APK 附件及校验清单。若页面还显示旧版，请检查下面的发布流水线。历史版本可能只提供分架构安装包。
 
-把同一次发布的 APK 和校验清单放在空目录中，进入该目录执行 `sha256sum -c SHA256SUMS-*-universal.txt`。在 Windows 上也可以运行以下 PowerShell 命令，与清单中的值比较。
+四个 APK 共用一份 `SHA256SUMS-构建号.txt`，每行对应一个文件。把下载的 APK 和同一版本的清单放在空目录中，进入该目录执行以下命令。使用 GNU sha256sum 时，加上 `--ignore-missing` 即可只核对已下载的包。若下载了全部四个包，去掉该参数即可同时检查是否缺包。
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS-*.txt
+```
+
+在 Windows 上可用 PowerShell 计算 SHA256，按文件名与清单中的值逐一比较。
 
 ```powershell
-Get-ChildItem -File -Filter 'TrafArch-*-universal.apk' | Get-FileHash -Algorithm SHA256
+Get-ChildItem -File -Filter 'TrafArch-*.apk' | Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
 
 ## 哪些事件会发布
 
 | 触发条件 | 流水线结果 |
 | --- | --- |
-| GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动「发布 Android 通用安装包」与「更新 transit 知识库」两条独立流水线。 |
+| GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动「发布 Android 通用及分架构安装包」与「更新 transit 知识库」两条独立流水线。 |
 | 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
 | 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
 | 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 继续使用 `web_trigger_apk`，产物在对应提交的附件里，不会更改 Release 或 Latest。 |
@@ -29,10 +35,10 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 ## 发布流程
 
 1. **共用构建环境。** 自动发布和手动构建复用同一个 [Android 镜像](../.cnb/android.Dockerfile)、[Gradle 仓库配置](../.cnb/gradle-repositories.init.gradle)、版本码锁与签名步骤。先执行 `flutter pub get --enforce-lockfile`。若依赖无法还原，先核对 Flutter SDK 与锁文件。
-2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。三种分架构包同次共用一个号，失败、取消或重新构建可能跳号。
-3. **签名和验收。** [签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。构建入口为 `lib/main.dart`。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
-4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 使用已核验 APK 的文件名和 SHA256 清单，核对构建后的待用号。说明列出安装方法、包名、版本、文件摘要、源码提交和对应的变更记录。
-5. **发布附件。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 按同一标签上传两个文件。最后以 `overlying: true` 在原 Release 上更新说明、保留附件。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
+2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。同一次发布的四个 APK 共用一个版本码。失败、取消或重新构建可能跳号。
+3. **构建、签名和验收。** 自动发布使用 `APK_MODE=all`，从 `lib/main.dart` 构建一次，由 [Gradle](../android/app/build.gradle.kts) 同时生成通用包和三个分架构包。[签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 逐包检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。全部通过后生成一份 SHA256 清单。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
+4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 核对四个文件名、构建后的待用号和共用清单，重新计算每个包的 SHA256。缺包、混入其他版本或摘要不一致都会在创建 Release 前中止。说明列出安装方法、包名、版本、文件摘要、源码提交和对应的变更记录。
+5. **发布附件。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 按同一标签上传四个 APK 和一份清单。最后以 `overlying: true` 在原 Release 上更新说明、保留附件。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
 
 以已通过 APK 核验的 `2.0.0-beta.5+2297` 为例，只有标题会简写 `beta.5`。
 
@@ -40,8 +46,11 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | --- | --- |
 | 标题 | `TrafArch 2.0.0-beta5(2297)` |
 | 标签 | `v2.0.0-beta.5-2297` |
-| 安装包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
-| 校验清单 | `SHA256SUMS-2297-universal.txt` |
+| 通用包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
+| 32 位 ARM | `TrafArch-2.0.0-beta.5-2297-armeabi-v7a.apk` |
+| 64 位 ARM | `TrafArch-2.0.0-beta.5-2297-arm64-v8a.apk` |
+| 64 位 x86 | `TrafArch-2.0.0-beta.5-2297-x86_64.apk` |
+| 共用校验清单 | `SHA256SUMS-2297.txt` |
 | 构建后临时检出的下一号 | `2298` |
 
 ## 签名权限与发布排查
@@ -60,7 +69,7 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | --- | --- |
 | 同步后没有流水线 | 比对 GitHub 和 CNB 的 `main` 提交、该提交内的 `.cnb.yml`、镜像运行结果及跳过 CI 的标志。 |
 | 版本分配、签名或发布失败 | 检查推送身份对应的元数据、标签、Release 和附件写入权限，以及密钥仓库的事件范围。不要在日志中打印环境变量或密钥内容。 |
-| Release 显示上传中 | 检查上传和最终发布步骤。确认两个附件完整后再展示。整条重跑会使用新号，已有标签不会被覆盖。 |
+| Release 显示上传中 | 检查上传和最终发布步骤。确认四个 APK 和一份校验清单都已上传后再展示。整条重跑会使用新号，已有标签不会被覆盖。 |
 | 本地包无法覆盖云构建版本 | 核对原签名和实际 versionCode。本地发版需选用高于最新云端预留号的版本码。先备份卡包，直接卸载可能丢失数据。 |
 
 升级构建环境时保持 Android 工具版本和核验脚本一致。CNB 镜像中的 UID/GID 应在 0–65535 范围内，解压 Flutter 时保留 `--no-same-owner`。Gradle 发行包及 Maven 依赖可复用缓存。[构建环境](https://docs.cnb.cool/zh/build/build-env.html) · [流水线缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) · [常见问题](https://docs.cnb.cool/zh/faq.html)

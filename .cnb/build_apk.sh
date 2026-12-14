@@ -3,8 +3,8 @@ set +x
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 
-if [[ $# != 1 || ( $1 != split && $1 != universal ) ]]; then
-  echo "Usage: bash .cnb/build_apk.sh split|universal" >&2
+if [[ $# != 1 || ( $1 != split && $1 != universal && $1 != all ) ]]; then
+  echo "Usage: bash .cnb/build_apk.sh split|universal|all" >&2
   exit 2
 fi
 : "${KEYSTORE_JKS_BASE64:?Missing KEYSTORE_JKS_BASE64}"

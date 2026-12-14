@@ -12,7 +12,7 @@ TrafArch 2.x 目前处于 **Beta** 阶段。需要 Android 8.0 或更高版本�
 
 <a href="https://cnb.cool/TrafArch/TrafArch/-/releases/latest"><img src=".github/assets/cnb-release-qr.png" width="147" height="147" alt="用手机扫码打开 TrafArch 在 CNB 的最新发布页"></a>
 
-1. **下载安装。** 用手机扫描上方二维码，或打开 [CNB 最新发布页](https://cnb.cool/TrafArch/TrafArch/-/releases/latest)。在附件中选择以 `-universal.apk` 结尾的通用包，无需判断处理器架构。若旧版只提供分架构包，请按设备架构选择。`SHA256SUMS` 是校验清单。
+1. **下载安装。** 用手机扫描上方二维码，或打开 [CNB 最新发布页](https://cnb.cool/TrafArch/TrafArch/-/releases/latest)。**只需安装一个 APK**。不确定设备架构时选 `-universal.apk`，知道架构时可选更小的 `arm64-v8a`、`armeabi-v7a` 或 `x86_64` 包。四个包共用一份 [SHA256 校验清单](docs/CNB.md#现场安装)，按文件名核对即可。
 2. **贴卡。** 阅读并确认首次使用协议，在「首页」点「开始读取」。把一张卡贴近手机背面的 NFC 感应区，保持不动，直到看到「已读完卡片，可以移开」。
 3. **看行程。** 首页显示本次读取结果。打开「行程」，点开一张票据，核对进出站、用时、扣款和各条原始记录。显示「部分读取」时，可把卡贴稳后重新读取。
 4. **留一份记录。** 点「保存卡片」，在「卡包」给卡改名、换卡面或查看消费统计。需要每次保存时，打开「设置 → 读卡与数据 → 读取后自动保存」，并选择如何处理已有记录。

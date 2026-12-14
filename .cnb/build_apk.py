@@ -11,8 +11,14 @@ from pathlib import Path
 
 
 ABIS = ("armeabi-v7a", "arm64-v8a", "x86_64")
+VARIANTS = {"universal": ("universal",), "split": ABIS, "all": ("universal", *ABIS)}
 # Public fingerprint from docs/UPGRADE_HANDOFF_20261021.md.
 CERTIFICATE = "3b86c43104ea366997126a8d1600a34b3ccaf83c212a30159eb0853e2e1312b5"
+
+
+def sha256(path):
+    with path.open("rb") as contents:
+        return hashlib.file_digest(contents, "sha256").hexdigest()
 
 
 def source_version():
@@ -70,25 +76,30 @@ def verify_apk(apk, build_tools, version, code, abis):
 
 def build(mode):
     version, code = source_version()
+    variants = VARIANTS[mode]
     sdk = os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"]
     build_tools = Path(sdk) / "build-tools" / "37.0.0"
     output = Path("build/cnb-apk")
     if output.exists():
         shutil.rmtree(output)
-    if mode == "split":
-        products = [(f"app-{abi}-release.apk", abi, {abi}) for abi in ABIS]
-    else:
-        products = [("app-release.apk", "universal", set(ABIS))]
+    # Flutter names the output with no ABI filter app-release.apk, even in a split build.
+    products = [("app-release.apk", variant, set(ABIS)) if variant == "universal"
+                else (f"app-{variant}-release.apk", variant, {variant}) for variant in variants]
     flutter_output = Path("build/app/outputs/flutter-apk")
     for filename, _, _ in products:
         (flutter_output / filename).unlink(missing_ok=True)
     command = ["flutter", "build", "apk", "--release", "--no-pub", "--target", "lib/main.dart",
                "--target-platform", "android-arm,android-arm64,android-x64"]
-    if mode == "split":
+    if mode in ("split", "all"):
         command.append("--split-per-abi")
-    subprocess.run(command, check=True)
+    # One Gradle invocation consumes one versionCode for every output in the release.
+    env = dict(os.environ, ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
+    subprocess.run(command, check=True, env=env)
     if source_version() != (version, code + 1):
         raise ValueError("Gradle did not reserve the next build number")
+    missing = [name for name, _, _ in products if not (flutter_output / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing Flutter output in {flutter_output}: {', '.join(missing)}")
 
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".cnb-apk-") as temporary:
         staging = Path(temporary) / "verified"
@@ -100,19 +111,16 @@ def build(mode):
             name = f"TrafArch-{version}-{code}-{variant}.apk"
             destination = staging / name
             shutil.copyfile(apk, destination)
-            hasher = hashlib.sha256()
-            with destination.open("rb") as contents:
-                for chunk in iter(lambda: contents.read(1024 * 1024), b""):
-                    hasher.update(chunk)
-            digest = hasher.hexdigest()
+            digest = sha256(destination)
             checksums.append(f"{digest}  {name}\n")
             print(f"{name}  TrafArch  com.kajolno.TrafArch  versionCode={code}  "
                   f"versionName={version}  ABIs={','.join(sorted(abis))}  certificateSHA256={CERTIFICATE}  SHA256={digest}")
-        (staging / f"SHA256SUMS-{code}-{mode}.txt").write_text("".join(checksums), encoding="ascii")
+        sums = f"SHA256SUMS-{code}.txt" if mode == "all" else f"SHA256SUMS-{code}-{mode}.txt"
+        (staging / sums).write_bytes("".join(checksums).encode("ascii"))
         staging.rename(output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("split", "universal"))
+    parser.add_argument("mode", choices=tuple(VARIANTS))
     build(parser.parse_args().mode)
