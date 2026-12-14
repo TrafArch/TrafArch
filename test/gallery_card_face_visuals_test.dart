@@ -64,20 +64,18 @@ void main() {
         onCard == null ? scrim : find.descendant(of: onCard, matching: scrim),
       );
 
-  // Sample the actual composited protection, independently of glyph rasterization.
+  // Paint the entire scrim over a solid colour, independently of the glyphs.
   Future<Color Function(int, int)> paintedMask(
     WidgetTester tester,
     Color base,
   ) async {
-    final box = wash(tester);
+    final layer = tester.renderObject(scrim);
     final size = tester.getSize(scrim);
-    final local = box.child! as CustomPaint;
     final bytes = await tester.runAsync(() async {
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
       canvas.drawColor(base, BlendMode.src);
-      canvas.drawRect(Offset.zero & size, Paint()..color = box.color);
-      local.painter!.paint(canvas, size);
+      TestRecordingPaintingContext(canvas).paintChild(layer, Offset.zero);
       final picture = recorder.endRecording();
       final image = await picture.toImage(
         size.width.ceil(),
@@ -292,10 +290,7 @@ void main() {
     await mount(tester);
     expect(wash(tester).color.a, closeTo(.03, 1e-6));
     final pixel = await paintedMask(tester, Colors.white);
-    expect(
-      contrast(GalleryCardFace.imageSecondaryForeground, pixel(28, 32)),
-      greaterThanOrEqualTo(4.5),
-    );
+    expect(pixel(28, 32), pixel(280, 100));
     expect(pixel(28, 32).r, pixel(28, 32).b);
     c.update(() => c.themeMode = ThemeMode.dark);
     await tester.pump();
@@ -364,7 +359,7 @@ void main() {
 
   for (final brightSpot in [true, false]) {
     testWidgets(
-      'local ${brightSpot ? 'highlight' : 'shadow'} protects only nearby text',
+      'a ${brightSpot ? 'bright' : 'dark'} detail under the title leaves the scrim uniform',
       (tester) async {
         final card = c.savedCards.first;
         final spot = brightSpot ? Colors.white : Colors.black;
@@ -396,9 +391,9 @@ void main() {
               : GalleryCardFace.imageDarkForeground,
         );
         final pixel = await paintedMask(tester, spot);
-        expect(contrast(ink, pixel(26, 32)), greaterThanOrEqualTo(4.5));
+        expect(tester.widget<Text>(title).style?.shadows ?? [], isEmpty);
         expect(pixel(270, 32), pixel(270, 96));
-        expect(pixel(26, 32), isNot(pixel(270, 32)));
+        expect(pixel(26, 32), pixel(270, 32));
         expect(pixel(26, 94), pixel(270, 94));
       },
     );
@@ -482,14 +477,16 @@ void main() {
   );
 
   testWidgets(
-    'changing to a white wallet face also flips the drag handle and secondary ink',
+    'a light wallet image uses dark ink and a uniform scrim even over dark details',
     (tester) async {
       final card = c.savedCards.first;
-      final image = await testImage(
-        tester,
-        const Size(328, 127),
-        (canvas) => canvas.drawColor(Colors.white, BlendMode.src),
-      );
+      final image = await testImage(tester, const Size(328, 127), (canvas) {
+        canvas.drawColor(Colors.white, BlendMode.src);
+        canvas.drawRect(
+          const Rect.fromLTWH(112, 26, 16, 40),
+          Paint()..color = Colors.black,
+        );
+      });
       c.navigate(GalleryPage.cards);
       await mount(tester, reduced: true);
       c.update(() => card.image = image);
@@ -505,6 +502,7 @@ void main() {
         matching: find.byType(Icon),
       );
       expect(textColor(tester, currency), GalleryCardFace.imageDarkSecondary);
+      expect(tester.widget<Text>(amount).style?.shadows ?? [], isEmpty);
       expect(
         tester.widget<Icon>(drag).color,
         GalleryCardFace.imageDarkSecondary,
@@ -541,6 +539,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(decoration().border, isNull);
   });
+
   testWidgets('切走再返回时首帧即复用已解析的遮罩，不再先露原图', (tester) async {
     final bytes = await testImage(tester, const Size(24, 24), (canvas) {
       canvas.drawColor(Colors.white, BlendMode.src);
@@ -551,16 +550,17 @@ void main() {
     await mount(tester, reduced: true, height: 900);
     await pumpUntilGalleryReady(
       tester,
-      () => wash(tester).color.a > 0,
+      () => wash(tester).color.a > .055,
       'first resolved mask',
     );
+    final resolved = wash(tester).color;
 
     c.navigate(GalleryPage.home);
     await tester.pumpAndSettle();
     c.navigate(GalleryPage.cards);
     await tester.pump();
     // 重新挂载的第一帧就带着上次的遮罩，而不是先画裸图再补。
-    expect(wash(tester).color.a, greaterThan(0));
+    expect(wash(tester).color, resolved);
     expect(tester.takeException(), isNull);
   });
 }

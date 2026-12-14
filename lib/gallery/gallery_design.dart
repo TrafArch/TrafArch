@@ -192,8 +192,7 @@ class GalleryPalette {
   ColorScheme scheme(bool dark) => tokens(dark).scheme;
 }
 
-/// Neutral black wash for uploaded images. The local contrast treatment is
-/// independent of the wallpaper hue and may be either black or white.
+/// Uniform black wash for custom images, independent of the wallpaper hue.
 @immutable
 class GalleryCardImageStyle {
   const GalleryCardImageStyle(this.overlayAlpha, this.range);

@@ -170,9 +170,18 @@ class _ObservedDetailApp extends AppDependencies {
 }
 
 class _ObservedPreviewRepository extends CardRepository {
-  _ObservedPreviewRepository(super.db);
+  _ObservedPreviewRepository(super.db, {this.previewReady});
 
+  final Future<void>? previewReady;
   int materializedRows = 0;
+
+  @override
+  Future<({SavedCard card, Map<String, dynamic> extensions})?> walletPreview(
+    String id,
+  ) async {
+    if (previewReady != null) await previewReady;
+    return super.walletPreview(id);
+  }
 
   @override
   Future<ArchiveRows> getArchiveRows(String cardId) {
@@ -2768,23 +2777,145 @@ void main() {
     await _unmount(tester);
   });
 
+  CardArchiveDocument walletCard(String id, {int? balanceFen}) =>
+      CardArchiveDocument(
+        card: SavedCard(
+          id: id,
+          cardFingerprint: id,
+          cardType: CardTypes.chinaTunion,
+          officialName: 'card-$id',
+          balanceFen: balanceFen,
+          currencyCode: balanceFen == null ? null : 'CNY',
+          identificationSource: 'unknown',
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+        batches: [],
+        fieldObservationTimes: {},
+      );
+
+  Future<void> checkWalletDrag(
+    WidgetTester tester, {
+    bool reorder = false,
+    bool delayedPreview = false,
+  }) async {
+    _size(tester);
+    final gate = delayedPreview ? Completer<void>() : null;
+    final repo = _ObservedPreviewRepository(
+      testDatabase(),
+      previewReady: gate?.future,
+    );
+    final app = _ObservedDetailApp(repo);
+    addTearDown(app.dispose);
+    await tester.runAsync(() async {
+      await app.init();
+      await repo.importDocuments([
+        walletCard('a', balanceFen: 1234),
+        if (reorder) walletCard('b'),
+      ]);
+    });
+    final bytes = File('assets/icon/app_icon.png').readAsBytesSync();
+    final store = _MemoryFaceStore();
+    store.values['a'] = GalleryFaceSnapshot(
+      image: bytes,
+      width: 512,
+      height: 512,
+      detail: const GalleryFaceCrop(),
+      list: const GalleryFaceCrop(scale: 1.5, offsetX: .5),
+    );
+    final preferences = GalleryPreferences(faceStore: store);
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await _settleIo(tester);
+    final before = debugFaceAnalysisCounts;
+    await _navigate(tester, 'cards');
+    final row = find.byKey(const ValueKey('wallet-card-a'));
+    final amount = find.byKey(const ValueKey('wallet-number-a'));
+    final image = find.descendant(
+      of: row,
+      matching: find.image(MemoryImage(bytes)),
+    );
+    final scrim = find.descendant(
+      of: row,
+      matching: find.byKey(const ValueKey('face-image-scrim')),
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          debugFaceAnalysisCounts.viewports > before.viewports &&
+          (delayedPreview || amount.evaluate().isNotEmpty),
+      '卡包应从已保存的卡面解析列表裁切',
+    );
+    await tester.pumpAndSettle();
+    final wash = tester.widget<ColoredBox>(scrim).color;
+    final width = tester.getSize(row).width;
+    void expectFace() {
+      expect(image, findsOneWidget);
+      final pixels = find.descendant(
+        of: image,
+        matching: find.byType(RawImage),
+      );
+      expect(tester.widget<RawImage>(pixels).image, isNotNull);
+      expect(tester.getSize(image).width, closeTo(width * 1.5, .01));
+      final left = tester.getTopLeft(row).dx;
+      final paintedWidth = tester.getTopRight(row).dx - left;
+      // The selected offset keeps half of the excess left margin visible.
+      expect(
+        tester.getTopLeft(image).dx - left,
+        closeTo(-paintedWidth / 8, .01),
+      );
+      expect(tester.widget<ColoredBox>(scrim).color, wash);
+      if (gate == null || gate.isCompleted) {
+        expect(tester.widget<Text>(amount).data, '12.34');
+      }
+    }
+
+    expectFace();
+    final handle = find.byKey(const ValueKey('wallet-drag-a'));
+    final start = tester.getCenter(handle);
+    final last = reorder ? find.byKey(const ValueKey('wallet-card-b')) : row;
+    final distance =
+        tester.getBottomLeft(last).dy - tester.getTopLeft(row).dy + 64;
+    final drag = await tester.startGesture(start);
+    await tester.pump(const Duration(milliseconds: 600));
+    expectFace();
+    await drag.moveBy(Offset(0, distance));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.getCenter(handle).dy, closeTo(start.dy + distance, 2));
+    expectFace();
+    if (gate != null) {
+      expect(amount, findsNothing);
+      gate.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () => amount.evaluate().isNotEmpty,
+        '拖动期间完成卡包摘要加载',
+      );
+      expectFace();
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+    expectFace();
+    expect(_liveAdapter(tester).controller.savedCards.last.id, 'a');
+    await _unmount(tester);
+  }
+
+  testWidgets('卡包长按拖动已保存的图片卡面，原位放回全程保留裁切与遮罩', checkWalletDrag);
+  testWidgets(
+    '卡包长按拖动已保存的图片卡面，换位全程保留裁切与遮罩',
+    (tester) => checkWalletDrag(tester, reorder: true),
+  );
+  testWidgets(
+    '卡包长按拖动已保存的图片卡面，摘要迟到时保留裁切与遮罩',
+    (tester) => checkWalletDrag(tester, delayedPreview: true),
+  );
+
   testWidgets('卡包同一次会话返回后保留手动顺序和新增卡片', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;
-    CardArchiveDocument card(String id) => CardArchiveDocument(
-      card: SavedCard(
-        id: id,
-        cardFingerprint: id,
-        cardType: CardTypes.chinaTunion,
-        officialName: 'card-$id',
-        identificationSource: 'unknown',
-        createdAt: 1,
-        updatedAt: 1,
-      ),
-      batches: [],
-      fieldObservationTimes: {},
+    await tester.runAsync(
+      () => repo.importDocuments([walletCard('a'), walletCard('b')]),
     );
-    await tester.runAsync(() => repo.importDocuments([card('a'), card('b')]));
     await _navigate(tester, 'cards');
     final c = _liveAdapter(tester).controller;
     List<String> ids() => [for (final card in c.savedCards) card.id];
@@ -2795,7 +2926,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(ids(), ['b', 'a']);
     await _navigate(tester, 'home');
-    await tester.runAsync(() => repo.importDocuments([card('c')]));
+    await tester.runAsync(() => repo.importDocuments([walletCard('c')]));
     await _navigate(tester, 'cards');
     expect(ids().where((id) => id != 'c'), ['b', 'a']);
     expect(ids(), contains('c'));
