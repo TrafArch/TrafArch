@@ -20,10 +20,12 @@
 | [CU 读取与显示边界](CU_READING.md) · [Amusement IC 来源](../third_party/amusement_ic/README.md) | 协议专项说明 |
 | [迁移与接手](MIGRATION.md) · [卡片 JSON 格式](JSON_ARCHIVE_FORMAT.md) | 本机档案迁移、完整备份与字段交换 |
 | [参考数据工具](REFERENCE_DATA_TOOLING.md) · [城市库维护](CITY_DATABASE_UPDATE.md) | 离线数据发布、校验与维护 |
-| [交通卡与线路资料](transit-data/README.md) · [参考数据测试样例](../test/fixtures/reference/README.md) | TU／CU 公开资料与测试数据说明 |
-| [CNB 云构建与问答](CNB.md) · [项目协作约束](../AGENTS.md) | 构建入口、配置、开发与交付约束 |
+| [交通卡资料目录](transit-data/README.md) · [线路与图标](LINE_ASSETS.md) · [参考数据测试样例](../test/fixtures/reference/README.md) | TU／CU 原码、独立公交资料、线路别名与重绘依据 |
+| [CNB 发布与问答](CNB.md) · [项目协作约束](../AGENTS.md) | main 自动发布、手动构建、transit 维护和交付约束 |
 
 ## 历史记录
+
+变更按实际日期记录在[更新日志](../CHANGELOG.md)中。各月实现与验收明细见 [2026 年 12 月](changelog/2026-12.md)、[11 月](changelog/2026-11.md)和 [10 月](changelog/2026-10.md)。
 
 验收记录对应文中注明的版本和环境。当前界面规则见 [2.x 设计规范](../design.md)。
 
