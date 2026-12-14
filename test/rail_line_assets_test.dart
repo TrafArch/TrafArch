@@ -11,9 +11,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'updated rail SVG artwork keeps the original visible line badge heights',
+    'rail SVG artwork uses the intended visible line badge heights',
     () async {
-      final reference = await _paintedHeight('3910/3910_Line_4.svg');
+      final reference = await _paintedHeight('3910/3910_Line_04.svg');
       expect(reference, closeTo(24, .2));
       for (final city in ['2900', '3050']) {
         for (final line in ['01', '11']) {
@@ -39,9 +39,12 @@ void main() {
           reason: asset,
         );
       }
-      expect(await _paintedHeight('3930/3930_Line1.svg'), closeTo(22.875, .25));
-      expect(await _paintedHeight('3930/3930_Line21.svg'), closeTo(24, .2));
-      expect(await _paintedHeight('5810/5810_Line_1.svg'), closeTo(24, .2));
+      expect(await _paintedHeight('1000/1000_Line_01.svg'), closeTo(24, .2));
+      expect(
+        await _paintedHeight('3930/3930_Line_01.svg'),
+        closeTo(22.875, .25),
+      );
+      expect(await _paintedHeight('3930/3930_Line_21.svg'), closeTo(24, .2));
     },
   );
 
@@ -53,11 +56,27 @@ void main() {
       '1000',
       '1121',
       '2900',
+      '3010',
+      '3020',
+      '3030',
+      '3040',
       '3050',
+      '3060',
+      '3310',
+      '3320',
+      '3330',
+      '3370',
+      '3380',
+      '3450',
+      '3620',
+      '3750',
       '3910',
       '3930',
       '5810',
       '5840',
+      '5880',
+      '6020',
+      '6510',
     });
     final assetManifest = await AssetManifest.loadFromAssetBundle(rootBundle);
     final bundled = assetManifest.listAssets().toSet();
@@ -108,22 +127,22 @@ void main() {
         .map((path) => path.replaceFirst('assets/Line_Icon/', ''))
         .toSet();
     expect(registered, supplied);
-    expect(registered, hasLength(150));
+    expect(registered, hasLength(278));
     expect(
       registered,
       containsAll([
         '1000/1000_Line_01.svg',
         '1000/1000_Line_0A_5A.svg',
         '1000/Northeast_Loop_Line.svg',
-        '3910/3910_Line_4.svg',
+        '3910/3910_Line_04.svg',
         '3910/3910_Line_F1.svg',
-        '3930/3930_Line6.svg',
+        '3930/3930_Line_06.svg',
         '5810/5810_Line_60.svg',
         '5810/5810_Line_68.svg',
       ]),
     );
     expect(
-      File('assets/Line_Icon/3910/3910_Line_4.svg').readAsStringSync(),
+      File('assets/Line_Icon/3910/3910_Line_04.svg').readAsStringSync(),
       contains('fill="#ff7f41"'),
     );
     expect(
@@ -132,7 +151,7 @@ void main() {
     );
     expect(
       catalog.icon('3930', 'BRT')?.path,
-      'assets/Line_Icon/3930/3930_Line21.svg',
+      'assets/Line_Icon/3930/3930_Line_21.svg',
     );
     expect(catalog.icon('3930', '21号线'), isNull);
     expect(catalog.tuCode('1121', '天津市', 'tu'), '1121');
@@ -163,6 +182,49 @@ void main() {
         final icon = catalog.icon(code, '$number号线');
         expect(icon?.path, '$stem.svg');
         expect(icon?.darkPath, '${stem}_black.svg');
+      }
+    }
+  });
+
+  test('rail artwork follows the source line names and city codes', () async {
+    final catalog = await GalleryRailLineCatalog.load(rootBundle);
+    const examples = [
+      ('3010', 'TU', '3号线', '3010/3010_Line_07', true),
+      ('3010', 'TU', 'S2/宁马线', '3010/3010_Line_10', true),
+      ('3010', 'TU', 'S4线', '3750/3750_Line_0E', false),
+      ('3020', 'TU', 'S1线', '3020/3020_Line_14', false),
+      ('3030', 'TU', '6号线', '3030/3030_Line_06', false),
+      ('3040', 'TU', '2号线', '3040/3040_Line_02', true),
+      ('3060', 'TU', '1号线', '3060/3060_Line_01', false),
+      ('3100', 'CU', '19号线', '3310/3310_Line_19', false),
+      ('3150', 'CU', '3号线', '3320/3320_Line_03', true),
+      ('3330', 'TU', 'S2线', '3330/3330_Line_02', false),
+      ('3120', 'CU', '1号线', '3370/3370_Line_88_89', false),
+      ('3380', 'TU', '金义东线', '3380/3380_Line_01', false),
+      ('3450', 'TU', 'S1线', '3450/3450_Line_01', false),
+      ('3620', 'TU', '2号线', '3620/3620_Line_02', true),
+      ('3750', 'TU', '宁滁线', '3750/3750_Line_0E', false),
+      ('3930', 'TU', '9号线', '3930/3930_Line_09', false),
+      ('5810', 'TU', '1号线', '5810/5810_Line_01', false),
+      ('5810', 'TU', '22号线', '5810/5810_Line_22', false),
+      ('5880', 'TU', '2号线', '5880/5880_Line_02', false),
+      ('5880', 'TU', '3号线', '5880/5880_Line_03', false),
+      ('5880', 'TU', '广佛线', '5810/5810_Line_60', false),
+      ('6020', 'TU', '1号线', '6020/6020_Line_01', false),
+      ('6020', 'TU', '2号线', '6020/6020_Line_02', false),
+      ('6100', 'CU', '19号线', '6510/6510_Line_19', true),
+      ('6510', 'TU', 'S3线', '6510/6510_Line_73', true),
+    ];
+    for (final (code, system, label, asset, hasDark) in examples) {
+      final city = catalog.tuCode(code, null, system)!;
+      final icon = catalog.icon(city, catalog.lineKey(city, label));
+      expect(icon?.path, 'assets/Line_Icon/$asset.svg', reason: '$city $label');
+      expect(
+        icon?.darkPath,
+        hasDark ? 'assets/Line_Icon/${asset}_black.svg' : null,
+      );
+      for (final suffix in ['', if (hasDark) '_black']) {
+        expect(await _paintedHeight('$asset$suffix.svg'), closeTo(24, .4));
       }
     }
   });
@@ -200,10 +262,13 @@ void main() {
       (1, '68'),
       (2, '60'),
       (3, '61'),
+      (4, '62'),
       (5, '63'),
+      (6, '64'),
       (7, '65'),
       (8, '66'),
       (9, '67'),
+      (10, '40'),
       (11, '41'),
     ]) {
       final line = '$number号线';

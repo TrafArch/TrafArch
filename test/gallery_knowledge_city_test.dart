@@ -141,7 +141,7 @@ void main() {
   testWidgets('Xiamen BRT uses the supplied icon as the line title', (
     tester,
   ) async {
-    const asset = 'assets/Line_Icon/3930/3930_Line21.svg';
+    const asset = 'assets/Line_Icon/3930/3930_Line_21.svg';
     await tester.runAsync(() => const SvgAssetLoader(asset).loadBytes(null));
     await openCity(
       tester,

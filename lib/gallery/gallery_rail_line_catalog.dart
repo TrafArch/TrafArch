@@ -101,10 +101,17 @@ class GalleryRailLineCatalog {
     String code,
     String line,
   ) {
-    final config = _jsonObject(_jsonObject(_local[code])['icons'])[line];
+    final city = _jsonObject(_local[code]);
+    var config = _jsonObject(city['icons'])[line];
+    var assetCity = code;
+    if (_jsonObject(city['sharedIcons'])[line]
+        case [final String owner, final String ownerLine] when config == null) {
+      config = _jsonObject(_jsonObject(_local[owner])['icons'])[ownerLine];
+      assetCity = owner;
+    }
     if (config case [final String file, final num width, final num height]
         when width > 0 && height > 0) {
-      final path = '$_assetDirectory/$code/$file';
+      final path = '$_assetDirectory/$assetCity/$file';
       final darkPath = path.replaceFirst(_svgExtension, _darkSuffix);
       return (
         path: path,
