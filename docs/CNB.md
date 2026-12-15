@@ -4,7 +4,7 @@
 
 ## 现场安装
 
-用手机浏览器打开最新发布页，**只需下载并安装一个 APK**。不确定设备架构时选 `-universal.apk`，通用包已包含 `armeabi-v7a`、`arm64-v8a` 和 `x86_64` 三种架构。知道设备架构时，可以选择对应的分架构包，下载量更小。每个包都能独立安装，适用于 Android 8.0 及以上版本。读取实体卡需要 NFC。
+用手机浏览器打开最新发布页，**只需下载并安装一个 APK**。发布说明顶部依次列出 `arm64-v8a`、`armeabi-v7a`、`x86_64`、`Universal` 和 SHA256 校验清单的下载链接。每个安装包旁都标有大小。知道设备架构时可选较小的对应包，拿不准时选包含三种架构的通用包。旧版没有直链时可在附件区按文件名查找。安装需要 Android 8.0 及以上版本，读取实体卡需要 NFC。
 
 投屏或印刷时使用[固定二维码](../.github/assets/cnb-release-qr.png)，保留四周白边。它指向最新发布页。每次活动前用未登录 CNB 的手机扫描一次，确认版本、APK 附件及校验清单。若页面还显示旧版，请检查下面的发布流水线。历史版本可能只提供分架构安装包。
 
@@ -38,7 +38,8 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。同一次发布的四个 APK 共用一个版本码。失败、取消或重新构建可能跳号。
 3. **构建、签名和验收。** 自动发布使用 `APK_MODE=all`，从 `lib/main.dart` 构建一次，由 [Gradle](../android/app/build.gradle.kts) 同时生成通用包和三个分架构包。[签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 逐包检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。全部通过后生成一份 SHA256 清单。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
 4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 核对四个文件名、构建后的待用号和共用清单，重新计算每个包的 SHA256。缺包、混入其他版本或摘要不一致都会在创建 Release 前中止。说明列出安装方法、包名、版本、文件摘要、源码提交和对应的变更记录。
-5. **发布附件。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 按同一标签上传四个 APK 和一份清单。最后以 `overlying: true` 在原 Release 上更新说明、保留附件。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
+5. **按顺序上传。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。CNB 目前把后创建的附件排在前面，同一秒创建的文件可能交换位置。因此 [流水线](../.cnb.yml) 通过 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 依次上传清单、Universal、x86_64、armeabi-v7a、arm64-v8a，每个文件独立一个步骤，相邻上传之间间隔 1 秒。
+6. **发布下载链接。** 五个附件全部上传成功后，以 `overlying: true` 在原 Release 上更新说明、保留附件。下载链接使用本次发布的标签，历史版本始终指向各自的文件。即使 CNB 调整附件区的排序，正文链接和清单仍按 [构建脚本](../.cnb/build_apk.py) 中 `VARIANTS["all"]` 的顺序生成。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
 
 以已通过 APK 核验的 `2.0.0-beta.5+2297` 为例，只有标题会简写 `beta.5`。
 
@@ -46,10 +47,10 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | --- | --- |
 | 标题 | `TrafArch 2.0.0-beta5(2297)` |
 | 标签 | `v2.0.0-beta.5-2297` |
-| 通用包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
-| 32 位 ARM | `TrafArch-2.0.0-beta.5-2297-armeabi-v7a.apk` |
 | 64 位 ARM | `TrafArch-2.0.0-beta.5-2297-arm64-v8a.apk` |
+| 32 位 ARM | `TrafArch-2.0.0-beta.5-2297-armeabi-v7a.apk` |
 | 64 位 x86 | `TrafArch-2.0.0-beta.5-2297-x86_64.apk` |
+| 通用包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
 | 共用校验清单 | `SHA256SUMS-2297.txt` |
 | 构建后临时检出的下一号 | `2298` |
 

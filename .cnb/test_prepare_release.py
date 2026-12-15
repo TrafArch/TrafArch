@@ -10,6 +10,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("prepare_release.py").resolve()
 COMMIT = "da12" * 10
+DISPLAY_ORDER = ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")
 
 
 class ReleaseTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class ReleaseTest(unittest.TestCase):
         (self.root / "pubspec.yaml").write_text(f"version: {version}+{code + 1}\n", encoding="utf-8")
         self.apks = {}
         self.lines = []
-        for variant in ("universal", "armeabi-v7a", "arm64-v8a", "x86_64"):
+        for variant in DISPLAY_ORDER:
             apk = self.output / f"TrafArch-{version}-{code}-{variant}.apk"
             apk.write_bytes(f"verified fixture for {variant}".encode("ascii"))
             self.apks[variant] = apk
@@ -57,6 +58,30 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(apk.name, notes)
             self.assertIn(hashlib.sha256(apk.read_bytes()).hexdigest(), notes)
         self.assertNotIn("2298", notes)
+
+    def test_download_links_and_hashes_follow_display_order_and_pin_the_release(self):
+        for version, code in (("2.0.0-beta.5", 2297), ("2.1.0", 2301)):
+            with self.subTest(version=version):
+                self.stage_files(version, code)
+                result = self.prepare()
+                self.assertEqual(0, result.returncode, result.stderr)
+                notes = self.notes.read_text("utf-8")
+                root = f"https://cnb.cool/TrafArch/TrafArch/-/releases/download/v{version}-{code}/"
+                links = re.findall(r"\]\((https://[^)]+/releases/download/[^)]+)\)", notes)
+                self.assertEqual(links, [root + f.name for f in (*self.apks.values(), self.checksum)])
+                self.assertLess(notes.index(links[-1]), notes.index("### SHA256"))
+                self.assertIn("".join(self.lines), notes)
+                self.assertIn("Universal", notes)
+
+    def test_cnb_uploads_in_reverse_order_and_separates_creation_times(self):
+        pipeline = (SCRIPT.parents[1] / ".cnb.yml").read_text("utf-8")
+        between_releases = pipeline.split("type: git:release", 2)[1]
+        actions = re.findall(r"^ +- (sleep [1-9]\d*|\$\{RELEASE_(?:APK_PREFIX|SUMS)\}\S*) *$",
+                             between_releases, re.M)
+        expected = ["${RELEASE_SUMS}"]
+        for variant in reversed(DISPLAY_ORDER):
+            expected.extend(["sleep 1", "${RELEASE_APK_PREFIX}-" + variant + ".apk"])
+        self.assertEqual(actions, expected)
 
     def test_stable_version_is_not_shortened(self):
         self.stage_files("2.1.0", 2301)
@@ -98,7 +123,7 @@ class ReleaseTest(unittest.TestCase):
                 self.assertFalse(self.notes.exists())
 
     def test_every_release_variant_is_mandatory(self):
-        for variant in ("universal", "armeabi-v7a", "arm64-v8a", "x86_64"):
+        for variant in DISPLAY_ORDER:
             with self.subTest(variant=variant):
                 self.stage_files()
                 self.apks[variant].unlink()

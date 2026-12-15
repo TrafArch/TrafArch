@@ -116,8 +116,9 @@ class BuildOutputTest(unittest.TestCase):
                          [apk.name for apk in apks])
         manifest = directory / ("SHA256SUMS-2345.txt" if mode == "all" else f"SHA256SUMS-2345-{mode}.txt")
         self.assertEqual(list(directory.glob("*.txt")), [manifest])
-        self.assertEqual(sorted(manifest.read_text().splitlines()),
-                         sorted(f"{hashlib.sha256(apk.read_bytes()).hexdigest()}  {apk.name}" for apk in apks))
+        ordered = [directory / f"TrafArch-2.0.0-beta2-2345-{variant}.apk" for variant in variants]
+        self.assertEqual(manifest.read_text().splitlines(),
+                         [f"{hashlib.sha256(apk.read_bytes()).hexdigest()}  {apk.name}" for apk in ordered])
 
     def test_split_publishes_all_three_checked_apks(self):
         self.check_published("split", ["armeabi-v7a", "arm64-v8a", "x86_64"])
@@ -126,7 +127,7 @@ class BuildOutputTest(unittest.TestCase):
         self.check_published("universal", ["universal"])
 
     def test_release_builds_all_four_apks_once_with_one_checksum_file(self):
-        self.check_published("all", ["universal", "armeabi-v7a", "arm64-v8a", "x86_64"])
+        self.check_published("all", ["arm64-v8a", "armeabi-v7a", "x86_64", "universal"])
 
     def test_universal_cannot_advertise_an_unsupported_architecture(self):
         def with_extra_abi(*args, **kwargs):

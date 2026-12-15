@@ -82,16 +82,41 @@ main:
             description: 安装包上传中，请等待发布完成后再下载。
             preRelease: true
             latest: false
-        - name: 上传四个 APK 和共用 SHA256 清单至 Release
+        # CNB 当前按附件创建时间倒序展示。同秒创建的附件顺序不稳定，按下载顺序反向逐个上传。
+        - name: 上传共用 SHA256 校验清单
+          image: *attachments
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
+              - ${RELEASE_SUMS}
+        - sleep 1
+        - name: 上传 Universal APK
           image: *attachments
           settings:
             tag: ${RELEASE_TAG}
             attachments:
               - ${RELEASE_APK_PREFIX}-universal.apk
-              - ${RELEASE_APK_PREFIX}-armeabi-v7a.apk
-              - ${RELEASE_APK_PREFIX}-arm64-v8a.apk
+        - sleep 1
+        - name: 上传 x86_64 APK
+          image: *attachments
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
               - ${RELEASE_APK_PREFIX}-x86_64.apk
-              - ${RELEASE_SUMS}
+        - sleep 1
+        - name: 上传 armeabi-v7a APK
+          image: *attachments
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
+              - ${RELEASE_APK_PREFIX}-armeabi-v7a.apk
+        - sleep 1
+        - name: 上传 arm64-v8a APK
+          image: *attachments
+          settings:
+            tag: ${RELEASE_TAG}
+            attachments:
+              - ${RELEASE_APK_PREFIX}-arm64-v8a.apk
         - name: 检查本次提交是否仍为 main 最新提交
           script: |
             set -eu
