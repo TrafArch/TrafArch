@@ -89,6 +89,64 @@ GalleryFaceSnapshot _photo(int value) => GalleryFaceSnapshot(
 );
 
 void main() {
+  test('后台卡面读取失败保持安静，打开卡包时可重试', () async {
+    final store = _FailingFaceRead()..values['a'] = _photo(1);
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    var notifications = 0;
+    prefs.addListener(() => notifications++);
+    await prefs.preloadFaceImage(_photoCard('a'));
+    expect(prefs.faceError, isNull);
+    expect(notifications, 0);
+    store.fail = false;
+    final visible = _photoCard('a');
+    await prefs.restoreFaceImage(visible, attempts: Expando<int>());
+    expect(visible.image, same(store.values['a']!.image));
+    expect(store.reads, ['a', 'a']);
+  });
+
+  test('预加载晚于编辑完成，第一帧仍采用刚保存的图片', () async {
+    final store = _DeferredFaceRead();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final warming = prefs.preloadFaceImage(_photoCard('a'));
+    final replacement = _photo(2);
+    await prefs.persistFaceSnapshot('a', replacement);
+    store.pending.complete(_photo(1));
+    await warming;
+    final visible = _photoCard('a');
+    final done = prefs.restoreFaceImage(visible, attempts: Expando<int>());
+    expect(visible.image, same(replacement.image));
+    await done;
+    expect(store.reads, ['a']);
+  });
+
+  test('后台读图达到缓存上限时优先保留卡包顶部的图片', () async {
+    final store = _MemoryFaceStore();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    for (var i = 0; i < 5; i++) {
+      final id = 'card-$i';
+      store.values[id] = GalleryFaceSnapshot(
+        image: Uint8List(4 * 1024 * 1024),
+        width: 1200,
+        height: 1200,
+        detail: const GalleryFaceCrop(),
+        list: const GalleryFaceCrop(),
+      );
+      await prefs.preloadFaceImage(_photoCard(id));
+    }
+    final first = _photoCard('card-0');
+    final done = prefs.restoreFaceImage(first, attempts: Expando<int>());
+    expect(identical(first.image, store.values[first.id]!.image), isTrue);
+    await done;
+    expect(store.reads.where((id) => id == first.id), hasLength(1));
+    final last = _photoCard('card-4');
+    await prefs.restoreFaceImage(last, attempts: Expando<int>());
+    expect(identical(last.image, store.values[last.id]!.image), isTrue);
+    expect(store.reads.where((id) => id == last.id), hasLength(2));
+  });
+
   test(
     'concurrent restores await one read and one apply per projection',
     () async {

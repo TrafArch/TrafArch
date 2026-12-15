@@ -18,6 +18,7 @@ const _public = '020029000000000001010310477001234567890120240828203111160000';
 class _RowsRead extends QueryInterceptor {
   final values = <Object?>[];
   Completer<void>? readSelected;
+  int selects = 0;
 
   @override
   Future<List<Map<String, Object?>>> runSelect(
@@ -25,6 +26,7 @@ class _RowsRead extends QueryInterceptor {
     String statement,
     List<Object?> args,
   ) async {
+    selects++;
     final rows = await executor.runSelect(statement, args);
     values.addAll(rows.expand((row) => row.values));
     if (rows.any((row) => row['card_fingerprint'] == 'felica:test')) {
@@ -177,6 +179,47 @@ void main() {
     addTearDown(db.close);
   });
 
+  test('启动预热先匹配卡面文件，再按卡包顺序限量提取轻量字段', () async {
+    await repository.importDocuments([
+      for (final (id, readAt) in [('b', 5), ('plain', 10), ('a', 5), ('c', 4)])
+        _document(id).copyWith(
+          card: _document(id).card.copyWith(
+            lastReadAt: Value(readAt),
+            sessionDataJson: const Value('{"private":"unneeded"}'),
+          ),
+        ),
+    ]);
+    read.values.clear();
+    final rows = await repository.walletFaceCandidates(
+      ids: {'a', 'b', 'c', 'missing'},
+      limit: 2,
+    );
+    expect(rows.map((row) => row.id), ['a', 'b']);
+    expect(rows.map((row) => row.sessionDataJson), [null, null]);
+    expect(
+      read.values.whereType<String>().any((v) => v.contains('private')),
+      isFalse,
+    );
+    expect(await repository.walletFaceCandidates(ids: {}, limit: 8), isEmpty);
+  });
+
+  test('首页详情候选只取卡包最前面的标识，和卡面文件无关', () async {
+    await repository.importDocuments([
+      for (final (id, readAt) in [('c', 5), ('new', 9), ('a', 5), ('b', 5)])
+        _document(id).copyWith(
+          card: _document(id).card.copyWith(
+            lastReadAt: Value(readAt),
+            sessionDataJson: const Value('{"private":"unneeded"}'),
+          ),
+        ),
+    ]);
+    read.values.clear();
+    final ids = await repository.walletDetailCandidates(limit: 3);
+    expect(ids, ['new', 'a', 'b']);
+    expect(read.values, ids, reason: '候选查询不传递余额、卡号或任何档案原文');
+    expect(await repository.walletDetailCandidates(limit: 0), isEmpty);
+  });
+
   test('卡包摘要只取卡面需要的来源字段，保留应用序列号的缺失、空值与原码', () async {
     for (final (index, header) in const <Map<String, dynamic>>[
       {},
@@ -201,7 +244,9 @@ void main() {
         ),
       ]);
       read.values.clear();
+      read.selects = 0;
       final row = await repository.walletPreview(id);
+      expect(read.selects, 1, reason: '列表摘要不应占用多次往返阻塞点卡查询');
       final summary = CardSessionSnapshot.decode(row!.card.sessionDataJson!)!;
       expect(
         read.values.whereType<String>().any(
@@ -216,16 +261,175 @@ void main() {
     }
   });
 
+  test('卡包同一次查询只带入身份一致的最近一次行旅录卡片摘要', () async {
+    final source = _document(
+      'mix',
+      fingerprint: '1234',
+      snapshots: [
+        {
+          'card': {'title': '旧值'},
+        },
+        {
+          'card': {'title': '新值'},
+          'apps': [
+            {'app_id': 1},
+          ],
+          'raw': ['私有流水'],
+        },
+      ],
+    );
+    await repository.importDocuments([source, _document('other')]);
+    read.values.clear();
+    read.selects = 0;
+    final row = await repository.walletPreview('mix');
+    expect(read.selects, 1);
+    expect(row!.extensions['tuReaderDatabase'], {
+      'source': [
+        {
+          'card': {'title': '新值'},
+          'apps': [
+            {'app_id': 1},
+          ],
+        },
+      ],
+    });
+    expect(
+      read.values.whereType<String>().any(
+        (s) => s.contains('私有流水') || s.contains('private-ledger'),
+      ),
+      isFalse,
+    );
+    await db.customStatement(r'''UPDATE archive_documents
+          SET payload_json=json_set(payload_json,'$.card.cardFingerprint',1234)
+          WHERE card_id='mix' ''');
+    expect(
+      (await repository.walletPreview('mix'))!.extensions,
+      isEmpty,
+      reason: '数字标识不能在连接查询中被转成同值的文本标识',
+    );
+    await db.customStatement(
+      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+      [
+        source
+            .copyWith(card: source.card.copyWith(cardFingerprint: 'another'))
+            .encode(),
+        'mix',
+      ],
+    );
+    final changed = await repository.walletPreview('mix');
+    expect(changed!.card.id, 'mix');
+    expect(changed.extensions, isEmpty);
+    expect(await repository.walletPreview('missing'), null);
+  });
+
+  test('卡包预取跳过缺失、待重建和超预算档案，前台仍能读取完整记录', () async {
+    final large = _document('large').copyWith(
+      importedRecords: [
+        {'note': '好' * (750 * 1024)},
+      ],
+    );
+    await repository.importDocuments([_document('dirty'), large]);
+    await (db.update(db.savedCards)..where((row) => row.id.equals('dirty')))
+        .write(const SavedCardsCompanion(customName: Value('新名称')));
+    read.values.clear();
+    for (final id in ['missing', 'dirty', 'large']) {
+      expect(await repository.walletDetailInput(id), null, reason: id);
+    }
+    expect(read.values, isEmpty, reason: '过滤在 SQLite 内完成，原文不跨入界面线程');
+    final dirty = await repository.watchArchiveRowsForDetail('dirty').first;
+    expect(dirty.single.card!.customName, '新名称');
+    final rows = await repository.watchArchiveRowsForDetail('large').first;
+    expect(rows.single.importedRecords, large.importedRecords);
+  });
+
+  test('预加载的独立交通联合卡一次查询核验，打开期间仍响应新导入和删除', () async {
+    await repository.importDocuments([
+      _document('saved', fingerprint: _fingerprint),
+    ]);
+    final cache = ArchiveDetailCache();
+    final prepared = (await repository.walletDetailInput('saved'))!
+        .decodeInto(cache);
+    read.selects = 0;
+    final details = StreamIterator(
+      repository.watchArchiveRowsForDetail('saved', cache: cache),
+    );
+    addTearDown(details.cancel);
+    expect(await details.moveNext(), isTrue);
+    expect(details.current.single, same(prepared));
+    expect(read.selects, 1, reason: '单次 SQLite 查询同时核验卡片、原文及是否存在关联导入');
+    final matched = details.moveNext();
+    await repository.importDocuments([
+      _document(
+        'one',
+        snapshots: [
+          _source([_public]),
+        ],
+      ),
+    ]);
+    expect(await matched.timeout(const Duration(seconds: 5)), isTrue);
+    expect(
+      details.current.map((row) => row.card!.id),
+      unorderedEquals(['saved', 'one']),
+    );
+    final removed = details.moveNext();
+    await repository.deleteCard('saved');
+    expect(await removed.timeout(const Duration(seconds: 5)), isTrue);
+    expect(details.current, isEmpty);
+  });
+
+  test('预取不装入关联导入卡，打开详情仍复核新出现的匹配与歧义', () async {
+    await repository.importDocuments([
+      _document('saved', fingerprint: _fingerprint),
+      _document(
+        'one',
+        snapshots: [
+          _source([_public]),
+        ],
+      ),
+    ]);
+    read.values.clear();
+    final cache = ArchiveDetailCache();
+    final input = (await repository.walletDetailInput('saved'))!;
+    final prefetched = input.decodeInto(cache);
+    expect(
+      read.values.whereType<String>().any(
+        (v) => v.contains('private-ledger-one'),
+      ),
+      isFalse,
+    );
+    Future<List<ArchiveRows>> open() =>
+        repository.watchArchiveRowsForDetail('saved', cache: cache).first;
+    final first = await open();
+    expect(first.first, same(prefetched));
+    expect(first.map((row) => row.card!.id), unorderedEquals(['saved', 'one']));
+    await repository.importDocuments([
+      _document(
+        'two',
+        snapshots: [
+          _source([_public]),
+        ],
+      ),
+    ]);
+    final again = await open();
+    expect(
+      again.map((row) => row.card!.id),
+      unorderedEquals(['saved', 'one', 'two']),
+    );
+  });
+
   test('重开详情核对完整存档，等长同时间的新原文、改名和删除均使复用失效', () async {
     final original = _document('selected', fingerprint: 'felica:test');
     await repository.importDocuments([original, _document('other')]);
     final cache = ArchiveDetailCache();
+    final prefetched = (await repository.walletDetailInput('selected'))!
+        .decodeInto(cache);
     Future<ArchiveRows?> open() async =>
         (await repository
                 .watchArchiveRowsForDetail('selected', cache: cache)
                 .first)
             .singleOrNull;
     final before = (await open())!;
+    expect(before, same(prefetched));
     await repository.renameCard('other', '仅变更另一张卡');
     read.values.clear();
     expect(await open(), same(before));

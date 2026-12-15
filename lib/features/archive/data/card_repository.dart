@@ -590,11 +590,47 @@ class CardRepository {
   static const _walletColumns =
       'id, card_fingerprint, card_type, identification_source, '
       'official_name, custom_name, city_name, card_number, last_read_at, created_at, updated_at';
+  static const _walletOrder =
+      'ORDER BY last_read_at DESC, updated_at DESC, id ASC';
+
+  /// The first cards can include cards with no saved artwork. Do not start
+  /// the live wallet subscription or transfer any card contents on this pass.
+  Future<List<String>> walletDetailCandidates({required int limit}) async {
+    if (limit <= 0) return const [];
+    final rows = await db
+        .customSelect(
+          'SELECT id FROM saved_cards $_walletOrder LIMIT ?',
+          variables: [Variable(limit)],
+        )
+        .get();
+    return [for (final row in rows) row.read<String>('id')];
+  }
+
+  /// A one-shot, bounded lookup for startup. Ignore orphaned face files and
+  /// keep session JSON, batches and the live wallet subscription off this path.
+  Future<List<SavedCard>> walletFaceCandidates({
+    required int limit,
+    Set<String>? ids,
+  }) async {
+    if (limit <= 0 || ids?.isEmpty == true) return const [];
+    final filter = ids == null
+        ? ''
+        : 'WHERE id IN (SELECT value FROM json_each(?))';
+    final rows = await db
+        .customSelect(
+          'SELECT $_walletColumns FROM saved_cards $filter $_walletOrder LIMIT ?',
+          variables: [
+            if (ids != null) Variable(jsonEncode(ids.toList())),
+            Variable(limit),
+          ],
+        )
+        .get();
+    return [for (final row in rows) db.savedCards.map(row.data)];
+  }
 
   Stream<List<SavedCard>> watchWalletIndex() => db
       .customSelect(
-        'SELECT $_walletColumns FROM saved_cards '
-        'ORDER BY last_read_at DESC, updated_at DESC, id ASC',
+        'SELECT $_walletColumns FROM saved_cards $_walletOrder',
         readsFrom: {db.savedCards, db.cardReadBatches},
       )
       .watch()
@@ -604,14 +640,34 @@ class CardRepository {
   /// application headers, independently of the size of the imported ledger.
   Future<({SavedCard card, Map<String, dynamic> extensions})?> walletPreview(
     String id,
-  ) => db.transaction(() async {
+  ) async {
+    // Read both headers from one SQLite snapshot. An immediate tap no longer
+    // queues behind an open transaction for each row of the first viewport.
     // Transfer only header evidence to Dart. Construct a transient display
     // snapshot so balance and application rules stay owned by their decoders.
     // Keep an absent serial distinct from an explicitly recorded null. The
     // per-transaction provenance belongs to the complete archive, not a row.
     final summary = await db
         .customSelect(
-          'SELECT $_walletColumns, balance_fen, currency_code, '
+          r'''
+      WITH document AS (
+        SELECT CASE WHEN instr(payload_json, '"tuReader') OR instr(payload_json, '\u')
+                    THEN CASE WHEN json_valid(payload_json) THEN payload_json END END AS doc
+        FROM archive_documents WHERE card_id=?1
+      ), imported AS (
+        SELECT json_extract(doc, '$.card.cardFingerprint') AS fingerprint,
+          json_extract(doc, '$.card.tuReaderCardInfo') AS info,
+          (SELECT json_group_object(s.key, json_array(json_object(
+             'card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps'
+           ))) FROM json_each(doc, '$.card.tuReaderDatabase') s
+             WHERE s.type='array') AS sources
+        FROM document
+        WHERE json_extract(doc, '$.format')='trafarch.card' AND json_extract(doc, '$.version')=1
+          AND json_extract(doc, '$.card.id')=?1
+          AND json_type(doc, '$.card.cardFingerprint')='text'
+      )
+      '''
+          'SELECT $_walletColumns, balance_fen, currency_code, imported.info, imported.sources, '
           r'''
         CASE WHEN json_valid(j) THEN CASE WHEN json_type(j,'$.trips')='array'
         THEN json_object(
@@ -632,39 +688,16 @@ class CardRepository {
           'trips', json('[]'), 'rails', json('[]'), 'buses', json('[]'),
           'cycle', json('[]'), 'rawEvidence', json('[]')
         ) END END AS session_data_json
-      FROM (SELECT *, session_data_json AS j FROM saved_cards WHERE id=?)
+      FROM (SELECT *, session_data_json AS j FROM saved_cards WHERE id=?1)
+      LEFT JOIN imported ON imported.fingerprint=card_fingerprint
       ''',
           variables: [Variable(id)],
         )
         .getSingleOrNull();
     if (summary == null) return null;
     final card = db.savedCards.map(summary.data);
-    final source = await db
-        .customSelect(
-          r'''
-      WITH document AS (
-        SELECT CASE WHEN instr(payload_json, '"tuReader') OR instr(payload_json, '\u')
-                    THEN CASE WHEN json_valid(payload_json) THEN payload_json END END AS j
-        FROM archive_documents WHERE card_id=?
-      )
-      SELECT json_extract(j, '$.card.tuReaderCardInfo') AS info,
-        (SELECT json_group_object(s.key, json_array(json_object(
-           'card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps'
-         ))) FROM json_each(j, '$.card.tuReaderDatabase') s
-          WHERE s.type='array') AS sources
-      FROM document
-      WHERE json_extract(j, '$.format')='trafarch.card' AND json_extract(j, '$.version')=1
-        AND json_extract(j, '$.card.id')=? AND json_extract(j, '$.card.cardFingerprint')=?
-      ''',
-          variables: [
-            Variable(id),
-            Variable(id),
-            Variable(card.cardFingerprint),
-          ],
-        )
-        .getSingleOrNull();
-    final info = source?.readNullable<String>('info');
-    final sources = source?.readNullable<String>('sources');
+    final info = summary.readNullable<String>('info');
+    final sources = summary.readNullable<String>('sources');
     return (
       card: card,
       extensions: <String, dynamic>{
@@ -673,6 +706,58 @@ class CardRepository {
           'tuReaderDatabase': jsonDecode(sources),
       },
     );
+  }
+
+  /// Only take an intact document for one startup or visible wallet card.
+  /// Skip oversized and dirty documents before transferring their payloads.
+  /// Matching imports and resolving fallback batches remain foreground work.
+  Future<WalletDetailInput?> walletDetailInput(String id) async {
+    final entry = await _walletDocument(id);
+    return entry == null ? null : WalletDetailInput._(entry);
+  }
+
+  // Check the archive and the absence of competing imports in the same
+  // SQLite snapshot. Any uncertain match goes through the full transaction.
+  Future<_ArchiveListInput?> _walletDocument(
+    String id, {
+    Set<String> excludeImports = const {},
+  }) async {
+    const maxInputBytes = 2 * 1024 * 1024;
+    final row = await db
+        .customSelect(
+          '''
+      SELECT s.*, d.payload_json, d.dirty
+      FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id
+      WHERE s.id=? AND d.dirty=0
+        AND length(CAST(d.payload_json AS BLOB))
+            + coalesce(length(CAST(s.session_data_json AS BLOB)), 0) <= ?
+        ${excludeImports.isEmpty ? '' : 'AND ${ArchiveIdentityIndex.noMatchingImport}'}
+      ''',
+          variables: [
+            Variable(id),
+            Variable(maxInputBytes),
+            if (excludeImports.isNotEmpty)
+              Variable(jsonEncode(excludeImports.toList())),
+          ],
+        )
+        .getSingleOrNull();
+    return row == null ? null : _listEntry(row, const []);
+  }
+
+  // Subscribe before the first lookup so edits racing that read are observed.
+  // There is no initial SELECT 1 or replay of a cached Drift query result.
+  Stream<void> get _detailChanges => Stream.multi((events) {
+    final changes = db
+        .tableUpdates(
+          TableUpdateQuery.onAllTables([db.savedCards, db.cardReadBatches]),
+        )
+        .listen(
+          (_) => events.add(null),
+          onError: events.addError,
+          onDone: events.close,
+        );
+    events.onCancel = changes.cancel;
+    events.add(null);
   });
 
   /// Include competing imports as well as reverse matches when opening an old
@@ -682,16 +767,32 @@ class CardRepository {
     ArchiveDetailCache? cache,
   }) {
     final detail = cache ?? ArchiveDetailCache();
-    return _archiveChanges
-        .asyncMap(
-          (_) => _withArchiveLookups((lookup) async {
+    return _detailChanges
+        .asyncMap((_) async {
+          if (detail._selected case (final source, final selection)
+              when source.card.id == id &&
+                  source.dirty == 0 &&
+                  selection.imported.isEmpty &&
+                  selection.row.documentReadIssue == null) {
+            final fingerprints = {source.card.cardFingerprint, ...selection.cu};
+            final entry = await _walletDocument(
+              id,
+              excludeImports: fingerprints
+                  .where(_tuReaderIdentity.hasMatch)
+                  .toSet(),
+            );
+            if (entry != null && _sameArchiveListInput(source, entry)) {
+              return (inputs: [entry], decoded: {id: selection.row});
+            }
+          }
+          return _withArchiveLookups((lookup) async {
             final selected = await _listInputs(cardIds: {id});
             final entry = selected.singleOrNull;
-            final cached = detail._selected;
+            final previous = detail._selected;
             if (entry == null) {
               detail._selected = null;
-            } else if (cached == null ||
-                !_sameArchiveListInput(cached.$1, entry)) {
+            } else if (previous == null ||
+                !_sameArchiveListInput(previous.$1, entry)) {
               final selection = lookup(entry);
               if (selection == null) return null;
               detail._selected = (entry, selection);
@@ -731,8 +832,8 @@ class CardRepository {
               ],
               decoded: decoded,
             );
-          }),
-        )
+          });
+        })
         .distinct((a, b) => _sameArchiveListInputs(a.inputs, b.inputs))
         .asyncMap((data) => _listRows(data.inputs, decoded: data.decoded));
   }
@@ -857,16 +958,16 @@ class CardRepository {
     }
     return [
       for (final row in rows)
-        (
-          card: db.savedCards.map(row.data),
-          payload: row.readNullable<String>('payload_json'),
-          dirty: row.readNullable<int>('dirty'),
-          batches: List<CardReadBatch>.unmodifiable(
-            batches[row.read<String>('id')] ?? const [],
-          ),
-        ),
+        _listEntry(row, batches[row.read<String>('id')] ?? const []),
     ];
   }
+
+  _ArchiveListInput _listEntry(QueryRow row, List<CardReadBatch> batches) => (
+    card: db.savedCards.map(row.data),
+    payload: row.readNullable<String>('payload_json'),
+    dirty: row.readNullable<int>('dirty'),
+    batches: List<CardReadBatch>.unmodifiable(batches),
+  );
 
   Future<List<ArchiveRows>> _listRows(
     List<_ArchiveListInput> entries, {
@@ -1063,6 +1164,19 @@ typedef _ArchiveListIdentity = ({
   Set<String> cu,
   Set<String> imported,
 });
+
+/// A detached, immutable input. Decode on the same worker as the journeys.
+/// Only [CardRepository.watchArchiveRowsForDetail] can verify it for display.
+class WalletDetailInput {
+  const WalletDetailInput._(this._entry);
+  final _ArchiveListInput _entry;
+
+  ArchiveRows decodeInto(ArchiveDetailCache cache) {
+    final selection = CardRepository._archiveListIdentity(_entry);
+    cache._selected = (_entry, selection);
+    return selection.row;
+  }
+}
 
 /// One selected document for a wallet session. The repository always reads
 /// SQLite first. Only an exact input match reuses the same decoded row, and

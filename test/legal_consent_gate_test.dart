@@ -7,6 +7,8 @@ import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
 
+import 'support/gallery_wallpaper.dart';
+
 void main() {
   const browser = MethodChannel('transit_card_analyzer/browser');
   const home = Key('protected-app');
@@ -14,6 +16,7 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   const analytics = MethodChannel('transit_card_analyzer/analytics');
   setUp(() {
+    mockUnavailableGalleryWallpaper();
     messenger.setMockMethodCallHandler(
       analytics,
       (call) async => call.method == 'isAvailable' ? true : null,

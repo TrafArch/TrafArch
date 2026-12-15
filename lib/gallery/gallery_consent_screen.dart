@@ -3,6 +3,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app/app_info.dart';
 import '../app/legal_consent_gate.dart';
+import 'gallery_color_engine.dart';
 import 'gallery_design.dart';
 import 'gallery_feedback.dart';
 import 'gallery_layout.dart';
@@ -10,21 +11,18 @@ import 'gallery_motion.dart';
 import 'gallery_theme.dart';
 
 class GalleryConsentScreen extends StatelessWidget {
-  const GalleryConsentScreen(this.prompt, {super.key});
+  const GalleryConsentScreen(this.prompt, {super.key, this.monet});
 
   final LegalConsentPrompt prompt;
-  static final _light = GalleryTokens.forPalette('blue', dark: false).theme();
-  static final _dark = GalleryTokens.forPalette('blue', dark: true).theme();
-  static final _lightHighContrast = GalleryTokens.forPalette(
-    'blue',
-    dark: false,
-    highContrast: true,
-  ).theme();
-  static final _darkHighContrast = GalleryTokens.forPalette(
-    'blue',
-    dark: true,
-    highContrast: true,
-  ).theme();
+  final GalleryMonetColors? monet;
+
+  ThemeData _theme({required bool dark, bool highContrast = false}) =>
+      GalleryTokens.forPalette(
+        'blue',
+        monet: monet,
+        dark: dark,
+        highContrast: highContrast,
+      ).theme();
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -33,10 +31,10 @@ class GalleryConsentScreen extends StatelessWidget {
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: _light,
-    darkTheme: _dark,
-    highContrastTheme: _lightHighContrast,
-    highContrastDarkTheme: _darkHighContrast,
+    theme: _theme(dark: false),
+    darkTheme: _theme(dark: true),
+    highContrastTheme: _theme(dark: false, highContrast: true),
+    highContrastDarkTheme: _theme(dark: true, highContrast: true),
     themeAnimationDuration: Duration.zero,
     builder: (context, child) => GalleryThemeTransition(
       builder: (_, child) => GalleryWindow(

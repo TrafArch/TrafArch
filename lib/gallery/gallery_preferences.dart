@@ -55,12 +55,12 @@ class GalleryFaceSnapshot extends GalleryFaceBackup {
 /// Files live in the application documents directory and are associated with
 /// a stable card id. Filenames never contain raw card identifiers.
 class FileGalleryFaceStore implements GalleryFaceStore {
-  Future<Directory> _directory() async {
+  Future<Directory> _directory({bool create = true}) async {
     final root = await getApplicationDocumentsDirectory();
     final directory = Directory(
       '${root.path}${Platform.pathSeparator}gallery_faces',
     );
-    await directory.create(recursive: true);
+    if (create) await directory.create(recursive: true);
     return directory;
   }
 
@@ -68,6 +68,26 @@ class FileGalleryFaceStore implements GalleryFaceStore {
       base64Url.encode(utf8.encode(id)).replaceAll('=', '');
   String _path(Directory dir, String id, String extension) =>
       '${dir.path}${Platform.pathSeparator}${_key(id)}.$extension';
+
+  /// List committed files once. No per-card file probes for a large wallet.
+  Future<Set<String>> savedFaceIds() async {
+    final dir = await _directory(create: false);
+    final ids = <String>{};
+    if (!await dir.exists()) return ids;
+    await for (final entry in dir.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (!name.endsWith('.face') && !name.endsWith('.json')) continue;
+      final key = name.substring(0, name.lastIndexOf('.'));
+      try {
+        final id = utf8.decode(base64Url.decode(base64Url.normalize(key)));
+        if (id.isNotEmpty && _key(id) == key) ids.add(id);
+      } on FormatException {
+        // A stray file must not prevent other faces from warming.
+      }
+    }
+    return ids;
+  }
 
   // The live projection can read while an edit or deletion is being saved.
   // Stores in this isolate share the staging path for a given card.
@@ -313,7 +333,7 @@ class GalleryPreferences extends ChangeNotifier {
   // within both bounds, independent of how far the user scrolls.
   static const _faceCacheBytes = 16 * 1024 * 1024;
   static const _faceCacheEntries = 64;
-  final _cachedFaceSizes = <String, int>{};
+  final _cachedFaces = <String, GalleryFaceSnapshot?>{};
   int _cachedBytes = 0;
   final _faceRevisions = <String, int>{};
   // One storage read per id, one application per projection. A caller joining
@@ -427,22 +447,30 @@ class GalleryPreferences extends ChangeNotifier {
     }
   }
 
-  void _forgetCachedSize(String id) {
-    _cachedBytes -= _cachedFaceSizes.remove(id) ?? 0;
+  void _forgetCachedFace(String id) {
+    _cachedBytes -= _cachedFaces.remove(id)?.image?.lengthInBytes ?? 0;
   }
 
   void _cacheFace(String id, GalleryFaceSnapshot? saved) {
-    _forgetCachedSize(id);
-    final size = saved?.image?.lengthInBytes ?? 0;
-    _cachedFaceSizes[id] = size;
-    _cachedBytes += size;
+    _forgetCachedFace(id);
+    _cachedFaces[id] = saved;
+    _cachedBytes += saved?.image?.lengthInBytes ?? 0;
     while (_cachedBytes > _faceCacheBytes ||
-        _cachedFaceSizes.length > _faceCacheEntries) {
-      final oldest = _cachedFaceSizes.keys.first;
-      _forgetCachedSize(oldest);
+        _cachedFaces.length > _faceCacheEntries) {
+      final oldest = _cachedFaces.keys.first;
+      _forgetCachedFace(oldest);
       _faceReads.remove(oldest);
     }
   }
+
+  /// Only the temporary warm-up projection changes. A missing or damaged file
+  /// can still be retried by the visible row, without a startup error banner.
+  Future<void> preloadFaceImage(GalleryCard card) => _applyFaceImage(
+    card,
+    card.id,
+    _faceRevisions[card.id] ?? 0,
+    preload: true,
+  );
 
   // A visible page shares attempts across rebuilds for the duration of one
   // visit. Explicit restores can retry immediately after a storage failure.
@@ -464,6 +492,16 @@ class GalleryPreferences extends ChangeNotifier {
       return Future.value();
     }
     attempts?[card] = revision;
+    // A visible row is being built now. Apply cached bytes and both crops in
+    // this frame, without dispatching a notification in the middle of build.
+    if (attempts != null && _cachedFaces.containsKey(id)) {
+      final saved = _cachedFaces[id];
+      _cacheFace(id, saved);
+      if (saved != null || card.image != null) _applySnapshot(card, saved);
+      final done = Future<void>.value();
+      _faceRestores[card] = (id: id, revision: revision, done: done);
+      return done;
+    }
     final done = _applyFaceImage(
       card,
       id,
@@ -474,32 +512,50 @@ class GalleryPreferences extends ChangeNotifier {
     return done;
   }
 
+  void _applySnapshot(GalleryCard card, GalleryFaceSnapshot? saved) {
+    card.image = saved?.image;
+    card.imageSize = saved?.imageSize;
+    if (saved?.preset case final preset?) card.face = preset;
+    card.detailCrop = saved?.detail ?? const GalleryFaceCrop();
+    card.listCrop = saved?.list ?? const GalleryFaceCrop();
+  }
+
   Future<void> _applyFaceImage(
     GalleryCard card,
     String id,
     int revision, {
     bool replacingSource = false,
+    bool preload = false,
   }) async {
+    if (_disposed) return;
     final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
     try {
       final saved = await read;
       if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
       if (identical(_faceReads[id], read) && !_unpersisted.contains(id)) {
+        // Preload in display order. A large image further down the wallet
+        // must not evict a row that will be visible above it.
+        if (preload &&
+            !_cachedFaces.containsKey(id) &&
+            (_cachedBytes + (saved?.image?.lengthInBytes ?? 0) >
+                    _faceCacheBytes ||
+                _cachedFaces.length >= _faceCacheEntries)) {
+          _faceReads.remove(id);
+          return;
+        }
         _cacheFace(id, saved);
       }
       if (saved == null && card.image == null ||
           card.image != null && revision == 0 && !replacingSource) {
         return;
       }
-      card.image = saved?.image;
-      card.imageSize = saved?.imageSize;
-      if (saved?.preset case final preset?) card.face = preset;
-      card.detailCrop = saved?.detail ?? const GalleryFaceCrop();
-      card.listCrop = saved?.list ?? const GalleryFaceCrop();
+      _applySnapshot(card, saved);
+      if (preload) return;
       faceError = null;
     } catch (_) {
       if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
       if (identical(_faceReads[id], read)) _faceReads.remove(id);
+      if (preload) return;
       _faceRestores[card] = null;
       // A later rebuild may retry. Repeated failures must not trigger another rebuild.
       if (faceError == '无法恢复已保存的卡面图片。') return;
@@ -551,7 +607,7 @@ class GalleryPreferences extends ChangeNotifier {
       if (restored && !_disposed) {
         _faceRevisions[id] = (_faceRevisions[id] ?? 0) + 1;
         _faceReads.remove(id);
-        _forgetCachedSize(id);
+        _forgetCachedFace(id);
         notifyListeners();
       }
       return restored;
@@ -566,7 +622,7 @@ class GalleryPreferences extends ChangeNotifier {
   Future<bool> persistFaceSnapshot(String id, GalleryFaceSnapshot? snapshot) {
     final revision = (_faceRevisions[id] ?? 0) + 1;
     _faceRevisions[id] = revision;
-    _forgetCachedSize(id);
+    _forgetCachedFace(id);
     _unpersisted.add(id);
     _faceReads[id] = Future.value(snapshot);
     // Serialize writes for one card so a late replacement cannot undo a clear.
@@ -610,7 +666,7 @@ class GalleryPreferences extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _faceReads.clear();
-    _cachedFaceSizes.clear();
+    _cachedFaces.clear();
     super.dispose();
   }
 }

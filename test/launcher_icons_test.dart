@@ -179,6 +179,41 @@ void main() {
     }
   });
 
+  test('Android 12 开屏的日夜图标和过渡背景都引用系统配色', () {
+    final icon = File('$root/drawable-v31/launch_icon.xml').readAsStringSync();
+    expect(icon, contains('android:src="@mipmap/ic_launcher_monochrome"'));
+    expect(icon, contains('android:tint="@color/launch_foreground"'));
+    for (final (folder, accent, neutral) in [
+      ('values-v31', 600, 10),
+      ('values-night-v31', 200, 900),
+    ]) {
+      final xml = File('$root/$folder/styles.xml').readAsStringSync();
+      expect(
+        xml,
+        contains(
+          'name="launch_foreground">@android:color/system_accent1_$accent<',
+        ),
+      );
+      expect(
+        xml,
+        contains(
+          'name="launch_canvas">@android:color/system_neutral1_$neutral<',
+        ),
+      );
+      expect(
+        xml,
+        contains(
+          'android:windowSplashScreenAnimatedIcon">@drawable/launch_icon<',
+        ),
+      );
+      expect(
+        xml,
+        contains('android:windowSplashScreenBackground">@color/launch_canvas<'),
+      );
+      expect(xml, contains('android:windowBackground">@color/launch_canvas<'));
+    }
+  });
+
   test('in-app branding uses the new palette', () async {
     final codec = await ui.instantiateImageCodec(
       File('assets/icon/app_icon.png').readAsBytesSync(),

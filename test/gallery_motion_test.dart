@@ -1072,9 +1072,9 @@ void main() {
     const timers = {
       'gallery_controller.dart': {1600, 700},
       'gallery_knowledge_search.dart': {280},
-      // 启动时等待平台系统色的有界 I/O 上限（gallery_app.dart:334），
+      // 启动时等待平台系统色的有界 I/O 上限（gallery_theme.dart），
       // 属业务超时而非动效时长。
-      'gallery_app.dart': {400},
+      'gallery_theme.dart': {400},
     };
     final rawCurves = <String>[];
     final rawDurations = <String>[];

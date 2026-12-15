@@ -21,7 +21,13 @@ class _GalleryLiveScope extends InheritedNotifier<_GalleryLiveRead> {
 class _GalleryLiveRead extends ChangeNotifier
     with WidgetsBindingObserver
     implements GalleryLiveAdapter {
-  _GalleryLiveRead(this.app, this.navigation, this._now, this.preferences) {
+  _GalleryLiveRead(
+    this.app,
+    this.navigation,
+    this._now,
+    this.preferences,
+    this._prepareBrand,
+  ) {
     WidgetsBinding.instance.addObserver(this);
     refreshCalendarDay();
     navigation.attachLive(this);
@@ -29,16 +35,23 @@ class _GalleryLiveRead extends ChangeNotifier
     navigation.addListener(_navigationChanged);
     _restoreRoutes();
     _syncController();
+    unawaited(_preloadWalletFaces());
   }
 
   final AppDependencies app;
   final GalleryController navigation;
   final DateTime Function() _now;
   final GalleryPreferences preferences;
+  final Future<void> Function(String brand) _prepareBrand;
   final _faceReady = Expando<bool>();
   final _facePending = Map<GalleryCard, Timer>.identity();
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
+  final _walletPreparation = _FacePreparation(wallet: true);
+  final _homePreparation = _FacePreparation(wallet: false);
+  final _walletPreloaded = Completer<void>();
+  Timer? _firstReadArchive;
+  bool _receivedReadArchive = false;
   bool _resyncFromFace = false;
   DateTime? _today;
   Timer? _midnight;
@@ -67,6 +80,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool? _detailOverdraft;
   GalleryCard? _detailPreview;
   _WalletDetailCache? _lastDetail;
+  late final _walletPreload = _WalletDetailPreloader(this);
   int _detailRequest = 0;
   bool _detailLoading = false;
   String? _detailIssue;
@@ -216,6 +230,8 @@ class _GalleryLiveRead extends ChangeNotifier
   bool get busy =>
       _attempt != null ||
       (app.scanning && !app.nfcReleaseFailed) ||
+      _firstReadArchive != null ||
+      _facePending.containsKey(_current?.card) ||
       _preparingLedger;
   bool get closing => _closing;
 
@@ -376,11 +392,16 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
+    _receivedReadArchive = true;
     _archiveOverdraft = includeOverdraft;
     // A new query can confirm the same absence of a saved card, e.g. after
     // changing overdraft display. The current read already used this setting.
     if (archive.isEmpty && _archive.isEmpty && _archiveIssue == null) {
       _rememberArchiveFaces();
+      if (_firstReadArchive != null) {
+        _syncController();
+        notifyListeners();
+      }
       return;
     }
     _archive = archive;
@@ -412,6 +433,7 @@ class _GalleryLiveRead extends ChangeNotifier
         ? navigation.selectedCardId
         : null;
     _watchDetail(selected == _current?.card.id ? null : selected);
+    _walletPreload.schedule();
     final preparing = _preparingLedger;
     final fingerprint = preparing
         ? app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint
@@ -440,6 +462,21 @@ class _GalleryLiveRead extends ChangeNotifier
     _archiveIssue = null;
     final request = ++_archiveRequest;
     unawaited(_archiveSubscription?.cancel());
+    _firstReadArchive?.cancel();
+    _firstReadArchive = null;
+    _receivedReadArchive = false;
+    if (fingerprint != null &&
+        app.recoveredCapture == null &&
+        _hasCompletedCurrentRead &&
+        navigation.readState == GalleryReadState.reading) {
+      // A cold read can initially have only a temporary id. Give the scoped
+      // query a chance to identify its saved face before publishing success.
+      _firstReadArchive = Timer(const Duration(seconds: 1), () {
+        _firstReadArchive = null;
+        _syncController();
+        notifyListeners();
+      });
+    }
     final repository = app.cardRepository;
     final stream = repository.watchArchiveRowsForRead(
       fingerprint: fingerprint,
@@ -454,6 +491,8 @@ class _GalleryLiveRead extends ChangeNotifier
           },
           onError: (Object error) {
             if (_disposed || request != _archiveRequest) return;
+            _firstReadArchive?.cancel();
+            _firstReadArchive = null;
             _archive = const [];
             _archiveById = const {};
             _tuReaderByFingerprint = const {};
@@ -465,9 +504,58 @@ class _GalleryLiveRead extends ChangeNotifier
         );
   }
 
+  Future<void> _preloadWalletFaces() async {
+    try {
+      final store = preferences.faceStore;
+      final ids = store is FileGalleryFaceStore
+          ? await store.savedFaceIds()
+          : null;
+      if (_walletPreloaded.isCompleted) return;
+      final rows = await app.cardRepository.walletFaceCandidates(
+        ids: ids,
+        limit: _FaceInkMemory.walletPreloadLimit,
+      );
+      // Match the initial wallet row without loading balances or histories.
+      // Keep only one temporary card while the shared caches fill.
+      for (final row in rows) {
+        if (_walletPreloaded.isCompleted) return;
+        final card = _WalletIndexCard(row);
+        await preferences.preloadFaceImage(card);
+        if (_walletPreloaded.isCompleted) return;
+        if (card.image != null) await _walletPreparation.prepare(card);
+      }
+    } catch (_) {
+      // This optional pass must not block startup or a later wallet retry.
+    } finally {
+      _finishWalletPreload();
+    }
+  }
+
+  void _finishWalletPreload() {
+    if (_walletPreloaded.isCompleted) return;
+    _walletPreloaded.complete();
+    if (_walletPreparation.value case final card?) {
+      _walletPreparation.finish(card);
+    }
+  }
+
+  FutureOr<List<SavedCard>> _withStartupFaces(List<SavedCard> rows) {
+    if (rows.isEmpty || _walletPreloaded.isCompleted) return rows;
+    // A very early tap joins the ongoing pass under the existing wallet
+    // loading state. Never hold the list indefinitely on a missing file.
+    return _walletPreloaded.future
+        .timeout(const Duration(seconds: 1), onTimeout: _finishWalletPreload)
+        .then((_) => rows);
+  }
+
   void _watchWallet(bool enabled) {
     if (_watchingWallet == enabled) return;
     _watchingWallet = enabled;
+    if (enabled) {
+      _walletPreload.enterWallet();
+    } else {
+      _walletPreload.clear();
+    }
     _detailPreview = null;
     _lastDetail = null;
     _walletIssue = null;
@@ -476,28 +564,37 @@ class _GalleryLiveRead extends ChangeNotifier
     unawaited(_walletSubscription?.cancel());
     _walletSubscription = null;
     if (!enabled) return;
-    _walletSubscription = app.cardRepository.watchWalletIndex().listen(
-      (rows) {
-        if (_disposed || !_watchingWallet) return;
-        _walletLoading = false;
-        _walletIssue = null;
-        _detailPreview = null;
-        if (_detailId == null) _lastDetail = null;
-        _walletCards = [for (final row in rows) _WalletIndexCard(row)];
-        _syncController();
-        notifyListeners();
-      },
-      onError: (Object error) {
-        if (_disposed || !_watchingWallet) return;
-        _walletCards = const [];
-        _walletLoading = false;
-        _walletIssue = '$error';
-        _detailPreview = null;
-        _lastDetail = null;
-        _syncController(publish: true);
-        notifyListeners();
-      },
-    );
+    _walletSubscription = app.cardRepository
+        .watchWalletIndex()
+        .asyncMap(_withStartupFaces)
+        .listen(
+          (rows) {
+            if (_disposed || !_watchingWallet) return;
+            if (_walletLoading) {
+              _walletPreload.acceptFirstIndex(rows);
+            } else {
+              _walletPreload.clear();
+            }
+            _walletLoading = false;
+            _walletIssue = null;
+            _detailPreview = null;
+            if (_detailId == null) _lastDetail = null;
+            _walletCards = [for (final row in rows) _WalletIndexCard(row)];
+            _syncController();
+            notifyListeners();
+          },
+          onError: (Object error) {
+            if (_disposed || !_watchingWallet) return;
+            _walletPreload.clear();
+            _walletCards = const [];
+            _walletLoading = false;
+            _walletIssue = '$error';
+            _detailPreview = null;
+            _lastDetail = null;
+            _syncController(publish: true);
+            notifyListeners();
+          },
+        );
   }
 
   void _watchDetail(String? id) {
@@ -518,10 +615,23 @@ class _GalleryLiveRead extends ChangeNotifier
     unawaited(_detailSubscription?.cancel());
     _detailSubscription = null;
     if (id == null) return;
+    unawaited(_listenDetail(id, includeOverdraft, request));
+  }
+
+  Future<void> _listenDetail(
+    String id,
+    bool includeOverdraft,
+    int request,
+  ) async {
     if (_watchingWallet &&
         (_lastDetail?.id != id ||
             _lastDetail?.includeOverdraft != includeOverdraft)) {
-      _lastDetail = _WalletDetailCache(id, includeOverdraft);
+      final prepared = _walletPreload.take(id, includeOverdraft);
+      final ready = prepared is Future<_WalletDetailCache?>
+          ? await prepared
+          : prepared;
+      if (_disposed || request != _detailRequest) return;
+      _lastDetail = ready ?? _WalletDetailCache(id, includeOverdraft);
     }
     final cache = _lastDetail;
     final stream = app.cardRepository.watchArchiveRowsForDetail(
@@ -572,16 +682,32 @@ class _GalleryLiveRead extends ChangeNotifier
       ...?byFingerprint[raw],
   }.singleOrNull;
 
-  /// Load a card's persisted face before exposing the result card. Failed
-  /// storage restores complete through the normal fallback path.
+  /// Prepare the result's brand marks and persisted artwork together, while
+  /// the prompt still says that the card can be removed.
   bool _prepareFace(GalleryCard card) {
     if (_faceReady[card] == true) return false;
     if (_facePending.containsKey(card)) return true;
     final source = card.saved ? null : _faceSources[card];
-    if (!card.saved && source == null) {
+    final restore = card.saved || source != null;
+    final brands =
+        _freshCurrent && navigation.readState == GalleryReadState.reading
+        ? _faceBrands(card)
+        : const <String>[];
+    if (!restore && brands.isEmpty) {
       _faceReady[card] = true;
       return false;
     }
+    Future<void> prepareArtwork() async {
+      await preferences.restoreFaceImage(card, sourceId: source);
+      if (_disposed ||
+          !_facePending.containsKey(card) ||
+          !identical(_current?.card, card) ||
+          card.image == null) {
+        return;
+      }
+      await _homePreparation.prepare(card);
+    }
+
     // Storage may outlive the view. The first completion wins, including
     // the original one-second fallback, and dispose can cancel the timer.
     void finish() {
@@ -590,6 +716,7 @@ class _GalleryLiveRead extends ChangeNotifier
       timer.cancel();
       _faceReady[card] = true;
       if (_disposed) return;
+      _homePreparation.finish(card);
       _resyncFromFace = true;
       _syncController();
       notifyListeners();
@@ -597,9 +724,10 @@ class _GalleryLiveRead extends ChangeNotifier
 
     _facePending[card] = Timer(const Duration(seconds: 1), finish);
     unawaited(
-      preferences
-          .restoreFaceImage(card, sourceId: source)
-          .then<void>((_) => finish(), onError: (Object _) => finish()),
+      Future.wait([
+        if (restore) prepareArtwork(),
+        for (final brand in brands) _prepareBrand(brand),
+      ]).then<void>((_) => finish(), onError: (Object _) => finish()),
     );
     return true;
   }
@@ -617,8 +745,22 @@ class _GalleryLiveRead extends ChangeNotifier
       _ => promptStage,
     };
     final live = _buildCurrent();
-    if (live != null && _prepareFace(live.card)) {
-      _current = live;
+    final previous = _current;
+    _current = live;
+    _watchArchives();
+    // The query may emit an empty list (or yesterday's row) just before
+    // auto-save commits. Wait for the row containing this capture, so the
+    // first success already has its stable id, name, badge and artwork.
+    if (_firstReadArchive != null &&
+        _receivedReadArchive &&
+        (_attempt == null || !app.autoSaveEnabled) &&
+        (app.archive.saveDisposition != CaptureSaveDisposition.autoSaved ||
+            (_freshCurrent && live?.card.saved == true))) {
+      _firstReadArchive!.cancel();
+      _firstReadArchive = null;
+    }
+    if (_firstReadArchive != null ||
+        (live != null && _prepareFace(live.card))) {
       _resyncFromFace = true;
       return;
     }
@@ -630,14 +772,12 @@ class _GalleryLiveRead extends ChangeNotifier
     _resyncFromFace = false;
     final dataChanged =
         resync ||
-        !identical(live, _current) ||
+        !identical(live, previous) ||
         !identical(_archive, _syncedArchive) ||
         !identical(_walletCards, _syncedWallet) ||
         !identical(_detail, _syncedDetail) ||
         !identical(navigation.cards, _syncedCards) ||
         _freshCurrent != _syncedFresh;
-    _current = live;
-    _watchArchives();
     var changed = dataChanged;
     if (dataChanged) {
       final saved = _watchingWallet ? _walletCards : savedCards;
@@ -1435,8 +1575,30 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   @override
+  void didChangeMetrics() {
+    if (!_watchingWallet) return;
+    // A split-screen resize can reveal cached sliver children without any
+    // scrolling or new mounts. Recheck only after the viewport is laid out.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _walletPreload.schedule(),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _walletPreload.schedule();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _walletPreload.clear();
+    }
+  }
+
+  @override
   void didHaveMemoryPressure() {
     _lastDetail = null;
+    _walletPreload.clear(suspend: true);
+    _finishWalletPreload();
   }
 
   @override
@@ -1444,6 +1606,11 @@ class _GalleryLiveRead extends ChangeNotifier
     WidgetsBinding.instance.removeObserver(this);
     _lastDetail = null;
     _disposed = true;
+    _walletPreload.clear();
+    _firstReadArchive?.cancel();
+    _finishWalletPreload();
+    _walletPreparation.dispose();
+    _homePreparation.dispose();
     for (final timer in _facePending.values) {
       timer.cancel();
     }
@@ -1706,11 +1873,13 @@ class _WalletCardPreview extends StatefulWidget {
   const _WalletCardPreview({
     super.key,
     required this.card,
+    required this.pinnedHeight,
     required this.builder,
   });
 
   final GalleryCard card;
-  final Widget Function(GalleryCard, bool ready) builder;
+  final double pinnedHeight;
+  final Widget Function(GalleryCard) builder;
 
   @override
   State<_WalletCardPreview> createState() => _WalletCardPreviewState();
@@ -1720,6 +1889,31 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
   Future<GalleryCard?>? _future;
   GalleryCard? _placeholder;
   (AppDependencies, GalleryCard, bool)? _input;
+  _WalletDetailPreloader? _preloader;
+
+  // A sliver also mounts rows outside the viewport as a scroll buffer.
+  // Check geometry at idle, after layout, instead of on every scroll tick.
+  double? get visibleTop {
+    if (!mounted) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final RenderObject? viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport is! RenderBox || !viewport.hasSize) return null;
+    final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+    final bottom = top + box.size.height - _GalleryWalletItem.bottomGap;
+    if (!top.isFinite ||
+        bottom <= widget.pinnedHeight ||
+        top >= viewport.size.height) {
+      return null;
+    }
+    return top;
+  }
+
+  @override
+  void dispose() {
+    _preloader?.detach(this);
+    super.dispose();
+  }
 
   Future<GalleryCard?> _load(AppDependencies app, String id) async {
     final repo = app.cardRepository;
@@ -1782,10 +1976,18 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     final live = _GalleryLiveScope.of(context);
     final card = widget.card;
     if (live == null || card is! _WalletIndexCard) {
-      return widget.builder(card, true);
+      return widget.builder(card);
     }
     final input = (live.app, card, live.app.includeShanghaiOverdraft);
     if (_input != input) {
+      _preloader?.detach(this);
+      // A slow header is still a visible row. Register the mounted card
+      // before fetching it so the first viewport keeps its startup result.
+      final position = Scrollable.maybeOf(context)?.position;
+      if (position != null) {
+        _preloader = live._walletPreload;
+        _preloader!.attach(this, position);
+      }
       _input = input;
       final placeholder = GalleryCard.preview(card);
       _placeholder = placeholder;
@@ -1806,20 +2008,24 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) =>
-          widget.builder(result.data ?? _placeholder!, result.hasData),
+      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
     );
   }
 }
 
-/// Keep only the last single-card projection while the wallet is open.
+/// A detached single-card projection. Only the most recently opened card
+/// and the bounded visible rows can be retained in a wallet session.
 /// A new subscription checks SQLite before returning the same row object.
 /// Extra imports can change matching and always require a new projection.
 class _WalletDetailCache {
-  _WalletDetailCache(this.id, this.includeOverdraft);
+  _WalletDetailCache(
+    this.id,
+    this.includeOverdraft, {
+    ArchiveDetailCache? input,
+  }) : input = input ?? ArchiveDetailCache();
   final String id;
   final bool includeOverdraft;
-  final input = ArchiveDetailCache();
+  final ArchiveDetailCache input;
   ArchiveRows? _row;
   _LiveArchiveCard? _result;
 

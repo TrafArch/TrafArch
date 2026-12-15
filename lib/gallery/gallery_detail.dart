@@ -120,7 +120,7 @@ extension _GalleryDetail on _GalleryViewState {
         final tabs = SizedBox(
           height: tabsHeight,
           child: loading
-              ? _detailLoadingStatus()
+              ? _WalletDetailFeedback(child: _detailLoadingStatus())
               : _tabs(
                   ['最近交易', '消费统计', '卡片信息'],
                   c.detailTab,
@@ -969,6 +969,38 @@ extension _GalleryDetail on _GalleryViewState {
             ),
     );
   }
+}
+
+/// Keep the selected face and back button responsive during verification.
+/// Delay only the feedback, never the ledger or a failure message.
+class _WalletDetailFeedback extends StatefulWidget {
+  const _WalletDetailFeedback({required this.child})
+    : super(key: const ValueKey('pending-wallet-detail'));
+
+  final Widget child;
+
+  @override
+  State<_WalletDetailFeedback> createState() => _WalletDetailFeedbackState();
+}
+
+class _WalletDetailFeedbackState extends State<_WalletDetailFeedback> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(GalleryMotion.fast, () => setState(() => _timer = null));
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _timer == null ? widget.child : const SizedBox.shrink();
 }
 
 const _spendingPeriodHeight = 42.0;
