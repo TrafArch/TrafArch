@@ -11,7 +11,12 @@ from pathlib import Path
 
 
 ABIS = ("armeabi-v7a", "arm64-v8a", "x86_64")
-VARIANTS = {"universal": ("universal",), "split": ABIS, "all": ("universal", *ABIS)}
+VARIANTS = {
+    "universal": ("universal",),
+    "split": ABIS,
+    # Release links and SHA256SUMS follow this order. CNB uploads in reverse.
+    "all": ("arm64-v8a", "armeabi-v7a", "x86_64", "universal"),
+}
 # Public fingerprint from docs/UPGRADE_HANDOFF_20261021.md.
 CERTIFICATE = "3b86c43104ea366997126a8d1600a34b3ccaf83c212a30159eb0853e2e1312b5"
 
