@@ -28,6 +28,16 @@ class ArchiveIdentityIndex {
   const ArchiveIdentityIndex(this.db);
   final AppDatabase db;
 
+  /// Read-only counterpart to matching(captured: false). Bind a JSON array
+  /// of eligible fingerprints. Only a complete index can rule out imports.
+  static const noMatchingImport = '''
+    NOT EXISTS (SELECT 1 FROM archive_import_pending)
+    AND NOT EXISTS (
+      SELECT 1 FROM archive_identity_keys
+      WHERE kind='import' AND fingerprint IN (SELECT value FROM json_each(?))
+    )
+  ''';
+
   static const _possibleCapture =
       r"""instr(NEW.payload_json,'\"cu\"') OR instr(NEW.payload_json,'\u')""";
 

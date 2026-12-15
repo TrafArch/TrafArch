@@ -12,10 +12,10 @@ import 'dart:ui'
         Size,
         lerpDouble;
 
-import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -122,6 +122,7 @@ part 'gallery_sidebar_glance.dart';
 part 'gallery_navigation_item.dart';
 part 'gallery_read_prompt.dart';
 part 'gallery_wallet_item.dart';
+part 'gallery_wallet_preload.dart';
 part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
 part 'gallery_card_scrim.dart';
@@ -299,7 +300,13 @@ class _GalleryAppState extends State<GalleryApp> {
       _startupMonet = null;
     }
     if (mounted) {
-      _liveRead = _GalleryLiveRead(app, controller, widget.now, _preferences);
+      _liveRead = _GalleryLiveRead(
+        app,
+        controller,
+        widget.now,
+        _preferences,
+        (brand) => _precacheBrand(context, brand),
+      );
     }
     return controller;
   }
@@ -333,7 +340,7 @@ class _GalleryAppState extends State<GalleryApp> {
       }
     }());
     try {
-      await _startupMonet!.future.timeout(const Duration(milliseconds: 400));
+      await _startupMonet!.future.timeout(galleryStartupColorTimeout);
     } on TimeoutException {
       ++_systemColorRequest;
       _cachedMonet = raw;
@@ -365,21 +372,7 @@ class _GalleryAppState extends State<GalleryApp> {
   Future<void> _refreshSystemMonet() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final request = ++_systemColorRequest;
-    GalleryMonetColors? monet;
-    try {
-      final palette = await DynamicColorPlugin.getCorePalette();
-      if (palette != null) {
-        monet = galleryMonetColors(
-          palette.primary,
-          palette.secondary,
-          palette.tertiary,
-        );
-      }
-    } catch (_) {
-      // Dynamic color is optional, including missing plugins and invalid
-      // palettes from vendor implementations.
-      monet = null;
-    }
+    final monet = await readGallerySystemMonet();
     if (!mounted || request != _systemColorRequest) return;
     if (_startupMonet != null) {
       _systemMonet = monet;
@@ -988,7 +981,16 @@ class _GalleryViewState extends State<_GalleryView>
                 builder: (context, constraints) {
                   _bodySize = constraints.biggest;
                   return NotificationListener<ScrollNotification>(
-                    onNotification: (_) {
+                    onNotification: (event) {
+                      final live = c.live;
+                      if (_viewPage == GalleryPage.home &&
+                          live is _GalleryLiveRead) {
+                        if (event is ScrollStartNotification) {
+                          live._walletPreload.homeScroll(true);
+                        } else if (event is ScrollEndNotification) {
+                          live._walletPreload.homeScroll(false);
+                        }
+                      }
                       widget.anchors.scheduleMeasure();
                       return false;
                     },
@@ -1037,6 +1039,11 @@ class _GalleryViewState extends State<_GalleryView>
                                     ),
                             ),
                           ),
+                          if (c.live case final _GalleryLiveRead live
+                              when _isMain) ...[
+                            _prepareCardLayout(live._walletPreparation),
+                            _prepareCardLayout(live._homePreparation),
+                          ],
                           if (_isMain && !_GalleryRailScope.activeOf(context))
                             _GalleryNavSink(
                               route: navigationRoute,

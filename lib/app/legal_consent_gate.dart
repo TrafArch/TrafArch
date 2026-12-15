@@ -7,6 +7,8 @@ import '../platform/analytics/firebase_collection.dart';
 import '../platform/browser/feedback_browser.dart';
 import '../platform/storage/settings_store.dart';
 import '../gallery/gallery_consent_screen.dart';
+import '../gallery/gallery_color_engine.dart';
+import '../gallery/gallery_theme.dart';
 import 'startup_placeholder.dart';
 
 class LegalConsentGate extends StatefulWidget {
@@ -22,6 +24,7 @@ class LegalConsentGate extends StatefulWidget {
 class _LegalConsentGateState extends State<LegalConsentGate> {
   late final _store = widget.settingsStore ?? FileSettingsStore();
   bool? _accepted;
+  GalleryMonetColors? _consentMonet;
   bool _saving = false;
   String? _error;
   bool _analyticsAvailable = false;
@@ -52,6 +55,12 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       if (_analyticsAvailable) {
         await FirebaseCollection.setEnabled(accepted && _analyticsEnabled);
       }
+      if (!accepted && mounted) {
+        _consentMonet = await _loadConsentColors().timeout(
+          galleryStartupColorTimeout,
+          onTimeout: () => null,
+        );
+      }
       if (mounted) setState(() => _accepted = accepted);
     } catch (_) {
       if (_analyticsAvailable) {
@@ -63,6 +72,16 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
         _analyticsEnabled = false;
         _error = '无法读取同意记录，请重新确认。';
       });
+    }
+  }
+
+  Future<GalleryMonetColors?> _loadConsentColors() async {
+    try {
+      if (await _store.read(SettingsKeys.monetEnabled) == 'false') return null;
+      return await readGallerySystemMonet();
+    } catch (_) {
+      // An appearance preference must never change the consent decision.
+      return null;
     }
   }
 
@@ -133,7 +152,10 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     if (_accepted == true) return _scope(widget.child, _updateAnalytics);
     if (_accepted == null) return const StartupPlaceholder();
     final prompt = LegalConsentPrompt._(_saving ? null : _accept, _error);
-    return _scope(GalleryConsentScreen(prompt), _selectAnalytics);
+    return _scope(
+      GalleryConsentScreen(prompt, monet: _consentMonet),
+      _selectAnalytics,
+    );
   }
 
   Widget _scope(Widget child, ValueChanged<bool> onChanged) =>

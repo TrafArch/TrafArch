@@ -40,6 +40,18 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('启动只枚举已提交的卡面与旧版元数据，忽略暂存和无效文件名', () async {
+    final store = FileGalleryFaceStore();
+    await store.write('卡片/二', _snapshot(1));
+    await File('$base.json').writeAsString('{}');
+    await File('$base.img').writeAsBytes([3]);
+    await File('${root.path}/gallery_faces/Ig.face.tmp').writeAsBytes([0]);
+    await File('${root.path}/gallery_faces/!invalid.face').writeAsBytes([1]);
+    expect(await store.savedFaceIds(), {'卡片/二', 'card'});
+    await store.delete('card');
+    expect(await store.savedFaceIds(), {'卡片/二'});
+  });
+
   test('damaged modern face can be deleted and undone byte for byte', () async {
     final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
     addTearDown(prefs.dispose);

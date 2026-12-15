@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:typed_data';
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,8 @@ import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
+
+import 'support/gallery_wallpaper.dart';
 
 const _home = Key('protected-home');
 
@@ -21,12 +25,77 @@ void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   setUp(() {
+    mockUnavailableGalleryWallpaper();
     messenger.setMockMethodCallHandler(
       analytics,
       (call) async => call.method == 'isAvailable' ? true : null,
     );
   });
   tearDown(() => messenger.setMockMethodCallHandler(analytics, null));
+  testWidgets('首次启动时协议入场动画从第一帧沿用系统莫奈', (tester) async {
+    const seed = Color(0xff438157);
+    mockGalleryWallpaper(tester, () => seed);
+    await tester.pumpWidget(_gate(MemorySettingsStore()));
+    await tester.pump();
+    final title = find.text(LegalConsentPrompt.title);
+    final expected = GalleryTokens.forPalette(
+      'blue',
+      dark: false,
+      monetSeed: seed,
+    );
+    for (var i = 0; i < 3; i++) {
+      final tokens = Theme.of(tester.element(title))
+          .extension<GalleryTokens>()!;
+      expect(tokens.dynamic, isTrue);
+      expect(tokens.action, expected.action);
+      expect(tokens.canvas, expected.canvas);
+      expect(find.byKey(_home), findsNothing);
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+  });
+
+  testWidgets('已关闭莫奈时协议动画跳过系统取色', (tester) async {
+    var calls = 0;
+    mockGalleryWallpaper(tester, () {
+      calls++;
+      return const Color(0xff438157);
+    });
+    final store = MemorySettingsStore({SettingsKeys.monetEnabled: 'false'});
+    await tester.pumpWidget(_gate(store));
+    await tester.pump();
+    final title = find.text(LegalConsentPrompt.title);
+    expect(
+      Theme.of(tester.element(title)).extension<GalleryTokens>()!.dynamic,
+      isFalse,
+    );
+    expect(calls, 0);
+    expect(find.byKey(_home), findsNothing);
+  });
+
+  testWidgets('协议页取色超时后可继续使用，迟到的结果不重播动画', (tester) async {
+    final pending = Completer<Object?>();
+    messenger.setMockMethodCallHandler(
+      DynamicColorPlugin.channel,
+      (_) => pending.future,
+    );
+    await tester.pumpWidget(_gate(MemorySettingsStore()));
+    await tester.pump();
+    final title = find.text(LegalConsentPrompt.title);
+    expect(title, findsNothing);
+    await tester.pump(galleryStartupColorTimeout);
+    await tester.pumpAndSettle();
+    final element = tester.element(title);
+    expect(Theme.of(element).extension<GalleryTokens>()!.dynamic, isFalse);
+    pending.complete(Int32List(65)..[4] = 0xff438157);
+    await tester.pumpAndSettle();
+    expect(tester.element(title), same(element));
+    expect(Theme.of(element).extension<GalleryTokens>()!.dynamic, isFalse);
+    expect(find.byKey(_home), findsNothing);
+    await tester.tap(find.text('同意并继续'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(_home), findsOneWidget);
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('2.x $brightness：窄窗大字下使用主题模态表面、可滚动按钮和减少动画', (tester) async {
       final dispatcher = tester.platformDispatcher;

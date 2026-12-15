@@ -2,6 +2,87 @@ part of 'gallery_app.dart';
 
 const _faceImageMatte = Color(0xff242424);
 
+/// One offstage layout at a time per surface. The view uses the same width,
+/// text scale, crop and field bounds as the card that will replace it.
+class _FacePreparation extends ValueNotifier<GalleryCard?> {
+  _FacePreparation({required this.wallet}) : super(null);
+
+  final bool wallet;
+  Completer<void>? _pending;
+
+  Future<void> prepare(GalleryCard card) {
+    final bytes = card.image;
+    if (bytes == null) return Future.value();
+    final crop = wallet ? card.listCrop : card.detailCrop;
+    if (imageCache.statusForKey(MemoryImage(bytes)).keepAlive &&
+        _FaceInkMemory.read(_FaceInkMemory.key(bytes, crop, wallet)) != null) {
+      return Future.value();
+    }
+    final ready = Completer<void>();
+    _pending?.complete();
+    _pending = ready;
+    value = card;
+    return ready.future;
+  }
+
+  void finish(GalleryCard card) {
+    if (value != card || _pending == null) return;
+    _pending!.complete();
+    _pending = null;
+    value = null;
+  }
+
+  @override
+  void dispose() {
+    _pending?.complete();
+    _pending = null;
+    super.dispose();
+  }
+}
+
+extension _GalleryFacePreparation on _GalleryViewState {
+  Widget _prepareCardLayout(_FacePreparation slot) => Positioned(
+    left: 0,
+    right: 0,
+    top: 0,
+    child: Offstage(
+      child: ExcludeFocus(
+        child: TickerMode(
+          enabled: false,
+          child: GalleryReadingSurface(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: ValueListenableBuilder(
+                valueListenable: slot,
+                builder: (_, card, _) {
+                  if (card == null) return const SizedBox.shrink();
+                  return KeyedSubtree(
+                    key: ObjectKey(card),
+                    child: _withFaceInk(
+                      card,
+                      (ink) => slot.wallet
+                          ? _walletSurfaceContent(
+                              card,
+                              ink,
+                              'wallet',
+                              (_) => const SizedBox(width: 44, height: 48),
+                              null,
+                            )
+                          : _homeFace(card, ink),
+                      wallet: slot.wallet,
+                      onPrepared: () => slot.finish(card),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 enum _FaceField { title, amount, number, date, handle, badge }
 
 typedef _FaceViewport = ({
@@ -301,7 +382,9 @@ class _FaceAnalysisCache {
 /// Reuse the last colours on the first frame after remounting the same crop.
 /// Only brightness statistics are retained, never the image or widget keys.
 class _FaceInkMemory {
-  static const _limit = 8;
+  // Reserve both the wallet and home crop for every startup candidate.
+  static const walletPreloadLimit = 8;
+  static const _limit = walletPreloadLimit * 2;
   static final _entries = <Object, _FaceFeatures>{};
 
   static Object key(Uint8List bytes, GalleryFaceCrop crop, bool wallet) => (
@@ -375,6 +458,7 @@ Widget _withFaceInk(
   GalleryCard card,
   Widget Function(_FaceInk? ink) builder, {
   bool wallet = false,
+  VoidCallback? onPrepared,
 }) {
   final bytes = card.image;
   if (bytes == null) return builder(null);
@@ -383,6 +467,7 @@ Widget _withFaceInk(
   return _AdaptiveFace(
     bytes: bytes,
     wallet: wallet,
+    onPrepared: onPrepared,
     sourceAspect: hasSize ? size.aspectRatio : null,
     crop: !hasSize
         ? const GalleryFaceCrop()
@@ -400,11 +485,13 @@ class _AdaptiveFace extends StatefulWidget {
     required this.crop,
     required this.sourceAspect,
     required this.builder,
+    this.onPrepared,
   });
   final Uint8List bytes;
   final GalleryFaceCrop crop;
   final double? sourceAspect;
   final bool wallet;
+  final VoidCallback? onPrepared;
   final Widget Function(_FaceInk? ink) builder;
   @override
   State<_AdaptiveFace> createState() => _AdaptiveFaceState();
@@ -503,6 +590,24 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
         });
       }
 
+      final onPrepared = widget.onPrepared;
+      if (onPrepared != null) {
+        // The image widget and this precache join the same MemoryImage decode.
+        // An offstage layout is already settled, so skip the drag debounce.
+        unawaited(() async {
+          final decoded = precacheImage(
+            MemoryImage(bytes),
+            context,
+            onError: (_, _) {},
+          );
+          final features = await cache.analyze(bytes, viewport);
+          await decoded;
+          if (!mounted || viewport != _viewport) return;
+          _FaceInkMemory.write(_memoryKey, features);
+          onPrepared();
+        }());
+        return;
+      }
       if (cache.hasResult(viewport)) {
         apply(cache.result(viewport));
         return;

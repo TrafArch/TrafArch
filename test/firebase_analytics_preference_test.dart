@@ -11,6 +11,7 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/gallery_wallpaper.dart';
 
 void main() {
   const channel = MethodChannel('transit_card_analyzer/analytics');
@@ -22,6 +23,7 @@ void main() {
   final tile = find.widgetWithText(SwitchListTile, 'Firebase 分析');
 
   setUp(() {
+    mockUnavailableGalleryWallpaper();
     changes.clear();
     available = true;
     failEnabling = false;

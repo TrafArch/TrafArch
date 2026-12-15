@@ -220,6 +220,8 @@ class _GallerySwipeButton extends StatelessWidget {
 /// A swipe only reveals the action. Even a full-width fling cannot delete.
 /// Tap opens confirmation without collapsing or otherwise mutating the row.
 class _GalleryWalletItem extends StatefulWidget {
+  static const bottomGap = 12.0;
+
   const _GalleryWalletItem({
     super.key,
     required this.id,
@@ -281,7 +283,7 @@ class _GalleryWalletItemState extends State<_GalleryWalletItem>
       child: FadeTransition(
         opacity: _sizeCurve,
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: _GalleryWalletItem.bottomGap),
           child: _GallerySwipeReveal(
             reduceMotion: widget.reduceMotion,
             actions: [

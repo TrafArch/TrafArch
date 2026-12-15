@@ -47,6 +47,7 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
@@ -58,6 +59,119 @@ import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 import 'support/test_database.dart';
 import 'support/jt_t1179_sample.dart';
+
+class _WalletDetailReads extends QueryInterceptor {
+  final selected = <String>[];
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    final rows = await executor.runSelect(statement, args);
+    if (statement.contains('s.*, d.payload_json, d.dirty')) {
+      selected.addAll(rows.map((row) => row['id'] as String));
+    }
+    return rows;
+  }
+}
+
+CardArchiveDocument _journeyCard(
+  String id,
+  int count, {
+  required int numberSuffix,
+  int credits = 0,
+}) {
+  TUnionTripRecord cycle(int day, bool exit) {
+    final end = exit ? '02' : '01';
+    final raw =
+        '${exit ? '04' : '03'}00000030000100${end}01'
+        '001500${end}000100${exit ? '000000FA' : '00000000'}00002710'
+        '202611${day.toString().padLeft(2, '0')}08${exit ? '36' : '12'}00'
+        '100001011000FFFFFFFF000000000000';
+    return const TUnionProcessParser().parseCycleTrip([
+      for (var i = 0; i < raw.length; i += 2)
+        int.parse(raw.substring(i, i + 2), radix: 16),
+    ])!;
+  }
+
+  final cycles = [
+    for (var day = count; day > 0; day--) ...[
+      cycle(day, true),
+      cycle(day, false),
+    ],
+  ];
+  final data = CardSessionSnapshot(
+    parseVersion: 20,
+    context: const ArchiveContext(
+      systemId: 'TU',
+      applicationId: 'A000000632010105',
+      timeZoneOffsetMinutes: 480,
+      clockBasis: 'device-local-card-time-unverified',
+      currencyCode: 'CNY',
+      minorUnitDigits: 2,
+      observedFields: {'balanceFen': true},
+    ),
+    cardCityCode: '1000',
+    recordProvenance: {
+      for (var p = 0; p < count * 2; p++)
+        'cycle[$p]': {
+          'sfi': 0x1E,
+          'recordNumber': p + 1,
+          'recordNumberIsReliable': true,
+          'rawHex': cycles[p].rawHex,
+          'capturedDisplay': {
+            'line': '1号线',
+            'station': p.isEven ? '市民中心' : '火车站',
+          },
+        },
+    },
+    processTrips: cycles,
+    trips: [
+      for (var i = credits; i > 0; i--)
+        TransitTrip(
+          time: DateTime(2026, 10, i, 12),
+          amountFen: 1000,
+          overdraftLimitFen: 0,
+          isConsume: false,
+          typeName: '充值',
+          sequence: i,
+          terminalId: '000001',
+        ),
+    ],
+  ).encode();
+  final timestamp = DateTime(2026, 12, 1).millisecondsSinceEpoch;
+  final number = numberSuffix.toString().padLeft(16, '0');
+  final fingerprint = 'tunion:0200100000000000:$number';
+  return CardArchiveDocument(
+    card: SavedCard(
+      id: id,
+      cardFingerprint: fingerprint,
+      cardType: CardTypes.chinaTunion,
+      cardNumber: number,
+      officialName: '通勤卡 · $count 组行程',
+      identificationSource: 'unknown',
+      createdAt: 1,
+      updatedAt: 1,
+      lastReadAt: timestamp,
+      sessionDataJson: data,
+      balanceFen: 10000 - count * 250,
+      currencyCode: 'CNY',
+    ),
+    batches: [
+      CardReadBatch(
+        id: 'batch-$id',
+        cardId: id,
+        cardFingerprint: fingerprint,
+        readAt: timestamp,
+        parseVersion: 20,
+        payloadJson: data,
+      ),
+    ],
+    fieldObservationTimes: const {},
+  );
+}
 
 class _BlockedArchiveRead extends QueryInterceptor {
   bool armed = false;
@@ -157,11 +271,13 @@ class _ObservedDetailRepository extends CardRepository {
 }
 
 class _ObservedDetailApp extends AppDependencies {
-  _ObservedDetailApp(this.cardRepository)
+  _ObservedDetailApp(this.cardRepository, {super.channel})
     : super(
         database: cardRepository.db,
         bundle: MissingTestAssets(),
-        settingsStore: MemorySettingsStore(),
+        settingsStore: MemorySettingsStore({
+          if (channel != null) SettingsKeys.autoSaveEnabled: 'true',
+        }),
         logger: AppLogger(store: MemoryLogStore()),
       );
 
@@ -169,17 +285,69 @@ class _ObservedDetailApp extends AppDependencies {
   final CardRepository cardRepository;
 }
 
+/// The initial lookup races an automatic insertion. Delay only delivery of
+/// the committed row, leaving the read and the real database write untouched.
+class _HeldSavedRead extends CardRepository {
+  _HeldSavedRead(super.db);
+
+  final inserted = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Stream<List<ArchiveRows>> watchArchiveRowsForRead({
+    required String? fingerprint,
+    required Set<String> tuReaderFingerprints,
+  }) async* {
+    if (fingerprint != null) yield const [];
+    await for (final rows in super.watchArchiveRowsForRead(
+      fingerprint: fingerprint,
+      tuReaderFingerprints: tuReaderFingerprints,
+    )) {
+      if (rows.isNotEmpty) {
+        if (!inserted.isCompleted) inserted.complete();
+        await release.future;
+      }
+      yield rows;
+    }
+  }
+}
+
 class _ObservedPreviewRepository extends CardRepository {
-  _ObservedPreviewRepository(super.db, {this.previewReady});
+  _ObservedPreviewRepository(
+    super.db, {
+    this.previewReady,
+    this.previewId,
+    this.inputReady,
+  });
 
   final Future<void>? previewReady;
+  final String? previewId;
+  final Future<void>? inputReady;
+  final requested = <String>[];
   int materializedRows = 0;
+  int indexSubscriptions = 0;
+
+  @override
+  Stream<List<SavedCard>> watchWalletIndex() {
+    indexSubscriptions++;
+    return super.watchWalletIndex();
+  }
+
+  @override
+  Future<WalletDetailInput?> walletDetailInput(String id) async {
+    requested.add(id);
+    final input = await super.walletDetailInput(id);
+    await inputReady;
+    return input;
+  }
 
   @override
   Future<({SavedCard card, Map<String, dynamic> extensions})?> walletPreview(
     String id,
   ) async {
-    if (previewReady != null) await previewReady;
+    if (previewReady != null && (previewId == null || previewId == id)) {
+      await previewReady;
+    }
     return super.walletPreview(id);
   }
 
@@ -206,10 +374,12 @@ class _DelayedRenameRepository extends CardRepository {
 
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
+  final reads = <String>[];
   Completer<void>? readGate;
 
   @override
   Future<GalleryFaceSnapshot?> read(String cardId) async {
+    reads.add(cardId);
     if (readGate case final gate?) await gate.future;
     if (failReads) throw StateError('face storage temporarily unavailable');
     return values[cardId];
@@ -2794,6 +2964,177 @@ void main() {
         fieldObservationTimes: {},
       );
 
+  GalleryFaceSnapshot customFace() => GalleryFaceSnapshot(
+    image: File('assets/icon/app_icon.png').readAsBytesSync(),
+    width: 512,
+    height: 512,
+    detail: const GalleryFaceCrop(scale: 1.5, offsetX: .25, offsetY: -.2),
+    list: const GalleryFaceCrop(scale: 1.8, offsetX: -.4),
+  );
+
+  void expectPaintedImage(WidgetTester tester, Finder card, MemoryImage image) {
+    final art = find.descendant(of: card, matching: find.image(image));
+    expect(art, findsOneWidget);
+    final pixels = find.descendant(of: art, matching: find.byType(RawImage));
+    expect(tester.widget<RawImage>(pixels).image, isNotNull);
+  }
+
+  final captureDir = Platform.environment['GALLERY_LIVE_READ_CAPTURE_DIR'];
+  Future<GlobalKey?> prepareCapture(WidgetTester tester) async {
+    if (captureDir == null) return null;
+    await prepareGalleryCapture(tester, outputDirectory: captureDir);
+    return GlobalKey();
+  }
+
+  testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和遮罩', (tester) async {
+    _size(tester);
+    final boundary = await prepareCapture(tester);
+    final preview = Completer<void>();
+    final repo = _ObservedPreviewRepository(
+      testDatabase(),
+      previewReady: preview.future,
+    );
+    final app = _ObservedDetailApp(repo);
+    addTearDown(app.dispose);
+    await tester.runAsync(() async {
+      await app.init();
+      await repo.importDocuments([walletCard('a', balanceFen: 1234)]);
+    });
+    final face = customFace();
+    final image = MemoryImage(face.image!);
+    final store = _MemoryFaceStore()..values['a'] = face;
+    final preferences = GalleryPreferences(faceStore: store);
+    addTearDown(preferences.dispose);
+    final before = debugFaceAnalysisCounts;
+    final gallery = GalleryApp(liveApp: app, preferences: preferences);
+    await tester.pumpWidget(
+      boundary == null
+          ? gallery
+          : RepaintBoundary(key: boundary, child: gallery),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('开始读取'), findsOneWidget);
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          debugFaceAnalysisCounts.viewports > before.viewports &&
+          imageCache.statusForKey(image).keepAlive,
+      '切页前应已解码图片并分析实际列表裁切',
+    );
+    final warmed = debugFaceAnalysisCounts;
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.page, GalleryPage.home);
+    expect(controller.savedCards, isEmpty);
+    expect(controller.liveLedgers, isEmpty);
+    expect(repo.materializedRows, 0);
+    expect(find.image(image), findsNothing);
+    final row = find.byKey(const ValueKey('wallet-card-a'));
+    controller.navigate(GalleryPage.cards);
+    await pumpUntilGalleryReady(
+      tester,
+      () => row.evaluate().isNotEmpty,
+      '首个卡包列表帧',
+    );
+    expectPaintedImage(tester, row, image);
+    final scrim = find.byKey(const ValueKey('face-image-scrim'));
+    final initial = tester.widget<ColoredBox>(scrim).color;
+    await tester.pumpAndSettle();
+    expect(tester.widget<ColoredBox>(scrim).color, initial);
+    expect(debugFaceAnalysisCounts, warmed);
+    preview.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('12.34').evaluate().isNotEmpty,
+      '余额就绪',
+    );
+    expectPaintedImage(tester, row, image);
+    expect(store.reads, ['a']);
+    expect(controller.savedCards.single.image, isNull);
+    if (boundary != null) {
+      await tester.pumpAndSettle();
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'cold-wallet',
+        outputDirectory: captureDir,
+      );
+    }
+    await _unmount(tester);
+  });
+
+  testWidgets('启动后立即打开卡包，等待同一份预渲染，不先闪默认卡面', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    await tester.runAsync(() => repo.importDocuments([walletCard('a')]));
+    final face = customFace();
+    final gate = Completer<void>();
+    final store = _MemoryFaceStore()
+      ..values['a'] = face
+      ..readGate = gate;
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      database: db,
+      faceStore: store,
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => store.reads.isNotEmpty,
+      '后台卡面读取已开始',
+    );
+    final controller = _liveAdapter(tester).controller;
+    expect(fixture.app.scanning, isFalse);
+    expect(controller.page, GalleryPage.home);
+    controller.navigate(GalleryPage.cards);
+    final row = find.byKey(const ValueKey('wallet-card-a'));
+    await tester.pump();
+    await tester.runAsync(() => repo.watchWalletIndex().first);
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(row, findsNothing);
+    gate.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => row.evaluate().isNotEmpty,
+      '首个卡包列表帧',
+    );
+    expectPaintedImage(tester, row, MemoryImage(face.image!));
+    expect(store.reads, ['a']);
+    await _unmount(tester);
+  });
+
+  testWidgets('后台读图挂起时卡包能按时打开，退出后迟到的结果不会触发渲染', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    await tester.runAsync(() => repo.importDocuments([walletCard('a')]));
+    final gate = Completer<void>();
+    final store = _MemoryFaceStore()
+      ..values['a'] = customFace()
+      ..readGate = gate;
+    await _showGallery(tester, _CardKind.tu, database: db, faceStore: store);
+    await pumpUntilGalleryReady(
+      tester,
+      () => store.reads.isNotEmpty,
+      '卡面文件读取已发起',
+    );
+    _liveAdapter(tester).controller.navigate(GalleryPage.cards);
+    await tester.pump();
+    await tester.runAsync(() => repo.watchWalletIndex().first);
+    await tester.pump(const Duration(seconds: 1));
+    final row = find.byKey(const ValueKey('wallet-card-a'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => row.evaluate().isNotEmpty,
+      '卡包等候超时后仍可用',
+    );
+    expect(store.reads, ['a']);
+    await _unmount(tester);
+    final before = debugFaceAnalysisCounts;
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(debugFaceAnalysisCounts, before);
+    expect(tester.takeException(), isNull);
+  });
+
   Future<void> checkWalletDrag(
     WidgetTester tester, {
     bool reorder = false,
@@ -3396,9 +3737,12 @@ void main() {
         expect(tester.getTopLeft(bar).dy, loopTop);
 
         firstExchange.complete();
-        await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        await pumpUntilGalleryReady(
+          tester,
+          () =>
+              _liveAdapter(tester).controller.readState ==
+              GalleryReadState.success,
+          '档案与卡面就绪后结束读卡进度，减少动画模式也不依赖持续刷帧',
         );
         await tester.pumpAndSettle();
         expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
@@ -3448,9 +3792,11 @@ void main() {
       '正在整理读卡结果',
     );
     processing.complete();
-    await tester.pump();
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 40)),
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          _liveAdapter(tester).controller.readState == GalleryReadState.success,
+      '完成读卡结果整理',
     );
     await tester.pumpAndSettle();
     expect(
@@ -4392,6 +4738,446 @@ void main() {
     });
   });
 
+  Future<GalleryController> showStartupWallet(
+    WidgetTester tester,
+    _ObservedPreviewRepository repo,
+    List<CardArchiveDocument> cards, {
+    _Reader? reader,
+  }) async {
+    _size(tester);
+    final app = _ObservedDetailApp(repo, channel: reader);
+    addTearDown(app.dispose);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.runAsync(() async {
+      await app.init();
+      await repo.importDocuments(cards);
+    });
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pump();
+    expect(repo.requested, isEmpty, reason: '首帧不触发档案读取');
+    await _settleIo(tester);
+    return _liveAdapter(tester).controller;
+  }
+
+  testWidgets('首页空闲只准备卡包前 3 张，首次切页保留结果且不提前发布流水', (tester) async {
+    final repo = _ObservedPreviewRepository(testDatabase());
+    final controller = await showStartupWallet(tester, repo, [
+      for (var i = 0; i < 25; i++)
+        walletCard('card-${i.toString().padLeft(2, '0')}'),
+    ]);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == 3,
+      '首页闲置时按顺序完成前三张卡的详情准备',
+    );
+    await tester.pump(const Duration(seconds: 2));
+    expect(repo.requested, ['card-00', 'card-01', 'card-02']);
+    expect(repo.indexSubscriptions, 0);
+    expect(controller.savedCards, isEmpty);
+    expect(controller.liveLedgers, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('nav-cards')));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find
+          .byKey(const ValueKey('wallet-card-card-00'))
+          .evaluate()
+          .isNotEmpty,
+      '卡包列表首次挂载',
+    );
+    expect(repo.indexSubscriptions, 1);
+    expect(debugPreparedWalletDetails(controller), 3);
+    expect(controller.liveLedgers, isEmpty);
+    await tester.pumpAndSettle();
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == 4,
+      '停稳后仅补第 4 张可见卡',
+    );
+    expect(repo.requested, ['card-00', 'card-01', 'card-02', 'card-03']);
+    await _navigate(tester, 'home');
+    await tester.pump(const Duration(seconds: 2));
+    expect(debugPreparedWalletDetails(controller), 0);
+    expect(repo.requested, hasLength(4), reason: '退出卡包后不会再次启动冷启动任务');
+    await _unmount(tester);
+  });
+
+  testWidgets('首页空闲任务让出滚动和切页，内存压力后不再追加读取', (tester) async {
+    final repo = _ObservedPreviewRepository(testDatabase());
+    final controller = await showStartupWallet(tester, repo, [
+      walletCard('a'),
+      walletCard('b'),
+      walletCard('c'),
+    ]);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == 1,
+      '首张准备完成',
+    );
+    tester.view.physicalSize = const Size(412, 374);
+    await tester.pump();
+    final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
+    final drag = await tester.startGesture(
+      tester.getCenter(galleryVerticalScroll()),
+    );
+    await drag.moveBy(const Offset(0, -50));
+    await tester.pump();
+    expect(scroll.position.isScrollingNotifier.value, isTrue);
+    await tester.pump(const Duration(seconds: 1));
+    expect(repo.requested, ['a']);
+    await drag.up();
+    tester.view.physicalSize = const Size(412, 892);
+    await tester.pump();
+    await _navigate(tester, 'trips');
+    await tester.pump(const Duration(seconds: 1));
+    expect(repo.requested, ['a']);
+    expect(repo.indexSubscriptions, 0);
+    tester.binding.handleMemoryPressure();
+    expect(debugPreparedWalletDetails(controller), 0);
+    await _navigate(tester, 'home');
+    await tester.pump(const Duration(seconds: 2));
+    expect(repo.requested, ['a']);
+    await _unmount(tester);
+  });
+
+  testWidgets('首页空闲预取期间开始读卡，暂停后台任务直到读卡结束', (tester) async {
+    final waiting = Completer<void>();
+    final repo = _ObservedPreviewRepository(
+      testDatabase(),
+      inputReady: waiting.future,
+    );
+    final response = Completer<NfcScanResult?>();
+    final reader = _Reader(_CardKind.tu)..response = response;
+    final controller = await showStartupWallet(tester, repo, [
+      walletCard('a'),
+      walletCard('b'),
+    ], reader: reader);
+    await pumpUntilGalleryReady(
+      tester,
+      () => repo.requested.isNotEmpty,
+      '首页已请求第一张',
+    );
+    await tester.tap(find.widgetWithText(TextButton, '开始读取'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => reader.discoveries == 1,
+      'NFC 发现不等待预取',
+    );
+    waiting.complete();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(controller.readState, GalleryReadState.reading);
+    expect(repo.requested, ['a']);
+    expect(debugPreparedWalletDetails(controller), 0);
+    response.complete(null);
+    await _settleIo(tester);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == 2,
+      '读卡结束后恢复闲时准备',
+    );
+    expect(repo.indexSubscriptions, 0);
+    expect(controller.liveLedgers, isEmpty);
+    await _unmount(tester);
+  });
+
+  testWidgets('首页空闲预加载不因个别列表摘要迟到丢失，点卡仍核验新名称', (tester) async {
+    final pending = Completer<void>();
+    final repo = _ObservedPreviewRepository(
+      testDatabase(),
+      previewReady: pending.future,
+      previewId: 'b',
+    );
+    final controller = await showStartupWallet(tester, repo, [
+      walletCard('a'),
+      walletCard('b'),
+      walletCard('c'),
+    ]);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == 3,
+      '首页已就绪',
+    );
+    await tester.runAsync(() => repo.renameCard('b', '改名后的卡'));
+    await _navigate(tester, 'cards');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(debugPreparedWalletDetails(controller), 3, reason: '摘要正在加载的可见卡仍应保留');
+    await tester.tap(find.byKey(const ValueKey('wallet-card-b')));
+    await _settleIo(tester);
+    expect(controller.selectedCard.name, '改名后的卡');
+    expect(repo.requested, ['a', 'b', 'c']);
+    pending.complete();
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包只在停稳后预热可见卡，滚动、切页和内存压力限制后台读取', (tester) async {
+    final reads = _WalletDetailReads();
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    await tester.runAsync(
+      () => CardRepository(
+        db,
+      ).importDocuments([for (var i = 0; i < 25; i++) walletCard('card-$i')]),
+    );
+    await _showGallery(tester, _CardKind.tu, database: db);
+    final controller = _liveAdapter(tester).controller;
+    for (final page in ['trips', 'expert']) {
+      await _navigate(tester, page);
+      await tester.pump(const Duration(seconds: 1));
+      expect(reads.selected, isEmpty);
+    }
+    await _navigate(tester, 'cards');
+    Finder tile(String id) => find.byKey(ValueKey('wallet-card-$id'));
+    List<String> visible() {
+      final viewport = tester.getRect(find.byType(CustomScrollView).last);
+      final header = tester.getRect(
+        find.byKey(const ValueKey('wallet-summary')),
+      );
+      final content = Rect.fromLTRB(
+        viewport.left,
+        header.bottom,
+        viewport.right,
+        viewport.bottom,
+      );
+      return [
+        for (final card in controller.savedCards)
+          if (tile(card.id).evaluate().isNotEmpty &&
+              tester.getRect(tile(card.id)).overlaps(content))
+            card.id,
+      ].take(4).toList();
+    }
+
+    final initial = visible();
+    expect(initial, isNotEmpty);
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == initial.length,
+      '首屏预加载',
+    );
+    expect(reads.selected, unorderedEquals(initial));
+    expect(controller.liveLedgers, isEmpty);
+    final drag = await tester.startGesture(tester.getCenter(tile(initial[1])));
+    await drag.moveBy(const Offset(0, -48));
+    await tester.pump();
+    await drag.moveBy(const Offset(0, -920));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(reads.selected, unorderedEquals(initial), reason: '手指拖动期间不追加详情请求');
+    await drag.up();
+    await tester.pumpAndSettle();
+    final next = visible();
+    expect(next, isNotEmpty);
+    final added = next.where((id) => !initial.contains(id)).toList();
+    expect(added, isNotEmpty);
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          reads.selected.length >= initial.length + added.length &&
+          debugPreparedWalletDetails(controller) == next.length,
+      '只保留滚动后可见的卡片',
+    );
+    expect(reads.selected, unorderedEquals([...initial, ...added]));
+    expect(controller.liveLedgers, isEmpty);
+    tester.view.physicalSize = const Size(412, 490);
+    await tester.pumpAndSettle();
+    final compact = visible();
+    expect(compact.length, lessThan(next.length));
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) == compact.length,
+      '分屏缩小后释放被移出视口的详情',
+    );
+    expect(reads.selected, unorderedEquals([...initial, ...added]));
+    tester.view.physicalSize = const Size(412, 892);
+    await tester.pump();
+    await _navigate(tester, 'home');
+    expect(debugPreparedWalletDetails(controller), 0);
+    final outside = reads.selected.length;
+    await tester.pump(const Duration(seconds: 1));
+    expect(reads.selected, hasLength(outside));
+    await _navigate(tester, 'cards');
+    await pumpUntilGalleryReady(
+      tester,
+      () => debugPreparedWalletDetails(controller) > 0,
+      '重进卡包后恢复预加载',
+    );
+    tester.binding.handleMemoryPressure();
+    final pressure = reads.selected.length;
+    await tester.pump(const Duration(seconds: 1));
+    expect(debugPreparedWalletDetails(controller), 0);
+    expect(reads.selected, hasLength(pressure));
+    await _unmount(tester);
+  });
+
+  testWidgets('卡包预取原文迟到不阻塞点卡，迟到的后台结果不覆盖已显示详情', (tester) async {
+    final pending = Completer<void>();
+    final repo = _ObservedPreviewRepository(
+      testDatabase(),
+      inputReady: pending.future,
+    );
+    final controller = await showStartupWallet(tester, repo, [walletCard('a')]);
+    await pumpUntilGalleryReady(
+      tester,
+      () => repo.requested.isNotEmpty,
+      '已在首页发出预取请求',
+    );
+    try {
+      await _navigate(tester, 'cards');
+      await tester.tap(find.byKey(const ValueKey('wallet-card-a')));
+      await tester.pump();
+      expect(controller.liveLedgers, contains('a'));
+      expect(find.text('最近交易'), findsOneWidget);
+    } finally {
+      pending.complete();
+    }
+    final shown = controller.liveLedgers['a'];
+    await _settleIo(tester);
+    expect(controller.liveLedgers['a'], same(shown));
+    expect(repo.requested, ['a']);
+    await _unmount(tester);
+  });
+
+  for (final (count, credits, background, size) in [
+    (22, 0, false, 1),
+    (4, 4, false, 1),
+    (22, 0, true, 1),
+    (22, 0, true, 8),
+  ]) {
+    final storage = size > 1
+        ? '后台文件库 $size 张卡点第 3 张'
+        : background
+        ? '后台文件库'
+        : '内存库';
+    testWidgets('首页空闲预加载 $count 组进出站与 $credits 笔充值，进卡包立即点卡（$storage）', (
+      tester,
+    ) async {
+      final reads = _WalletDetailReads();
+      final folder = background
+          ? Directory.systemTemp.createTempSync('trafarch-wallet-')
+          : null;
+      if (folder != null) addTearDown(() => folder.deleteSync(recursive: true));
+      final executor = folder == null
+          ? NativeDatabase.memory()
+          : await tester.runAsync(
+              () async => NativeDatabase.createInBackground(
+                File('${folder.path}/wallet.sqlite'),
+              ),
+            );
+      final db = AppDatabase(
+        DatabaseConnection(
+          executor!.interceptWith(reads),
+          closeStreamsSynchronously: true,
+        ),
+      );
+      addTearDown(db.close);
+      final docs = [
+        for (var i = 0; i < size; i++)
+          _journeyCard(
+            'commute-$i',
+            count,
+            numberSuffix: count + i,
+            credits: credits,
+          ),
+      ];
+      final first = docs.take(3).map((doc) => doc.card.id).toList();
+      final id = first.last;
+      final boundary = background ? null : await prepareCapture(tester);
+      await tester.runAsync(() => CardRepository(db).importDocuments(docs));
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: db,
+        captureBoundary: boundary,
+        railLineCatalog: boundary == null
+            ? null
+            : await tester.runAsync(
+                // A preceding widget test may have left a pending rootBundle
+                // future on its own simulated clock. Use a fresh cache here.
+                () => GalleryRailLineCatalog.load(PlatformAssetBundle()),
+              ),
+      );
+      final controller = _liveAdapter(tester).controller;
+      await pumpUntilGalleryReady(
+        tester,
+        () => debugPreparedWalletDetails(controller) == first.length,
+        '进入卡包前应在首页完成解码与行程配对',
+      );
+      expect(controller.page, GalleryPage.home);
+      expect(controller.liveLedgers, isEmpty);
+      final preloaded = reads.selected.toList();
+      await tester.tap(find.byKey(const ValueKey('nav-cards')));
+      final tile = find.byKey(ValueKey('wallet-card-$id'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => tile.hitTestable().evaluate().isNotEmpty,
+        '卡片刚可点按',
+      );
+      expect(debugPreparedWalletDetails(controller), first.length);
+      expect(controller.liveLedgers, isEmpty);
+      await tester.tap(tile);
+      var frames = 0, progressFrames = 0;
+      await tester.pump();
+      while (!controller.liveLedgers.containsKey(id) && frames < 100) {
+        expect(find.byKey(ValueKey('detail-card-face-$id')), findsOneWidget);
+        expect(find.text('暂无交易记录'), findsNothing);
+        expect(find.byTooltip('导出本卡记录'), findsNothing);
+        if (find.byType(LinearProgressIndicator).evaluate().isNotEmpty ||
+            find.byType(CircularProgressIndicator).evaluate().isNotEmpty) {
+          progressFrames++;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 16)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        frames++;
+      }
+      if (captureDir != null) {
+        debugPrint(
+          'wallet $count + $credits ($storage), prefetched=$preloaded '
+          'reads=${reads.selected} frames=$frames progress=$progressFrames',
+        );
+      }
+      final ledger = controller.liveLedgers[id]!;
+      expect(ledger.where((r) => r['kind'] == 'rail').length, count);
+      expect(ledger.where((r) => r['kind'] == 'recharge').length, credits);
+      expect(ledger, hasLength(count + credits));
+      expect(find.text('最近交易'), findsOneWidget);
+      expect(find.text('暂无交易记录'), findsNothing);
+      expect(fixture.app.scanning, isFalse);
+      expect(preloaded, first);
+      expect(reads.selected, [...first, id], reason: '点按后只核验选中卡的一次原文');
+      if (!background) {
+        expect(frames, 0, reason: '内存库核验后首帧即挂载完整流水，无需再等工作线程');
+      }
+      expect(progressFrames, 0);
+      if (boundary != null) {
+        await tester.pumpAndSettle();
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: 'wallet-detail-$count-$credits',
+          outputDirectory: captureDir,
+        );
+        if (credits > 0) {
+          await tester.drag(galleryVerticalScroll(), const Offset(0, -1060));
+          await tester.pumpAndSettle();
+          await captureGalleryFrame(
+            tester,
+            boundary: boundary,
+            name: 'wallet-detail-recharges',
+            outputDirectory: captureDir,
+          );
+        }
+      }
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('卡包重开只复用核验过的流水，离开详情立即撤下，改名和透支设置重新投影', (tester) async {
     _size(tester);
     final app = AppDependencies(
@@ -4532,6 +5318,14 @@ void main() {
         () => gate.entered.isCompleted,
         '详情请求已到达数据库',
       );
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(
+        find.byKey(const ValueKey('detail-card-face-$id')),
+        findsOneWidget,
+      );
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('暂无交易记录'), findsNothing);
+      expect(find.byTooltip('导出本卡记录'), findsNothing);
       await tester.pump(const Duration(milliseconds: 450));
       expect(
         find.byKey(const ValueKey('detail-card-face-$id')),
@@ -4625,12 +5419,167 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('首页读卡结果首帧复用已保存卡面且通知不重播入场', (tester) async {
-    final captureDir = Platform.environment['GALLERY_LIVE_READ_CAPTURE_DIR'];
-    final captureBoundary = captureDir == null ? null : GlobalKey();
-    if (captureDir != null) {
-      await prepareGalleryCapture(tester, outputDirectory: captureDir);
+  testWidgets('新卡自动保存与查询交错时，第一张成功卡片已是保存后的身份', (tester) async {
+    _size(tester);
+    final repo = _HeldSavedRead(testDatabase());
+    final app = _ObservedDetailApp(repo, channel: _Reader(_CardKind.tu));
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    final controller = _liveAdapter(tester).controller;
+    final results = <String>{};
+    void observe() {
+      if (controller.readState == GalleryReadState.success) {
+        results.add(controller.current.id);
+      }
     }
+
+    controller.addListener(observe);
+    await tester.tap(find.widgetWithText(TextButton, '开始读取'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => repo.inserted.isCompleted && !app.scanning,
+      'NFC 已关闭且自动写入完成',
+    );
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(results, isEmpty);
+    expect(controller.readState, GalleryReadState.reading);
+    repo.release.complete();
+    await _settleIo(tester);
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    expect(results, {saved.id});
+    expect(find.text('已自动保存'), findsOneWidget);
+    expect(find.text('未保存'), findsNothing);
+    controller.removeListener(observe);
+    await _unmount(tester);
+  });
+
+  testWidgets('普通卡读卡成功首帧已解码品牌标识', (tester) async {
+    await _showGallery(tester, _CardKind.cu, autoSave: false);
+    final controller = _liveAdapter(tester).controller;
+    const logo = AssetImage('assets/gallery/city-union-logo.png');
+    final key = (await tester.runAsync(
+      () => logo.obtainKey(ImageConfiguration.empty),
+    ))!;
+    imageCache.evict(key);
+    bool? ready;
+    void observe() {
+      if (controller.readState == GalleryReadState.success) {
+        ready ??= imageCache.statusForKey(key).keepAlive;
+      }
+    }
+
+    controller.addListener(observe);
+    await tester.tap(find.widgetWithText(TextButton, '开始读取'));
+    await pumpUntilGalleryReady(tester, () => ready != null, '普通卡读卡成功');
+    await tester.pump();
+    expect(ready, isTrue);
+    final mark = find.byKey(ValueKey('face-cu-${controller.current.id}'));
+    final pixels = find.descendant(of: mark, matching: find.byType(RawImage));
+    expect(tester.widget<RawImage>(pixels).image, isNotNull);
+    controller.removeListener(observe);
+    await _unmount(tester);
+  });
+
+  testWidgets('冷启动重读旧卡在整理阶段等到卡面可绘制，临时卡号不提前发布成功', (tester) async {
+    final boundary = await prepareCapture(tester);
+    final db = testDatabase();
+    final seed = await _showGallery(tester, _CardKind.tu, database: db);
+    await _read(tester, '开始读取');
+    final saved = (await tester.runAsync(seed.app.cardRepository.getAllCards))!
+        .single;
+    await _unmount(tester);
+
+    final face = customFace();
+    final image = MemoryImage(face.image!);
+    final gate = Completer<void>();
+    final store = _MemoryFaceStore()
+      ..values[saved.id] = face
+      ..readGate = gate;
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      database: db,
+      faceStore: store,
+      autoSave: false,
+      captureBoundary: boundary,
+    );
+    final controller = _liveAdapter(tester).controller;
+    final before = debugFaceAnalysisCounts;
+    final successes = <bool>[];
+    void observe() {
+      if (controller.readState == GalleryReadState.success) {
+        successes.add(
+          controller.current.image == face.image &&
+              imageCache.statusForKey(image).keepAlive &&
+              debugFaceAnalysisCounts.viewports > before.viewports,
+        );
+      }
+    }
+
+    controller.addListener(observe);
+    await tester.tap(find.widgetWithText(TextButton, '开始读取'));
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          fixture.app.hasCompletedRead &&
+          !fixture.app.scanning &&
+          store.reads.contains(saved.id),
+      '逐应用探测完成，等待本机卡面',
+    );
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(successes, isEmpty);
+    expect(controller.readState, GalleryReadState.reading);
+    expect(find.text('正在整理读卡结果'), findsOneWidget);
+    expect(find.text('已读完卡片，可以移开'), findsOneWidget);
+    expect(find.textContaining('读取完成'), findsNothing);
+    if (boundary != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'cold-read-preparing',
+        outputDirectory: captureDir,
+      );
+    }
+    gate.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => successes.isNotEmpty,
+      '准备完成后呈现读卡结果',
+    );
+    await tester.pump();
+    expect(successes, everyElement(isTrue));
+    expect(controller.current.saved, isFalse);
+    expect(controller.current.detailCrop, face.detail);
+    final result = find.byKey(ValueKey('card-face-${controller.current.id}'));
+    expectPaintedImage(tester, result, image);
+    final title = find.byKey(ValueKey('face-title-${controller.current.id}'));
+    final firstColor = tester.widget<Text>(title).style!.color;
+    final scrim = find.byKey(const ValueKey('face-image-scrim'));
+    final firstScrim = tester.widget<ColoredBox>(scrim).color;
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
+    expect(tester.widget<Text>(title).style!.color, firstColor);
+    expect(tester.widget<ColoredBox>(scrim).color, firstScrim);
+    expect(store.reads.where((id) => id == saved.id), hasLength(1));
+    if (boundary != null) {
+      await captureGalleryFrame(
+        tester,
+        boundary: boundary,
+        name: 'cold-read-ready',
+        outputDirectory: captureDir,
+      );
+    }
+    controller.removeListener(observe);
+    await _unmount(tester);
+  });
+
+  testWidgets('首页读卡结果首帧复用已保存卡面且通知不重播入场', (tester) async {
+    final captureBoundary = await prepareCapture(tester);
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
@@ -4963,9 +5912,10 @@ Future<void> _settleIo(WidgetTester tester) async {
         find
             .byWidgetPredicate(
               (widget) =>
+                  widget.key == const ValueKey('pending-wallet-detail') ||
                   widget is ProgressIndicator &&
-                  (widget.semanticsLabel == '正在加载卡片档案' ||
-                      widget.semanticsLabel == '正在加载卡包'),
+                      (widget.semanticsLabel == '正在加载卡片档案' ||
+                          widget.semanticsLabel == '正在加载卡包'),
             )
             .evaluate()
             .isEmpty &&

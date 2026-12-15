@@ -1332,28 +1332,39 @@ Color _faceForegroundOf(GalleryCard card) {
   return GalleryCardFace.byId(card.face).foreground;
 }
 
+String _brandAsset(String brand) => switch (brand) {
+  'tu' => 'tunion',
+  'lingnan' => 'lingnan-tong',
+  'shenzhen' => 'shenzhen-tong',
+  _ => brand,
+};
+
+String _brandPath(String brand) => switch (brand) {
+  'cu' => 'assets/gallery/city-union-logo.png',
+  'lingnan' || 'shenzhen' => 'assets/gallery/${_brandAsset(brand)}-logo.png',
+  _ => 'assets/gallery/${_brandAsset(brand)}-logo.svg',
+};
+
+Future<void> _precacheBrand(BuildContext context, String brand) async {
+  final path = _brandPath(brand);
+  if (path.endsWith('.png')) {
+    await precacheImage(AssetImage(path), context, onError: (_, _) {});
+  } else {
+    await SvgAssetLoader(path).loadBytes(context);
+  }
+}
+
 Widget _brandLogo(
   GalleryCard card,
   String brand, {
   required String id,
   required GalleryTokens t,
 }) {
-  final asset = switch (brand) {
-    'tu' => 'tunion',
-    'lingnan' => 'lingnan-tong',
-    'shenzhen' => 'shenzhen-tong',
-    _ => brand,
-  };
-  final key = ValueKey('$id-$asset-${card.id}');
-  final pngAsset = switch (brand) {
-    'cu' => 'city-union-logo',
-    'lingnan' => 'lingnan-tong-logo',
-    'shenzhen' => 'shenzhen-tong-logo',
-    _ => null,
-  };
-  if (pngAsset != null) {
+  final key = ValueKey('$id-${_brandAsset(brand)}-${card.id}');
+  final path = _brandPath(brand);
+  if (path.endsWith('.png')) {
     return Image.asset(
-      'assets/gallery/$pngAsset.png',
+      path,
       key: key,
       fit: BoxFit.contain,
       semanticLabel: switch (brand) {
@@ -1364,7 +1375,7 @@ Widget _brandLogo(
     );
   }
   return SvgPicture.asset(
-    'assets/gallery/$asset-logo.svg',
+    path,
     key: key,
     colorFilter: brand == 'suica' && (t.dark || card.image != null)
         ? ColorFilter.mode(

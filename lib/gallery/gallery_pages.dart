@@ -14,6 +14,7 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _homeContent(GalleryReadState state, bool hasRead) {
     final live = _GalleryLiveScope.of(context);
+    live?._walletPreload.homeBuilt();
     final card = c.current;
     final recovery = live?.app.recoveredCapture;
     final disposition = recovery != null
@@ -1133,7 +1134,8 @@ extension _GalleryPages on _GalleryViewState {
                         final preview = _WalletCardPreview(
                           key: GlobalObjectKey<_WalletCardPreviewState>(card),
                           card: card,
-                          builder: (card, ready) {
+                          pinnedHeight: compactHeight,
+                          builder: (card) {
                             _restorePageFace(card, GalleryPage.cards);
                             return _GalleryWalletItem(
                               key: ValueKey('wallet-item-${card.id}'),
@@ -1162,9 +1164,11 @@ extension _GalleryPages on _GalleryViewState {
                                       : const SizedBox(width: 44, height: 48),
                                   onTap: () {
                                     if (live is _GalleryLiveRead) {
+                                      // The first tappable frame may still be
+                                      // showing the wallet index and artwork.
+                                      // Keep exactly that card during the check.
                                       live._detailPreview =
-                                          ready &&
-                                              card.id != live._current?.card.id
+                                          card.id != live._current?.card.id
                                           ? card
                                           : null;
                                     }

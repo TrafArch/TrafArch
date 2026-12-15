@@ -1,3 +1,5 @@
+import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'gallery_chart_palette.dart';
@@ -5,6 +7,25 @@ import 'gallery_color_engine.dart';
 import 'gallery_color_space.dart';
 import 'gallery_design.dart';
 import 'gallery_motion.dart';
+
+const galleryStartupColorTimeout = Duration(milliseconds: 400);
+
+/// The consent animation and the main UI resolve exactly the same system tones.
+Future<GalleryMonetColors?> readGallerySystemMonet() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+  try {
+    final palette = await DynamicColorPlugin.getCorePalette();
+    if (palette == null) return null;
+    return galleryMonetColors(
+      palette.primary,
+      palette.secondary,
+      palette.tertiary,
+    );
+  } catch (_) {
+    // A missing plugin or an invalid vendor palette uses the Indigo fallback.
+    return null;
+  }
+}
 
 @immutable
 class GalleryTokens extends ThemeExtension<GalleryTokens> {
