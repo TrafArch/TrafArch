@@ -2,8 +2,13 @@ part of 'gallery_app.dart';
 
 extension _GalleryLiveArchive on _GalleryViewState {
   Future<void> _rematchTuReader(String cardId) async {
-    final transfer = _GalleryLiveScope.of(context)?.app.archiveTransfer;
-    if (transfer == null || transfer.busy) return;
+    final live = _GalleryLiveScope.of(context);
+    if (live == null || live.app.archiveTransfer.busy) return;
+    await live.protect(() => _applyRematch(live, cardId));
+  }
+
+  Future<void> _applyRematch(_GalleryLiveRead live, String cardId) async {
+    final transfer = live.app.archiveTransfer;
     try {
       final preview = await transfer.previewTuReaderRematch(cardId);
       if (!mounted) return;

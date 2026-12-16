@@ -17,6 +17,7 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
     private val sessions = NfcSessionController(activity)
     private val channel = MethodChannel(messenger, "transit_card_analyzer/nfc")
     private val octopusChannel = MethodChannel(messenger, "transit_card_analyzer/octopus_nfc")
+    private val foregroundChannel = MethodChannel(messenger, "transit_card_analyzer/nfc_foreground")
     private val probeChannel = MethodChannel(messenger, "transit_card_analyzer/nfc_probe")
     private val statusChannel = EventChannel(messenger, "transit_card_analyzer/nfc_status")
     private val status = NfcAdapterStatusStream(sessions::adapterEnabled, sessions::onAdapterPowerChanged)
@@ -32,6 +33,15 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
     init {
         bind(channel, felicaOnly = false)
         bind(octopusChannel, felicaOnly = true)
+        foregroundChannel.setMethodCallHandler { call, rawResult ->
+            val result = OnceResult(rawResult)
+            val id = (call.arguments as? Map<*, *>)?.get("sessionId") as? String
+            when {
+                call.method != "waitForTag" -> result.notImplemented()
+                id.isNullOrBlank() -> result.error("BAD_ARGUMENT", "无效的 NFC 会话", null)
+                else -> sessions.start(id, result, felicaOnly = false, passive = true)
+            }
+        }
         probeChannel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
             val args = call.arguments as? Map<*, *>
@@ -114,6 +124,7 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
         statusChannel.setStreamHandler(null)
         channel.setMethodCallHandler(null)
         octopusChannel.setMethodCallHandler(null)
+        foregroundChannel.setMethodCallHandler(null)
         probeChannel.setMethodCallHandler(null)
         sessions.dispose()
     }

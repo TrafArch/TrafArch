@@ -170,6 +170,7 @@ class AppDependencies extends OwnedNotifier {
   Future<void>? _initializing;
   Future<void>? _archiveIndexPreparation;
   int _scanRequest = 0;
+  int _lastStartedRead = 0;
   int? _unifiedScanRequest;
   int? _completedScanRequest;
   bool _gallerySave = false;
@@ -368,6 +369,7 @@ class AppDependencies extends OwnedNotifier {
     // Never overwrite an unconsumed recovery file during cold-start loading.
     if (!recoveryReady) return false;
     _preparingRecovery = true;
+    if (scan.listening) unawaited(stopListening());
     _qrAcquisitionRevision++;
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
@@ -404,9 +406,7 @@ class AppDependencies extends OwnedNotifier {
                     else if (_view?.balanceInterpretation case final balance?)
                       'balanceText': balance.accountBalanceText,
                     if (isOctopusCard)
-                      if (currentOctopusResult
-                              ?.purseValue
-                              .includingReserveMinor
+                      if (currentOctopusResult?.purseValue.includingReserveMinor
                           case final int inclusive)
                         'octopusInclusiveBalanceMinor': inclusive,
                     if (scan.outcome case final result?) ...{
@@ -463,6 +463,7 @@ class AppDependencies extends OwnedNotifier {
       return false;
     } finally {
       _preparingRecovery = false;
+      if (!disposed && foregroundSupported) notifyListeners();
     }
   }
 
@@ -554,9 +555,6 @@ class AppDependencies extends OwnedNotifier {
       );
     }
     notifyListeners();
-    if (!deferSave && settings.autoSaveEnabled && isCurrent()) {
-      await archive.autoSave(policy: settings.archiveConflictPolicy);
-    }
   }
 
   CardRepository get cardRepository => archive.repository;
@@ -590,7 +588,8 @@ class AppDependencies extends OwnedNotifier {
     _nfcAdapterState = state;
     if (state == NfcAdapterState.enabled) {
       scan.adapterEnabled();
-    } else if (scan.scanning ||
+    } else if (scan.listening ||
+        scan.scanning ||
         (_unifiedScanRequest != null &&
             _unifiedScanRequest != _completedScanRequest)) {
       // Invalidate the attempt now; a quick retry still joins its physical close.
@@ -669,7 +668,70 @@ class AppDependencies extends OwnedNotifier {
   bool get exportingLog => diagnostics.exportingLog;
   String? get logExportMessage => diagnostics.logExportMessage;
   bool get logExportFailed => diagnostics.logExportFailed;
-  bool get autoSaveEnabled => settings.autoSaveEnabled;
+  bool get readAnytimeEnabled => settings.readAnytimeEnabled;
+  bool get foregroundSupported => supportsForegroundReading(scan.channel);
+  bool get canListen =>
+      foregroundSupported &&
+      recoveryReady &&
+      (_nfcAdapterState == NfcAdapterState.enabled ||
+          (_nfcAdapterState == null &&
+              scan.channel is! MethodChannelNfcChannel)) &&
+      !disposed &&
+      !_preparingRecovery &&
+      !savingRecoveredCapture &&
+      !_qrAcquiring &&
+      !scanning &&
+      _ordinaryStop == null &&
+      !nfcReleaseFailed;
+
+  Future<NfcScanResult?> waitForTag() async {
+    if (!canListen) return null;
+    try {
+      return await scan.waitForTag();
+    } on PlatformException catch (failure) {
+      if (failure.code == 'NFC_DISABLED' || failure.code == 'NFC_UNAVAILABLE') {
+        _onNfcAdapterState(
+          failure.code == 'NFC_DISABLED'
+              ? NfcAdapterState.disabled
+              : NfcAdapterState.unavailable,
+        );
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> stopListening() async {
+    if (scan.listening) await _stopOrdinaryScan();
+    if (_ordinaryStop case final closing?) await closing;
+  }
+
+  /// A tap away from home is provisional until the user accepts the new card.
+  /// Restore display data only, never the old radio session or acquisition ID.
+  void Function() preserveRead() {
+    final restoreEvidence = scan.preserveEvidence();
+    final restoreArchive = archive.preserveSession();
+    final previous = (
+      view: _view,
+      completedScanRequest: _completedScanRequest,
+      completedCapture: _completedCapture,
+      recoveredCapture: recoveredCapture,
+      recoveryNotice: recoveryNotice,
+    );
+    final request = _scanRequest + 1;
+    return () {
+      if (disposed || _lastStartedRead != request) return;
+      restoreEvidence();
+      restoreArchive();
+      _view = previous.view;
+      _completedScanRequest = previous.completedScanRequest;
+      _completedCapture = previous.completedCapture;
+      recoveredCapture = previous.recoveredCapture;
+      recoveryNotice = previous.recoveryNotice;
+      notifyListeners();
+    };
+  }
+
   ArchiveConflictPolicy get archiveConflictPolicy =>
       settings.archiveConflictPolicy;
   bool get monetEnabled => settings.monetEnabled;
@@ -783,8 +845,8 @@ class AppDependencies extends OwnedNotifier {
     return write;
   }
 
-  Future<void> setAutoSaveEnabled(bool enabled) =>
-      settings.setAutoSaveEnabled(enabled);
+  Future<void> setReadAnytimeEnabled(bool enabled) =>
+      settings.setReadAnytimeEnabled(enabled);
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy policy) =>
       settings.setArchiveConflictPolicy(policy);
   Future<void> setMonetEnabled(bool enabled) =>
@@ -801,16 +863,24 @@ class AppDependencies extends OwnedNotifier {
   Future<void> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<void> scanOnce() => _scanOnce();
-  Future<void> scanOnceForGallery() => _scanOnce(gallerySave: true);
+  Future<void> scanOnceForGallery({NfcScanResult? discovered}) =>
+      _scanOnce(gallerySave: true, discovered: discovered);
 
-  Future<void> _scanOnce({bool gallerySave = false}) async {
+  Future<void> _scanOnce({
+    bool gallerySave = false,
+    NfcScanResult? discovered,
+  }) async {
     if (_qrAcquiring || nfcUnavailableMessage != null) return;
     final request = ++_scanRequest;
     if (disposed || _preparingRecovery || savingRecoveredCapture) {
       return;
     }
     claimStartupNavigation();
-    final supersedesRead = _unifiedScanRequest != null || scan.scanning;
+    final supersedesRead =
+        _unifiedScanRequest != null ||
+        scan.scanning ||
+        (discovered == null && scan.listening);
+    _lastStartedRead = request;
     _unifiedScanRequest = request;
     notifyListeners();
     try {
@@ -826,7 +896,7 @@ class AppDependencies extends OwnedNotifier {
       if (disposed || request != _scanRequest) return;
       _gallerySave = gallerySave;
       // scanOnce completes only after its physical NFC close barrier.
-      await scan.scanOnce();
+      await scan.scanOnce(discovered: discovered);
       if (disposed || request != _scanRequest || scan.releaseError != null) {
         return;
       }
@@ -839,7 +909,10 @@ class AppDependencies extends OwnedNotifier {
           identical(_view, view)) {
         _completedScanRequest = request;
         if (_deferredCaptureId case final id?) {
-          await _stageCapture(view, id, request);
+          _stageCapture(view, id);
+        }
+        if (!disposed && request == _scanRequest) {
+          await archive.updateExisting(settings.archiveConflictPolicy);
         }
       }
     } finally {
@@ -850,11 +923,7 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  Future<void> _stageCapture(
-    ScanPresentation view,
-    String id,
-    int request,
-  ) async {
+  void _stageCapture(ScanPresentation view, String id) {
     final readAt = scan.tag!.timestamp;
     archive.stage(
       view,
@@ -864,9 +933,6 @@ class AppDependencies extends OwnedNotifier {
       metadataIssues: scan.tag!.metadataIssues,
     );
     _completedCapture = archive.pending;
-    if (!disposed && request == _scanRequest && settings.autoSaveEnabled) {
-      await archive.autoSave(policy: settings.archiveConflictPolicy);
-    }
   }
 
   Future<void> flushDiagnostics() => _logger.flush();
@@ -881,7 +947,10 @@ class AppDependencies extends OwnedNotifier {
     final done = Completer<void>();
     // Reserve before scan.stop notifies listeners, so a reentrant request joins
     // the same native close instead of clearing the current close owner.
-    final stopping = done.future.whenComplete(() => _ordinaryStop = null);
+    final stopping = done.future.whenComplete(() {
+      _ordinaryStop = null;
+      if (!disposed && foregroundSupported) notifyListeners();
+    });
     _ordinaryStop = stopping;
     scan.stop().then(done.complete, onError: done.completeError);
     return stopping;
@@ -897,6 +966,7 @@ class AppDependencies extends OwnedNotifier {
     String id, {
     ArchiveConflictPolicy? conflictPolicy,
     String? initialCustomName,
+    String? expectedCardId,
   }) {
     if (_preparingRecovery) return Future.value(ArchiveSaveResult.stale);
     final policy = conflictPolicy ?? settings.archiveConflictPolicy;
@@ -904,6 +974,7 @@ class AppDependencies extends OwnedNotifier {
       id,
       conflictPolicy: policy,
       initialCustomName: initialCustomName,
+      expectedCardId: expectedCardId,
       onClaim: _discardRecoveryFile,
     );
   }

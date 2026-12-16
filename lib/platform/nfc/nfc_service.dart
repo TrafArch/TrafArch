@@ -7,6 +7,10 @@ import 'nfc_models.dart';
 
 enum NfcAdapterState { enabled, disabled, unavailable }
 
+bool supportsForegroundReading(NfcChannel channel) =>
+    channel is ForegroundNfcChannel &&
+    (channel is! MethodChannelNfcChannel || Platform.isAndroid);
+
 Stream<NfcAdapterState> watchNfcAdapterState() {
   if (!Platform.isAndroid) return const Stream.empty();
   const channel = EventChannel('transit_card_analyzer/nfc_status');
@@ -58,7 +62,27 @@ abstract interface class NfcProbeChannel implements SessionNfcChannel {
   Future<NfcScanResult?> probeSession(String sessionId, NfcProbeRadio radio);
 }
 
-class MethodChannelNfcChannel implements NfcProbeChannel {
+/// Passive discovery owns a normal session, but does not start a logical read
+/// (or replace the displayed result) until a tag arrives.
+abstract interface class ForegroundNfcChannel implements SessionNfcChannel {
+  Future<NfcScanResult> waitForTag(String sessionId);
+}
+
+class MethodChannelNfcChannel implements NfcProbeChannel, ForegroundNfcChannel {
+  static const _foreground = MethodChannel(
+    'transit_card_analyzer/nfc_foreground',
+  );
+
+  @override
+  Future<NfcScanResult> waitForTag(String sessionId) async {
+    final raw = await _foreground.invokeMapMethod<Object?, Object?>(
+      'waitForTag',
+      {'sessionId': sessionId},
+    );
+    if (raw == null) throw PlatformException(code: 'NFC_SCAN_FAILED');
+    return NfcScanResult.fromMap(raw);
+  }
+
   static const _probes = MethodChannel('transit_card_analyzer/nfc_probe');
 
   @override

@@ -58,10 +58,16 @@ void main() {
       'NFC read did not finish',
     );
     expect(firstApp.hasCompletedRead, isTrue, reason: '${firstApp.error}');
-    expect(firstApp.pendingCardSave, isNull);
     await pumpUntilGalleryReady(
       tester,
-      () => find.text('已自动保存').evaluate().isNotEmpty,
+      () => find.text('保存到卡包').evaluate().isNotEmpty,
+      '显示新卡保存按钮',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存到卡包'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('已保存').evaluate().isNotEmpty,
       'the home result did not receive the saved archive projection',
     );
     final saved = (await _runIo(
@@ -74,7 +80,7 @@ void main() {
     expect(before.batches, isNotEmpty);
     // The current read now owns the same ID used by the wallet's saved card.
     expect(find.byKey(ValueKey('card-face-${saved.id}')), findsOneWidget);
-    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 7));
     await _navigateWallet(tester, [saved, other]);
     await _openInformation(tester, saved);
     expect(find.text(_manualField), findsOneWidget);
@@ -242,7 +248,9 @@ Future<AppDependencies> _mount(
   final app = AppDependencies(
     database: database,
     bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
+    settingsStore: MemorySettingsStore({
+      SettingsKeys.readAnytimeEnabled: 'true',
+    }),
     logger: AppLogger(store: MemoryLogStore()),
     channel: nfc,
     felicaChannel: nfc,
@@ -256,7 +264,7 @@ Future<AppDependencies> _mount(
     await app.init();
     return app;
   });
-  expect(app.autoSaveEnabled, isTrue);
+  expect(app.readAnytimeEnabled, isTrue);
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
   await pumpUntilGalleryReady(
     tester,

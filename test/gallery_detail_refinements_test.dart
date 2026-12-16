@@ -275,11 +275,11 @@ void main() {
   );
 
   for (final reduceMotion in [false, true]) {
-    for (final autoSave in [false, true]) {
+    for (final readAnytime in [false, true]) {
       testWidgets(
-        'read smoothly reveals a compact identified card, reduce=$reduceMotion autoSave=$autoSave',
+        'read smoothly reveals a compact identified card, reduce=$reduceMotion readAnytime=$readAnytime',
         (tester) async {
-          c.autoSave = autoSave;
+          c.readAnytime = readAnytime;
           await mount(tester, reduceMotion: reduceMotion);
           final layout = find.byKey(const ValueKey('home-read-layout'));
           var before = tester.getSize(layout).height;

@@ -161,12 +161,13 @@ void main() {
   });
 
   testWidgets(
-    'auto save and allowance are reversible without changing source values',
+    'reading anytime does not save a new card or change source values',
     (tester) async {
-      c.setAutoSave(true);
+      c.setReadAnytime(false);
+      c.setReadAnytime(true);
       c.read();
       await tester.pump(const Duration(milliseconds: 1600));
-      expect(c.current.saved, isTrue);
+      expect(c.current.saved, isFalse);
       final raw = c.current.rawBalance;
       final originalTrips = jsonEncode(c.trips);
       for (var i = 0; i < 10; i++) {

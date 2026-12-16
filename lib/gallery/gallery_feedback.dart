@@ -42,8 +42,44 @@ class GalleryFeedbackHost extends StatefulWidget {
         actionLabel: actionLabel,
         onAction: onAction,
         prioritizeAction: prioritizeAction,
+        read: null,
+        loading: false,
+        lifetime: null,
+        onClosed: null,
       ));
     };
+  }
+
+  /// Replace the loading indicator in place. The token prevents a late
+  /// completion from clearing feedback belonging to a later tap.
+  static void readStatus(
+    BuildContext context,
+    Object read,
+    String? message, {
+    bool loading = false,
+    GalleryFeedbackType type = GalleryFeedbackType.info,
+    Duration? lifetime,
+    String? actionLabel,
+    VoidCallback? onAction,
+    VoidCallback? onClosed,
+  }) {
+    final host = context.findAncestorStateOfType<_GalleryFeedbackHostState>()!;
+    if (message == null) {
+      if (host._current?.read == read) host._dismiss();
+      return;
+    }
+    host._readStatus((
+      read: read,
+      message: message,
+      title: null,
+      type: type,
+      loading: loading,
+      lifetime: lifetime,
+      actionLabel: actionLabel,
+      onAction: onAction,
+      onClosed: onClosed,
+      prioritizeAction: false,
+    ));
   }
 
   static void show(
@@ -81,6 +117,10 @@ typedef _Message = ({
   String? actionLabel,
   VoidCallback? onAction,
   bool prioritizeAction,
+  Object? read,
+  bool loading,
+  Duration? lifetime,
+  VoidCallback? onClosed,
 });
 
 class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
@@ -124,6 +164,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       _pending.insert(index < 0 ? _pending.length : index, message);
       if (_current case final current?
           when current.onAction == null &&
+              !current.loading &&
               current.type != GalleryFeedbackType.error) {
         _dismiss();
       }
@@ -139,16 +180,38 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     if (_current == null) _showNext();
   }
 
+  void _readStatus(_Message message) {
+    final previous = _current;
+    _timer?.cancel();
+    if (previous != null && !_dismissing && previous.read != message.read) {
+      // A time-sensitive undo or rename remains available after the read.
+      if (previous.onAction != null && previous.onClosed == null) {
+        _pending.insert(0, previous);
+      } else {
+        previous.onClosed?.call();
+      }
+    }
+    _present(message, entering: previous == null || _dismissing);
+  }
+
   void _showNext() {
-    if (_pending.isEmpty) return;
-    final message = _pending.removeAt(0);
+    if (_pending.isNotEmpty) _present(_pending.removeAt(0), entering: true);
+  }
+
+  void _present(_Message message, {required bool entering}) {
     _dismissing = false;
     setState(() => _current = message);
-    if (_reduceMotion) {
-      _animation.value = 1;
-    } else {
-      _animation.forward(from: 0);
+    if (entering) {
+      if (_reduceMotion) {
+        _animation.value = 1;
+      } else {
+        _animation.forward(from: 0);
+      }
     }
+    if (!message.loading) _scheduleDismiss(message, entering: entering);
+  }
+
+  void _scheduleDismiss(_Message message, {required bool entering}) {
     final textLength =
         message.message.runes.length + (message.title?.runes.length ?? 0);
     final duration = MediaQuery.accessibleNavigationOf(context)
@@ -163,24 +226,28 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
           );
     // 展示时长按文案长度计算，属消息调度；只有进入/退出动效取 Token。
     _timer = Timer(
-      Duration(milliseconds: duration) +
-          (_reduceMotion ? Duration.zero : GalleryMotion.feedbackIn),
+      (message.lifetime ?? Duration(milliseconds: duration)) +
+          (_reduceMotion || !entering
+              ? Duration.zero
+              : GalleryMotion.feedbackIn),
       _dismiss,
     );
   }
 
-  void _dismiss() {
+  void _dismiss({bool action = false}) {
     if (_current == null || _dismissing) return;
     _exitOffset = _offset;
     _exitProgress = _curve.value;
     _dismissing = true;
+    final outgoing = _current;
+    if (!action) outgoing?.onClosed?.call();
     _timer?.cancel();
     _animation.reverseDuration = GalleryMotion.duration(
       context,
       GalleryMotion.feedbackOut,
     );
     _animation.reverse().whenCompleteOrCancel(() {
-      if (!mounted) return;
+      if (!mounted || !_dismissing || _current != outgoing) return;
       setState(() => _current = null);
       _showNext();
     });
@@ -188,13 +255,14 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
 
   void _performAction(_Message message) {
     if (_current != message || _dismissing) return;
-    _dismiss();
+    _dismiss(action: true);
     message.onAction?.call();
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    if (!_dismissing) _current?.onClosed?.call();
     _curve.dispose();
     _animation.dispose();
     super.dispose();
@@ -300,7 +368,7 @@ class _FeedbackSurface extends StatelessWidget {
       container: true,
       liveRegion: true,
       explicitChildNodes: true,
-      onDismiss: onDismiss,
+      onDismiss: message.loading ? null : onDismiss,
       label: '${title ?? status}，${message.message}',
       child: DefaultTextStyle(
         style: Theme.of(context).textTheme.bodyMedium!,
@@ -334,7 +402,16 @@ class _FeedbackSurface extends StatelessWidget {
                             color: background,
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: Icon(icon, color: foreground, size: 18),
+                          alignment: Alignment.center,
+                          child: message.loading
+                              ? SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: foreground,
+                                  ),
+                                )
+                              : Icon(icon, color: foreground, size: 18),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -383,19 +460,20 @@ class _FeedbackSurface extends StatelessWidget {
                           child: Text(message.actionLabel!),
                         ),
                       ],
-                      Semantics(
-                        label: '关闭提示',
-                        child: IconButton(
-                          key: const ValueKey('gallery-feedback-dismiss'),
-                          onPressed: onDismiss,
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(
-                            Icons.close,
-                            size: 18,
-                            color: tokens.muted,
+                      if (!message.loading)
+                        Semantics(
+                          label: '关闭提示',
+                          child: IconButton(
+                            key: const ValueKey('gallery-feedback-dismiss'),
+                            onPressed: onDismiss,
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              Icons.close,
+                              size: 18,
+                              color: tokens.muted,
+                            ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),

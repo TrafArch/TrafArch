@@ -133,7 +133,7 @@ void main() {
     final app = appFor(
       memory,
       nfc: nfc,
-      settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
+      settings: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
     );
     await app.init();
     expect(memory.text, isNull);
@@ -214,7 +214,7 @@ void main() {
       final app = appFor(
         memory,
         nfc: nfc,
-        settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
+        settings: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
       );
       await tester.runAsync(app.init);
       await tester.pumpWidget(GalleryApp(liveApp: app));
@@ -534,7 +534,7 @@ void main() {
       final memory = _Memory()..text = _state().encode();
       final app = appFor(
         memory,
-        settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
+        settings: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
       );
       await app.init();
       expect(app.recoveredCapture!.canSave, isTrue);

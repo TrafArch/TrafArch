@@ -46,13 +46,17 @@ FelicaReadOutcome _read({
   ),
 );
 
-AppDependencies _app(AppDatabase db, {_Memory? memory, bool autoSave = false}) {
+AppDependencies _app(
+  AppDatabase db, {
+  _Memory? memory,
+  bool readAnytime = false,
+}) {
   final app = AppDependencies(
     database: db,
     memoryPlatform: memory ?? _Memory(),
     bundle: MissingTestAssets(),
     settingsStore: MemorySettingsStore({
-      SettingsKeys.autoSaveEnabled: '$autoSave',
+      SettingsKeys.readAnytimeEnabled: '$readAnytime',
     }),
     logger: AppLogger(store: MemoryLogStore()),
   );
@@ -163,17 +167,19 @@ void main() {
   );
 
   test('AIC automatic saving respects stable code instead of RF IDm', () async {
-    final app = _app(testDatabase(), autoSave: true);
+    final app = _app(testDatabase(), readAnytime: true);
     await app.init();
     await _complete(app, _read(idm: null), 'auto-first');
-    expect(app.pendingCardSave, isNull);
-    expect(await app.cardRepository.getAllCards(), hasLength(1));
+    expect(await app.cardRepository.getAllCards(), isEmpty);
+    await app.acceptPendingSave('auto-first');
     await _complete(
       app,
       _read(idm: '1112131415161718'),
       'auto-repeat',
       hour: 11,
     );
+    await app.archive.updateExisting(app.archiveConflictPolicy);
+    expect(app.pendingCardSave, isNull);
     expect(await app.cardRepository.getAllCards(), hasLength(1));
     await _complete(
       app,
@@ -181,7 +187,9 @@ void main() {
       'auto-other',
       hour: 12,
     );
-    expect(await app.cardRepository.getAllCards(), hasLength(2));
+    await app.archive.updateExisting(app.archiveConflictPolicy);
+    expect(app.pendingCardSave?.pendingSaveId, 'auto-other');
+    expect(await app.cardRepository.getAllCards(), hasLength(1));
   });
 
   test('AIC recovery retains pending code and brand and saves only on confirmation', () async {
@@ -192,7 +200,7 @@ void main() {
     await _complete(app, _read(), 'recover');
     expect(await app.handleMemoryPressure(true), isTrue);
     app.dispose();
-    final restored = _app(db, memory: memory, autoSave: true);
+    final restored = _app(db, memory: memory, readAnytime: true);
     await restored.init();
     expect(await restored.cardRepository.getAllCards(), isEmpty);
     expect(restored.recoveredCapture?.canSave, isTrue);
@@ -210,7 +218,7 @@ void main() {
   test(
     'unidentified AIC or incomplete code and brand cannot create archive',
     () async {
-      final app = _app(testDatabase(), autoSave: true);
+      final app = _app(testDatabase(), readAnytime: true);
       await app.init();
       for (final read in [
         _read(type: FelicaCardType.unknown),

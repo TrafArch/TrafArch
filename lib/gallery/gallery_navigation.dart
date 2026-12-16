@@ -183,6 +183,12 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _hostRoute = ModalRoute.of(context);
+    final live = widget.controller.live;
+    if (live is _GalleryLiveRead) {
+      live._host = context;
+      live._hostVisible = _hostRoute?.isCurrent == true;
+      live._scheduleListening();
+    }
   }
 
   @override
