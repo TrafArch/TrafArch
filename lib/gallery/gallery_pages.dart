@@ -16,20 +16,21 @@ extension _GalleryPages on _GalleryViewState {
     final live = _GalleryLiveScope.of(context);
     live?._walletPreload.homeBuilt();
     final card = c.current;
+    final continuous = live?.continuous == true;
     final recovery = live?.app.recoveredCapture;
     final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
     final canSave =
         live == null ||
-        (recovery?.canSave ?? (live.app.pendingCardSave != null));
+        !live._away &&
+            (recovery?.canSave ?? (live.app.pendingCardSave != null));
     final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
       _ when !card.saved => '未保存',
       CaptureSaveDisposition.autoSaved => '已自动保存',
       CaptureSaveDisposition.saved => '已保存',
-      _ when recovery == null && c.autoSave => '已自动保存',
       _ => '已保存',
     };
     final noNfc = live?.app.nfcHardwareUnavailable == true;
@@ -37,6 +38,7 @@ extension _GalleryPages on _GalleryViewState {
     final readAction =
         nfcMessage != null ||
             live?.closing == true ||
+            live?._deciding == true ||
             live?.app.qrAcquiring == true
         ? null
         : c.read;
@@ -70,6 +72,8 @@ extension _GalleryPages on _GalleryViewState {
           child: !showResult
               ? _GalleryReadPrompt(
                   reading: reading,
+                  ready:
+                      continuous && !failed && !reading && nfcMessage == null,
                   failed: failed && nfcMessage == null,
                   compact: _compactHeight,
                   nfcMessage: nfcMessage,
@@ -121,7 +125,23 @@ extension _GalleryPages on _GalleryViewState {
               : 28,
         ),
         if (!reading)
-          if (!hasRead || (failed && recovery?.canSave != true))
+          if (continuous &&
+              recovery == null &&
+              !live!.app.nfcReleaseFailed) ...[
+            if (showResult && card.saved && !live._away)
+              _button(
+                '更换卡面',
+                () => c.showOverlay(GalleryOverlay.face, card: card),
+                icon: Icons.palette_outlined,
+              )
+            else if (showResult && canSave && !live._deciding)
+              _button(
+                '保存到卡包',
+                () => _requestLiveSave(live),
+                primary: true,
+                icon: Icons.save_outlined,
+              ),
+          ] else if (!hasRead || (failed && recovery?.canSave != true))
             Center(
               child: SizedBox(
                 width: showResult ? double.infinity : 240,
@@ -133,7 +153,7 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ),
             )
-          else if (!canSave && !card.saved)
+          else if ((!canSave || live?._deciding == true) && !card.saved)
             _button(
               '再次读取',
               readAction,
@@ -145,7 +165,11 @@ extension _GalleryPages on _GalleryViewState {
               children: [
                 Expanded(
                   child: _button(
-                    card.saved ? '再次读取' : '保存卡片',
+                    card.saved
+                        ? '再次读取'
+                        : live == null || recovery != null
+                        ? '保存卡片'
+                        : '保存到卡包',
                     card.saved
                         ? readAction
                         : live == null
@@ -1353,6 +1377,7 @@ extension _GalleryPages on _GalleryViewState {
         .lastOrNull
         ?.id;
     _confirmingCardDeletion = true;
+    live._holds++;
     // The confirmation closes only after the user commits. The window-level
     // feedback survives the overlay and the deleted detail route.
     controller.back();
@@ -1397,6 +1422,8 @@ extension _GalleryPages on _GalleryViewState {
       feedback('删除失败，请重试。', type: GalleryFeedbackType.error);
     } finally {
       _confirmingCardDeletion = false;
+      live._holds--;
+      live._scheduleListening();
     }
   }
 
@@ -1580,10 +1607,10 @@ extension _GalleryPages on _GalleryViewState {
         Column(
           children: [
             _switch(
-              '读取后自动保存',
-              c.autoSave,
-              c.setAutoSave,
-              subtitle: '每次读取后保存到当前卡包',
+              '随时读取',
+              c.readAnytime,
+              c.setReadAnytime,
+              subtitle: '在非首页贴近卡片时自动读取，旧卡直接更新，新卡弹窗确认',
             ),
             if (live != null) ...[
               const Divider(),
@@ -1643,7 +1670,9 @@ extension _GalleryPages on _GalleryViewState {
             _settingRow(
               '导入卡片记录',
               () => unawaited(
-                live == null ? _importCardRecords() : _importLiveArchive(live),
+                live == null
+                    ? _importCardRecords()
+                    : live.protect(() => _importLiveArchive(live)),
               ),
               subtitle: live == null
                   ? '选择备份文件预览内容，不修改当前样例'

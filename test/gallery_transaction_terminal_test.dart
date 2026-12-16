@@ -215,7 +215,7 @@ Future<AppDependencies> _readCard(
     channel: reader,
     logger: AppLogger(store: MemoryLogStore()),
     settingsStore: MemorySettingsStore({
-      SettingsKeys.autoSaveEnabled: 'false',
+      SettingsKeys.readAnytimeEnabled: 'false',
       SettingsKeys.monetEnabled: 'false',
     }),
   );

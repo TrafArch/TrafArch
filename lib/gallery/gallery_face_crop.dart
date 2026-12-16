@@ -62,7 +62,7 @@ class _FaceCropImage extends StatelessWidget {
         final image = Image.memory(
           bytes,
           fit: source == null ? BoxFit.cover : BoxFit.fill,
-          gaplessPlayback: true,
+          key: const ValueKey('face-source-image'),
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
         return ClipRect(
@@ -77,7 +77,13 @@ class _FaceCropImage extends StatelessWidget {
                   rect: _faceImageRect(window, source, effective),
                   child: image,
                 ),
-              IgnorePointer(child: ink.scrim(context)),
+              if (ink.exposure > 0)
+                IgnorePointer(
+                  child: ColoredBox(
+                    key: const ValueKey('face-dark-exposure'),
+                    color: Colors.black.withValues(alpha: ink.exposure),
+                  ),
+                ),
             ],
           ),
         );

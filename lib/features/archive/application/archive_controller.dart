@@ -36,6 +36,7 @@ enum ArchiveSaveResult {
   updated,
   skipped,
   needsConfirmation,
+  newCard,
   stale,
   failed;
 
@@ -58,12 +59,39 @@ class ArchiveController extends OwnedNotifier {
   final Map<Future<void>, String> _writes = {};
   bool savingCapture(String id) => _writes.containsValue(id);
 
+  SavedCard? matchedCard;
+  ArchiveSaveResult? readDecision;
+
+  void Function() preserveSession() {
+    final previous = (
+      pending: pending,
+      identified: identified,
+      fingerprint: fingerprint,
+      saveDisposition: saveDisposition,
+      matchedCard: matchedCard,
+      readDecision: readDecision,
+      autoSaveNotice: autoSaveNotice,
+    );
+    return () {
+      ++_generation;
+      pending = previous.pending;
+      identified = previous.identified;
+      fingerprint = previous.fingerprint;
+      saveDisposition = previous.saveDisposition;
+      matchedCard = previous.matchedCard;
+      readDecision = previous.readDecision;
+      autoSaveNotice = previous.autoSaveNotice;
+    };
+  }
+
   void clearSession() {
     ++_generation;
     pending = null;
     identified = null;
     fingerprint = null;
     autoSaveNotice = null;
+    matchedCard = null;
+    readDecision = null;
     saveDisposition = null;
     notifyListeners();
   }
@@ -510,6 +538,8 @@ class ArchiveController extends OwnedNotifier {
     String? initialCustomName,
     void Function()? onClaim,
     bool automatic = false,
+    bool existingOnly = false,
+    String? expectedCardId,
   }) async {
     final staged = pending;
     if (disposed || staged == null || staged.pendingSaveId != id) {
@@ -521,7 +551,7 @@ class ArchiveController extends OwnedNotifier {
     _writes[done.future] = id;
     try {
       final result = await repository.db.transaction(() async {
-        final existing = await repository.cardByFingerprint(staged.fingerprint);
+        final existing = await repository.matchRead(staged);
         final item = pending;
         if (disposed ||
             generation != _generation ||
@@ -529,6 +559,11 @@ class ArchiveController extends OwnedNotifier {
             item.pendingSaveId != id) {
           return ArchiveSaveResult.stale;
         }
+        if (expectedCardId != null && expectedCardId != existing?.id) {
+          return ArchiveSaveResult.stale;
+        }
+        matchedCard = existing;
+        if (existingOnly && existing == null) return ArchiveSaveResult.newCard;
         if (existing != null && conflictPolicy == ArchiveConflictPolicy.ask) {
           return ArchiveSaveResult.needsConfirmation;
         }
@@ -569,6 +604,23 @@ class ArchiveController extends OwnedNotifier {
       _writes.remove(done.future);
       done.complete();
     }
+  }
+
+  Future<void> updateExisting(ArchiveConflictPolicy policy) async {
+    final capture = pending;
+    // A caller may already own a blocked foreground write. Keep the new
+    // capture pending for recovery instead of blocking the KILL checkpoint.
+    if (capture == null || _writes.isNotEmpty) return;
+    final generation = _generation;
+    final result = await savePending(
+      capture.pendingSaveId,
+      conflictPolicy: policy,
+      existingOnly: true,
+      automatic: true,
+    );
+    if (disposed || generation != _generation) return;
+    readDecision = result;
+    notifyListeners();
   }
 
   Future<bool> cardExists(String fingerprint) async {
@@ -712,6 +764,7 @@ class ArchiveController extends OwnedNotifier {
     if (disposed || generation != _generation) return;
     switch (result) {
       case ArchiveSaveResult.stale:
+      case ArchiveSaveResult.newCard:
       case ArchiveSaveResult.skipped:
         return;
       case ArchiveSaveResult.needsConfirmation:

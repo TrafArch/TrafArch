@@ -54,6 +54,28 @@ when that work executes. A legacy `stopScan()` still means "stop whichever sessi
 active when the request arrives"; native cannot infer which old Dart attempt sent it.
 The parent must use IDs for all new transports and cleanup paths.
 
+### Android foreground discovery
+
+The companion MethodChannel `transit_card_analyzer/nfc_foreground` exposes
+`waitForTag` with an explicit fresh `sessionId`. It returns the same metadata
+map and echoed ID as ordinary discovery. `NfcSessionController` owns the
+waiting session. The ordinary `stopScan` with that ID cancels discovery and
+joins its physical close. On delivery Dart promotes the connected session to
+one logical read, starting diagnostics and the ordinary application probes.
+Idle waiting preserves the last displayed result.
+
+Dart arms discovery on the visible home page and, with `read_anytime_enabled`,
+on other eligible pages after startup. Backgrounding, import, card editing,
+new-card confirmation and QR acquisition suspend passive discovery. The
+normal scan and directed probe channels share the same retirement barrier.
+
+Reader reactivation can immediately rediscover a card still in range.
+`NfcTapGuard` remembers the most recent capture's radio IDs in memory and
+filters matching callbacks in the first 550 ms of passive reactivation.
+Android `NfcAdapter.ignore` requests 350 ms of removal before redispatch.
+A directed companion probe always has access to the held tag. Removal uses
+the captured callback identity so a late callback cannot clear a newer tap.
+
 ### Application probe discovery
 
 The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. Active discovery allows Android's normal tag feedback. The first connected interface determines where the application probes start. An ISO-DEP card is read on its live connection before the optional NFC-F probe. When NFC-F is available first, the Octopus application can read its purse before the transit applications.

@@ -80,7 +80,7 @@ class CardRepository {
     return db.transaction(() async {
       await writeReadInTransaction(
         capture,
-        existing: await cardByFingerprint(fingerprint),
+        existing: await matchRead(capture),
         parseVersion: parseVersion,
         readContext: readContext,
       );
@@ -120,8 +120,6 @@ class CardRepository {
       identity: identity,
     );
 
-    final newFingerprint = existing == null;
-    existing ??= await _attachFirstReadToTuReaderCard(fingerprint, payload);
     final trimmedName = initialCustomName?.trim();
     final name = trimmedName == null || trimmedName.isEmpty
         ? null
@@ -188,8 +186,13 @@ class CardRepository {
       final updateBalance = balanceFen != null && newer('balanceFen');
       await (db.update(db.savedCards)..where((t) => t.id.equals(cardId))).write(
         SavedCardsCompanion(
+          cardFingerprint: existing.cardFingerprint == fingerprint
+              ? const Value.absent()
+              : Value(fingerprint),
           customName:
-              newFingerprint && existing.customName == null && name != null
+              existing.cardFingerprint != fingerprint &&
+                  existing.customName == null &&
+                  name != null
               ? Value(name)
               : const Value.absent(),
           cardType: latest ? Value(identity.cardType) : const Value.absent(),
@@ -269,16 +272,21 @@ class CardRepository {
     await ArchiveDocumentStore(db).refresh(cardId);
   }
 
-  Future<SavedCard?> _attachFirstReadToTuReaderCard(
-    String fingerprint,
-    String payload,
-  ) async {
+  // Resolve before claiming the save so that skip/ask apply to imported
+  // cards too. Only the eventual writer attaches the NFC fingerprint.
+  Future<SavedCard?> matchRead(PendingCardSave capture) async {
+    final direct = await cardByFingerprint(capture.fingerprint);
+    if (direct != null) return direct;
+    final fingerprint = capture.fingerprint;
     if (!fingerprint.startsWith('tunion:') &&
         !fingerprint.startsWith('city_union:') &&
         !fingerprint.startsWith('lingnan_tong:')) {
       return null;
     }
-    final fingerprints = {fingerprint, ...storedCuFingerprints(payload)};
+    final fingerprints = {
+      fingerprint,
+      ...storedCuFingerprints(capture.sessionDataJson),
+    };
     final ids = await _matchingTuReaderIds(
       fingerprints.where(_tuReaderIdentity.hasMatch).toSet(),
     );
@@ -316,11 +324,7 @@ class CardRepository {
       if (matched != null) return null;
       matched = document;
     }
-    if (matched == null) return null;
-    final card = matched.card;
-    await (db.update(db.savedCards)..where((row) => row.id.equals(card.id)))
-        .write(SavedCardsCompanion(cardFingerprint: Value(fingerprint)));
-    return card.copyWith(cardFingerprint: fingerprint);
+    return matched?.card;
   }
 
   Future<List<CardReadBatch>> _equivalentBatches(

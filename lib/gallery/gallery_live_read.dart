@@ -99,7 +99,7 @@ class _GalleryLiveRead extends ChangeNotifier
   _LiveReadCard? _current;
 
   /// Signature of the inputs that produced [_current]. A settings notification
-  /// (auto-save, overdraft, logs) leaves all of them untouched, so the live
+  /// (read mode, overdraft, logs) leaves all of them untouched, so the live
   /// projection is reused instead of being rebuilt from the snapshot.
   String? _currentKey;
   _ReadLedgerInput? _ledgerInput;
@@ -111,6 +111,19 @@ class _GalleryLiveRead extends ChangeNotifier
   String? _archiveIssue;
   GalleryCard? _placeholder;
   ExpertReadTab expertTab = ExpertReadTab.information;
+  BuildContext? _host;
+  bool _hostVisible = false;
+  bool _foreground =
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  bool _scheduled = false;
+  bool _waiting = false;
+  bool _guiding = false;
+  bool _away = false;
+  bool _deciding = false;
+  int _holds = 0;
+  Timer? _retry;
+  VoidCallback? _restorePrevious;
+  Completer<bool>? _conflict;
   Object? _attempt;
   String? _attemptStartedWith;
   bool _closing = false;
@@ -228,7 +241,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _readLedger?.connectionState == ConnectionState.waiting;
 
   bool get busy =>
-      _attempt != null ||
+      (_attempt != null && !_deciding) ||
       (app.scanning && !app.nfcReleaseFailed) ||
       _firstReadArchive != null ||
       _facePending.containsKey(_current?.card) ||
@@ -244,7 +257,7 @@ class _GalleryLiveRead extends ChangeNotifier
   /// unchanged while [busy], so the prompt repaints without a card reprojection.
   int? get readProgress => app.readProgress;
   bool get hasFreshCurrent =>
-      _freshCurrent && _current != null && !app.nfcReleaseFailed;
+      !_away && _freshCurrent && _current != null && !app.nfcReleaseFailed;
   bool get _hasCompletedCurrentRead =>
       app.hasCompletedRead &&
       app.lastResult != null &&
@@ -254,8 +267,16 @@ class _GalleryLiveRead extends ChangeNotifier
   String? get _adapterInterruption =>
       _current == null ? null : '本次读取已中断，请重新读取。';
 
+  void _refreshReadUi() {
+    _syncController();
+    notifyListeners();
+  }
+
   void _appChanged() {
-    if (_attempt != null &&
+    _scheduleListening();
+    if (app.nfcUnavailableMessage != null) _guiding = false;
+    if (!app.foregroundSupported &&
+        _attempt != null &&
         app.nfcUnavailableMessage != null &&
         !_hasCompletedCurrentRead) {
       // The adapter switch ends this attempt even if discovery replies later.
@@ -372,9 +393,7 @@ class _GalleryLiveRead extends ChangeNotifier
       final watched = _watchedFingerprint;
       if (watched != null &&
           !_archive.any(
-            (item) =>
-                item.card.saved &&
-                item.saved.cardFingerprint == watched,
+            (item) => item.card.saved && item.saved.cardFingerprint == watched,
           )) {
         _knownSavedFaces.remove(watched);
       }
@@ -736,6 +755,15 @@ class _GalleryLiveRead extends ChangeNotifier
   /// controller directly (dismissing an overlay) without changing live data.
   void _syncController({bool publish = false}) {
     if (_disposed) return;
+    // Off-home results are provisional until saved or explicitly skipped.
+    if (_away && _attempt != null) {
+      // A preference change can happen while the radio is in flight.
+      if (navigation.readAnytime != app.readAnytimeEnabled) {
+        navigation.readAnytime = app.readAnytimeEnabled;
+        navigation.notifyListeners();
+      }
+      return;
+    }
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
       ScanPhase.waiting => _ReadPromptStage.waiting,
@@ -753,7 +781,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // first success already has its stable id, name, badge and artwork.
     if (_firstReadArchive != null &&
         _receivedReadArchive &&
-        (_attempt == null || !app.autoSaveEnabled) &&
+        (_attempt == null || _deciding || app.archive.readDecision != null) &&
         (app.archive.saveDisposition != CaptureSaveDisposition.autoSaved ||
             (_freshCurrent && live?.card.saved == true))) {
       _firstReadArchive!.cancel();
@@ -766,7 +794,7 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     // The data projection (cards, trips, ledgers, raw evidence and face
     // restore) is expensive and only changes with the read, the archive or the
-    // overdraft interpretation. Toggling auto-save/logs leaves all of them
+    // overdraft interpretation. Toggling read mode/logs leaves all of them
     // untouched, so publish just the light scalar flags in that case.
     final resync = _resyncFromFace;
     _resyncFromFace = false;
@@ -821,8 +849,8 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.mode = '全部方式';
       }
     }
-    if (navigation.autoSave != app.autoSaveEnabled) {
-      navigation.autoSave = app.autoSaveEnabled;
+    if (navigation.readAnytime != app.readAnytimeEnabled) {
+      navigation.readAnytime = app.readAnytimeEnabled;
       changed = true;
     }
     if (navigation.includeOverdraft != app.includeShanghaiOverdraft) {
@@ -857,7 +885,7 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     // The close error can arrive before the read finishes. Publish the retry
     // action only when start() can actually accept the next attempt.
-    final readState = busy
+    final readState = busy || _guiding
         ? GalleryReadState.reading
         : error != null
         ? GalleryReadState.failed
@@ -868,6 +896,7 @@ class _GalleryLiveRead extends ChangeNotifier
       navigation.readState = readState;
       changed = true;
     }
+    _scheduleListening();
     if (!changed && !publish) return;
     navigation.notifyListeners();
   }
@@ -917,9 +946,17 @@ class _GalleryLiveRead extends ChangeNotifier
         _ => null,
       };
     }
-    if (navigation.page != GalleryPage.home && _attempt != null) {
+    if (navigation.page != GalleryPage.home && _guiding) {
+      _guiding = false;
+      _syncController();
+    }
+    if (_attempt != null &&
+        !_deciding &&
+        !app.hasCompletedRead &&
+        (_sensitive || navigation.page != GalleryPage.home && !continuous)) {
       unawaited(cancel());
     }
+    _scheduleListening();
   }
 
   void _restoreRoutes() {
@@ -1437,12 +1474,12 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   @override
-  Future<void> setAutoSave(bool value) async {
+  Future<void> setReadAnytime(bool value) async {
     // SettingsController publishes optimistically before awaiting storage, so
     // its notification already syncs the Gallery toggle in this turn;
     // _syncController publishes the flag only when it actually changed.
-    final write = app.setAutoSaveEnabled(value);
-    navigation.autoSave = value;
+    final write = app.setReadAnytimeEnabled(value);
+    navigation.readAnytime = value;
     _syncController();
     await write;
   }
@@ -1469,7 +1506,7 @@ class _GalleryLiveRead extends ChangeNotifier
 
   @override
   Future<void> setHaptic(bool value) async {
-    // Same optimistic scalar pattern as setAutoSave: the settings controller
+    // Same optimistic scalar pattern as setReadAnytime: the settings controller
     // publishes before awaiting storage, so this notification already syncs
     // the Gallery flag; _syncController publishes only when it changed.
     final write = app.setHapticEnabled(value);
@@ -1510,6 +1547,7 @@ class _GalleryLiveRead extends ChangeNotifier
     } finally {
       openingQr = false;
       if (!_disposed) notifyListeners();
+      _scheduleListening();
     }
   }
 
@@ -1522,6 +1560,8 @@ class _GalleryLiveRead extends ChangeNotifier
   Future<void> start() async {
     if (_disposed ||
         busy ||
+        _attempt != null ||
+        _holds > 0 ||
         app.nfcUnavailableMessage != null ||
         _closing ||
         openingQr ||
@@ -1529,45 +1569,40 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.page != GalleryPage.home) {
       return;
     }
-    final attempt = _attempt = Object();
-    promptStage = _ReadPromptStage.waiting;
-    _ledgerInput = null;
-    _readLedger = null;
-    _attemptStartedWith = _readStamp(app);
-    _freshCurrent = false;
-    _error = null;
-    notifyListeners();
-    try {
-      await app.scanOnceForGallery();
-      if (_disposed || !identical(_attempt, attempt)) return;
-      final result = app.lastResult;
-      if (app.hasCompletedRead && result != null) return;
-      if (app.scan.failedForNfcAdapter) {
-        _error = _adapterInterruption;
-      } else if (app.error != null) {
-        _error = '读取未完成，请重新贴卡。';
-      } else if (app.scan.phase != ScanPhase.cancelled) {
-        _error = '未获取到卡片，请重新贴卡。';
-      }
-    } finally {
-      if (!_disposed && identical(_attempt, attempt)) {
-        _attempt = null;
-        _syncController();
-        notifyListeners();
-      }
+    if (app.foregroundSupported && !app.nfcReleaseFailed) {
+      _guiding = true;
+      promptStage = _ReadPromptStage.waiting;
+      _error = null;
+      _syncController();
+      notifyListeners();
+      _scheduleListening();
+      return;
     }
+    await _readCard();
   }
 
   @override
   Future<void> cancel() async {
     if (_disposed || _closing) return;
+    _guiding = false;
+    final token = _attempt;
+    final context = _host;
+    if (token != null && context != null && context.mounted) {
+      GalleryFeedbackHost.readStatus(context, token, null);
+    }
     _attempt = null;
     _closing = true;
+    _declineConflict();
     try {
       await app.stop();
     } finally {
       _closing = false;
       if (!_disposed) {
+        _restorePrevious?.call();
+        _restorePrevious = null;
+        _away = false;
+        _deciding = false;
+        _scheduleListening();
         _syncController();
         notifyListeners();
       }
@@ -1586,6 +1621,16 @@ class _GalleryLiveRead extends ChangeNotifier
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground && app.scan.listening) unawaited(_stopWaiting());
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.detached) &&
+        _attempt != null &&
+        !_deciding &&
+        !app.hasCompletedRead) {
+      unawaited(cancel());
+    }
+    _scheduleListening();
     if (state == AppLifecycleState.resumed) {
       _walletPreload.schedule();
     } else if (state == AppLifecycleState.paused ||
@@ -1606,6 +1651,10 @@ class _GalleryLiveRead extends ChangeNotifier
     WidgetsBinding.instance.removeObserver(this);
     _lastDetail = null;
     _disposed = true;
+    _retry?.cancel();
+    _declineConflict();
+    _host = null;
+    if (!app.disposed && app.scan.listening) unawaited(app.stopListening());
     _walletPreload.clear();
     _firstReadArchive?.cancel();
     _finishWalletPreload();
@@ -2008,7 +2057,8 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
     return FutureBuilder<GalleryCard?>(
       key: ObjectKey(_future),
       future: _future,
-      builder: (context, result) => widget.builder(result.data ?? _placeholder!),
+      builder: (context, result) =>
+          widget.builder(result.data ?? _placeholder!),
     );
   }
 }

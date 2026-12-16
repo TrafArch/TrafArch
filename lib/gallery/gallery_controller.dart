@@ -13,7 +13,7 @@ abstract interface class GalleryLiveAdapter {
   Future<void> cancel();
   Future<void> save(String name);
   Future<void> rename(String name);
-  Future<void> setAutoSave(bool value);
+  Future<void> setReadAnytime(bool value);
   Future<void> setIncludeOverdraft(bool value);
   Future<void> setIncludeOctopusOverdraft(bool value);
   Future<void> setLogs(bool value);
@@ -182,7 +182,7 @@ class GalleryController extends ChangeNotifier {
   GalleryOverlay? overlay;
   GalleryReadState readState = GalleryReadState.unread;
   bool hasRead = false;
-  bool autoSave = false;
+  bool readAnytime = true;
   bool includeOverdraft = false;
   bool includeOctopusOverdraft = false;
   bool monet = true;
@@ -415,7 +415,8 @@ class GalleryController extends ChangeNotifier {
     _history.clear();
     overlay = null;
     readState = GalleryReadState.unread;
-    hasRead = autoSave = includeOverdraft = logsEnabled = docked = false;
+    readAnytime = true;
+    hasRead = includeOverdraft = logsEnabled = docked = false;
     includeOctopusOverdraft = false;
     monet = true;
     hapticEnabled = true;
@@ -603,7 +604,6 @@ class GalleryController extends ChangeNotifier {
       } else {
         readState = GalleryReadState.success;
         hasRead = true;
-        if (autoSave) current.saved = true;
       }
       record(fail ? '模拟读取失败' : '模拟读取完成');
       notifyListeners();
@@ -694,17 +694,12 @@ class GalleryController extends ChangeNotifier {
     return true;
   }
 
-  void setAutoSave(bool value) {
+  void setReadAnytime(bool value) {
     if (live != null) {
-      unawaited(live!.setAutoSave(value));
+      unawaited(live!.setReadAnytime(value));
       return;
     }
-    update(() {
-      autoSave = value;
-      if (value && hasRead && readState != GalleryReadState.reading) {
-        current.saved = true;
-      }
-    }, '修改自动保存');
+    update(() => readAnytime = value, '修改随时读取');
   }
 
   void setIncludeOverdraft(bool value) {
@@ -856,9 +851,8 @@ class GalleryController extends ChangeNotifier {
     }
     hasRead = q['read'] == 1 || q['saved'] == 1;
     current.saved = q['saved'] == 1;
-    autoSave = q['autosave'] == 1;
     if (hasRead) readState = GalleryReadState.success;
-    if (autoSave && hasRead) current.saved = true;
+    if (q['autosave'] == 1 && hasRead) current.saved = true;
     if (q['fail'] == 1) readState = GalleryReadState.failed;
     monet = q['monet'] != 0;
     palette = q['palette'] as String? ?? 'blue';
