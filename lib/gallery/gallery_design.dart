@@ -192,26 +192,25 @@ class GalleryPalette {
   ColorScheme scheme(bool dark) => tokens(dark).scheme;
 }
 
-/// Uniform black wash for custom images, independent of the wallpaper hue.
-@immutable
-class GalleryCardImageStyle {
-  const GalleryCardImageStyle(this.overlayAlpha, this.range);
-  static const light = GalleryCardImageStyle(.03, .03);
-  static const dark = GalleryCardImageStyle(.14, .06);
-
-  final double overlayAlpha;
-  final double range;
-}
-
 @immutable
 class GalleryCardFace {
   const GalleryCardFace(this.id, this.name, this.start, this.end);
   final String id, name;
   final Color start, end;
   static const imageForeground = Colors.white;
-  static const imageSecondaryForeground = Color(0xfff7f9fc);
-  static const imageDarkForeground = Color(0xff17191d);
-  static const imageDarkSecondary = Color(0xff30343b);
+  static const imageSecondaryForeground = Color.from(
+    alpha: .82,
+    red: 1,
+    green: 1,
+    blue: 1,
+  );
+  static const imageDarkForeground = Color(0xff1c1b1f);
+  static const imageDarkSecondary = Color.from(
+    alpha: .78,
+    red: 28 / 255,
+    green: 27 / 255,
+    blue: 31 / 255,
+  );
   Color get foreground => const Color(0xff18263a);
   Color get secondaryForeground => const Color(0xff304057);
 

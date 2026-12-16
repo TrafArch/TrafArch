@@ -155,8 +155,16 @@ class FileGalleryFaceStore implements GalleryFaceStore {
           );
         }
 
+        // Older .face files can append rendered PNGs after the source. Detach
+        // the original so the image cache never retains those extra buffers.
+        final rawLength = data['sourceLength'] as int? ?? bytes.length;
+        if (rawLength <= 0 || rawLength > bytes.length) {
+          throw const FormatException('Invalid card face source length');
+        }
         return GalleryFaceSnapshot(
-          image: bytes,
+          image: rawLength == bytes.length
+              ? bytes
+              : bytes.sublist(0, rawLength),
           preset: data['preset'] as String?,
           width: (data['width'] as num).toDouble(),
           height: (data['height'] as num).toDouble(),

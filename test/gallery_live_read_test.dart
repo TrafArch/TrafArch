@@ -2986,7 +2986,7 @@ void main() {
     return GlobalKey();
   }
 
-  testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和遮罩', (tester) async {
+  testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和字色', (tester) async {
     _size(tester);
     final boundary = await prepareCapture(tester);
     final preview = Completer<void>();
@@ -3036,10 +3036,13 @@ void main() {
       '首个卡包列表帧',
     );
     expectPaintedImage(tester, row, image);
-    final scrim = find.byKey(const ValueKey('face-image-scrim'));
-    final initial = tester.widget<ColoredBox>(scrim).color;
+    final source = find.byKey(const ValueKey('face-source-image'));
+    Rect cropRect() => tester.getRect(source).shift(-tester.getTopLeft(row));
+    final initial = cropRect();
     await tester.pumpAndSettle();
-    expect(tester.widget<ColoredBox>(scrim).color, initial);
+    expect(cropRect().left, closeTo(initial.left, .01));
+    expect(cropRect().top, closeTo(initial.top, .01));
+    expect(cropRect().size, initial.size);
     expect(debugFaceAnalysisCounts, warmed);
     preview.complete();
     await pumpUntilGalleryReady(
@@ -3176,10 +3179,6 @@ void main() {
       of: row,
       matching: find.image(MemoryImage(bytes)),
     );
-    final scrim = find.descendant(
-      of: row,
-      matching: find.byKey(const ValueKey('face-image-scrim')),
-    );
     await pumpUntilGalleryReady(
       tester,
       () =>
@@ -3188,7 +3187,7 @@ void main() {
       '卡包应从已保存的卡面解析列表裁切',
     );
     await tester.pumpAndSettle();
-    final wash = tester.widget<ColoredBox>(scrim).color;
+    final provider = tester.widget<Image>(image).image;
     final width = tester.getSize(row).width;
     void expectFace() {
       expect(image, findsOneWidget);
@@ -3205,7 +3204,7 @@ void main() {
         tester.getTopLeft(image).dx - left,
         closeTo(-paintedWidth / 8, .01),
       );
-      expect(tester.widget<ColoredBox>(scrim).color, wash);
+      expect(tester.widget<Image>(image).image, provider);
       if (gate == null || gate.isCompleted) {
         expect(tester.widget<Text>(amount).data, '12.34');
       }
@@ -3241,13 +3240,13 @@ void main() {
     await _unmount(tester);
   }
 
-  testWidgets('卡包长按拖动已保存的图片卡面，原位放回全程保留裁切与遮罩', checkWalletDrag);
+  testWidgets('卡包长按拖动已保存的图片卡面，原位放回全程保留裁切与原图', checkWalletDrag);
   testWidgets(
-    '卡包长按拖动已保存的图片卡面，换位全程保留裁切与遮罩',
+    '卡包长按拖动已保存的图片卡面，换位全程保留裁切与原图',
     (tester) => checkWalletDrag(tester, reorder: true),
   );
   testWidgets(
-    '卡包长按拖动已保存的图片卡面，摘要迟到时保留裁切与遮罩',
+    '卡包长按拖动已保存的图片卡面，摘要迟到时保留裁切与原图',
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
@@ -5559,12 +5558,10 @@ void main() {
     expectPaintedImage(tester, result, image);
     final title = find.byKey(ValueKey('face-title-${controller.current.id}'));
     final firstColor = tester.widget<Text>(title).style!.color;
-    final scrim = find.byKey(const ValueKey('face-image-scrim'));
-    final firstScrim = tester.widget<ColoredBox>(scrim).color;
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
     expect(tester.widget<Text>(title).style!.color, firstColor);
-    expect(tester.widget<ColoredBox>(scrim).color, firstScrim);
+    expectPaintedImage(tester, result, image);
     expect(store.reads.where((id) => id == saved.id), hasLength(1));
     if (boundary != null) {
       await captureGalleryFrame(
@@ -5615,7 +5612,7 @@ void main() {
       '已保存的卡面在首页完成解析',
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('face-image-scrim')), findsOneWidget);
+    expect(find.byKey(const ValueKey('face-source-image')), findsOneWidget);
     final foregroundBefore = tester.widget<Text>(titleFinder).style?.color;
     await tester.runAsync(
       () => fixture.preferences.saveFaceImage(controller.current),
@@ -5666,7 +5663,7 @@ void main() {
       expect(
         find.descendant(
           of: face,
-          matching: find.byKey(const ValueKey('face-image-scrim')),
+          matching: find.byKey(const ValueKey('face-source-image')),
         ),
         findsOneWidget,
       );
