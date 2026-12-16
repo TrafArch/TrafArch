@@ -76,6 +76,7 @@ import '../features/trips/trip_card_presentation.dart';
 import '../features/updates/update_prompt.dart';
 import '../features/updates/update_service.dart';
 import '../platform/browser/feedback_browser.dart';
+import '../platform/nfc/nfc_models.dart';
 import '../platform/qr/qr_image_picker.dart';
 import '../platform/storage/archive_document_store.dart';
 import '../protocols/felica/models/felica_card_type.dart';
@@ -127,6 +128,7 @@ part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
 part 'gallery_card_scrim.dart';
 part 'gallery_live_read.dart';
+part 'gallery_foreground_read.dart';
 part 'gallery_live_archive.dart';
 part 'gallery_live_knowledge.dart';
 

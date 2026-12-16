@@ -402,6 +402,10 @@ extension _GalleryOverlays on _GalleryViewState {
     if (capture == null || recovery?.canSave == false) return;
     _checkingLiveSave = true;
     try {
+      if (recovery == null) {
+        await live.protect(() => live.saveHomeCard(capture));
+        return;
+      }
       final exists = await live.app.archiveCardExists(capture.fingerprint);
       if (!mounted ||
           c.page != GalleryPage.home ||

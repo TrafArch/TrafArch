@@ -86,9 +86,84 @@ class ScanController extends OwnedNotifier {
     notifyListeners();
   }
 
-  Future<void> scanOnce() async {
-    if (disposed || scanning) return;
+  // An armed reader has no diagnostic record, progress or UI result of its
+  // own. The same physical session is promoted on the first accepted tap.
+  String? _listening;
+  bool get listening => _listening != null;
+
+  Future<NfcScanResult?> waitForTag() async {
+    final native = channel;
+    if (native is! ForegroundNfcChannel ||
+        disposed ||
+        scanning ||
+        listening ||
+        releaseError != null ||
+        _pendingCloses.isNotEmpty) {
+      return null;
+    }
     final id = nextNfcSessionId();
+    _session = _listening = id;
+    try {
+      final result = await native.waitForTag(id);
+      if (!_current(id)) return null;
+      if (result.sessionId != id) {
+        throw PlatformException(code: 'STALE_SESSION');
+      }
+      return result;
+    } on PlatformException catch (failure) {
+      if (!_current(id)) return null;
+      if (_adapterError(failure.code) && failure.details == null) {
+        _session = _listening = null;
+      } else {
+        await stopListening();
+      }
+      if (failure.code == 'NFC_STOPPED') return null;
+      rethrow;
+    } catch (_) {
+      if (!_current(id)) return null;
+      await stopListening();
+      rethrow;
+    }
+  }
+
+  Future<void> stopListening() async {
+    final id = _listening;
+    if (id == null) return;
+    _session = _listening = null;
+    _closing = id;
+    await _close(id);
+    if (_closing == id && releaseError == null) _closing = null;
+  }
+
+  // Keep the last accepted evidence available if a foreground candidate is
+  // declined. Session IDs, close ownership and diagnostics are never restored.
+  void Function() preserveEvidence() {
+    final previousTag = tag;
+    final previousOutcome = outcome;
+    final previousTrace = trace;
+    final previousFrames = frames;
+    return () {
+      tag = previousTag;
+      outcome = previousOutcome;
+      _trace
+        ..clear()
+        ..addAll(previousTrace);
+      _frames
+        ..clear()
+        ..addAll(previousFrames);
+    };
+  }
+
+  Future<void> scanOnce({NfcScanResult? discovered}) async {
+    if (disposed || scanning) return;
+    if (discovered != null &&
+        (!listening || discovered.sessionId != _listening)) {
+      return;
+    }
+    if (discovered == null && listening) await stopListening();
+    if (disposed || scanning || releaseError != null) return;
+    final id = discovered?.sessionId ?? nextNfcSessionId();
+    _listening = null;
     final recording = _ScanRecording(diagnostics?.startSession(id));
     recording.started = recording.sink?.recording == true;
     _recordings[id] = recording;
@@ -113,9 +188,11 @@ class ScanController extends OwnedNotifier {
     var releaseRequested = false;
     try {
       final native = channel;
-      final found = native is SessionNfcChannel
-          ? await native.scanSession(id)
-          : await native.scanOnce();
+      final found =
+          discovered ??
+          (native is SessionNfcChannel
+              ? await native.scanSession(id)
+              : await native.scanOnce());
       discoveryReturned = true;
       if (!_current(id)) return;
       if (found?.sessionId != null && found!.sessionId != id) {
@@ -635,6 +712,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> stop() async {
+    if (listening) return stopListening();
     final id = _session ?? (releaseError == null ? null : _closing);
     if (id != null) {
       _recordings[id]?.cancelled = true;

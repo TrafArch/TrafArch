@@ -1156,6 +1156,7 @@ class _GalleryDetailFace extends StatelessWidget {
     );
     final cardNumberStyle = GalleryTypography.field.copyWith(
       fontFamily: 'monospace',
+      fontFeatures: const [FontFeature.tabularFigures()],
       fontSize: 14,
       height: 20 / 14,
       fontWeight: FontWeight.w500,

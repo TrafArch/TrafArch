@@ -100,51 +100,8 @@ typedef _FaceViewport = ({
   Rect? badge,
 });
 
-typedef _FaceSample = ({
-  int width,
-  int height,
-  double aspect,
-  Float32List luminance,
-});
-
-typedef _FaceFeatures = ({
-  double overall,
-  double title,
-  double body,
-  bool separated,
-});
-
-double _faceLinearChannel(double value) => value <= .04045
-    ? value / 12.92
-    : math.pow((value + .055) / 1.055, 2.4).toDouble();
-
-double _faceSrgbChannel(double value) => value <= .0031308
-    ? value * 12.92
-    : 1.055 * math.pow(value, 1 / 2.4).toDouble() - .055;
-
-_FaceSample _measureFaceSample(
-  ({Uint8List rgba, int width, int height, double aspect}) input,
-) {
-  final luminance = Float32List(input.width * input.height);
-  final rgba = input.rgba;
-  for (var i = 0; i < luminance.length; i++) {
-    final pixel = i * 4;
-    final matte = (1 - rgba[pixel + 3] / 255) * _faceImageMatte.r;
-    final r = rgba[pixel] / 255 + matte;
-    final g = rgba[pixel + 1] / 255 + matte;
-    final b = rgba[pixel + 2] / 255 + matte;
-    luminance[i] =
-        .2126 * _faceLinearChannel(r) +
-        .7152 * _faceLinearChannel(g) +
-        .0722 * _faceLinearChannel(b);
-  }
-  return (
-    width: input.width,
-    height: input.height,
-    aspect: input.aspect,
-    luminance: luminance,
-  );
-}
+typedef _FaceSample = ({int width, int height, double aspect, Uint8List rgba});
+typedef _FaceFeatures = ({double overall, double title, double body});
 
 Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
   try {
@@ -169,7 +126,7 @@ Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
               format: ImageByteFormat.rawRgba,
             );
             if (data == null) return null;
-            return await compute(_measureFaceSample, (
+            return (
               rgba: data.buffer.asUint8List(
                 data.offsetInBytes,
                 data.lengthInBytes,
@@ -177,7 +134,7 @@ Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
               width: image.width,
               height: image.height,
               aspect: descriptor.width / descriptor.height,
-            ), debugLabel: 'card image luminance');
+            );
           } finally {
             frame.image.dispose();
           }
@@ -195,35 +152,8 @@ Future<_FaceSample?> _decodeFaceSample(Uint8List bytes) async {
   }
 }
 
-// The visible crop sets one wash for the whole image. Individual fields
-// contribute only to the choice of light or dark foreground.
-class _FaceDistribution {
-  final _histogram = List<int>.filled(64, 0);
-  int _count = 0;
-  double _sum = 0;
-
-  void add(double value) {
-    _histogram[(value * 63).round()]++;
-    _count++;
-    _sum += value;
-  }
-
-  double _percentile(double p) {
-    var n = (_count * p).ceil();
-    for (var i = 0; i < 64; i++) {
-      n -= _histogram[i];
-      if (n <= 0) return _faceSrgbChannel(i / 63);
-    }
-    return 1;
-  }
-
-  double get brightness => _count == 0
-      ? 0
-      : .4 * _faceSrgbChannel(_sum / _count) +
-            .3 * _percentile(.5) +
-            .15 * (_percentile(.1) + _percentile(.9));
-}
-
+// Sample the same source rectangle that the image widget displays. Transparent
+// pixels are composited over the card matte before measuring brightness.
 _FaceFeatures _measureFaceViewport(
   ({_FaceSample sample, _FaceViewport viewport}) input,
 ) {
@@ -236,56 +166,54 @@ _FaceFeatures _measureFaceViewport(
   );
   final sx = sample.width / image.width;
   final sy = sample.height / image.height;
-  final overall = _FaceDistribution();
-  final title = _FaceDistribution();
-  final body = _FaceDistribution();
-  void sampleRect(Rect? rect, _FaceDistribution group) {
-    if (rect == null) return;
-    final x0 = ((rect.left - image.left) * sx).floor().clamp(
-      0,
-      sample.width - 1,
-    );
-    final x1 = ((rect.right - image.left) * sx).ceil().clamp(
-      x0 + 1,
-      sample.width,
-    );
-    final y0 = ((rect.top - image.top) * sy).floor().clamp(
-      0,
-      sample.height - 1,
-    );
-    final y1 = ((rect.bottom - image.top) * sy).ceil().clamp(
-      y0 + 1,
-      sample.height,
-    );
-    for (var y = y0; y < y1; y++) {
-      for (var x = x0; x < x1; x++) {
-        group.add(sample.luminance[y * sample.width + x]);
+  final rgba = sample.rgba;
+  double brightness(Iterable<Rect?> regions) {
+    var total = 0.0;
+    var count = 0;
+    for (final rect in regions.nonNulls) {
+      final x0 = ((rect.left - image.left) * sx).floor().clamp(
+        0,
+        sample.width - 1,
+      );
+      final x1 = ((rect.right - image.left) * sx).ceil().clamp(
+        x0 + 1,
+        sample.width,
+      );
+      final y0 = ((rect.top - image.top) * sy).floor().clamp(
+        0,
+        sample.height - 1,
+      );
+      final y1 = ((rect.bottom - image.top) * sy).ceil().clamp(
+        y0 + 1,
+        sample.height,
+      );
+      for (var y = y0; y < y1; y++) {
+        for (var x = x0; x < x1; x++) {
+          final i = (y * sample.width + x) * 4;
+          total +=
+              (.2126 * rgba[i] + .7152 * rgba[i + 1] + .0722 * rgba[i + 2]) /
+                  255 +
+              _faceImageMatte.r * (1 - rgba[i + 3] / 255);
+          count++;
+        }
       }
     }
+    return count == 0 ? 0 : total / count;
   }
 
-  sampleRect(Offset.zero & v.size, overall);
-  sampleRect(v.title, title);
-  sampleRect(v.amount, body);
-  sampleRect(v.number, body);
-  sampleRect(v.date, body);
-  // Sample the dots without the surrounding touch target.
-  if (v.handle case final handle?) {
-    sampleRect(
+  final body = brightness([
+    if (v.wallet) v.title,
+    v.amount,
+    v.number,
+    v.date,
+    v.badge,
+    if (v.handle case final handle?)
       Rect.fromCenter(center: handle.center, width: 20, height: 24),
-      body,
-    );
-  }
-  sampleRect(v.badge, body);
+  ]);
   return (
-    overall: overall.brightness,
-    title: title.brightness,
-    body: body.brightness,
-    separated:
-        !v.wallet &&
-        v.amount != null &&
-        v.title != null &&
-        v.amount!.top - v.title!.bottom >= 48,
+    overall: brightness([Offset.zero & v.size]),
+    title: v.wallet ? body : brightness([v.title]),
+    body: body,
   );
 }
 
@@ -410,10 +338,10 @@ class _FaceInkMemory {
 }
 
 class _FaceInk {
-  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.overlayAlpha);
+  _FaceInk(this.keys, this.darkTitle, this.darkBody, this.exposure);
   final Map<_FaceField, GlobalKey> keys;
   final bool darkTitle, darkBody;
-  final double overlayAlpha;
+  final double exposure;
   Color get title => darkTitle
       ? GalleryCardFace.imageDarkForeground
       : GalleryCardFace.imageForeground;
@@ -423,22 +351,6 @@ class _FaceInk {
   Color get secondary => darkBody
       ? GalleryCardFace.imageDarkSecondary
       : GalleryCardFace.imageSecondaryForeground;
-
-  Widget scrim(BuildContext context) {
-    Widget layer(double alpha) => ColoredBox(
-      key: const ValueKey('face-image-scrim'),
-      color: Colors.black.withValues(alpha: alpha),
-    );
-    final duration = GalleryMotion.duration(context, GalleryMotion.cardScrim);
-    if (duration == Duration.zero) return layer(overlayAlpha);
-    return TweenAnimationBuilder<double>(
-      key: ValueKey((darkTitle, darkBody)),
-      duration: duration,
-      curve: GalleryMotion.cardScrimCurve,
-      tween: Tween<double>(end: overlayAlpha),
-      builder: (context, value, _) => layer(value),
-    );
-  }
 }
 
 Widget _faceRegion(_FaceInk? ink, _FaceField field, Widget child) {
@@ -504,7 +416,7 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
   _FaceViewport? _viewport;
   _FaceFeatures? _features;
   _FaceInk? _ink;
-  GalleryCardImageStyle? _style;
+  bool? _dark;
   late Object _memoryKey;
 
   @override
@@ -523,7 +435,8 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.bytes, oldWidget.bytes) ||
         oldWidget.crop != widget.crop ||
-        oldWidget.wallet != widget.wallet) {
+        oldWidget.wallet != widget.wallet ||
+        oldWidget.sourceAspect != widget.sourceAspect) {
       _debounce?.cancel();
       _viewport = null;
       _ink = null;
@@ -621,33 +534,20 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
     });
   }
 
-  _FaceInk _resolve(GalleryCardImageStyle style) {
-    final f = _features;
-    final global =
-        style.overlayAlpha + style.range * ((f?.overall ?? .5) * 2 - 1);
-    final top = (f?.title ?? 0) * (1 - global),
-        bottom = (f?.body ?? 0) * (1 - global);
-    final split = f != null && f.separated && (top - bottom).abs() > .34;
-    // Compare the correction for a representative tone with each ink.
-    bool preferDark(double tone) {
-      final minLight = _faceSrgbChannel(
-        (GalleryCardFace.imageDarkSecondary.computeLuminance() + .05) * 4.5 -
-            .05,
-      );
-      final maxDark = _faceSrgbChannel(
-        (GalleryCardFace.imageSecondaryForeground.computeLuminance() + .05) /
-                4.5 -
-            .05,
-      );
-      if (tone >= minLight) return true;
-      if (tone <= maxDark) return false;
-      return (minLight - tone) / (1 - tone) < (tone - maxDark) / tone;
-    }
-
-    final common = preferDark(.35 * top + .65 * bottom);
-    final darkTitle = split ? preferDark(top) : common,
-        darkBody = split ? preferDark(bottom) : common;
-    return _FaceInk(_keys, darkTitle, darkBody, global);
+  _FaceInk _resolve(bool dark) {
+    final features = _features;
+    final overall = features?.overall ?? 0;
+    final exposure = dark && overall > .65
+        ? ((overall - .65) * .85).clamp(.18, .32)
+        : 0.0;
+    bool darkInk(double? brightness) =>
+        (brightness ?? 0) * (1 - exposure) > .52;
+    return _FaceInk(
+      _keys,
+      darkInk(features?.title),
+      darkInk(features?.body),
+      exposure,
+    );
   }
 
   @override
@@ -659,12 +559,12 @@ class _AdaptiveFaceState extends State<_AdaptiveFace> {
   @override
   Widget build(BuildContext context) {
     _scheduleMeasure();
-    final style = Theme.of(context).extension<GalleryTokens>()!.cardImageStyle;
-    if (_style != style) {
-      _style = style;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (_dark != dark) {
+      _dark = dark;
       _ink = null;
     }
-    final ink = _ink ??= _resolve(style);
+    final ink = _ink ??= _resolve(dark);
     return NotificationListener<SizeChangedLayoutNotification>(
       onNotification: (_) {
         _scheduleMeasure();

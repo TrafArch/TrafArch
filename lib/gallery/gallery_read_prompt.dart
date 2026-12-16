@@ -149,6 +149,7 @@ enum _ReadPromptStage {
 class _GalleryReadPrompt extends StatefulWidget {
   const _GalleryReadPrompt({
     required this.reading,
+    this.ready = false,
     required this.failed,
     required this.compact,
     required this.nfcMessage,
@@ -158,7 +159,7 @@ class _GalleryReadPrompt extends StatefulWidget {
     required this.stage,
     this.progress,
   });
-  final bool reading, failed;
+  final bool reading, failed, ready;
   final bool compact;
   final String? nfcMessage;
   final bool noNfc;
@@ -179,7 +180,7 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
   late final _morph = AnimationController(
     vsync: this,
     duration: _GalleryMotion.readMorph,
-    value: widget.reading ? 1 : 0,
+    value: widget.reading || widget.ready ? 1 : 0,
   );
   late final _loop = AnimationController(
     vsync: this,
@@ -202,7 +203,8 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
   @override
   void didUpdateWidget(_GalleryReadPrompt oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.reading != oldWidget.reading ||
+    if (widget.ready != oldWidget.ready ||
+        widget.reading != oldWidget.reading ||
         widget.failed != oldWidget.failed) {
       if (widget.failed && !oldWidget.failed) _failure.value = 0;
       _syncAnimation();
@@ -210,7 +212,7 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
   }
 
   void _syncAnimation() {
-    final target = widget.reading || widget.failed ? 1.0 : 0.0;
+    final target = widget.ready || widget.reading || widget.failed ? 1.0 : 0.0;
     if (_reduceMotion) {
       _morph.value = target;
     } else if (_morph.value != target) {
@@ -252,6 +254,8 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
             ? widget.stage.title
             : widget.failed
             ? '未能读到卡片'
+            : widget.ready
+            ? _ReadPromptStage.waiting.title
             : '贴卡，了解你的每一次出行');
     final subtitle = widget.noNfc
         ? '此设备无法读取实体交通卡，仍可查看已有记录'
@@ -276,7 +280,7 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
               builder: (context, _) {
                 final morph = _morph.value;
                 final phase = _loop.value;
-                final approach = _reduceMotion
+                final approach = _reduceMotion || widget.ready
                     ? 1.0
                     : phase < .4
                     ? _GalleryMotion.readCurve.transform(phase / .4)

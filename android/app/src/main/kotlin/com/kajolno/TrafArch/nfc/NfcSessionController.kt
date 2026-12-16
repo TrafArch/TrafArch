@@ -7,6 +7,7 @@ import android.nfc.tech.TagTechnology
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.kajolno.TrafArch.BuildConfig
 import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.FELICA_READER_FLAGS
@@ -23,7 +24,10 @@ import java.io.IOException
 internal class NfcSessionController(private val activity: Activity) {
     private enum class State { WAITING, DISCOVERING, CONNECTED, METADATA_ONLY, CLOSED }
 
-    private class Session(val id: String, val discovery: OnceResult, val readerFlags: Int) {
+    private class Session(
+        val id: String, val discovery: OnceResult, val readerFlags: Int,
+        val passive: Boolean, val probe: Boolean,
+    ) {
         val gate = Any()
         @Volatile var stopped = false
         var state = State.WAITING // Main looper only.
@@ -48,6 +52,7 @@ internal class NfcSessionController(private val activity: Activity) {
     private val io = NfcIoScheduler.io
     private val closer = NfcIoScheduler.closer
     private val metadata = TagMetadataReader()
+    private val taps = NfcTapGuard()
     private var active: Session? = null
     private var foreground = false
     private var disposed = false
@@ -58,7 +63,10 @@ internal class NfcSessionController(private val activity: Activity) {
 
     fun adapterEnabled(): Boolean? = adapter?.isEnabled
 
-    fun start(requestedId: String?, result: OnceResult, felicaOnly: Boolean, probe: Boolean = false) {
+    fun start(
+        requestedId: String?, result: OnceResult, felicaOnly: Boolean,
+        probe: Boolean = false, passive: Boolean = false,
+    ) {
         if (disposed) {
             result.error("NFC_STOPPED", "扫描已停止", null)
             return
@@ -85,7 +93,7 @@ internal class NfcSessionController(private val activity: Activity) {
         }
         active?.let { retire(it) }
         val readerFlags = NfcDiscoveryLifecycle.readerFlags(felicaOnly, probe)
-        val session = Session(id, result, readerFlags)
+        val session = Session(id, result, readerFlags, passive, probe)
         active = session
         if (probe) {
             // The preceding interface has already been released. A bounded
@@ -129,6 +137,7 @@ internal class NfcSessionController(private val activity: Activity) {
                     putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 500)
                 }
             } else null
+            if (session.passive) taps.arm(SystemClock.elapsedRealtime())
             NfcDiscoveryLifecycle.activate(
                 flags = session.readerFlags,
                 isCurrent = {
@@ -165,6 +174,18 @@ internal class NfcSessionController(private val activity: Activity) {
             )) return
         if (session.readerFlags == ISO_DEP_READER_FLAGS &&
             tag.techList?.contains("android.nfc.tech.IsoDep") != true) return
+        val uid = tag.id ?: byteArrayOf()
+        if (session.passive && taps.repeated(uid, SystemClock.elapsedRealtime())) {
+            // Only the new passive discovery may ignore a held tag. During a
+            // radio switch the next probe still needs to communicate with it.
+            try {
+                adapter?.ignore(tag, 350, { taps.removed(uid) }, main)
+            } catch (_: RuntimeException) {
+                // Reader mode still checks presence until the tag leaves.
+            }
+            return
+        }
+        taps.accept(uid, session.probe)
         session.state = State.DISCOVERING
         io.execute(SessionWork(session) {
             try {

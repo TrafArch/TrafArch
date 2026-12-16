@@ -28,8 +28,6 @@ abstract final class GalleryMotion {
   static const theme = Duration(milliseconds: 200);
   static const themeColors = Duration(milliseconds: 260);
   static const themeColorCurve = Curves.easeInOutSine;
-  static const cardScrim = medium;
-  static const cardScrimCurve = themeColorCurve;
   static const popupFast = Duration(milliseconds: 120);
   static const popupStandard = Duration(milliseconds: 180);
   static const popupContent = Duration(milliseconds: 200);

@@ -63,7 +63,7 @@ void main() {
     );
     final app = _createApp(channel);
     await app.init();
-    expect(app.autoSaveEnabled, isTrue);
+    expect(app.readAnytimeEnabled, isTrue);
     await app.scanOnce();
 
     expect(app.scan.outcome, isA<UnsupportedReadOutcome>());
@@ -89,7 +89,7 @@ AppDependencies _createApp(NfcChannel channel) {
     channel: channel,
     bundle: MissingTestAssets(),
     logger: AppLogger(store: MemoryLogStore()),
-    settingsStore: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
+    settingsStore: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
   );
   addTearDown(app.dispose);
   return app;

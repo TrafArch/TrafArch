@@ -40,6 +40,46 @@ void main() {
     base = '${dir.path}/Y2FyZA';
   });
 
+  test('旧卡面仅提取原图和两套裁切，再次保存时丢弃附加贴图', () async {
+    final original = await File('assets/icon/app_icon.png').readAsBytes();
+    final crop = {'scale': 1, 'x': -1, 'y': 0, 'rotation': 0};
+    final header = jsonEncode({
+      'width': 512,
+      'height': 512,
+      'detail': crop,
+      'list': {...crop, 'x': 1},
+      'sourceLength': original.length,
+      'renderVersion': 1,
+      'textures': [
+        for (var i = 0; i < 2; i++) [0, 0, 0, original.length, 0],
+      ],
+    });
+    final file = File('$base.face');
+    await file.writeAsBytes(
+      (BytesBuilder()
+            ..add(utf8.encode('$header\n'))
+            ..add(original)
+            ..add(original)
+            ..add(original))
+          .takeBytes(),
+    );
+    final store = FileGalleryFaceStore();
+    final restored = (await store.read('card'))!;
+    expect(restored.image, original);
+    expect(restored.image!.buffer.lengthInBytes, original.length);
+    expect(restored.detail.offsetX, -1);
+    expect(restored.list.offsetX, 1);
+    await store.write('card', restored);
+    final saved = await file.readAsBytes();
+    final end = saved.indexOf(0x0a);
+    final metadata = jsonDecode(utf8.decode(saved.sublist(0, end))) as Map;
+    expect(metadata.containsKey('textures'), isFalse);
+    expect(saved.sublist(end + 1), original);
+    final reopened = (await store.read('card'))!;
+    expect(reopened.detail.offsetX, -1);
+    expect(reopened.list.offsetX, 1);
+  });
+
   test('启动只枚举已提交的卡面与旧版元数据，忽略暂存和无效文件名', () async {
     final store = FileGalleryFaceStore();
     await store.write('卡片/二', _snapshot(1));

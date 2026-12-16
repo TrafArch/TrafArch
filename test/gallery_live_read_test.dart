@@ -276,7 +276,7 @@ class _ObservedDetailApp extends AppDependencies {
         database: cardRepository.db,
         bundle: MissingTestAssets(),
         settingsStore: MemorySettingsStore({
-          if (channel != null) SettingsKeys.autoSaveEnabled: 'true',
+          if (channel != null) SettingsKeys.readAnytimeEnabled: 'true',
         }),
         logger: AppLogger(store: MemoryLogStore()),
       );
@@ -397,6 +397,412 @@ class _MemoryFaceStore implements GalleryFaceStore {
 }
 
 void main() {
+  group('Spec 6', () {
+    testWidgets('已导入的同卡遵循跳过策略，确认覆盖前保留导入指纹', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final app = fixture.app;
+      final imported = _tuReaderArchive();
+      final repo = app.cardRepository;
+      await tester.runAsync(() => repo.importDocuments([imported]));
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+      await _navigate(tester, 'cards');
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '旧卡按策略跳过');
+      expect(app.archive.saveDisposition, CaptureSaveDisposition.skipped);
+      final skipped = (await tester.runAsync(repo.getAllCards))!.single;
+      expect(skipped.cardFingerprint, imported.card.cardFingerprint);
+      expect(skipped.lastReadAt, isNull);
+      expect(find.text('识别到新卡'), findsNothing);
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+      reader.tap();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('更新').evaluate().isNotEmpty,
+        '按导入身份询问',
+      );
+      await tester.pumpAndSettle();
+      expect((await tester.runAsync(repo.getAllCards))!.single, skipped);
+      await tester.tap(find.text('更新'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '覆盖导入卡');
+      final updated = (await tester.runAsync(repo.getAllCards))!.single;
+      expect(updated.id, skipped.id);
+      expect(updated.cardFingerprint, app.lastCardFingerprint);
+      expect(updated.balanceFen, 10000);
+      await _unmount(tester);
+    });
+
+    testWidgets('关闭失败后重试原会话，确认释放后才能恢复持续读取', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final previous = reader.current;
+      reader.closeFails = true;
+      reader.tap();
+      await pumpUntilGalleryReady(
+        tester,
+        () => fixture.app.nfcReleaseFailed && !fixture.app.scanning,
+        '收到关闭失败',
+      );
+      expect(reader.armed, isFalse);
+      expect(fixture.app.pendingCardSave, isNull);
+      reader.closeFails = false;
+      await tester.pump(const Duration(seconds: 2));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '重新关闭后继续监听');
+      expect(reader.closes, 2);
+      expect(reader.current, isNot(previous));
+      expect(
+        await tester.runAsync(fixture.app.cardRepository.getAllCards),
+        isEmpty,
+      );
+      await _unmount(tester);
+    });
+
+    testWidgets('开关、NFC 电源、扫码和编辑状态实时控制监听，出错后持续等卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final states = StreamController<NfcAdapterState>.broadcast(sync: true);
+      addTearDown(states.close);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        nfcAdapterStates: states.stream,
+      );
+      final app = fixture.app;
+      final controller = _liveAdapter(tester).controller;
+      expect(reader.armed, isTrue);
+      states.add(NfcAdapterState.disabled);
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      states.add(NfcAdapterState.enabled);
+      await pumpUntilGalleryReady(tester, () => reader.armed, '开启 NFC 后恢复');
+      reader.interrupt = true;
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '错误后立即重启监听');
+      await tester.pumpAndSettle();
+      expect(find.text('读取中断，请重新贴卡'), findsOneWidget);
+      expect(find.text('重新读取'), findsNothing);
+      expect(find.text('把交通卡贴近手机背面'), findsOneWidget);
+      final control = find.widgetWithText(SwitchListTile, '随时读取');
+      await tester.pump(const Duration(seconds: 3));
+      await _openSettingsControl(tester, control);
+      expect(find.text('读取后自动保存'), findsNothing);
+      expect(reader.armed, isTrue);
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      await tester.tap(control);
+      await tester.pumpAndSettle();
+      expect(reader.armed, isTrue);
+      await app.runQrAcquisition((_) async {
+        expect(reader.armed, isFalse);
+        expect(reader.tap(), isFalse);
+      });
+      await pumpUntilGalleryReady(tester, () => reader.armed, '扫码结束后恢复');
+      controller.back();
+      await tester.pumpAndSettle();
+      reader.interrupt = false;
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '正常读取下一张卡');
+      expect(app.pendingCardSave, isNotNull);
+      controller.showOverlay(GalleryOverlay.face, card: controller.current);
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      controller.back();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '编辑结束后恢复');
+      await _unmount(tester);
+    });
+
+    testWidgets('非首页新卡保存失败保留输入，重试期间阻止重复保存和贴卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final gate = _BlockedCardInsert();
+      final db = AppDatabase(
+        DatabaseConnection(
+          NativeDatabase.memory().interceptWith(gate),
+          closeStreamsSynchronously: true,
+        ),
+      );
+      addTearDown(db.close);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        database: db,
+      );
+      await _navigate(tester, 'cards');
+      reader.tap();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('识别到新卡').evaluate().isNotEmpty,
+        '新卡确认',
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '我的通勤卡');
+      final submit = find.text('保存到卡包');
+      gate.armed = true;
+      await tester.tap(submit);
+      try {
+        await pumpUntilGalleryReady(
+          tester,
+          () => gate.entered.isCompleted,
+          '进入归档事务',
+        );
+        await tester.pump();
+        expect(reader.armed, isFalse);
+        expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '保存到卡包'))
+              .onPressed,
+          isNull,
+        );
+      } finally {
+        gate.release.completeError(StateError('failed insert'));
+      }
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('卡片保存失败，请重试。').evaluate().isNotEmpty,
+        '显示失败',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('我的通勤卡'), findsOneWidget);
+      expect(
+        await tester.runAsync(fixture.app.cardRepository.getAllCards),
+        isEmpty,
+      );
+      await tester.tap(submit);
+      await pumpUntilGalleryReady(tester, () => reader.armed, '手动重试成功');
+      final row = (await tester.runAsync(
+        fixture.app.cardRepository.getAllCards,
+      ))!.single;
+      expect(row.customName, '我的通勤卡');
+      await _unmount(tester);
+    });
+
+    testWidgets('普通模式在首页直接读卡，切页和后台关闭监听，按键复用已等待的会话', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        readAnytime: false,
+      );
+      final app = fixture.app;
+      expect(reader.armed, isTrue);
+      expect(app.scanning, isFalse);
+      final waiting = reader.current;
+      await tester.tap(find.text('开始读取'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(reader.current, waiting);
+      await _navigate(tester, 'cards');
+      expect(reader.armed, isFalse);
+      await _navigate(tester, 'home');
+      expect(reader.armed, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.idle();
+      expect(reader.armed, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpUntilGalleryReady(tester, () => reader.armed, '等旧会话关闭后恢复监听');
+      reader.tap();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('保存到卡包').evaluate().isNotEmpty,
+        '首页直接贴卡',
+      );
+      await tester.pumpAndSettle();
+      expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
+      expect(reader.armed, isTrue);
+      await tester.tap(find.text('保存到卡包'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('重命名').evaluate().isNotEmpty,
+        '保存后重命名',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重命名'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.byType(TextField).evaluate().isNotEmpty,
+        '打开命名窗口',
+      );
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      await tester.enterText(find.byType(TextField), '日常通勤');
+      await tester.tap(find.text('确认'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '改名完成后继续监听');
+      final row = (await tester.runAsync(app.cardRepository.getAllCards))!
+          .single;
+      expect(row.customName, '日常通勤');
+      expect(reader.commands, isNotEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('非首页新卡确认全选、清空、键盘完成、遮罩、保存和旧卡原位更新', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final app = fixture.app;
+      expect(find.text('开始读取'), findsNothing);
+      expect(find.text('把交通卡贴近手机背面'), findsOneWidget);
+      await _navigate(tester, 'cards');
+      reader.block = Completer<void>();
+      reader.tap();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(find.text('正在读取卡片，请勿移开…'), findsOneWidget);
+      reader.block!.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('识别到新卡').evaluate().isNotEmpty,
+        '新卡确认',
+      );
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      expect(find.text('正在读取卡片，请勿移开…'), findsNothing);
+      final input = find.byType(TextField);
+      final text = tester.widget<TextField>(input).controller!;
+      final name = text.text;
+      expect(name, isNotEmpty);
+      expect(
+        text.selection,
+        TextSelection(baseOffset: 0, extentOffset: name.length),
+      );
+      expect(tester.testTextInput.isVisible, isTrue);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 380);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(tester.getBottomRight(find.text('保存到卡包')).dy, lessThan(512));
+      expect(tester.getBottomRight(find.text('不保存')).dy, lessThan(512));
+      await tester.enterText(input, '输入中的名称');
+      expect(reader.tap(), isFalse);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(text.text, '输入中的名称');
+      await tester.tap(find.byTooltip('清空卡片名称'));
+      await tester.pump();
+      expect(text.text, isEmpty);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('识别到新卡'), findsOneWidget);
+      expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
+      await tester.tap(find.text('保存到卡包'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '保存完成后恢复');
+      await tester.pumpAndSettle();
+      expect(find.text('已保存“$name”'), findsOneWidget);
+      final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+          .single;
+      expect(saved.displayName, name);
+      expect(_liveAdapter(tester).controller.page, GalleryPage.cards);
+      reader.balanceFen = 2450;
+      reader.readAt = _readAt.add(const Duration(minutes: 2));
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '旧卡自动更新');
+      await tester.pumpAndSettle();
+      expect(find.text('识别到新卡'), findsNothing);
+      expect(find.text('已更新“$name” · 余额 ¥24.50'), findsOneWidget);
+      final updated = (await tester.runAsync(app.cardRepository.getAllCards))!
+          .single;
+      expect(updated.id, saved.id);
+      expect(updated.balanceFen, 2450);
+      expect(_liveAdapter(tester).controller.trips, isNotEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('不保存、系统返回和错误保留上次完整结果，提示结束后继续监听', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final app = fixture.app;
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '首页完成');
+      final first = app.pendingCardSave!;
+      final frames = app.scan.frames;
+      await _navigate(tester, 'expert');
+      for (final back in [false, true]) {
+        reader.tap();
+        await pumpUntilGalleryReady(
+          tester,
+          () => find.text('识别到新卡').evaluate().isNotEmpty,
+          '新卡确认',
+        );
+        await tester.pumpAndSettle();
+        if (back) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.tap(find.text('不保存'));
+        }
+        await _settleIo(tester);
+        expect(reader.armed, isTrue);
+        expect(app.pendingCardSave, same(first));
+        expect(app.scan.frames, frames);
+        expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
+      }
+      reader.tap(unsupported: true);
+      await pumpUntilGalleryReady(tester, () => reader.armed, '错误后立即继续等卡');
+      expect(find.text('无法识别该卡片'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 2300));
+      await tester.pumpAndSettle();
+      expect(find.text('无法识别该卡片'), findsNothing);
+      expect(app.pendingCardSave, same(first));
+      reader.interrupt = true;
+      reader.tap();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '移卡后立即继续等卡');
+      expect(find.text('读取中断，请重新贴卡'), findsOneWidget);
+      expect(app.pendingCardSave, same(first));
+      expect(_liveAdapter(tester).controller.page, GalleryPage.expert);
+      await _unmount(tester);
+    });
+
+    testWidgets('每次询问只通过悬浮条确认，超时跳过，点击更新保留卡名', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final app = fixture.app;
+      await _navigate(tester, 'trips');
+      reader.tap();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('识别到新卡').evaluate().isNotEmpty,
+        '新卡确认',
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '月票');
+      await tester.tap(find.text('保存到卡包'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '保存完成');
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+      reader.balanceFen = 7200;
+      reader.readAt = _readAt.add(const Duration(minutes: 4));
+      for (final update in [false, true]) {
+        reader.tap();
+        await pumpUntilGalleryReady(
+          tester,
+          () => find.text('更新').evaluate().isNotEmpty,
+          '等待用户决定',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('识别到新卡'), findsNothing);
+        if (update) {
+          await tester.tap(find.text('更新'));
+        } else {
+          await tester.pump(const Duration(seconds: 7));
+        }
+        await pumpUntilGalleryReady(tester, () => reader.armed, '决策完成');
+        final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+            .single;
+        expect(saved.balanceFen, update ? 7200 : 10000);
+        expect(saved.customName, '月票');
+      }
+      await _unmount(tester);
+    });
+  });
   testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final captured = DateTime.utc(2020);
@@ -452,7 +858,7 @@ void main() {
       ).encode();
     final fixture = _Fixture(
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       memoryPlatform: memory,
     );
     final app = fixture.app;
@@ -487,7 +893,7 @@ void main() {
       ).encode();
     final app = _Fixture(
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       memoryPlatform: memory,
     ).app;
     addTearDown(app.dispose);
@@ -527,7 +933,7 @@ void main() {
     final fixture = _Fixture(
       _CardKind.tu,
       reader: reader,
-      autoSave: false,
+      readAnytime: false,
       database: db,
     );
     addTearDown(fixture.app.dispose);
@@ -607,7 +1013,7 @@ void main() {
       await _settleIo(tester);
       final controller = _liveAdapter(tester).controller;
       expect(controller.liveLedgers, isEmpty);
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _settleIo(tester);
       expect(controller.current.saved, isTrue);
       expect(controller.ledger(controller.current), isNotEmpty);
@@ -641,7 +1047,6 @@ void main() {
       final fixture = await _showGallery(
         tester,
         _CardKind.tu,
-        autoSave: false,
         settingsStore: store,
       );
       final dark = find.text('深色');
@@ -664,7 +1069,12 @@ void main() {
     'live trip date follows midnight without reading the card again',
     (tester) async {
       var now = DateTime(2024, 5, 1, 23, 59, 30);
-      await _showGallery(tester, _CardKind.tu, autoSave: false, now: () => now);
+      await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+        now: () => now,
+      );
       await _read(tester, '开始读取');
       final c = _liveAdapter(tester).controller;
       c.navigate(GalleryPage.trips);
@@ -686,7 +1096,6 @@ void main() {
     Future<_Fixture> launch() => _showGallery(
       tester,
       _CardKind.tu,
-      autoSave: false,
       settingsStore: store,
       database: database,
     );
@@ -724,7 +1133,6 @@ void main() {
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
-      autoSave: false,
       settingsStore: store,
     );
     final app = fixture.app;
@@ -761,7 +1169,7 @@ void main() {
         expect(find.text('读取自 NFC'), findsNothing);
         expect(find.byTooltip('扫码'), findsOneWidget);
 
-        await _read(tester, '开始读取');
+        await _read(tester, '开始读取', saveNew: true);
         expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
         final balanceNumber = switch (kind) {
           _CardKind.tu || _CardKind.cu => '100.00',
@@ -879,7 +1287,7 @@ void main() {
         summary: const {'cardType': 'local_card', 'cardName': '地方交通卡 · 苏州·苏薪卡'},
         frames: const [],
       );
-      await app.setAutoSaveEnabled(false);
+      await app.setReadAnytimeEnabled(false);
       await _settleIo(tester);
       expect(_liveAdapter(tester).controller.current.name, '苏州市民卡');
       expect(app.recoveredCapture!.summary['cardName'], '地方交通卡 · 苏州·苏薪卡');
@@ -900,7 +1308,7 @@ void main() {
     final memory = _RecoveryMemory();
     final fixture = _Fixture(
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       database: db,
       memoryPlatform: memory,
     );
@@ -938,7 +1346,7 @@ void main() {
     addTearDown(db.close);
     final fixture = _Fixture(
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       database: db,
       memoryPlatform: _RecoveryMemory(),
     );
@@ -972,7 +1380,7 @@ void main() {
       final memory = _RecoveryMemory();
       final app = _Fixture(
         _CardKind.tu,
-        autoSave: false,
+        readAnytime: false,
         database: db,
         memoryPlatform: memory,
       ).app;
@@ -1019,7 +1427,7 @@ void main() {
       final memory = _RecoveryMemory();
       final app = _Fixture(
         _CardKind.tu,
-        autoSave: false,
+        readAnytime: false,
         database: db,
         memoryPlatform: memory,
       ).app;
@@ -1083,7 +1491,11 @@ void main() {
     ArchiveConflictPolicy.ask,
   ]) {
     testWidgets('恢复现场保存遵循名称与冲突设置 ${policy.name}', (tester) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       final app = fixture.app;
       await _read(tester, '开始读取');
       final item = app.pendingCardSave!;
@@ -1139,7 +1551,7 @@ void main() {
         app.recoveredCapture!.toJson(),
       );
       // Changing the preference cannot relabel a manual save as automatic.
-      await app.setAutoSaveEnabled(true);
+      await app.setReadAnytimeEnabled(true);
       await _settleIo(tester);
       expect(
         find.text(policy == ArchiveConflictPolicy.skip ? '已跳过' : '已保存'),
@@ -1160,8 +1572,8 @@ void main() {
       final app = fixture.app;
       final previous = _Reader._transaction.toList()..[9] = 0x02;
       fixture.native.transactions = [previous];
-      await _read(tester, '开始读取');
-      await app.setAutoSaveEnabled(false);
+      await _read(tester, '开始读取', saveNew: true);
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
       final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
       final latest = previous.toList()
@@ -1171,7 +1583,7 @@ void main() {
       fixture.native.transactions = [latest];
       fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
       await _read(tester, '再次读取');
-      final item = app.pendingCardSave!;
+      final item = app.completedCardCapture!;
       app.archive.clearSession();
       app.recoveredCapture = RecoveryCapture(
         readAt: item.readAt!,
@@ -1201,7 +1613,7 @@ void main() {
       app.recoveredCapture = RecoveryCapture.fromJson(
         app.recoveredCapture!.toJson(),
       );
-      await app.setAutoSaveEnabled(true);
+      await app.setReadAnytimeEnabled(true);
       await _settleIo(tester);
       final controller = _liveAdapter(tester).controller;
       List<String> credits(List<GalleryRecord> rows) => [
@@ -1236,7 +1648,11 @@ void main() {
   }
 
   testWidgets('旧现场核实本次读取的批次，放弃的现场不重新显示保存', (tester) async {
-    final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      readAnytime: false,
+    );
     final app = fixture.app;
     await _read(tester, '开始读取');
     final item = app.pendingCardSave!;
@@ -1250,7 +1666,7 @@ void main() {
     final legacy = original.toJson();
     await tester.runAsync(() => app.acceptPendingSave(item.pendingSaveId));
     app.recoveredCapture = RecoveryCapture.fromJson(legacy);
-    await app.setAutoSaveEnabled(true);
+    await app.setReadAnytimeEnabled(true);
     await pumpUntilGalleryReady(
       tester,
       () => find.text('已保存').evaluate().isNotEmpty,
@@ -1264,7 +1680,7 @@ void main() {
       ...legacy,
       'pending': {...pending, 'id': 'another-attempt'},
     });
-    await app.setAutoSaveEnabled(false);
+    await app.setReadAnytimeEnabled(false);
     await _settleIo(tester);
     expect(find.text('未保存'), findsOneWidget);
     expect(find.text('保存卡片'), findsNothing);
@@ -1276,7 +1692,7 @@ void main() {
     app.recoveredCapture = RecoveryCapture.fromJson(
       app.recoveredCapture!.toJson(),
     );
-    await app.setAutoSaveEnabled(true);
+    await app.setReadAnytimeEnabled(true);
     await _settleIo(tester);
     expect(find.text('已放弃'), findsOneWidget);
     expect(find.text('保存卡片'), findsNothing);
@@ -1290,7 +1706,7 @@ void main() {
       final app = _Fixture(
         _CardKind.tu,
         memoryPlatform: memory,
-        autoSave: false,
+        readAnytime: false,
       ).app;
       addTearDown(app.dispose);
       return app;
@@ -1342,7 +1758,7 @@ void main() {
         summary: {'idm': _idm, 'productType': ?product, 'cardType': ?type},
         frames: const [],
       );
-      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await fixture.app.setReadAnytimeEnabled(!fixture.app.readAnytimeEnabled);
       await _settleIo(tester);
       expect(
         _liveAdapter(tester).controller.current.applications,
@@ -1376,7 +1792,7 @@ void main() {
         },
         frames: const [],
       );
-      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await fixture.app.setReadAnytimeEnabled(!fixture.app.readAnytimeEnabled);
       await _settleIo(tester);
       expect(_liveAdapter(tester).controller.current.valid, expected);
     }
@@ -1393,7 +1809,7 @@ void main() {
         extensions: {'cardExpiryDate': '2029-12-31'},
       ).encode(),
     );
-    await fixture.app.setAutoSaveEnabled(false);
+    await fixture.app.setReadAnytimeEnabled(false);
     await _settleIo(tester);
     expect(_liveAdapter(tester).controller.current.valid, '2029-12-31');
     await _unmount(tester);
@@ -1442,7 +1858,7 @@ void main() {
       },
     );
     await _showGallery(tester, _CardKind.tu, reader: reader);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     expect(find.text('65.50'), findsWidgets);
     final controller = _liveAdapter(tester).controller;
     final row = controller.ledger(controller.current).single;
@@ -1463,7 +1879,7 @@ void main() {
           replayApdu: qingdaoMetroReplay(withExitClock: withExitClock),
         ),
       );
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       expect(
         fixture.app.applications
             .where((app) => app.confirmed)
@@ -1772,7 +2188,7 @@ void main() {
       },
     );
     final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     expect(
       fixture.app.applications
           .where((app) => app.confirmed)
@@ -1816,7 +2232,7 @@ void main() {
         _CardKind.tu,
         reader: _ShanghaiWalletReader(),
       );
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _navigate(tester, 'trips');
       final controller = _liveAdapter(tester).controller;
       void checkRecords(List<GalleryRecord> rows) {
@@ -1864,7 +2280,7 @@ void main() {
         frames: const [],
         snapshotJson: saved.sessionDataJson,
       );
-      await fixture.app.setAutoSaveEnabled(false);
+      await fixture.app.setReadAnytimeEnabled(false);
       await _settleIo(tester);
       expect(identical(controller.trips, liveRecords), isFalse);
       checkRecords(controller.trips);
@@ -1879,7 +2295,7 @@ void main() {
       final app = fixture.app;
       final previous = _Reader._transaction.toList()..[9] = 0x02;
       fixture.native.transactions = [previous];
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _settleIo(tester);
       final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
@@ -1934,7 +2350,7 @@ void main() {
       transaction(2, 0x02, 2),
       transaction(1, 0x06, 1),
     ];
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'trips');
     expect(find.text('充值'), findsOneWidget);
     final credit = find.text('+¥ 10.00');
@@ -1990,7 +2406,7 @@ void main() {
         ..[6] = 0x49
         ..[7] = 0xE0,
     ];
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'trips');
     final records = _liveAdapter(tester).controller.trips;
     expect(records, hasLength(2));
@@ -2012,7 +2428,7 @@ void main() {
         ..cuPublic = (_Reader._cuPublic.toList()
           ..setRange(24, 28, [0x20, year, 0x02, 0x29]));
       final fixture = await _showGallery(tester, _CardKind.cu, reader: reader);
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       expect(fixture.app.parsedCard?.parserId, CardParserIds.cityUnion);
       expect(
         fixture.app.parsedCard?.info.expireDate,
@@ -2034,7 +2450,7 @@ void main() {
     fixture.native.cuRecharge = _Reader._transaction.toList()
       ..[9] = 0x02
       ..[20] = 0xFF;
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'trips');
     final record = _liveAdapter(tester).controller.trips
         .singleWhere((row) => row['kind'] == 'recharge');
@@ -2053,7 +2469,7 @@ void main() {
         _CardKind.tu,
         reader: _ShanghaiWalletReader(),
       );
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       final current = _liveAdapter(tester).controller.current;
       final numbers = current.applicationNumbers;
       expect(numbers.keys.take(2), ['TU', 'CU']);
@@ -2297,9 +2713,13 @@ void main() {
   });
 
   testWidgets(
-    'probing an imported TU card combines both ledgers before and after saving',
+    'probing an imported TU card updates that archive and combines both ledgers',
     (tester) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       final repository = fixture.app.cardRepository;
       final imported = _tuReaderArchive();
       final id = imported.card.id;
@@ -2330,14 +2750,8 @@ void main() {
       await _settleIo(tester);
       expect(controller.ledger(controller.selectedCard), controller.trips);
 
-      final pending = fixture.app.pendingCardSave!;
-      expect(
-        await tester.runAsync(
-          () => fixture.app.acceptPendingSave(pending.pendingSaveId),
-        ),
-        isTrue,
-      );
-      await _settleIo(tester);
+      expect(fixture.app.pendingCardSave, isNull);
+      expect(fixture.app.archive.readDecision, ArchiveSaveResult.updated);
       final documents = (await tester.runAsync(repository.exportDocuments))!;
       final combined = documents.single;
       expect(combined.card.id, id);
@@ -2368,7 +2782,7 @@ void main() {
       final imported = _tuReaderArchive(otherIssuer: true);
       await tester.runAsync(() => repository.importDocuments([imported]));
       await _settleIo(tester);
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _settleIo(tester);
 
       final controller = _liveAdapter(tester).controller;
@@ -2411,7 +2825,7 @@ void main() {
     (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final repository = fixture.app.cardRepository;
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _settleIo(tester);
       final saved = (await tester.runAsync(repository.getAllCards))!.single;
       final imported = _tuReaderArchive();
@@ -2463,7 +2877,11 @@ void main() {
   testWidgets(
     'TU-Reader balance, numbers and protocol logos appear on archive surfaces',
     (tester) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       const id = 'imported-tu-reader';
       const tuAid = 'A000000632010105';
       const cuAid = 'A00000000386980701';
@@ -2674,7 +3092,7 @@ void main() {
       },
       frames: const [],
     );
-    await fixture.app.setAutoSaveEnabled(false);
+    await fixture.app.setReadAnytimeEnabled(false);
     await _settleIo(tester);
     expect(
       find.text('3104 8703 0000 0000 01\nLNP 1234 5678 90'),
@@ -2687,7 +3105,7 @@ void main() {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final store = fixture.preferences.faceStore as _MemoryFaceStore;
     store.failReads = true;
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     final repo = fixture.app.cardRepository;
     final saved = (await tester.runAsync(repo.getAllCards))!.single;
     final png = (await tester.runAsync(
@@ -2731,7 +3149,7 @@ void main() {
 
   testWidgets('已确认的卡面预设在重开档案后恢复', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = _liveAdapter(tester).controller;
     await tester.tap(find.text('更换卡面'));
@@ -2822,7 +3240,7 @@ void main() {
       ),
     );
     addTearDown(db.close);
-    final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
+    final fixture = _Fixture(_CardKind.tu, readAnytime: false, database: db);
     final app = fixture.app;
     addTearDown(app.dispose);
     await tester.runAsync(app.init);
@@ -2831,15 +3249,11 @@ void main() {
     await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
     await tester.pumpAndSettle();
     await _read(tester, '开始读取');
-    await tester.tap(find.text('保存卡片'));
-    await _settleIo(tester);
     gate.armed = true;
-    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await tester.tap(find.text('保存到卡包'));
     await gate.entered.future;
     final navigation = _liveAdapter(tester).controller;
     try {
-      await tester.tap(find.widgetWithText(TextButton, '取消'));
-      await tester.pumpAndSettle();
       await _navigate(tester, 'trips');
       await tester.tap(find.byKey(const ValueKey('filter-mode')));
       await tester.pumpAndSettle();
@@ -2910,7 +3324,7 @@ void main() {
 
   testWidgets('交通联合卡归档后重新打开详情保留完整有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     expect(fixture.app.parsedCard?.info.expireDate, DateTime(2029, 12, 31));
     final repository = fixture.app.cardRepository;
     final saved = (await tester.runAsync(repository.getAllCards))!.single;
@@ -2986,7 +3400,7 @@ void main() {
     return GlobalKey();
   }
 
-  testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和遮罩', (tester) async {
+  testWidgets('冷启动在首页预渲染卡包图片，首个列表帧直接复用裁切和字色', (tester) async {
     _size(tester);
     final boundary = await prepareCapture(tester);
     final preview = Completer<void>();
@@ -3036,10 +3450,13 @@ void main() {
       '首个卡包列表帧',
     );
     expectPaintedImage(tester, row, image);
-    final scrim = find.byKey(const ValueKey('face-image-scrim'));
-    final initial = tester.widget<ColoredBox>(scrim).color;
+    final source = find.byKey(const ValueKey('face-source-image'));
+    Rect cropRect() => tester.getRect(source).shift(-tester.getTopLeft(row));
+    final initial = cropRect();
     await tester.pumpAndSettle();
-    expect(tester.widget<ColoredBox>(scrim).color, initial);
+    expect(cropRect().left, closeTo(initial.left, .01));
+    expect(cropRect().top, closeTo(initial.top, .01));
+    expect(cropRect().size, initial.size);
     expect(debugFaceAnalysisCounts, warmed);
     preview.complete();
     await pumpUntilGalleryReady(
@@ -3176,10 +3593,6 @@ void main() {
       of: row,
       matching: find.image(MemoryImage(bytes)),
     );
-    final scrim = find.descendant(
-      of: row,
-      matching: find.byKey(const ValueKey('face-image-scrim')),
-    );
     await pumpUntilGalleryReady(
       tester,
       () =>
@@ -3188,7 +3601,7 @@ void main() {
       '卡包应从已保存的卡面解析列表裁切',
     );
     await tester.pumpAndSettle();
-    final wash = tester.widget<ColoredBox>(scrim).color;
+    final provider = tester.widget<Image>(image).image;
     final width = tester.getSize(row).width;
     void expectFace() {
       expect(image, findsOneWidget);
@@ -3205,7 +3618,7 @@ void main() {
         tester.getTopLeft(image).dx - left,
         closeTo(-paintedWidth / 8, .01),
       );
-      expect(tester.widget<ColoredBox>(scrim).color, wash);
+      expect(tester.widget<Image>(image).image, provider);
       if (gate == null || gate.isCompleted) {
         expect(tester.widget<Text>(amount).data, '12.34');
       }
@@ -3241,13 +3654,13 @@ void main() {
     await _unmount(tester);
   }
 
-  testWidgets('卡包长按拖动已保存的图片卡面，原位放回全程保留裁切与遮罩', checkWalletDrag);
+  testWidgets('卡包长按拖动已保存的图片卡面，原位放回全程保留裁切与原图', checkWalletDrag);
   testWidgets(
-    '卡包长按拖动已保存的图片卡面，换位全程保留裁切与遮罩',
+    '卡包长按拖动已保存的图片卡面，换位全程保留裁切与原图',
     (tester) => checkWalletDrag(tester, reorder: true),
   );
   testWidgets(
-    '卡包长按拖动已保存的图片卡面，摘要迟到时保留裁切与遮罩',
+    '卡包长按拖动已保存的图片卡面，摘要迟到时保留裁切与原图',
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
@@ -3278,7 +3691,7 @@ void main() {
     'saved card information omits captured frame JSON and raw actions',
     (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       await _navigate(tester, 'cards');
       await _settleIo(tester);
       final saved = (await tester.runAsync(
@@ -3310,7 +3723,7 @@ void main() {
     tester,
   ) async {
     await _showGallery(tester, _CardKind.tu);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'expert');
     await tester.tap(find.text('交通数据解析'));
     await tester.pumpAndSettle();
@@ -3372,7 +3785,7 @@ void main() {
   ) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     fixture.native.historicalBytes = '4D 54 00 8C 00 30 86 65 12 34 56 78';
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'expert');
 
     expect(find.text('机构信息'), findsOneWidget);
@@ -3394,7 +3807,7 @@ void main() {
   testWidgets('expert read time uses the device-local instant', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     fixture.native.readAt = DateTime.utc(2026, 11, 21, 2, 42);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _navigate(tester, 'expert');
 
     final local = fixture.native.readAt.toLocal();
@@ -3420,7 +3833,7 @@ void main() {
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       shenzhen: true,
     );
     await _read(tester, '开始读取');
@@ -3449,7 +3862,7 @@ void main() {
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
-      autoSave: false,
+      readAnytime: false,
       shenzhen: true,
       tuWallet: false,
     );
@@ -3475,15 +3888,20 @@ void main() {
   testWidgets(
     '2.x manually saves, shows frozen history, renames and confirms delete',
     (tester) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       final app = fixture.app;
       await _read(tester, '开始读取');
       expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
-      await tester.tap(find.text('保存卡片'));
+      await tester.tap(find.text('保存到卡包'));
       await _settleIo(tester);
-      expect(find.byType(TextField), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '确认'));
-      await _settleIo(tester);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('重命名'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+      await tester.pumpAndSettle();
       expect(app.pendingCardSave, isNull);
       final card = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
@@ -3809,7 +4227,11 @@ void main() {
   });
 
   testWidgets('首页读卡完成后，查询到空档案时复用刚整理好的交易', (tester) async {
-    final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      readAnytime: false,
+    );
     final controller = _liveAdapter(tester).controller;
     final ledgers = <List<GalleryRecord>>{};
     void observe() {
@@ -3855,7 +4277,7 @@ void main() {
       tester,
       _CardKind.tu,
       reader: reader,
-      autoSave: false,
+      readAnytime: false,
     );
     final app = fixture.app;
     final controller = _liveAdapter(tester).controller;
@@ -3884,7 +4306,7 @@ void main() {
   });
 
   testWidgets(
-    'NFC off after close preserves the successful read and its pending auto-save',
+    'NFC off after close preserves the new card for explicit saving',
     (tester) async {
       final states = StreamController<NfcAdapterState>.broadcast(sync: true);
       addTearDown(states.close);
@@ -3909,18 +4331,10 @@ void main() {
       await _read(tester, '开始读取');
       app.removeListener(switchOffDuringSave);
       expect(switchedOff, isTrue);
-      await pumpUntilGalleryReady(
-        tester,
-        () => find.text('已自动保存').evaluate().isNotEmpty,
-        '关闭 NFC 后归档仍应完成并更新首页',
-      );
       expect(find.textContaining('请先打开系统 NFC'), findsOneWidget);
       expect(find.text('1,000'), findsOneWidget);
-      expect(find.text('已自动保存'), findsOneWidget);
-      expect(
-        await tester.runAsync(app.cardRepository.getAllCards),
-        hasLength(1),
-      );
+      expect(find.text('保存到卡包'), findsOneWidget);
+      expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
 
       states.add(NfcAdapterState.enabled);
       await tester.pumpAndSettle();
@@ -3938,7 +4352,7 @@ void main() {
       final fixture = await _showGallery(
         tester,
         _CardKind.suica,
-        autoSave: false,
+        readAnytime: false,
         nfcAdapterStates: states.stream,
       );
       await _read(tester, '开始读取');
@@ -4002,7 +4416,7 @@ void main() {
     (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
       await tester.runAsync(
@@ -4034,19 +4448,15 @@ void main() {
       fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
       await _read(tester, '再次读取');
       await _settleIo(tester);
-      await tester.tap(find.text('保存卡片'));
-      await _settleIo(tester);
       expect(find.byType(TextField), findsNothing);
-      expect(find.text('记录已存在'), findsOneWidget);
-      expect(find.text('每次询问'), findsNothing);
-      expect(find.text('跳过'), findsOneWidget);
-      expect(find.text('覆盖'), findsOneWidget);
+      expect(find.text('记录已存在'), findsNothing);
+      expect(find.text('更新'), findsOneWidget);
       expect(
         (await tester.runAsync(app.cardRepository.getAllCards))!.single,
         original,
       );
-      await tester.tap(find.text('跳过'));
-      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+      await _settleIo(tester);
       expect(app.pendingCardSave, isNull);
 
       await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
@@ -4167,7 +4577,7 @@ void main() {
   ) async {
     final fixture = await _showGallery(tester, _CardKind.suica);
     final app = fixture.app;
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     final card = (await tester.runAsync(app.cardRepository.getAllCards))!
         .single;
     await tester.pump(const Duration(seconds: 4));
@@ -4267,14 +4677,15 @@ void main() {
     expect(fixture.app.hasCompletedRead, isTrue);
     expect(find.text('50.00'), findsWidgets);
     expect(fixture.native.discoveries, 2);
-    expect(fixture.app.pendingCardSave, isNull);
+    expect(fixture.app.pendingCardSave, isNotNull);
+    expect(find.text('保存到卡包'), findsOneWidget);
     await _unmount(tester);
   });
 
   testWidgets('八达通每次在逐应用读取中直接取得港币余额', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.octopus);
     for (final label in ['开始读取', '再次读取']) {
-      await _read(tester, label);
+      await _read(tester, label, saveNew: true);
       expect(find.text('确认八达通卡号格式'), findsNothing);
       expect(fixture.app.currentOctopusResult?.balanceMinor, 5000);
       expect(find.text('50.00'), findsWidgets);
@@ -4426,7 +4837,7 @@ void main() {
         _CardKind.octopus,
         reader: _OctopusTunionReader()..balanceFen = 4205,
       );
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       expect(fixture.app.currentOctopusResult?.balanceMinor, 5000);
       expect(fixture.app.parsedCard?.info.balanceFen, 4205);
       await _navigate(tester, 'expert');
@@ -4443,7 +4854,7 @@ void main() {
 
     testWidgets('八达通开关即时切换港币余额，卡包使用同一份已保存的读数', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.octopus);
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       expect(find.text('50.00'), findsWidgets);
       final before = (await tester.runAsync(
         fixture.app.cardRepository.getAllCards,
@@ -4492,7 +4903,7 @@ void main() {
         _CardKind.octopus,
         database: database,
       );
-      await _read(tester, '开始读取');
+      await _read(tester, '开始读取', saveNew: true);
       final saved = (await tester.runAsync(
         source.app.cardRepository.getAllCards,
       ))!.single;
@@ -4529,19 +4940,23 @@ void main() {
     testWidgets('keep the read projection and publish once per tap', (
       tester,
     ) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       await _read(tester, '开始读取');
       await _settleIo(tester);
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
 
-      final autoSave = find.widgetWithText(SwitchListTile, '读取后自动保存');
+      final readAnytime = find.widgetWithText(SwitchListTile, '随时读取');
       await tester.scrollUntilVisible(
-        autoSave,
+        readAnytime,
         200,
         scrollable: galleryVerticalScroll(),
       );
-      await tester.ensureVisible(autoSave);
+      await tester.ensureVisible(readAnytime);
       await tester.pumpAndSettle();
       final overdraft = find.widgetWithText(SwitchListTile, '上海交通卡可透支余额');
       final logs = find.widgetWithText(SwitchListTile, '记录运行日志');
@@ -4562,10 +4977,10 @@ void main() {
       // Toggling a setting must publish the switch in the same frame while the
       // read projection stays untouched: trips, cards and ledgers are the
       // expensive objects that used to be rebuilt on every notification.
-      await tester.tap(autoSave);
+      await tester.tap(readAnytime);
       await tester.pump();
-      expect(controller.autoSave, isTrue);
-      expect(tester.widget<SwitchListTile>(autoSave).value, isTrue);
+      expect(controller.readAnytime, isTrue);
+      expect(tester.widget<SwitchListTile>(readAnytime).value, isTrue);
       expect(identical(controller.trips, trips), isTrue);
       expect(identical(controller.cards, cards), isTrue);
       expect(identical(controller.liveLedgers, ledgers), isTrue);
@@ -4576,9 +4991,9 @@ void main() {
         reason: 'one publish per tap, not one per listener',
       );
 
-      await tester.tap(autoSave);
+      await tester.tap(readAnytime);
       await tester.pump();
-      expect(controller.autoSave, isFalse);
+      expect(controller.readAnytime, isFalse);
       expect(liveNotifies, 2);
       expect(prefsNotifies, 0);
       expect(identical(controller.trips, trips), isTrue);
@@ -4586,10 +5001,10 @@ void main() {
 
       // Rapid reversals stay one publish per intent.
       for (final expected in [true, false, true, false]) {
-        await tester.tap(autoSave);
+        await tester.tap(readAnytime);
         await tester.pump();
-        expect(tester.widget<SwitchListTile>(autoSave).value, expected);
-        expect(controller.autoSave, expected);
+        expect(tester.widget<SwitchListTile>(readAnytime).value, expected);
+        expect(controller.readAnytime, expected);
       }
       expect(liveNotifies, 6);
       expect(prefsNotifies, 0);
@@ -4637,7 +5052,7 @@ void main() {
       tester,
     ) async {
       final store = _PendingSettingsStore({
-        SettingsKeys.autoSaveEnabled: 'true',
+        SettingsKeys.readAnytimeEnabled: 'true',
       });
       final fixture = await _showGallery(
         tester,
@@ -4649,28 +5064,28 @@ void main() {
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
 
-      final autoSave = find.widgetWithText(SwitchListTile, '读取后自动保存');
+      final readAnytime = find.widgetWithText(SwitchListTile, '随时读取');
       await tester.scrollUntilVisible(
-        autoSave,
+        readAnytime,
         200,
         scrollable: galleryVerticalScroll(),
       );
-      await tester.ensureVisible(autoSave);
+      await tester.ensureVisible(readAnytime);
       await tester.pumpAndSettle();
 
-      await tester.tap(autoSave);
+      await tester.tap(readAnytime);
       await tester.pump();
-      expect(tester.widget<SwitchListTile>(autoSave).value, isFalse);
-      expect(fixture.app.autoSaveEnabled, isFalse);
+      expect(tester.widget<SwitchListTile>(readAnytime).value, isFalse);
+      expect(fixture.app.readAnytimeEnabled, isFalse);
       expect(store.pendingWrites, 1);
       expect(
-        store.values[SettingsKeys.autoSaveEnabled],
+        store.values[SettingsKeys.readAnytimeEnabled],
         'true',
         reason: 'the UI must not wait for the queued disk write',
       );
       store.releaseAll();
       await tester.pumpAndSettle();
-      expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
+      expect(store.values[SettingsKeys.readAnytimeEnabled], 'false');
 
       final logs = find.widgetWithText(SwitchListTile, '记录运行日志');
       await tester.scrollUntilVisible(
@@ -4694,7 +5109,11 @@ void main() {
     testWidgets('recovery capture reprojects when the overdraft flag changes', (
       tester,
     ) async {
-      final fixture = await _showGallery(tester, _CardKind.tu, autoSave: false);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        readAnytime: false,
+      );
       await _read(tester, '开始读取');
       await _settleIo(tester);
       final pending = fixture.app.pendingCardSave;
@@ -4712,12 +5131,12 @@ void main() {
       );
       final live = _liveAdapter(tester);
       final controller = live.controller;
-      final autoSave = find.widgetWithText(SwitchListTile, '读取后自动保存');
-      await _openSettingsControl(tester, autoSave);
+      final readAnytime = find.widgetWithText(SwitchListTile, '随时读取');
+      await _openSettingsControl(tester, readAnytime);
       // The first tap after the capture is installed publishes the recovery
       // projection; the next one must still reproject because the overdraft
       // flag decides how those records are read.
-      await tester.tap(autoSave);
+      await tester.tap(readAnytime);
       await tester.pump();
       final projected = controller.trips;
       expect(projected, isNotEmpty);
@@ -5396,7 +5815,7 @@ void main() {
 
   testWidgets('卡包查询失败时详情和卡包均不展示上一次读取的档案', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = _liveAdapter(tester).controller;
     expect(controller.current.saved, isTrue);
@@ -5419,12 +5838,17 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('新卡自动保存与查询交错时，第一张成功卡片已是保存后的身份', (tester) async {
+  testWidgets('旧卡自动更新与查询交错时，第一张成功卡片已是保存后的身份', (tester) async {
     _size(tester);
     final repo = _HeldSavedRead(testDatabase());
     final app = _ObservedDetailApp(repo, channel: _Reader(_CardKind.tu));
     addTearDown(app.dispose);
     await tester.runAsync(app.init);
+    await tester.runAsync(() async {
+      await app.scanOnceForGallery();
+      await app.acceptPendingSave(app.pendingCardSave!.pendingSaveId);
+    });
+    app.scan.onStarted!();
     final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
     addTearDown(preferences.dispose);
     await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
@@ -5458,7 +5882,7 @@ void main() {
   });
 
   testWidgets('普通卡读卡成功首帧已解码品牌标识', (tester) async {
-    await _showGallery(tester, _CardKind.cu, autoSave: false);
+    await _showGallery(tester, _CardKind.cu, readAnytime: false);
     final controller = _liveAdapter(tester).controller;
     const logo = AssetImage('assets/gallery/city-union-logo.png');
     final key = (await tester.runAsync(
@@ -5488,7 +5912,7 @@ void main() {
     final boundary = await prepareCapture(tester);
     final db = testDatabase();
     final seed = await _showGallery(tester, _CardKind.tu, database: db);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     final saved = (await tester.runAsync(seed.app.cardRepository.getAllCards))!
         .single;
     await _unmount(tester);
@@ -5504,7 +5928,7 @@ void main() {
       _CardKind.tu,
       database: db,
       faceStore: store,
-      autoSave: false,
+      readAnytime: false,
       captureBoundary: boundary,
     );
     final controller = _liveAdapter(tester).controller;
@@ -5553,18 +5977,17 @@ void main() {
     );
     await tester.pump();
     expect(successes, everyElement(isTrue));
-    expect(controller.current.saved, isFalse);
+    expect(controller.current.saved, isTrue);
+    expect(controller.current.id, saved.id);
     expect(controller.current.detailCrop, face.detail);
     final result = find.byKey(ValueKey('card-face-${controller.current.id}'));
     expectPaintedImage(tester, result, image);
     final title = find.byKey(ValueKey('face-title-${controller.current.id}'));
     final firstColor = tester.widget<Text>(title).style!.color;
-    final scrim = find.byKey(const ValueKey('face-image-scrim'));
-    final firstScrim = tester.widget<ColoredBox>(scrim).color;
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('home-read-progress')), findsNothing);
     expect(tester.widget<Text>(title).style!.color, firstColor);
-    expect(tester.widget<ColoredBox>(scrim).color, firstScrim);
+    expectPaintedImage(tester, result, image);
     expect(store.reads.where((id) => id == saved.id), hasLength(1));
     if (boundary != null) {
       await captureGalleryFrame(
@@ -5585,7 +6008,7 @@ void main() {
       _CardKind.tu,
       captureBoundary: captureBoundary,
     );
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = _liveAdapter(tester).controller;
     final card = controller.current;
@@ -5615,7 +6038,7 @@ void main() {
       '已保存的卡面在首页完成解析',
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('face-image-scrim')), findsOneWidget);
+    expect(find.byKey(const ValueKey('face-source-image')), findsOneWidget);
     final foregroundBefore = tester.widget<Text>(titleFinder).style?.color;
     await tester.runAsync(
       () => fixture.preferences.saveFaceImage(controller.current),
@@ -5666,7 +6089,7 @@ void main() {
       expect(
         find.descendant(
           of: face,
-          matching: find.byKey(const ValueKey('face-image-scrim')),
+          matching: find.byKey(const ValueKey('face-source-image')),
         ),
         findsOneWidget,
       );
@@ -5758,7 +6181,7 @@ void main() {
 
   testWidgets('删除已保存卡片后再次读卡不沿用已删除卡面', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = _liveAdapter(tester).controller;
     final savedId = controller.current.id;
@@ -5777,7 +6200,7 @@ void main() {
     await tester.runAsync(
       () => fixture.preferences.saveFaceImage(controller.current),
     );
-    await tester.runAsync(() => fixture.app.setAutoSaveEnabled(false));
+    await tester.runAsync(() => fixture.app.setReadAnytimeEnabled(false));
     await tester.runAsync(() async {
       await fixture.app.cardRepository.deleteCard(savedId);
       await fixture.preferences.clearFaceImage(savedId);
@@ -5799,7 +6222,7 @@ void main() {
       _CardKind.tu,
       faceStore: _MemoryFaceStore()..readGate = blocked,
     );
-    await _read(tester, '开始读取');
+    await _read(tester, '开始读取', saveNew: true);
     await _settleIo(tester);
     final controller = _liveAdapter(tester).controller;
     expect(controller.readState, GalleryReadState.success);
@@ -5888,7 +6311,11 @@ Future<void> _unmount(WidgetTester tester) async {
   await tester.pump();
 }
 
-Future<void> _read(WidgetTester tester, String label) async {
+Future<void> _read(
+  WidgetTester tester,
+  String label, {
+  bool saveNew = false,
+}) async {
   final controller = _liveAdapter(tester).controller;
   await tester.tap(find.widgetWithText(TextButton, label));
   await pumpUntilGalleryReady(
@@ -5897,6 +6324,17 @@ Future<void> _read(WidgetTester tester, String label) async {
     '读取与行程整理应完成',
   );
   await tester.pumpAndSettle();
+  if (saveNew && find.text('保存到卡包').evaluate().isNotEmpty) {
+    await tester.tap(find.text('保存到卡包'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.current.saved,
+      '保存新卡并接收档案',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+    await tester.pumpAndSettle();
+  }
 }
 
 Future<void> _navigate(WidgetTester tester, String page) async {
@@ -5944,7 +6382,7 @@ Future<(AppDependencies, _BlockedCardInsert)> _openRecoveredCardNameForm(
     ),
   );
   addTearDown(db.close);
-  final fixture = _Fixture(_CardKind.tu, autoSave: false, database: db);
+  final fixture = _Fixture(_CardKind.tu, readAnytime: false, database: db);
   final app = fixture.app;
   addTearDown(app.dispose);
   await tester.runAsync(app.init);
@@ -5973,7 +6411,7 @@ Future<(AppDependencies, _BlockedCardInsert)> _openRecoveredCardNameForm(
 Future<_Fixture> _showGallery(
   WidgetTester tester,
   _CardKind kind, {
-  bool autoSave = true,
+  bool readAnytime = true,
   DateTime Function() now = DateTime.now,
   _Reader? reader,
   bool shenzhen = false,
@@ -5990,7 +6428,7 @@ Future<_Fixture> _showGallery(
   final fixture = _Fixture(
     kind,
     reader: reader,
-    autoSave: autoSave,
+    readAnytime: readAnytime,
     shenzhen: shenzhen,
     tuWallet: tuWallet,
     settingsStore: settingsStore,
@@ -6000,7 +6438,7 @@ Future<_Fixture> _showGallery(
   );
   addTearDown(fixture.app.dispose);
   await tester.runAsync(fixture.app.init);
-  expect(fixture.app.autoSaveEnabled, autoSave);
+  expect(fixture.app.readAnytimeEnabled, readAnytime);
   final preferences = GalleryPreferences(
     faceStore: faceStore ?? _MemoryFaceStore(),
   );
@@ -6078,7 +6516,7 @@ const _idm = '0102030405060708';
 class _Fixture {
   _Fixture(
     _CardKind kind, {
-    bool autoSave = true,
+    bool readAnytime = true,
     _Reader? reader,
     bool shenzhen = false,
     bool tuWallet = true,
@@ -6104,7 +6542,9 @@ class _Fixture {
       archiveDocumentStore: documents,
       settingsStore:
           settingsStore ??
-          MemorySettingsStore({SettingsKeys.autoSaveEnabled: '$autoSave'}),
+          MemorySettingsStore({
+            SettingsKeys.readAnytimeEnabled: '$readAnytime',
+          }),
     );
   }
 
@@ -6402,6 +6842,66 @@ class _Reader implements NfcChannel, FelicaChannel {
     0x30,
     0,
   ];
+}
+
+class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
+  _ForegroundReader() : super(_CardKind.tu);
+  Completer<NfcScanResult>? waiting;
+  String? current;
+  final commands = <List<int>>[];
+  Completer<void>? block;
+  bool interrupt = false;
+  bool get armed => waiting != null;
+
+  @override
+  Future<NfcScanResult> waitForTag(String sessionId) {
+    expectSync(waiting, isNull);
+    current = sessionId;
+    waiting = Completer<NfcScanResult>();
+    return waiting!.future;
+  }
+
+  bool tap({bool unsupported = false}) {
+    final pending = waiting;
+    if (pending == null) return false;
+    waiting = null;
+    pending.complete(
+      NfcScanResult(
+        sessionId: current,
+        uid: tag.uid,
+        technologies: tag.technologies,
+        isoDepConnected: !unsupported,
+        timestamp: readAt,
+      ),
+    );
+    return true;
+  }
+
+  @override
+  Future<NfcScanResult?> scanSession(String sessionId) =>
+      throw StateError('重复寻卡');
+
+  @override
+  Future<List<int>> exchangeSession(String sessionId, List<int> apdu) async {
+    expectSync(sessionId, current);
+    commands.add(apdu);
+    if (interrupt) {
+      throw PlatformException(
+        code: 'TRANSCEIVE_FAILED',
+        message: 'Tag was lost',
+      );
+    }
+    await block?.future;
+    return transceive(apdu);
+  }
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    expectSync(sessionId, current);
+    waiting?.completeError(PlatformException(code: 'NFC_STOPPED'));
+    waiting = null;
+    await stopScan();
+  }
 }
 
 class _GatedProgressReader extends _Reader {

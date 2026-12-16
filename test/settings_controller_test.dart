@@ -28,7 +28,7 @@ class _BlockingSettingsStore implements SettingsStore {
 
 class _DelayedPolicyRead extends MemorySettingsStore {
   _DelayedPolicyRead(String policy)
-      : super({SettingsKeys.archiveConflictPolicy: policy});
+    : super({SettingsKeys.archiveConflictPolicy: policy});
 
   final entered = Completer<void>();
   final release = Completer<void>();
@@ -45,6 +45,24 @@ class _DelayedPolicyRead extends MemorySettingsStore {
 }
 
 void main() {
+  test('随时读取默认开启，独立于旧自动保存开关并跨启动保留', () async {
+    for (final legacy in [null, 'true', 'false']) {
+      final store = MemorySettingsStore({'auto_save_enabled': ?legacy});
+      final logger = AppLogger(store: MemoryLogStore());
+      final first = SettingsController(store, logger);
+      await first.initialize();
+      expect(first.readAnytimeEnabled, isTrue);
+      await first.setReadAnytimeEnabled(false);
+      first.dispose();
+      final next = SettingsController(store, logger);
+      await next.initialize();
+      expect(next.readAnytimeEnabled, isFalse);
+      expect(store.values['auto_save_enabled'], legacy);
+      next.dispose();
+      await logger.close();
+    }
+  });
+
   group('SettingsController 已存在记录策略', () {
     test('默认覆盖，并持久化跳过与每次询问', () async {
       final store = MemorySettingsStore();
@@ -71,7 +89,10 @@ void main() {
       expect(reloaded.archiveConflictPolicy, ArchiveConflictPolicy.ask);
     });
 
-    for (final selected in [ArchiveConflictPolicy.skip, ArchiveConflictPolicy.overwrite]) {
+    for (final selected in [
+      ArchiveConflictPolicy.skip,
+      ArchiveConflictPolicy.overwrite,
+    ]) {
       test('初始化时选择的策略优先于先前的磁盘读取 ${selected.name}', () async {
         final store = _DelayedPolicyRead('ask');
         final controller = SettingsController(
@@ -197,7 +218,7 @@ void main() {
     addTearDown(controller.dispose);
     await controller.initialize();
 
-    final blockingWrite = controller.setAutoSaveEnabled(true);
+    final blockingWrite = controller.setReadAnytimeEnabled(true);
     await store.firstWriteStarted.future;
     final notificationsBeforeToggle = () {
       var notifications = 0;
@@ -213,7 +234,7 @@ void main() {
 
     expect(controller.monetEnabled, isTrue);
     expect(notificationsBeforeToggle.read(), 2);
-    expect(store.writes, [(SettingsKeys.autoSaveEnabled, 'true')]);
+    expect(store.writes, [(SettingsKeys.readAnytimeEnabled, 'true')]);
 
     store.releaseFirstWrite.complete();
     await Future.wait([blockingWrite, oldIntent, latestIntent]);

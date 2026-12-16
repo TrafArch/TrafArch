@@ -16,8 +16,8 @@ abstract final class SettingsKeys {
   /// 「启用运行日志」开关（'true' / 'false'；缺省视为关闭）。
   static const loggingEnabled = 'logging_enabled';
 
-  /// 「读取后自动保存」开关（'true' / 'false'；缺省视为关闭）。
-  static const autoSaveEnabled = 'auto_save_enabled';
+  /// Android 前台非首页贴卡读取。旧的自动保存偏好与监听范围无关。
+  static const readAnytimeEnabled = 'read_anytime_enabled';
 
   /// 已存在卡片的保存策略（skip / overwrite / ask；缺省覆盖）。
   static const archiveConflictPolicy = 'archive_conflict_policy';

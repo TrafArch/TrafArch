@@ -123,8 +123,6 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get cardTextPrimary => text;
   Color get cardTextSecondary => muted;
   Color get cardDivider => roles.outlineSoft;
-  GalleryCardImageStyle get cardImageStyle =>
-      dark ? GalleryCardImageStyle.dark : GalleryCardImageStyle.light;
 
   Color get tone => roles.primaryContainer;
   Color get onTone => roles.onPrimaryContainer;
