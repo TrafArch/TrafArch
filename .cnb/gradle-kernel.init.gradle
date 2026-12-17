@@ -1,0 +1,96 @@
+import java.util.concurrent.TimeUnit
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+
+// One writer per checkout. Even a configuration failure must release the
+// child before Gradle's daemon can be used by another build.
+abstract class TrafArchKernel implements BuildService<BuildServiceParameters.None>, AutoCloseable {
+    private Process child
+    private long started
+
+    void start(File root, List<String> command) {
+        def builder = new ProcessBuilder(command).directory(root)
+        def allowed = [
+            'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TMP', 'TEMP', 'PUB_CACHE',
+            'FLUTTER_ROOT', 'FLUTTER_SUPPRESS_ANALYTICS', 'FLUTTER_ALREADY_LOCKED',
+            'ANDROID_HOME', 'JAVA_HOME', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
+            'PATHEXT', 'COMSPEC', 'WINDIR', 'PROCESSOR_ARCHITECTURE'
+        ]
+        builder.environment().keySet().removeIf { !allowed.contains(it.toUpperCase(Locale.ROOT)) }
+        // The official compiler reports diagnostics. Never echo defines, the
+        // environment, or messages from the speculative process.
+        builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
+        started = System.nanoTime()
+        child = builder.start()
+    }
+
+    void awaitKernel() {
+        long joined = System.nanoTime()
+        boolean finished = child.waitFor(90, TimeUnit.SECONDS)
+        if (!finished) close()
+        String outcome = !finished ? 'timeout' : child.exitValue() == 0 ? 'completed' : 'fallback'
+        Logging.getLogger(TrafArchKernel).quiet("[cnb-perf] Early Kernel ${outcome} " +
+                "lead=${(joined - started).intdiv(1000000)}ms wait=${(System.nanoTime() - joined).intdiv(1000000)}ms")
+    }
+
+    @Override
+    void close() {
+        if (!child?.isAlive()) return
+        def children = child.descendants().toList()
+        children.reverseEach { it.destroyForcibly() }
+        child.destroyForcibly()
+        if (!child.waitFor(10, TimeUnit.SECONDS) || children.any { it.isAlive() }) {
+            throw new GradleException('Cannot safely start Flutter while an early Kernel process is still active')
+        }
+    }
+}
+
+def options = gradle.startParameter
+if (gradle.parent != null || options.dryRun || System.getenv('TRAFARCH_EARLY_KERNEL') != '1' ||
+        System.getenv('APK_MODE') != 'all' || System.getenv('CNB_EVENT') != 'push' ||
+        !(options.taskNames in [['assembleRelease'], [':app:assembleRelease'], [':app:compileFlutterBuildRelease']])) return
+
+// Use the CLI's actual Gradle properties, including its encoded Dart defines.
+// This mirrors Flutter 3.47.6 BaseFlutterTaskHelper for our one release variant.
+// Different defines or a changed SDK give Flutter a different build directory.
+def props = options.projectProperties
+def root = options.currentDir.parentFile
+def target = props['target']
+def platforms = props['target-platform']
+def track = props['track-widget-creation']
+def defines = props['dart-defines']
+if (options.currentDir.name != 'android' || !System.getenv('FLUTTER_ROOT') ||
+        !(target in ['lib/main.dart', new File(root, 'lib/main.dart').absolutePath]) ||
+        platforms != 'android-arm,android-arm64,android-x64' || props['split-per-abi'] != 'true' ||
+        props['tree-shake-icons'] != 'true' || props['dart-obfuscation'] != 'false' ||
+        !(track in ['true', 'false']) || (defines && !(defines ==~ /[A-Za-z0-9+,=\/]+/)) ||
+        ['extra-front-end-options', 'extra-gen-snapshot-options', 'split-debug-info', 'deferred-components',
+         'frontend-server-starter-path', 'local-engine-repo', 'code-size-directory'].any { props.containsKey(it) }) return
+
+def flutter = new File(System.getenv('FLUTTER_ROOT'), File.separator == '/' ? 'bin/flutter' : 'bin/flutter.bat')
+def output = new File(root, 'build/app/intermediates/flutter/release')
+if (!flutter.isFile() || (!output.mkdirs() && !output.isDirectory())) return
+def args = [flutter.absolutePath, '--quiet', 'assemble', '--no-version-check', '--output', output.absolutePath,
+            "--performance-measurement-file=${new File(root, 'build/cnb-kernel-timings.json')}",
+            "-dTargetFile=${target}", '-dTargetPlatform=android', '-dBuildMode=release',
+            "-dTrackWidgetCreation=${track}", '-dTreeShakeIcons=true']
+if (defines) args.add("--DartDefines=${defines}")
+// AGP provides an empty flavor. Omitting it would change the Flutter cache key.
+args.addAll(['-dFlavor=', "-dAndroidArchs=${platforms.replace(',', ' ')}", '-dMinSdkVersion=26', 'kernel_snapshot_program'])
+
+def kernel = gradle.sharedServices.registerIfAbsent('trafArchKernel', TrafArchKernel) {}
+try {
+    kernel.get().start(root, args.collect { it.toString() })
+} catch (IOException ignored) {
+    logger.quiet('[cnb-perf] Early Kernel unavailable, continuing with Flutter')
+    return
+}
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.tasks.matching { it.name == 'compileFlutterBuildRelease' }.configureEach { task ->
+        task.usesService(kernel)
+        // Never bypass the original task or fabricate stamps. Flutter alone
+        // checks the dependencies and decides whether to reuse the result.
+        task.doFirst { kernel.get().awaitKernel() }
+    }
+}

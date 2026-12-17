@@ -109,6 +109,14 @@ Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，�
 
 Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。比较 Hooks 优化时要看 `compileFlutterBuildRelease` 的总耗时。预编译的原生库仍由依赖校验内容摘要，节点持久卷不保存项目的 `.dart_tool/hooks_runner`、签名材料或工作区。
 
+### 让 Dart Kernel 编译与 Gradle 初始化并行
+
+只有 `main.push` 的四包任务启用 `TRAFARCH_EARLY_KERNEL`。分配版本码后，[构建脚本](../.cnb/build_apk.py)先在本次工作区把 AppInfo 的版本名和构建号同步为已分配的值。[Gradle 初始化脚本](../.cnb/gradle-kernel.init.gradle)复用本次 Flutter 命令传入的目标和 Dart 编译参数，提前运行 `kernel_snapshot_program`。子进程只继承工具链所需的环境变量。Gradle 原有的版本同步、生成安装包后预留下一个构建号和四包核验仍然执行。
+
+正式 `compileFlutterBuildRelease` 会等提前编译退出，再由 Flutter 自行核对源码、依赖和编译参数，照常运行 Hooks 及三种架构的 AOT 编译。提前编译失败时由正式任务接手。等待超过 90 秒会终止提前编译，如果无法确认进程已经退出则停止构建，避免并发写入。Kernel 和计时文件只在本次工作区使用。
+
+日志中 `lead` 是提前启动到正式任务开始之间的时间，`wait` 是正式任务等候的时间。汇总中的“已复用”要求提前编译成功且正式任务确认跳过重复编译。实际收益以完整流水线耗时为准。升级 Flutter、变体或最低 Android 版本时应重新核对调用参数。如需关闭，在 [流水线配置](../.cnb.yml) 将 `TRAFARCH_EARLY_KERNEL` 改为 `"0"` 即可。
+
 ## 签名权限与发布排查
 
 签名步骤通过 [CNB 密钥仓库](https://docs.cnb.cool/zh/repo/secret.html) 的 `imports` 引用 `TrafArch/taKeystore` 下 `main/androidSigning.yml`。要允许自动发布，请核对该仓库对 `TrafArch/TrafArch` 的 **main 分支 push 事件**授权，同时保留原有 `web_trigger_apk` 授权。无需把签名值填进本仓库或 GitHub Actions。
