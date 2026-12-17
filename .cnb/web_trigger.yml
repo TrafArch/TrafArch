@@ -12,47 +12,6 @@ branch:
         event: web_trigger_apk
         env:
           APK_MODE: universal
-      - name: 构建并核验四个 APK
-        description: 使用一个版本码生成四个签名包和校验清单，仅上传到提交附件
-        groupName: Android 安装包
-        event: web_trigger_apk
-        env:
-          APK_MODE: all
-        inputs:
-          TRAFARCH_GRADLE_WORKERS:
-            name: Gradle 最大并行工作数
-            type: select
-            default: "32"
-            options:
-              - { name: "16", value: "16" }
-              - { name: "32", value: "32" }
-              - { name: "48", value: "48" }
-              - { name: "64", value: "64" }
-          TRAFARCH_GRADLE_HEAP_GB:
-            name: Gradle 最大堆内存（GiB）
-            type: select
-            default: "12"
-            options:
-              - { name: "8", value: "8" }
-              - { name: "12", value: "12" }
-              - { name: "16", value: "16" }
-          TRAFARCH_R8_THREADS:
-            name: R8 线程池大小
-            type: select
-            default: "auto"
-            options:
-              - { name: "AGP 自动", value: "auto" }
-              - { name: "24", value: "24" }
-              - { name: "32", value: "32" }
-              - { name: "40", value: "40" }
-              - { name: "48", value: "48" }
-          TRAFARCH_KOTLIN_STRATEGY:
-            name: Kotlin 编译方式
-            type: select
-            default: "in-process"
-            options:
-              - { name: "Gradle 进程内", value: "in-process" }
-              - { name: "独立 Kotlin Daemon", value: "daemon" }
   - reg: '^main$'
     buttons:
       - name: 更新 transit 知识库

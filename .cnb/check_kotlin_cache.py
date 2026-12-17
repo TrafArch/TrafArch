@@ -46,7 +46,7 @@ def compile_app(dest: Path) -> str:
     result = subprocess.run(
         [str(WRAPPER), "--offline", "--console=plain", "--build-cache",
          "--no-configuration-cache", "-PunsignedApk=true", "-Pkotlin.incremental=true",
-         "-Pkotlin.compiler.execution.strategy=in-process", "-Psplit-per-abi=true",
+         "-Pkotlin.compiler.execution.strategy=daemon", "-Psplit-per-abi=true",
          "-PtrafarchUniversalWithSplits=true", "-Ptarget-platform=android-arm,android-arm64,android-x64",
          "--init-script", str(ROOT / ".cnb/gradle-build.init.gradle"),
          "-x", ":app:copyFlutterAssetsRelease", ":app:compileReleaseJavaWithJavac"],

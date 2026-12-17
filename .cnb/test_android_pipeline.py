@@ -38,12 +38,12 @@ class AndroidPipelineTest(unittest.TestCase):
         config = yaml.safe_load((ROOT / ".cnb.yml").read_text("utf-8"))
         cls.manual = config["**"]["web_trigger_apk"][0]
         cls.release = config["main"]["push"][0]
-        cls.buttons = yaml.safe_load((ROOT / ".cnb/web_trigger.yml").read_text("utf-8"))["branch"]
+        groups = yaml.safe_load((ROOT / ".cnb/web_trigger.yml").read_text("utf-8"))["branch"]
+        cls.apk_buttons = [b for group in groups for b in group["buttons"] if b["event"] == "web_trigger_apk"]
 
-    def test_four_apk_button_uses_release_build_without_publishing_a_release(self):
-        modes = {button["env"]["APK_MODE"] for group in self.buttons for button in group["buttons"]
-                 if button["event"] == "web_trigger_apk"}
-        self.assertEqual(modes, {"all", "split", "universal"})
+    def test_manual_buttons_only_offer_split_and_universal_as_commit_attachments(self):
+        self.assertCountEqual([b["env"]["APK_MODE"] for b in self.apk_buttons], ["split", "universal"])
+        self.assertFalse(any("inputs" in b for b in self.apk_buttons))
         self.assertEqual(self.release["env"]["APK_MODE"], "all")
         self.assertRegex(self.manual["docker"]["image"], r"^python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}$")
         self.assertRegex(self.release["docker"]["image"], r"^python:3\.12-bookworm@sha256:[0-9a-f]{64}$")
@@ -61,36 +61,26 @@ class AndroidPipelineTest(unittest.TestCase):
         })
         self.assertFalse(any(s.get("type") == "git:release" for s in self.manual["stages"]))
 
-    def test_four_apk_defaults_match_the_unattended_release(self):
-        button, = [b for group in self.buttons for b in group["buttons"] if b.get("env", {}).get("APK_MODE") == "all"]
-        inputs = button["inputs"]
-        for name, values in (("TRAFARCH_GRADLE_WORKERS", {"16", "32", "48", "64"}),
-                             ("TRAFARCH_GRADLE_HEAP_GB", {"8", "12", "16"}),
-                             ("TRAFARCH_R8_THREADS", {"auto", "24", "32", "40", "48"}),
-                             ("TRAFARCH_KOTLIN_STRATEGY", {"daemon", "in-process"})):
-            self.assertEqual({v["value"] for v in inputs[name]["options"]}, values)
-        root, result, _ = self.prepare()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        props = (root / "gradle/gradle.properties").read_text().splitlines()
-        self.assertIn("org.gradle.workers.max=" + inputs["TRAFARCH_GRADLE_WORKERS"]["default"], props)
-        self.assertIn("org.gradle.jvmargs=-Xmx" + inputs["TRAFARCH_GRADLE_HEAP_GB"]["default"] + "G",
-                      " ".join(props).split())
-        settings = dict(p.split("=", 1) for p in props)
-        self.assertEqual(settings.get("android.r8.threadPoolSize", "auto"), inputs["TRAFARCH_R8_THREADS"]["default"])
-        self.assertEqual(settings["kotlin.compiler.execution.strategy"], inputs["TRAFARCH_KOTLIN_STRATEGY"]["default"])
-
-    def test_experiments_are_independent_and_auto_keeps_the_agp_default(self):
-        for threads, strategy in [("24", "daemon"), ("32", "in-process"), ("48", "in-process"), ("auto", "daemon")]:
-            with self.subTest(threads=threads, strategy=strategy):
-                root, result, _ = self.prepare(TRAFARCH_R8_THREADS=threads, TRAFARCH_KOTLIN_STRATEGY=strategy)
+    def test_all_apk_paths_use_the_same_fixed_gradle_settings(self):
+        routes = [(self.manual, b["event"], b["env"]["APK_MODE"]) for b in self.apk_buttons]
+        routes.append((self.release, "push", self.release["env"]["APK_MODE"]))
+        for pipeline, event, mode in routes:
+            with self.subTest(event=event, mode=mode):
+                self.assertEqual(pipeline["runner"]["cpus"], 64)
+                root, result, _ = self.prepare(pipeline=pipeline, CNB_EVENT=event, APK_MODE=mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 props = dict(p.split("=", 1) for p in (root / "gradle/gradle.properties").read_text().splitlines())
-                self.assertEqual(props["kotlin.compiler.execution.strategy"], strategy)
-                if threads == "auto":
-                    self.assertNotIn("android.r8.threadPoolSize", props)
-                else:
-                    self.assertEqual(props["android.r8.threadPoolSize"], threads)
-                self.assertIn(f"r8={threads} kotlin={strategy}", result.stdout)
+                self.assertEqual(props["org.gradle.workers.max"], "64")
+                self.assertIn("-Xmx16G", props["org.gradle.jvmargs"].split())
+                self.assertEqual(props["android.r8.threadPoolSize"], "48")
+                self.assertEqual(props["kotlin.compiler.execution.strategy"], "daemon")
+                self.assertIn(f"mode={mode} workers=64 heap=16GiB r8=48 kotlin=daemon", result.stdout)
+
+    def test_removed_manual_four_apk_mode_stops_before_version_reservation(self):
+        root, result, calls = self.prepare(CNB_EVENT="web_trigger_apk", APK_MODE="all")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertFalse((root / "gradle/gradle.properties").exists())
 
     def test_image_key_and_isolated_non_overlapping_node_caches(self):
         groups = []
@@ -128,7 +118,7 @@ class AndroidPipelineTest(unittest.TestCase):
             groups.append(set(volumes.values()))
         self.assertTrue(groups[0].isdisjoint(groups[1]))
 
-    def prepare(self, *, warm=False, seed_lock="locked", hash_seed=False, **overrides):
+    def prepare(self, *, pipeline=None, warm=False, seed_lock="locked", hash_seed=False, **overrides):
         if sys.platform != "linux":
             self.skipTest("The CNB stage runs on Linux")
         tmp = tempfile.TemporaryDirectory()
@@ -174,18 +164,20 @@ case " $* " in
 esac
 """)
         flutter.chmod(0o755)
+        pipeline = pipeline or self.manual
         env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"], ANDROID_HOME=str(root / "sdk"),
-                   APK_MODE="all", GRADLE_USER_HOME=str(root / "gradle"), PUB_CACHE=str(root / "pub"),
+                   CNB_EVENT="web_trigger_apk", APK_MODE="split",
+                   GRADLE_USER_HOME=str(root / "gradle"), PUB_CACHE=str(root / "pub"),
                    TRAFARCH_PUB_SEED=str(root / "seed"), TRAFARCH_GRADLE_SEED=str(root / "seed/gradle"),
                    TRAFARCH_NODE_CACHE=str(root / "node"))
         env.update(overrides)
-        process = subprocess.run(["bash", "-ec", self.manual["stages"][2]["script"]],
+        process = subprocess.run(["bash", "-ec", pipeline["stages"][2]["script"]],
                                  cwd=root, env=env, text=True, capture_output=True)
         calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
         return root, process, calls
 
     def test_cold_node_can_restore_offline_and_only_overrides_cnb_gradle_settings(self):
-        root, result, calls = self.prepare(TRAFARCH_GRADLE_WORKERS="16", TRAFARCH_GRADLE_HEAP_GB="8")
+        root, result, calls = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 1)
         for flag in ("--offline", "--enforce-lockfile", "--no-precompile"):
@@ -195,8 +187,6 @@ esac
         for key in ("org.gradle.parallel", "org.gradle.caching", "kotlin.incremental"):
             self.assertEqual(props[key], "true")
         self.assertNotEqual(props.get("org.gradle.configuration-cache"), "true")
-        self.assertEqual(props["org.gradle.workers.max"], "16")
-        self.assertIn("-Xmx8G", props["org.gradle.jvmargs"].split())
         self.assertEqual((root / "pubspec.lock").read_text(), "locked")
         self.assertIn("[cnb-perf] Pub cache=image", result.stdout)
         self.assertIn("[cnb-perf] Pub offline hit", result.stdout)
@@ -299,12 +289,17 @@ touch "$GRADLE_USER_HOME"/caches/build-cache-1/private
         self.assertFalse(any(re.search("assemble|package|bundle|signing", arg, re.I) for arg in command))
         self.assertEqual((root / "pubspec.yaml").read_bytes(), (ROOT / "pubspec.yaml").read_bytes())
 
-    def test_unsupported_build_or_tuning_options_stop_before_dependency_resolution(self):
-        for option in ({"APK_MODE": "debug"}, {"TRAFARCH_GRADLE_WORKERS": "0"},
-                       {"TRAFARCH_GRADLE_HEAP_GB": "8\norg.gradle.caching=false"},
-                       {"TRAFARCH_KOTLIN_STRATEGY": "out-of-process"},
-                       {"TRAFARCH_R8_THREADS": "1\norg.gradle.caching=false"}):
-            with self.subTest(option=option):
-                _, result, calls = self.prepare(**option)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(calls, [])
+    def test_removed_tuning_inputs_cannot_change_the_build_or_inject_properties(self):
+        baseline, clean, _ = self.prepare()
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        root, result, _ = self.prepare(TRAFARCH_GRADLE_WORKERS="16", TRAFARCH_GRADLE_HEAP_GB="8",
+                                      TRAFARCH_KOTLIN_STRATEGY="in-process",
+                                      TRAFARCH_R8_THREADS="1\norg.gradle.caching=false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root / "gradle/gradle.properties").read_bytes(),
+                         (baseline / "gradle/gradle.properties").read_bytes())
+
+    def test_unsupported_build_mode_stops_before_dependency_resolution(self):
+        _, result, calls = self.prepare(APK_MODE="debug")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])

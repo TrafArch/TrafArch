@@ -2,16 +2,15 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 
-workers=${TRAFARCH_GRADLE_WORKERS:-32}
-heap=${TRAFARCH_GRADLE_HEAP_GB:-12}
-r8=${TRAFARCH_R8_THREADS:-auto}
-kotlin=${TRAFARCH_KOTLIN_STRATEGY:-in-process}
 case "${1:-}" in split|universal|all) ;; *) echo 'Invalid APK mode' >&2; exit 2 ;; esac
-case "$workers" in 16|32|48|64) ;; *) echo 'Invalid Gradle worker limit' >&2; exit 2 ;; esac
-case "$heap" in 8|12|16) ;; *) echo 'Invalid Gradle heap size' >&2; exit 2 ;; esac
-case "$r8" in auto|24|32|40|48) ;; *) echo 'Invalid R8 thread count' >&2; exit 2 ;; esac
-case "$kotlin" in daemon|in-process) ;; *) echo 'Invalid Kotlin compiler strategy' >&2; exit 2 ;; esac
+if [[ "${CNB_EVENT:-}" == web_trigger* && "$1" == all ]]; then
+  echo 'Manual APK builds support split or universal only' >&2
+  exit 2
+fi
 : "${GRADLE_USER_HOME:?}" "${PUB_CACHE:?}" "${TRAFARCH_PUB_SEED:?}" "${TRAFARCH_GRADLE_SEED:?}" "${TRAFARCH_NODE_CACHE:?}"
+
+# The split and universal buttons share these settings with main's four-APK release.
+readonly workers=64 heap=16 r8=48 kotlin=daemon
 
 # Only the CNB container gets these overrides. The home properties and init
 # scripts are outside the persisted directories, as are signing and app outputs.
@@ -24,10 +23,8 @@ org.gradle.workers.max=$workers
 org.gradle.jvmargs=-Xmx${heap}G -XX:MaxMetaspaceSize=4G -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError --enable-native-access=ALL-UNNAMED -Dfile.encoding=UTF-8
 kotlin.incremental=true
 kotlin.compiler.execution.strategy=$kotlin
+android.r8.threadPoolSize=$r8
 EOF
-if [[ "$r8" != auto ]]; then
-  printf 'android.r8.threadPoolSize=%s\n' "$r8" >> "$GRADLE_USER_HOME/gradle.properties"
-fi
 
 echo "[cnb-perf] mode=$1 workers=$workers heap=${heap}GiB r8=$r8 kotlin=$kotlin"
 # Only these directories are persisted. The links, properties, init scripts
