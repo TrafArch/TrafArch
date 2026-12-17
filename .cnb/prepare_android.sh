@@ -28,6 +28,7 @@ for cache in wrapper/dists caches/modules-2 caches/build-cache-1 caches/9.7.1/{g
     echo "[cnb-perf] populated=$cache"
   fi
 done
+export FLUTTER_SUPPRESS_ANALYTICS=true
 flutter --no-version-check --version
 "$ANDROID_HOME/build-tools/37.0.0/aapt" version
 

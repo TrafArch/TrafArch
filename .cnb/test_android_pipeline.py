@@ -101,6 +101,7 @@ class AndroidPipelineTest(unittest.TestCase):
         aapt.chmod(0o755)
         flutter = root / "flutter"
         flutter.write_text("""#!/bin/sh
+test "$FLUTTER_SUPPRESS_ANALYTICS" = true && test "$1" = --no-version-check || exit 4
 case " $* " in
     *" --version "*) exit 0 ;;
     *" pub get "*) ;;

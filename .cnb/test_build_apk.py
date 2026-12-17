@@ -72,7 +72,8 @@ class BuildOutputTest(unittest.TestCase):
 
     def simulate_flutter(self, command, *, check, env=None):
         self.assertTrue(check)
-        self.assertEqual(command[:2], ["flutter", "build"])
+        self.assertEqual(command[:4], ["flutter", "--no-version-check", "build", "apk"])
+        self.assertEqual(env["FLUTTER_SUPPRESS_ANALYTICS"], "true")
         self.assertIn("--release", command)
         self.assertIn("--no-pub", command)
         self.assertEqual(command[command.index("--target") + 1], "lib/main.dart")

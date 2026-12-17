@@ -113,8 +113,9 @@ def build(mode):
     flutter_output = Path("build/app/outputs/flutter-apk")
     for filename, _, _ in products:
         (flutter_output / filename).unlink(missing_ok=True)
-    command = ["flutter", "build", "apk", "--release", "--no-pub", "--target", "lib/main.dart",
-               "--target-platform", "android-arm,android-arm64,android-x64"]
+    # The SDK is pinned in the image. Avoid checking upstream again at build time.
+    command = ["flutter", "--no-version-check", "build", "apk", "--release", "--no-pub",
+               "--target", "lib/main.dart", "--target-platform", "android-arm,android-arm64,android-x64"]
     if mode in ("split", "all"):
         command.append("--split-per-abi")
     timings = Path("build/cnb-flutter-timings.json").resolve()
@@ -122,7 +123,8 @@ def build(mode):
     timings.unlink(missing_ok=True)
     command.append(f"--performance-measurement-file={timings}")
     # One Gradle invocation consumes one versionCode for every output in the release.
-    env = dict(os.environ, ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
+    env = dict(os.environ, FLUTTER_SUPPRESS_ANALYTICS="true",
+               ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
     started = time.monotonic()
     try:
         subprocess.run(command, check=True, env=env)

@@ -70,6 +70,8 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 
 [环境镜像](https://docs.cnb.cool/zh/build/grammar.html) 按 Dockerfile 和 `pubspec.lock` 变更重建，预热 Android 所需的 Flutter 工具和引擎，并保留一份锁定的 Pub 依赖。仅修改构建号可复用镜像。首次重建镜像与后续复用镜像的耗时应分别记录。
 
+准备和打包命令使用 `--no-version-check` 和 `FLUTTER_SUPPRESS_ANALYTICS=true`，跳过 Flutter 工具的新版本查询和用量上报。应用自身的版本码、Firebase 配置与用户隐私开关保持原样。
+
 [节点缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) 按事件分组，手动构建与自动发布分别积累。节点变化可能导致冷启动。缓存范围包括 Pub、Gradle 发行包、Maven 依赖、Gradle Build Cache，以及 Gradle 9.7.1 的脚本编译、生成的 Gradle JAR 和依赖转换目录。升级 Wrapper 时同步核对缓存目录。签名临时目录、整个工作区、`build/` 和用户级 Gradle 配置都不挂载缓存卷。
 
 准备脚本只在 CNB 容器内启用 Gradle 多项目并行和 Kotlin 增量编译。新工作区缺少上次的 Kotlin 编译状态时，仍需首次编译或从任务缓存恢复。保留本机 Windows 设置，继续关闭配置缓存，让每次打包都重新读取版本码。应用的 Release 签名检查、Google 服务配置处理和最终打包任务不从 Gradle 任务缓存恢复。
