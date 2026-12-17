@@ -82,25 +82,59 @@ def verify_apk(apk, build_tools, version, code, abis):
     run("zipalign", "-c", "-P", "16", "4", str(apk))
 
 
-def report_flutter_timings(path):
-    # The optional measurements file belongs to Flutter, never to the attachments.
-    summary = {}
+def sync_kernel_version(version, code):
+    # This ephemeral main checkout already holds the reservation. Mirror only
+    # Gradle's two substitutions so it sees identical Dart inputs later.
+    path = Path("lib/app/app_info.dart")
+    if not path.is_file() or path.is_symlink():
+        return False
+    original = updated = path.read_bytes()
+    for field, value in ((b"version", version), (b"buildNumber", str(code))):
+        prefix = b"static const String " + field + b" = '"
+        updated, matches = re.subn(prefix + b"[^'\r\n]*'", prefix + value.encode("ascii") + b"'", updated)
+        if matches != 1:
+            return False
+    if updated != original:
+        path.write_bytes(updated)
+    return True
+
+
+def flutter_targets(path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
-        print("[cnb-perf] Flutter target timings unavailable")
-        return summary
+        return []
     if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
-        return summary
-    for entry in data["targets"]:
-        if not isinstance(entry, dict) or entry.get("skipped"):
+        return []
+    return [t for t in data["targets"] if isinstance(t, dict)]
+
+
+def report_flutter_timings(path, early=None):
+    # Only the official Flutter invocation can confirm that it reused the kernel.
+    summary = {}
+    targets = flutter_targets(path)
+    if not targets:
+        print("[cnb-perf] Flutter target timings unavailable")
+    kernel = "kernel_snapshot_program"
+    for entry in targets:
+        if entry.get("skipped"):
             continue
         name, millis = entry.get("name"), entry.get("elapsedMilliseconds")
         if (isinstance(name, str) and re.fullmatch(r"[\w.:-]{1,120}", name, re.ASCII)
                 and type(millis) is int and millis >= 0):
             print(f"[cnb-perf] Flutter target {name} {millis}ms")
-            if name in ("build_hooks", "kernel_snapshot_program") and millis <= 7_200_000:
+            if name in ("build_hooks", kernel) and millis <= 7_200_000:
                 summary[name] = f"{millis / 1000:.1f}s"
+    if early and kernel not in summary and any(
+        t.get("name") == kernel and t.get("skipped") is True and t.get("succeeded") is True for t in targets
+    ):
+        for target in flutter_targets(early):
+            elapsed = target.get("elapsedMilliseconds")
+            if (target.get("name") == kernel and target.get("skipped") is False
+                    and target.get("succeeded") is True and type(elapsed) is int and 0 <= elapsed <= 7_200_000):
+                print(f"[cnb-perf] Flutter reused early kernel {elapsed}ms")
+                summary[kernel] = f"{elapsed / 1000:.1f}s 已复用"
+                break
     return summary
 
 
@@ -130,12 +164,18 @@ def build(mode):
     # One Gradle invocation consumes one versionCode for every output in the release.
     env = dict(os.environ, FLUTTER_SUPPRESS_ANALYTICS="true",
                ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
+    early = None
+    enabled = env.pop("TRAFARCH_EARLY_KERNEL", None) == "1"
+    if enabled and mode == "all" and env.get("CNB_EVENT") == "push" and sync_kernel_version(version, code):
+        early = timings.with_name("cnb-kernel-timings.json")
+        early.unlink(missing_ok=True)
+        env["TRAFARCH_EARLY_KERNEL"] = "1"
     started = time.monotonic()
     try:
         subprocess.run(command, check=True, env=env)
     finally:
         print(f"[cnb-perf] Flutter build including Gradle {(time.monotonic() - started):.3f}s")
-        summary = report_flutter_timings(timings)
+        summary = report_flutter_timings(timings, early)
     verifying = time.monotonic()
     if source_version() != (version, code + 1):
         raise ValueError("Gradle did not reserve the next build number")

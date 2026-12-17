@@ -160,6 +160,75 @@ class BuildOutputTest(unittest.TestCase):
         self.assertNotIn("private-", log)
         self.assertEqual(len(list(Path("build/cnb-apk").iterdir())), 5)
 
+    def test_early_kernel_uses_this_reservation_and_needs_both_flutter_measurements(self):
+        info = Path("lib/app/app_info.dart")
+        info.parent.mkdir(parents=True)
+        info.write_bytes(b"  static const String version = 'old';\r\n"
+                         b"  static const String buildNumber = '2310';\r\n// keep\r\n")
+        early = Path("build/cnb-kernel-timings.json")
+        early.write_text("stale")
+
+        def instrumented(command, *, check, env):
+            self.assertEqual(env["TRAFARCH_EARLY_KERNEL"], "1")
+            self.assertFalse(early.exists())
+            self.assertEqual(build_apk.source_version(), ("2.0.0-beta2", 2345))
+            self.assertEqual(info.read_bytes(), b"  static const String version = '2.0.0-beta2';\r\n"
+                             b"  static const String buildNumber = '2345';\r\n// keep\r\n")
+            early.write_text(json.dumps({"targets": [
+                {"name": "kernel_snapshot_program", "elapsedMilliseconds": 22516,
+                 "skipped": False, "succeeded": True, "extra": "private-data"},
+            ]}))
+            normal = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--performance-measurement-file="))
+            Path(normal).write_text(json.dumps({"targets": [
+                {"name": "kernel_snapshot_program", "elapsedMilliseconds": 370, "skipped": True, "succeeded": True},
+                {"name": "build_hooks", "elapsedMilliseconds": 9750},
+            ]}))
+            self.simulate_flutter(command, check=check, env=env)
+
+        with patch.dict(os.environ, CNB_EVENT="push", TRAFARCH_EARLY_KERNEL="1"):
+            log = self.run_build("all", flutter=instrumented)
+        self.assertIn("##[set-output flutter_timing=Hooks 9.8s / Kernel 22.5s 已复用]", log)
+        self.assertNotIn("private-data", log)
+        self.assertEqual(len(list(Path("build/cnb-apk").iterdir())), 5)
+
+    def test_kernel_metrics_never_claim_reuse_on_failure_recompile_or_missing_evidence(self):
+        early = Path("early.json")
+        normal = Path("normal.json")
+        kernel = {"name": "kernel_snapshot_program", "elapsedMilliseconds": 21200,
+                  "skipped": False, "succeeded": True}
+        reused = dict(kernel, skipped=True, elapsedMilliseconds=110)
+        for warm, actual, expected in (
+            (kernel, kernel, "21.2s"), (kernel, None, None), (None, reused, None),
+            (dict(kernel, succeeded=False), reused, None), (reused, reused, None),
+            (kernel, dict(reused, succeeded=False), None), (dict(kernel, elapsedMilliseconds="private"), reused, None),
+        ):
+            with self.subTest(warm=warm, actual=actual), patch("builtins.print"):
+                early.write_text(json.dumps({"targets": [warm]}) if warm else "{")
+                normal.write_text(json.dumps({"targets": [actual]}))
+                summary = build_apk.report_flutter_timings(normal, early)
+                self.assertEqual(summary.get("kernel_snapshot_program"), expected)
+
+    def test_no_speculative_compile_for_manual_disabled_or_unrecognized_app_info(self):
+        info = Path("lib/app/app_info.dart")
+        info.parent.mkdir(parents=True)
+        for mode, event, enabled, valid in (
+            ("split", "web_trigger_apk", "1", True), ("universal", "web_trigger_apk", "1", True),
+            ("all", "push", "0", True), ("all", "push", "1", False),
+        ):
+            with self.subTest(mode=mode, event=event, valid=valid):
+                info.write_text("static const String version = 'one';\n"
+                                + ("static const String buildNumber = '1';\n" if valid else ""))
+                before = info.read_bytes()
+                Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2345\n")
+
+                def ordinary(command, *, check, env):
+                    self.assertIsNone(env.get("TRAFARCH_EARLY_KERNEL"))
+                    self.assertEqual(info.read_bytes(), before)
+                    self.simulate_flutter(command, check=check, env=env)
+
+                with patch.dict(os.environ, CNB_EVENT=event, TRAFARCH_EARLY_KERNEL=enabled):
+                    self.run_build(mode, flutter=ordinary)
+
     def test_unavailable_hooks_do_not_turn_into_a_false_cache_hit(self):
         log = self.run_build("all")
         self.assertIn("##[set-output flutter_timing=Hooks n/a / Kernel n/a]", log)

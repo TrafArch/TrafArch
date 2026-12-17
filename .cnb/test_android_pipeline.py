@@ -82,6 +82,22 @@ class AndroidPipelineTest(unittest.TestCase):
                 self.assertEqual(props["kotlin.compiler.execution.strategy"], "daemon")
                 self.assertIn(f"mode={mode} workers=64 heap=16GiB r8=48 kotlin=daemon", result.stdout)
 
+    def test_only_the_main_push_installs_the_optional_kernel_init_script(self):
+        flag = "TRAFARCH_EARLY_KERNEL"
+        self.assertNotIn(flag, self.manual["env"])
+        self.assertEqual(self.release["env"][flag], "1")
+        for event, mode, enabled, installed in (
+            ("push", "all", "1", True), ("push", "all", "0", False),
+            ("web_trigger_apk", "split", "1", False), ("web_trigger_apk", "universal", "1", False),
+        ):
+            with self.subTest(event=event, mode=mode, enabled=enabled):
+                root, result, _ = self.prepare(CNB_EVENT=event, APK_MODE=mode, TRAFARCH_EARLY_KERNEL=enabled)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                script = root / "gradle/init.d/trafarch-kernel.init.gradle"
+                self.assertEqual(script.is_file(), installed)
+                if installed:
+                    self.assertEqual(script.read_bytes(), (ROOT / ".cnb/gradle-kernel.init.gradle").read_bytes())
+
     def test_removed_manual_four_apk_mode_stops_before_version_reservation(self):
         root, result, calls = self.prepare(CNB_EVENT="web_trigger_apk", APK_MODE="all")
         self.assertNotEqual(result.returncode, 0)
