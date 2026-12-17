@@ -142,6 +142,31 @@ class BuildOutputTest(unittest.TestCase):
             self.run_build("all", signing=SIGNATURE.replace("3b86", "1234"), flutter=truncated)
         self.assertFalse(Path("build/cnb-apk").exists())
 
+    def test_only_verified_four_apk_builds_export_rounded_hook_and_kernel_times(self):
+        def instrumented(command, **kwargs):
+            path = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--performance-measurement-file="))
+            Path(path).write_text(json.dumps({"targets": [
+                {"name": "build_hooks", "elapsedMilliseconds": 9961},
+                {"name": "kernel_snapshot_program", "elapsedMilliseconds": 23721},
+                {"name": "build_hooks", "elapsedMilliseconds": 35000, "skipped": True},
+                {"name": "build_hooks", "elapsedMilliseconds": "private-output"},
+                {"name": "other", "elapsedMilliseconds": 83201, "input": "private-path"},
+            ]}))
+            self.simulate_flutter(command, **kwargs)
+
+        log = self.run_build("all", flutter=instrumented)
+        outputs = [line for line in log.splitlines() if line.startswith("##[set-output")]
+        self.assertEqual(outputs, ["##[set-output flutter_timing=Hooks 10.0s / Kernel 23.7s]"])
+        self.assertNotIn("private-", log)
+        self.assertEqual(len(list(Path("build/cnb-apk").iterdir())), 5)
+
+    def test_unavailable_hooks_do_not_turn_into_a_false_cache_hit(self):
+        log = self.run_build("all")
+        self.assertIn("##[set-output flutter_timing=Hooks n/a / Kernel n/a]", log)
+
+    def test_manual_builds_keep_their_existing_logs_without_timing_exports(self):
+        self.assertNotIn("##[set-output", self.run_build("split"))
+
     def check_published(self, mode, variants):
         self.run_build(mode)
         directory = Path("build/cnb-apk")

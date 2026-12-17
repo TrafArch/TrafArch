@@ -84,13 +84,14 @@ def verify_apk(apk, build_tools, version, code, abis):
 
 def report_flutter_timings(path):
     # The optional measurements file belongs to Flutter, never to the attachments.
+    summary = {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, OSError):
         print("[cnb-perf] Flutter target timings unavailable")
-        return
+        return summary
     if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
-        return
+        return summary
     for entry in data["targets"]:
         if not isinstance(entry, dict) or entry.get("skipped"):
             continue
@@ -98,6 +99,9 @@ def report_flutter_timings(path):
         if (isinstance(name, str) and re.fullmatch(r"[\w.:-]{1,120}", name, re.ASCII)
                 and type(millis) is int and millis >= 0):
             print(f"[cnb-perf] Flutter target {name} {millis}ms")
+            if name in ("build_hooks", "kernel_snapshot_program") and millis <= 7_200_000:
+                summary[name] = f"{millis / 1000:.1f}s"
+    return summary
 
 
 def build(mode):
@@ -131,7 +135,7 @@ def build(mode):
         subprocess.run(command, check=True, env=env)
     finally:
         print(f"[cnb-perf] Flutter build including Gradle {(time.monotonic() - started):.3f}s")
-        report_flutter_timings(timings)
+        summary = report_flutter_timings(timings)
     verifying = time.monotonic()
     if source_version() != (version, code + 1):
         raise ValueError("Gradle did not reserve the next build number")
@@ -165,6 +169,10 @@ def build(mode):
         (staging / sums).write_bytes("".join(checksums).encode("ascii"))
         staging.rename(output)
     print(f"[cnb-perf] Verified and staged {len(products)} APKs in {(time.monotonic() - verifying):.3f}s")
+    if mode == "all":
+        # No raw target names, paths or diagnostic fields in the Release stage title.
+        print(f"##[set-output flutter_timing=Hooks {summary.get('build_hooks', 'n/a')} / "
+              f"Kernel {summary.get('kernel_snapshot_program', 'n/a')}]")
 
 
 if __name__ == "__main__":
