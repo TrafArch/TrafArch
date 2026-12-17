@@ -75,8 +75,9 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
         reported.findAll { it.outcome == 'executed' }.each { t ->
             log.quiet("[cnb-perf] ${t.task} reasons=${t.reasons.join(',') ?: 'unreported'}")
         }
-        // The Release stage title only receives counts and a rounded duration.
-        if (System.getenv('APK_MODE') == 'all') {
+        // CNB stage titles only receive counts and a rounded duration.
+        def mode = System.getenv('APK_MODE')
+        if (mode == 'all' || (System.getenv('CNB_EVENT') == 'web_trigger_apk' && mode in ['split', 'universal'])) {
             def compilers = timings.findAll { it.task in [':app:compileReleaseKotlin', ':app:compileReleaseJavaWithJavac'] }
             def hits = compilers.size() == 2 ? "${compilers.count { it.outcome == 'cached' }}/2" : 'n/a'
             def r8 = timings.find { it.task == ':app:minifyReleaseWithR8' }

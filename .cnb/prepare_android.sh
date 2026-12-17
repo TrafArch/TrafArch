@@ -16,8 +16,11 @@ readonly workers=64 heap=16 r8=48 kotlin=daemon
 # scripts are outside the persisted directories, as are signing and app outputs.
 install -Dm644 .cnb/gradle-repositories.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-repositories.init.gradle"
 install -Dm644 .cnb/gradle-build.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-build.init.gradle"
-if [[ "$1" == all && "${CNB_EVENT:-}" == push && "${TRAFARCH_EARLY_KERNEL:-}" == 1 ]]; then
-  install -Dm644 .cnb/gradle-kernel.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-kernel.init.gradle"
+if [[ "${TRAFARCH_EARLY_KERNEL:-}" == 1 ]]; then
+  case "${CNB_EVENT:-}:$1" in
+    push:all|web_trigger_apk:split|web_trigger_apk:universal)
+      install -Dm644 .cnb/gradle-kernel.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-kernel.init.gradle" ;;
+  esac
 fi
 cat > "$GRADLE_USER_HOME/gradle.properties" <<EOF
 org.gradle.caching=true

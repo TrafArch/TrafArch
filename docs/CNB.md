@@ -68,7 +68,7 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 
 准备阶段的 `[cnb-perf] mode=...` 行应包含 `workers=64 heap=16GiB r8=48 kotlin=daemon`。比较耗时时，按构建模式区分新建镜像、换节点首次运行和热缓存复跑，分别记录从流水线启动到核验完毕、上传验收完毕、流水线结束的耗时。自动发布全程还包含摘要复核、标签检查、预发布、Latest 判断、缓存合并和容器清理。
 
-自动发布把 Kotlin 和 Java 从任务缓存恢复的数量、R8 耗时、Flutter 的 Hooks 和 Kernel 耗时作为两个简短的任务输出，供后续摘要核对阶段显示。只使用固定标签、计数和保留一位小数的秒数，缺失的计时标为 `n/a`。若构建页没有展开这些输出，可在日志中查找 `gradle_timing`、`flutter_timing` 和下列分项。计时不参与版本码分配、附件核验或 Latest 判断。
+签名核验后，手动构建在上传提交附件时显示耗时汇总，自动发布在核对摘要时显示同一份汇总。内容包括 Kotlin 和 Java 缓存命中数、R8、Flutter Hooks 和 Kernel 耗时，以及确认复用后三种架构中最慢的 AOT 耗时。只使用固定标签、计数和保留一位小数的秒数，缺失的计时标为 `n/a`。若构建页没有展开这些输出，可在日志中查找 `gradle_timing`、`flutter_timing` 和下列分项。计时不参与版本码分配、附件核验或 Latest 判断。
 
 在全量日志中搜索 `[cnb-perf]`，可按以下顺序判断耗时来源。
 
@@ -111,16 +111,24 @@ Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。
 
 ### 同一版本的 Flutter 和 Android 并行预热
 
-只有 `main.push` 的四包任务启用预热。分配版本码后，[构建脚本](../.cnb/build_apk.py)先在本次工作区把 AppInfo 的版本名和构建号同步为已分配的值。为取得 Flutter CLI 实际传入的参数，脚本在临时工作区用[启动脚本](../.cnb/gradle_release.sh)转发 Gradle 调用，退出时恢复原始 Wrapper。仓库中的 `android/gradlew` 和两种手动任务保持原样。
+两个 `web_trigger_apk` 手动按钮和 `main.push` 四包任务共用并行预热。三种模式都编译 ARM、ARM64 和 x86_64，区别在于正式打包时的输出组合。
+
+| 入口 | Flutter 参数 | 正式产物 |
+| --- | --- | --- |
+| 分架构 APK | 传入 `--split-per-abi` | 三个独立 APK 和分架构校验清单，上传到本次提交 |
+| Universal APK | 省略 `--split-per-abi` | 一个包含三种架构的 APK 和通用包校验清单，上传到本次提交 |
+| `main.push` | 传入 `--split-per-abi`，另启用 Gradle 的通用包输出 | 四个 APK 和共用校验清单，进入自动发布流程 |
+
+分配版本码后，[构建脚本](../.cnb/build_apk.py)先在本次工作区把 AppInfo 的版本名和构建号同步为已分配的值。为取得 Flutter CLI 实际传入的参数，脚本在临时工作区用[启动脚本](../.cnb/gradle_release.sh)转发 Gradle 调用，退出时恢复原始 Wrapper。预热只接受与当前模式匹配的编译参数。
 
 1. 预热轮次调用原始 Wrapper 执行 `:trafArchWarmRelease`。[Gradle 初始化脚本](../.cnb/gradle-kernel.init.gradle)启动 Flutter 的 Kernel、Hooks 和三种架构的 AOT 编译，同时让 Gradle 处理 Android 资源、原生编译和 R8。这个轮次单独排除两个 Flutter 任务，避免重复编译，只生成中间文件。
-2. 等待两边退出后，原始 Wrapper 按 Flutter 的完整参数执行 `assembleRelease`。正式任务保留 Flutter 编译和资产复制的依赖关系。Gradle 和 Flutter 重新判断每项输入是否变化，必要时重编。只有正式轮次打包、签名并预留下一个构建号，四包验收与发布保护沿用原流程。
+2. 等待两边退出后，原始 Wrapper 按 Flutter 的完整参数执行 `assembleRelease`。正式任务保留 Flutter 编译和资产复制的依赖关系。Gradle 和 Flutter 重新判断每项输入是否变化，必要时重编。只有正式轮次负责打包和签名，无论生成几个 APK，构建号都只递增一次。各模式逐包验收通过后才上传，手动任务不创建标签或 Release，也不修改 Latest。
 
 提前启动的 Flutter 子进程只继承工具链所需的环境变量。子进程报错时由正式 Flutter 任务重新判断是否需要编译。进入等待阶段超过 90 秒会终止子进程，无法确认退出或 Gradle 预热失败时停止构建。签名材料、Flutter 的编译目录和本次计时文件都不进节点持久卷。
 
 日志中的 `lead` 是启动子进程到 Gradle 开始等候之间的时间，`wait` 是剩余等待时间。R8 只有在正式任务确认复用时才展示预热耗时。AOT 需要三个目标全部确认复用，汇总取最慢一项。两个阶段的详细计时都保留，实际收益以完整流水线耗时为准。
 
-升级 Flutter、变体或最低 Android 版本时，重新核对实际传入的编译参数。在[流水线配置](../.cnb.yml)将 `TRAFARCH_PARALLEL_RELEASE` 改为 `"0"` 可退回仅提前编译 Kernel 的模式。将 `TRAFARCH_EARLY_KERNEL` 改为 `"0"` 可关闭两种预热。
+升级 Flutter、变体或最低 Android 版本时，重新核对实际传入的编译参数。在[流水线配置](../.cnb.yml)的共享环境 `androidEnv` 中，将 `TRAFARCH_PARALLEL_RELEASE` 改为 `"0"` 可退回仅提前编译 Kernel 的模式。将 `TRAFARCH_EARLY_KERNEL` 改为 `"0"` 可关闭两种预热。共享配置对三个入口都生效。
 
 ## 签名权限与发布排查
 

@@ -14,6 +14,8 @@
         GRADLE_USER_HOME: /opt/trafarch-run/gradle
         PUB_CACHE: /opt/trafarch-run/pub
         TRAFARCH_NODE_CACHE: /opt/trafarch-node
+        TRAFARCH_EARLY_KERNEL: "1"
+        TRAFARCH_PARALLEL_RELEASE: "1"
       stages:
         - &androidSdk
           name: 复用 Flutter 和 Android 工具链镜像
@@ -81,7 +83,10 @@
           imports:
             - https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml
           script: bash .cnb/build_apk.sh "$APK_MODE"
-        - name: 上传 APK 和 SHA256 校验清单
+          exports:
+            gradle_timing: TRAFARCH_GRADLE_TIMING
+            flutter_timing: TRAFARCH_FLUTTER_TIMING
+        - name: 上传 APK 和 SHA256 校验清单 ${TRAFARCH_GRADLE_TIMING} ${TRAFARCH_FLUTTER_TIMING}
           image: cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
           settings:
             commit: ${CNB_COMMIT}
@@ -101,8 +106,6 @@ main:
       env:
         <<: *androidEnv
         APK_MODE: all
-        TRAFARCH_EARLY_KERNEL: "1"
-        TRAFARCH_PARALLEL_RELEASE: "1"
       lock:
         key: trafarch-main-release
         wait: true
@@ -113,10 +116,7 @@ main:
         - *androidDeps
         - *prepareAndroid
         - *reserveVersion
-        - <<: *signApk
-          exports:
-            gradle_timing: TRAFARCH_GRADLE_TIMING
-            flutter_timing: TRAFARCH_FLUTTER_TIMING
+        - *signApk
         - name: 核对安装包摘要并生成发布说明 ${TRAFARCH_GRADLE_TIMING} ${TRAFARCH_FLUTTER_TIMING}
           script: python3 .cnb/prepare_release.py
           exports:
