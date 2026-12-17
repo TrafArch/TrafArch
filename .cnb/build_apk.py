@@ -10,6 +10,7 @@ import tempfile
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -109,6 +110,41 @@ def flutter_targets(path):
     return [t for t in data["targets"] if isinstance(t, dict)]
 
 
+@contextmanager
+def release_launcher(enabled):
+    # Flutter supplies the exact Gradle arguments only at launch. Keep its
+    # wrapper in the same directory and restore it even if the CLI fails.
+    launcher = Path("android/gradlew")
+    original = launcher.with_name(".gradlew-cnb-original")
+    if not enabled or not launcher.is_file() or launcher.is_symlink():
+        yield
+        return
+    if original.exists() or original.is_symlink():
+        raise FileExistsError("Unexpected existing CNB Gradle launcher")
+    launcher.rename(original)
+    try:
+        shutil.copyfile(Path(__file__).with_name("gradle_release.sh"), launcher)
+        launcher.chmod(0o755)
+        yield
+    finally:
+        original.replace(launcher)
+
+
+def reused_time(warm, verified, name, count):
+    before = [t for t in warm if t.get("name") == name]
+    after = [t for t in verified if t.get("name") == name]
+    if len(before) != count or len(after) != count:
+        return None
+    if not all(t.get("skipped") is True and t.get("succeeded") is True for t in after):
+        return None
+    if not all(t.get("skipped") is False and t.get("succeeded") is True for t in before):
+        return None
+    durations = [t.get("elapsedMilliseconds") for t in before]
+    if all(type(ms) is int and 0 <= ms <= 7_200_000 for ms in durations):
+        return max(durations)  # The three AOT compilers run concurrently.
+    return None
+
+
 def report_flutter_timings(path, early=None):
     # Only the official Flutter invocation can confirm that it reused the kernel.
     summary = {}
@@ -125,16 +161,14 @@ def report_flutter_timings(path, early=None):
             print(f"[cnb-perf] Flutter target {name} {millis}ms")
             if name in ("build_hooks", kernel) and millis <= 7_200_000:
                 summary[name] = f"{millis / 1000:.1f}s"
-    if early and kernel not in summary and any(
-        t.get("name") == kernel and t.get("skipped") is True and t.get("succeeded") is True for t in targets
-    ):
-        for target in flutter_targets(early):
-            elapsed = target.get("elapsedMilliseconds")
-            if (target.get("name") == kernel and target.get("skipped") is False
-                    and target.get("succeeded") is True and type(elapsed) is int and 0 <= elapsed <= 7_200_000):
-                print(f"[cnb-perf] Flutter reused early kernel {elapsed}ms")
-                summary[kernel] = f"{elapsed / 1000:.1f}s 已复用"
-                break
+    if early:
+        warm = flutter_targets(early)
+        for name, count in ((kernel, 1), ("build_hooks", 1), ("android_aot", len(ABIS))):
+            elapsed = reused_time(warm, targets, name, count)
+            if elapsed is not None:
+                print(f"[cnb-perf] Flutter reused {name} count={count} max={elapsed}ms")
+                suffix = "" if name == "build_hooks" else " 已复用"
+                summary[name] = f"{elapsed / 1000:.1f}s{suffix}"
     return summary
 
 
@@ -165,6 +199,8 @@ def build(mode):
     env = dict(os.environ, FLUTTER_SUPPRESS_ANALYTICS="true",
                ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
     early = None
+    env.pop("TRAFARCH_NATIVE_PHASE", None)
+    parallel = env.pop("TRAFARCH_PARALLEL_RELEASE", None) == "1"
     enabled = env.pop("TRAFARCH_EARLY_KERNEL", None) == "1"
     if enabled and mode == "all" and env.get("CNB_EVENT") == "push" and sync_kernel_version(version, code):
         early = timings.with_name("cnb-kernel-timings.json")
@@ -172,7 +208,8 @@ def build(mode):
         env["TRAFARCH_EARLY_KERNEL"] = "1"
     started = time.monotonic()
     try:
-        subprocess.run(command, check=True, env=env)
+        with release_launcher(parallel and early is not None):
+            subprocess.run(command, check=True, env=env)
     finally:
         print(f"[cnb-perf] Flutter build including Gradle {(time.monotonic() - started):.3f}s")
         summary = report_flutter_timings(timings, early)
@@ -211,8 +248,9 @@ def build(mode):
     print(f"[cnb-perf] Verified and staged {len(products)} APKs in {(time.monotonic() - verifying):.3f}s")
     if mode == "all":
         # No raw target names, paths or diagnostic fields in the Release stage title.
+        aot = f" / AOT 最慢 {summary['android_aot']}" if "android_aot" in summary else ""
         print(f"##[set-output flutter_timing=Hooks {summary.get('build_hooks', 'n/a')} / "
-              f"Kernel {summary.get('kernel_snapshot_program', 'n/a')}]")
+              f"Kernel {summary.get('kernel_snapshot_program', 'n/a')}{aot}]")
 
 
 if __name__ == "__main__":

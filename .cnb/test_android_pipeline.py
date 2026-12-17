@@ -86,6 +86,8 @@ class AndroidPipelineTest(unittest.TestCase):
         flag = "TRAFARCH_EARLY_KERNEL"
         self.assertNotIn(flag, self.manual["env"])
         self.assertEqual(self.release["env"][flag], "1")
+        self.assertNotIn("TRAFARCH_PARALLEL_RELEASE", self.manual["env"])
+        self.assertEqual(self.release["env"]["TRAFARCH_PARALLEL_RELEASE"], "1")
         for event, mode, enabled, installed in (
             ("push", "all", "1", True), ("push", "all", "0", False),
             ("web_trigger_apk", "split", "1", False), ("web_trigger_apk", "universal", "1", False),

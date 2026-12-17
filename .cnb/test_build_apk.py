@@ -208,6 +208,45 @@ class BuildOutputTest(unittest.TestCase):
                 summary = build_apk.report_flutter_timings(normal, early)
                 self.assertEqual(summary.get("kernel_snapshot_program"), expected)
 
+    def test_parallel_timings_need_all_three_official_aot_checks(self):
+        early, normal = Path("early.json"), Path("normal.json")
+        warm = [{"name": name, "elapsedMilliseconds": elapsed, "skipped": False, "succeeded": True}
+                for name, elapsed in (("build_hooks", 10372), ("kernel_snapshot_program", 22518),
+                                      ("android_aot", 19881), ("android_aot", 28501), ("android_aot", 16289))]
+        early.write_text(json.dumps({"targets": warm}))
+        for change in ("none", "missing", "failed", "rebuilt", "invalid"):
+            verify = [dict(t, elapsedMilliseconds=15, skipped=True) for t in warm]
+            if change == "missing":
+                verify.pop()
+            if change == "failed":
+                verify[-1]["succeeded"] = False
+            if change == "rebuilt":
+                verify[-1]["skipped"] = False
+            if change == "invalid":
+                early.write_text(json.dumps({"targets": warm[:-1] + [dict(warm[-1], elapsedMilliseconds="private")]}))
+            normal.write_text(json.dumps({"targets": verify}))
+            with self.subTest(change=change), patch("builtins.print"):
+                summary = build_apk.report_flutter_timings(normal, early)
+                self.assertEqual(summary["build_hooks"], "10.4s")
+                self.assertEqual(summary["kernel_snapshot_program"], "22.5s 已复用")
+                self.assertEqual(summary.get("android_aot"), "28.5s 已复用" if change == "none" else None)
+
+    def test_parallel_launcher_requires_version_sync_and_both_switches(self):
+        info = Path("lib/app/app_info.dart")
+        info.parent.mkdir(parents=True)
+        for kernel, parallel, valid, expected in (
+            ("1", "1", True, True), ("1", "0", True, False),
+            ("0", "1", True, False), ("1", "1", False, False),
+        ):
+            with self.subTest(kernel=kernel, parallel=parallel, valid=valid):
+                Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2345\n")
+                info.write_text("static const String version = 'one';\n"
+                                + ("static const String buildNumber = '1';\n" if valid else ""))
+                with patch.dict(os.environ, CNB_EVENT="push", TRAFARCH_EARLY_KERNEL=kernel,
+                                TRAFARCH_PARALLEL_RELEASE=parallel), patch.object(build_apk, "release_launcher") as run:
+                    self.run_build("all")
+                    run.assert_called_once_with(expected)
+
     def test_no_speculative_compile_for_manual_disabled_or_unrecognized_app_info(self):
         info = Path("lib/app/app_info.dart")
         info.parent.mkdir(parents=True)
