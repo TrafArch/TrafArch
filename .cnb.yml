@@ -5,23 +5,29 @@
         tags: cnb:arch:amd64
         cpus: 64
       docker: &androidDocker
-        build: .cnb/android.Dockerfile
+        build:
+          dockerfile: .cnb/android.Dockerfile
+          by: [pubspec.yaml, pubspec.lock]
+          # A versionCode-only change does not invalidate the SDK and Pub layer.
+          versionBy: [.cnb/android.Dockerfile, pubspec.lock]
+        # Keep manual build writes out of main.push, even on the same runner.
         volumes:
-          - /root/.gradle/wrapper/dists:copy-on-write
-          - /root/.gradle/caches/modules-2:copy-on-write
+          - "${CNB_EVENT}:/root/.pub-cache:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/wrapper/dists:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/modules-2:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/build-cache-1:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/generated-gradle-jars:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/kotlin-dsl:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/groovy-dsl:copy-on-write"
+          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/transforms:copy-on-write"
       env:
         GRADLE_USER_HOME: /root/.gradle
+        PUB_CACHE: /root/.pub-cache
       stages:
         - &prepareAndroid
           name: 准备 Flutter 和 Android 工具链
           timeout: 1h
-          script: |
-            set -eu
-            case "$APK_MODE" in split|universal|all) ;; *) echo 'APK_MODE must be split, universal or all' >&2; exit 2 ;; esac
-            install -Dm644 .cnb/gradle-repositories.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/trafarch-repositories.init.gradle"
-            flutter --version
-            "$ANDROID_HOME/build-tools/37.0.0/aapt" version
-            flutter pub get --enforce-lockfile
+          script: bash .cnb/prepare_android.sh "$APK_MODE"
         - &reserveVersion
           name: 分配 Android 版本码
           lock:
@@ -52,6 +58,7 @@ main:
       docker: *androidDocker
       env:
         GRADLE_USER_HOME: /root/.gradle
+        PUB_CACHE: /root/.pub-cache
         APK_MODE: all
       lock:
         key: trafarch-main-release

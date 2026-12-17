@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -103,10 +104,41 @@ class BuildOutputTest(unittest.TestCase):
 
         with patch.dict(os.environ, ANDROID_HOME=os.getcwd()), \
                 patch("subprocess.run", side_effect=flutter or self.simulate_flutter) as run, \
-                patch("subprocess.check_output", side_effect=android_tools), patch("builtins.print"):
+                patch("subprocess.check_output", side_effect=android_tools), patch("builtins.print") as log:
             build_apk.build(mode)
         run.assert_called_once()
         self.assertEqual(build_apk.source_version(), ("2.0.0-beta2", 2346))
+        return "\n".join(str(c.args[0]) for c in log.call_args_list)
+
+    def test_flutter_timings_are_reported_without_publishing_diagnostics_or_arbitrary_fields(self):
+        def instrumented(command, **kwargs):
+            paths = [s.split("=", 1)[1] for s in command if s.startswith("--performance-measurement-file=")]
+            self.assertEqual(len(paths), 1)
+            path = Path(paths[0])
+            self.assertTrue(path.is_absolute())
+            path.write_text(json.dumps({"targets": [
+                {"name": "android_aot_release_android-arm64", "elapsedMilliseconds": 32456,
+                 "skipped": False, "succeeded": True, "extra": "private-diagnostic"},
+                {"name": "private-diagnostic\nextra output", "elapsedMilliseconds": 80000},
+            ]}))
+            self.simulate_flutter(command, **kwargs)
+
+        log = self.run_build("all", flutter=instrumented)
+        self.assertIn("android_aot_release_android-arm64", log)
+        self.assertIn("32456ms", log)
+        self.assertNotIn("private-diagnostic", log)
+        self.assertEqual(len(list(Path("build/cnb-apk").iterdir())), 5)
+
+    def test_corrupt_optional_timings_do_not_hide_signature_failure(self):
+        def truncated(command, **kwargs):
+            for arg in command:
+                if arg.startswith("--performance-measurement-file="):
+                    Path(arg.split("=", 1)[1]).write_text('{"targets": [')
+            self.simulate_flutter(command, **kwargs)
+
+        with self.assertRaisesRegex(ValueError, "certificate"):
+            self.run_build("all", signing=SIGNATURE.replace("3b86", "1234"), flutter=truncated)
+        self.assertFalse(Path("build/cnb-apk").exists())
 
     def check_published(self, mode, variants):
         self.run_build(mode)

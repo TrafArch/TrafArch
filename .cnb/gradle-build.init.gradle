@@ -1,0 +1,88 @@
+import java.lang.management.ManagementFactory
+import javax.inject.Inject
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskSkippedResult
+import org.gradle.tooling.events.task.TaskSuccessResult
+
+// Gradle notifies one listener serially, including with parallel project execution.
+// Keep only task names and durations. Never log task inputs or build properties.
+abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>,
+        OperationCompletionListener, AutoCloseable {
+    interface Parameters extends BuildServiceParameters {
+        Property<Long> getInitialGcMillis()
+    }
+
+    static long gcMillis() {
+        return ManagementFactory.garbageCollectorMXBeans.sum { Math.max(0L, it.collectionTime) }
+    }
+
+    private final Map counts = [executed: 0, cached: 0, upToDate: 0, skipped: 0, failed: 0]
+    private final List timings = []
+
+    @Override
+    void onFinish(FinishEvent event) {
+        if (!(event instanceof TaskFinishEvent)) return
+        def result = event.result
+        String outcome = 'failed'
+        if (result instanceof TaskSuccessResult) {
+            outcome = result.fromCache ? 'cached' : result.upToDate ? 'upToDate' : 'executed'
+        } else if (result instanceof TaskSkippedResult) {
+            outcome = 'skipped'
+        }
+        counts[outcome]++
+        timings.add([task: event.descriptor.taskPath, start: result.startTime,
+                     ms: result.endTime - result.startTime, outcome: outcome])
+    }
+
+    @Override
+    void close() {
+        if (!timings) return
+        def log = Logging.getLogger(TrafArchTiming)
+        long first = timings.min { it.start }.start
+        log.quiet("[cnb-perf] Gradle tasks ${counts} JVM GC=${gcMillis() - parameters.initialGcMillis.get()}ms")
+        timings.sort { a, b -> b.ms <=> a.ms }.take(15).each { t ->
+            log.quiet("[cnb-perf] +${t.start - first}ms ${t.task} ${t.ms}ms ${t.outcome}")
+        }
+    }
+}
+
+abstract class TrafArchTimingPlugin implements Plugin<Project> {
+    @Inject abstract BuildEventsListenerRegistry getEvents()
+
+    @Override
+    void apply(Project project) {
+        def listener = project.gradle.sharedServices.registerIfAbsent('trafArchTiming', TrafArchTiming) {
+            parameters.initialGcMillis.set(TrafArchTiming.gcMillis())
+        }
+        events.onTaskCompletion(listener)
+    }
+}
+
+if (gradle.parent == null) {
+    def started = System.nanoTime()
+    // Keep the version-bumping doLast actions and the private configuration
+    // outside task output reuse, even if a future plugin marks them cacheable.
+    gradle.beforeProject { p ->
+        if (p.path == ':app') {
+            def fresh = ['processReleaseGoogleServices', 'validateSigningRelease',
+                         'packageRelease', 'assembleRelease', 'bundleRelease']
+            p.tasks.matching { it.name in fresh }.configureEach { task ->
+                task.outputs.doNotCacheIf('Use the current release version and signing inputs') { true }
+            }
+        }
+    }
+    gradle.rootProject { it.pluginManager.apply(TrafArchTimingPlugin) }
+    gradle.taskGraph.whenReady {
+        def options = gradle.startParameter
+        def vm = Runtime.runtime
+        logger.quiet("[cnb-perf] initToGraph=${(System.nanoTime() - started).intdiv(1000000)}ms " +
+                "processors=${vm.availableProcessors()} workers=${options.maxWorkerCount} " +
+                "heapMiB=${vm.maxMemory().intdiv(1048576)} parallel=${options.parallelProjectExecutionEnabled} " +
+                "buildCache=${options.buildCacheEnabled}")
+    }
+}

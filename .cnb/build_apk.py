@@ -1,11 +1,13 @@
 """Build release APKs in the provisioned CNB workspace and verify before publishing."""
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -79,6 +81,24 @@ def verify_apk(apk, build_tools, version, code, abis):
     run("zipalign", "-c", "-P", "16", "4", str(apk))
 
 
+def report_flutter_timings(path):
+    # The optional measurements file belongs to Flutter, never to the attachments.
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        print("[cnb-perf] Flutter target timings unavailable")
+        return
+    if not isinstance(data, dict) or not isinstance(data.get("targets"), list):
+        return
+    for entry in data["targets"]:
+        if not isinstance(entry, dict) or entry.get("skipped"):
+            continue
+        name, millis = entry.get("name"), entry.get("elapsedMilliseconds")
+        if (isinstance(name, str) and re.fullmatch(r"[\w.:-]{1,120}", name, re.ASCII)
+                and type(millis) is int and millis >= 0):
+            print(f"[cnb-perf] Flutter target {name} {millis}ms")
+
+
 def build(mode):
     version, code = source_version()
     variants = VARIANTS[mode]
@@ -97,9 +117,19 @@ def build(mode):
                "--target-platform", "android-arm,android-arm64,android-x64"]
     if mode in ("split", "all"):
         command.append("--split-per-abi")
+    timings = Path("build/cnb-flutter-timings.json").resolve()
+    timings.parent.mkdir(parents=True, exist_ok=True)
+    timings.unlink(missing_ok=True)
+    command.append(f"--performance-measurement-file={timings}")
     # One Gradle invocation consumes one versionCode for every output in the release.
     env = dict(os.environ, ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
-    subprocess.run(command, check=True, env=env)
+    started = time.monotonic()
+    try:
+        subprocess.run(command, check=True, env=env)
+    finally:
+        print(f"[cnb-perf] Flutter build including Gradle {(time.monotonic() - started):.3f}s")
+        report_flutter_timings(timings)
+    verifying = time.monotonic()
     if source_version() != (version, code + 1):
         raise ValueError("Gradle did not reserve the next build number")
     missing = [name for name, _, _ in products if not (flutter_output / name).is_file()]
@@ -123,6 +153,7 @@ def build(mode):
         sums = f"SHA256SUMS-{code}.txt" if mode == "all" else f"SHA256SUMS-{code}-{mode}.txt"
         (staging / sums).write_bytes("".join(checksums).encode("ascii"))
         staging.rename(output)
+    print(f"[cnb-perf] Verified and staged {len(products)} APKs in {(time.monotonic() - verifying):.3f}s")
 
 
 if __name__ == "__main__":

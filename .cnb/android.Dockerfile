@@ -20,6 +20,10 @@ RUN curl -fL --retry 3 -o /tmp/flutter.tar.xz \
     && tar --no-same-owner -xJf /tmp/flutter.tar.xz -C /opt \
     && rm /tmp/flutter.tar.xz
 
+# Warm the Flutter tools and Android engine before sdkmanager. Project Maven
+# dependencies use the repository mirrors and the node's Gradle cache at runtime.
+RUN flutter --no-version-check precache --android
+
 ARG ANDROID_TOOLS_REVISION=13114758
 ARG ANDROID_TOOLS_SHA256=7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee
 RUN curl -fL --retry 3 -o /tmp/cmdline-tools.zip \
@@ -44,6 +48,12 @@ RUN sdkmanager --sdk_root="$ANDROID_HOME" \
     && test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties" \
     && test -f "$ANDROID_HOME/platforms/android-35/android.jar" \
     && test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+
+# The node's PUB_CACHE volume can start empty. Keep the image seed outside it.
+ENV TRAFARCH_PUB_SEED=/opt/trafarch-pub
+COPY pubspec.yaml pubspec.lock /opt/trafarch-pub/
+RUN cd "$TRAFARCH_PUB_SEED" \
+    && PUB_CACHE="$TRAFARCH_PUB_SEED/pub-cache" flutter --no-version-check pub get --enforce-lockfile --no-precompile
 
 # Fail before CNB caches the image if a future SDK introduces an unmappable owner.
 RUN bad_owner="$(find /opt -xdev \( -uid +65535 -o -gid +65535 \) -printf '%U:%G %p\n' -quit)" \
