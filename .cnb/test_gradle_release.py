@@ -48,19 +48,28 @@ if phase == os.environ.get("FAIL_PHASE", "never"):
         return result.returncode, calls
 
     def test_only_the_warm_pass_excludes_flutter_tasks(self):
-        requested = self.args + ["assembleRelease"]
-        code, calls = self.invoke(requested)
-        self.assertEqual(code, 0)
-        self.assertEqual(calls, [
-            ["warm", self.args + ["-x", ":app:copyFlutterAssetsRelease", "-x", ":app:compileFlutterBuildRelease",
-                                  ":trafArchWarmRelease"]],
-            ["verify", requested],
-        ])
+        for event, mode, flags in (
+            ("push", "all", ["-Psplit-per-abi=true"]),
+            ("web_trigger_apk", "split", ["-Psplit-per-abi=true"]),
+            ("web_trigger_apk", "universal", []),
+        ):
+            with self.subTest(mode=mode):
+                options = self.args + flags
+                requested = options + ["assembleRelease"]
+                code, calls = self.invoke(requested, CNB_EVENT=event, APK_MODE=mode)
+                self.assertEqual(code, 0)
+                self.assertEqual(calls, [
+                    ["warm", options + ["-x", ":app:copyFlutterAssetsRelease", "-x",
+                                        ":app:compileFlutterBuildRelease", ":trafArchWarmRelease"]],
+                    ["verify", requested],
+                ])
 
-    def test_disabled_manual_dry_run_and_other_tasks_use_the_unmodified_call(self):
+    def test_disabled_mismatched_dry_run_and_other_tasks_use_the_unmodified_call(self):
         for extra, env in (
             (["assembleRelease"], {"enabled": False}), (["assembleRelease"], {"APK_MODE": "split"}),
             (["assembleRelease"], {"CNB_EVENT": "web_trigger_apk"}), (["help"], {}),
+            (["assembleRelease"], {"CNB_EVENT": "web_trigger_update_transit", "APK_MODE": "split"}),
+            (["assembleRelease"], {"CNB_EVENT": "web_trigger_apk", "APK_MODE": "universal", "TRAFARCH_EARLY_KERNEL": "0"}),
             (["--dry-run", "assembleRelease"], {}), (["assembleRelease", "bundleRelease"], {}),
         ):
             args = self.args + extra

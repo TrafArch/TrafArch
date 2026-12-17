@@ -40,6 +40,8 @@ class AndroidPipelineTest(unittest.TestCase):
         cls.release = config["main"]["push"][0]
         groups = yaml.safe_load((ROOT / ".cnb/web_trigger.yml").read_text("utf-8"))["branch"]
         cls.apk_buttons = [b for group in groups for b in group["buttons"] if b["event"] == "web_trigger_apk"]
+        cls.routes = [(cls.manual, b["event"], b["env"]["APK_MODE"]) for b in cls.apk_buttons]
+        cls.routes.append((cls.release, "push", cls.release["env"]["APK_MODE"]))
 
     def test_manual_buttons_only_offer_split_and_universal_as_commit_attachments(self):
         self.assertCountEqual([b["env"]["APK_MODE"] for b in self.apk_buttons], ["split", "universal"])
@@ -47,13 +49,7 @@ class AndroidPipelineTest(unittest.TestCase):
         self.assertEqual(self.release["env"]["APK_MODE"], "all")
         self.assertRegex(self.manual["docker"]["image"], r"^python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}$")
         self.assertRegex(self.release["docker"]["image"], r"^python:3\.12-bookworm@sha256:[0-9a-f]{64}$")
-        self.assertEqual(self.manual["stages"][:4], self.release["stages"][:4])
-        release_sign = dict(self.release["stages"][4])
-        exports = release_sign.pop("exports")
-        self.assertEqual(release_sign, self.manual["stages"][4])
-        self.assertEqual(set(exports), {"gradle_timing", "flutter_timing"})
-        for key in exports.values():
-            self.assertIn("$" + "{" + key + "}", self.release["stages"][5]["name"])
+        self.assertEqual(self.manual["stages"][:5], self.release["stages"][:5])
         sdk, deps, prepare, reserve, sign = self.manual["stages"][:5]
         self.assertEqual([s["type"] for s in (sdk, deps)], ["docker:cache"] * 2)
         self.assertTrue(sdk["options"]["sync"])
@@ -67,10 +63,16 @@ class AndroidPipelineTest(unittest.TestCase):
         })
         self.assertFalse(any(s.get("type") == "git:release" for s in self.manual["stages"]))
 
+    def test_both_pipelines_display_only_build_timing_summaries_after_verification(self):
+        for pipeline in (self.manual, self.release):
+            sign, downstream = pipeline["stages"][4:6]
+            exports = sign.get("exports", {})
+            self.assertEqual(set(exports), {"gradle_timing", "flutter_timing"})
+            for key in exports.values():
+                self.assertIn("$" + "{" + key + "}", downstream["name"])
+
     def test_all_apk_paths_use_the_same_fixed_gradle_settings(self):
-        routes = [(self.manual, b["event"], b["env"]["APK_MODE"]) for b in self.apk_buttons]
-        routes.append((self.release, "push", self.release["env"]["APK_MODE"]))
-        for pipeline, event, mode in routes:
+        for pipeline, event, mode in self.routes:
             with self.subTest(event=event, mode=mode):
                 self.assertEqual(pipeline["runner"]["cpus"], 64)
                 root, result, _ = self.prepare(pipeline=pipeline, CNB_EVENT=event, APK_MODE=mode)
@@ -82,23 +84,27 @@ class AndroidPipelineTest(unittest.TestCase):
                 self.assertEqual(props["kotlin.compiler.execution.strategy"], "daemon")
                 self.assertIn(f"mode={mode} workers=64 heap=16GiB r8=48 kotlin=daemon", result.stdout)
 
-    def test_only_the_main_push_installs_the_optional_kernel_init_script(self):
-        flag = "TRAFARCH_EARLY_KERNEL"
-        self.assertNotIn(flag, self.manual["env"])
-        self.assertEqual(self.release["env"][flag], "1")
-        self.assertNotIn("TRAFARCH_PARALLEL_RELEASE", self.manual["env"])
-        self.assertEqual(self.release["env"]["TRAFARCH_PARALLEL_RELEASE"], "1")
-        for event, mode, enabled, installed in (
-            ("push", "all", "1", True), ("push", "all", "0", False),
-            ("web_trigger_apk", "split", "1", False), ("web_trigger_apk", "universal", "1", False),
-        ):
-            with self.subTest(event=event, mode=mode, enabled=enabled):
-                root, result, _ = self.prepare(CNB_EVENT=event, APK_MODE=mode, TRAFARCH_EARLY_KERNEL=enabled)
+    def test_prewarming_is_enabled_for_both_buttons_and_main_but_can_be_disabled(self):
+        for pipeline, event, mode in self.routes:
+            with self.subTest(event=event, mode=mode):
+                self.assertEqual(pipeline["env"].get("TRAFARCH_PARALLEL_RELEASE"), "1")
+                root, result, _ = self.prepare(pipeline=pipeline, CNB_EVENT=event, APK_MODE=mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 script = root / "gradle/init.d/trafarch-kernel.init.gradle"
-                self.assertEqual(script.is_file(), installed)
-                if installed:
-                    self.assertEqual(script.read_bytes(), (ROOT / ".cnb/gradle-kernel.init.gradle").read_bytes())
+                self.assertEqual(script.read_bytes(), (ROOT / ".cnb/gradle-kernel.init.gradle").read_bytes())
+                root, result, _ = self.prepare(pipeline=pipeline, CNB_EVENT=event, APK_MODE=mode,
+                                               TRAFARCH_EARLY_KERNEL="0")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((root / "gradle/init.d/trafarch-kernel.init.gradle").exists())
+
+    def test_unrelated_events_do_not_install_kernel_init(self):
+        for event, mode in (
+            ("push", "split"), ("tag_push", "all"), ("web_trigger_update_transit", "universal"),
+        ):
+            with self.subTest(event=event, mode=mode):
+                root, result, _ = self.prepare(CNB_EVENT=event, APK_MODE=mode, TRAFARCH_EARLY_KERNEL="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((root / "gradle/init.d/trafarch-kernel.init.gradle").exists())
 
     def test_removed_manual_four_apk_mode_stops_before_version_reservation(self):
         root, result, calls = self.prepare(CNB_EVENT="web_trigger_apk", APK_MODE="all")
@@ -189,7 +195,7 @@ esac
 """)
         flutter.chmod(0o755)
         pipeline = pipeline or self.manual
-        env = dict(os.environ, PATH=f"{root}:" + os.environ["PATH"], ANDROID_HOME=str(root / "sdk"),
+        env = dict(os.environ | pipeline["env"], PATH=f"{root}:" + os.environ["PATH"], ANDROID_HOME=str(root / "sdk"),
                    CNB_EVENT="web_trigger_apk", APK_MODE="split",
                    GRADLE_USER_HOME=str(root / "gradle"), PUB_CACHE=str(root / "pub"),
                    TRAFARCH_PUB_SEED=str(root / "seed"), TRAFARCH_GRADLE_SEED=str(root / "seed/gradle"),

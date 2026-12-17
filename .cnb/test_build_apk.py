@@ -142,7 +142,7 @@ class BuildOutputTest(unittest.TestCase):
             self.run_build("all", signing=SIGNATURE.replace("3b86", "1234"), flutter=truncated)
         self.assertFalse(Path("build/cnb-apk").exists())
 
-    def test_only_verified_four_apk_builds_export_rounded_hook_and_kernel_times(self):
+    def test_verified_four_apk_builds_export_rounded_hook_and_kernel_times(self):
         def instrumented(command, **kwargs):
             path = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--performance-measurement-file="))
             Path(path).write_text(json.dumps({"targets": [
@@ -247,11 +247,49 @@ class BuildOutputTest(unittest.TestCase):
                     self.run_build("all")
                     run.assert_called_once_with(expected)
 
-    def test_no_speculative_compile_for_manual_disabled_or_unrecognized_app_info(self):
+    def test_manual_prewarm_preserves_the_reservation_outputs_and_timing_privacy(self):
+        info = Path("lib/app/app_info.dart")
+        info.parent.mkdir(parents=True)
+        wrapper = Path("android/gradlew")
+        wrapper.parent.mkdir()
+        wrapper.write_text("original")
+
+        def instrumented(command, *, check, env):
+            self.assertEqual(env.get("TRAFARCH_EARLY_KERNEL"), "1")
+            self.assertNotIn("TRAFARCH_NATIVE_PHASE", env)
+            self.assertNotEqual(wrapper.read_text(), "original")
+            self.assertIn("static const String buildNumber = '2345'", info.read_text())
+            self.assertEqual(build_apk.source_version(), ("2.0.0-beta2", 2345))
+            self.assertEqual("--split-per-abi" in command, env["APK_MODE"] == "split")
+            self.assertEqual(env["ORG_GRADLE_PROJECT_trafarchUniversalWithSplits"], "false")
+            warm = [{"name": name, "elapsedMilliseconds": ms, "skipped": False, "succeeded": True,
+                     "extra": "private-data"} for name, ms in (
+                ("build_hooks", 9800), ("kernel_snapshot_program", 22100),
+                ("android_aot", 21400), ("android_aot", 23100), ("android_aot", 18800))]
+            Path("build/cnb-kernel-timings.json").write_text(json.dumps({"targets": warm}))
+            normal = next(arg.split("=", 1)[1] for arg in command if arg.startswith("--performance-measurement-file="))
+            Path(normal).write_text(json.dumps({"targets": [dict(t, skipped=True) for t in warm]}))
+            self.simulate_flutter(command, check=check, env=env)
+
+        for mode, variants in (("split", ["armeabi-v7a", "arm64-v8a", "x86_64"]), ("universal", ["universal"])):
+            with self.subTest(mode=mode), patch.dict(
+                os.environ, CNB_EVENT="web_trigger_apk", APK_MODE=mode, TRAFARCH_EARLY_KERNEL="1",
+                TRAFARCH_PARALLEL_RELEASE="1", TRAFARCH_NATIVE_PHASE="verify",
+            ):
+                Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2345\n")
+                info.write_text("static const String version = 'one';\nstatic const String buildNumber = '1';\n")
+                log = self.check_published(mode, variants, flutter=instrumented)
+                self.assertIn("##[set-output flutter_timing=Hooks 9.8s / Kernel 22.1s 已复用 / AOT 最慢 23.1s 已复用]", log)
+                self.assertNotIn("private-data", log)
+                self.assertEqual(wrapper.read_text(), "original")
+
+    def test_no_speculative_compile_for_unrelated_events_disabled_or_unrecognized_app_info(self):
         info = Path("lib/app/app_info.dart")
         info.parent.mkdir(parents=True)
         for mode, event, enabled, valid in (
-            ("split", "web_trigger_apk", "1", True), ("universal", "web_trigger_apk", "1", True),
+            ("split", "push", "1", True), ("universal", "web_trigger_update_transit", "1", True),
+            ("all", "web_trigger_apk", "1", True), ("split", "web_trigger_apk", "0", True),
+            ("universal", "web_trigger_apk", "1", False),
             ("all", "push", "0", True), ("all", "push", "1", False),
         ):
             with self.subTest(mode=mode, event=event, valid=valid):
@@ -265,18 +303,21 @@ class BuildOutputTest(unittest.TestCase):
                     self.assertEqual(info.read_bytes(), before)
                     self.simulate_flutter(command, check=check, env=env)
 
-                with patch.dict(os.environ, CNB_EVENT=event, TRAFARCH_EARLY_KERNEL=enabled):
+                with patch.dict(os.environ, CNB_EVENT=event, APK_MODE=mode, TRAFARCH_EARLY_KERNEL=enabled):
                     self.run_build(mode, flutter=ordinary)
 
     def test_unavailable_hooks_do_not_turn_into_a_false_cache_hit(self):
         log = self.run_build("all")
         self.assertIn("##[set-output flutter_timing=Hooks n/a / Kernel n/a]", log)
 
-    def test_manual_builds_keep_their_existing_logs_without_timing_exports(self):
-        self.assertNotIn("##[set-output", self.run_build("split"))
+    def test_local_invocation_without_the_manual_event_keeps_timing_in_the_log(self):
+        with patch.dict(os.environ, CNB_EVENT=""):
+            log = self.run_build("split")
+        self.assertIn("[cnb-perf]", log)
+        self.assertNotIn("##[set-output", log)
 
-    def check_published(self, mode, variants):
-        self.run_build(mode)
+    def check_published(self, mode, variants, flutter=None):
+        log = self.run_build(mode, flutter=flutter)
         directory = Path("build/cnb-apk")
         apks = sorted(directory.glob("*.apk"))
         self.assertEqual([f"TrafArch-2.0.0-beta2-2345-{abi}.apk" for abi in sorted(variants)],
@@ -286,6 +327,7 @@ class BuildOutputTest(unittest.TestCase):
         ordered = [directory / f"TrafArch-2.0.0-beta2-2345-{variant}.apk" for variant in variants]
         self.assertEqual(manifest.read_text().splitlines(),
                          [f"{hashlib.sha256(apk.read_bytes()).hexdigest()}  {apk.name}" for apk in ordered])
+        return log
 
     def test_split_publishes_all_three_checked_apks(self):
         self.check_published("split", ["armeabi-v7a", "arm64-v8a", "x86_64"])
@@ -357,11 +399,14 @@ class BuildOutputTest(unittest.TestCase):
 
     def test_a_failed_signature_publishes_nothing_and_removes_stale_attachments(self):
         output = Path("build/cnb-apk")
-        output.mkdir()
-        (output / "stale.apk").write_bytes(b"fixture")
-        with self.assertRaisesRegex(ValueError, "certificate"):
-            self.run_build("split", signing=SIGNATURE.replace("3b86", "1234"))
-        self.assertFalse(output.exists())
+        for mode in ("split", "universal"):
+            with self.subTest(mode=mode), patch.dict(os.environ, CNB_EVENT="web_trigger_apk", APK_MODE=mode):
+                Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2345\n")
+                output.mkdir()
+                (output / "stale.apk").write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "certificate"):
+                    self.run_build(mode, signing=SIGNATURE.replace("3b86", "1234"))
+                self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

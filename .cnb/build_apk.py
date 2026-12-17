@@ -84,7 +84,7 @@ def verify_apk(apk, build_tools, version, code, abis):
 
 
 def sync_kernel_version(version, code):
-    # This ephemeral main checkout already holds the reservation. Mirror only
+    # This ephemeral CNB checkout already holds the reservation. Mirror only
     # Gradle's two substitutions so it sees identical Dart inputs later.
     path = Path("lib/app/app_info.dart")
     if not path.is_file() or path.is_symlink():
@@ -195,14 +195,17 @@ def build(mode):
     timings.parent.mkdir(parents=True, exist_ok=True)
     timings.unlink(missing_ok=True)
     command.append(f"--performance-measurement-file={timings}")
-    # One Gradle invocation consumes one versionCode for every output in the release.
+    # Only the formal assembleRelease consumes the reserved code for all outputs.
     env = dict(os.environ, FLUTTER_SUPPRESS_ANALYTICS="true",
                ORG_GRADLE_PROJECT_trafarchUniversalWithSplits="true" if mode == "all" else "false")
     early = None
     env.pop("TRAFARCH_NATIVE_PHASE", None)
     parallel = env.pop("TRAFARCH_PARALLEL_RELEASE", None) == "1"
     enabled = env.pop("TRAFARCH_EARLY_KERNEL", None) == "1"
-    if enabled and mode == "all" and env.get("CNB_EVENT") == "push" and sync_kernel_version(version, code):
+    event = env.get("CNB_EVENT")
+    manual = event == "web_trigger_apk" and mode in ("split", "universal")
+    release = event == "push" and mode == "all"
+    if enabled and (manual or release) and sync_kernel_version(version, code):
         early = timings.with_name("cnb-kernel-timings.json")
         early.unlink(missing_ok=True)
         env["TRAFARCH_EARLY_KERNEL"] = "1"
@@ -246,8 +249,8 @@ def build(mode):
         (staging / sums).write_bytes("".join(checksums).encode("ascii"))
         staging.rename(output)
     print(f"[cnb-perf] Verified and staged {len(products)} APKs in {(time.monotonic() - verifying):.3f}s")
-    if mode == "all":
-        # No raw target names, paths or diagnostic fields in the Release stage title.
+    if mode == "all" or manual:
+        # No raw target names, paths or diagnostic fields in CNB stage titles.
         aot = f" / AOT 最慢 {summary['android_aot']}" if "android_aot" in summary else ""
         print(f"##[set-output flutter_timing=Hooks {summary.get('build_hooks', 'n/a')} / "
               f"Kernel {summary.get('kernel_snapshot_program', 'n/a')}{aot}]")
