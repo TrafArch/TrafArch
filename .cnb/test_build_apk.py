@@ -1,6 +1,8 @@
 import hashlib
+import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -71,7 +73,8 @@ class BuildOutputTest(unittest.TestCase):
 
     def simulate_flutter(self, command, *, check, env=None):
         self.assertTrue(check)
-        self.assertEqual(command[:2], ["flutter", "build"])
+        self.assertEqual(command[:4], ["flutter", "--no-version-check", "build", "apk"])
+        self.assertEqual(env["FLUTTER_SUPPRESS_ANALYTICS"], "true")
         self.assertIn("--release", command)
         self.assertIn("--no-pub", command)
         self.assertEqual(command[command.index("--target") + 1], "lib/main.dart")
@@ -103,10 +106,41 @@ class BuildOutputTest(unittest.TestCase):
 
         with patch.dict(os.environ, ANDROID_HOME=os.getcwd()), \
                 patch("subprocess.run", side_effect=flutter or self.simulate_flutter) as run, \
-                patch("subprocess.check_output", side_effect=android_tools), patch("builtins.print"):
+                patch("subprocess.check_output", side_effect=android_tools), patch("builtins.print") as log:
             build_apk.build(mode)
         run.assert_called_once()
         self.assertEqual(build_apk.source_version(), ("2.0.0-beta2", 2346))
+        return "\n".join(str(c.args[0]) for c in log.call_args_list)
+
+    def test_flutter_timings_are_reported_without_publishing_diagnostics_or_arbitrary_fields(self):
+        def instrumented(command, **kwargs):
+            paths = [s.split("=", 1)[1] for s in command if s.startswith("--performance-measurement-file=")]
+            self.assertEqual(len(paths), 1)
+            path = Path(paths[0])
+            self.assertTrue(path.is_absolute())
+            path.write_text(json.dumps({"targets": [
+                {"name": "android_aot_release_android-arm64", "elapsedMilliseconds": 32456,
+                 "skipped": False, "succeeded": True, "extra": "private-diagnostic"},
+                {"name": "private-diagnostic\nextra output", "elapsedMilliseconds": 80000},
+            ]}))
+            self.simulate_flutter(command, **kwargs)
+
+        log = self.run_build("all", flutter=instrumented)
+        self.assertIn("android_aot_release_android-arm64", log)
+        self.assertIn("32456ms", log)
+        self.assertNotIn("private-diagnostic", log)
+        self.assertEqual(len(list(Path("build/cnb-apk").iterdir())), 5)
+
+    def test_corrupt_optional_timings_do_not_hide_signature_failure(self):
+        def truncated(command, **kwargs):
+            for arg in command:
+                if arg.startswith("--performance-measurement-file="):
+                    Path(arg.split("=", 1)[1]).write_text('{"targets": [')
+            self.simulate_flutter(command, **kwargs)
+
+        with self.assertRaisesRegex(ValueError, "certificate"):
+            self.run_build("all", signing=SIGNATURE.replace("3b86", "1234"), flutter=truncated)
+        self.assertFalse(Path("build/cnb-apk").exists())
 
     def check_published(self, mode, variants):
         self.run_build(mode)
@@ -128,6 +162,40 @@ class BuildOutputTest(unittest.TestCase):
 
     def test_release_builds_all_four_apks_once_with_one_checksum_file(self):
         self.check_published("all", ["arm64-v8a", "armeabi-v7a", "x86_64", "universal"])
+
+    def test_four_verifiers_run_concurrently_and_report_in_download_order(self):
+        ready = threading.Barrier(4, timeout=4)
+        verify = build_apk.verify_apk
+
+        def synchronized(*args):
+            ready.wait()
+            return verify(*args)
+
+        with patch.object(build_apk, "verify_apk", side_effect=synchronized) as checks:
+            log = self.run_build("all")
+        self.assertEqual(checks.call_count, 4)
+        names = [line.split()[0] for line in log.splitlines() if "certificateSHA256=" in line]
+        self.assertEqual(names, [f"TrafArch-2.0.0-beta2-2345-{v}.apk" for v in
+                                 ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")])
+
+    def test_last_verifier_failing_never_reports_or_publishes_partial_results(self):
+        verify = build_apk.verify_apk
+
+        def reject_universal(apk, *args):
+            verify(apk, *args)
+            if apk.name == "app-release.apk":
+                raise ValueError("rejected Universal")
+
+        with patch.object(build_apk, "verify_apk", side_effect=reject_universal), \
+                patch("subprocess.run", side_effect=self.simulate_flutter), \
+                patch.dict(os.environ, ANDROID_HOME=os.getcwd()), \
+                patch("subprocess.check_output", side_effect=lambda cmd, **k:
+                      {"aapt": BADGING, "apksigner": SIGNATURE, "zipalign": ""}[Path(cmd[0]).stem]), \
+                patch("builtins.print") as log, self.assertRaisesRegex(ValueError, "rejected Universal"):
+            build_apk.build("all")
+        self.assertFalse(any("certificateSHA256=" in str(c) for c in log.call_args_list))
+        self.assertFalse(Path("build/cnb-apk").exists())
+        self.assertEqual(list(Path("build").glob(".cnb-apk-*")), [])
 
     def test_universal_cannot_advertise_an_unsupported_architecture(self):
         def with_extra_abi(*args, **kwargs):

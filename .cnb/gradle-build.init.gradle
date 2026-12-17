@@ -1,0 +1,121 @@
+import java.lang.management.ManagementFactory
+import javax.inject.Inject
+import org.gradle.api.services.BuildService
+import org.gradle.api.services.BuildServiceParameters
+import org.gradle.build.event.BuildEventsListenerRegistry
+import org.gradle.tooling.events.FinishEvent
+import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskSkippedResult
+import org.gradle.tooling.events.task.TaskSuccessResult
+
+// Gradle notifies one listener serially, including with parallel project execution.
+// Keep only task names and durations. Never log task inputs or build properties.
+abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>,
+        OperationCompletionListener, AutoCloseable {
+    interface Parameters extends BuildServiceParameters {
+        Property<Long> getInitialGcMillis()
+    }
+
+    static long gcMillis() {
+        return ManagementFactory.garbageCollectorMXBeans.sum { Math.max(0L, it.collectionTime) }
+    }
+
+    private final Map counts = [executed: 0, cached: 0, upToDate: 0, skipped: 0, failed: 0]
+    private final List timings = []
+
+    // Reasons describe Gradle's up-to-date check. Never print their free text:
+    // it may contain input values, local paths or plugin-supplied messages.
+    static String reasonCode(String message) {
+        String reason = message.toLowerCase(Locale.ROOT)
+        if (reason.contains('no history')) return 'no-history'
+        if (reason.contains('no output') || reason.contains('not declared any output')) return 'no-outputs'
+        if (reason.contains('output property')) return 'output-changed'
+        if (reason.contains('input property') || reason.contains('input file')) return 'input-changed'
+        if (reason.contains('failed previously') || reason.contains('previously failed')) return 'prior-failure'
+        if (reason.contains('classpath') || reason.contains('class path')) return 'classpath-changed'
+        if (reason.contains('uptodatewhen')) return 'forced'
+        if (reason.contains('implementation') || reason.contains('additional actions')) return 'action-changed'
+        return 'other'
+    }
+
+    @Override
+    void onFinish(FinishEvent event) {
+        if (!(event instanceof TaskFinishEvent)) return
+        def result = event.result
+        String outcome = 'failed'
+        if (result instanceof TaskSuccessResult) {
+            outcome = result.fromCache ? 'cached' : result.upToDate ? 'upToDate' : 'executed'
+        } else if (result instanceof TaskSkippedResult) {
+            outcome = 'skipped'
+        }
+        counts[outcome]++
+        def reasons = outcome == 'executed' ? (result.executionReasons ?: []).collect {
+            reasonCode(it)
+        }.unique() : []
+        timings.add([task: event.descriptor.taskPath, start: result.startTime,
+                     ms: result.endTime - result.startTime, outcome: outcome, reasons: reasons])
+    }
+
+    @Override
+    void close() {
+        if (!timings) return
+        def log = Logging.getLogger(TrafArchTiming)
+        long first = timings.min { it.start }.start
+        log.quiet("[cnb-perf] Gradle tasks ${counts} JVM GC=${gcMillis() - parameters.initialGcMillis.get()}ms")
+        // A cache hit usually drops the app compilers out of the slowest 15.
+        // Keep one entry for each so a fresh workspace can prove actual reuse.
+        def compilers = [':app:compileReleaseKotlin', ':app:compileReleaseJavaWithJavac']
+        def ranked = timings.sort { a, b -> b.ms <=> a.ms }
+        def reported = ranked.take(15) + ranked.drop(15).findAll { it.task in compilers }
+        reported.each { t ->
+            log.quiet("[cnb-perf] +${t.start - first}ms ${t.task} ${t.ms}ms ${t.outcome}")
+        }
+        reported.findAll { it.outcome == 'executed' }.each { t ->
+            log.quiet("[cnb-perf] ${t.task} reasons=${t.reasons.join(',') ?: 'unreported'}")
+        }
+    }
+}
+
+abstract class TrafArchTimingPlugin implements Plugin<Project> {
+    @Inject abstract BuildEventsListenerRegistry getEvents()
+
+    @Override
+    void apply(Project project) {
+        def listener = project.gradle.sharedServices.registerIfAbsent('trafArchTiming', TrafArchTiming) {
+            parameters.initialGcMillis.set(TrafArchTiming.gcMillis())
+        }
+        events.onTaskCompletion(listener)
+    }
+}
+
+if (gradle.parent == null) {
+    def started = System.nanoTime()
+    def loaded = started
+    def configured = started
+    gradle.projectsLoaded { loaded = System.nanoTime() }
+    gradle.projectsEvaluated { configured = System.nanoTime() }
+    // Keep the version-bumping doLast actions and the private configuration
+    // outside task output reuse, even if a future plugin marks them cacheable.
+    gradle.beforeProject { p ->
+        if (p.path == ':app') {
+            def fresh = ['processReleaseGoogleServices', 'validateSigningRelease',
+                         'packageRelease', 'assembleRelease', 'bundleRelease']
+            p.tasks.matching { it.name in fresh }.configureEach { task ->
+                task.outputs.doNotCacheIf('Use the current release version and signing inputs') { true }
+            }
+        }
+    }
+    gradle.rootProject { it.pluginManager.apply(TrafArchTimingPlugin) }
+    gradle.taskGraph.whenReady {
+        def options = gradle.startParameter
+        def vm = Runtime.runtime
+        def ready = System.nanoTime()
+        logger.quiet("[cnb-perf] Gradle phases loading=${(loaded - started).intdiv(1000000)}ms " +
+                "configuration=${(configured - loaded).intdiv(1000000)}ms graph=${(ready - configured).intdiv(1000000)}ms")
+        logger.quiet("[cnb-perf] initToGraph=${(ready - started).intdiv(1000000)}ms " +
+                "processors=${vm.availableProcessors()} workers=${options.maxWorkerCount} " +
+                "heapMiB=${vm.maxMemory().intdiv(1048576)} parallel=${options.parallelProjectExecutionEnabled} " +
+                "buildCache=${options.buildCacheEnabled}")
+    }
+}

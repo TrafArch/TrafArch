@@ -1,5 +1,7 @@
 """Check all four signed outputs and their shared digest list before creating a CNB release."""
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -26,9 +28,7 @@ def download_list(tag, apks, sums):
     return "\n".join(links)
 
 
-def prepare(commit):
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("Expected the full CNB commit SHA")
+def release_files():
     directory = Path("build/cnb-apk")
     # Gradle advanced the checkout once. build_apk.py verified this code in every manifest.
     version, next_code = source_version()
@@ -40,17 +40,26 @@ def prepare(commit):
     sums = directory / f"SHA256SUMS-{code}.txt"
     required = {*apks.values(), sums}
     actual = set(directory.iterdir())
-    if actual != required:
+    if actual != required or any(f.is_symlink() or not f.is_file() for f in required):
         missing = sorted(file.name for file in required - actual)
         extra = sorted(file.name for file in actual - required)
         raise ValueError(f"Release files differ for {prefix}: missing={missing}, extra={extra}")
-    checksums = sums.read_bytes().decode("ascii")
+    return version, code, prefix, apks, sums
+
+
+def prepare(commit):
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Expected the full CNB commit SHA")
+    version, code, prefix, apks, sums = release_files()
+    raw = sums.read_bytes()
+    checksums = raw.decode("ascii")
     lines = checksums.splitlines(keepends=True)
     if len(lines) != len(apks):
         raise ValueError(f"Expected {len(apks)} entries in {sums.name}, found {len(lines)}")
-    for apk, line in zip(apks.values(), lines):
-        if line != f"{sha256(apk)}  {apk.name}\n":
-            raise ValueError(f"{sums.name} has a missing or incorrect SHA256 entry for {apk.name}")
+    with ThreadPoolExecutor(max_workers=len(apks)) as pool:
+        for apk, line, digest in zip(apks.values(), lines, pool.map(sha256, apks.values()), strict=True):
+            if line != f"{digest}  {apk.name}\n":
+                raise ValueError(f"{sums.name} has a missing or incorrect SHA256 entry for {apk.name}")
 
     tag = f"v{version}-{code}"
     display = re.sub(r"-beta\.(\d+)$", r"-beta\1", version)
@@ -69,8 +78,9 @@ def prepare(commit):
     )
     print(f"##[set-output tag={tag}]")
     print(f"##[set-output title=TrafArch {display}({code})]")
-    print(f"##[set-output prefix={(directory / prefix).as_posix()}]")
+    print(f"##[set-output prefix={(sums.parent / prefix).as_posix()}]")
     print(f"##[set-output sums={sums.as_posix()}]")
+    print(f"##[set-output sums_sha256={hashlib.sha256(raw).hexdigest()}]")
 
 
 if __name__ == "__main__":

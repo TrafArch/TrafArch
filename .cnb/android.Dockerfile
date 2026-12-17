@@ -1,7 +1,8 @@
-FROM debian:bookworm-20261123-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
+FROM debian:bookworm-20261123-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f AS tools
 
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
     ANDROID_HOME=/opt/android-sdk \
+    FLUTTER_SUPPRESS_ANALYTICS=true \
     FLUTTER_ROOT=/opt/flutter
 ENV PATH="${FLUTTER_ROOT}/bin:${ANDROID_HOME}/cmdline-tools/19.0/bin:${ANDROID_HOME}/platform-tools:${PATH}"
 
@@ -11,6 +12,8 @@ RUN mkdir -p /usr/share/man/man1 \
         ca-certificates curl git libglu1-mesa openjdk-17-jdk-headless python3 unzip xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
 
+# Let BuildKit download and unpack Flutter while sdkmanager installs Android.
+FROM tools AS flutter-sdk
 ARG FLUTTER_VERSION=3.47.6
 ARG FLUTTER_SHA256=f1631b9c2c8b3529323db412b0d1beacf4a748f8783b0d7cf599a8fd5f461675
 # CNB can only map IDs up to 65535. Extract SDK files as the container user.
@@ -20,6 +23,7 @@ RUN curl -fL --retry 3 -o /tmp/flutter.tar.xz \
     && tar --no-same-owner -xJf /tmp/flutter.tar.xz -C /opt \
     && rm /tmp/flutter.tar.xz
 
+FROM tools AS android-sdk
 ARG ANDROID_TOOLS_REVISION=13114758
 ARG ANDROID_TOOLS_SHA256=7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee
 RUN curl -fL --retry 3 -o /tmp/cmdline-tools.zip \
@@ -44,6 +48,9 @@ RUN sdkmanager --sdk_root="$ANDROID_HOME" \
     && test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties" \
     && test -f "$ANDROID_HOME/platforms/android-35/android.jar" \
     && test -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+
+COPY --from=flutter-sdk /opt/flutter /opt/flutter
+RUN flutter --no-version-check precache --android
 
 # Fail before CNB caches the image if a future SDK introduces an unmappable owner.
 RUN bad_owner="$(find /opt -xdev \( -uid +65535 -o -gid +65535 \) -printf '%U:%G %p\n' -quit)" \

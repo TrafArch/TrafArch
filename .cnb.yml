@@ -5,23 +5,67 @@
         tags: cnb:arch:amd64
         cpus: 64
       docker: &androidDocker
-        build: .cnb/android.Dockerfile
+        # The manual pipeline coordinator only allocates version codes.
+        image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
         volumes:
-          - /root/.gradle/wrapper/dists:copy-on-write
-          - /root/.gradle/caches/modules-2:copy-on-write
-      env:
-        GRADLE_USER_HOME: /root/.gradle
+          - /opt/trafarch-run:data
+          - "${CNB_EVENT}:/opt/trafarch-node:copy-on-write"
+      env: &androidEnv
+        GRADLE_USER_HOME: /opt/trafarch-run/gradle
+        PUB_CACHE: /opt/trafarch-run/pub
+        TRAFARCH_NODE_CACHE: /opt/trafarch-node
       stages:
+        - &androidSdk
+          name: 复用 Flutter 和 Android 工具链镜像
+          type: docker:cache
+          timeout: 1h
+          options:
+            dockerfile: .cnb/android.Dockerfile
+            sync: true
+          exports:
+            name: TRAFARCH_SDK_IMAGE
+        - &androidDeps
+          name: 预热锁定的 Pub、Gradle 和 Maven 公开依赖
+          type: docker:cache
+          timeout: 1h
+          options:
+            dockerfile: .cnb/dependencies.Dockerfile
+            buildArgs:
+              SDK_IMAGE: ${TRAFARCH_SDK_IMAGE}
+            by:
+              - pubspec.yaml
+              - pubspec.lock
+              - android/gradlew
+              - android/gradle/wrapper/gradle-wrapper.jar
+              - android/gradle/wrapper/gradle-wrapper.properties
+              - android/gradle.properties
+              - android/settings.gradle.kts
+              - android/build.gradle.kts
+              - android/app/build.gradle.kts
+              - .cnb/gradle-repositories.init.gradle
+              - .cnb/gradle-prewarm.init.gradle
+              - .cnb/prewarm_android.sh
+            # SDK_IMAGE and the Dockerfile are included automatically. Keep
+            # the app's auto-incrementing version out of this cache key.
+            versionBy:
+              - pubspec.lock
+              - android/gradlew
+              - android/gradle/wrapper/gradle-wrapper.jar
+              - android/gradle/wrapper/gradle-wrapper.properties
+              - android/gradle.properties
+              - android/settings.gradle.kts
+              - android/build.gradle.kts
+              - android/app/build.gradle.kts
+              - .cnb/gradle-repositories.init.gradle
+              - .cnb/gradle-prewarm.init.gradle
+              - .cnb/prewarm_android.sh
+          exports:
+            name: TRAFARCH_ANDROID_IMAGE
         - &prepareAndroid
           name: 准备 Flutter 和 Android 工具链
+          image: ${TRAFARCH_ANDROID_IMAGE}
           timeout: 1h
-          script: |
-            set -eu
-            case "$APK_MODE" in split|universal|all) ;; *) echo 'APK_MODE must be split, universal or all' >&2; exit 2 ;; esac
-            install -Dm644 .cnb/gradle-repositories.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/trafarch-repositories.init.gradle"
-            flutter --version
-            "$ANDROID_HOME/build-tools/37.0.0/aapt" version
-            flutter pub get --enforce-lockfile
+          script: bash .cnb/prepare_android.sh "$APK_MODE"
         - &reserveVersion
           name: 分配 Android 版本码
           lock:
@@ -32,12 +76,13 @@
           script: python3 .cnb/reserve_version.py
         - &signApk
           name: 签名并核验 APK
+          image: ${TRAFARCH_ANDROID_IMAGE}
           timeout: 2h
           imports:
             - https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml
           script: bash .cnb/build_apk.sh "$APK_MODE"
         - name: 上传 APK 和 SHA256 校验清单
-          image: &attachments cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
+          image: cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
           settings:
             commit: ${CNB_COMMIT}
             attachments:
@@ -49,9 +94,12 @@ main:
     # The existing GitHub mirror pushes refs/heads/main. Do not publish on tag_push.
     - name: 发布 Android 通用及分架构安装包
       runner: *androidRunner
-      docker: *androidDocker
+      docker:
+        <<: *androidDocker
+        # Release tag checks and the Latest guard also need git.
+        image: python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
       env:
-        GRADLE_USER_HOME: /root/.gradle
+        <<: *androidEnv
         APK_MODE: all
       lock:
         key: trafarch-main-release
@@ -59,6 +107,8 @@ main:
         expires: 14400
         timeout: 14400
       stages:
+        - *androidSdk
+        - *androidDeps
         - *prepareAndroid
         - *reserveVersion
         - *signApk
@@ -67,8 +117,7 @@ main:
           exports:
             tag: RELEASE_TAG
             title: RELEASE_TITLE
-            prefix: RELEASE_APK_PREFIX
-            sums: RELEASE_SUMS
+            sums_sha256: RELEASE_SUMS_SHA256
         - name: 防止重用已有标签
           script: |
             set -eu
@@ -82,41 +131,8 @@ main:
             description: 安装包上传中，请等待发布完成后再下载。
             preRelease: true
             latest: false
-        # CNB 当前按附件创建时间倒序展示。同秒创建的附件顺序不稳定，按下载顺序反向逐个上传。
-        - name: 上传共用 SHA256 校验清单
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_SUMS}
-        - sleep 1
-        - name: 上传 Universal APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-universal.apk
-        - sleep 1
-        - name: 上传 x86_64 APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-x86_64.apk
-        - sleep 1
-        - name: 上传 armeabi-v7a APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-armeabi-v7a.apk
-        - sleep 1
-        - name: 上传 arm64-v8a APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-arm64-v8a.apk
+        - name: 按下载顺序反向上传并核验五个预发布附件
+          script: python3 .cnb/upload_release.py
         - name: 检查本次提交是否仍为 main 最新提交
           script: |
             set -eu

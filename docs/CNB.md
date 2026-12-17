@@ -27,19 +27,20 @@ Get-ChildItem -File -Filter 'TrafArch-*.apk' | Get-FileHash -Algorithm SHA256 | 
 | GitHub 的 [Sync to CNB](../.github/workflows/sync-to-cnb.yml) 将新的 `main` 提交推到 CNB | CNB 的 `main.push` 启动「发布 Android 通用及分架构安装包」与「更新 transit 知识库」两条独立流水线。 |
 | 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
 | 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
-| 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 继续使用 `web_trigger_apk`，产物在对应提交的附件里，不会更改 Release 或 Latest。 |
+| 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 两个按钮共用 `web_trigger_apk`，分别生成三个分架构包或一个通用包。产物上传到对应提交的附件，不会更改 Release 或 Latest。每次执行到版本码分配都会占用一个云端版本码。 |
 | 在 CNB 的 `main` 分支详情页点「更新 transit 知识库」 | `web_trigger_update_transit` 复用自动更新的资料校验、索引范围与排队锁。仅更新知识库，不占用 Android 版本码，不构建 APK 或发布 Release。 |
 
 GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变动触发，重复同步同一个提交而远端引用未变时，没有新的推送事件。要让新配置生效，需将配置、脚本和生成文档一并合入 GitHub 的 `main`。[CNB 触发规则](https://docs.cnb.cool/zh/build/trigger-rule.html) · [手动触发](https://docs.cnb.cool/zh/build/web-trigger.html)
 
 ## 发布流程
 
-1. **共用构建环境。** 自动发布和手动构建复用同一个 [Android 镜像](../.cnb/android.Dockerfile)、[Gradle 仓库配置](../.cnb/gradle-repositories.init.gradle)、版本码锁与签名步骤。先执行 `flutter pub get --enforce-lockfile`。若依赖无法还原，先核对 Flutter SDK 与锁文件。
+1. **共用构建环境。** 自动发布和手动构建复用同一个 [Android 镜像](../.cnb/android.Dockerfile)、[准备脚本](../.cnb/prepare_android.sh)、[Gradle 仓库配置](../.cnb/gradle-repositories.init.gradle)、版本码锁与签名步骤。Pub 先按锁文件离线还原，失败时联网重试一次。两次都使用 `--enforce-lockfile`，还原失败会在分配版本码前中止。
 2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。同一次发布的四个 APK 共用一个版本码。失败、取消或重新构建可能跳号。
-3. **构建、签名和验收。** 自动发布使用 `APK_MODE=all`，从 `lib/main.dart` 构建一次，由 [Gradle](../android/app/build.gradle.kts) 同时生成通用包和三个分架构包。[签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 逐包检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。全部通过后生成一份 SHA256 清单。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
-4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 核对四个文件名、构建后的待用号和共用清单，重新计算每个包的 SHA256。缺包、混入其他版本或摘要不一致都会在创建 Release 前中止。说明列出安装方法、包名、版本、文件摘要、源码提交和对应的变更记录。
-5. **按顺序上传。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立预发布。CNB 目前把后创建的附件排在前面，同一秒创建的文件可能交换位置。因此 [流水线](../.cnb.yml) 通过 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 依次上传清单、Universal、x86_64、armeabi-v7a、arm64-v8a，每个文件独立一个步骤，相邻上传之间间隔 1 秒。
-6. **发布下载链接。** 五个附件全部上传成功后，以 `overlying: true` 在原 Release 上更新说明、保留附件。下载链接使用本次发布的标签，历史版本始终指向各自的文件。即使 CNB 调整附件区的排序，正文链接和清单仍按 [构建脚本](../.cnb/build_apk.py) 中 `VARIANTS["all"]` 的顺序生成。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
+3. **构建、签名和验收。** `main.push` 自动发布使用 `APK_MODE=all`，从 `lib/main.dart` 构建一次，由 [Gradle](../android/app/build.gradle.kts) 同时生成通用包和三个分架构包。手动构建仅支持 `split` 和 `universal`。[签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 逐包检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。全部通过后生成一份 SHA256 清单。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
+4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 核对四个文件名、构建后的待用号和共用清单，并行复算四个包的 SHA256，按下载顺序逐行比较。缺包、混入其他版本或摘要不一致都会在创建 Release 前中止。清单自身的 SHA256 会传给上传步骤。
+5. **按顺序上传。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立非 Latest 的预发布。[上传脚本](../.cnb/upload_release.py) 通过 [CNB OpenAPI](https://docs.cnb.cool/zh/develops/openapi.html) 查询一次发布 ID，依次上传清单、Universal、x86_64、armeabi-v7a、arm64-v8a。CNB 目前把后创建的附件排在前面，同一秒创建的文件可能交换位置。申请上传地址和确认上传两个环节各自保持至少 1.1 秒间隔，传输已耗用的时间计入间隔。
+6. **核验预发布。** 上传脚本分别复用 API 和对象存储连接，仅向指定的仓库 API 发送令牌。脚本在传输中重新计算摘要，每个文件匹配后才确认。五个附件上传完成后按 ID 回查同一预发布，核对标签、状态、附件数量、文件名、大小、顺序、创建时间和服务端提供的 SHA256。核验失败则中止发布，保留预发布和原 Latest。手动构建仍用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 上传提交附件。
+7. **发布下载链接。** 远端核验通过后，以 `overlying: true` 在原 Release 上更新说明、保留附件。下载链接使用本次发布的标签，历史版本始终指向各自的文件。正文链接和清单按 [构建脚本](../.cnb/build_apk.py) 中 `VARIANTS["all"]` 的顺序生成。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
 
 以已通过 APK 核验的 `2.0.0-beta.5+2297` 为例，只有标题会简写 `beta.5`。
 
@@ -53,6 +54,55 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | 通用包 | `TrafArch-2.0.0-beta.5-2297-universal.apk` |
 | 共用校验清单 | `SHA256SUMS-2297.txt` |
 | 构建后临时检出的下一号 | `2298` |
+
+## Android 构建参数与计时
+
+分架构、Universal 手动构建和 `main.push` 自动发布共用[准备脚本](../.cnb/prepare_android.sh)。脚本将下列固定配置写入本次流水线的 `$GRADLE_USER_HOME/gradle.properties`，不改变本机开发设置。
+
+| 参数 | CNB 固定配置 |
+| --- | --- |
+| Gradle 最大并行工作数 | `org.gradle.workers.max=64` |
+| Gradle 最大堆内存 | 16 GiB（`-Xmx16G`），使用 Parallel GC |
+| R8 线程池大小 | `android.r8.threadPoolSize=48` |
+| [Kotlin 编译方式](https://kotlinlang.org/docs/compiler-execution-strategy.html) | 独立 Kotlin Daemon（`kotlin.compiler.execution.strategy=daemon`） |
+
+准备阶段的 `[cnb-perf] mode=...` 行应包含 `workers=64 heap=16GiB r8=48 kotlin=daemon`。比较耗时时，按构建模式区分新建镜像、换节点首次运行和热缓存复跑，分别记录从流水线启动到核验完毕、上传验收完毕、流水线结束的耗时。自动发布全程还包含摘要复核、标签检查、预发布、Latest 判断、缓存合并和容器清理。
+
+在全量日志中搜索 `[cnb-perf]`，可按以下顺序判断耗时来源。
+
+| 日志 | 读法 |
+| --- | --- |
+| `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
+| `Gradle classpath indexes` | 记录从公开依赖镜像还原的内容摘要索引数，正常为 2。索引缺失时 Gradle 自行重算。 |
+| `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
+| `:app:compileReleaseKotlin`、`:app:compileReleaseJavaWithJavac` | 两个编译任务即使未进前 15 名也会单独记录。相同原生输入在新工作区恢复时应看到 `cached`。代码、依赖、变体或编译器配置变化后，正常重编显示 `executed`。 |
+| `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
+| `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
+| `Release upload`、`Release verified` | 依次记录各附件耗时和尝试次数，以及五附件上传验收总耗时和实际补足的等待时间。总耗时已包含等待。日志不记录上传地址、令牌或服务器响应正文。 |
+
+[CNB 镜像缓存](https://docs.cnb.cool/zh/build/internal-steps/docker/cache.html) 分为两层。基础镜像包含 JDK、Flutter 工具、引擎和 Android SDK。[BuildKit](https://docs.docker.com/build/buildkit/) 可并行下载解压 Flutter 和安装 Android 工具。上层[依赖镜像](../.cnb/dependencies.Dockerfile)以基础镜像、锁文件、Wrapper、Gradle 构建文件和预热脚本为依据。只改版本码时两层都能复用，更新锁文件时仅刷新上层。首次建立基础镜像会等待推送完成。
+
+[预热脚本](../.cnb/prewarm_android.sh)在独立构建阶段校验 Gradle 发行包并解析 Release 公开依赖。最终镜像只从该阶段取回 Pub、Wrapper、Maven 及两份公开依赖的摘要索引。准备阶段直接读取匹配的 Pub 依赖，离线未命中时切换到可写节点目录。Gradle 使用只读镜像依赖和节点补充缓存，正常构建仍检查完整依赖图。
+
+Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，可减少新容器重复分析插件 JAR 的工作。每次只将 `kotlinDslCompileAvoidanceClasspathHashCache.bin` 和 `resourceHashesCache.bin` 复制到临时目录。普通文件记录 `fileHashes.bin`、锁和执行历史不进入镜像。升级 Wrapper 时同时更新脚本中的发行包版本、官方 SHA256，复核索引格式与路径。
+
+准备和打包命令使用 `--no-version-check` 和 `FLUTTER_SUPPRESS_ANALYTICS=true`，跳过 Flutter 工具的新版本查询和用量上报。应用自身的版本码、Firebase 配置与用户隐私开关保持原样。
+
+[节点缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) 按事件分组，手动构建与自动发布分别积累。每次只合并一个写时复制卷，按目录存放补充依赖、Gradle 任务缓存、脚本编译、生成的 Gradle JAR 和依赖转换结果。用户级 Gradle 配置和缓存链接只通过本次流水线的临时数据卷在 Android 任务间共享。签名临时目录、工作区、`build/` 和用户级配置均不写入持久卷。
+
+准备脚本只在 CNB 容器内启用 Gradle 多项目并行和 Kotlin 增量编译。新工作区缺少上次的 Kotlin 编译状态时，仍需首次编译或从任务缓存恢复。保留本机 Windows 设置，继续关闭配置缓存，让每次打包都重新读取版本码。应用的 Release 签名检查、Google 服务配置处理和最终打包任务不从 Gradle 任务缓存恢复。
+
+### 跨版本码复用原生编译结果
+
+应用模块关闭自动生成的 `BuildConfig`，避免把每次变化的 `VERSION_CODE` 作为 Kotlin 和 Java 的源码输入。[应用构建脚本](../android/app/build.gradle.kts) 根据 Android 变体的 `debuggable` 选择一份 `NfcLogBuildFlags`。Debug 和 Profile 保留调试能力，Release 关闭原始日志，所有变体均排除 FeliCa 原始帧。版本码继续从 `pubspec.yaml` 写入 Android 清单和 Dart 的 AppInfo。每次构建仍按所选模式签名并逐包核验实际版本码。
+
+本机已有 Flutter 插件清单、Android SDK、Gradle 发行包和编译依赖时，可运行 `python -X utf8 .cnb/check_kotlin_cache.py`。检查使用两个版本码不同的临时项目，验证第二次编译能从 Gradle 任务缓存恢复。两个项目只运行原生编译任务，不打包、不使用签名材料、不消耗仓库构建号。
+
+### R8 与 Flutter Hooks
+
+当前 AGP 的 `minifyReleaseWithR8` 可使用 Gradle 任务缓存。四包构建的四个版本码、已链接资源和待打包清单均参与缓存键计算。即使 Kotlin 和 Java 都命中缓存，版本码变化仍会让 R8 重新执行。保留这些输入和资源压缩检查。
+
+Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。比较 Hooks 优化时要看 `compileFlutterBuildRelease` 的总耗时。预编译的原生库仍由依赖校验内容摘要，节点持久卷不保存项目的 `.dart_tool/hooks_runner`、签名材料或工作区。
 
 ## 签名权限与发布排查
 
@@ -70,7 +120,7 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | --- | --- |
 | 同步后没有流水线 | 比对 GitHub 和 CNB 的 `main` 提交、该提交内的 `.cnb.yml`、镜像运行结果及跳过 CI 的标志。 |
 | 版本分配、签名或发布失败 | 检查推送身份对应的元数据、标签、Release 和附件写入权限，以及密钥仓库的事件范围。不要在日志中打印环境变量或密钥内容。 |
-| Release 显示上传中 | 检查上传和最终发布步骤。确认四个 APK 和一份校验清单都已上传后再展示。整条重跑会使用新号，已有标签不会被覆盖。 |
+| Release 显示上传中 | 先检查上传、远端验收和最终发布步骤。网络异常时脚本最多尝试三次，确认响应丢失时先回查远端。若附件不符，应保留预发布并查明原因。整条重跑会使用新号，已有标签不会被覆盖。 |
 | 本地包无法覆盖云构建版本 | 核对原签名和实际 versionCode。本地发版需选用高于最新云端预留号的版本码。先备份卡包，直接卸载可能丢失数据。 |
 
 升级构建环境时保持 Android 工具版本和核验脚本一致。CNB 镜像中的 UID/GID 应在 0–65535 范围内，解压 Flutter 时保留 `--no-same-owner`。Gradle 发行包及 Maven 依赖可复用缓存。[构建环境](https://docs.cnb.cool/zh/build/build-env.html) · [流水线缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) · [常见问题](https://docs.cnb.cool/zh/faq.html)
@@ -109,6 +159,7 @@ python -X utf8 -m unittest discover -s .cnb
 | --- | --- |
 | 分支按钮文案、模式和事件 | [.cnb/web_trigger.yml](../.cnb/web_trigger.yml) |
 | 流水线名称、步骤、附件和知识库范围 | [.cnb.yml](../.cnb.yml) |
+| 自动发布摘要、上传和远端核验 | [prepare_release.py](../.cnb/prepare_release.py)、[upload_release.py](../.cnb/upload_release.py) |
 | NPC 名称、提示词、默认角色、入口及工作空间按钮 | [.cnb/settings.yml](../.cnb/settings.yml) |
 | 城市与线路映射规则、补录依据、重绘记录 | [线路与图标说明](LINE_ASSETS.md) |
 

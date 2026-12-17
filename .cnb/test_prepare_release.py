@@ -1,11 +1,16 @@
 import hashlib
+from contextlib import chdir
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
+
+import prepare_release
 
 
 SCRIPT = Path(__file__).with_name("prepare_release.py").resolve()
@@ -50,6 +55,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual("v2.0.0-beta.5-2297", outputs["tag"])
         self.assertEqual("build/cnb-apk/TrafArch-2.0.0-beta.5-2297", outputs["prefix"])
         self.assertEqual("build/cnb-apk/SHA256SUMS-2297.txt", outputs["sums"])
+        self.assertEqual(hashlib.sha256(self.checksum.read_bytes()).hexdigest(), outputs["sums_sha256"])
         notes = self.notes.read_text("utf-8")
         for value in (COMMIT, self.checksum.name, "com.kajolno.TrafArch"):
             self.assertIn(value, notes)
@@ -73,15 +79,33 @@ class ReleaseTest(unittest.TestCase):
                 self.assertIn("".join(self.lines), notes)
                 self.assertIn("Universal", notes)
 
-    def test_cnb_uploads_in_reverse_order_and_separates_creation_times(self):
+    def test_release_rechecks_all_four_hashes_concurrently_in_display_order(self):
+        self.stage_files()
+        barrier = threading.Barrier(4, timeout=5)
+        digest = prepare_release.sha256
+
+        def simultaneous(path):
+            if path.suffix == ".apk":
+                barrier.wait()
+            return digest(path)
+
+        with chdir(self.root), patch.object(prepare_release, "sha256", simultaneous), patch("builtins.print"):
+            prepare_release.prepare(COMMIT)
+        self.assertIn("".join(self.lines), self.notes.read_text("utf-8"))
+
+    def test_release_verifies_remote_attachments_before_latest_and_keeps_pre_release_on_failure(self):
         pipeline = (SCRIPT.parents[1] / ".cnb.yml").read_text("utf-8")
         between_releases = pipeline.split("type: git:release", 2)[1]
-        actions = re.findall(r"^ +- (sleep [1-9]\d*|\$\{RELEASE_(?:APK_PREFIX|SUMS)\}\S*) *$",
-                             between_releases, re.M)
-        expected = ["${RELEASE_SUMS}"]
-        for variant in reversed(DISPLAY_ORDER):
-            expected.extend(["sleep 1", "${RELEASE_APK_PREFIX}-" + variant + ".apk"])
-        self.assertEqual(actions, expected)
+        self.assertEqual(between_releases.count("python3 .cnb/upload_release.py"), 1)
+        self.assertNotIn("image: *attachments", between_releases)
+        self.assertNotIn("- sleep", between_releases)
+        self.assertNotIn("imports:", between_releases)
+        self.assertIn("preRelease: true", between_releases)
+        self.assertIn("latest: false", between_releases)
+        self.assertLess(between_releases.index("upload_release.py"), between_releases.index("refs/heads/main"))
+        self.assertIn("overlying: true", pipeline)
+        self.assertIn('if: \'[ "$RELEASE_LATEST" = "true" ]\'', pipeline)
+        self.assertIn('if: \'[ "$RELEASE_LATEST" != "true" ]\'', pipeline)
 
     def test_stable_version_is_not_shortened(self):
         self.stage_files("2.1.0", 2301)
