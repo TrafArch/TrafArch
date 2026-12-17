@@ -24,12 +24,12 @@ abstract class TrafArchKernel implements BuildService<BuildServiceParameters.Non
         child = builder.start()
     }
 
-    void awaitKernel() {
+    void awaitFlutter(String label) {
         long joined = System.nanoTime()
         boolean finished = child.waitFor(90, TimeUnit.SECONDS)
         if (!finished) close()
         String outcome = !finished ? 'timeout' : child.exitValue() == 0 ? 'completed' : 'fallback'
-        Logging.getLogger(TrafArchKernel).quiet("[cnb-perf] Early Kernel ${outcome} " +
+        Logging.getLogger(TrafArchKernel).quiet("[cnb-perf] Early ${label} ${outcome} " +
                 "lead=${(joined - started).intdiv(1000000)}ms wait=${(System.nanoTime() - joined).intdiv(1000000)}ms")
     }
 
@@ -47,8 +47,25 @@ abstract class TrafArchKernel implements BuildService<BuildServiceParameters.Non
 
 def options = gradle.startParameter
 if (gradle.parent != null || options.dryRun || System.getenv('TRAFARCH_EARLY_KERNEL') != '1' ||
-        System.getenv('APK_MODE') != 'all' || System.getenv('CNB_EVENT') != 'push' ||
-        !(options.taskNames in [['assembleRelease'], [':app:assembleRelease'], [':app:compileFlutterBuildRelease']])) return
+        System.getenv('APK_MODE') != 'all' || System.getenv('CNB_EVENT') != 'push') return
+def phase = System.getenv('TRAFARCH_NATIVE_PHASE')
+if (phase == 'verify') return
+def parallel = phase == 'warm' && options.taskNames == [':trafArchWarmRelease']
+def running = null
+if (parallel) {
+    // Only this extra invocation excludes the two Flutter tasks. If the
+    // pinned flags no longer match, do nothing and let the full build run.
+    gradle.rootProject { project ->
+        project.tasks.register('trafArchWarmRelease') { task ->
+            if (running != null) {
+                task.dependsOn(':app:minifyReleaseWithR8')
+                task.usesService(running)
+                task.doLast { running.get().awaitFlutter('Flutter') }
+            }
+        }
+    }
+} else if (!(options.taskNames in [['assembleRelease'], [':app:assembleRelease'],
+                                    [':app:compileFlutterBuildRelease']])) return
 
 // Use the CLI's actual Gradle properties, including its encoded Dart defines.
 // This mirrors Flutter 3.47.6 BaseFlutterTaskHelper for our one release variant.
@@ -76,7 +93,12 @@ def args = [flutter.absolutePath, '--quiet', 'assemble', '--no-version-check', '
             "-dTrackWidgetCreation=${track}", '-dTreeShakeIcons=true']
 if (defines) args.add("--DartDefines=${defines}")
 // AGP provides an empty flavor. Omitting it would change the Flutter cache key.
-args.addAll(['-dFlavor=', "-dAndroidArchs=${platforms.replace(',', ' ')}", '-dMinSdkVersion=26', 'kernel_snapshot_program'])
+args.addAll(['-dFlavor=', "-dAndroidArchs=${platforms.replace(',', ' ')}", '-dMinSdkVersion=26'])
+if (parallel) {
+    args.addAll(platforms.split(',').collect { "android_aot_bundle_release_${it}" })
+} else {
+    args.add('kernel_snapshot_program')
+}
 
 def kernel = gradle.sharedServices.registerIfAbsent('trafArchKernel', TrafArchKernel) {}
 try {
@@ -85,12 +107,16 @@ try {
     logger.quiet('[cnb-perf] Early Kernel unavailable, continuing with Flutter')
     return
 }
+if (parallel) {
+    running = kernel
+    return
+}
 gradle.beforeProject { project ->
     if (project.path != ':app') return
     project.tasks.matching { it.name == 'compileFlutterBuildRelease' }.configureEach { task ->
         task.usesService(kernel)
         // Never bypass the original task or fabricate stamps. Flutter alone
         // checks the dependencies and decides whether to reuse the result.
-        task.doFirst { kernel.get().awaitKernel() }
+        task.doFirst { kernel.get().awaitFlutter('Kernel') }
     }
 }

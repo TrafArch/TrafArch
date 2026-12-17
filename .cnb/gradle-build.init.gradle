@@ -81,6 +81,21 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
             def hits = compilers.size() == 2 ? "${compilers.count { it.outcome == 'cached' }}/2" : 'n/a'
             def r8 = timings.find { it.task == ':app:minifyReleaseWithR8' }
             def elapsed = r8 ? String.format(Locale.ROOT, '%.1fs', r8.ms / 1000.0d) : 'n/a'
+            def phase = System.getenv('TRAFARCH_NATIVE_PHASE')
+            if (phase in ['warm', 'verify']) {
+                // Only numeric counters cross the two invocations, in the
+                // ephemeral Gradle home. Never present a recompile as reuse.
+                def report = new File(System.getenv('GRADLE_USER_HOME'), 'trafarch-native-timing')
+                if (phase == 'warm') {
+                    if (r8 && r8.outcome != 'failed') report.text = "${hits} ${elapsed}"
+                    return
+                }
+                def prior = (report.isFile() ? report.text : '') =~ /^([012]\/2) ([0-9]{1,5}\.[0-9]s)$/
+                if (prior.matches()) {
+                    if (compilers.size() == 2 && compilers.every { it.outcome == 'upToDate' }) hits = prior.group(1)
+                    if (r8?.outcome in ['cached', 'upToDate']) elapsed = prior.group(2) + ' 已复用'
+                }
+            }
             log.quiet("##[set-output gradle_timing=Kotlin+Java 缓存 ${hits} / R8 ${elapsed}]")
         }
     }

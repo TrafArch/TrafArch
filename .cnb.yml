@@ -102,6 +102,7 @@ main:
         <<: *androidEnv
         APK_MODE: all
         TRAFARCH_EARLY_KERNEL: "1"
+        TRAFARCH_PARALLEL_RELEASE: "1"
       lock:
         key: trafarch-main-release
         wait: true
