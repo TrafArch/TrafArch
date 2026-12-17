@@ -56,23 +56,33 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 
 ## 用开发分支测量四包构建
 
-在 CNB 分支详情页选择「构建并核验四个 APK」。第一次使用默认的 32 个 Gradle Worker、12 GiB 最大堆和 Parallel GC。若要复测缓存效果，在同一提交上沿用相同参数。若要比较参数，一次只改一项。可选 Worker 上限为 16、32、48、64，堆上限为 8、12、16 GiB。手动选择仅对本次构建生效。
+在 CNB 分支详情页选择「构建并核验四个 APK」。第一次使用默认设置。第二次在同一提交上沿用相同参数，确认节点缓存命中后再一次只改一项。手动选择仅对本次构建生效。
 
-比较时记录从流水线启动到四包核验完毕、附件上传完毕、流水线结束三个时间点。手动构建把文件一次上传到提交附件，正式发布另有摘要复核、标签检查、分次上传、间隔等待和 Latest 判断。评估正式发布的 180 秒目标时，须把这些步骤和缓存合并时间计入总耗时。
+| 选项 | 默认值 | 可选值 |
+| --- | --- | --- |
+| Gradle 最大并行工作数 | 32 | 16、32、48、64 |
+| Gradle 最大堆内存 | 12 GiB | 8、12、16 GiB，使用 Parallel GC |
+| R8 线程池大小 | AGP 自动 | 自动时省略实验属性 `android.r8.threadPoolSize`，也可指定 24、32、40、48 |
+| [Kotlin 编译方式](https://kotlinlang.org/docs/compiler-execution-strategy.html) | Gradle 进程内 | `in-process` 或独立的 `daemon` |
+
+比较时记录从流水线启动到四包核验完毕、附件上传完毕、流水线结束三个时间点。热缓存手动四包的目标为全程 140 秒以内，包含提交附件上传和缓存合并。正式发布另有摘要复核、标签检查、分次上传、间隔等待和 Latest 判断，单独计时。新建镜像、换节点首次运行和热缓存复跑需要分开比较。
 
 在全量日志中搜索 `[cnb-perf]`，可按以下顺序判断耗时来源。
 
 | 日志 | 读法 |
 | --- | --- |
-| `populated`、`Pub cache seeded from image`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像补充、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
-| `initToGraph`、`Gradle tasks`、`JVM GC` | 查看 Gradle 初始化脚本运行到任务图就绪的耗时、实际并行配置、缓存恢复任务数和垃圾回收时间。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
+| `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
+| `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
+| `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
 | `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
 
-[环境镜像](https://docs.cnb.cool/zh/build/grammar.html) 按 Dockerfile 和 `pubspec.lock` 变更重建，预热 Android 所需的 Flutter 工具和引擎，并保留一份锁定的 Pub 依赖。仅修改构建号可复用镜像。首次重建镜像与后续复用镜像的耗时应分别记录。
+[CNB 镜像缓存](https://docs.cnb.cool/zh/build/internal-steps/docker/cache.html) 分为两层。基础镜像包含 JDK、Flutter 工具、引擎和 Android SDK。[BuildKit](https://docs.docker.com/build/buildkit/) 可并行下载解压 Flutter 和安装 Android 工具。上层[依赖镜像](../.cnb/dependencies.Dockerfile)以基础镜像、锁文件、Wrapper、Gradle 构建文件和预热脚本为依据。只改版本码时两层都能复用，更新锁文件时仅刷新上层。首次建立基础镜像会等待推送完成。
+
+[预热脚本](../.cnb/prewarm_android.sh)在独立构建阶段校验 Gradle 发行包并解析 Release 公开依赖。最终镜像只从该阶段取回 Pub、Wrapper 和 Maven 缓存。准备阶段直接读取匹配的 Pub 依赖，离线未命中时切换到可写节点目录。Gradle 使用只读镜像依赖和节点补充缓存，正常构建仍检查完整依赖图。升级 Wrapper 时须同时更新脚本中的发行包版本及官方 SHA256。
 
 准备和打包命令使用 `--no-version-check` 和 `FLUTTER_SUPPRESS_ANALYTICS=true`，跳过 Flutter 工具的新版本查询和用量上报。应用自身的版本码、Firebase 配置与用户隐私开关保持原样。
 
-[节点缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) 按事件分组，手动构建与自动发布分别积累。节点变化可能导致冷启动。缓存范围包括 Pub、Gradle 发行包、Maven 依赖、Gradle Build Cache，以及 Gradle 9.7.1 的脚本编译、生成的 Gradle JAR 和依赖转换目录。升级 Wrapper 时同步核对缓存目录。签名临时目录、整个工作区、`build/` 和用户级 Gradle 配置都不挂载缓存卷。
+[节点缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) 按事件分组，手动构建与自动发布分别积累。每次只合并一个写时复制卷，按目录存放补充依赖、Gradle 任务缓存、脚本编译、生成的 Gradle JAR 和依赖转换结果。用户级 Gradle 配置和缓存链接只通过本次流水线的临时数据卷在 Android 任务间共享。签名临时目录、工作区、`build/` 和用户级配置均不写入持久卷。
 
 准备脚本只在 CNB 容器内启用 Gradle 多项目并行和 Kotlin 增量编译。新工作区缺少上次的 Kotlin 编译状态时，仍需首次编译或从任务缓存恢复。保留本机 Windows 设置，继续关闭配置缓存，让每次打包都重新读取版本码。应用的 Release 签名检查、Google 服务配置处理和最终打包任务不从 Gradle 任务缓存恢复。
 

@@ -36,6 +36,23 @@ branch:
               - { name: "8", value: "8" }
               - { name: "12", value: "12" }
               - { name: "16", value: "16" }
+          TRAFARCH_R8_THREADS:
+            name: R8 线程池大小
+            type: select
+            default: "auto"
+            options:
+              - { name: "AGP 自动", value: "auto" }
+              - { name: "24", value: "24" }
+              - { name: "32", value: "32" }
+              - { name: "40", value: "40" }
+              - { name: "48", value: "48" }
+          TRAFARCH_KOTLIN_STRATEGY:
+            name: Kotlin 编译方式
+            type: select
+            default: "in-process"
+            options:
+              - { name: "Gradle 进程内", value: "in-process" }
+              - { name: "独立 Kotlin Daemon", value: "daemon" }
   - reg: '^main$'
     buttons:
       - name: 更新 transit 知识库

@@ -2,19 +2,30 @@ def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven
 def mirrorCentral = { repositories ->
     repositories.configureEach { repo ->
         // Only Maven repositories expose mavenContent. Ivy repositories also have a URL.
-        if (repo.respondsTo('mavenContent') && repo.url?.host == 'repo.maven.apache.org') {
-            repo.setUrl(centralMirror)
+        if (!repo.respondsTo('mavenContent')) return
+        if (repo.url?.host == 'repo.maven.apache.org') repo.setUrl(centralMirror)
+        // Flutter publishes its engine modules at download.flutter.io. Avoid
+        // looking up each architecture on every general-purpose mirror first.
+        if (repo.url?.host in ['maven-central.storage-download.googleapis.com', 'dl.google.com',
+                               'maven.google.com', 'maven.aliyun.com', 'plugins.gradle.org']) {
+            repo.content { excludeGroup('io.flutter') }
+        } else if (repo.url?.path?.endsWith('/download.flutter.io')) {
+            repo.content { includeGroup('io.flutter') }
         }
     }
 }
 
 gradle.beforeSettings { settings ->
     // Flutter's included build resolves its plugins independently of android/settings.gradle.kts.
-    settings.pluginManagement.repositories {
-        maven { url = centralMirror }
-        maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
-        google()
-        gradlePluginPortal()
+    // The root settings already provide these repositories. Add defaults
+    // only to included builds, instead of duplicating all four at the root.
+    if (gradle.parent != null) {
+        settings.pluginManagement.repositories {
+            maven { url = centralMirror }
+            maven { url = 'https://maven.aliyun.com/repository/gradle-plugin' }
+            google()
+            gradlePluginPortal()
+        }
     }
     mirrorCentral(settings.pluginManagement.repositories)
     mirrorCentral(settings.buildscript.repositories)

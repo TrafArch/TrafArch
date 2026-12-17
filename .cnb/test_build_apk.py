@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -161,6 +162,40 @@ class BuildOutputTest(unittest.TestCase):
 
     def test_release_builds_all_four_apks_once_with_one_checksum_file(self):
         self.check_published("all", ["arm64-v8a", "armeabi-v7a", "x86_64", "universal"])
+
+    def test_four_verifiers_run_concurrently_and_report_in_download_order(self):
+        ready = threading.Barrier(4, timeout=4)
+        verify = build_apk.verify_apk
+
+        def synchronized(*args):
+            ready.wait()
+            return verify(*args)
+
+        with patch.object(build_apk, "verify_apk", side_effect=synchronized) as checks:
+            log = self.run_build("all")
+        self.assertEqual(checks.call_count, 4)
+        names = [line.split()[0] for line in log.splitlines() if "certificateSHA256=" in line]
+        self.assertEqual(names, [f"TrafArch-2.0.0-beta2-2345-{v}.apk" for v in
+                                 ("arm64-v8a", "armeabi-v7a", "x86_64", "universal")])
+
+    def test_last_verifier_failing_never_reports_or_publishes_partial_results(self):
+        verify = build_apk.verify_apk
+
+        def reject_universal(apk, *args):
+            verify(apk, *args)
+            if apk.name == "app-release.apk":
+                raise ValueError("rejected Universal")
+
+        with patch.object(build_apk, "verify_apk", side_effect=reject_universal), \
+                patch("subprocess.run", side_effect=self.simulate_flutter), \
+                patch.dict(os.environ, ANDROID_HOME=os.getcwd()), \
+                patch("subprocess.check_output", side_effect=lambda cmd, **k:
+                      {"aapt": BADGING, "apksigner": SIGNATURE, "zipalign": ""}[Path(cmd[0]).stem]), \
+                patch("builtins.print") as log, self.assertRaisesRegex(ValueError, "rejected Universal"):
+            build_apk.build("all")
+        self.assertFalse(any("certificateSHA256=" in str(c) for c in log.call_args_list))
+        self.assertFalse(Path("build/cnb-apk").exists())
+        self.assertEqual(list(Path("build").glob(".cnb-apk-*")), [])
 
     def test_universal_cannot_advertise_an_unsupported_architecture(self):
         def with_extra_abi(*args, **kwargs):

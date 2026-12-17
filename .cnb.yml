@@ -5,27 +5,65 @@
         tags: cnb:arch:amd64
         cpus: 64
       docker: &androidDocker
-        build:
-          dockerfile: .cnb/android.Dockerfile
-          by: [pubspec.yaml, pubspec.lock]
-          # A versionCode-only change does not invalidate the SDK and Pub layer.
-          versionBy: [.cnb/android.Dockerfile, pubspec.lock]
-        # Keep manual build writes out of main.push, even on the same runner.
+        # The manual pipeline coordinator only allocates version codes.
+        image: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
         volumes:
-          - "${CNB_EVENT}:/root/.pub-cache:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/wrapper/dists:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/modules-2:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/build-cache-1:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/generated-gradle-jars:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/kotlin-dsl:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/groovy-dsl:copy-on-write"
-          - "${CNB_EVENT}:/root/.gradle/caches/9.7.1/transforms:copy-on-write"
-      env:
-        GRADLE_USER_HOME: /root/.gradle
-        PUB_CACHE: /root/.pub-cache
+          - /opt/trafarch-run:data
+          - "${CNB_EVENT}:/opt/trafarch-node:copy-on-write"
+      env: &androidEnv
+        GRADLE_USER_HOME: /opt/trafarch-run/gradle
+        PUB_CACHE: /opt/trafarch-run/pub
+        TRAFARCH_NODE_CACHE: /opt/trafarch-node
       stages:
+        - &androidSdk
+          name: 复用 Flutter 和 Android 工具链镜像
+          type: docker:cache
+          timeout: 1h
+          options:
+            dockerfile: .cnb/android.Dockerfile
+            sync: true
+          exports:
+            name: TRAFARCH_SDK_IMAGE
+        - &androidDeps
+          name: 预热锁定的 Pub、Gradle 和 Maven 公开依赖
+          type: docker:cache
+          timeout: 1h
+          options:
+            dockerfile: .cnb/dependencies.Dockerfile
+            buildArgs:
+              SDK_IMAGE: ${TRAFARCH_SDK_IMAGE}
+            by:
+              - pubspec.yaml
+              - pubspec.lock
+              - android/gradlew
+              - android/gradle/wrapper/gradle-wrapper.jar
+              - android/gradle/wrapper/gradle-wrapper.properties
+              - android/gradle.properties
+              - android/settings.gradle.kts
+              - android/build.gradle.kts
+              - android/app/build.gradle.kts
+              - .cnb/gradle-repositories.init.gradle
+              - .cnb/gradle-prewarm.init.gradle
+              - .cnb/prewarm_android.sh
+            # SDK_IMAGE and the Dockerfile are included automatically. Keep
+            # the app's auto-incrementing version out of this cache key.
+            versionBy:
+              - pubspec.lock
+              - android/gradlew
+              - android/gradle/wrapper/gradle-wrapper.jar
+              - android/gradle/wrapper/gradle-wrapper.properties
+              - android/gradle.properties
+              - android/settings.gradle.kts
+              - android/build.gradle.kts
+              - android/app/build.gradle.kts
+              - .cnb/gradle-repositories.init.gradle
+              - .cnb/gradle-prewarm.init.gradle
+              - .cnb/prewarm_android.sh
+          exports:
+            name: TRAFARCH_ANDROID_IMAGE
         - &prepareAndroid
           name: 准备 Flutter 和 Android 工具链
+          image: ${TRAFARCH_ANDROID_IMAGE}
           timeout: 1h
           script: bash .cnb/prepare_android.sh "$APK_MODE"
         - &reserveVersion
@@ -38,6 +76,7 @@
           script: python3 .cnb/reserve_version.py
         - &signApk
           name: 签名并核验 APK
+          image: ${TRAFARCH_ANDROID_IMAGE}
           timeout: 2h
           imports:
             - https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml
@@ -55,10 +94,12 @@ main:
     # The existing GitHub mirror pushes refs/heads/main. Do not publish on tag_push.
     - name: 发布 Android 通用及分架构安装包
       runner: *androidRunner
-      docker: *androidDocker
+      docker:
+        <<: *androidDocker
+        # Release tag checks and the Latest guard also need git.
+        image: python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
       env:
-        GRADLE_USER_HOME: /root/.gradle
-        PUB_CACHE: /root/.pub-cache
+        <<: *androidEnv
         APK_MODE: all
       lock:
         key: trafarch-main-release
@@ -66,6 +107,8 @@ main:
         expires: 14400
         timeout: 14400
       stages:
+        - *androidSdk
+        - *androidDeps
         - *prepareAndroid
         - *reserveVersion
         - *signApk

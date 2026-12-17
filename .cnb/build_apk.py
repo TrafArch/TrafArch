@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -141,14 +142,22 @@ def build(mode):
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".cnb-apk-") as temporary:
         staging = Path(temporary) / "verified"
         staging.mkdir()
-        checksums = []
-        for filename, variant, abis in products:
+
+        def verify_and_stage(product):
+            filename, variant, abis = product
             apk = flutter_output / filename
             verify_apk(apk, build_tools, version, code, abis)
             name = f"TrafArch-{version}-{code}-{variant}.apk"
             destination = staging / name
             shutil.copyfile(apk, destination)
-            digest = sha256(destination)
+            return name, abis, sha256(destination)
+
+        # map preserves the requested display order. Join all workers before
+        # announcing any success or letting the temporary directory disappear.
+        with ThreadPoolExecutor(max_workers=len(products)) as pool:
+            verified = list(pool.map(verify_and_stage, products))
+        checksums = []
+        for name, abis, digest in verified:
             checksums.append(f"{digest}  {name}\n")
             print(f"{name}  TrafArch  com.kajolno.TrafArch  versionCode={code}  "
                   f"versionName={version}  ABIs={','.join(sorted(abis))}  certificateSHA256={CERTIFICATE}  SHA256={digest}")
