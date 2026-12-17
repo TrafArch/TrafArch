@@ -75,7 +75,8 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
 | `Gradle classpath indexes` | 记录从公开依赖镜像还原的内容摘要索引数，正常为 2。索引缺失时 Gradle 自行重算。 |
 | `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
-| `:app:compileReleaseKotlin`、`:app:compileReleaseJavaWithJavac` | 两个编译任务即使未进前 15 名也会单独记录。相同原生输入在新工作区恢复时应看到 `cached`。代码、依赖、变体或编译器配置变化后，正常重编显示 `executed`。 |
+| `:app:compileReleaseKotlin`、`:app:compileReleaseJavaWithJavac` | 相同原生输入在新工作区恢复时应看到 `cached`。代码、依赖、变体或编译器配置变化后，正常重编显示 `executed`。 |
+| `:app:compileFlutterBuildRelease`、`:app:minifyReleaseWithR8`、`:app:packageRelease` | 这三项和上面两个编译任务只要进入任务图就单独记录一次。用起始偏移加上耗时得到结束位置，检查 Flutter、R8 与签名打包的间隔。 |
 | `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
 | `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
 | `Release upload`、`Release verified` | 依次记录各附件耗时和尝试次数，以及五附件上传验收总耗时和实际补足的等待时间。总耗时已包含等待。日志不记录上传地址、令牌或服务器响应正文。 |
@@ -101,6 +102,8 @@ Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，�
 ### R8 与 Flutter Hooks
 
 当前 AGP 的 `minifyReleaseWithR8` 可使用 Gradle 任务缓存。四包构建的四个版本码、已链接资源和待打包清单均参与缓存键计算。即使 Kotlin 和 Java 都命中缓存，版本码变化仍会让 R8 重新执行。保留这些输入和资源压缩检查。
+
+需要复查时运行 `python -X utf8 .cnb/check_kotlin_cache.py --r8`。三个临时项目只共享本次新建的任务缓存，分别使用 `31001 → 31002 → 31001`。Kotlin 和 Java 应依次显示 `executed → cached → cached`，R8 应显示 `executed → executed → cached`。最后一次用于确认相同版本确实能够复用缓存。检查排除 Flutter 编译、签名和 APK 打包，仅输出任务耗时和状态。这里的版本号不占用 CNB 计数器。
 
 Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。比较 Hooks 优化时要看 `compileFlutterBuildRelease` 的总耗时。预编译的原生库仍由依赖校验内容摘要，节点持久卷不保存项目的 `.dart_tool/hooks_runner`、签名材料或工作区。
 
