@@ -47,7 +47,13 @@ class AndroidPipelineTest(unittest.TestCase):
         self.assertEqual(self.release["env"]["APK_MODE"], "all")
         self.assertRegex(self.manual["docker"]["image"], r"^python:3\.12-slim-bookworm@sha256:[0-9a-f]{64}$")
         self.assertRegex(self.release["docker"]["image"], r"^python:3\.12-bookworm@sha256:[0-9a-f]{64}$")
-        self.assertEqual(self.manual["stages"][:-1], self.release["stages"][:5])
+        self.assertEqual(self.manual["stages"][:4], self.release["stages"][:4])
+        release_sign = dict(self.release["stages"][4])
+        exports = release_sign.pop("exports")
+        self.assertEqual(release_sign, self.manual["stages"][4])
+        self.assertEqual(set(exports), {"gradle_timing", "flutter_timing"})
+        for key in exports.values():
+            self.assertIn("$" + "{" + key + "}", self.release["stages"][5]["name"])
         sdk, deps, prepare, reserve, sign = self.manual["stages"][:5]
         self.assertEqual([s["type"] for s in (sdk, deps)], ["docker:cache"] * 2)
         self.assertTrue(sdk["options"]["sync"])

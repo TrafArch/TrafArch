@@ -111,8 +111,11 @@ main:
         - *androidDeps
         - *prepareAndroid
         - *reserveVersion
-        - *signApk
-        - name: 核对安装包摘要并生成发布说明
+        - <<: *signApk
+          exports:
+            gradle_timing: TRAFARCH_GRADLE_TIMING
+            flutter_timing: TRAFARCH_FLUTTER_TIMING
+        - name: 核对安装包摘要并生成发布说明 ${TRAFARCH_GRADLE_TIMING} ${TRAFARCH_FLUTTER_TIMING}
           script: python3 .cnb/prepare_release.py
           exports:
             tag: RELEASE_TAG

@@ -75,6 +75,14 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
         reported.findAll { it.outcome == 'executed' }.each { t ->
             log.quiet("[cnb-perf] ${t.task} reasons=${t.reasons.join(',') ?: 'unreported'}")
         }
+        // The Release stage title only receives counts and a rounded duration.
+        if (System.getenv('APK_MODE') == 'all') {
+            def compilers = timings.findAll { it.task in [':app:compileReleaseKotlin', ':app:compileReleaseJavaWithJavac'] }
+            def hits = compilers.size() == 2 ? "${compilers.count { it.outcome == 'cached' }}/2" : 'n/a'
+            def r8 = timings.find { it.task == ':app:minifyReleaseWithR8' }
+            def elapsed = r8 ? String.format(Locale.ROOT, '%.1fs', r8.ms / 1000.0d) : 'n/a'
+            log.quiet("##[set-output gradle_timing=Kotlin+Java 缓存 ${hits} / R8 ${elapsed}]")
+        }
     }
 }
 
