@@ -27,4 +27,13 @@ cp .cnb/gradle-prewarm.init.gradle "$GRADLE_USER_HOME/init.d/trafarch-prewarm.in
 mkdir "$TRAFARCH_GRADLE_SEED/wrapper"
 mv "$GRADLE_USER_HOME/wrapper/dists" "$TRAFARCH_GRADLE_SEED/wrapper/"
 mv "$GRADLE_USER_HOME/caches/modules-2" "$TRAFARCH_GRADLE_SEED/caches/"
+# Gradle 9.7.1 stores checksum -> checksum lookups for public plugin JARs.
+# The prewarm daemon has exited. Keep neither path-based fileHashes.bin nor
+# locks, execution history, signing inputs or FileSystemWatching state.
+for index in kotlinDslCompileAvoidanceClasspathHashCache.bin resourceHashesCache.bin; do
+  source_index="$GRADLE_USER_HOME/caches/9.7.1/fileHashes/$index"
+  if [[ -s "$source_index" ]]; then
+    install -Dm644 "$source_index" "$TRAFARCH_GRADLE_SEED/classpath/9.7.1/$index"
+  fi
+done
 find "$TRAFARCH_GRADLE_SEED" -type f \( -name '*.lock' -o -name '*.lck' -o -name gc.properties \) -delete

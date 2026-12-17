@@ -72,13 +72,16 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | 日志 | 读法 |
 | --- | --- |
 | `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
+| `Gradle classpath indexes` | 记录从公开依赖镜像还原的内容摘要索引数，正常为 2。索引缺失时 Gradle 自行重算。 |
 | `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
 | `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
 | `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
 
 [CNB 镜像缓存](https://docs.cnb.cool/zh/build/internal-steps/docker/cache.html) 分为两层。基础镜像包含 JDK、Flutter 工具、引擎和 Android SDK。[BuildKit](https://docs.docker.com/build/buildkit/) 可并行下载解压 Flutter 和安装 Android 工具。上层[依赖镜像](../.cnb/dependencies.Dockerfile)以基础镜像、锁文件、Wrapper、Gradle 构建文件和预热脚本为依据。只改版本码时两层都能复用，更新锁文件时仅刷新上层。首次建立基础镜像会等待推送完成。
 
-[预热脚本](../.cnb/prewarm_android.sh)在独立构建阶段校验 Gradle 发行包并解析 Release 公开依赖。最终镜像只从该阶段取回 Pub、Wrapper 和 Maven 缓存。准备阶段直接读取匹配的 Pub 依赖，离线未命中时切换到可写节点目录。Gradle 使用只读镜像依赖和节点补充缓存，正常构建仍检查完整依赖图。升级 Wrapper 时须同时更新脚本中的发行包版本及官方 SHA256。
+[预热脚本](../.cnb/prewarm_android.sh)在独立构建阶段校验 Gradle 发行包并解析 Release 公开依赖。最终镜像只从该阶段取回 Pub、Wrapper、Maven 及两份公开依赖的摘要索引。准备阶段直接读取匹配的 Pub 依赖，离线未命中时切换到可写节点目录。Gradle 使用只读镜像依赖和节点补充缓存，正常构建仍检查完整依赖图。
+
+Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，可减少新容器重复分析插件 JAR 的工作。每次只将 `kotlinDslCompileAvoidanceClasspathHashCache.bin` 和 `resourceHashesCache.bin` 复制到临时目录。普通文件记录 `fileHashes.bin`、锁和执行历史不进入镜像。升级 Wrapper 时同时更新脚本中的发行包版本、官方 SHA256，复核索引格式与路径。
 
 准备和打包命令使用 `--no-version-check` 和 `FLUTTER_SUPPRESS_ANALYTICS=true`，跳过 Flutter 工具的新版本查询和用量上报。应用自身的版本码、Firebase 配置与用户隐私开关保持原样。
 

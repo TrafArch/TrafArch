@@ -16,6 +16,7 @@ except ImportError:
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CLASSPATH_HASHES = {"kotlinDslCompileAvoidanceClasspathHashCache.bin", "resourceHashesCache.bin"}
 
 
 class AndroidImageTest(unittest.TestCase):
@@ -127,7 +128,7 @@ class AndroidPipelineTest(unittest.TestCase):
             groups.append(set(volumes.values()))
         self.assertTrue(groups[0].isdisjoint(groups[1]))
 
-    def prepare(self, *, warm=False, seed_lock="locked", **overrides):
+    def prepare(self, *, warm=False, seed_lock="locked", hash_seed=False, **overrides):
         if sys.platform != "linux":
             self.skipTest("The CNB stage runs on Linux")
         tmp = tempfile.TemporaryDirectory()
@@ -144,6 +145,11 @@ class AndroidPipelineTest(unittest.TestCase):
         (root / wrapper).parent.mkdir(parents=True)
         shutil.copyfile(ROOT / wrapper, root / wrapper)
         shutil.copyfile(ROOT / wrapper, root / "seed/gradle/gradle-wrapper.properties")
+        if hash_seed:
+            directory = root / "seed/gradle/classpath/9.7.1"
+            directory.mkdir(parents=True)
+            for name in CLASSPATH_HASHES | {"fileHashes.bin", "fileHashes.lock", "unknown.bin"}:
+                (directory / name).write_text(name)
         if warm:
             (root / "node/pub/hosted").mkdir(parents=True)
             (root / "node/pub/hosted/package").write_text("warm")
@@ -218,6 +224,20 @@ esac
         self.assertFalse((root / "pub/hosted/package").exists())
         self.assertNotIn("Pub cache=image", result.stdout)
 
+    def test_restore_only_content_based_gradle_indexes_into_ephemeral_storage(self):
+        root, result, _ = self.prepare(hash_seed=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[cnb-perf] Gradle classpath indexes=2", result.stdout)
+        destination = root / "gradle/caches/9.7.1/fileHashes"
+        self.assertEqual({f.name for f in destination.iterdir()}, CLASSPATH_HASHES)
+        for name in CLASSPATH_HASHES:
+            self.assertEqual((destination / name).read_text(), name)
+            self.assertFalse((destination / name).is_symlink())
+            self.assertFalse((destination / name).resolve().is_relative_to(root / "node"))
+        _, result, _ = self.prepare(hash_seed=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[cnb-perf] Gradle classpath indexes=0", result.stdout)
+
     def test_cache_miss_retries_online_once_without_relaxing_the_lock(self):
         for fail in ("", "yes"):
             with self.subTest(online_fails=bool(fail)):
@@ -253,6 +273,10 @@ set -eu
 echo "$*" >> ../commands
 if ! grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' gradle/wrapper/gradle-wrapper.properties; then exit 9; fi
 mkdir -p "$GRADLE_USER_HOME"/{wrapper/dists,caches/modules-2/files-2.1,caches/build-cache-1,daemon,init.d}
+mkdir -p "$GRADLE_USER_HOME/caches/9.7.1/fileHashes"
+for name in kotlinDslCompileAvoidanceClasspathHashCache.bin resourceHashesCache.bin fileHashes.bin unknown.bin fileHashes.lock; do
+  echo fixture > "$GRADLE_USER_HOME/caches/9.7.1/fileHashes/$name"
+done
 touch "$GRADLE_USER_HOME"/wrapper/dists/{marker,gradle.zip.lck}
 touch "$GRADLE_USER_HOME"/caches/modules-2/{files-2.1/fixture.bin,modules-2.lock,gc.properties}
 touch "$GRADLE_USER_HOME"/caches/build-cache-1/private
@@ -268,7 +292,8 @@ touch "$GRADLE_USER_HOME"/caches/build-cache-1/private
         self.assertEqual((seed / "gradle-wrapper.properties").read_bytes(),
                          (ROOT / "android/gradle/wrapper/gradle-wrapper.properties").read_bytes())
         self.assertEqual({p.relative_to(seed).as_posix() for p in seed.rglob("*") if p.is_file()},
-                         {"gradle-wrapper.properties", "wrapper/dists/marker", "caches/modules-2/files-2.1/fixture.bin"})
+                         {"gradle-wrapper.properties", "wrapper/dists/marker", "caches/modules-2/files-2.1/fixture.bin"}
+                         | {"classpath/9.7.1/" + name for name in CLASSPATH_HASHES})
         command = (root / "commands").read_text().split()
         self.assertIn(":app:trafArchWarmPublicDependencies", command)
         self.assertFalse(any(re.search("assemble|package|bundle|signing", arg, re.I) for arg in command))
