@@ -82,7 +82,7 @@
             - https://cnb.cool/TrafArch/taKeystore/-/blob/main/androidSigning.yml
           script: bash .cnb/build_apk.sh "$APK_MODE"
         - name: 上传 APK 和 SHA256 校验清单
-          image: &attachments cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
+          image: cnbcool/attachments@sha256:c959fe4db313ee35d801bfbb3d042b394c7dc80ed4b94e3cfca4685619f549e1
           settings:
             commit: ${CNB_COMMIT}
             attachments:
@@ -117,8 +117,7 @@ main:
           exports:
             tag: RELEASE_TAG
             title: RELEASE_TITLE
-            prefix: RELEASE_APK_PREFIX
-            sums: RELEASE_SUMS
+            sums_sha256: RELEASE_SUMS_SHA256
         - name: 防止重用已有标签
           script: |
             set -eu
@@ -132,41 +131,8 @@ main:
             description: 安装包上传中，请等待发布完成后再下载。
             preRelease: true
             latest: false
-        # CNB 当前按附件创建时间倒序展示。同秒创建的附件顺序不稳定，按下载顺序反向逐个上传。
-        - name: 上传共用 SHA256 校验清单
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_SUMS}
-        - sleep 1
-        - name: 上传 Universal APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-universal.apk
-        - sleep 1
-        - name: 上传 x86_64 APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-x86_64.apk
-        - sleep 1
-        - name: 上传 armeabi-v7a APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-armeabi-v7a.apk
-        - sleep 1
-        - name: 上传 arm64-v8a APK
-          image: *attachments
-          settings:
-            tag: ${RELEASE_TAG}
-            attachments:
-              - ${RELEASE_APK_PREFIX}-arm64-v8a.apk
+        - name: 按下载顺序反向上传并核验五个预发布附件
+          script: python3 .cnb/upload_release.py
         - name: 检查本次提交是否仍为 main 最新提交
           script: |
             set -eu
