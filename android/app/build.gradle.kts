@@ -185,7 +185,9 @@ android {
         packaging.jniLibs.excludes.add("lib/x86/**")
     }
     buildFeatures {
-        buildConfig = true
+        // BuildConfig.java includes the per-build VERSION_CODE. The only
+        // native flag we need is selected from the variant below.
+        buildConfig = false
     }
 
     compileOptions {
@@ -238,6 +240,12 @@ android {
             )
         }
     }
+}
+
+androidComponents.onVariants { variant ->
+    // Use the same debuggable bit as AGP, including Flutter's profile variant.
+    val flags = if (variant.debuggable) "debuggable" else "nonDebuggable"
+    checkNotNull(variant.sources.java).addStaticSourceDirectory("src/$flags/java")
 }
 
 kotlin {

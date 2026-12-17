@@ -9,7 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.kajolno.TrafArch.BuildConfig
+import com.kajolno.TrafArch.NfcLogBuildFlags
 import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.FELICA_READER_FLAGS
 import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.ISO_DEP_READER_FLAGS
 import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.READER_FLAGS
@@ -241,7 +241,7 @@ internal class NfcSessionController(private val activity: Activity) {
             return
         }
         session.replies.add(result)
-        val logRaw = BuildConfig.DEBUG && !felica
+        val logRaw = NfcLogBuildFlags.DEBUGGABLE && !felica
         // Capture BOTH the session and its immutable connection at acceptance, including legacy calls.
         io.execute(SessionWork(session) {
             try {

@@ -65,7 +65,7 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | R8 线程池大小 | AGP 自动 | 自动时省略实验属性 `android.r8.threadPoolSize`，也可指定 24、32、40、48 |
 | [Kotlin 编译方式](https://kotlinlang.org/docs/compiler-execution-strategy.html) | Gradle 进程内 | `in-process` 或独立的 `daemon` |
 
-比较时记录从流水线启动到四包核验完毕、附件上传完毕、流水线结束三个时间点。热缓存手动四包的目标为全程 140 秒以内，包含提交附件上传和缓存合并。正式发布另有摘要复核、标签检查、分次上传、间隔等待和 Latest 判断，单独计时。新建镜像、换节点首次运行和热缓存复跑需要分开比较。
+比较时记录从流水线启动到四包核验完毕、附件上传完毕、流水线结束三个时间点。热缓存手动四包的目标为全程 120 秒以内，包含提交附件上传、缓存合并和容器清理。正式发布另有摘要复核、标签检查、分次上传、间隔等待和 Latest 判断，单独计时。新建镜像、换节点首次运行和热缓存复跑需要分开比较。
 
 在全量日志中搜索 `[cnb-perf]`，可按以下顺序判断耗时来源。
 
@@ -74,6 +74,7 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 | `populated`、`Gradle wrapper`、`Maven cache`、`Pub cache`、`Pub offline hit`、`Pub elapsed` | 区分节点已有目录、镜像依赖、离线成功和联网回退。目录有内容不代表 Gradle 命中任务缓存。 |
 | `Gradle classpath indexes` | 记录从公开依赖镜像还原的内容摘要索引数，正常为 2。索引缺失时 Gradle 自行重算。 |
 | `Gradle phases`、`initToGraph`、`Gradle tasks`、`JVM GC` | 初始化分为加载、项目配置、任务图生成。对照并行配置、任务缓存恢复数和垃圾回收耗时。[Gradle 初始化脚本](../.cnb/gradle-build.init.gradle) 列出耗时最长的 15 项，起点相对首个任务。 |
+| `:app:compileReleaseKotlin`、`:app:compileReleaseJavaWithJavac` | 两个编译任务即使未进前 15 名也会单独记录。相同原生输入在新工作区恢复时应看到 `cached`。代码、依赖、变体或编译器配置变化后，正常重编显示 `executed`。 |
 | `reasons` | 把 Gradle 提供的重跑原因归类为缺少历史、输入或输出变化、强制执行等。新工作区常见 `no-history`，仅凭这一项无法确定任务缓存键为何变化。日志不输出原始原因、属性值和输入路径。 |
 | `Flutter target`、`Flutter build including Gradle`、`Verified and staged` | 分别记录 Flutter 目标耗时、整个构建命令耗时和核验整理耗时。并行任务可能重叠，Flutter 目标也包含在构建命令中，避免相加。 |
 
@@ -88,6 +89,12 @@ Gradle 9.7.1 的 Kotlin DSL 编译与资源快照索引按内容摘要查找，�
 [节点缓存](https://docs.cnb.cool/zh/build/pipeline-cache.html) 按事件分组，手动构建与自动发布分别积累。每次只合并一个写时复制卷，按目录存放补充依赖、Gradle 任务缓存、脚本编译、生成的 Gradle JAR 和依赖转换结果。用户级 Gradle 配置和缓存链接只通过本次流水线的临时数据卷在 Android 任务间共享。签名临时目录、工作区、`build/` 和用户级配置均不写入持久卷。
 
 准备脚本只在 CNB 容器内启用 Gradle 多项目并行和 Kotlin 增量编译。新工作区缺少上次的 Kotlin 编译状态时，仍需首次编译或从任务缓存恢复。保留本机 Windows 设置，继续关闭配置缓存，让每次打包都重新读取版本码。应用的 Release 签名检查、Google 服务配置处理和最终打包任务不从 Gradle 任务缓存恢复。
+
+### 跨版本码复用原生编译结果
+
+应用模块关闭自动生成的 `BuildConfig`，避免把每次变化的 `VERSION_CODE` 作为 Kotlin 和 Java 的源码输入。[应用构建脚本](../android/app/build.gradle.kts) 根据 Android 变体的 `debuggable` 选择一份 `NfcLogBuildFlags`。Debug 和 Profile 保留调试能力，Release 关闭原始日志，所有变体均排除 FeliCa 原始帧。版本码继续从 `pubspec.yaml` 写入 Android 清单和 Dart 的 AppInfo。每次构建仍独立签名并核验四个 APK 的实际版本码。
+
+本机已有 Flutter 插件清单、Android SDK、Gradle 发行包和编译依赖时，可运行 `python -X utf8 .cnb/check_kotlin_cache.py`。检查使用两个版本码不同的临时项目，验证第二次编译能从 Gradle 任务缓存恢复。两个项目只运行原生编译任务，不打包、不使用签名材料、不消耗仓库构建号。
 
 ## 签名权限与发布排查
 

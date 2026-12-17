@@ -63,11 +63,15 @@ abstract class TrafArchTiming implements BuildService<TrafArchTiming.Parameters>
         def log = Logging.getLogger(TrafArchTiming)
         long first = timings.min { it.start }.start
         log.quiet("[cnb-perf] Gradle tasks ${counts} JVM GC=${gcMillis() - parameters.initialGcMillis.get()}ms")
-        def slowest = timings.sort { a, b -> b.ms <=> a.ms }.take(15)
-        slowest.each { t ->
+        // A cache hit usually drops the app compilers out of the slowest 15.
+        // Keep one entry for each so a fresh workspace can prove actual reuse.
+        def compilers = [':app:compileReleaseKotlin', ':app:compileReleaseJavaWithJavac']
+        def ranked = timings.sort { a, b -> b.ms <=> a.ms }
+        def reported = ranked.take(15) + ranked.drop(15).findAll { it.task in compilers }
+        reported.each { t ->
             log.quiet("[cnb-perf] +${t.start - first}ms ${t.task} ${t.ms}ms ${t.outcome}")
         }
-        slowest.findAll { it.outcome == 'executed' }.each { t ->
+        reported.findAll { it.outcome == 'executed' }.each { t ->
             log.quiet("[cnb-perf] ${t.task} reasons=${t.reasons.join(',') ?: 'unreported'}")
         }
     }
