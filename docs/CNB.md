@@ -8,7 +8,7 @@
 
 投屏或印刷时使用[固定二维码](../.github/assets/cnb-release-qr.png)，保留四周白边。它指向最新发布页。每次活动前用未登录 CNB 的手机扫描一次，确认版本、APK 附件及校验清单。若页面还显示旧版，请检查下面的发布流水线。历史版本可能只提供分架构安装包。
 
-四个 APK 共用一份 `SHA256SUMS-构建号.txt`，每行对应一个文件。把下载的 APK 和同一版本的清单放在空目录中，进入该目录执行以下命令。使用 GNU sha256sum 时，加上 `--ignore-missing` 即可只核对已下载的包。若下载了全部四个包，去掉该参数即可同时检查是否缺包。
+四个 APK 共用一份 `SHA256SUMS-构建号.txt`，每行对应一个文件。手动安装无需下载附件列表末尾的 `latest.json`。把下载的 APK 和同一版本的校验清单放在空目录中，进入该目录执行以下命令。使用 GNU sha256sum 时，加上 `--ignore-missing` 即可只核对已下载的包。若下载了全部四个包，去掉该参数即可同时检查是否缺包。
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS-*.txt
@@ -19,6 +19,39 @@ sha256sum --ignore-missing -c SHA256SUMS-*.txt
 ```powershell
 Get-ChildItem -File -Filter 'TrafArch-*.apk' | Get-FileHash -Algorithm SHA256 | Format-List Path, Hash
 ```
+
+## 应用更新清单 latest.json
+
+[完整对接样例](examples/latest.json)使用 [2337 的实际附件](https://cnb.cool/TrafArch/TrafArch/-/releases/tag/v2.0.0-beta.5-2337)和 2336 至 2337 的 Git 历史生成，便于独立调试。历史 Release 保持原样。自动发布从采用该流程的第一个新版本开始提供清单。
+
+检查更新时只请求一次最新清单。选定版本后，下载地址固定使用清单里的 `app.tag` 和所选架构的 `file`，避免下载期间 Latest 变更导致不同版本的文件混用。
+
+```text
+https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json
+https://cnb.cool/TrafArch/TrafArch/-/releases/download/{tag}/{file}
+```
+
+文件使用 UTF-8 编码，大小上限为 256 KiB。第一版沿用[现有清单的基础字段](ARCHITECTURE.md#cdn-更新契约)，其余字段供应用内下载功能对接。以下路径均相对于 JSON 根对象。
+
+| 字段 | JSON 类型 | 约定 |
+| --- | --- | --- |
+| `format_version` | 整数 | 固定为 `1`。 |
+| `app.build` | 整数 | 四个 APK 实际共用的 Android versionCode。仅当它大于本地版本码时提示更新，允许跳号。 |
+| `app.version` | 字符串 | 保留完整 versionName，如 `2.0.0-beta.5`，仅用于展示。 |
+| `app.min_sdk` | 整数 | 最低 Android API 等级，当前为 26。发布前逐包核对。 |
+| `app.tag` | 字符串 | 本次发布标签，如 `v2.0.0-beta.5-2337`。 |
+| `app.download_url` | 字符串 | 该标签对应的 HTTPS 发布页，可用浏览器打开。 |
+| `app.apks` | 对象 | 按 `arm64-v8a`、`armeabi-v7a`、`x86_64`、`universal` 提供四项。客户端可按设备 ABI 优先级选取，无法确定时可选通用包。 |
+| `app.apks.<abi>.file` | 字符串 | APK 文件名，不含目录。拼接下载地址时将标签和文件名分别作为路径段。 |
+| `app.apks.<abi>.bytes` | 整数 | APK 原始字节数。 |
+| `app.apks.<abi>.sha256` | 字符串 | APK 完整文件的 SHA-256，64 位小写十六进制。程序可直接核验，无需再下载文本清单。 |
+| `app.checksums` | 对象 | `file` 是手动校验清单的文件名，`sha256` 是该文本文件原始字节的摘要。 |
+| `app.previous_tag` | 字符串或 `null` | 生成时上一次正式 Latest 的标签。首次发布没有基准，取 `null`。 |
+| `app.notes` | 字符串 | 每行一条短提交哈希和标题，以换行符分隔。没有符合条件的提交时为空字符串。 |
+
+更新日志取上次 Latest 提交之后、本次 `CNB_COMMIT` 可达的新增提交，按拓扑顺序从旧到新列出。合并提交和保留下来的 `Merge pull request` 等合并标题会被排除。保留 `ci`、`docs`、`test` 等所有普通提交，包括标题末尾带 PR 编号的提交。首次发布包含截至本次提交的全部符合条件的历史。跨版本升级时，清单只描述最近一次发布区间。
+
+CNB 附件下载会通过 HTTPS 重定向至对象存储。当前应用的清单请求仍禁止重定向，应用内下载需要另行适配。客户端应限制重定向目标，验证包名、版本码和开发者签名。清单内的 SHA-256 用于核对文件完整性，清单本身没有独立签名。
 
 ## 哪些事件会发布
 
@@ -38,9 +71,10 @@ GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变�
 2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。同一次发布的四个 APK 共用一个版本码。失败、取消或重新构建可能跳号。
 3. **构建、签名和验收。** `main.push` 自动发布使用 `APK_MODE=all`，从 `lib/main.dart` 构建一次，由 [Gradle](../android/app/build.gradle.kts) 同时生成通用包和三个分架构包。手动构建仅支持 `split` 和 `universal`。[签名脚本](../.cnb/build_apk.sh) 仅在该步骤还原配置。[成品核验](../.cnb/build_apk.py) 逐包检查实际包名 `com.kajolno.TrafArch`、显示名称 `TrafArch`、启动入口、版本名、版本码、开发者原证书、ABI、ZIP 校验和对齐。全部通过后生成一份 SHA256 清单。Gradle 在临时检出中更新 AppInfo 并预留下一个构建号，不反推 GitHub。
 4. **生成标题和说明。** [prepare_release.py](../.cnb/prepare_release.py) 核对四个文件名、构建后的待用号和共用清单，并行复算四个包的 SHA256，按下载顺序逐行比较。缺包、混入其他版本或摘要不一致都会在创建 Release 前中止。清单自身的 SHA256 会传给上传步骤。
-5. **按顺序上传。** 先检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立非 Latest 的预发布。[上传脚本](../.cnb/upload_release.py) 通过 [CNB OpenAPI](https://docs.cnb.cool/zh/develops/openapi.html) 查询一次发布 ID，依次上传清单、Universal、x86_64、armeabi-v7a、arm64-v8a。CNB 目前把后创建的附件排在前面，同一秒创建的文件可能交换位置。申请上传地址和确认上传两个环节各自保持至少 1.1 秒间隔，传输已耗用的时间计入间隔。
-6. **核验预发布。** 上传脚本分别复用 API 和对象存储连接，仅向指定的仓库 API 发送令牌。脚本在传输中重新计算摘要，每个文件匹配后才确认。五个附件上传完成后按 ID 回查同一预发布，核对标签、状态、附件数量、文件名、大小、顺序、创建时间和服务端提供的 SHA256。核验失败则中止发布，保留预发布和原 Latest。手动构建仍用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 上传提交附件。
-7. **发布下载链接。** 远端核验通过后，以 `overlying: true` 在原 Release 上更新说明、保留附件。下载链接使用本次发布的标签，历史版本始终指向各自的文件。正文链接和清单按 [构建脚本](../.cnb/build_apk.py) 中 `VARIANTS["all"]` 的顺序生成。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
+5. **生成应用更新清单。** [prepare_latest.py](../.cnb/prepare_latest.py) 通过 [CNB OpenAPI](https://docs.cnb.cool/zh/develops/openapi.html) 获取上次正式 Latest，解析标签实际指向的提交，必要时补齐浅克隆历史。脚本复用已核验的四行摘要，生成 `build/latest.json`，把该文件自身的 SHA-256 传给上传步骤。接口异常、标签无法解析、历史不完整或文件超限时中止发布。
+6. **按顺序上传。** 检查标签没有被占用，再使用 [git:release](https://docs.cnb.cool/zh/build/internal-steps/git/release.html) 建立非 Latest 的预发布。[上传脚本](../.cnb/upload_release.py) 再次比对 JSON、校验清单和四个安装包的信息，依次上传 `latest.json`、SHA256SUMS、Universal、x86_64、armeabi-v7a、arm64-v8a。CNB 目前把后创建的附件排在前面，同一秒创建的文件可能交换位置。申请上传地址和确认上传两个环节各自保持至少 1.1 秒间隔，传输已耗用的时间计入间隔。
+7. **核验预发布。** 上传脚本分别复用 API 和对象存储连接，仅向指定的仓库 API 发送令牌。脚本在传输中重新计算摘要，每个文件匹配后才确认。六个附件上传完成后按 ID 回查同一预发布，核对标签、状态、附件数量、文件名、大小、顺序、创建时间和服务端提供的 SHA256。核验失败则中止发布，保留预发布和原 Latest。手动构建仍用 [cnbcool/attachments](https://cnb.cool/cnb/plugins/cnbcool/attachments) 上传提交附件。
+8. **发布下载链接。** 远端核验通过后，以 `overlying: true` 在原 Release 上更新说明、保留附件。下载链接使用本次发布的标签，历史版本始终指向各自的文件。正文链接和清单按 [构建脚本](../.cnb/build_apk.py) 中 `VARIANTS["all"]` 的顺序生成。自动发布用 `trafarch-main-release` 锁排队，仅当远端 `main` 仍指向本次提交时才申请标记为 Latest。
 
 以已通过 APK 核验的 `2.0.0-beta.5+2297` 为例，只有标题会简写 `beta.5`。
 
@@ -185,7 +219,7 @@ python -X utf8 -m unittest discover -s .cnb
 | --- | --- |
 | 分支按钮文案、模式和事件 | [.cnb/web_trigger.yml](../.cnb/web_trigger.yml) |
 | 流水线名称、步骤、附件和知识库范围 | [.cnb.yml](../.cnb.yml) |
-| 自动发布摘要、上传和远端核验 | [prepare_release.py](../.cnb/prepare_release.py)、[upload_release.py](../.cnb/upload_release.py) |
+| 自动发布摘要、应用更新清单、上传和远端核验 | [prepare_release.py](../.cnb/prepare_release.py)、[prepare_latest.py](../.cnb/prepare_latest.py)、[upload_release.py](../.cnb/upload_release.py) |
 | NPC 名称、提示词、默认角色、入口及工作空间按钮 | [.cnb/settings.yml](../.cnb/settings.yml) |
 | 城市与线路映射规则、补录依据、重绘记录 | [线路与图标说明](LINE_ASSETS.md) |
 

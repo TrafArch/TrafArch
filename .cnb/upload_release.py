@@ -1,4 +1,4 @@
-"""Publish the five verified files to an existing CNB pre-release, then check it."""
+"""Publish all verified files to an existing CNB pre-release, then check it."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,7 +12,7 @@ import sys
 from time import monotonic, sleep
 from urllib.parse import quote, urljoin, urlsplit
 
-from prepare_release import release_files
+from prepare_release import LATEST, MAX_LATEST_BYTES, app_metadata, release_files
 
 
 INTERVAL = 1.1
@@ -47,7 +47,7 @@ class CheckedStream:
         return block
 
 
-def planned_assets(tag, expected):
+def verified_build_assets(tag, expected):
     version, code, _, apks, sums = release_files()
     manifest = sums.read_bytes()
     if tag != f"v{version}-{code}" or hashlib.sha256(manifest).hexdigest() != expected:
@@ -61,6 +61,22 @@ def planned_assets(tag, expected):
             raise ReleaseError("Invalid release manifest")
         assets.append(Asset(path, path.stat().st_size, digest))
     assets.append(Asset(sums, len(manifest), expected))
+    return assets
+
+
+def planned_assets(tag, expected_sums, expected_json):
+    assets = verified_build_assets(tag, expected_sums)
+    if LATEST.is_symlink() or not LATEST.is_file() or LATEST.stat().st_size > MAX_LATEST_BYTES:
+        raise ReleaseError("Missing or invalid latest.json")
+    raw = LATEST.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_json:
+        raise ReleaseError("Verified latest.json changed")
+    doc = json.loads(raw.decode("utf-8"))
+    app = doc["app"]
+    if (doc["format_version"] != 1 or not isinstance(app.get("notes"), str)
+            or any(app.get(k) != v for k, v in app_metadata(tag, assets).items())):
+        raise ReleaseError("latest.json does not match the checked release files")
+    assets.append(Asset(LATEST, len(raw), expected_json))
     return assets
 
 
@@ -114,6 +130,9 @@ class Client:
         except (OSError, HTTPException):
             self.connections.pop(key).close()
             raise TransientError("Network error during " + method) from None
+        # CNB defines 404 only on this lookup as "no Latest release yet".
+        if method == "GET" and url == self.base + "/latest" and response.status == 404:
+            return None
         if not 200 <= response.status < 300:
             retry = response.status in (408, 429) or response.status >= 500
             error = TransientError if retry else ReleaseError
@@ -139,18 +158,21 @@ class Client:
         return put, prefix + confirm[len(prefix):]
 
 
-def read_release(client, url, tag, release_id=None):
+def get_release(client, url):
     for attempt in range(ATTEMPTS):
         try:
-            state = client.request("GET", url)
-            break
+            return client.request("GET", url)
         except TransientError:
             if attempt == ATTEMPTS - 1:
                 raise
             sleep(0.25 * (attempt + 1))
+
+
+def read_release(client, url, tag, release_id=None):
+    state = get_release(client, url)
     identity = state.get("id")
     # An empty asset slice can be encoded as JSON null before the first
-    # upload. The final check still requires exactly five complete entries.
+    # upload. The final check still requires all six complete entries.
     if "assets" in state and state["assets"] is None:
         state["assets"] = []
     if (not isinstance(identity, str) or not identity.isdecimal()
@@ -229,7 +251,7 @@ def publish(client, tag, assets):
                     raise
                 sleep(0.5 * (attempt + 1))
         next_confirm = monotonic() + INTERVAL
-        print(f"[cnb-perf] Release upload {index}/5 elapsed={monotonic() - begin:.3f}s attempts={attempt + 1}")
+        print(f"[cnb-perf] Release upload {index}/{len(assets)} elapsed={monotonic() - begin:.3f}s attempts={attempt + 1}")
 
     # Only a complete, ordered remote release can reach the Latest guard.
     for attempt in range(ATTEMPTS):
@@ -239,13 +261,13 @@ def publish(client, tag, assets):
         if attempt < ATTEMPTS - 1:
             sleep(0.3 * (attempt + 1))
     verify_remote(rows, assets)
-    print(f"[cnb-perf] Release verified 5 attachments elapsed={monotonic() - started:.3f}s wait={waited:.3f}s")
+    print(f"[cnb-perf] Release verified {len(assets)} attachments elapsed={monotonic() - started:.3f}s wait={waited:.3f}s")
 
 
 def main():
     try:
         tag = os.environ["RELEASE_TAG"]
-        assets = planned_assets(tag, os.environ["RELEASE_SUMS_SHA256"])
+        assets = planned_assets(tag, os.environ["RELEASE_SUMS_SHA256"], os.environ["RELEASE_JSON_SHA256"])
         client = Client()
         try:
             publish(client, tag, assets)

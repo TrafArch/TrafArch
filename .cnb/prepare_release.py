@@ -6,16 +6,36 @@ import os
 from pathlib import Path
 import re
 
-from build_apk import VARIANTS, sha256, source_version
+from build_apk import RELEASE_MIN_SDK, VARIANTS, sha256, source_version
 
 
 REPOSITORY = "https://cnb.cool/TrafArch/TrafArch"
+LATEST = Path("build/latest.json")
+MAX_LATEST_BYTES = 256 * 1024  # UpdateService manifest limit
 APK_LABELS = {
     "arm64-v8a": "arm64-v8a · 64 位 ARM",
     "armeabi-v7a": "armeabi-v7a · 32 位 ARM",
     "x86_64": "x86_64 · 64 位 x86",
     "universal": "Universal · 通用包",
 }
+
+
+def app_metadata(tag, assets):
+    """Derive all version and download fields from the checked four APKs and sums."""
+    version, code = tag[1:].rsplit("-", 1)
+    *packages, sums = assets
+    return {
+        "version": version,
+        "build": int(code),
+        "min_sdk": RELEASE_MIN_SDK,
+        "tag": tag,
+        "download_url": f"{REPOSITORY}/-/releases/tag/{tag}",
+        "apks": {
+            abi: {"file": apk.path.name, "bytes": apk.size, "sha256": apk.digest}
+            for abi, apk in zip(VARIANTS["all"], packages, strict=True)
+        },
+        "checksums": {"file": sums.path.name, "sha256": sums.digest},
+    }
 
 
 def download_list(tag, apks, sums):

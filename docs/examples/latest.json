@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "app": {
+    "version": "2.0.0-beta.5",
+    "build": 2337,
+    "min_sdk": 26,
+    "tag": "v2.0.0-beta.5-2337",
+    "download_url": "https://cnb.cool/TrafArch/TrafArch/-/releases/tag/v2.0.0-beta.5-2337",
+    "apks": {
+      "arm64-v8a": {
+        "file": "TrafArch-2.0.0-beta.5-2337-arm64-v8a.apk",
+        "bytes": 37993391,
+        "sha256": "468fa9fd1b48fc53b0c9817af5f0909273ed9bf99fd2b3f278a9a017141760be"
+      },
+      "armeabi-v7a": {
+        "file": "TrafArch-2.0.0-beta.5-2337-armeabi-v7a.apk",
+        "bytes": 34551331,
+        "sha256": "05f72149541504ed2cf74ad7f380463074a24f77bdc297fe0fcbe9b4fee9b5bb"
+      },
+      "x86_64": {
+        "file": "TrafArch-2.0.0-beta.5-2337-x86_64.apk",
+        "bytes": 40647591,
+        "sha256": "ea5c893a7778366e5c6073b203c4de05f3d4ee880362f64c6c8dc10bade544e3"
+      },
+      "universal": {
+        "file": "TrafArch-2.0.0-beta.5-2337-universal.apk",
+        "bytes": 98156705,
+        "sha256": "c37ffdf156ae25d705a02112086e84866bad99e514e41bed745fcce11cc400df"
+      }
+    },
+    "checksums": {
+      "file": "SHA256SUMS-2337.txt",
+      "sha256": "9a83b47b036ed143f9a0a8e1a95626f232eaf7f9798bd6b3d10b819b1abb8a1f"
+    },
+    "previous_tag": "v2.0.0-beta.5-2336",
+    "notes": "21048e0 perf(cnb): 为分架构和 Universal 手动构建启用并行预热"
+  }
+}

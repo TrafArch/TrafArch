@@ -59,6 +59,18 @@ class ReleaseGuardTest(unittest.TestCase):
         self.assertNotEqual(self.shell(self.tag_check["script"])[0], 0)
         self.assertEqual(self.shell(self.tag_check["script"], RELEASE_TAG="v2.0.0-beta.5-31002"), (0, ""))
 
+    def test_latest_json_is_pinned_before_the_pre_release_and_not_used_by_manual_jobs(self):
+        prepare = next(s for s in self.stages if "prepare_release.py" in s.get("script", ""))
+        generation = [s for s in self.stages if "prepare_latest.py" in s.get("script", "")]
+        self.assertEqual(len(generation), 1)
+        latest = generation[0]
+        self.assertLess(self.stages.index(prepare), self.stages.index(latest))
+        self.assertLess(self.stages.index(latest), self.stages.index(self.pre))
+        self.assertEqual(prepare["exports"]["sums_sha256"], "RELEASE_SUMS_SHA256")
+        self.assertEqual(latest["exports"]["latest_sha256"], "RELEASE_JSON_SHA256")
+        manual = yaml.safe_load(CONFIG.read_text("utf-8"))["**"]["web_trigger_apk"][0]
+        self.assertNotIn(latest, manual["stages"])
+
     def test_branch_advancing_during_upload_preserves_latest(self):
         upload = next(s for s in self.stages if "upload_release.py" in s.get("script", ""))
         self.assertLess(self.stages.index(self.pre), self.stages.index(upload))

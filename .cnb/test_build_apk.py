@@ -12,6 +12,7 @@ import build_apk
 
 
 BADGING = """package: name='com.kajolno.TrafArch' versionCode='2345' versionName='2.0.0-beta2'
+sdkVersion:'26'
 application-label:'TrafArch'
 launchable-activity: name='com.kajolno.TrafArch.MainActivity' label='' icon=''
 """
@@ -94,11 +95,11 @@ class BuildOutputTest(unittest.TestCase):
                         archive.writestr(f"lib/{abi}/{library}", b"fixture")
         Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2346\n", encoding="utf-8")
 
-    def run_build(self, mode, signing=SIGNATURE, flutter=None):
+    def run_build(self, mode, signing=SIGNATURE, flutter=None, badging=BADGING):
         def android_tools(command, **kwargs):
             tool = Path(command[0]).stem
             if tool == "aapt":
-                return BADGING if command[2] == "badging" else ""
+                return badging if command[2] == "badging" else ""
             if tool == "apksigner":
                 return signing
             self.assertEqual(tool, "zipalign")
@@ -337,6 +338,13 @@ class BuildOutputTest(unittest.TestCase):
 
     def test_release_builds_all_four_apks_once_with_one_checksum_file(self):
         self.check_published("all", ["arm64-v8a", "armeabi-v7a", "x86_64", "universal"])
+
+    def test_release_requires_the_minimum_sdk_advertised_to_update_clients(self):
+        for value in ("sdkVersion:'27'", ""):
+            Path("pubspec.yaml").write_text("version: 2.0.0-beta2+2345\n")
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "minSdk"):
+                self.run_build("all", badging=BADGING.replace("sdkVersion:'26'", value))
+            self.assertFalse(Path("build/cnb-apk").exists())
 
     def test_four_verifiers_run_concurrently_and_report_in_download_order(self):
         ready = threading.Barrier(4, timeout=4)
