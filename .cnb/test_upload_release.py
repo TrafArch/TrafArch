@@ -19,7 +19,9 @@ API = "https://api.cnb.cool"
 BASE = f"/{SLUG}/-/releases"
 RELEASE = BASE + "/123"
 ORDER = ["arm64-v8a", "armeabi-v7a", "x86_64", "universal"]
-NAMES = [f"TrafArch-{TAG[1:]}-{abi}.apk" for abi in ORDER] + ["SHA256SUMS-31001.txt"]
+APKS = [f"TrafArch-{TAG[1:]}-{abi}.apk" for abi in ORDER]
+SUMS = "SHA256SUMS-31001.txt"
+NAMES = [*APKS, SUMS, "latest.json"]
 
 
 def digest(data):
@@ -64,7 +66,7 @@ class Storage:
         self.fail_put = 0
         self.fail_confirm = False
         self.stale = 0
-        self.elapsed = [0.28, 2.10, 1.15, 1.03, 1.15]
+        self.elapsed = [0.01, 0.28, 2.10, 1.15, 1.03, 1.15]
 
     def connect(self, host, *args, **kwargs):
         self.connections.append(host)
@@ -106,7 +108,7 @@ class Storage:
             self.gets.append(path)
             state = dict(id="123", tag_name=TAG, prerelease=True, is_latest=False,
                          assets=[dict(asset) for asset in self.assets])
-            if len(self.assets) == 5:
+            if len(self.assets) == len(NAMES):
                 if self.stale:
                     self.stale -= 1
                     state["assets"].pop(0)
@@ -152,13 +154,23 @@ class UploadTest(unittest.TestCase):
         Path("pubspec.yaml").write_text("version: 2.0.0-beta.5+31002\n")
         self.output = Path("build/cnb-apk")
         self.output.mkdir(parents=True)
-        self.files = {name: f"test {name}".encode() for name in NAMES[:-1]}
-        self.files[NAMES[-1]] = "".join(f"{digest(data)}  {name}\n" for name, data in self.files.items()).encode()
+        self.files = {name: f"test {name}".encode() for name in APKS}
+        self.files[SUMS] = "".join(f"{digest(data)}  {name}\n" for name, data in self.files.items()).encode()
         for name, blob in self.files.items():
             (self.output / name).write_bytes(blob)
+        self.latest = Path("build/latest.json")
+        self.files["latest.json"] = json.dumps({"format_version": 1, "app": {
+            "version": "2.0.0-beta.5", "build": 31001, "min_sdk": 26, "tag": TAG,
+            "download_url": f"https://cnb.cool{BASE}/tag/{TAG}", "notes": "", "previous_tag": None,
+            "apks": {abi: {"file": name, "bytes": len(self.files[name]), "sha256": digest(self.files[name])}
+                     for abi, name in zip(ORDER, APKS, strict=True)},
+            "checksums": {"file": SUMS, "sha256": digest(self.files[SUMS])},
+        }}).encode()
+        self.latest.write_bytes(self.files["latest.json"])
         self.enterContext(patch.dict(os.environ, dict(
             CNB_API_ENDPOINT=API, CNB_REPO_SLUG=SLUG, CNB_TOKEN="secret-token",
-            RELEASE_TAG=TAG, RELEASE_SUMS_SHA256=digest(self.files[NAMES[-1]]),
+            RELEASE_TAG=TAG, RELEASE_SUMS_SHA256=digest(self.files[SUMS]),
+            RELEASE_JSON_SHA256=digest(self.files["latest.json"]),
         )))
         self.clock = Clock()
         self.server = Storage(self, self.clock)
@@ -177,22 +189,24 @@ class UploadTest(unittest.TestCase):
         self.assertCountEqual(self.server.connections, self.server.closed)
         return log
 
-    def test_2308_replay_reuses_connections_and_overlaps_wait_with_transfer(self):
+    def test_json_is_uploaded_first_and_displayed_last_after_the_manual_checksums(self):
         log = self.run_upload()
         self.assertEqual(self.server.puts, self.files)
         self.assertEqual(self.server.confirmed, NAMES[::-1])
         self.assertEqual(self.server.gets, [f"{BASE}/tags/{TAG}", RELEASE])
         self.assertCountEqual(self.server.connections, ["api.cnb.cool", "storage.test"])
-        self.assertLess(self.clock.now, 8.5)
+        self.assertEqual([row["name"] for row in self.server.assets], NAMES)
+        self.assertLess(self.clock.now, 9.6)
         self.assertIn("[cnb-perf]", log)
-        self.assertIn("verified", log)
+        self.assertIn("verified 6 attachments", log)
+        self.assertIn("6/6", log)
 
     def test_fast_transfers_cannot_collide_at_ticket_or_confirmation(self):
-        self.server.elapsed = [0.01] * 5
+        self.server.elapsed = [0.01] * len(NAMES)
         self.run_upload()
         for event in ("ticket", "confirm"):
             times = [t for action, t in self.server.events if action == event]
-            self.assertEqual(len(times), 5)
+            self.assertEqual(len(times), len(NAMES))
             self.assertTrue(all(b - a >= 1.099 for a, b in zip(times, times[1:])))
 
     def test_transient_put_reissues_ticket_and_lost_confirmation_is_reconciled(self):
@@ -201,7 +215,7 @@ class UploadTest(unittest.TestCase):
         self.server.stale = 1
         self.run_upload()
         self.assertEqual(self.server.confirmed, NAMES[::-1])
-        self.assertEqual(sum(op == "ticket" for op, _ in self.server.events), 6)
+        self.assertEqual(sum(op == "ticket" for op, _ in self.server.events), len(NAMES) + 1)
 
     def test_failed_transfer_stops_without_confirmation(self):
         self.server.fail_put = 10
@@ -249,6 +263,7 @@ class UploadTest(unittest.TestCase):
         for change in (lambda a: a.pop(), lambda a: a.append(dict(a[0])),
                        lambda a: a[0].update(name=a[1]["name"]), lambda a: a[0].update(size=1),
                        lambda a: a.reverse(),
+                       lambda a: a[-2].update(hash_value="0" * 64),
                        lambda a: a[-1].update(hash_value="0" * 64),
                        lambda a: a[0].update(hash_value="bad"),
                        lambda a: a[0].update(created_at=a[1]["created_at"]),
@@ -267,15 +282,38 @@ class UploadTest(unittest.TestCase):
         self.run_upload(False)
 
     def test_manifest_swap_is_caught_before_network_access(self):
-        (self.output / NAMES[-1]).write_bytes(b"changed")
+        (self.output / SUMS).write_bytes(b"changed")
         self.run_upload(False)
         self.assertFalse(self.server.gets)
 
+    def test_missing_and_changed_latest_block_every_upload(self):
+        self.latest.unlink()
+        self.run_upload(False)
+        self.latest.write_bytes(self.files["latest.json"].replace(b"31001", b"31000"))
+        self.run_upload(False)
+        self.assertFalse(self.server.connections)
+
+    def test_latest_changed_during_upload_cannot_be_confirmed(self):
+        self.server.before = lambda state: self.latest.write_bytes(b"x" * len(self.files["latest.json"]))
+        self.run_upload(False)
+        self.assertFalse(self.server.confirmed)
+
+    def test_json_must_match_checked_assets_even_if_its_own_digest_is_valid(self):
+        for wrong in ({"sha256": "e" * 64}, {"bytes": 50000}, {"file": "other.apk"}):
+            with self.subTest(wrong=wrong):
+                doc = json.loads(self.files["latest.json"])
+                doc["app"]["apks"]["arm64-v8a"].update(wrong)
+                raw = json.dumps(doc).encode()
+                self.latest.write_bytes(raw)
+                with patch.dict(os.environ, RELEASE_JSON_SHA256=digest(raw)):
+                    self.run_upload(False)
+                self.assertFalse(self.server.connections)
+
     def test_changed_file_is_not_confirmed_even_if_server_omits_hash(self):
         self.server.after = lambda state: [x.update(hash_algo="", hash_value="") for x in state["assets"]]
-        (self.output / NAMES[-2]).write_bytes(b"x" * len(self.files[NAMES[-2]]))
+        (self.output / APKS[-1]).write_bytes(b"x" * len(self.files[APKS[-1]]))
         self.run_upload(False)
-        self.assertEqual(self.server.confirmed, [NAMES[-1]])
+        self.assertEqual(self.server.confirmed, ["latest.json", SUMS])
 
     def test_confirmed_asset_time_must_remain_unique_to_the_second(self):
         def same_second(state):

@@ -15,6 +15,8 @@ from pathlib import Path
 
 
 ABIS = ("armeabi-v7a", "arm64-v8a", "x86_64")
+# Advertise this floor only after checking all four release manifests.
+RELEASE_MIN_SDK = 26
 VARIANTS = {
     "universal": ("universal",),
     "split": ABIS,
@@ -69,13 +71,15 @@ def check_native_libraries(apk, expected_abis):
             raise ValueError(f"ZIP checksum failed for {apk.name}")
 
 
-def verify_apk(apk, build_tools, version, code, abis):
+def verify_apk(apk, build_tools, version, code, abis, min_sdk=None):
     def run(tool, *args):
         if os.name == "nt":
             tool += ".bat" if tool == "apksigner" else ".exe"
         return subprocess.check_output([str(build_tools / tool), *args], text=True, encoding="utf-8")
 
     badging = run("aapt", "dump", "badging", str(apk))
+    if min_sdk is not None and f"sdkVersion:'{min_sdk}'" not in badging.splitlines():
+        raise ValueError(f"{apk.name} does not match the advertised minSdk {min_sdk}")
     manifest = run("aapt", "dump", "xmltree", str(apk), "AndroidManifest.xml")
     signatures = run("apksigner", "verify", "--verbose", "--print-certs", str(apk))
     check_identity(badging, manifest, signatures, version, code)
@@ -230,7 +234,7 @@ def build(mode):
         def verify_and_stage(product):
             filename, variant, abis = product
             apk = flutter_output / filename
-            verify_apk(apk, build_tools, version, code, abis)
+            verify_apk(apk, build_tools, version, code, abis, RELEASE_MIN_SDK if mode == "all" else None)
             name = f"TrafArch-{version}-{code}-{variant}.apk"
             destination = staging / name
             shutil.copyfile(apk, destination)

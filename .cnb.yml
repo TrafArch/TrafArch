@@ -123,6 +123,10 @@ main:
             tag: RELEASE_TAG
             title: RELEASE_TITLE
             sums_sha256: RELEASE_SUMS_SHA256
+        - name: 根据已核验的安装包和上次 Latest 生成 latest.json
+          script: python3 .cnb/prepare_latest.py
+          exports:
+            latest_sha256: RELEASE_JSON_SHA256
         - name: 防止重用已有标签
           script: |
             set -eu
@@ -136,7 +140,7 @@ main:
             description: 安装包上传中，请等待发布完成后再下载。
             preRelease: true
             latest: false
-        - name: 按下载顺序反向上传并核验五个预发布附件
+        - name: 反向上传并核验六个预发布附件，latest.json 显示在最后
           script: python3 .cnb/upload_release.py
         - name: 检查本次提交是否仍为 main 最新提交
           script: |
