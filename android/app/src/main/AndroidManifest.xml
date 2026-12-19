@@ -35,6 +35,15 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:enableOnBackInvokedCallback="true">
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <provider
+            android:name=".updates.UpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
         <receiver
             android:name=".updates.InstallStatusReceiver"
             android:exported="false" />

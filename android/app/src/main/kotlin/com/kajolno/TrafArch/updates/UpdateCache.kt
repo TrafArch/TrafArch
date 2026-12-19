@@ -13,6 +13,8 @@ internal class UpdateCache(parent: File) {
             """(\.[0-9a-f-]{36}\.pending)?\.apk(\.part)?""",
     )
     private var pending: Pair<ApkTarget, File>? = null
+    private data class Handoff(val token: String, val target: ApkTarget, val modified: Long)
+    private var handoff: Handoff? = null
 
     private fun directory(): File {
         if (root.canonicalFile != root) throw UpdateRejected("invalid")
@@ -30,6 +32,33 @@ internal class UpdateCache(parent: File) {
     private fun stem(target: ApkTarget) = "${target.build}-${target.abi}-${target.sha256}"
 
     fun candidate(target: ApkTarget): File = own(File(directory(), "${stem(target)}.apk"))
+
+    // Never accept a filename or URI from the UI. The opaque, single-use
+    // ticket binds the second user-state check to the file just verified.
+    fun prepareInstaller(target: ApkTarget, verify: (File) -> Unit): String {
+        handoff = null
+        if (!isCached(target)) throw UpdateRejected("hash")
+        val file = candidate(target)
+        val modified = file.lastModified()
+        verify(file)
+        val ticket = Handoff(UUID.randomUUID().toString(), target, modified)
+        handoff = ticket
+        return ticket.token
+    }
+
+    fun cancelInstaller(token: String? = null) {
+        if (token == null || token == handoff?.token) handoff = null
+    }
+
+    fun takeInstaller(token: String): Pair<ApkTarget, File> {
+        val ticket = handoff?.takeIf { it.token == token } ?: throw UpdateRejected("invalid")
+        handoff = null
+        val file = candidate(ticket.target)
+        if (!isCached(ticket.target) || file.lastModified() != ticket.modified) {
+            throw UpdateRejected("hash")
+        }
+        return ticket.target to file
+    }
 
     fun prepare(target: ApkTarget): String {
         if (pending != null) throw UpdateRejected("busy")
@@ -69,6 +98,7 @@ internal class UpdateCache(parent: File) {
             cancelAttempt()
             return
         }
+        if (handoff?.target == target) handoff = null
         val file = candidate(target)
         if (file.exists() && !file.delete()) throw IOException("Cannot remove update")
     }

@@ -1,6 +1,7 @@
 package com.kajolno.TrafArch.updates
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -8,6 +9,7 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipException
 
 internal class UpdateChannelHandler(private val activity: Activity, messenger: BinaryMessenger) {
@@ -16,10 +18,15 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
     private val notifyStatus: () -> Unit = { channel.invokeMethod("installChanged", null) }
     @Volatile private var visibility = 0L
     private var stagedVisibility = -1L
+    private var external: Pair<Int, MethodChannel.Result>? = null // Main thread only.
     @Volatile var resumed = false
         set(value) {
-            if (value != field) visibility++
+            if (value == field) return
+            visibility++
             field = value
+            // Android normally delivers onActivityResult before onResume.
+            // A handler returning without a result must never trigger fallback.
+            if (value && !disposed) finishExternal("returned")
         }
     @Volatile private var disposed = false
 
@@ -31,9 +38,11 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
     fun dispose() {
         disposed = true
         resumed = false
+        external = null
         if (UpdateWork.onChanged === notifyStatus) UpdateWork.onChanged = null
         channel.setMethodCallHandler(null)
         UpdateWork.queue.execute {
+            installer.cache.cancelInstaller()
             runCatching { installer.cache.cancelAttempt() }
             runCatching { installer.cancelInstall() }
         }
@@ -59,6 +68,7 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
                 val cache = installer.cache
                 fun target() = ApkTarget.parse(call.arguments)
                 fun sessionId() = call.arguments as? Int ?: throw UpdateRejected("session")
+                fun token() = call.arguments as? String ?: throw UpdateRejected("invalid")
                 val answer: Any? = when (call.method) {
                     "claimColdStart" -> {
                         val claimed = UpdateWork.claimed.compareAndSet(false, true)
@@ -102,6 +112,21 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
                             }
                         }
                     }
+                    "prepareInstaller" -> {
+                        if (!resumed || visibility != requestedVisibility) throw UpdateRejected("foreground")
+                        stagedVisibility = requestedVisibility
+                        installer.prepareInstaller(target())
+                    }
+                    "cancelInstaller" -> {
+                        cache.cancelInstaller(token())
+                        null
+                    }
+                    "openInstaller" -> {
+                        val expected = stagedVisibility
+                        val intent = installer.installerIntent(token())
+                        UpdateWork.main.post { launchInstaller(expected, intent, result) }
+                        return@execute
+                    }
                     "canInstall" -> activity.packageManager.canRequestPackageInstalls()
                     "stageInstall" -> {
                         stagedVisibility = requestedVisibility
@@ -143,6 +168,48 @@ internal class UpdateChannelHandler(private val activity: Activity, messenger: B
             }
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun launchInstaller(expected: Long, intent: Intent, result: MethodChannel.Result) {
+        if (disposed) return
+        if (!resumed || visibility != expected || activity.isFinishing || activity.isDestroyed) {
+            return result.error("foreground", null, null)
+        }
+        if (external != null) return result.error("busy", null, null)
+        val code = requestCodes.getAndUpdate { if (it >= 0x3fff) 0x3000 else it + 1 }
+        external = code to result
+        try {
+            // Keep the calling Activity visible to the installer. No forced
+            // chooser, hard-coded handler or substitute installer identity.
+            activity.startActivityForResult(intent, code)
+        } catch (error: Exception) {
+            external = null
+            val reason = when (error) {
+                is ActivityNotFoundException, is SecurityException -> "installer_unavailable"
+                else -> "failed"
+            }
+            result.error(reason, null, null)
+        }
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int) {
+        if (requestCode != external?.first) return
+        finishExternal(when (resultCode) {
+            Activity.RESULT_CANCELED -> "cancelled"
+            Activity.RESULT_FIRST_USER -> "failed"
+            else -> "returned"
+        })
+    }
+
+    private fun finishExternal(outcome: String) {
+        val pending = external ?: return
+        external = null
+        pending.second.success(outcome)
+    }
+
+    // Keep codes separate from file export, QR, and archive requests. Late
+    // results from a disposed Flutter engine cannot finish a new request.
+    companion object { private val requestCodes = AtomicInteger(0x3000) }
 
     private fun launchConfirmation(id: Int, intent: Intent, result: MethodChannel.Result) {
         if (!disposed && resumed && !activity.isFinishing && !activity.isDestroyed) {

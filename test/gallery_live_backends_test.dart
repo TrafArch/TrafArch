@@ -291,13 +291,19 @@ void main() {
       );
       await tester.ensureVisible(feedback);
       await tester.pumpAndSettle();
+      final feedbackY = tester.getCenter(feedback).dy;
       await tester.tap(feedback);
       await tester.pumpAndSettle();
       expect(await tester.binding.handlePopRoute(), isTrue);
       await tester.pumpAndSettle();
+      expect(tester.getCenter(feedback).dy, closeTo(feedbackY, 1));
       if (reopen) {
         final logs = find.text('诊断日志');
-        await tester.ensureVisible(logs);
+        await tester.scrollUntilVisible(
+          logs,
+          -200,
+          scrollable: galleryVerticalScroll(),
+        );
         await tester.pumpAndSettle();
         await tester.tap(logs);
         await tester.pump();

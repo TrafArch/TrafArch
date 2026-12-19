@@ -84,9 +84,27 @@ internal class ApkInstaller(private val context: Context) {
         if (verifier.installed().code >= record.build) throw UpdateRejected("stale")
     }
 
-    fun stage(target: ApkTarget, foreground: () -> Boolean): Int {
+    private fun requireNoSession() {
         if (UpdateWork.preparedToken != null) throw UpdateRejected("busy")
         if (status()["state"] in listOf("waiting", "lost", "confirm")) throw UpdateRejected("busy")
+    }
+
+    fun prepareInstaller(target: ApkTarget): String {
+        requireNoSession()
+        return cache.prepareInstaller(target) { verifier.verify(target, it) }
+    }
+
+    fun installerIntent(token: String): Intent {
+        val (target, file) = cache.takeInstaller(token)
+        requireNoSession()
+        if (trustedInstalled().code >= target.build) throw UpdateRejected("stale")
+        return UpdateFileProvider.viewIntent(context, file)
+    }
+
+    // An explicit fallback only. The normal handoff never checks or requests
+    // the per-source install grant and never opens an Android session.
+    fun stage(target: ApkTarget, foreground: () -> Boolean): Int {
+        requireNoSession()
         if (!foreground()) throw UpdateRejected("foreground")
         if (!context.packageManager.canRequestPackageInstalls()) throw UpdateRejected("permission")
         val file = cache.candidate(target)

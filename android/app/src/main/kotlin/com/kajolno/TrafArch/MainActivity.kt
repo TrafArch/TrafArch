@@ -64,6 +64,7 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        updates?.onActivityResult(requestCode, resultCode)
         qrImage?.onActivityResult(requestCode, resultCode, data)
         archiveDocuments?.onActivityResult(requestCode, resultCode, data)
     }

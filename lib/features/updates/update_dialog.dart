@@ -16,6 +16,8 @@ extension UpdatePresentation on UpdateController {
     UpdateStage.downloading => '正在下载更新 · $percent%',
     UpdateStage.verifying => '正在校验安装包',
     UpdateStage.ready => '更新已就绪',
+    UpdateStage.external => '等待安装器',
+    UpdateStage.fallback => '备用安装',
     UpdateStage.permission => '需要安装权限',
     UpdateStage.preparing => '正在准备安装',
     UpdateStage.waiting => '等待系统安装',
@@ -27,7 +29,7 @@ extension UpdatePresentation on UpdateController {
 }
 
 /// Both entry points keep this route open across download, verification and
-/// the round trip to Settings. The controller outlives this route.
+/// the round trip to an installer. The controller outlives this route.
 class UpdateDialog extends StatefulWidget {
   const UpdateDialog({super.key, required this.controller});
   final UpdateController controller;
@@ -132,6 +134,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 ),
               ),
             if (c.stage == UpdateStage.available ||
+                c.stage == UpdateStage.fallback ||
                 (c.stage == UpdateStage.permission && c.message != null) ||
                 c.stage == UpdateStage.failed)
               Align(
@@ -264,7 +267,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ],
           ),
           const SizedBox(height: 8),
-          Text('安装时 TrafArch 会关闭。请在系统窗口中确认更新。', style: muted),
+          Text('点击「安装」后，请在系统选择的安装器中确认更新。安装时 TrafArch 会关闭。', style: muted),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(
@@ -273,8 +276,26 @@ class _UpdateDialogState extends State<UpdateDialog> {
             ),
           ),
         ];
+      case UpdateStage.external:
+        return const [Text('请在安装器中确认更新。返回后将核对已安装的版本。')];
+      case UpdateStage.fallback:
+        return [
+          Text(
+            c.resumedPermission
+                ? '已允许此来源。点击「继续安装」后，请在系统窗口中确认更新。'
+                : '系统选择的安装器未能完成安装。可以重试，或改由 TrafArch 请求系统安装。备用安装可能需要您允许此来源。',
+          ),
+          if (!c.resumedPermission)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: c.working || c.checking ? null : c.install,
+                child: const Text('重试系统安装器'),
+              ),
+            ),
+        ];
       case UpdateStage.permission:
-        return const [Text('请在系统设置中允许 TrafArch 安装应用。授权后返回这里，点击「继续安装」。')];
+        return const [Text('备用安装需要允许 TrafArch 安装应用。授权后返回这里，点击「继续安装」。')];
       case UpdateStage.waiting:
         return const [Text('已交给 Android 处理。请按系统提示完成安装，或稍后回来查看状态。')];
       case UpdateStage.confirm:
@@ -315,15 +336,16 @@ class _UpdateDialogState extends State<UpdateDialog> {
         dismiss('关闭'),
         mainAction('重新下载', c.startDownload),
       ],
-      UpdateStage.ready => [
+      UpdateStage.ready => [dismiss('稍后安装'), mainAction('安装', c.install)],
+      UpdateStage.fallback => [
         dismiss('稍后安装'),
-        mainAction(c.resumedPermission ? '继续安装' : '安装', c.install),
+        mainAction(c.resumedPermission ? '继续安装' : '使用备用安装', c.installFallback),
       ],
       UpdateStage.permission => [
         dismiss('稍后安装'),
         mainAction('去设置', c.settings),
       ],
-      UpdateStage.preparing => [dismiss('收起')],
+      UpdateStage.preparing || UpdateStage.external => [dismiss('收起')],
       UpdateStage.confirm => [dismiss('收起'), mainAction('继续安装', c.confirm)],
       UpdateStage.waiting || UpdateStage.lost => [
         dismiss('收起'),
