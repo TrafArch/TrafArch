@@ -1636,12 +1636,14 @@ extension _GalleryPages on _GalleryViewState {
               subtitle: live == null
                   ? 'TU 41 个地区 / CU 7 个地区'
                   : '使用已安装并校验的本地 TU／CU 参考数据包',
-               icon: Icons.menu_book_outlined,
-             ),
-             if (live != null && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
-               const Divider(),
-               ReferenceUpdateTile(references: live.app.references),
-             ],
+              icon: Icons.menu_book_outlined,
+            ),
+            if (live != null &&
+                !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android) ...[
+              const Divider(),
+              ReferenceUpdateTile(references: live.app.references),
+            ],
           ],
         ),
         padding: EdgeInsets.zero,
@@ -1890,8 +1892,26 @@ extension _GalleryPages on _GalleryViewState {
       _panel(
         Column(
           children: [
-            _aboutHero(live?.app.updates),
+            _aboutHero(live),
             const Divider(),
+            if (live != null && live.app.updates.isConfigured) ...[
+              UpdateCheckButton(
+                service: live.app.updates,
+                controller: live.app.appUpdate,
+                presenter: live.presentUpdate,
+                canPresent: () =>
+                    mounted && c.navigationStack.last.id == _entry.id,
+                onFeedback: (message, isError) => _toast(
+                  message,
+                  type: isError
+                      ? GalleryFeedbackType.error
+                      : message == latestVersionMessage
+                      ? GalleryFeedbackType.updateSuccess
+                      : GalleryFeedbackType.info,
+                ),
+              ),
+              const Divider(),
+            ],
             _settingRow(
               '致谢',
               () => _openInformationPage(GalleryPage.acknowledgements),
@@ -2073,7 +2093,7 @@ extension _GalleryPages on _GalleryViewState {
     onTap: onTap,
   );
 
-  Widget _aboutHero(UpdateService? updates) => Padding(
+  Widget _aboutHero(_GalleryLiveRead? live) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 22, 16, 18),
     child: Column(
       children: [
@@ -2088,23 +2108,17 @@ extension _GalleryPages on _GalleryViewState {
           weight: FontWeight.w600,
         ),
         _gap(4),
-        _text(
-          '版本 ${AppInfo.version} (${AppInfo.displayBuildNumber})',
-          role: GalleryTypography.caption,
-          color: t.muted,
+        ListenableBuilder(
+          listenable: live?.app.appUpdate ?? kAlwaysDismissedAnimation,
+          builder: (context, _) {
+            final installed = live?.app.appUpdate?.device;
+            return _text(
+              '版本 ${installed?.version ?? AppInfo.version} (${installed?.build ?? AppInfo.displayBuildNumber})',
+              role: GalleryTypography.caption,
+              color: t.muted,
+            );
+          },
         ),
-        if (updates != null && updates.isConfigured) ...[
-          _gap(12),
-          UpdateCheckButton(
-            service: updates,
-            onFeedback: (message, isError) => _toast(
-              message,
-              type: isError
-                  ? GalleryFeedbackType.error
-                  : GalleryFeedbackType.info,
-            ),
-          ),
-        ],
       ],
     ),
   );

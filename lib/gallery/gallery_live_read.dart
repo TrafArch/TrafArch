@@ -121,6 +121,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _away = false;
   bool _deciding = false;
   int _holds = 0;
+  bool _presentingUpdate = false;
   Timer? _retry;
   VoidCallback? _restorePrevious;
   Completer<bool>? _conflict;
@@ -1562,6 +1563,7 @@ class _GalleryLiveRead extends ChangeNotifier
         busy ||
         _attempt != null ||
         _holds > 0 ||
+        _presentingUpdate ||
         app.nfcUnavailableMessage != null ||
         _closing ||
         openingQr ||

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'cnb_release.dart';
+import 'cnb_transport.dart';
+
 Uri secureUpdateUri(String value) {
   final uri = Uri.parse(value);
   if (uri.scheme != 'https' ||
@@ -62,11 +65,22 @@ class ReferenceUpdate {
 }
 
 class UpdateManifest {
-  UpdateManifest.fromJson(Map<String, dynamic> json) {
-    if (json['format_version'] != 1) {
+  UpdateManifest.fromJson(
+    Map<String, dynamic> json, {
+    bool requireCnb = false,
+  }) {
+    if (json['format_version'] is! int || json['format_version'] != 1) {
       throw const FormatException('Unsupported update manifest');
     }
-    final app = json['app'] as Map;
+    final app = json['app'];
+    if (app is! Map ||
+        app['build'] is! int ||
+        app['version'] is! String ||
+        app['notes'] is! String ||
+        app['download_url'] is! String) {
+      throw const FormatException('Invalid app metadata');
+    }
+    release = requireCnb ? CnbRelease.fromJson(app) : null;
     build = app['build'] as int;
     version = app['version'] as String;
     notes = app['notes'] as String;
@@ -87,6 +101,7 @@ class UpdateManifest {
   late final String version;
   late final String notes;
   late final Uri downloadUrl;
+  late final CnbRelease? release;
   late final Map<String, ReferenceUpdate> references;
   bool isNewerThan(int currentBuild) => build > currentBuild;
 }
@@ -95,14 +110,29 @@ class UpdateService {
   UpdateService({
     required this.currentBuild,
     this.manifestUrl = const String.fromEnvironment('UPDATE_MANIFEST_URL'),
-    this.fetch = fetchUpdate,
-  });
+    UpdateFetch? fetch,
+  }) {
+    this.fetch =
+        fetch ?? (manifestUrl == CnbRelease.latest ? _fetchCnb : fetchUpdate);
+  }
   final int currentBuild;
   final String manifestUrl;
-  final UpdateFetch fetch;
+  late final UpdateFetch fetch;
+  CnbTransport? _activeTransport;
   Future<UpdateManifest?>? _checking;
   Future<UpdateManifest?>? _inFlight;
   bool get isConfigured => manifestUrl.trim().isNotEmpty;
+
+  Future<Uint8List> _fetchCnb(Uri uri, int limit) async {
+    final transport = _activeTransport = CnbTransport();
+    try {
+      return await transport.manifest(uri, limit);
+    } finally {
+      _activeTransport = null;
+    }
+  }
+
+  void cancelCheck() => _activeTransport?.cancel();
 
   Future<UpdateManifest?> checkOnce() => _checking ??= _checkSilently();
   Future<UpdateManifest?> _checkSilently() async {
@@ -127,6 +157,7 @@ class UpdateService {
     }
     return UpdateManifest.fromJson(
       jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
+      requireCnb: manifestUrl == CnbRelease.latest,
     );
   }
 }

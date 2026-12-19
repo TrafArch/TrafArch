@@ -1,0 +1,38 @@
+{
+  "format_version": 1,
+  "app": {
+    "version": "2.0.0-beta.5",
+    "build": 2338,
+    "min_sdk": 26,
+    "tag": "v2.0.0-beta.5-2338",
+    "download_url": "https://cnb.cool/TrafArch/TrafArch/-/releases/tag/v2.0.0-beta.5-2338",
+    "apks": {
+      "arm64-v8a": {
+        "file": "TrafArch-2.0.0-beta.5-2338-arm64-v8a.apk",
+        "bytes": 37993391,
+        "sha256": "215b48592c1db0df937ab4e34d9e4c15b08cddc14c53984e831bf0545bf73470"
+      },
+      "armeabi-v7a": {
+        "file": "TrafArch-2.0.0-beta.5-2338-armeabi-v7a.apk",
+        "bytes": 34551331,
+        "sha256": "b520352167e4ffe380a00b29caa2dd1284598997cfb9c50cd57710e6c5bb9587"
+      },
+      "x86_64": {
+        "file": "TrafArch-2.0.0-beta.5-2338-x86_64.apk",
+        "bytes": 40647591,
+        "sha256": "69122c7906b5b546325663c5f680020d947b887bd073375a0fe71a0c356c6653"
+      },
+      "universal": {
+        "file": "TrafArch-2.0.0-beta.5-2338-universal.apk",
+        "bytes": 98156705,
+        "sha256": "5165c5ec0bd48da3a1af43ca0b4ce19b9c4c4dcad557c984cba4c9c861dd28a7"
+      }
+    },
+    "checksums": {
+      "file": "SHA256SUMS-2338.txt",
+      "sha256": "4e97d9243914f6b5c305e10a7ca0b7712d7e7119b048c5b4caeac1ca8346f59b"
+    },
+    "previous_tag": "v2.0.0-beta.5-2337",
+    "notes": "b85e66b feat(cnb): 为 Android Release 生成并发布含四个 APK 摘要的 latest.json"
+  }
+}

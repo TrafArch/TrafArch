@@ -356,6 +356,38 @@ as well as UI/permission waits. Late callbacks target their captured once-only r
 they cannot take a successor request. File/copy operations already inside system I/O
 may finish after cancellation; cancellation is not a rollback of a completed write.
 
+## Android app updates
+
+The independent `transit_card_analyzer/updates` channel is registered in
+`MainActivity`. The NFC session contract and all its method names are unchanged.
+The activity reports whether it is resumed. File and package work runs on one
+process-wide executor shared with the internal install receiver. UI launches
+and replies run on the main thread.
+
+| Method | Input | Result |
+| --- | --- | --- |
+| `claimColdStart` | none | A process-wide Boolean claim for one automatic check after consent. The first claim also prunes old private files. |
+| `device` | none | Installed `version`, `build`, `sdk`, ordered `abis` and a `trusted` certificate check. |
+| `prepare` | target | Native-owned staging path inside the update cache. Only Dart appends `.part` while streaming. |
+| `inspect` | target | Returns true after verifying and promoting the staged APK. |
+| `cancelDownload` | none | Releases the channel's own unverified attempt. |
+| `cached` / `discard` | target | Reverify a ready file, or explicitly remove the specified download. |
+| `canInstall` / `openSettings` | none | Query the current per-source grant, or open this package's settings after a user action. |
+| `stageInstall` | target | Recheck identity and hash the exact bytes written to an unsealed Android session. Return the prepared session ID. |
+| `submit` | session ID | After Flutter rechecks unsaved data and visibility, seal this engine's prepared session and return its ID. |
+| `cancelInstall` | session ID | Release the matching uncommitted session while retaining the verified APK. |
+| `status` | none | Reconcile the installed version and recorded session. Returns `state` and, where available, `sessionId`, `build`, `sha256`, `canAbandon`. |
+| `confirm` / `abandon` | session ID | Launch a matching live confirmation in the foreground or cancel an eligible recorded session on user request. |
+| `installChanged` | native → Dart | Signal a status refresh. Never carries an Intent or APK. |
+
+The target contains only `version`, `build`, `minSdk`, `abi`, `bytes`, and
+`sha256`. Dart cannot supply an arbitrary install path or package name.
+The explicit, non-exported receiver checks an unguessable per-session token and
+session ID. The confirmation intent remains in process memory. The small
+atomic record in no-backup storage survives process death. Neither a submitted
+session nor returning to the foreground implies success. See the
+[reconciliation and device test guide](ANDROID_UPDATES.md).
+
 ## Verification boundary
 
 This contract describes source implementation and required Dart integration.

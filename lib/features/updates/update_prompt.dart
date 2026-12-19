@@ -1,20 +1,32 @@
 import 'package:flutter/material.dart';
-
-import '../../gallery/gallery_popup.dart';
-
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../gallery/gallery_popup.dart';
+import 'cnb_release.dart';
+import 'cnb_transport.dart';
+import 'update_controller.dart';
+import 'update_dialog.dart';
 import 'update_service.dart';
+
+typedef UpdatePresenter = Future<bool> Function(Future<void> Function() show);
 
 class UpdatePrompt extends StatefulWidget {
   const UpdatePrompt({
     super.key,
     required this.service,
     required this.child,
+    this.controller,
+    this.readiness,
+    this.canPresent,
+    this.presenter,
     this.openUrl,
     this.shouldShow,
   });
   final UpdateService service;
+  final UpdateController? controller;
+  final Listenable? readiness;
+  final bool Function()? canPresent;
+  final UpdatePresenter? presenter;
   final Widget child;
   final Future<bool> Function(Uri)? openUrl;
   final bool Function()? shouldShow;
@@ -22,14 +34,67 @@ class UpdatePrompt extends StatefulWidget {
   State<UpdatePrompt> createState() => _UpdatePromptState();
 }
 
-class _UpdatePromptState extends State<UpdatePrompt> {
+class _UpdatePromptState extends State<UpdatePrompt>
+    with WidgetsBindingObserver {
+  bool _scheduled = false;
+  bool _presenting = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.readiness?.addListener(_schedule);
+    widget.controller?.addListener(_schedule);
     WidgetsBinding.instance.addPostFrameCallback((_) => _check());
   }
 
+  @override
+  void didUpdateWidget(UpdatePrompt oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.readiness != oldWidget.readiness) {
+      oldWidget.readiness?.removeListener(_schedule);
+      widget.readiness?.addListener(_schedule);
+    }
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller?.removeListener(_schedule);
+      widget.controller?.addListener(_schedule);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    }
+    _schedule();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    ModalRoute.isCurrentOf(context);
+    _schedule();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.readiness?.removeListener(_schedule);
+    widget.controller?.removeListener(_schedule);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.controller?.setForeground(state == AppLifecycleState.resumed);
+  }
+
   Future<void> _check() async {
+    if (!mounted) return;
+    final controller = widget.controller;
+    if (controller != null) {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      controller.setForeground(
+        lifecycle == null || lifecycle == AppLifecycleState.resumed,
+      );
+      await controller.coldStart();
+      if (mounted) _schedule();
+      return;
+    }
     final manifest = await widget.service.checkOnce();
     if (!mounted ||
         manifest == null ||
@@ -40,19 +105,59 @@ class _UpdatePromptState extends State<UpdatePrompt> {
     await showUpdateDialog(context, manifest, openUrl: widget.openUrl);
   }
 
+  bool get _ready =>
+      mounted &&
+      widget.controller?.automaticPending == true &&
+      widget.controller!.foreground &&
+      ModalRoute.isCurrentOf(context) != false &&
+      widget.canPresent?.call() != false;
+
+  void _schedule() {
+    if (_scheduled ||
+        _presenting ||
+        !mounted ||
+        widget.controller?.automaticPending != true) {
+      return;
+    }
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _scheduled = false;
+      if (!_ready) return;
+      _presenting = true;
+      try {
+        await _showRelease(
+          context,
+          widget.controller!,
+          widget.presenter,
+          permit: () => _ready && widget.shouldShow?.call() != false,
+        );
+      } finally {
+        _presenting = false;
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   Widget build(BuildContext context) => widget.child;
 }
+
+const latestVersionMessage = '当前版本已是最新版本';
 
 class UpdateCheckButton extends StatefulWidget {
   const UpdateCheckButton({
     super.key,
     required this.service,
+    this.controller,
+    this.presenter,
     this.openUrl,
     this.onFeedback,
+    this.canPresent,
   });
-
   final UpdateService service;
+  final UpdateController? controller;
+  final UpdatePresenter? presenter;
+  final bool Function()? canPresent;
   final Future<bool> Function(Uri)? openUrl;
   final void Function(String message, bool isError)? onFeedback;
 
@@ -63,16 +168,37 @@ class UpdateCheckButton extends StatefulWidget {
 class _UpdateCheckButtonState extends State<UpdateCheckButton>
     with AutomaticKeepAliveClientMixin<UpdateCheckButton> {
   bool _checking = false;
-
+  bool _offerReleasePage = false;
   @override
   bool get wantKeepAlive => true;
+  bool get _current =>
+      mounted &&
+      ModalRoute.isCurrentOf(context) != false &&
+      widget.canPresent?.call() != false;
 
   Future<void> _checkUpdates() async {
     if (_checking || !widget.service.isConfigured) return;
-    setState(() => _checking = true);
+    setState(() {
+      _checking = true;
+      _offerReleasePage = false;
+    });
     try {
+      final controller = widget.controller;
+      if (controller != null) {
+        final result = await controller.check();
+        if (!_current || !controller.foreground) return;
+        setState(() => _checking = false);
+        if (result == UpdateCheck.available || result == UpdateCheck.task) {
+          await _openTask(controller);
+        } else {
+          _feedback(
+            result == UpdateCheck.ahead ? '当前版本高于公开发布版本' : latestVersionMessage,
+          );
+        }
+        return;
+      }
       final manifest = await widget.service.checkNow();
-      if (!mounted || manifest == null) return;
+      if (!mounted || !_current || manifest == null) return;
       setState(() => _checking = false);
       if (manifest.isNewerThan(widget.service.currentBuild)) {
         await showUpdateDialog(
@@ -82,16 +208,57 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
           onDownloadFailure: (message) => _feedback(message, isError: true),
         );
       } else {
-        _feedback('暂无更新', isError: false);
+        _feedback(
+          manifest.build < widget.service.currentBuild
+              ? '当前版本高于公开发布版本'
+              : latestVersionMessage,
+        );
       }
-    } catch (_) {
-      if (mounted) _feedback('检查更新失败，请稍后重试', isError: true);
+    } catch (error) {
+      if (_current) {
+        _offerReleasePage = widget.controller != null;
+        _feedback(
+          error is UpdateFailure ? error.message : '检查更新失败，请稍后重试',
+          isError: true,
+        );
+      }
     } finally {
       if (mounted) setState(() => _checking = false);
     }
   }
 
-  void _feedback(String message, {required bool isError}) {
+  Future<void> _openTask(UpdateController controller) async {
+    // A manual refresh can invalidate the automatic prompt while its host
+    // waits for passive NFC listening to stop. Reuse only a shown route.
+    final existing = _activeRelease[controller];
+    if (existing != null) {
+      if (await existing || !mounted || !_current || !controller.foreground) {
+        return;
+      }
+    }
+    final opened = await _showRelease(
+      context,
+      controller,
+      widget.presenter,
+      permit: () => _current && controller.foreground,
+    );
+    if (!opened && _current) _feedback('请先完成当前操作，再查看更新');
+  }
+
+  Future<void> _openReleasePage() async {
+    final page = Uri.parse(CnbRelease.root);
+    try {
+      if (await (widget.openUrl?.call(page) ??
+          launchUrl(page, mode: LaunchMode.externalApplication))) {
+        return;
+      }
+    } catch (_) {
+      // Keep retrying the check available even without a browser.
+    }
+    if (_current) _feedback('无法打开 CNB 发布页，请稍后重试', isError: true);
+  }
+
+  void _feedback(String message, {bool isError = false}) {
     if (widget.onFeedback case final onFeedback?) {
       onFeedback(message, isError);
     } else {
@@ -103,17 +270,92 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return OutlinedButton.icon(
-      onPressed: _checking ? null : _checkUpdates,
-      icon: _checking
-          ? const SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.system_update_outlined),
-      label: Text(_checking ? '正在检查…' : '检查更新'),
+    final controller = widget.controller;
+    return ListenableBuilder(
+      listenable: controller ?? kAlwaysDismissedAnimation,
+      builder: (context, _) {
+        final task = controller?.hasTask == true;
+        final theme = Theme.of(context);
+        return ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 4,
+          ),
+          onTap: _checking ? null : _checkUpdates,
+          leading: _checking
+              ? const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(
+                  Icons.system_update_rounded,
+                  size: 21,
+                  color: theme.colorScheme.onPrimaryContainer,
+                ),
+          title: Text(
+            _checking ? '正在检查…' : '检查更新',
+            style: theme.textTheme.bodyMedium?.copyWith(fontSize: 14),
+          ),
+          trailing: task
+              ? TextButton(
+                  onPressed: _checking ? null : () => _openTask(controller!),
+                  child: Text(switch (controller!.stage) {
+                    UpdateStage.downloading || UpdateStage.verifying => '查看进度',
+                    UpdateStage.failed => '重新下载',
+                    UpdateStage.permission || UpdateStage.ready => '继续安装',
+                    _ => '查看状态',
+                  }),
+                )
+              : _offerReleasePage
+              ? TextButton(
+                  onPressed: _openReleasePage,
+                  child: const Text('查看发布页'),
+                )
+              : const Icon(Icons.chevron_right_rounded, size: 18),
+          subtitle: task
+              ? Text(controller!.taskLabel, style: theme.textTheme.bodySmall)
+              : null,
+        );
+      },
     );
   }
+}
+
+final _activeRelease = Expando<Future<bool>>();
+
+Future<bool> _showRelease(
+  BuildContext context,
+  UpdateController controller,
+  UpdatePresenter? presenter, {
+  required bool Function() permit,
+}) {
+  Future<bool> open() async {
+    var shown = false;
+    Future<void> present() async {
+      if (!context.mounted || controller.disposed || !permit()) return;
+      shown = true;
+      controller.setDialogVisible(true);
+      try {
+        await showGalleryDialog<void>(
+          context: context,
+          builder: (_) => UpdateDialog(controller: controller),
+        );
+      } finally {
+        controller.setDialogVisible(false);
+      }
+    }
+
+    if (presenter == null) {
+      await present();
+    } else {
+      await presenter(present);
+    }
+    return shown;
+  }
+
+  return _activeRelease[controller] ??= open().whenComplete(() {
+    _activeRelease[controller] = null;
+  });
 }
 
 final _visibleUpdates = Expando<Map<int, Future<void>>>();

@@ -24,6 +24,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       _hostVisible &&
       _foreground &&
       !_sensitive &&
+      !_presentingUpdate &&
       !_closing &&
       _attempt == null &&
       !busy &&
@@ -95,6 +96,38 @@ extension _ForegroundReading on _GalleryLiveRead {
       });
     } finally {
       _waiting = false;
+      _scheduleListening();
+    }
+  }
+
+  bool get canPresentUpdate =>
+      !_disposed &&
+      _host?.mounted == true &&
+      _hostVisible &&
+      _foreground &&
+      !_sensitive &&
+      !_closing &&
+      !_guiding &&
+      _attempt == null &&
+      !busy &&
+      !app.scanning &&
+      !app.exportingLog &&
+      app.recoveryReady &&
+      !app.savingRecoveredCapture &&
+      !app.pendingRecoveryNavigation &&
+      navigation.overlay == null;
+
+  /// Yield to a real read. Unlike protect(), never cancel an active attempt.
+  Future<bool> presentUpdate(Future<void> Function() show) async {
+    if (_presentingUpdate || !canPresentUpdate) return false;
+    _presentingUpdate = true;
+    try {
+      if (app.scan.listening) await app.stopListening();
+      if (!canPresentUpdate || app.scan.listening) return false;
+      await show();
+      return true;
+    } finally {
+      _presentingUpdate = false;
       _scheduleListening();
     }
   }

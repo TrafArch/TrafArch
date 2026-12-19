@@ -8,7 +8,7 @@ import 'gallery_layout.dart';
 import 'gallery_motion.dart';
 import 'gallery_theme.dart';
 
-enum GalleryFeedbackType { success, error, info, warning }
+enum GalleryFeedbackType { success, updateSuccess, error, info, warning }
 
 /// One window-level queue keeps feedback visible when a dialog or page closes.
 class GalleryFeedbackHost extends StatefulWidget {
@@ -276,7 +276,9 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       docked: widget.docked,
       sideRail: GalleryNavigationLayout.showsRail(media),
     );
-    final top = navigation.feedbackTop(mainPage: widget.mainPage);
+    final top = _current?.type == GalleryFeedbackType.updateSuccess
+        ? media.padding.top + 12
+        : navigation.feedbackTop(mainPage: widget.mainPage);
     final bottom =
         media.viewInsets.bottom +
         (widget.mainPage ? navigation.toastBottom : 16 + navigation.safeBottom);
@@ -324,6 +326,87 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   }
 }
 
+class _LatestVersionBanner extends StatelessWidget {
+  const _LatestVersionBanner({
+    required this.tokens,
+    required this.message,
+    required this.onDismiss,
+  });
+  final GalleryTokens tokens;
+  final String message;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(16);
+    return DecoratedBox(
+      key: const ValueKey('gallery-feedback'),
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: tokens.shadows(GalleryElevation.card),
+      ),
+      child: Material(
+        color: tokens.successContainer,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: tokens.ok.withValues(alpha: .35)),
+        ),
+        child: SingleChildScrollView(
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(width: 14),
+                ExcludeSemantics(
+                  child: Icon(
+                    Icons.check_circle_rounded,
+                    color: tokens.onSuccessContainer,
+                    size: 26,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ExcludeSemantics(
+                        child: Text(
+                          message,
+                          style: GalleryTypography.feedback.copyWith(
+                            color: tokens.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Material(
+                  color: tokens.feedbackSurface,
+                  child: Semantics(
+                    label: '关闭提示',
+                    child: IconButton(
+                      key: const ValueKey('gallery-feedback-dismiss'),
+                      onPressed: onDismiss,
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: tokens.muted,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FeedbackSurface extends StatelessWidget {
   const _FeedbackSurface({
     required this.message,
@@ -338,7 +421,7 @@ class _FeedbackSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
     final (icon, background, foreground, status) = switch (message.type) {
-      GalleryFeedbackType.success => (
+      GalleryFeedbackType.success || GalleryFeedbackType.updateSuccess => (
         Icons.check_rounded,
         tokens.successContainer,
         tokens.onSuccessContainer,
@@ -364,6 +447,20 @@ class _FeedbackSurface extends StatelessWidget {
       ),
     };
     final title = message.title;
+    if (message.type == GalleryFeedbackType.updateSuccess) {
+      return Semantics(
+        container: true,
+        liveRegion: true,
+        explicitChildNodes: true,
+        onDismiss: onDismiss,
+        label: message.message,
+        child: _LatestVersionBanner(
+          message: message.message,
+          tokens: tokens,
+          onDismiss: onDismiss,
+        ),
+      );
+    }
     return Semantics(
       container: true,
       liveRegion: true,
