@@ -81,6 +81,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get segmentTrack => surfaceContainerLow;
   Color get dockedNavigationSurface => surface;
   Color get feedbackSurface => raised;
+  Color get updateCountdownFill => _statusContainer(action);
   Color get successContainer => _statusContainer(ok);
   Color get onSuccessContainer => _onStatusContainer(ok, successContainer);
   Color get infoContainer => _statusContainer(info);
