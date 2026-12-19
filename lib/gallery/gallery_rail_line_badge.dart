@@ -93,17 +93,49 @@ class _GalleryRailLineBadge extends StatelessWidget {
           24 * scale * icon.aspectRatio,
         );
         final height = width / icon.aspectRatio;
-        Widget svg(String assetPath) => SvgPicture.asset(
-          assetPath,
-          key: ValueKey(assetPath),
-          width: width,
-          height: height,
-          fit: BoxFit.contain,
-          excludeFromSemantics: true,
-          placeholderBuilder: labelFallback == null ? null : (_) => neutral,
-          errorBuilder: (_, _, _) =>
-              assetPath == icon.path ? fallback() : svg(icon.path),
-        );
+        Widget asset(String assetPath, Widget Function() onError) =>
+            SvgPicture.asset(
+              assetPath,
+              key: ValueKey(assetPath),
+              width: width,
+              height: height,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+              placeholderBuilder: labelFallback == null ? null : (_) => neutral,
+              errorBuilder: (_, _, _) => onError(),
+            );
+        Widget bundled() {
+          final bundledPath = catalog.bundledIconPath(
+            code,
+            label,
+            dark: theme.brightness == Brightness.dark,
+          );
+          return bundledPath == null
+              ? fallback()
+              : asset(bundledPath, fallback);
+        }
+
+        Widget svg(String path) {
+          if (!icon.downloaded) {
+            return asset(
+              path,
+              path == icon.path ? fallback : () => svg(icon.path),
+            );
+          }
+          final data = catalog.downloadedLineSvg(path);
+          if (data == null) return bundled();
+          return SvgPicture.memory(
+            data,
+            key: ObjectKey(data),
+            width: width,
+            height: height,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
+            placeholderBuilder: labelFallback == null ? null : (_) => neutral,
+            errorBuilder: (_, _, _) =>
+                path == icon.path ? bundled() : svg(icon.path),
+          );
+        }
 
         return Semantics(
           label: line,

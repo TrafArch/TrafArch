@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import '../../updates/update_service.dart';
 import 'reference_package.dart';
@@ -11,7 +14,14 @@ import 'reference_package.dart';
 class ReferenceUpdates {
   ReferenceUpdates(this.builtin);
   final AssetBundle builtin;
-  final Map<String, ReferenceUpdate> active = {};
+  final Map<String, Map<String, dynamic>> active = {};
+  static final _commits = <String, Future<void>>{};
+
+  static void checkProtocol(String protocol) {
+    if (protocol != 'TU' && protocol != 'CU') {
+      throw ArgumentError.value(protocol, 'protocol');
+    }
+  }
 
   Future<Directory> _directory() async {
     final support = await getApplicationSupportDirectory();
@@ -19,14 +29,16 @@ class ReferenceUpdates {
       ..createSync(recursive: true);
   }
 
-  Future<AssetBundle> bundleFor(Map<String, ReferenceUpdate> updates) async {
+  Future<AssetBundle> bundleFor(
+    Map<String, Map<String, dynamic>> updates,
+  ) async {
     final directory = await _directory();
     final manifest = jsonDecode(
       await builtin.loadString('assets/data/reference_manifest.json'),
     ) as Map<String, dynamic>;
     final files = <String, Uint8List>{};
     for (final entry in updates.entries) {
-      final spec = Map<String, dynamic>.from(entry.value.spec);
+      final spec = Map<String, dynamic>.from(entry.value);
       // Unique virtual names avoid TU/CU filename collisions.
       spec['file'] = '${entry.key}-${spec['sha256']}.sqlite';
       (manifest['packages'] as Map)[entry.key] = spec;
@@ -49,19 +61,12 @@ class ReferenceUpdates {
     var complete = true;
     for (final protocol in ['TU', 'CU']) {
       try {
-        final record = File('${directory.path}/$protocol.json');
-        if (!await record.exists()) continue;
-        if (await record.length() > 256 * 1024) {
-          complete = false;
-          continue;
-        }
-        final update = ReferenceUpdate.fromJson(
-          jsonDecode(await record.readAsString()) as Map<String, dynamic>,
-        );
-        final bundle = await bundleFor({protocol: update});
+        final record = await _readRecord(directory, protocol);
+        if (record == null) continue;
+        final bundle = await bundleFor({protocol: record.spec});
         final package = await ReferencePackage.open(protocol, bundle: bundle);
         package.close();
-        active[protocol] = update;
+        active[protocol] = record.spec;
       } catch (_) {
         // Corrupt or incompatible installed package: use built-in independently.
         complete = false;
@@ -74,41 +79,219 @@ class ReferenceUpdates {
     String protocol,
     ReferenceUpdate update,
     Uint8List bytes,
+  ) => _stage(protocol, update.spec, bytes);
+
+  /// Make a package spec for authenticated raw SQLite, then run the same
+  /// package and runtime validation as the other install path.
+  Future<({AssetBundle bundle, Map<String, dynamic> spec})> stageProtected(
+    String protocol,
+    String sha256,
+    Uint8List bytes,
   ) async {
-    if (!['TU', 'CU'].contains(protocol)) {
-      throw ArgumentError.value(protocol, 'protocol');
+    checkProtocol(protocol);
+    if (bytes.isEmpty ||
+        bytes.length > ReferenceUpdate.maxPackageBytes ||
+        !_digest.hasMatch(sha256) ||
+        crypto.sha256.convert(bytes).toString() != sha256) {
+      throw const FormatException(
+        'Protected reference size or digest mismatch',
+      );
     }
-    if (bytes.length != update.spec['bytes']) {
+    final directory = await _directory();
+    final scratch = await directory.createTemp('inspect-');
+    late Map<String, dynamic> spec;
+    try {
+      final file = await File('${scratch.path}/candidate.sqlite')
+          .writeAsBytes(bytes);
+      final db = sqlite3.open(file.path, mode: OpenMode.readOnly);
+      try {
+        db.execute('PRAGMA trusted_schema = OFF');
+        final metadata = {
+          for (final row in db.select(
+            'SELECT key, value FROM reference_package',
+          ))
+            row['key']: row['value'],
+        };
+        final version = metadata['content_version'];
+        if (metadata['protocol'] != protocol ||
+            metadata['format_version'] != '1' ||
+            version is! String ||
+            version.isEmpty) {
+          throw FormatException('$protocol package metadata mismatch');
+        }
+        final counts = <String, int>{};
+        for (final row in db.select('PRAGMA main.table_list')) {
+          final name = row['name'] as String;
+          if (row['type'] != 'table' || name.startsWith('sqlite_')) continue;
+          final quoted = name.replaceAll('"', '""');
+          counts[name] =
+              db.select('SELECT COUNT(*) AS n FROM "$quoted"').single['n']
+                  as int;
+        }
+        spec = {
+          'file': '$protocol-$sha256.sqlite',
+          'sha256': sha256,
+          'bytes': bytes.length,
+          'content_version': version,
+          'tables': counts,
+        };
+      } on SqliteException catch (error) {
+        throw FormatException('Invalid $protocol reference SQLite', error);
+      } finally {
+        db.close();
+      }
+    } finally {
+      await scratch.delete(recursive: true);
+    }
+    return (bundle: await _stage(protocol, spec, bytes), spec: spec);
+  }
+
+  Future<AssetBundle> _stage(
+    String protocol,
+    Map<String, dynamic> spec,
+    Uint8List bytes,
+  ) async {
+    checkProtocol(protocol);
+    if (bytes.length != spec['bytes']) {
       throw const FormatException('Reference download size mismatch');
     }
     // Validate before persisting any candidate bytes using the same package path.
     final manifest = jsonDecode(
       await builtin.loadString('assets/data/reference_manifest.json'),
     ) as Map<String, dynamic>;
-    (manifest['packages'] as Map)[protocol] = update.spec;
+    (manifest['packages'] as Map)[protocol] = spec;
     final overlay = _OverlayBundle(builtin, {
       'assets/data/reference_manifest.json': Uint8List.fromList(
         utf8.encode(jsonEncode(manifest)),
       ),
-      'assets/data/${update.spec['file']}': bytes,
+      'assets/data/${spec['file']}': bytes,
     });
     final package = await ReferencePackage.open(protocol, bundle: overlay);
     package.close();
     final directory = await _directory();
-    final file = File('${directory.path}/${update.spec['sha256']}.sqlite');
-    await file.writeAsBytes(bytes, flush: true);
-    return bundleFor({...active, protocol: update});
+    final file = File('${directory.path}/${spec['sha256']}.sqlite');
+    if (!await file.exists() ||
+        await file.length() != bytes.length ||
+        (await crypto.sha256.bind(file.openRead()).first).toString() !=
+            spec['sha256']) {
+      final scratch = await directory.createTemp('stage-');
+      try {
+        final pending = File('${scratch.path}/package.sqlite');
+        await pending.writeAsBytes(bytes, flush: true);
+        await pending.rename(file.path);
+      } finally {
+        await scratch.delete(recursive: true);
+      }
+    }
+    return bundleFor({...active, protocol: spec});
   }
 
-  Future<void> activate(String protocol, ReferenceUpdate update) async {
+  Future<void> activate(String protocol, ReferenceUpdate update) =>
+      _activate(protocol, update.spec, url: update.url.toString());
+
+  Future<void> activateProtected(
+    String protocol,
+    Map<String, dynamic> spec,
+    int revision,
+  ) {
+    if (revision <= 0) {
+      throw const FormatException('Invalid reference revision');
+    }
+    return _activate(protocol, spec, revision: revision);
+  }
+
+  /// Read the persisted high-water mark even when its package is corrupt and
+  /// the runtime independently fell back to the built-in package.
+  Future<({int revision, String? sha256})> protectedState(
+    String protocol,
+    String? loadedHash,
+  ) async {
+    checkProtocol(protocol);
     final directory = await _directory();
-    final temporary = File('${directory.path}/$protocol.pending');
-    await temporary.writeAsString(
-      jsonEncode({'url': update.url.toString(), 'package': update.spec}),
-      flush: true,
+    final record = await _readRecord(directory, protocol);
+    final revision = record?.revision ?? 0;
+    return (
+      revision: revision,
+      sha256:
+          revision == 0 ||
+              active[protocol]?['sha256'] == record!.spec['sha256'] &&
+                  record.spec['sha256'] == loadedHash
+          ? loadedHash
+          : null,
     );
-    await temporary.rename('${directory.path}/$protocol.json');
-    active[protocol] = update;
+  }
+
+  static final _digest = RegExp(r'^[0-9a-f]{64}$');
+
+  Future<({int revision, Map<String, dynamic> spec})?> _readRecord(
+    Directory directory,
+    String protocol,
+  ) async {
+    final file = File('${directory.path}/$protocol.json');
+    if (!await file.exists()) return null;
+    if (await file.length() > 256 * 1024) {
+      throw const FormatException('Stored reference record too large');
+    }
+    final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    if (!json.containsKey('revision')) {
+      return (revision: 0, spec: ReferenceUpdate.fromJson(json).spec);
+    }
+    final revision = json['revision'];
+    final spec = json['package'];
+    if (revision is! int ||
+        revision <= 0 ||
+        spec is! Map<String, dynamic> ||
+        spec['sha256'] is! String ||
+        !_digest.hasMatch(spec['sha256'] as String)) {
+      throw const FormatException('Invalid stored protected reference record');
+    }
+    return (revision: revision, spec: spec);
+  }
+
+  Future<void> _activate(
+    String protocol,
+    Map<String, dynamic> spec, {
+    int revision = 0,
+    String? url,
+  }) async {
+    checkProtocol(protocol);
+    final directory = await _directory();
+    final target = '${directory.path}/$protocol.json';
+    final previous = _commits[target];
+    final completion = Completer<void>();
+    _commits[target] = completion.future;
+    try {
+      await previous;
+      final lock = await File('$target.lock').open(mode: FileMode.append);
+      try {
+        await lock.lock(FileLock.blockingExclusive);
+        final current = await _readRecord(directory, protocol);
+        if ((revision == 0 && (current?.revision ?? 0) > 0) ||
+            (revision > 0 && revision <= (current?.revision ?? 0))) {
+          throw const FormatException(
+            'Protected reference revision is not newer',
+          );
+        }
+        final record = jsonEncode({
+          if (revision > 0) 'revision': revision else 'url': url,
+          'package': spec,
+        });
+        if (utf8.encode(record).length > 256 * 1024) {
+          throw const FormatException('Reference record too large');
+        }
+        final temporary = File('${directory.path}/$protocol.pending');
+        await temporary.writeAsString(record, flush: true);
+        await temporary.rename(target);
+        active[protocol] = spec;
+      } finally {
+        await lock.close();
+      }
+    } finally {
+      completion.complete();
+      if (identical(_commits[target], completion.future)) {
+        _commits.remove(target);
+      }
+    }
   }
 }
 

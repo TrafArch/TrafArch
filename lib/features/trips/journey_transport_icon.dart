@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../services/downloaded_visual_pack.dart';
 import 'trip_filters.dart';
 
 /// Uses the journey's resolved city, never the card issuer or a station-name guess.
@@ -34,18 +35,41 @@ class JourneyTransportIcon extends StatelessWidget {
       size: size,
     );
     final city = _canonicalCity(cityLabel);
-    final logo = mode == TripModeFilter.rail && !isCrossCity
-        ? _metroLogos[city]
-        : null;
-    if (logo == null) return fallback;
-    return SvgPicture.asset(
-      'assets/metro/metro_logo_$logo.svg',
-      width: size,
-      height: size,
-      fit: BoxFit.contain,
-      excludeFromSemantics: true,
-      placeholderBuilder: (_) => fallback,
-      errorBuilder: (_, _, _) => fallback,
+    if (mode != TripModeFilter.rail || isCrossCity || city == null) {
+      return fallback;
+    }
+    final logo = _metroLogos[city];
+    Widget bundled() => logo == null
+        ? fallback
+        : SvgPicture.asset(
+            'assets/metro/metro_logo_$logo.svg',
+            width: size,
+            height: size,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true,
+            placeholderBuilder: (_) => fallback,
+            errorBuilder: (_, _, _) => fallback,
+          );
+    return ValueListenableBuilder<int>(
+      valueListenable: downloadedVisualChanges,
+      builder: (context, _, _) => FutureBuilder<DownloadedVisualPack?>(
+        future: loadDownloadedVisualPack(),
+        builder: (context, snapshot) {
+          final svg = snapshot.data?.systemSvg(city);
+          return svg == null
+              ? bundled()
+              : SvgPicture.memory(
+                  svg,
+                  key: ObjectKey(svg),
+                  width: size,
+                  height: size,
+                  fit: BoxFit.contain,
+                  excludeFromSemantics: true,
+                  placeholderBuilder: (_) => bundled(),
+                  errorBuilder: (_, _, _) => bundled(),
+                );
+        },
+      ),
     );
   }
 }

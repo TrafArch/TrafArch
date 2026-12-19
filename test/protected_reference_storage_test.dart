@@ -1,0 +1,175 @@
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Directory support;
+  late Uint8List tu;
+  late Uint8List cu;
+
+  setUpAll(() async {
+    tu = await File('assets/data/TrafArch_Database_TU.sqlite').readAsBytes();
+    cu = await File('assets/data/TrafArch_Database_CU.sqlite').readAsBytes();
+  });
+
+  setUp(() async {
+    support = await Directory.systemTemp.createTemp('protected-reference-');
+    messenger.setMockMethodCallHandler(paths, (_) async => support.path);
+  });
+
+  tearDown(() async {
+    messenger.setMockMethodCallHandler(paths, null);
+    await support.delete(recursive: true);
+  });
+
+  File installed(String name) =>
+      File('${support.path}/trafarch_reference_updates/$name');
+
+  String digest(Uint8List bytes) => sha256.convert(bytes).toString();
+
+  Future<void> install(
+    ReferenceDataController controller,
+    String protocol,
+    int revision,
+    Uint8List bytes,
+  ) => controller.activateVisualReference(
+    protocol,
+    revision: revision,
+    sha256: digest(bytes),
+    sqliteBytes: bytes,
+  );
+
+  test(
+    'hot activation and cold restore track TU and CU independently',
+    () async {
+      final first = ReferenceDataController(rootBundle);
+      addTearDown(first.dispose);
+      final initial = await first.activeVisualReference('TU');
+      expect(initial, (revision: 0, sha256: digest(tu)));
+      final original = first.knowledge;
+      final candidateFile = await File('${support.path}/fixture.sqlite')
+          .writeAsBytes(tu);
+      final fixture = sqlite3.open(candidateFile.path);
+      try {
+        fixture.execute(
+          "UPDATE reference_package SET value = 'updated-test-fixture' "
+          "WHERE key = 'content_version'",
+        );
+      } finally {
+        fixture.close();
+      }
+      final candidate = await candidateFile.readAsBytes();
+      final updatedHash = digest(candidate);
+      expect(updatedHash, isNot(initial.sha256));
+      await install(first, 'TU', 7, candidate);
+      expect(first.knowledge, isNot(same(original)));
+      expect(first.knowledge!.packageHashes['TU'], updatedHash);
+      expect(await first.activeVisualReference('CU'), (
+        revision: 0,
+        sha256: digest(cu),
+      ));
+      await install(first, 'CU', 3, cu);
+      expect(await installed('TU.json').exists(), isTrue);
+      expect(await installed('CU.json').exists(), isTrue);
+      expect(await installed('TU.pending').exists(), isFalse);
+      expect(await installed('CU.pending').exists(), isFalse);
+
+      final restart = ReferenceDataController(rootBundle);
+      addTearDown(restart.dispose);
+      expect(await restart.activeVisualReference('TU'), (
+        revision: 7,
+        sha256: updatedHash,
+      ));
+      expect(await restart.activeVisualReference('CU'), (
+        revision: 3,
+        sha256: digest(cu),
+      ));
+      expect(restart.knowledge!.loadIssues, isEmpty);
+      expect(restart.knowledge!.packageHashes, first.knowledge!.packageHashes);
+    },
+  );
+
+  test(
+    'bad bytes and stale revisions cannot change the active record',
+    () async {
+      final controller = ReferenceDataController(rootBundle);
+      addTearDown(controller.dispose);
+      await install(controller, 'TU', 4, tu);
+      final active = controller.knowledge;
+      final record = await installed('TU.json').readAsString();
+      await expectLater(
+        install(controller, 'TU', 4, tu),
+        throwsFormatException,
+      );
+      await expectLater(
+        install(controller, 'TU', 3, tu),
+        throwsFormatException,
+      );
+      await expectLater(
+        install(controller, 'TU', 5, cu),
+        throwsFormatException,
+      );
+      await expectLater(
+        controller.activateVisualReference(
+          'TU',
+          revision: 5,
+          sha256: digest(cu),
+          sqliteBytes: tu,
+        ),
+        throwsFormatException,
+      );
+      await expectLater(
+        install(controller, 'TU', 5, Uint8List.fromList([1, 2, 3])),
+        throwsFormatException,
+      );
+      expect(controller.knowledge, same(active));
+      expect(await installed('TU.json').readAsString(), record);
+    },
+  );
+
+  test('corrupt active bytes retain the revision high-water mark', () async {
+    final first = ReferenceDataController(rootBundle);
+    addTearDown(first.dispose);
+    await install(first, 'TU', 9, tu);
+    await installed('${digest(tu)}.sqlite').writeAsBytes([1, 2, 3]);
+
+    final restart = ReferenceDataController(rootBundle);
+    addTearDown(restart.dispose);
+    expect(await restart.activeVisualReference('TU'), (
+      revision: 9,
+      sha256: null,
+    ));
+    expect(restart.knowledge!.loadIssues, isEmpty);
+    await expectLater(install(restart, 'TU', 8, tu), throwsFormatException);
+    await install(restart, 'TU', 10, tu);
+    expect(await restart.activeVisualReference('TU'), (
+      revision: 10,
+      sha256: digest(tu),
+    ));
+  });
+
+  test('commit rechecks revision across separate storage instances', () async {
+    final first = ReferenceUpdates(rootBundle);
+    final second = ReferenceUpdates(rootBundle);
+    final spec = (await first.stageProtected('TU', digest(tu), tu)).spec;
+    final older = (await second.stageProtected('TU', digest(tu), tu)).spec;
+    await first.activateProtected('TU', spec, 12);
+    await expectLater(
+      second.activateProtected('TU', older, 11),
+      throwsFormatException,
+    );
+    expect(await second.protectedState('TU', digest(tu)), (
+      revision: 12,
+      sha256: null,
+    ));
+  });
+}

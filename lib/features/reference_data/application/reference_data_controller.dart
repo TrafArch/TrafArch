@@ -74,8 +74,48 @@ class ReferenceDataController extends OwnedNotifier {
     String protocol,
     ReferenceUpdate update, {
     UpdateFetch fetch = fetchUpdate,
-  }) async {
-    if (!['TU', 'CU'].contains(protocol)) throw ArgumentError.value(protocol);
+  }) => _install(protocol, () async {
+    final bytes = await fetch(update.url, update.spec['bytes'] as int);
+    return (
+      overlay: await _updates.stage(protocol, update, bytes),
+      commit: () => _updates.activate(protocol, update),
+    );
+  });
+
+  Future<({int revision, String? sha256})> activeVisualReference(
+    String protocol,
+  ) async {
+    ReferenceUpdates.checkProtocol(protocol);
+    await initialize();
+    return _updates.protectedState(protocol, _kb?.packageHashes[protocol]);
+  }
+
+  Future<void> activateVisualReference(
+    String protocol, {
+    required int revision,
+    required String sha256,
+    required Uint8List sqliteBytes,
+  }) => _install(protocol, () async {
+    final current = await _updates.protectedState(
+      protocol,
+      _kb?.packageHashes[protocol],
+    );
+    if (revision <= current.revision) {
+      throw const FormatException('Protected reference revision is not newer');
+    }
+    final staged = await _updates.stageProtected(protocol, sha256, sqliteBytes);
+    return (
+      overlay: staged.bundle,
+      commit: () => _updates.activateProtected(protocol, staged.spec, revision),
+    );
+  });
+
+  Future<void> _install(
+    String protocol,
+    Future<({AssetBundle overlay, Future<void> Function() commit})> Function()
+    stage,
+  ) async {
+    ReferenceUpdates.checkProtocol(protocol);
     if (disposed || _installing) {
       throw StateError('Reference controller unavailable');
     }
@@ -83,10 +123,10 @@ class ReferenceDataController extends OwnedNotifier {
     KnowledgeBase? candidate;
     try {
       await initialize();
-      final bytes = await fetch(update.url, update.spec['bytes'] as int);
       if (disposed) throw StateError('Reference controller disposed');
-      final overlay = await _updates.stage(protocol, update, bytes);
-      candidate = await KnowledgeBase.load(overlay);
+      final staged = await stage();
+      if (disposed) throw StateError('Reference controller disposed');
+      candidate = await KnowledgeBase.load(staged.overlay);
       if (candidate.loadIssues.containsKey(protocol) ||
           (_kb?.packageHashes.keys.any(candidate.loadIssues.containsKey) ??
               false)) {
@@ -95,7 +135,7 @@ class ReferenceDataController extends OwnedNotifier {
         );
       }
       if (disposed) throw StateError('Reference controller disposed');
-      await _updates.activate(protocol, update);
+      await staged.commit();
       if (disposed) throw StateError('Reference controller disposed');
       if (_kb != null) _retired.add(_kb!);
       _kb = candidate;

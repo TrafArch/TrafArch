@@ -61,6 +61,7 @@ import '../features/recovery/recovery_state.dart';
 import '../features/reference_data/data/city_union_lookup_rules.dart';
 import '../features/reference_data/data/tunion_knowledge_base.dart';
 import '../features/reference_data/domain/tu_transit_facility.dart';
+import '../features/reference_data/reference_update_tile.dart';
 import '../features/scan/application/scan_controller.dart';
 import '../features/settings/presentation/diagnostic_export_dialog.dart';
 import '../features/settings/presentation/firebase_analytics_tile.dart';
@@ -104,6 +105,7 @@ import 'gallery_feedback.dart';
 import 'gallery_knowledge_index.dart';
 import 'gallery_motion.dart';
 import 'gallery_popup.dart';
+import '../services/downloaded_visual_pack.dart';
 import 'gallery_rail_line_catalog.dart';
 import 'gallery_spending.dart';
 import 'gallery_archive_spending.dart';
@@ -180,7 +182,7 @@ class GalleryApp extends StatefulWidget {
 
 class _GalleryAppState extends State<GalleryApp> {
   late final Future<GalleryController> _ready;
-  late final Future<GalleryRailLineCatalog> _railLineCatalog;
+  late Future<GalleryRailLineCatalog> _railLineCatalog;
   GalleryController? _owned;
   _GalleryLiveRead? _liveRead;
   late final GalleryPreferences _preferences;
@@ -249,6 +251,7 @@ class _GalleryAppState extends State<GalleryApp> {
     _railLineCatalog = widget.railLineCatalog == null
         ? GalleryRailLineCatalog.load(rootBundle)
         : Future.value(widget.railLineCatalog);
+    downloadedVisualChanges.addListener(_reloadRailLineCatalog);
     _systemColorLifecycle = AppLifecycleListener(
       onResume: () {
         _liveRead?.refreshCalendarDay();
@@ -387,8 +390,14 @@ class _GalleryAppState extends State<GalleryApp> {
     }
   }
 
+  void _reloadRailLineCatalog() {
+    if (widget.railLineCatalog != null) return;
+    setState(() => _railLineCatalog = GalleryRailLineCatalog.load(rootBundle));
+  }
+
   @override
   void dispose() {
+    downloadedVisualChanges.removeListener(_reloadRailLineCatalog);
     _systemColorLifecycle.dispose();
     widget.liveApp?.settings.removeListener(_onMonetChanged);
     _finishStartupMonet();
