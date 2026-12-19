@@ -35,7 +35,8 @@ class SettingsController extends OwnedNotifier {
   ]);
   bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
   bool get readAnytimeEnabled =>
-      _values[SettingsKeys.readAnytimeEnabled] != 'false';
+      _values[SettingsKeys.readAnytimeEnabled] == 'true';
+  bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';
   ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
   bool get includeShanghaiOverdraft =>
       _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
@@ -96,6 +97,7 @@ class SettingsController extends OwnedNotifier {
     for (final key in [
       SettingsKeys.loggingEnabled,
       SettingsKeys.readAnytimeEnabled,
+      SettingsKeys.autoSaveEnabled,
       SettingsKeys.includeShanghaiOverdraft,
       SettingsKeys.includeOctopusOverdraft,
       SettingsKeys.hapticEnabled,
@@ -128,6 +130,8 @@ class SettingsController extends OwnedNotifier {
 
   Future<void> setReadAnytimeEnabled(bool value) =>
       _set(SettingsKeys.readAnytimeEnabled, value.toString());
+  Future<void> setAutoSaveEnabled(bool value) =>
+      _set(SettingsKeys.autoSaveEnabled, value.toString());
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy value) {
     if (disposed || (_initialized && value == _archiveConflictPolicy)) {
       return Future.value();

@@ -37,6 +37,7 @@ enum ArchiveSaveResult {
   skipped,
   needsConfirmation,
   newCard,
+  newCardSaveFailed,
   stale,
   failed;
 
@@ -596,31 +597,18 @@ class ArchiveController extends OwnedNotifier {
           !disposed &&
           generation == _generation &&
           pending == null) {
+        // Only a claimed write has completed the identity lookup. A lookup
+        // failure must never present a possibly existing card as a new one.
+        final retryNewCard = automatic && matchedCard == null;
         pending = claimed;
         notifyListeners();
+        if (retryNewCard) return ArchiveSaveResult.newCardSaveFailed;
       }
       return ArchiveSaveResult.failed;
     } finally {
       _writes.remove(done.future);
       done.complete();
     }
-  }
-
-  Future<void> updateExisting(ArchiveConflictPolicy policy) async {
-    final capture = pending;
-    // A caller may already own a blocked foreground write. Keep the new
-    // capture pending for recovery instead of blocking the KILL checkpoint.
-    if (capture == null || _writes.isNotEmpty) return;
-    final generation = _generation;
-    final result = await savePending(
-      capture.pendingSaveId,
-      conflictPolicy: policy,
-      existingOnly: true,
-      automatic: true,
-    );
-    if (disposed || generation != _generation) return;
-    readDecision = result;
-    notifyListeners();
   }
 
   Future<bool> cardExists(String fingerprint) async {
@@ -752,27 +740,32 @@ class ArchiveController extends OwnedNotifier {
 
   Future<void> autoSave({
     ArchiveConflictPolicy policy = ArchiveConflictPolicy.overwrite,
+    bool existingOnly = false,
   }) async {
     final item = pending;
-    if (item == null) return;
+    // A caller may already own a blocked foreground write. Keep the new
+    // capture pending for recovery instead of blocking the KILL checkpoint.
+    if (item == null || _writes.isNotEmpty) return;
     final generation = _generation;
     final result = await savePending(
       item.pendingSaveId,
       conflictPolicy: policy,
+      existingOnly: existingOnly,
       automatic: true,
     );
     if (disposed || generation != _generation) return;
+    readDecision = result;
     switch (result) {
       case ArchiveSaveResult.stale:
       case ArchiveSaveResult.newCard:
       case ArchiveSaveResult.skipped:
-        return;
       case ArchiveSaveResult.needsConfirmation:
         break;
       case ArchiveSaveResult.created:
         autoSaveNotice = '已自动保存：${item.displayName}';
       case ArchiveSaveResult.updated:
         autoSaveNotice = '已更新保存：${item.displayName}（历史记录已保留）';
+      case ArchiveSaveResult.newCardSaveFailed:
       case ArchiveSaveResult.failed:
         autoSaveNotice = '自动保存失败：${item.displayName}';
     }

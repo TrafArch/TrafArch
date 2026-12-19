@@ -45,22 +45,45 @@ class _DelayedPolicyRead extends MemorySettingsStore {
 }
 
 void main() {
-  test('随时读取默认开启，独立于旧自动保存开关并跨启动保留', () async {
-    for (final legacy in [null, 'true', 'false']) {
+  test('随时读取默认关闭，自动保存新卡沿用旧偏好，两个开关独立持久化', () async {
+    for (final legacy in [null, 'true', 'false', 'invalid']) {
       final store = MemorySettingsStore({'auto_save_enabled': ?legacy});
       final logger = AppLogger(store: MemoryLogStore());
       final first = SettingsController(store, logger);
       await first.initialize();
-      expect(first.readAnytimeEnabled, isTrue);
-      await first.setReadAnytimeEnabled(false);
+      expect(first.readAnytimeEnabled, isFalse);
+      expect(first.autoSaveEnabled, legacy == 'true');
+      expect(store.values, isNot(contains(SettingsKeys.readAnytimeEnabled)));
+      await first.setReadAnytimeEnabled(true);
       first.dispose();
       final next = SettingsController(store, logger);
       await next.initialize();
-      expect(next.readAnytimeEnabled, isFalse);
+      expect(next.readAnytimeEnabled, isTrue);
+      expect(next.autoSaveEnabled, legacy == 'true');
       expect(store.values['auto_save_enabled'], legacy);
+      await next.setAutoSaveEnabled(legacy != 'true');
+      expect(next.readAnytimeEnabled, isTrue);
+      await next.setReadAnytimeEnabled(false);
       next.dispose();
+      final reloaded = SettingsController(store, logger);
+      await reloaded.initialize();
+      expect(reloaded.autoSaveEnabled, legacy != 'true');
+      expect(reloaded.readAnytimeEnabled, isFalse);
+      reloaded.dispose();
       await logger.close();
     }
+  });
+
+  test('随时读取偏好无效时保持关闭', () async {
+    final store = MemorySettingsStore({
+      SettingsKeys.readAnytimeEnabled: 'invalid',
+    });
+    final logger = AppLogger(store: MemoryLogStore());
+    final controller = SettingsController(store, logger);
+    await controller.initialize();
+    expect(controller.readAnytimeEnabled, isFalse);
+    controller.dispose();
+    await logger.close();
   });
 
   group('SettingsController 已存在记录策略', () {

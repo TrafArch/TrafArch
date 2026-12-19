@@ -1610,7 +1610,16 @@ extension _GalleryPages on _GalleryViewState {
               '随时读取',
               c.readAnytime,
               c.setReadAnytime,
-              subtitle: '在非首页贴近卡片时自动读取，旧卡直接更新，新卡弹窗确认',
+              subtitle: '在行程、专家、卡包等页面也能直接贴卡读取',
+            ),
+            const Divider(),
+            _switch(
+              '自动保存新卡',
+              c.autoSaveNewCards,
+              c.setAutoSaveNewCards,
+              subtitle: c.readAnytime
+                  ? '非首页新卡按默认卡名存入卡包，无需确认'
+                  : '开启「随时读取」后生效，首页仍需手动保存',
             ),
             if (live != null) ...[
               const Divider(),

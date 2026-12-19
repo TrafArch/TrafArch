@@ -92,6 +92,9 @@ void main() {
   ) async {
     final links = <String>[];
     await mount(tester, links: links);
+    expect(c.readAnytime, isFalse);
+    expect(c.autoSaveNewCards, isFalse);
+    expect(find.text('开启「随时读取」后生效，首页仍需手动保存'), findsOneWidget);
     expect(find.text('样例管理'), findsNothing);
     expect(find.text('内置场景'), findsNothing);
     expect(find.text('恢复初始样例'), findsNothing);
@@ -108,6 +111,7 @@ void main() {
     for (final item in [
       '读卡与数据',
       '随时读取',
+      '自动保存新卡',
       '余额与透支额度',
       '知识库',
       '数据与备份',
