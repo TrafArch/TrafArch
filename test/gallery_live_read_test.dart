@@ -4814,6 +4814,7 @@ void main() {
 
     testWidgets('冷启动与设置复用弹窗，暂时停止被动监听，关闭后恢复', (tester) async {
       _size(tester);
+      mockGalleryWallpaper(tester, () => const Color(0xff76527d));
       final boundary = await prepareCapture(tester);
       if (boundary != null) {
         final before = debugDisableShadows;
@@ -4887,7 +4888,12 @@ void main() {
       expect(entry, findsOneWidget);
       installed = 2338;
       await tester.tap(entry);
-      await tester.pumpAndSettle();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('当前版本已是最新版本').evaluate().isNotEmpty,
+        '手动检查完成并显示最新版本提示',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('当前版本已是最新版本'), findsOneWidget);
       expect(find.text('版本 2.0.0-beta.5 (2338)'), findsOneWidget);
       expect(
@@ -4895,10 +4901,18 @@ void main() {
         12,
       );
       expect(find.byIcon(Icons.check_circle_rounded), findsWidgets);
+      final fill = find.byKey(const ValueKey('update-countdown-fill'));
+      final colors = Theme.of(tester.element(entry))
+          .extension<GalleryTokens>()!;
+      expect(colors.dynamic, isTrue);
+      expect(tester.widget<ColoredBox>(fill).color, colors.updateCountdownFill);
+      final width = tester.getSize(fill).width;
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.getSize(fill).width, lessThan(width));
       expect(fetches, 3);
       if (boundary != null) {
         await tester.ensureVisible(find.text('开放源代码许可'));
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 450));
         await captureGalleryFrame(
           tester,
           boundary: boundary,
@@ -5063,7 +5077,12 @@ void main() {
         lessThan(tester.getTopLeft(find.text('致谢')).dy),
       );
       await tester.tap(checkUpdates);
-      await tester.pumpAndSettle();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('当前版本已是最新版本').evaluate().isNotEmpty,
+        '旧清单手动检查完成',
+      );
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('当前版本已是最新版本'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('gallery-feedback-dismiss')),

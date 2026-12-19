@@ -27,6 +27,7 @@ void main() {
     double scale = 1,
     double keyboard = 0,
     bool cleanup = true,
+    bool settle = true,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -60,7 +61,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (settle) await tester.pumpAndSettle();
   }
 
   Future<void> show(
@@ -72,6 +73,185 @@ void main() {
     GalleryFeedbackHost.show(pageContext, message, type: type, title: title);
     await tester.pumpAndSettle();
   }
+
+  const current = '当前版本已是最新版本';
+  final fill = find.byKey(const ValueKey('update-countdown-fill'));
+  final close = find.byKey(const ValueKey('gallery-feedback-dismiss'));
+
+  Future<void> showCurrent(WidgetTester tester) async {
+    GalleryFeedbackHost.show(
+      pageContext,
+      current,
+      type: GalleryFeedbackType.updateSuccess,
+    );
+    await tester.pump();
+  }
+
+  testWidgets('最新版本提示从顶部滑入，底色从右向左匀速退完五秒后向上离场', (tester) async {
+    await mount(tester);
+    await showCurrent(tester);
+    final height = tester.getSize(surface).height;
+    final start = tester.getTopLeft(surface);
+    expect(start.dy, closeTo(36 - height, .01));
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getTopLeft(surface).dy, inExclusiveRange(start.dy, 36));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
+    final banner = tester.getRect(surface);
+    final label = tester.getRect(find.text(current));
+    final button = tester.getRect(close);
+    expect(banner.top, 36);
+    expect(tester.getRect(fill), banner);
+    expect(tester.getRect(fill).contains(button.center), isTrue);
+    for (final remaining in [.8, .6, .4, .2]) {
+      await tester.pump(const Duration(seconds: 1));
+      final rect = tester.getRect(fill);
+      expect(rect.left, banner.left);
+      expect(rect.height, banner.height);
+      expect(rect.width / banner.width, closeTo(remaining, .002));
+      expect(tester.getRect(find.text(current)), label);
+      expect(tester.getRect(close), button);
+    }
+    await tester.pump(const Duration(milliseconds: 1001));
+    await tester.pump();
+    expect(tester.getSize(fill).width, 0);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getTopLeft(surface).dy, lessThan(banner.top));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('倒计时跟随亮暗莫奈和预设配色，换色不重置时间，关闭后轮到下一条', (tester) async {
+    final violet = GalleryTokens.forPalette(
+      'indigo',
+      dark: false,
+      monetSeed: const Color(0xff8634ab),
+    );
+    final green = GalleryTokens.forPalette(
+      'indigo',
+      dark: true,
+      monetSeed: const Color(0xff328352),
+    );
+    final preset = GalleryTokens.forPalette('indigo', dark: false);
+    await mount(tester, tokens: violet);
+    await showCurrent(tester);
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final colors = <Color>{};
+    for (final tokens in [violet, green, preset]) {
+      if (tokens != violet) {
+        await mount(tester, tokens: tokens, cleanup: false, settle: false);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      final color = tester.widget<ColoredBox>(fill).color;
+      colors.add(color);
+      expect(
+        color,
+        Color.alphaBlend(
+          tokens.action.withValues(alpha: .12),
+          tokens.feedbackSurface,
+        ),
+      );
+      expect(_contrast(tokens.text, color), greaterThanOrEqualTo(4.5));
+      expect(
+        tester.getSize(fill).width / tester.getSize(surface).width,
+        closeTo(
+          tokens == violet
+              ? .8
+              : tokens == green
+              ? .74
+              : .68,
+          .01,
+        ),
+      );
+    }
+    expect(colors, hasLength(3));
+    GalleryFeedbackHost.show(pageContext, '已复制');
+    await tester.tap(close);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getTopLeft(surface).dy, lessThan(36));
+    await tester.pumpAndSettle();
+    expect(find.text(current), findsNothing);
+    expect(find.text('已复制'), findsOneWidget);
+    expect(fill, findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('减少动效时保留静态最新提示，读屏延长阅读时间且只播报一次', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await mount(tester, accessible: true, reduced: true);
+    await showCurrent(tester);
+    expect(tester.getTopLeft(surface).dy, 36);
+    expect(find.bySemanticsLabel(current), findsOneWidget);
+    final original = tester.getRect(fill);
+    await tester.pump(const Duration(seconds: 6));
+    expect(tester.getRect(fill), original);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    expect(surface, findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets('新一轮检查成功时倒计时重新开始，读卡接管后不再被旧提示关闭', (tester) async {
+    await mount(tester);
+    await showCurrent(tester);
+    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    await showCurrent(tester);
+    expect(tester.getRect(fill), tester.getRect(surface));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(current), findsOneWidget);
+    final read = Object();
+    GalleryFeedbackHost.readStatus(pageContext, read, '正在读卡', loading: true);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text('正在读卡'), findsOneWidget);
+    expect(fill, findsNothing);
+    GalleryFeedbackHost.readStatus(pageContext, read, null);
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('上一条正在收起时再次检查完成，只显示一条新提示', (tester) async {
+    await mount(tester);
+    await showCurrent(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(close);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    await showCurrent(tester);
+    await showCurrent(tester);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(find.text(current), findsOneWidget);
+    expect(tester.getRect(fill), tester.getRect(surface));
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('读屏时进度延长到十秒，消息和关闭按钮各自保持一个语义节点', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await mount(tester, accessible: true);
+    await showCurrent(tester);
+    await tester.pump(const Duration(milliseconds: 5240));
+    expect(
+      tester.getSize(fill).width,
+      closeTo(tester.getSize(surface).width / 2, .1),
+    );
+    expect(find.bySemanticsLabel(current), findsOneWidget);
+    expect(find.bySemanticsLabel('关闭提示'), findsOneWidget);
+    semantics.dispose();
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+  });
 
   testWidgets(
     'save feedback survives dialogs and navigation, clears on reset',

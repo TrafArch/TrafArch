@@ -69,6 +69,8 @@ abstract final class GalleryMotion {
   static const arrow = theme;
   static const feedbackIn = Duration(milliseconds: 240);
   static const feedbackOut = menu;
+  static const updateBannerOut = instant;
+  static const updateCountdown = Duration(seconds: 5);
   static const readResult = Duration(milliseconds: 560);
   static const content = fast;
   static const capsule = menu;
