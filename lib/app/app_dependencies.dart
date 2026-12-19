@@ -690,6 +690,7 @@ class AppDependencies extends OwnedNotifier {
   String? get logExportMessage => diagnostics.logExportMessage;
   bool get logExportFailed => diagnostics.logExportFailed;
   bool get readAnytimeEnabled => settings.readAnytimeEnabled;
+  bool get autoSaveEnabled => settings.autoSaveEnabled;
   bool get foregroundSupported => supportsForegroundReading(scan.channel);
   bool get canListen =>
       foregroundSupported &&
@@ -727,7 +728,7 @@ class AppDependencies extends OwnedNotifier {
     if (_ordinaryStop case final closing?) await closing;
   }
 
-  /// A tap away from home is provisional until the user accepts the new card.
+  /// A tap away from home is provisional until the save decision is resolved.
   /// Restore display data only, never the old radio session or acquisition ID.
   void Function() preserveRead() {
     final restoreEvidence = scan.preserveEvidence();
@@ -868,6 +869,8 @@ class AppDependencies extends OwnedNotifier {
 
   Future<void> setReadAnytimeEnabled(bool enabled) =>
       settings.setReadAnytimeEnabled(enabled);
+  Future<void> setAutoSaveEnabled(bool enabled) =>
+      settings.setAutoSaveEnabled(enabled);
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy policy) =>
       settings.setArchiveConflictPolicy(policy);
   Future<void> setMonetEnabled(bool enabled) =>
@@ -884,11 +887,18 @@ class AppDependencies extends OwnedNotifier {
   Future<void> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<void> scanOnce() => _scanOnce();
-  Future<void> scanOnceForGallery({NfcScanResult? discovered}) =>
-      _scanOnce(gallerySave: true, discovered: discovered);
+  Future<void> scanOnceForGallery({
+    NfcScanResult? discovered,
+    bool awayFromHome = false,
+  }) => _scanOnce(
+    gallerySave: true,
+    discovered: discovered,
+    allowNewCardSave: awayFromHome && discovered != null,
+  );
 
   Future<void> _scanOnce({
     bool gallerySave = false,
+    bool allowNewCardSave = false,
     NfcScanResult? discovered,
   }) async {
     if (_qrAcquiring || nfcUnavailableMessage != null) return;
@@ -933,7 +943,12 @@ class AppDependencies extends OwnedNotifier {
           _stageCapture(view, id);
         }
         if (!disposed && request == _scanRequest) {
-          await archive.updateExisting(settings.archiveConflictPolicy);
+          final saveNew =
+              allowNewCardSave && readAnytimeEnabled && autoSaveEnabled;
+          await archive.autoSave(
+            policy: settings.archiveConflictPolicy,
+            existingOnly: !saveNew,
+          );
         }
       }
     } finally {

@@ -752,17 +752,24 @@ class _GalleryLiveRead extends ChangeNotifier
     return true;
   }
 
+  // Settings stay interactive while an off-home read is still provisional.
+  bool _syncReadSettings() {
+    if (navigation.readAnytime == app.readAnytimeEnabled &&
+        navigation.autoSaveNewCards == app.autoSaveEnabled) {
+      return false;
+    }
+    navigation.readAnytime = app.readAnytimeEnabled;
+    navigation.autoSaveNewCards = app.autoSaveEnabled;
+    return true;
+  }
+
   /// [publish] forces a controller notification for callers that mutated the
   /// controller directly (dismissing an overlay) without changing live data.
   void _syncController({bool publish = false}) {
     if (_disposed) return;
     // Off-home results are provisional until saved or explicitly skipped.
     if (_away && _attempt != null) {
-      // A preference change can happen while the radio is in flight.
-      if (navigation.readAnytime != app.readAnytimeEnabled) {
-        navigation.readAnytime = app.readAnytimeEnabled;
-        navigation.notifyListeners();
-      }
+      if (_syncReadSettings()) navigation.notifyListeners();
       return;
     }
     // A failed or cancelled attempt keeps its last caption while fading out.
@@ -850,10 +857,7 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.mode = '全部方式';
       }
     }
-    if (navigation.readAnytime != app.readAnytimeEnabled) {
-      navigation.readAnytime = app.readAnytimeEnabled;
-      changed = true;
-    }
+    if (_syncReadSettings()) changed = true;
     if (navigation.includeOverdraft != app.includeShanghaiOverdraft) {
       navigation.includeOverdraft = app.includeShanghaiOverdraft;
       changed = true;
@@ -1484,6 +1488,9 @@ class _GalleryLiveRead extends ChangeNotifier
     _syncController();
     await write;
   }
+
+  @override
+  Future<void> setAutoSaveNewCards(bool value) => app.setAutoSaveEnabled(value);
 
   @override
   Future<void> setIncludeOverdraft(bool value) async {

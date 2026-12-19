@@ -27,9 +27,10 @@ extension _ForegroundReading on _GalleryLiveRead {
       !_presentingUpdate &&
       !_closing &&
       _attempt == null &&
-      !busy &&
       app.canListen &&
-      (navigation.page == GalleryPage.home || continuous);
+      // Off home the previous card's artwork or ledger can refresh after
+      // listening resumes. Do not discard the next tag for that UI work.
+      (navigation.page == GalleryPage.home ? !busy : continuous);
 
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
@@ -220,7 +221,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     bool current() => !_disposed && identical(_attempt, token);
     var publish = false;
     try {
-      await app.scanOnceForGallery(discovered: discovered);
+      await app.scanOnceForGallery(discovered: discovered, awayFromHome: away);
       if (!current()) return;
       if (!app.hasCompletedRead || app.lastResult == null) {
         if (away || continuous) {
@@ -275,7 +276,8 @@ extension _ForegroundReading on _GalleryLiveRead {
       readAt: app.lastResult!.timestamp,
     );
     final balance = _readBalance(summary);
-    if (decision == ArchiveSaveResult.newCard) {
+    final retryNewCard = decision == ArchiveSaveResult.newCardSaveFailed;
+    if (decision == ArchiveSaveResult.newCard || retryNewCard) {
       GalleryFeedbackHost.readStatus(context, token, null);
       _deciding = true;
       final saved = await showGalleryDialog<String>(
@@ -286,6 +288,7 @@ extension _ForegroundReading on _GalleryLiveRead {
           name: capture.displayName,
           city: summary.city,
           balance: balance,
+          saveFailed: retryNewCard,
           onSave: (value) async {
             if (_disposed || _attempt != token) return false;
             final result = await app.savePendingCard(
@@ -317,14 +320,16 @@ extension _ForegroundReading on _GalleryLiveRead {
       decision = await _confirmExisting(token, capture, existing);
     }
     if (_disposed || _attempt != token || !context.mounted) return false;
-    if (decision == ArchiveSaveResult.updated) {
+    if (decision == ArchiveSaveResult.created ||
+        decision == ArchiveSaveResult.updated) {
+      final action = decision == ArchiveSaveResult.created ? '已自动保存' : '已更新';
       final summaryText = balance.contains('余额') || balance.startsWith('剩余')
           ? balance
           : '余额 $balance';
       GalleryFeedbackHost.readStatus(
         context,
         token,
-        away ? '已更新“$name” · $summaryText' : '已更新“$name”',
+        away ? '$action“$name” · $summaryText' : '$action“$name”',
         type: GalleryFeedbackType.success,
       );
     } else if (decision == ArchiveSaveResult.skipped) {
@@ -458,9 +463,11 @@ class _NewCardDialog extends StatefulWidget {
     required this.name,
     required this.city,
     required this.balance,
+    required this.saveFailed,
     required this.onSave,
   });
   final String name, city, balance;
+  final bool saveFailed;
   final Future<bool> Function(String) onSave;
 
   @override
@@ -475,7 +482,7 @@ class _NewCardDialogState extends State<_NewCardDialog> {
     ),
   );
   bool _saving = false;
-  bool _failed = false;
+  late bool _failed = widget.saveFailed;
 
   @override
   void dispose() {

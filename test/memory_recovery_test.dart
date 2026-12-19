@@ -23,6 +23,7 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 import 'support/gallery_async.dart';
+import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -423,6 +424,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.recoveryReady, isTrue);
     expect(app.recoveryRoute, '/settings');
+    expect(find.text('自动保存新卡'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('导出卡片记录'),
+      200,
+      scrollable: galleryVerticalScroll(),
+    );
     expect(find.text('导出卡片记录'), findsOneWidget);
     expect(app.recoveredCapture?.canSave, isTrue);
     expect(app.pendingRecoveryNavigation, isFalse);
@@ -534,9 +541,13 @@ void main() {
       final memory = _Memory()..text = _state().encode();
       final app = appFor(
         memory,
-        settings: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
+        settings: MemorySettingsStore({
+          SettingsKeys.readAnytimeEnabled: 'true',
+          SettingsKeys.autoSaveEnabled: 'true',
+        }),
       );
       await app.init();
+      expect(app.autoSaveEnabled, isTrue);
       expect(app.recoveredCapture!.canSave, isTrue);
       app.declineRecoveredCapture();
       expect(app.recoveredCapture!.canSave, isFalse);

@@ -178,7 +178,10 @@ void main() {
       'auto-repeat',
       hour: 11,
     );
-    await app.archive.updateExisting(app.archiveConflictPolicy);
+    await app.archive.autoSave(
+      policy: app.archiveConflictPolicy,
+      existingOnly: true,
+    );
     expect(app.pendingCardSave, isNull);
     expect(await app.cardRepository.getAllCards(), hasLength(1));
     await _complete(
@@ -187,7 +190,10 @@ void main() {
       'auto-other',
       hour: 12,
     );
-    await app.archive.updateExisting(app.archiveConflictPolicy);
+    await app.archive.autoSave(
+      policy: app.archiveConflictPolicy,
+      existingOnly: true,
+    );
     expect(app.pendingCardSave?.pendingSaveId, 'auto-other');
     expect(await app.cardRepository.getAllCards(), hasLength(1));
   });
