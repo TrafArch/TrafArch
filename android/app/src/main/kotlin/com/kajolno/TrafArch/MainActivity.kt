@@ -8,6 +8,7 @@ import com.kajolno.TrafArch.nfc.NfcChannelHandler
 import com.kajolno.TrafArch.qr.QrImageHandler
 import com.kajolno.TrafArch.storage.FileExportHandler
 import com.kajolno.TrafArch.storage.ArchiveDocumentHandler
+import com.kajolno.TrafArch.updates.UpdateChannelHandler
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -20,6 +21,7 @@ class MainActivity : FlutterActivity() {
     private var analytics: AnalyticsHandler? = null
     private var archiveDocuments: ArchiveDocumentHandler? = null
     private var keyAttestation: AndroidKeyAttestationHandler? = null
+    private var updates: UpdateChannelHandler? = null
     private var foreground = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -34,17 +36,20 @@ class MainActivity : FlutterActivity() {
         analytics = AnalyticsHandler(applicationContext, messenger)
         archiveDocuments = ArchiveDocumentHandler(this, messenger)
         keyAttestation = AndroidKeyAttestationHandler(messenger)
+        updates = UpdateChannelHandler(this, messenger).also { it.resumed = foreground }
         if (foreground) nfc?.onResume()
     }
 
     override fun onResume() {
         super.onResume()
         foreground = true
+        updates?.resumed = true
         nfc?.onResume()
     }
 
     override fun onPause() {
         foreground = false
+        updates?.resumed = false
         nfc?.onPause()
         super.onPause()
     }
@@ -75,6 +80,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun disposeHandlers() {
+        updates?.dispose()
+        updates = null
         nfc?.dispose()
         qrImage?.dispose()
         fileExport?.dispose()

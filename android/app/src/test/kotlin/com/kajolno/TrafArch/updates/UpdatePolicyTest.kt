@@ -1,0 +1,182 @@
+package com.kajolno.TrafArch.updates
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.*
+import org.junit.Test
+
+class UpdatePolicyTest {
+    private val certificate = "3b86c43104ea366997126a8d1600a34b3ccaf83c212a30159eb0853e2e1312b5"
+    private val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    private val args = mapOf(
+        "version" to "2.0.0-beta.5", "build" to 2338, "abi" to "arm64-v8a",
+        "minSdk" to 26, "bytes" to 3, "sha256" to digest,
+    )
+    private val candidate = ApkIdentity("com.kajolno.TrafArch", 2338L, "2.0.0-beta.5", 26, certificate, true)
+    private val installed = candidate.copy(code = 2337)
+    private val target = ApkTarget.parse(args)
+
+    @Test fun onlyTheExpectedNewerOriginalPackageCanBeInstalled() {
+        checkIdentity(target, installed, candidate, 37, listOf("arm64-v8a"))
+        val bad = listOf(
+            candidate.copy(name = "com.kajolno.trafarch"), candidate.copy(code = 2339),
+            candidate.copy(signer = "a".repeat(64)), candidate.copy(version = "2.0.0"),
+            candidate.copy(minSdk = 27), candidate.copy(release = false),
+        )
+        bad.forEach {
+            assertThrows(UpdateRejected::class.java) { checkIdentity(target, installed, it, 37, listOf("arm64-v8a")) }
+        }
+        listOf(candidate, candidate.copy(code = 2340), installed.copy(signer = null)).forEach {
+            assertThrows(UpdateRejected::class.java) { checkIdentity(target, it, candidate, 37, listOf("arm64-v8a")) }
+        }
+        assertThrows(UpdateRejected::class.java) { checkIdentity(target, installed, candidate, 25, listOf("arm64-v8a")) }
+        assertThrows(UpdateRejected::class.java) { checkIdentity(target, installed, candidate, 37, listOf("x86_64")) }
+    }
+
+    @Test fun rejectsPathsAndUnboundedTargets() {
+        for ((key, value) in listOf("sha256" to "../bad", "abi" to "x86", "bytes" to -1,
+            "bytes" to 268435457, "version" to "3/", "build" to 0x100000001L, "minSdk" to 0)) {
+            assertThrows(UpdateRejected::class.java) { ApkTarget.parse(args + (key to value)) }
+        }
+    }
+
+    @Test fun sessionBytesAreCheckedEvenAfterLocalVerification() {
+        val output = ByteArrayOutputStream()
+        copyChecked("abc".byteInputStream(), target, output)
+        assertArrayEquals("abc".toByteArray(), output.toByteArray())
+        for (value in listOf("ab","abd","abcd")) {
+            assertThrows(UpdateRejected::class.java) { copyChecked(value.byteInputStream(), target, output) }
+        }
+    }
+
+    @Test fun universalRequiresExactlyThreeCompleteFlutterAbis() {
+        val file = File.createTempFile("libraries", ".zip")
+        fun put(abis: List<String>, missing: Boolean = false) {
+            ZipOutputStream(file.outputStream()).use { out ->
+                for (abi in abis) {
+                    out.putNextEntry(ZipEntry("lib/$abi/libapp.so"))
+                    out.write(1)
+                    if (!missing) {
+                        out.putNextEntry(ZipEntry("lib/$abi/libflutter.so"))
+                        out.write(2)
+                    }
+                }
+            }
+        }
+        try {
+            put(listOf("arm64-v8a"))
+            checkLibraries(file, "arm64-v8a")
+            assertThrows(UpdateRejected::class.java) { checkLibraries(file, "universal") }
+            put(listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
+            checkLibraries(file, "universal")
+            assertThrows(UpdateRejected::class.java) { checkLibraries(file, "arm64-v8a") }
+            put(listOf("x86_64"), missing = true)
+            assertThrows(UpdateRejected::class.java) { checkLibraries(file, "x86_64") }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun neverRecommitWhenConfirmationWasLostOrTheInstallIsSealed() {
+        assertEquals("installed", recoverInstall("submitted",2338,2338,null,false))
+        assertEquals("superseded", recoverInstall("submitted",2339,2338,null,false))
+        assertEquals("incomplete", recoverInstall("writing",2337,2338,false,false))
+        assertEquals("incomplete", recoverInstall("prepared",2337,2338,false,false))
+        assertEquals("waiting", recoverInstall("committing",2337,2338,true,false))
+        assertEquals("confirm", recoverInstall("pending",2337,2338,true,true))
+        assertEquals("lost", recoverInstall("pending",2337,2338,true,false))
+        assertEquals("waiting", recoverInstall("launched",2337,2338,true,false))
+        assertEquals("ended", recoverInstall("submitted",2337,2338,null,false))
+        assertEquals("aborted", recoverInstall("aborted",2337,2338,null,false))
+        assertEquals("waiting", recoverInstall("success",2337,2338,true,false))
+        assertEquals("ended", recoverInstall("success",2337,2338,null,false))
+        assertEquals("installed", recoverInstall("success",2338,2338,null,false))
+        assertEquals("superseded", recoverInstall("success",2340,2338,null,false))
+    }
+
+    @Test fun coldStartCleanupOnlyTouchesRecognizedPrivateFiles() {
+        val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
+        try {
+            val cache = UpdateCache(dir)
+            val fresh = cache.candidate(target).apply { writeText("abc") }
+            val part = File(fresh.path + ".part").apply { writeText("a") }
+            val foreign = File(fresh.parentFile, "unrelated.apk").apply { writeText("keep") }
+            val old = cache.candidate(target.copy(build = 2250)).apply { writeText("abc") }
+            cache.prune(2337, coldStart = true)
+            assertTrue(fresh.exists())
+            assertTrue(foreign.exists())
+            assertFalse(old.exists())
+            assertFalse(part.exists())
+            assertTrue(cache.isCached(target))
+            fresh.setLastModified(System.currentTimeMillis() - 86_401_000)
+            assertFalse(cache.isCached(target))
+            fresh.writeText("abc")
+            cache.prune(2338, coldStart = true)
+            assertFalse(fresh.exists())
+            assertTrue(foreign.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun unfinishedDownloadsCannotBecomeReadyOrEraseAnotherEnginesAttempt() {
+        val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
+        try {
+            val old = UpdateCache(dir)
+            val newer = UpdateCache(dir)
+            val first = File(old.prepare(target)).apply { writeText("abc") }
+            assertFalse(old.isCached(target))
+            val second = File(newer.prepare(target)).apply { writeText("abc") }
+            assertNotEquals(first, second)
+            old.discard(target)
+            assertFalse(first.exists())
+            assertTrue(second.exists())
+            assertThrows(UpdateRejected::class.java) {
+                newer.publish(target.copy(abi = "universal")) { fail("wrong target") }
+            }
+            newer.publish(target) { assertEquals("abc", it.readText()) }
+            assertFalse(second.exists())
+            assertTrue(newer.isCached(target))
+            assertFalse(newer.isCached(target.copy(abi = "universal")))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun failedVerificationAndProcessDeathLeaveNoReadyPackage() {
+        val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
+        try {
+            val cache = UpdateCache(dir)
+            val bad = File(cache.prepare(target)).apply { writeText("bad") }
+            assertThrows(UpdateRejected::class.java) {
+                cache.publish(target) { throw UpdateRejected("signer") }
+            }
+            assertFalse(bad.exists())
+            assertFalse(cache.isCached(target))
+            val left = File(cache.prepare(target))
+            val part = File(left.path + ".part").apply { writeText("a") }
+            UpdateCache(dir).prune(2337, coldStart = true)
+            assertFalse(part.exists())
+            assertFalse(cache.isCached(target))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun staleAndSpoofedReceiptsDoNotOwnAnInstall() {
+        val record = InstallRecord(40, 2338, "own-token", "submitted", digest)
+        assertTrue(record.accepts(40, "own-token"))
+        assertTrue(record.accepts(40, "own-token", pending = true))
+        assertTrue(record.copy(stage = "committing").accepts(40, "own-token", pending = true))
+        for (stage in listOf("writing", "pending", "launched", "success", "aborted")) {
+            assertFalse(record.copy(stage = stage).accepts(40, "own-token", pending = true))
+        }
+        assertTrue(record.copy(stage = "launched").accepts(40, "own-token"))
+        assertFalse(record.accepts(41, "own-token"))
+        assertFalse(record.accepts(40, "old-token"))
+        assertFalse(record.copy(stage = "aborted").accepts(40, "own-token"))
+        assertFalse(record.copy(stage = "success").accepts(40, "own-token"))
+    }
+}

@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/app/app_info.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
@@ -28,6 +29,9 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
+import 'package:transit_card_analyzer/features/updates/cnb_transport.dart';
+import 'package:transit_card_analyzer/features/updates/update_dialog.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
@@ -4777,6 +4781,234 @@ void main() {
     expect(fixture.app.disposed, isTrue);
   });
 
+  group('CNB 应用内更新', () {
+    final release = File('test/fixtures/cnb/latest-2338.json')
+        .readAsBytesSync();
+    const channel = MethodChannel('transit_card_analyzer/updates');
+    late int installed;
+    late List<String> calls;
+    setUp(() {
+      installed = 2337;
+      calls = [];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return switch (call.method) {
+          'device' => {
+            'build': installed,
+            'version': '2.0.0-beta.5',
+            'sdk': 37,
+            'abis': ['arm64-v8a', 'armeabi-v7a'],
+            'trusted': true,
+          },
+          'claimColdStart' => true,
+          'status' => {'state': 'idle'},
+          'cached' => false,
+          'discard' => null,
+          _ => fail('unexpected ${call.method}'),
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    });
+
+    testWidgets('冷启动与设置复用弹窗，暂时停止被动监听，关闭后恢复', (tester) async {
+      _size(tester);
+      final boundary = await prepareCapture(tester);
+      if (boundary != null) {
+        final before = debugDisableShadows;
+        debugDisableShadows = false;
+        addTearDown(() => debugDisableShadows = before);
+      }
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      var fetches = 0;
+      final response = Completer<void>();
+      final reader = _ForegroundReader();
+      final fixture = _Fixture(
+        _CardKind.tu,
+        reader: reader,
+        updateService: UpdateService(
+          currentBuild: 9999,
+          manifestUrl: CnbRelease.latest,
+          fetch: (_, _) async {
+            fetches++;
+            await response.future;
+            return release;
+          },
+        ),
+      );
+      await tester.runAsync(fixture.app.init);
+      final root = TransitCardAnalyzerApp(
+        createDependencies: () => fixture.app,
+      );
+      await tester.pumpWidget(
+        boundary == null ? root : RepaintBoundary(key: boundary, child: root),
+      );
+      await pumpUntilGalleryReady(
+        tester,
+        () => reader.armed && fetches == 1,
+        '首次检查与等卡',
+      );
+      response.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsOneWidget);
+      expect(reader.armed, isFalse);
+      expect(find.textContaining('2338'), findsOneWidget);
+      if (boundary != null) {
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: 'update-available',
+          outputDirectory: captureDir,
+        );
+      }
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
+      expect(reader.armed, isTrue);
+      final entry = find.text('检查更新');
+      if (boundary != null) {
+        final context = tester.element(find.byType(Scaffold).first);
+        await tester.runAsync(
+          () => precacheImage(
+            const AssetImage('assets/icon/app_icon.png'),
+            context,
+          ),
+        );
+      }
+      await _openSettingsControl(tester, entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(fetches, 2);
+      expect(find.byType(UpdateDialog), findsOneWidget);
+      expect(find.text('下载更新'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(entry, findsOneWidget);
+      installed = 2338;
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('当前版本已是最新版本'), findsOneWidget);
+      expect(find.text('版本 2.0.0-beta.5 (2338)'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('gallery-feedback'))).dy,
+        12,
+      );
+      expect(find.byIcon(Icons.check_circle_rounded), findsWidgets);
+      expect(fetches, 3);
+      if (boundary != null) {
+        await tester.ensureVisible(find.text('开放源代码许可'));
+        await tester.pumpAndSettle();
+        await captureGalleryFrame(
+          tester,
+          boundary: boundary,
+          name: 'update-current',
+          outputDirectory: captureDir,
+        );
+      }
+      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+      await tester.pumpAndSettle();
+      expect(find.text('当前版本已是最新版本'), findsNothing);
+      expect(calls.where((it) => it == 'claimColdStart'), hasLength(1));
+      if (boundary != null) debugDisableShadows = true;
+      await _unmount(tester);
+    });
+
+    testWidgets('读卡中只记录更新，期间不关闭会话', (tester) async {
+      _size(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final response = Completer<Uint8List>();
+      final reader = _ForegroundReader()..block = Completer<void>();
+      final fixture = _Fixture(
+        _CardKind.tu,
+        reader: reader,
+        updateService: UpdateService(
+          currentBuild: 1,
+          manifestUrl: CnbRelease.latest,
+          fetch: (_, _) => response.future,
+        ),
+      );
+      await tester.runAsync(fixture.app.init);
+      await tester.pumpWidget(
+        TransitCardAnalyzerApp(createDependencies: () => fixture.app),
+      );
+      await pumpUntilGalleryReady(tester, () => reader.armed, '等卡');
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => reader.commands.isNotEmpty,
+        '开始交换',
+      );
+      final closed = reader.closes;
+      response.complete(release);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(fixture.app.appUpdate!.automaticPending, isTrue);
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(reader.closes, closed);
+      reader.block!.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.byType(UpdateDialog).evaluate().isNotEmpty,
+        '读卡完成后提示',
+      );
+      expect(fixture.app.pendingCardSave, isNotNull);
+      await tester.pumpAndSettle();
+      await _unmount(tester);
+    });
+
+    for (final succeeds in [true, false]) {
+      test('安装前等待已认领的存档写入，${succeeds ? "成功后放行" : "回滚后阻止"}', () async {
+        final gate = _BlockedCardInsert();
+        final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));
+        addTearDown(db.close);
+        final fixture = _Fixture(
+          _CardKind.tu,
+          readAnytime: false,
+          database: db,
+          updateService: UpdateService(
+            currentBuild: 1,
+            manifestUrl: CnbRelease.latest,
+            fetch: (_, _) async => release,
+          ),
+        );
+        final app = fixture.app;
+        addTearDown(app.dispose);
+        await app.init().timeout(const Duration(seconds: 4));
+        await app.scanOnceForGallery().timeout(const Duration(seconds: 4));
+        final first = app.pendingCardSave!;
+        final protect = app.appUpdate!.beforeInstall;
+        await expectLater(protect(), throwsA(isA<UpdateFailure>()));
+        gate.armed = true;
+        final save = app.savePendingCard(first.pendingSaveId);
+        await gate.entered.future.timeout(const Duration(seconds: 4));
+        expect(app.pendingCardSave, isNull);
+        var finished = false;
+        final checking = protect().whenComplete(() => finished = true);
+        final result = expectLater(
+          checking,
+          succeeds ? completes : throwsA(isA<UpdateFailure>()),
+        );
+        try {
+          await Future<void>.delayed(Duration.zero);
+          expect(finished, isFalse);
+        } finally {
+          if (succeeds) {
+            gate.release.complete();
+          } else {
+            gate.release.completeError(StateError('test rollback'));
+          }
+          await save;
+        }
+        await result;
+        expect(
+          app.pendingCardSave?.pendingSaveId,
+          succeeds ? null : first.pendingSaveId,
+        );
+      });
+    }
+  });
+
   testWidgets(
     '2.x offers configured updates and only prompts once per launch',
     (tester) async {
@@ -4815,9 +5047,28 @@ void main() {
 
       final checkUpdates = find.text('检查更新');
       await _openSettingsControl(tester, checkUpdates);
+      final updateRow = find.ancestor(
+        of: checkUpdates,
+        matching: find.byType(ListTile),
+      );
+      expect(updateRow, findsOneWidget);
+      expect(
+        tester.getTopLeft(checkUpdates).dy,
+        greaterThan(
+          tester.getTopLeft(find.textContaining('版本 ${AppInfo.version}')).dy,
+        ),
+      );
+      expect(
+        tester.getTopLeft(checkUpdates).dy,
+        lessThan(tester.getTopLeft(find.text('致谢')).dy),
+      );
       await tester.tap(checkUpdates);
       await tester.pumpAndSettle();
-      expect(find.text('暂无更新'), findsOneWidget);
+      expect(find.text('当前版本已是最新版本'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        findsOneWidget,
+      );
       expect(checks, 2);
 
       await tester.binding.handlePopRoute();

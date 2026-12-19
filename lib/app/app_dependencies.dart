@@ -1,11 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/painting.dart';
 
 import 'app_info.dart';
+import '../features/updates/cnb_release.dart';
+import '../features/updates/cnb_transport.dart';
+import '../features/updates/update_controller.dart';
 import '../features/updates/update_service.dart';
+import '../platform/updates/android_update_platform.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
 import '../features/transit_analysis/tft_terminal_analysis.dart';
 import '../features/transit_analysis/shanghai_balance_display.dart';
@@ -76,7 +81,22 @@ class AppDependencies extends OwnedNotifier {
   }) {
     updates =
         updateService ??
-        UpdateService(currentBuild: int.parse(AppInfo.buildNumber));
+        UpdateService(
+          currentBuild: int.parse(AppInfo.buildNumber),
+          manifestUrl: Platform.isAndroid
+              ? const String.fromEnvironment(
+                  'UPDATE_MANIFEST_URL',
+                  defaultValue: CnbRelease.latest,
+                )
+              : const String.fromEnvironment('UPDATE_MANIFEST_URL'),
+        );
+    appUpdate = updates.manifestUrl == CnbRelease.latest
+        ? UpdateController(
+            service: updates,
+            platform: AndroidUpdatePlatform(),
+            beforeInstall: _ensureInstallSafe,
+          )
+        : null;
     final assets = bundle ?? rootBundle;
     _logger =
         logger ??
@@ -155,6 +175,7 @@ class AppDependencies extends OwnedNotifier {
     );
   }
   late final UpdateService updates;
+  late final UpdateController? appUpdate;
   late final SettingsController settings;
   late final ReferenceDataController references;
   late final QrController qr;
@@ -982,6 +1003,43 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> archiveCardExists(String fingerprint) =>
       archive.cardExists(fingerprint);
 
+  // A claimed capture temporarily disappears from pending while the write can
+  // still fail and restore it. Observe the completed write before deciding.
+  Future<void> _ensureInstallSafe() async {
+    void checkActivity() {
+      if (disposed ||
+          !recoveryReady ||
+          _preparingRecovery ||
+          pendingRecoveryNavigation ||
+          scanning ||
+          scan.listening ||
+          qrAcquiring ||
+          archiveTransfer.busy ||
+          exportingLog) {
+        throw const UpdateFailure('请先完成当前操作，再继续安装');
+      }
+    }
+
+    checkActivity();
+    try {
+      await Future.wait([
+        archive.finishWrites(),
+        archiveTransfer.finishWrites(),
+        if (_recoveredSave case final saving?) saving.future,
+      ]).timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      throw const UpdateFailure('正在保存，完成后可继续安装');
+    } catch (_) {
+      throw const UpdateFailure('保存未完成，请先检查读卡结果');
+    }
+    checkActivity();
+    if (savingRecoveredCapture ||
+        pendingCardSave != null ||
+        recoveredCapture?.canSave == true) {
+      throw const UpdateFailure('请先处理未保存的读卡结果');
+    }
+  }
+
   Future<void> _closeStorage() async {
     await scan.finishPending();
     await archive.finishWrites();
@@ -993,6 +1051,7 @@ class AppDependencies extends OwnedNotifier {
 
   @override
   void dispose() {
+    appUpdate?.dispose();
     unawaited(_nfcAdapterSubscription.cancel());
     _memory.dispose();
     for (final child in _children) {

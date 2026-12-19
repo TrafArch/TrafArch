@@ -1,0 +1,595 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+import '../../platform/updates/android_update_platform.dart';
+import '../../shared/application/owned_notifier.dart';
+import 'apk_download.dart';
+import 'cnb_release.dart';
+import 'cnb_transport.dart';
+import 'update_service.dart';
+
+enum UpdateCheck { current, ahead, available, task }
+
+enum UpdateStage {
+  idle,
+  available,
+  downloading,
+  verifying,
+  failed,
+  ready,
+  permission,
+  preparing,
+  waiting,
+  confirm,
+  lost,
+}
+
+/// Scoped to AppDependencies, not a route. Closing the dialog never cancels a
+/// download. Only a visible, foreground user action may open Android's installer.
+class UpdateController extends OwnedNotifier {
+  UpdateController({
+    required this.service,
+    required this.platform,
+    required this.beforeInstall,
+    this.createDownload = BackgroundApkDownload.new,
+  }) {
+    platform.listen(_receipt);
+  }
+
+  final UpdateService service;
+  final AndroidUpdatePlatform platform;
+  final Future<void> Function() beforeInstall;
+  final ApkDownload Function() createDownload;
+  UpdateDevice? device;
+  UpdateManifest? manifest;
+  UpdateManifest? _newerRelease;
+  ApkTarget? target;
+  ApkTarget? recommended;
+  UpdateStage stage = UpdateStage.idle;
+  int received = 0;
+  String? message;
+  int? sessionBuild;
+  bool canAbandon = false;
+  bool automaticPending = false;
+  bool resumedPermission = false;
+  bool _foreground = true;
+  bool _visible = false;
+  int _interruptions = 0;
+  bool _startup = false;
+  bool _manual = false;
+  bool _cancelled = false;
+  bool _installing = false;
+  bool _launchOnReceipt = false;
+  bool _refreshAgain = false;
+  int? _sessionId;
+  ApkDownload? _transfer;
+  Future<UpdateCheck>? _checking;
+  Future<void>? _refreshing;
+  Timer? _poll;
+  int _pollStep = 0;
+  static const _delays = [1, 3, 10];
+
+  bool get checking => _checking != null;
+  bool get foreground => _foreground;
+  bool get working => _installing || _cancelled;
+  bool get transferring =>
+      stage == UpdateStage.downloading || stage == UpdateStage.verifying;
+  bool get hasSession =>
+      stage == UpdateStage.waiting ||
+      stage == UpdateStage.confirm ||
+      stage == UpdateStage.lost;
+  bool get hasTask =>
+      transferring ||
+      hasSession ||
+      stage == UpdateStage.ready ||
+      stage == UpdateStage.permission ||
+      stage == UpdateStage.preparing ||
+      stage == UpdateStage.failed;
+
+  void _set(UpdateStage next, [String? detail]) {
+    stage = next;
+    message = detail;
+    notifyListeners();
+  }
+
+  Future<void> coldStart() async {
+    if (_startup || disposed) return;
+    _startup = true;
+    try {
+      if (!await platform.claimColdStart() || disposed || _manual) return;
+      final result = await _singleCheck();
+      if (!disposed && !_manual && result == UpdateCheck.available) {
+        automaticPending = true;
+        notifyListeners();
+      }
+    } catch (_) {
+      // Offline use and reading a card must never depend on the update server.
+    }
+  }
+
+  Future<UpdateCheck> check() {
+    _manual = true;
+    automaticPending = false;
+    return _singleCheck();
+  }
+
+  Future<UpdateCheck> _singleCheck() => _checking ??= _read().whenComplete(() {
+    _checking = null;
+    notifyListeners();
+  });
+
+  Future<UpdateCheck> _read() async {
+    final local = await platform.device();
+    if (disposed) throw const UpdateFailure('更新检查已结束');
+    device = local;
+    if (!_installing && !transferring && local.trusted) await refreshInstall();
+    if (disposed) throw const UpdateFailure('更新检查已结束');
+    final found = await service.checkNow();
+    if (disposed || found == null || found.release == null) {
+      throw const UpdateFailure('检查更新失败，请稍后重试');
+    }
+    if (hasSession || _installing) return UpdateCheck.task;
+    if (transferring) {
+      final release = found.release!;
+      _newerRelease =
+          found.build > target!.build &&
+              local.trusted &&
+              local.sdk >= release.minSdk &&
+              release.select(local.abis) != null
+          ? found
+          : null;
+      return UpdateCheck.task;
+    }
+    if (!found.isNewerThan(local.build)) {
+      await _clearCandidate();
+      return found.build == local.build
+          ? UpdateCheck.current
+          : UpdateCheck.ahead;
+    }
+    final release = found.release!;
+    if (local.sdk < release.minSdk) {
+      throw UpdateFailure('新版本需要 Android API ${release.minSdk} 或更高版本');
+    }
+    if (!local.trusted) throw const UpdateFailure('当前安装包签名不匹配，无法进行覆盖更新');
+    final preferred = release.select(local.abis);
+    if (preferred == null) throw const UpdateFailure('暂无兼容此设备架构的安装包');
+    final previous = target;
+    _newerRelease = null;
+    if (previous != null &&
+        stage != UpdateStage.available &&
+        (found.build != previous.build ||
+            release.apks[previous.abi]?.sha256 != previous.sha256)) {
+      if (found.build > previous.build &&
+          (stage == UpdateStage.ready || stage == UpdateStage.permission)) {
+        _newerRelease = found;
+        _set(UpdateStage.ready, _newerNotice);
+        return UpdateCheck.task;
+      }
+      await _clearCandidate();
+    }
+    // A ready cache is reusable only after re-reading and verifying the
+    // *current* release. Re-checking must never replace an active transfer.
+    final options = [preferred, release.apks[CnbRelease.universal]!];
+    ApkTarget? cached;
+    for (final option in options) {
+      if (await platform.cached(option.toMap())) {
+        cached = option;
+        break;
+      }
+    }
+    if (disposed || transferring || _installing || hasSession) {
+      return UpdateCheck.task;
+    }
+    manifest = found;
+    recommended = preferred;
+    target = cached ?? preferred;
+    resumedPermission = false;
+    received = cached?.bytes ?? 0;
+    _set(cached == null ? UpdateStage.available : UpdateStage.ready);
+    return UpdateCheck.available;
+  }
+
+  Future<void> _clearCandidate() async {
+    final old = target;
+    if (old != null) await platform.discard(old.toMap());
+    target = null;
+    recommended = null;
+    _newerRelease = null;
+    manifest = null;
+    received = 0;
+    _set(UpdateStage.idle);
+  }
+
+  void toggleUniversal() {
+    if (stage != UpdateStage.available || checking) return;
+    target = target == recommended
+        ? manifest!.release!.apks[CnbRelease.universal]!
+        : recommended;
+    notifyListeners();
+  }
+
+  Future<void> startDownload() async {
+    final apk = target;
+    if (apk == null ||
+        checking ||
+        _transfer != null ||
+        _installing ||
+        (stage != UpdateStage.available && stage != UpdateStage.failed)) {
+      return;
+    }
+    final transfer = _transfer = createDownload();
+    var published = false;
+    received = 0;
+    _cancelled = false;
+    _set(UpdateStage.downloading);
+    try {
+      final path = await platform.prepare(apk.toMap());
+      if (_cancelled || disposed) return;
+      await transfer.start(apk, path, (count) {
+        if (_cancelled || disposed || _transfer != transfer) return;
+        received = count;
+        notifyListeners();
+      });
+      if (_cancelled || disposed) return;
+      received = apk.bytes;
+      _set(UpdateStage.verifying);
+      await platform.inspect(apk.toMap());
+      published = true;
+      if (!_cancelled && !disposed) _set(UpdateStage.ready, _newerNotice);
+    } catch (error) {
+      if (!_cancelled && !disposed) {
+        await _cleanUpDownload(published ? apk : null);
+        _set(UpdateStage.failed, _error(error));
+      }
+    } finally {
+      if (_cancelled && !disposed) {
+        await _cleanUpDownload(published ? apk : null);
+        _switchToNewer();
+        received = 0;
+        _set(UpdateStage.available);
+      }
+      _transfer = null;
+      _cancelled = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _cleanUpDownload(ApkTarget? apk) async {
+    try {
+      if (apk == null) {
+        await platform.cancelDownload();
+      } else {
+        await platform.discard(apk.toMap());
+      }
+    } catch (_) {
+      // Private cache will be rechecked or purged before any later use.
+    }
+  }
+
+  void cancelDownload() {
+    if (!transferring || _cancelled) return;
+    _cancelled = true;
+    _transfer?.cancel();
+    notifyListeners();
+  }
+
+  String? get _newerNotice => _newerRelease == null
+      ? null
+      : '发现更新的构建 ${_newerRelease!.build}，删除此安装包后可查看新版本。';
+
+  void _switchToNewer() {
+    if (_newerRelease case final newer?) {
+      manifest = newer;
+      recommended = target = newer.release!.select(device!.abis)!;
+      _newerRelease = null;
+    }
+  }
+
+  Future<void> discard() async {
+    if (_installing ||
+        transferring ||
+        hasSession ||
+        checking ||
+        target == null) {
+      return;
+    }
+    _installing = true;
+    try {
+      await platform.discard(target!.toMap());
+      _switchToNewer();
+      received = 0;
+      resumedPermission = false;
+      _set(UpdateStage.available);
+    } catch (error) {
+      _set(stage, _error(error));
+    } finally {
+      _installing = false;
+      notifyListeners();
+    }
+  }
+
+  void setDialogVisible(bool value) {
+    if (_visible && !value) _interruptions++;
+    _visible = value;
+    if (value) automaticPending = false;
+    if (!value) _launchOnReceipt = false;
+  }
+
+  void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    if (!value) {
+      _interruptions++;
+      _launchOnReceipt = false;
+      _poll?.cancel();
+    } else {
+      if (stage == UpdateStage.permission) unawaited(_checkPermission());
+      if (hasSession) unawaited(refreshInstall());
+    }
+    notifyListeners();
+  }
+
+  Future<void> _checkPermission() async {
+    try {
+      final granted = await platform.canInstall();
+      if (disposed || stage != UpdateStage.permission) return;
+      resumedPermission = granted;
+      _set(
+        granted ? UpdateStage.ready : UpdateStage.permission,
+        granted ? null : '尚未允许此来源，可以稍后再安装',
+      );
+    } catch (error) {
+      _set(stage, _error(error));
+    }
+  }
+
+  Future<void> settings() async {
+    if (!_foreground || _installing || stage != UpdateStage.permission) return;
+    _installing = true;
+    try {
+      await platform.openSettings();
+    } catch (error) {
+      _set(stage, _error(error));
+    } finally {
+      _installing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> install() async {
+    final apk = target;
+    if (apk == null ||
+        _installing ||
+        !_foreground ||
+        checking ||
+        stage != UpdateStage.ready) {
+      return;
+    }
+    _installing = true;
+    final visibility = _interruptions;
+    bool interrupted() =>
+        !_foreground || !_visible || disposed || visibility != _interruptions;
+    int? prepared;
+    _set(UpdateStage.preparing);
+    try {
+      await beforeInstall();
+      if (!await platform.canInstall()) {
+        _set(UpdateStage.permission);
+        return;
+      }
+      if (interrupted()) {
+        _set(UpdateStage.ready);
+        return;
+      }
+      prepared = await platform.stageInstall(apk.toMap());
+      // Reading a card or leaving the app during the copy invalidates the
+      // original approval. Never commit solely on the earlier safety check.
+      if (!interrupted()) await beforeInstall();
+      if (interrupted()) {
+        _set(UpdateStage.ready);
+        return;
+      }
+      _launchOnReceipt = true;
+      sessionBuild = apk.build;
+      _pollStep = 0;
+      _sessionId = await platform.submit(prepared);
+      prepared = null;
+      _set(UpdateStage.waiting);
+    } catch (error) {
+      _launchOnReceipt = false;
+      final code = error is PlatformException ? error.code : '';
+      if (const {
+        'hash',
+        'signer',
+        'invalid',
+        'incompatible',
+        'stale',
+      }.contains(code)) {
+        await _cleanUpDownload(apk);
+        _set(UpdateStage.failed, _error(error));
+      } else if (code == 'permission') {
+        _set(UpdateStage.permission);
+      } else {
+        _set(UpdateStage.ready, _error(error));
+      }
+    } finally {
+      if (prepared != null && !disposed) {
+        try {
+          await platform.cancelInstall(prepared);
+        } catch (_) {
+          // Query the recorded session before allowing another attempt.
+          _refreshAgain = true;
+        }
+      }
+      _installing = false;
+      notifyListeners();
+    }
+    if (!disposed && (hasSession || _refreshAgain)) await refreshInstall();
+  }
+
+  void _receipt() {
+    if (_installing) {
+      _refreshAgain = true;
+    } else {
+      unawaited(refreshInstall());
+    }
+  }
+
+  Future<void> refreshInstall() {
+    if (disposed) return Future.value();
+    if (_refreshing != null) _refreshAgain = true;
+    return _refreshing ??= _reconcile().whenComplete(() => _refreshing = null);
+  }
+
+  Future<void> _reconcile() async {
+    do {
+      _refreshAgain = false;
+      _poll?.cancel();
+      try {
+        final result = await platform.status();
+        if (disposed) return;
+        if (result.state == 'idle') {
+          if (hasSession) {
+            _set(
+              target == null ? UpdateStage.idle : UpdateStage.ready,
+              '未检测到待安装任务，请重新确认',
+            );
+          }
+          continue;
+        }
+        final matched = _sessionId != null && result.id == _sessionId;
+        _sessionId = result.id;
+        sessionBuild = result.build;
+        canAbandon = result.canAbandon;
+        switch (result.state) {
+          case 'confirm':
+            _set(UpdateStage.confirm);
+            if (matched && _launchOnReceipt && _foreground && _visible) {
+              await confirm();
+            }
+          case 'lost':
+            _set(UpdateStage.lost);
+          case 'waiting':
+          case 'success':
+            _set(UpdateStage.waiting);
+            _scheduleStatus();
+          case 'installed':
+          case 'superseded':
+            _launchOnReceipt = false;
+            if (target != null) await _cleanUpDownload(target!);
+            target = null;
+            manifest = null;
+            _set(
+              UpdateStage.idle,
+              result.state == 'installed' ? '应用已更新' : '本机已有更高版本',
+            );
+          default:
+            _launchOnReceipt = false;
+            if (target == null) {
+              _set(UpdateStage.idle);
+              continue;
+            }
+            final invalid = const {
+              'invalid',
+              'incompatible',
+              'conflict',
+            }.contains(result.state);
+            if (invalid) await _cleanUpDownload(target!);
+            _set(
+              invalid ? UpdateStage.failed : UpdateStage.ready,
+              _error(PlatformException(code: result.state)),
+            );
+        }
+      } catch (error) {
+        if (hasSession) _set(stage, '暂时无法查询系统安装状态，请稍后重试');
+      }
+    } while (_refreshAgain && !disposed);
+  }
+
+  void _scheduleStatus() {
+    _poll?.cancel();
+    if (disposed || !_foreground || _pollStep >= _delays.length) return;
+    _poll = Timer(Duration(seconds: _delays[_pollStep++]), _receipt);
+  }
+
+  Future<void> confirm() async {
+    final id = _sessionId;
+    if (id == null ||
+        stage != UpdateStage.confirm ||
+        _installing ||
+        !_visible ||
+        !_foreground) {
+      return;
+    }
+    _installing = true;
+    _launchOnReceipt = false;
+    final visibility = _interruptions;
+    try {
+      await beforeInstall();
+      if (!_visible ||
+          !_foreground ||
+          disposed ||
+          visibility != _interruptions) {
+        return;
+      }
+      await platform.confirm(id);
+      _set(UpdateStage.waiting);
+      _scheduleStatus();
+    } catch (error) {
+      _set(UpdateStage.confirm, _error(error));
+    } finally {
+      _installing = false;
+      notifyListeners();
+      if (_refreshAgain && _refreshing == null) _receipt();
+    }
+  }
+
+  Future<void> abandon() async {
+    if (!hasSession || !canAbandon || _installing || _sessionId == null) return;
+    _installing = true;
+    try {
+      await platform.abandon(_sessionId!);
+      _poll?.cancel();
+      _launchOnReceipt = false;
+      canAbandon = false;
+      _sessionId = null;
+      _set(UpdateStage.idle, '已取消安装，请重新检查更新');
+    } catch (error) {
+      _set(stage, _error(error));
+    } finally {
+      _installing = false;
+      notifyListeners();
+    }
+  }
+
+  String _error(Object error) {
+    if (error is UpdateFailure) return error.message;
+    if (error is! PlatformException) return '操作失败，请稍后重试';
+    return switch (error.code) {
+      'hash' => '安装包不完整或校验失败，请重新下载',
+      'storage' => '无法写入安装包，请检查剩余空间',
+      'signer' || 'conflict' => '安装包签名或应用身份不匹配，已阻止安装',
+      'stale' => '本机已有相同或更高版本，请重新检查',
+      'incompatible' => '安装包与设备不兼容',
+      'invalid' => '安装包信息不匹配，已阻止安装',
+      'settings' => '无法打开安装来源设置，请在系统设置中手动授权',
+      'blocked' => '系统已阻止安装，请检查来源权限或设备管理策略',
+      'verification' => '系统未能完成开发者验证，请查看系统提示',
+      'aborted' => '安装已取消或中止，可稍后重试',
+      'foreground' => '请返回前台后继续安装',
+      'busy' => '系统仍在处理上次安装，请稍后查看状态',
+      'permission' => '请先允许 TrafArch 安装应用',
+      _ => '未能完成安装，请检查系统状态后重试',
+    };
+  }
+
+  @override
+  void dispose() {
+    service.cancelCheck();
+    _poll?.cancel();
+    _transfer?.cancel();
+    platform.listen(null);
+    super.dispose();
+  }
+}

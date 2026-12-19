@@ -374,9 +374,11 @@ CU 在 v3 快照扩展 `cuProjection` 中保存独立记录与捕获时的匹配
 
 ## CDN 更新契约
 
-`features/updates` 的 `UpdateService` 由 `AppDependencies` 装配。正式入口的 `UpdatePrompt` 在首帧后检查一次，启动提示在单次运行中最多显示一次。配置 `--dart-define=UPDATE_MANIFEST_URL=https://cdn.example.com/manifest.json` 时，可在设置的关于区域手动检查更新。当前 build 使用打包前从 pubspec 同步的 AppInfo，测试可注入 build 与获取函数。Debug / Profile / Release 打包成功后，pubspec 自动预留下一个构建号，AppInfo 保留产物实际使用的构建号；repairBuild 同样自增，普通测试、静态检查和 dry-run 不自增。整数 build 严格大于当前值才提示，version 仅展示；下载经 url_launcher 外部浏览器，不安装、不自动下载参考库。
+`AppDependencies` 为 Android 默认配置 [CNB latest.json](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)，向根 `UpdatePrompt` 与设置页注入同一个 `UpdateController`。协议确认后的主界面首帧领取进程内唯一一次自动检查机会。手动刷新复用未完成的请求，完成后再次点击会重新检查。只用系统实装版本码比较，版本名用于展示。打包、构建号预留与 `AppInfo` 同步规则不变。
 
-manifest v1 必须含 `format_version: 1` 和 `app: {build: 整数, version: 字符串, notes: 字符串, download_url: HTTPS}`。可选 `references` 对象以 `TU` / `CU` 为键，每项为 `{url: HTTPS, package: {...}}`；package 原样复制离线 CLI 发布的 reference_manifest.json 对应包条目（file、sha256、bytes、content_version、tables）。HTTPS 禁止凭据、片段和所有重定向；连接超时 10 秒，总下载超时 30 秒，manifest 上限 256 KiB，单库上限 128 MiB。只请求 CDN 公共内容，无用户数据上传；CDN 仍能看到通常的网络连接信息。SHA256 校验完整性，不替代 CDN 发布端的可信性管理。
+`CnbRelease` 验证完整 v1 元数据并按系统 ABI 顺序推荐安装包。`CnbTransport` 仅对 CNB 官方源及资产域逐跳验证 HTTPS。用户确认后由 `BackgroundApkDownload` 在独立 isolate 内下载锁定标签的单个文件并流式计算摘要。Android 通道复核私有缓存、签名和身份，通过 `PackageInstaller` 提交安装并恢复会话。下载进度只通知弹窗和相关设置行。弹窗让读卡、扫码、恢复与导入导出优先，安装前等待已接手的写入并核对待保存记录。详细边界与验收见 [Android 应用内更新](ANDROID_UPDATES.md)。
+
+显式传空 `--dart-define=UPDATE_MANIFEST_URL=` 禁用检查。显式自定义 CDN 继续使用旧 v1 字段 `format_version`、`app.build`、`app.version`、`app.notes`、`app.download_url` 和外部浏览器。旧下载器与 TU/CU 参考库请求只接受无凭据、无片段、无重定向的 HTTPS。连接超时 10 秒，总下载超时 30 秒，清单上限 256 KiB，单库上限 128 MiB。可选的 `references` 以 TU / CU 为键，每项为 `{url, package}`，其中 package 来自离线发布的 reference_manifest.json。应用更新不触发参考库安装。
 
 显式调用 `references.installUpdate('TU' 或 'CU', manifest.references[protocol]!)` 才下载并安装单库，可注入 fetch。复用 ReferencePackage 完整校验，并检查 KnowledgeBase.load 的 loadIssues 后才激活。并发安装拒绝；成功包和每协议独立的 JSON 激活记录存入应用支持目录 trafarch_reference_updates，临时激活记录写完后 rename 替换。启动独立验证激活包，坏包回退内置；失败不切换当前 KnowledgeBase。旧 KnowledgeBase 保留至控制器 dispose，供 ScanPresentation 继续查询。
 

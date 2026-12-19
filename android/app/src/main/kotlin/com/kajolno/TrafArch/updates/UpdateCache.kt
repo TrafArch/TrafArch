@@ -1,0 +1,99 @@
+package com.kajolno.TrafArch.updates
+
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+/** Only this channel owner can publish its verified attempt. All operations run
+ * on UpdateWork.queue. Never visit user archives, references or public storage. */
+internal class UpdateCache(parent: File) {
+    private val root = File(parent.canonicalFile, "trafarch_updates")
+    private val pattern = Regex(
+        """([1-9]\d{0,9})-(?:arm64-v8a|armeabi-v7a|x86_64|universal)-[0-9a-f]{64}""" +
+            """(\.[0-9a-f-]{36}\.pending)?\.apk(\.part)?""",
+    )
+    private var pending: Pair<ApkTarget, File>? = null
+
+    private fun directory(): File {
+        if (root.canonicalFile != root) throw UpdateRejected("invalid")
+        if (!root.isDirectory && !root.mkdir()) throw IOException("Update cache unavailable")
+        return root
+    }
+
+    private fun own(file: File): File {
+        if (file.canonicalFile != file || file.parentFile != root || !pattern.matches(file.name)) {
+            throw UpdateRejected("invalid")
+        }
+        return file
+    }
+
+    private fun stem(target: ApkTarget) = "${target.build}-${target.abi}-${target.sha256}"
+
+    fun candidate(target: ApkTarget): File = own(File(directory(), "${stem(target)}.apk"))
+
+    fun prepare(target: ApkTarget): String {
+        if (pending != null) throw UpdateRejected("busy")
+        val file = own(File(directory(), "${stem(target)}.${UUID.randomUUID()}.pending.apk"))
+        val part = own(File(file.path + ".part"))
+        if (file.exists() || part.exists()) throw UpdateRejected("busy")
+        prune(0, coldStart = false)
+        if (root.usableSpace < 2 * target.bytes + 32L * 1024 * 1024) throw UpdateRejected("storage")
+        pending = target to file
+        return file.path
+    }
+
+    fun publish(target: ApkTarget, verify: (File) -> Unit) {
+        val file = pending?.takeIf { it.first == target }?.second ?: throw UpdateRejected("invalid")
+        try {
+            verify(own(file))
+            val ready = candidate(target)
+            if (!file.renameTo(ready)) throw IOException("Cannot publish update")
+            pending = null
+            // Only one ready package is needed. Do not touch another writer.
+            prune(0, coldStart = false, keep = ready)
+        } finally {
+            cancelAttempt()
+        }
+    }
+
+    fun cancelAttempt() {
+        val file = pending?.second ?: return
+        pending = null
+        own(file).delete()
+        own(File(file.path + ".part")).delete()
+    }
+
+    fun discard(target: ApkTarget) {
+        if (pending != null) {
+            if (pending?.first != target) throw UpdateRejected("busy")
+            cancelAttempt()
+            return
+        }
+        val file = candidate(target)
+        if (file.exists() && !file.delete()) throw IOException("Cannot remove update")
+    }
+
+    private fun expired(file: File) =
+        System.currentTimeMillis() - file.lastModified() !in 0L until 86_400_000L
+
+    fun isCached(target: ApkTarget): Boolean {
+        val file = candidate(target)
+        if (!file.isFile) return false
+        if (!expired(file) && file.length() == target.bytes) return true
+        file.delete()
+        return false
+    }
+
+    fun prune(current: Long, coldStart: Boolean, keep: File? = null) {
+        for (file in directory().listFiles().orEmpty()) {
+            val match = pattern.matchEntire(file.name) ?: continue
+            if (file == keep || file.canonicalFile != file || !file.isFile) continue
+            val partial = match.groupValues[2].isNotEmpty() || match.groupValues[3].isNotEmpty()
+            if (partial) {
+                if (coldStart) file.delete()
+            } else if (keep != null || match.groupValues[1].toLong() <= current || expired(file)) {
+                file.delete()
+            }
+        }
+    }
+}

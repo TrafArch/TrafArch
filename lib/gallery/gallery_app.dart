@@ -75,7 +75,6 @@ import '../features/trips/trip_filters.dart';
 import '../features/trips/trip_entry_presenter.dart';
 import '../features/trips/trip_card_presentation.dart';
 import '../features/updates/update_prompt.dart';
-import '../features/updates/update_service.dart';
 import '../platform/browser/feedback_browser.dart';
 import '../platform/nfc/nfc_models.dart';
 import '../platform/qr/qr_image_picker.dart';
@@ -500,6 +499,14 @@ class _GalleryAppState extends State<GalleryApp> {
                   home: updates != null && claimStartupUpdate != null
                       ? UpdatePrompt(
                           service: updates,
+                          controller: widget.liveApp?.appUpdate,
+                          readiness: Listenable.merge([
+                            c,
+                            _liveRead,
+                            widget.liveApp,
+                          ]),
+                          canPresent: () => _liveRead?.canPresentUpdate == true,
+                          presenter: _liveRead?.presentUpdate,
                           shouldShow: claimStartupUpdate,
                           child: home,
                         )

@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 应用内相机扫码（mobile_scanner）需要相机权限（动态申请） -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission
@@ -34,6 +35,9 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:enableOnBackInvokedCallback="true">
         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <receiver
+            android:name=".updates.InstallStatusReceiver"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
