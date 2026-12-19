@@ -378,7 +378,7 @@ CU 在 v3 快照扩展 `cuProjection` 中保存独立记录与捕获时的匹配
 
 `AppDependencies` 为 Android 默认配置 [CNB latest.json](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)，向根 `UpdatePrompt` 与设置页注入同一个 `UpdateController`。协议确认后的主界面首帧领取进程内唯一一次自动检查机会。手动刷新复用未完成的请求，完成后再次点击会重新检查。只用系统实装版本码比较，版本名用于展示。打包、构建号预留与 `AppInfo` 同步规则不变。
 
-`CnbRelease` 验证完整 v1 元数据并按系统 ABI 顺序推荐安装包。`CnbTransport` 仅对 CNB 官方源及资产域逐跳验证 HTTPS。用户确认后由 `BackgroundApkDownload` 在独立 isolate 内下载锁定标签的单个文件并流式计算摘要。Android 通道复核私有缓存、签名和身份，通过 `PackageInstaller` 提交安装并恢复会话。下载进度只通知弹窗和相关设置行。弹窗让读卡、扫码、恢复与导入导出优先，安装前等待已接手的写入并核对待保存记录。详细边界与验收见 [Android 应用内更新](ANDROID_UPDATES.md)。
+`CnbRelease` 验证完整 v1 元数据并按系统 ABI 顺序推荐安装包。`CnbTransport` 仅对 CNB 官方源及资产域逐跳验证 HTTPS。用户确认后由 `BackgroundApkDownload` 在独立 isolate 内下载锁定标签的单个文件并流式计算摘要。Android 通道复核私有缓存、签名和身份，通过 `FileProvider` 和隐式 `ACTION_VIEW` 把单个 APK 交给系统选择的安装器。只有外部安装器无法打开或明确失败且用户选择备用安装时，才检查来源授权并通过 `PackageInstaller` 提交可恢复的会话。下载进度只通知弹窗和相关设置行。弹窗让读卡、扫码、恢复与导入导出优先，安装前等待已接手的写入并核对待保存记录。详细边界与验收见 [Android 应用内更新](ANDROID_UPDATES.md)。
 
 显式传空 `--dart-define=UPDATE_MANIFEST_URL=` 禁用检查。显式自定义 CDN 继续使用旧 v1 字段 `format_version`、`app.build`、`app.version`、`app.notes`、`app.download_url` 和外部浏览器。旧下载器与 TU/CU 参考库请求只接受无凭据、无片段、无重定向的 HTTPS。连接超时 10 秒，总下载超时 30 秒，清单上限 256 KiB，单库上限 128 MiB。可选的 `references` 以 TU / CU 为键，每项为 `{url, package}`，其中 package 来自离线发布的 reference_manifest.json。应用更新不触发参考库安装。
 

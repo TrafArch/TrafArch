@@ -1645,12 +1645,6 @@ extension _GalleryPages on _GalleryViewState {
                   : '使用已安装并校验的本地 TU／CU 参考数据包',
               icon: Icons.menu_book_outlined,
             ),
-            if (live != null &&
-                !kIsWeb &&
-                defaultTargetPlatform == TargetPlatform.android) ...[
-              const Divider(),
-              ReferenceUpdateTile(references: live.app.references),
-            ],
           ],
         ),
         padding: EdgeInsets.zero,
@@ -1916,6 +1910,20 @@ extension _GalleryPages on _GalleryViewState {
                       ? GalleryFeedbackType.updateSuccess
                       : GalleryFeedbackType.info,
                 ),
+              ),
+              const Divider(),
+            ],
+            if (live != null &&
+                !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android) ...[
+              ListTileTheme.merge(
+                titleTextStyle: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(fontSize: 14, color: t.text),
+                subtitleTextStyle: GalleryTypography.caption.copyWith(
+                  color: t.muted,
+                ),
+                iconColor: t.onTone,
+                child: ReferenceUpdateTile(references: live.app.references),
               ),
               const Divider(),
             ],

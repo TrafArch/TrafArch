@@ -18,6 +18,8 @@ enum UpdateStage {
   verifying,
   failed,
   ready,
+  external,
+  fallback,
   permission,
   preparing,
   waiting,
@@ -83,6 +85,8 @@ class UpdateController extends OwnedNotifier {
       transferring ||
       hasSession ||
       stage == UpdateStage.ready ||
+      stage == UpdateStage.external ||
+      stage == UpdateStage.fallback ||
       stage == UpdateStage.permission ||
       stage == UpdateStage.preparing ||
       stage == UpdateStage.failed;
@@ -161,8 +165,11 @@ class UpdateController extends OwnedNotifier {
         (found.build != previous.build ||
             release.apks[previous.abi]?.sha256 != previous.sha256)) {
       if (found.build > previous.build &&
-          (stage == UpdateStage.ready || stage == UpdateStage.permission)) {
+          (stage == UpdateStage.ready ||
+              stage == UpdateStage.fallback ||
+              stage == UpdateStage.permission)) {
         _newerRelease = found;
+        resumedPermission = false;
         _set(UpdateStage.ready, _newerNotice);
         return UpdateCheck.task;
       }
@@ -190,15 +197,16 @@ class UpdateController extends OwnedNotifier {
     return UpdateCheck.available;
   }
 
-  Future<void> _clearCandidate() async {
+  Future<void> _clearCandidate([String? detail]) async {
     final old = target;
-    if (old != null) await platform.discard(old.toMap());
+    if (old != null) await _cleanUpDownload(old);
     target = null;
     recommended = null;
     _newerRelease = null;
     manifest = null;
     received = 0;
-    _set(UpdateStage.idle);
+    resumedPermission = false;
+    _set(UpdateStage.idle, detail);
   }
 
   void toggleUniversal() {
@@ -336,7 +344,7 @@ class UpdateController extends OwnedNotifier {
       if (disposed || stage != UpdateStage.permission) return;
       resumedPermission = granted;
       _set(
-        granted ? UpdateStage.ready : UpdateStage.permission,
+        granted ? UpdateStage.fallback : UpdateStage.permission,
         granted ? null : '尚未允许此来源，可以稍后再安装',
       );
     } catch (error) {
@@ -357,13 +365,21 @@ class UpdateController extends OwnedNotifier {
     }
   }
 
-  Future<void> install() async {
+  Future<void> install() => _install(fallback: false);
+
+  Future<void> installFallback() => _install(fallback: true);
+
+  Future<void> _install({required bool fallback}) async {
     final apk = target;
     if (apk == null ||
         _installing ||
         !_foreground ||
+        !_visible ||
+        disposed ||
         checking ||
-        stage != UpdateStage.ready) {
+        (fallback
+            ? stage != UpdateStage.fallback
+            : stage != UpdateStage.ready && stage != UpdateStage.fallback)) {
       return;
     }
     _installing = true;
@@ -374,7 +390,17 @@ class UpdateController extends OwnedNotifier {
     _set(UpdateStage.preparing);
     try {
       await beforeInstall();
+      if (interrupted()) {
+        _set(UpdateStage.ready);
+        return;
+      }
+      if (!fallback) {
+        resumedPermission = false;
+        await _openInstaller(apk, interrupted);
+        return;
+      }
       if (!await platform.canInstall()) {
+        resumedPermission = false;
         _set(UpdateStage.permission);
         return;
       }
@@ -408,10 +434,16 @@ class UpdateController extends OwnedNotifier {
       }.contains(code)) {
         await _cleanUpDownload(apk);
         _set(UpdateStage.failed, _error(error));
-      } else if (code == 'permission') {
+      } else if (!fallback && code == 'installer_unavailable') {
+        _set(UpdateStage.fallback);
+      } else if (fallback && code == 'permission') {
+        resumedPermission = false;
         _set(UpdateStage.permission);
       } else {
-        _set(UpdateStage.ready, _error(error));
+        _set(
+          fallback ? UpdateStage.fallback : UpdateStage.ready,
+          _error(error),
+        );
       }
     } finally {
       if (prepared != null && !disposed) {
@@ -426,6 +458,51 @@ class UpdateController extends OwnedNotifier {
       notifyListeners();
     }
     if (!disposed && (hasSession || _refreshAgain)) await refreshInstall();
+  }
+
+  Future<void> _openInstaller(
+    ApkTarget apk,
+    bool Function() interrupted,
+  ) async {
+    final token = await platform.prepareInstaller(apk.toMap());
+    var handedOff = false;
+    try {
+      // The APK was rehashed off the UI thread. A card read or a dismissal
+      // during that work invalidates the original user action.
+      if (!interrupted()) await beforeInstall();
+      if (interrupted()) {
+        _set(UpdateStage.ready);
+        return;
+      }
+      _set(UpdateStage.external);
+      final result = await platform.openInstaller(token);
+      handedOff = true;
+      if (disposed) return;
+      final local = await platform.device();
+      if (disposed) return;
+      device = local;
+      // External installers can return before installation, or return no
+      // result at all. A result code alone never establishes success.
+      if (!local.trusted) throw PlatformException(code: 'signer');
+      if (local.build >= apk.build) {
+        await _clearCandidate(local.build == apk.build ? '应用已更新' : '本机已有更高版本');
+      } else if (result == 'failed') {
+        _set(UpdateStage.fallback);
+      } else {
+        _set(
+          UpdateStage.ready,
+          result == 'cancelled' ? null : '尚未检测到新版本安装完成，请在安装器中确认',
+        );
+      }
+    } finally {
+      if (!handedOff && !disposed) {
+        try {
+          await platform.cancelInstaller(token);
+        } catch (_) {
+          // A dropped ticket holds no URI grant and cannot launch on its own.
+        }
+      }
+    }
   }
 
   void _receipt() {
@@ -477,11 +554,7 @@ class UpdateController extends OwnedNotifier {
           case 'installed':
           case 'superseded':
             _launchOnReceipt = false;
-            if (target != null) await _cleanUpDownload(target!);
-            target = null;
-            manifest = null;
-            _set(
-              UpdateStage.idle,
+            await _clearCandidate(
               result.state == 'installed' ? '应用已更新' : '本机已有更高版本',
             );
           default:

@@ -179,4 +179,52 @@ class UpdatePolicyTest {
         assertFalse(record.copy(stage = "aborted").accepts(40, "own-token"))
         assertFalse(record.copy(stage = "success").accepts(40, "own-token"))
     }
+
+    @Test fun onlyFreshVerifiedCacheFilesCanBeHandedToAnotherAppOnce() {
+        val dir = java.nio.file.Files.createTempDirectory("installer").toFile()
+        try {
+            val cache = UpdateCache(dir)
+            val file = cache.candidate(target).apply { writeText("abc") }
+            fun prepare() = cache.prepareInstaller(target) { apk ->
+                apk.inputStream().use { copyChecked(it, target) }
+            }
+            val token = prepare()
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller("wrong") }
+            assertEquals(target to file, cache.takeInstaller(token))
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller(token) }
+            val cancelled = prepare()
+            cache.cancelInstaller(cancelled)
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller(cancelled) }
+            assertTrue(file.exists())
+            val changed = prepare()
+            file.writeText("bad")
+            file.setLastModified(System.currentTimeMillis() - 120_000)
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller(changed) }
+            assertThrows(UpdateRejected::class.java) { prepare() }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun rejectingAnInstallerHandoffDoesNotPublishUnverifiedDownloads() {
+        val dir = java.nio.file.Files.createTempDirectory("installer").toFile()
+        try {
+            val cache = UpdateCache(dir)
+            val partial = File(cache.prepare(target)).apply { writeText("abc") }
+            assertThrows(UpdateRejected::class.java) {
+                cache.prepareInstaller(target) { fail("must not expose a pending APK") }
+            }
+            assertTrue(partial.exists())
+            cache.publish(target) { }
+            val first = cache.prepareInstaller(target) { }
+            val second = cache.prepareInstaller(target) { }
+            assertNotEquals(first, second)
+            cache.cancelInstaller(first)
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller(first) }
+            cache.discard(target)
+            assertThrows(UpdateRejected::class.java) { cache.takeInstaller(second) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

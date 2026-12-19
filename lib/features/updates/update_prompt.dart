@@ -302,7 +302,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                   child: Text(switch (controller!.stage) {
                     UpdateStage.downloading || UpdateStage.verifying => '查看进度',
                     UpdateStage.failed => '重新下载',
-                    UpdateStage.permission || UpdateStage.ready => '继续安装',
+                    UpdateStage.permission ||
+                    UpdateStage.fallback ||
+                    UpdateStage.ready => '继续安装',
                     _ => '查看状态',
                   }),
                 )

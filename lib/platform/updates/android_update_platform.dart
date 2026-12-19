@@ -64,6 +64,16 @@ class AndroidUpdatePlatform {
   Future<void> discard(Map<String, Object> target) =>
       _channel.invokeMethod<void>('discard', target);
 
+  Future<String> prepareInstaller(Map<String, Object> target) async =>
+      (await _channel.invokeMethod<String>('prepareInstaller', target))!;
+
+  Future<String> openInstaller(String token) async =>
+      await _channel.invokeMethod<String>('openInstaller', token) ?? 'returned';
+
+  Future<void> cancelInstaller(String token) =>
+      _channel.invokeMethod<void>('cancelInstaller', token);
+
+  // Only the explicit fallback owns a PackageInstaller session.
   Future<bool> canInstall() async =>
       await _channel.invokeMethod<bool>('canInstall') == true;
 

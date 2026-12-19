@@ -372,7 +372,10 @@ and replies run on the main thread.
 | `inspect` | target | Returns true after verifying and promoting the staged APK. |
 | `cancelDownload` | none | Releases the channel's own unverified attempt. |
 | `cached` / `discard` | target | Reverify a ready file, or explicitly remove the specified download. |
-| `canInstall` / `openSettings` | none | Query the current per-source grant, or open this package's settings after a user action. |
+| `prepareInstaller` | target | Recheck the cached APK and its full digest, identity and ABI. Issue an opaque, single-use ticket for this engine. |
+| `openInstaller` | ticket | After another safety check, open the verified APK in Android's chosen handler. Return `returned`, `cancelled` or `failed`. An unavailable handler raises `installer_unavailable`. |
+| `cancelInstaller` | ticket | Invalidate an interrupted handoff without deleting the verified file. |
+| `canInstall` / `openSettings` | none | Only for the explicitly selected fallback. Query the per-source grant or open this package's settings after a user action. |
 | `stageInstall` | target | Recheck identity and hash the exact bytes written to an unsealed Android session. Return the prepared session ID. |
 | `submit` | session ID | After Flutter rechecks unsaved data and visibility, seal this engine's prepared session and return its ID. |
 | `cancelInstall` | session ID | Release the matching uncommitted session while retaining the verified APK. |
@@ -382,7 +385,17 @@ and replies run on the main thread.
 
 The target contains only `version`, `build`, `minSdk`, `abi`, `bytes`, and
 `sha256`. Dart cannot supply an arbitrary install path or package name.
-The explicit, non-exported receiver checks an unguessable per-session token and
+The default path uses the foreground activity and an implicit `ACTION_VIEW`
+with the APK MIME type. `UpdateFileProvider` grants temporary read permission
+only for that APK. Android resolves the installer. Request codes in the range
+`0x3000` through `0x3fff` are independent of QR and document requests. A
+return without a result or a cancellation keeps the verified APK. Only a
+trusted installed build at or above the target confirms completion. A cold
+start rechecks the current installation and never replays the launch.
+
+If the launch is unavailable or the handler explicitly reports failure, the
+user can retry or select the session fallback. For this path only, the
+explicit, non-exported receiver checks an unguessable per-session token and
 session ID. The confirmation intent remains in process memory. The small
 atomic record in no-backup storage survives process death. Neither a submitted
 session nor returning to the foreground implies success. See the

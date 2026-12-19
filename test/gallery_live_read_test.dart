@@ -5291,6 +5291,19 @@ void main() {
         );
       }
       await _openSettingsControl(tester, entry);
+      final referenceEntry = find.text('检查交通资料更新');
+      expect(referenceEntry, findsOneWidget);
+      final referenceY = tester.getCenter(referenceEntry).dy;
+      expect(referenceY, greaterThan(tester.getCenter(entry).dy));
+      expect(referenceY, lessThan(tester.getCenter(find.text('致谢')).dy));
+      expect(
+        tester.getTopLeft(referenceEntry).dx,
+        closeTo(tester.getTopLeft(entry).dx, 1),
+      );
+      expect(
+        tester.getSize(referenceEntry).height,
+        closeTo(tester.getSize(entry).height, 1),
+      );
       await tester.tap(entry);
       await tester.pumpAndSettle();
       expect(fetches, 2);
