@@ -1636,8 +1636,12 @@ extension _GalleryPages on _GalleryViewState {
               subtitle: live == null
                   ? 'TU 41 个地区 / CU 7 个地区'
                   : '使用已安装并校验的本地 TU／CU 参考数据包',
-              icon: Icons.menu_book_outlined,
-            ),
+               icon: Icons.menu_book_outlined,
+             ),
+             if (live != null && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) ...[
+               const Divider(),
+               ReferenceUpdateTile(references: live.app.references),
+             ],
           ],
         ),
         padding: EdgeInsets.zero,

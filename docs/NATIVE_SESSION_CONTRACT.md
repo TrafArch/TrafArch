@@ -6,6 +6,23 @@ namespace. The NFC wire interface, permissions, Dart protocol, APDU construction
 and response interpretation remain unchanged. The Application class additionally
 owns the separate memory adaptation described below.
 
+## Android key attestation exchange
+
+The independent `transit_card_analyzer/android_key_attestation` channel exposes
+`createExchangePayload` with `{'challenge': String}`. The challenge is the
+server-issued canonical unpadded base64url encoding of 32 bytes. Android puts
+those decoded bytes in the attestation extension and signs the original UTF-8
+challenge string with `SHA256withECDSA` using the newly attested P-256 key.
+
+The payload contains only `challenge`, `certificateChain` (leaf first), and
+`proof` (ASN.1 DER ECDSA signature). Certificates and proof use standard base64
+of DER bytes, with padding when required. The app deletes the per-exchange
+Keystore alias before returning. Invalid input returns `INVALID_CHALLENGE`;
+Keystore failures return `ATTESTATION_FAILED`. Producing a payload does not
+establish hardware trust: the server verifies the chain, extension, proof, and
+security level. The channel does not make network requests and has no app-flow
+call sites.
+
 ## NFC wire interface
 
 Memory adaptation uses a separate `transit_card_analyzer/memory` channel. It does

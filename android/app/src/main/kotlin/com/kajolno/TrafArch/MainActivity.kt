@@ -2,6 +2,7 @@ package com.kajolno.TrafArch
 
 import android.content.Intent
 import com.kajolno.TrafArch.analytics.AnalyticsHandler
+import com.kajolno.TrafArch.attestation.AndroidKeyAttestationHandler
 import com.kajolno.TrafArch.browser.CustomTabsHandler
 import com.kajolno.TrafArch.nfc.NfcChannelHandler
 import com.kajolno.TrafArch.qr.QrImageHandler
@@ -18,6 +19,7 @@ class MainActivity : FlutterActivity() {
     private var browser: CustomTabsHandler? = null
     private var analytics: AnalyticsHandler? = null
     private var archiveDocuments: ArchiveDocumentHandler? = null
+    private var keyAttestation: AndroidKeyAttestationHandler? = null
     private var foreground = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -31,6 +33,7 @@ class MainActivity : FlutterActivity() {
         browser = CustomTabsHandler(this, messenger)
         analytics = AnalyticsHandler(applicationContext, messenger)
         archiveDocuments = ArchiveDocumentHandler(this, messenger)
+        keyAttestation = AndroidKeyAttestationHandler(messenger)
         if (foreground) nfc?.onResume()
     }
 
@@ -79,6 +82,8 @@ class MainActivity : FlutterActivity() {
         analytics?.dispose()
         analytics = null
         archiveDocuments?.dispose()
+        keyAttestation?.dispose()
+        keyAttestation = null
         nfc = null
         qrImage = null
         fileExport = null
