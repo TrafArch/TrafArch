@@ -1614,12 +1614,10 @@ extension _GalleryPages on _GalleryViewState {
             ),
             const Divider(),
             _switch(
-              '自动保存新卡',
-              c.autoSaveNewCards,
-              c.setAutoSaveNewCards,
-              subtitle: c.readAnytime
-                  ? '非首页新卡按默认卡名存入卡包，无需确认'
-                  : '开启「随时读取」后生效，首页仍需手动保存',
+              '自动保存',
+              c.autoSaveEnabled,
+              c.setAutoSaveEnabled,
+              subtitle: '开启后各页面新卡自动入包，旧卡行程始终按已有记录策略处理',
             ),
             if (live != null) ...[
               const Divider(),

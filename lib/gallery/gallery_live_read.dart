@@ -755,11 +755,11 @@ class _GalleryLiveRead extends ChangeNotifier
   // Settings stay interactive while an off-home read is still provisional.
   bool _syncReadSettings() {
     if (navigation.readAnytime == app.readAnytimeEnabled &&
-        navigation.autoSaveNewCards == app.autoSaveEnabled) {
+        navigation.autoSaveEnabled == app.autoSaveEnabled) {
       return false;
     }
     navigation.readAnytime = app.readAnytimeEnabled;
-    navigation.autoSaveNewCards = app.autoSaveEnabled;
+    navigation.autoSaveEnabled = app.autoSaveEnabled;
     return true;
   }
 
@@ -1490,7 +1490,7 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   @override
-  Future<void> setAutoSaveNewCards(bool value) => app.setAutoSaveEnabled(value);
+  Future<void> setAutoSaveEnabled(bool value) => app.setAutoSaveEnabled(value);
 
   @override
   Future<void> setIncludeOverdraft(bool value) async {

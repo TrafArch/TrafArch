@@ -45,7 +45,7 @@ class _DelayedPolicyRead extends MemorySettingsStore {
 }
 
 void main() {
-  test('随时读取默认关闭，自动保存新卡沿用旧偏好，两个开关独立持久化', () async {
+  test('随时读取默认关闭，自动保存沿用旧偏好，两个开关独立持久化', () async {
     for (final legacy in [null, 'true', 'false', 'invalid']) {
       final store = MemorySettingsStore({'auto_save_enabled': ?legacy});
       final logger = AppLogger(store: MemoryLogStore());

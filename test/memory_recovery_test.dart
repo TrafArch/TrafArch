@@ -424,7 +424,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.recoveryReady, isTrue);
     expect(app.recoveryRoute, '/settings');
-    expect(find.text('自动保存新卡'), findsOneWidget);
+    expect(find.text('自动保存'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('导出卡片记录'),
       200,

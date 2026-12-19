@@ -221,7 +221,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     bool current() => !_disposed && identical(_attempt, token);
     var publish = false;
     try {
-      await app.scanOnceForGallery(discovered: discovered, awayFromHome: away);
+      await app.scanOnceForGallery(discovered: discovered);
       if (!current()) return;
       if (!app.hasCompletedRead || app.lastResult == null) {
         if (away || continuous) {
@@ -268,7 +268,14 @@ extension _ForegroundReading on _GalleryLiveRead {
     final existing = app.archive.matchedCard;
     final name = existing?.displayName ?? capture.displayName;
     var decision = app.archive.readDecision;
-    if (decision == ArchiveSaveResult.newCard && !away) return true;
+    final retryNewCard = decision == ArchiveSaveResult.newCardSaveFailed;
+    final needsNewCardSave =
+        decision == ArchiveSaveResult.newCard || retryNewCard;
+    // Home already shows the saved badge or the pending save button.
+    if (!away && (decision == ArchiveSaveResult.created || needsNewCardSave)) {
+      if (retryNewCard) _readError(token, '卡片保存失败，请重试。');
+      return true;
+    }
     final context = _host;
     if (context == null || !context.mounted) return false;
     final summary = _LiveCardSummary.fromRead(
@@ -276,8 +283,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       readAt: app.lastResult!.timestamp,
     );
     final balance = _readBalance(summary);
-    final retryNewCard = decision == ArchiveSaveResult.newCardSaveFailed;
-    if (decision == ArchiveSaveResult.newCard || retryNewCard) {
+    if (needsNewCardSave) {
       GalleryFeedbackHost.readStatus(context, token, null);
       _deciding = true;
       final saved = await showGalleryDialog<String>(

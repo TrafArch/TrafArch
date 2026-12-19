@@ -887,18 +887,11 @@ class AppDependencies extends OwnedNotifier {
   Future<void> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<void> scanOnce() => _scanOnce();
-  Future<void> scanOnceForGallery({
-    NfcScanResult? discovered,
-    bool awayFromHome = false,
-  }) => _scanOnce(
-    gallerySave: true,
-    discovered: discovered,
-    allowNewCardSave: awayFromHome && discovered != null,
-  );
+  Future<void> scanOnceForGallery({NfcScanResult? discovered}) =>
+      _scanOnce(gallerySave: true, discovered: discovered);
 
   Future<void> _scanOnce({
     bool gallerySave = false,
-    bool allowNewCardSave = false,
     NfcScanResult? discovered,
   }) async {
     if (_qrAcquiring || nfcUnavailableMessage != null) return;
@@ -943,11 +936,9 @@ class AppDependencies extends OwnedNotifier {
           _stageCapture(view, id);
         }
         if (!disposed && request == _scanRequest) {
-          final saveNew =
-              allowNewCardSave && readAnytimeEnabled && autoSaveEnabled;
           await archive.autoSave(
             policy: settings.archiveConflictPolicy,
-            existingOnly: !saveNew,
+            existingOnly: !autoSaveEnabled,
           );
         }
       }

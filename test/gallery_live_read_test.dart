@@ -626,7 +626,7 @@ void main() {
         settingsStore: store,
       );
       final anytime = find.widgetWithText(SwitchListTile, '随时读取');
-      final automatic = find.widgetWithText(SwitchListTile, '自动保存新卡');
+      final automatic = find.widgetWithText(SwitchListTile, '自动保存');
       expect(reader.armed, isTrue);
       expect(find.text('开始读取'), findsOneWidget);
       await _openSettingsControl(tester, anytime);
@@ -654,16 +654,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(reader.tap(), isTrue);
       await pumpUntilGalleryReady(tester, () => reader.armed, '首页读取完成');
-      expect(find.text('保存到卡包'), findsOneWidget);
-      expect(fixture.app.pendingCardSave, isNotNull);
+      expect(find.text('保存到卡包'), findsNothing);
+      expect(fixture.app.pendingCardSave, isNull);
+      expect(fixture.app.archive.readDecision, ArchiveSaveResult.created);
       expect(
         await tester.runAsync(fixture.app.cardRepository.getAllCards),
-        isEmpty,
+        hasLength(1),
       );
       await _openSettingsControl(tester, anytime);
       await tester.tap(automatic);
       await tester.pump();
       expect(store.values['auto_save_enabled'], 'false');
+      reader.tuPublic = _Reader._tuPublic.toList()..[19] = 1;
+      reader.readAt = _readAt.add(const Duration(seconds: 1));
       expect(reader.tap(), isTrue);
       await pumpUntilGalleryReady(
         tester,
@@ -675,6 +678,163 @@ void main() {
       await tester.tap(find.text('不保存'));
       await _settleIo(tester);
       expect(reader.armed, isTrue);
+      expect(
+        await tester.runAsync(fixture.app.cardRepository.getAllCards),
+        hasLength(1),
+      );
+      await _unmount(tester);
+    });
+
+    testWidgets('关闭随时读取时，首页直接贴卡和点击再次读取均自动保存新卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        settingsStore: MemorySettingsStore({'auto_save_enabled': 'true'}),
+      );
+      final app = fixture.app;
+      for (final serial in [0, 1]) {
+        if (serial == 1) {
+          final session = reader.current;
+          await tester.tap(find.text('再次读取'));
+          await tester.pump();
+          expect(reader.current, session);
+        }
+        reader.tuPublic = _Reader._tuPublic.toList()..[19] = serial;
+        reader.balanceFen = 10000 + serial;
+        reader.readAt = _readAt.add(Duration(seconds: serial));
+        expect(reader.tap(), isTrue);
+        await pumpUntilGalleryReady(tester, () => reader.armed, '首页继续等卡');
+        await tester.pumpAndSettle();
+        expect(app.lastResult?.timestamp, reader.readAt);
+        expect(app.archive.saveDisposition, CaptureSaveDisposition.autoSaved);
+        expect(app.pendingCardSave, isNull);
+        expect(find.text('已自动保存'), findsOneWidget);
+        expect(find.text('保存到卡包'), findsNothing);
+        expect(find.text('识别到新卡'), findsNothing);
+        expect(tester.testTextInput.isVisible, isFalse);
+        final cards = (await tester.runAsync(app.cardRepository.getAllCards))!;
+        expect(cards, hasLength(serial + 1));
+        expect(
+          cards
+              .singleWhere((card) => card.balanceFen == reader.balanceFen)
+              .customName,
+          isNull,
+        );
+      }
+      await _navigate(tester, 'cards');
+      expect(reader.armed, isFalse);
+      await _unmount(tester);
+    });
+
+    testWidgets('手动点按开始读取也使用全局自动保存，关闭后新卡仍能手动保存', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final app = fixture.app;
+      await app.setAutoSaveEnabled(true);
+      await _read(tester, '开始读取');
+      expect(app.archive.readDecision, ArchiveSaveResult.created);
+      expect(find.text('已自动保存'), findsOneWidget);
+      expect(find.text('保存到卡包'), findsNothing);
+      await app.setAutoSaveEnabled(false);
+      fixture.native.tuPublic = _Reader._tuPublic.toList()..[19] = 1;
+      fixture.native.readAt = _readAt.add(const Duration(seconds: 1));
+      await _read(tester, '再次读取');
+      expect(find.text('保存到卡包'), findsOneWidget);
+      expect(app.pendingCardSave, isNotNull);
+      expect(
+        await tester.runAsync(app.cardRepository.getAllCards),
+        hasLength(1),
+      );
+      await _unmount(tester);
+    });
+
+    testWidgets('首页新卡自动保存失败后保留手动保存按钮，重试不需重新贴卡', (tester) async {
+      final gate = _BlockedCardInsert();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: interceptedArchive(gate),
+      );
+      final app = fixture.app;
+      await app.setAutoSaveEnabled(true);
+      gate.armed = true;
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => gate.entered.isCompleted || app.archive.readDecision != null,
+        '首页自动保存',
+      );
+      expect(gate.entered.isCompleted, isTrue);
+      gate.release.completeError(StateError('failed insert'));
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            find.text('保存到卡包').evaluate().isNotEmpty ||
+            find.text('识别到新卡').evaluate().isNotEmpty,
+        '首页保留待保存项',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('识别到新卡'), findsNothing);
+      expect(find.text('卡片保存失败，请重试。'), findsOneWidget);
+      expect(app.pendingCardSave, same(app.completedCardCapture));
+      await tester.tap(find.text('保存到卡包'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => app.archive.saveDisposition == CaptureSaveDisposition.saved,
+        '重试成功',
+      );
+      expect(
+        await tester.runAsync(app.cardRepository.getAllCards),
+        hasLength(1),
+      );
+      expect(fixture.native.discoveries, 1);
+      await _unmount(tester);
+    });
+
+    testWidgets('自动保存开启或关闭时，旧卡行程都按已有记录策略更新或跳过', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final app = fixture.app;
+      final repo = app.cardRepository;
+      await app.setAutoSaveEnabled(true);
+      await _read(tester, '开始读取');
+      final saved = (await tester.runAsync(repo.getAllCards))!.single;
+      await tester.runAsync(() => repo.renameCard(saved.id, '通勤卡'));
+      for (final day in [2, 3, 4]) {
+        await app.setAutoSaveEnabled(day == 2);
+        if (day == 4) {
+          await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+        }
+        // Each additional trip debits ¥10, keeping prior post-trip balances stable.
+        fixture.native.balanceFen -= 1000;
+        fixture.native.transactions = [
+          _Reader._transaction.toList()
+            ..[1] = day
+            ..[19] = day,
+          ...fixture.native.transactions,
+        ];
+        fixture.native.readAt = _readAt.add(Duration(days: day - 1));
+        await _read(tester, '再次读取');
+        expect(
+          app.archive.readDecision,
+          day == 4 ? ArchiveSaveResult.skipped : ArchiveSaveResult.updated,
+        );
+        final card = (await tester.runAsync(repo.getAllCards))!.single;
+        expect(card.id, saved.id);
+        expect(card.customName, '通勤卡');
+        expect(card.balanceFen, day == 2 ? 9000 : 8000);
+        final history = (await tester.runAsync(
+          () => ArchiveHistory(repo).load(card.id),
+        ))!;
+        final trips = history.records.where(
+          (r) => r.kind == ArchiveRecordKind.transaction,
+        );
+        expect(
+          trips.map((r) => r.time?.day),
+          unorderedEquals(day == 2 ? [1, 2] : [1, 2, 3]),
+        );
+      }
       await _unmount(tester);
     });
 

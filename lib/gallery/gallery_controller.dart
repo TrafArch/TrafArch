@@ -14,7 +14,7 @@ abstract interface class GalleryLiveAdapter {
   Future<void> save(String name);
   Future<void> rename(String name);
   Future<void> setReadAnytime(bool value);
-  Future<void> setAutoSaveNewCards(bool value);
+  Future<void> setAutoSaveEnabled(bool value);
   Future<void> setIncludeOverdraft(bool value);
   Future<void> setIncludeOctopusOverdraft(bool value);
   Future<void> setLogs(bool value);
@@ -184,7 +184,7 @@ class GalleryController extends ChangeNotifier {
   GalleryReadState readState = GalleryReadState.unread;
   bool hasRead = false;
   bool readAnytime = false;
-  bool autoSaveNewCards = false;
+  bool autoSaveEnabled = false;
   bool includeOverdraft = false;
   bool includeOctopusOverdraft = false;
   bool monet = true;
@@ -418,7 +418,7 @@ class GalleryController extends ChangeNotifier {
     overlay = null;
     readState = GalleryReadState.unread;
     readAnytime = false;
-    autoSaveNewCards = false;
+    autoSaveEnabled = false;
     hasRead = includeOverdraft = logsEnabled = docked = false;
     includeOctopusOverdraft = false;
     monet = true;
@@ -705,12 +705,12 @@ class GalleryController extends ChangeNotifier {
     update(() => readAnytime = value, '修改随时读取');
   }
 
-  void setAutoSaveNewCards(bool value) {
+  void setAutoSaveEnabled(bool value) {
     if (live != null) {
-      unawaited(live!.setAutoSaveNewCards(value));
+      unawaited(live!.setAutoSaveEnabled(value));
       return;
     }
-    update(() => autoSaveNewCards = value, '修改自动保存新卡');
+    update(() => autoSaveEnabled = value, '修改自动保存');
   }
 
   void setIncludeOverdraft(bool value) {
