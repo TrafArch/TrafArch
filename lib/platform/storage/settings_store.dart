@@ -19,7 +19,7 @@ abstract final class SettingsKeys {
   /// Android 前台非首页贴卡读取，仅在用户明确开启时生效。
   static const readAnytimeEnabled = 'read_anytime_enabled';
 
-  /// 沿用原「读取后自动保存」偏好，仅用于随时读取的非首页新卡，缺省关闭。
+  /// 沿用原「读取后自动保存」偏好，适用于所有 NFC 读卡入口，缺省关闭。
   static const autoSaveEnabled = 'auto_save_enabled';
 
   /// 已存在卡片的保存策略（skip / overwrite / ask；缺省覆盖）。
