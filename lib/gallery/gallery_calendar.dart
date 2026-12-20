@@ -3,6 +3,17 @@
 DateTime galleryCalendarDay(DateTime date) =>
     DateTime.utc(date.year, date.month, date.day);
 
+/// The UTC rendering of a legacy epoch is export evidence only. It cannot
+/// establish the card's calendar day for a ticket or a spending period.
+String? galleryFieldRecordTime(Map<String, dynamic> row) {
+  if (row['time_basis'] == 'stored_epoch_unverified') return null;
+  for (final key in const ['time', 'exit_time', 'entry_time']) {
+    final value = row[key];
+    if (value is String && value.trim().isNotEmpty) return value;
+  }
+  return null;
+}
+
 String galleryTripDateLabel(DateTime date, DateTime today) {
   final days = galleryCalendarDay(today)
       .difference(galleryCalendarDay(date))

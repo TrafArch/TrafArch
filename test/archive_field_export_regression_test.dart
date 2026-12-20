@@ -518,6 +518,41 @@ void main() {
     expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
   });
 
+  test('旧 TU 时间戳字段导回保留 UTC 原值，消费不借用 UTC 日期', () async {
+    final time = DateTime.utc(2026, 11, 30, 16, 30);
+    final raw = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final sequence in [1, 2])
+          TransitTrip(
+            sequence: sequence,
+            time: time,
+            terminalId: '000102030405',
+            amountFen: sequence * 100,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            typeName: '消费',
+          ),
+      ],
+    ).encode();
+    final data = jsonDecode(raw) as Map;
+    data['trips'][0].remove('capturedTimes');
+    final history = await reimportArchiveFields(jsonEncode(data));
+    final rows = history.importedRecords;
+    expect(
+      rows.map((row) => row['time']),
+      everyElement(time.toIso8601String()),
+    );
+    expect(
+      rows.map((row) => row['time_basis']),
+      unorderedEquals(['stored_epoch_unverified', 'UTC+00:00']),
+    );
+    final summary = projectGalleryArchiveSpending(history);
+    expect(summary.total, 300);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, {DateTime.utc(2026, 11, 30): 200});
+  });
+
   test('仅进站的轨道和公交应用记录不导出扣款，保留已完成票价', () async {
     final yesterday = DateTime.utc(2026, 10, 1);
     final today = DateTime.utc(2026, 10, 2);

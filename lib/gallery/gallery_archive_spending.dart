@@ -291,14 +291,13 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         !row.containsKey('tu_reader_wallet_transaction')) {
       final debit = _fieldDebit(row);
       if (debit != null) {
-        final time = row['time'] ?? row['exit_time'] ?? row['entry_time'];
         final title =
             row['station'] ?? row['exit_station'] ?? row['record_type'];
         addDebit(
           debit.amount,
           debit.code,
           debit.digits,
-          time is String ? time : null,
+          galleryFieldRecordTime(row),
           debit.kind,
           title is String ? title : '消费',
         );

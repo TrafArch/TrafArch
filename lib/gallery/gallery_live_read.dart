@@ -2710,7 +2710,7 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
     return value is String && value.trim().isNotEmpty ? value : null;
   }
 
-  final clock = text('time') ?? text('exit_time') ?? text('entry_time');
+  final clock = galleryFieldRecordTime(fields);
   final datePrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)')
       .firstMatch(clock ?? '')
       ?.group(1);

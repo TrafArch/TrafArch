@@ -2891,6 +2891,44 @@ void main() {
     });
   }
 
+  testWidgets('字段导回的旧 TU 时间戳不当作卡内日期，保留时间依据', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final app = fixture.app;
+    final card = _journeyCard('legacy-time', 0, numberSuffix: 1, credits: 2);
+    final data = jsonDecode(card.batches.single.payloadJson);
+    data['context'].remove('timeZoneOffsetMinutes');
+    final time = DateTime.utc(2026, 11, 30, 16, 30);
+    data['trips'][0].remove('capturedTimes');
+    data['trips'][0]['time'] = time.millisecondsSinceEpoch;
+    final payload = jsonEncode(data);
+    final importedId = await tester.runAsync(() async {
+      await app.cardRepository.importDocuments([
+        card.copyWith(
+          card: card.card.copyWith(sessionDataJson: Value(payload)),
+          batches: [card.batches.single.copyWith(payloadJson: payload)],
+        ),
+      ]);
+      await app.archiveTransfer.export(options: ArchiveExportOptions());
+      final preview = (await app.archiveTransfer.pickImport())!;
+      await app.archiveTransfer.confirmImport(preview);
+      return (await app.cardRepository.getAllCards())
+          .singleWhere((c) => c.cardType == CardTypes.importedJson)
+          .id;
+    });
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$importedId')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final rows = live.ledger(live.selectedCard);
+    expect(rows.map((row) => row['isoDate']), ['2026-10-01', null]);
+    expect(rows.last['date'], '日期未记录');
+    expect(rows.last['time'], '未记录');
+    expect(rows.last['fieldJson']['time'], time.toIso8601String());
+    expect(rows.last['fieldJson']['time_basis'], 'stored_epoch_unverified');
+    await _unmount(tester);
+  });
+
   testWidgets('卡包不会把档案中的二月三十日和越界时钟自动推到另一天', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final card = _journeyCard('clock-test', 0, numberSuffix: 1, credits: 3);
