@@ -45,6 +45,11 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
     )..load();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());
+    if (widget.enableUpdateChecks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_app.checkReferenceUpdatesAtStartup());
+      });
+    }
   }
 
   @override

@@ -42,6 +42,7 @@ import '../features/scan/application/card_read_coordinator.dart';
 import '../features/scan/domain/card_read_outcome.dart';
 import '../features/scan/domain/scan_presentation.dart';
 import '../features/reference_data/application/reference_data_controller.dart';
+import '../features/reference_data/application/reference_update_coordinator.dart';
 import '../features/reference_data/application/card_provider_resolver.dart';
 import '../features/settings/application/settings_controller.dart';
 import '../features/settings/application/diagnostics_controller.dart';
@@ -75,6 +76,7 @@ class AppDependencies extends OwnedNotifier {
     LogExporter? logExporter,
     AppDatabase? database,
     UpdateService? updateService,
+    ReferenceStreamUpdate? updateReferenceStream,
     FeedbackBrowser? feedbackBrowser,
     ArchiveDocumentStore? archiveDocumentStore,
     MemoryPlatform? memoryPlatform,
@@ -114,6 +116,14 @@ class AppDependencies extends OwnedNotifier {
       browser: feedbackBrowser ?? const MethodChannelFeedbackBrowser(),
     );
     references = ReferenceDataController(assets);
+    referenceUpdates = updateReferenceStream == null
+        ? ReferenceUpdateCoordinator.production(references)
+        : ReferenceUpdateCoordinator(
+            updateReferenceStream,
+            prepare: references.initialize,
+          );
+    _startupReferenceUpdates =
+        Platform.isAndroid || updateReferenceStream != null;
     qr = QrController(log: (_) {}, diagnostics: _logger);
     diagnostics = DiagnosticsController(_logger, exporter);
     archive = ArchiveController(CardRepository(_database), exporter, (_) {});
@@ -178,6 +188,8 @@ class AppDependencies extends OwnedNotifier {
   late final UpdateController? appUpdate;
   late final SettingsController settings;
   late final ReferenceDataController references;
+  late final ReferenceUpdateCoordinator referenceUpdates;
+  late final bool _startupReferenceUpdates;
   late final QrController qr;
   late final DiagnosticsController diagnostics;
   late final ArchiveController archive;
@@ -315,6 +327,10 @@ class AppDependencies extends OwnedNotifier {
     recoveryReady = true;
     notifyListeners();
   }();
+
+  Future<void> checkReferenceUpdatesAtStartup() => _startupReferenceUpdates
+      ? referenceUpdates.checkAtStartup()
+      : Future.value();
 
   /// A route the user has chosen takes precedence over a pending startup route.
   void claimStartupNavigation() {
@@ -1058,6 +1074,7 @@ class AppDependencies extends OwnedNotifier {
   @override
   void dispose() {
     appUpdate?.dispose();
+    referenceUpdates.dispose();
     unawaited(_nfcAdapterSubscription.cancel());
     _memory.dispose();
     for (final child in _children) {

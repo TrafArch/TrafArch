@@ -43,7 +43,7 @@ class VisualUpdateException implements Exception {
   String toString() => 'Reference update failed: ${failure.name}';
 }
 
-/// Manually fetches a reference package anonymously and verifies its signature.
+/// Fetches a reference package anonymously and verifies its signature.
 /// Storage must validate the database itself, atomically activate it and
 /// persist a high-water mark, rejecting obsolete revisions even on races.
 class VisualUpdateService {
