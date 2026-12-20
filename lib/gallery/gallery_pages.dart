@@ -641,6 +641,8 @@ extension _GalleryPages on _GalleryViewState {
     final event = trip['kind'] == 'event';
     final oneWay = trip['oneWay'] == true;
     final amount = galleryDisplayAmount(trip['amount'] as String? ?? '—');
+    final entryOnly = trip['entryOnly'] == true;
+    final summary = entryOnly ? (rail ? '进站记录' : '上车记录') : amount;
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
     String stationFallback(String label) {
@@ -872,7 +874,14 @@ extension _GalleryPages on _GalleryViewState {
                           _chip('异地用卡', weight: FontWeight.w400),
                       ],
                     ),
-                    _text(amount, role: GalleryJourneyTypography.amount),
+                    if (entryOnly)
+                      _text(
+                        summary,
+                        role: GalleryTypography.label,
+                        color: t.muted,
+                      )
+                    else
+                      _text(amount, role: GalleryJourneyTypography.amount),
                   ],
                 ),
                 _gap(12),
@@ -885,8 +894,8 @@ extension _GalleryPages on _GalleryViewState {
       label: facility != null
           ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
           : bus
-          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
-          : '${trip['title']}，${trip['sub']}，$amount',
+          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary'
+          : '${trip['title']}，${trip['sub']}，$summary',
       child: InkWell(
         onTap: () => c.showOverlay(
           GalleryOverlay.trip,

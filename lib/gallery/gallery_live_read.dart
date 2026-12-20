@@ -2913,6 +2913,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         };
   final ride = kind == 'rail' || kind == 'bus';
   final completed = journey?.state == JourneyState.completed;
+  final entryOnly =
+      ride &&
+      (journey == null
+          ? event?.role == JourneyEventRole.entry
+          : journey.state == JourneyState.inProgress);
   final line = start?.line ?? observed?.line ?? info.line ?? end?.line;
   final title = switch (kind) {
     'recharge' => '充值',
@@ -2990,8 +2995,12 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     },
     'title': title,
     'sub': sub,
-    'amount': amount,
-    'balanceAfter': ?balanceAfter,
+    if (entryOnly)
+      'entryOnly': true
+    else ...{
+      'amount': amount,
+      'balanceAfter': ?balanceAfter,
+    },
     'source': sourceLabels.first,
     'sources': sourceLabels.toList(growable: false),
     'mode': switch (kind) {
