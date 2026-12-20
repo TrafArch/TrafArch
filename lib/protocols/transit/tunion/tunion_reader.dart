@@ -431,7 +431,15 @@ class CommonUnitTu {
     final unconfirmed = <TUnionProcessRecord>[];
     if (blob != null) {
       final split = _splitCycleRecords(blob.raw);
-      if (split != null) {
+      if (split == null) {
+        // Retry the original physical slots as before. A failed retry must
+        // not erase a complete record ahead of a truncated suffix.
+        unconfirmed.addAll(_cyclePrefixBeforeTruncation(blob.raw));
+        if (unconfirmed.isNotEmpty) {
+          out.addAll(unconfirmed);
+          out.add(blob);
+        }
+      } else {
         out.addAll(split);
         if (blob.raw.first != 0x70) {
           // A successful READ RECORD(S) may contain only a response-sized
@@ -515,6 +523,33 @@ class CommonUnitTu {
       data = data.sublist(header);
     }
     return null;
+  }
+
+  List<TUnionProcessRecord> _cyclePrefixBeforeTruncation(List<int> raw) {
+    var end = 0;
+    if (raw.first == 0x70) {
+      while (end < raw.length && raw[end] == 0x70) {
+        final info = _templateLengthInfo(raw, end);
+        if (info == null || end + info.$1 + info.$2 > raw.length) break;
+        end += info.$1 + info.$2;
+      }
+    } else {
+      end = raw.length - raw.length % _cycleRecordSize;
+    }
+    if (end == 0 || end == raw.length) return const [];
+    final prefix = _splitCycleRecords(raw.sublist(0, end));
+    if (prefix == null) return const [];
+    return [
+      for (final record in prefix)
+        TUnionProcessRecord(
+          sfi: record.sfi,
+          recordNumber: record.recordNumber,
+          recordNumberIsReliable: false,
+          recordName: record.recordName,
+          raw: record.raw,
+          trip: record.trip,
+        ),
+    ];
   }
 
   List<TUnionProcessRecord>? _splitCycleRecords(

@@ -186,6 +186,44 @@ void _expectLnt(ReadResult local) {
 }
 
 void main() {
+  for (final wrapped in [false, true]) {
+    for (final confirmed in [false, true]) {
+      test('TU 过程文件尾段不全时保留完整出站且只配对一次 模板=$wrapped 复核=$confirmed', () async {
+        final record = wrapped ? '7030$_tuMetroExit' : _tuMetroExit;
+        final bulk = '$record${record.substring(0, 12)}';
+        final replay = _Replay([
+          ..._rejectAppy(),
+          ..._beforeTuWallet(),
+          ..._tu(metroExit: true).takeWhile((s) => s.command != '00B201F500'),
+          _Step('00B201F500', bulk),
+          if (confirmed) ...[
+            _Step('00B201F400', _tuMetroExit),
+            _Step.reject('00B202F400'),
+          ] else
+            _Step.reject('00B201F400'),
+        ]);
+        final scan = await LocalCardReader(replay.call).scan();
+        replay.verify();
+        final card = scan.result!.parsedCard;
+        final process = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+        final trips = process.where((r) => r.trip != null);
+        expect(trips, hasLength(1));
+        expect(trips.single.recordNumberIsReliable, confirmed);
+        expect(
+          process.where((r) => r.recordNumber == 0).single.raw,
+          _bytes(bulk),
+        );
+        final view = ScanPresentation(
+          TransitReadOutcome(card, applications: scan.applications),
+          KnowledgeBase.empty(),
+        );
+        final trip = view.analysis!.trips.single;
+        expect(trip.rideStatusName, '出站');
+        expect(trip.amountFen, 200);
+      });
+    }
+  }
+
   test('CU 已读出独立公共信息时继续优先采用 CU', () async {
     final replay = _Replay([
       ..._lnt(),
