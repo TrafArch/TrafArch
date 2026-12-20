@@ -215,8 +215,11 @@ values are `enabled`, `disabled` (including transitions), and `unavailable`
 (no adapter). Resume reconciles the current state after background changes.
 Only a fully enabled adapter can start a read.
 
-If `scanOnce` rejects an attempt before registration with `NFC_DISABLED` or
-`NFC_UNAVAILABLE`, there is no session to close. If power is lost after
+If `scanOnce` or `waitForTag` rejects an attempt before registration with
+`NFC_DISABLED` or `NFC_UNAVAILABLE` and no details, there is no session to
+close. A concurrent stop of that same ID can receive `STALE_SESSION` first.
+Once rejection is known, the unregistered ID no longer blocks a fresh attempt.
+If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
 and its ID-scoped close barrier.

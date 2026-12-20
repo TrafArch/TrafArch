@@ -111,8 +111,12 @@ class ScanController extends OwnedNotifier {
       }
       return result;
     } on PlatformException catch (failure) {
-      if (!_current(id)) return null;
-      if (_adapterError(failure.code) && failure.details == null) {
+      final rejected = _adapterError(failure.code) && failure.details == null;
+      if (!_current(id)) {
+        if (rejected) _clearUnregisteredClose(id);
+        return null;
+      }
+      if (rejected) {
         _session = _listening = null;
       } else {
         await stopListening();
@@ -124,6 +128,15 @@ class ScanController extends OwnedNotifier {
       await stopListening();
       rethrow;
     }
+  }
+
+  // A concurrent stop can receive STALE_SESSION before the adapter reports
+  // that discovery never registered this ID. Never retire another attempt.
+  void _clearUnregisteredClose(String id) {
+    if (disposed || _closing != id || _session != null) return;
+    _closing = null;
+    releaseError = null;
+    notifyListeners();
   }
 
   Future<void> stopListening() async {
@@ -409,14 +422,8 @@ class ScanController extends OwnedNotifier {
       if (!rejectedBeforeRegistration && !releaseRequested) {
         // Even a stale attempt closes only its own native handle.
         await _close(id);
-      } else if (rejectedBeforeRegistration &&
-          !disposed &&
-          _closing == id &&
-          _session == null) {
-        // A concurrent stop may have already received STALE_SESSION for it.
-        _closing = null;
-        releaseError = null;
-        notifyListeners();
+      } else if (rejectedBeforeRegistration) {
+        _clearUnregisteredClose(id);
       }
       recording.finish();
       _recordings.remove(id);

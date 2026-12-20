@@ -301,6 +301,60 @@ void main() {
     );
   }
 
+  for (final closeFirst in [true, false]) {
+    test('前台等卡被拒绝登记后可重新等卡 closeFirst=$closeFirst', () async {
+      final channel = _ForegroundSessions()
+        ..closeFailure = PlatformException(code: 'STALE_SESSION');
+      final scan = _scan(channel, _Coordinator());
+      addTearDown(scan.dispose);
+      final waiting = scan.waitForTag();
+      final id = channel.pending.keys.single;
+      final stopping = scan.stop();
+      if (closeFirst) {
+        channel.closeGate.complete();
+        await stopping;
+      }
+      channel.pending[id]!.completeError(
+        PlatformException(code: 'NFC_DISABLED'),
+      );
+      expect(await waiting, isNull);
+      if (!closeFirst) channel.closeGate.complete();
+      await stopping;
+      expect(scan.releaseError, isNull);
+      expect(scan.listening, isFalse);
+      channel.closeFailure = null;
+      final next = scan.waitForTag();
+      expect(channel.pending, hasLength(2));
+      final freshId = channel.pending.keys.last;
+      channel.pending[freshId]!.complete(_tag(freshId));
+      expect((await next)?.sessionId, freshId);
+      await scan.stopListening();
+      expect(channel.closed, [id, freshId]);
+    });
+  }
+
+  test('前台等卡已登记后断电仍须等待该会话释放成功', () async {
+    final channel = _ForegroundSessions()
+      ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
+    final scan = _scan(channel, _Coordinator());
+    addTearDown(scan.dispose);
+    final waiting = scan.waitForTag();
+    final id = channel.pending.keys.single;
+    channel.closeGate.complete();
+    await scan.stopListening();
+    channel.pending[id]!.completeError(
+      PlatformException(code: 'NFC_DISABLED', details: {'sessionId': id}),
+    );
+    expect(await waiting, isNull);
+    expect(scan.releaseError, contains('NFC_CLOSE_FAILED'));
+    expect(await scan.waitForTag(), isNull);
+    expect(channel.pending, hasLength(1));
+    channel.closeFailure = null;
+    await scan.stop();
+    expect(channel.closed, [id, id]);
+    expect(scan.releaseError, isNull);
+  });
+
   test(
     'late start rejection clears a concurrent stop of the unknown ID',
     () async {
@@ -398,6 +452,20 @@ class _Sessions implements SessionNfcChannel {
   @override
   Future<List<int>> transceive(List<int> apdu) =>
       throw StateError('legacy exchange');
+}
+
+class _ForegroundSessions extends _Sessions implements ForegroundNfcChannel {
+  final closeGate = Completer<void>();
+
+  @override
+  Future<NfcScanResult> waitForTag(String sessionId) async =>
+      (await scanSession(sessionId))!;
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    await closeGate.future;
+    await super.closeSession(sessionId);
+  }
 }
 
 class _Coordinator extends CardReadCoordinator {
