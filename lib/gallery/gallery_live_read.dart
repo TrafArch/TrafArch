@@ -1237,6 +1237,7 @@ class _GalleryLiveRead extends ChangeNotifier
     return _LiveReadCard(
       card: card,
       fingerprint: fingerprint,
+      expiryDate: app.parsedCard?.expiryDate,
       history: history,
       records: records,
       applications: app.applications,
@@ -1517,6 +1518,7 @@ class _GalleryLiveRead extends ChangeNotifier
     return _LiveReadCard(
       card: card,
       fingerprint: fingerprint,
+      expiryDate: expiryDate,
       history: history,
       records: records,
       applications: evidence,
@@ -2042,6 +2044,7 @@ class _LiveReadCard {
   const _LiveReadCard({
     required this.card,
     required this.fingerprint,
+    required this.expiryDate,
     required this.history,
     required this.records,
     required this.applications,
@@ -2052,6 +2055,7 @@ class _LiveReadCard {
   final GalleryCard card;
   final GalleryCard? newerArchiveCard;
   final String? fingerprint;
+  final DateTime? expiryDate;
   final String? relatedArchiveId;
   final ArchiveHistoryResult? history;
   final List<GalleryRecord> records;
@@ -3619,7 +3623,10 @@ extension _GalleryLivePages on _GalleryViewState {
         tuReaderText(live.recoveredDecoded?['parserId']) ??
         tuReaderText(app.recoveredCapture?.summary['parserId']);
     final analysis = app.analysis;
-    final wallet = analysis?.wallet;
+    final daysRemaining = cardExpiryDaysRemaining(
+      live._current?.expiryDate,
+      live._today!,
+    );
     final trips = analysis?.trips ?? const <TransitTrip>[];
     final process = app.transitProcessRecords;
     final values = ExpertValues(
@@ -3658,7 +3665,7 @@ extension _GalleryLivePages on _GalleryViewState {
             ],
           ['卡种', info?.cardKind ?? '未知'],
           ['发卡机构', info?.issuerId ?? '未知'],
-          ['剩余有效天数', daysRemainingText(wallet?.daysRemaining)],
+          ['剩余有效天数', daysRemainingText(daysRemaining)],
           if (balance != null &&
               parsed != null &&
               balance.semantics != BalanceSemantics.direct &&

@@ -2308,6 +2308,59 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('专家页按 CU 主应用的闰日有效期显示天数并跨日刷新', (tester) async {
+    final reader = _Reader(_CardKind.cu)
+      ..cuPublic = (_Reader._cuPublic.toList()
+        ..setRange(24, 28, [0x20, 0x28, 0x02, 0x29]));
+    var now = DateTime(2028, 2, 28, 23, 59);
+    await _showGallery(tester, _CardKind.cu, reader: reader, now: () => now);
+    await _read(tester, '开始读取', saveNew: true);
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('剩余有效天数'), findsOneWidget);
+    expect(find.text('1 天'), findsOneWidget);
+    now = DateTime(2028, 2, 29);
+    await tester.pump(const Duration(minutes: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('0 天'), findsOneWidget);
+    expect(find.text('1 天'), findsNothing);
+    await _unmount(tester);
+  });
+
+  for (final local in [false, true]) {
+    testWidgets('专家页恢复后的剩余有效天数只采用主应用日期 地方卡=$local', (tester) async {
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        now: () => DateTime(2030, 1, 1, 13),
+      );
+      fixture.app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {
+          'decoded': {
+            'parserId': local ? CardParserIds.localCard : CardParserIds.tunion,
+            if (!local) 'info': {'expireDate': '2029-12-31'},
+            'localCard': {'expiryDate': '2030-01-03'},
+            'cityUnionFiles': [
+              {'sfi': '0x15', 'applicationExpiryDate': '2030-01-04'},
+            ],
+          },
+        },
+        frames: const [],
+      );
+      await fixture.app.setAutoSaveEnabled(!fixture.app.autoSaveEnabled);
+      await _settleIo(tester);
+      await _navigate(tester, 'expert');
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text('剩余有效天数'), findsOneWidget);
+      expect(find.text(local ? '2 天' : '已过期 1 天'), findsOneWidget);
+      expect(find.text('3 天'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('恢复读卡现场只使用主应用的有效期', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     for (final (parserId, primaryDate, expected) in [
