@@ -267,6 +267,29 @@ void main() {
     expect(record['rawJsonl'], store.sessions['lost-start']);
   });
 
+  test('最早日志删除失败时仍清理其余过期项，不用较新的会话抵偿', () async {
+    final store = _RetentionStore();
+    final logger = AppLogger(
+      store: store,
+      maxSessions: 1,
+      now: () => DateTime.utc(2026, 12, 20),
+    );
+    addTearDown(logger.close);
+    final removed = <String>[];
+    final events = logger.prunedSessions.listen(removed.add);
+    addTearDown(events.cancel);
+    await expectLater(logger.prune(), throwsA(isA<FileSystemException>()));
+    await Future<void>.delayed(Duration.zero);
+    expect(removed, ['expired-2', 'expired-3']);
+    expect(store.sessions.keys, ['locked', 'recent']);
+    expect(logger.storageIssue, contains('读取或清理失败'));
+    store.blocked = false;
+    await logger.prune();
+    await Future<void>.delayed(Duration.zero);
+    expect(removed, ['expired-2', 'expired-3', 'locked']);
+    expect(store.sessions.keys, ['recent']);
+  });
+
   test('保留期限和总量独立生效，清理只删除完整旧会话', () async {
     final dir = await Directory.systemTemp.createTemp('trafarch-diag-retain-');
     addTearDown(() => dir.delete(recursive: true));
@@ -429,6 +452,27 @@ void main() {
       legacy,
     );
   });
+}
+
+class _RetentionStore extends MemoryLogStore {
+  _RetentionStore() {
+    sessions.addAll({for (final id in days.keys) id: 'event'});
+  }
+
+  final days = {'locked': 1, 'expired-2': 2, 'expired-3': 3, 'recent': 19};
+  bool blocked = true;
+
+  @override
+  Future<List<LogStoreEntry>> entries() async => [
+    for (final id in sessions.keys)
+      LogStoreEntry(id, 5, DateTime.utc(2026, 12, days[id]!)),
+  ];
+
+  @override
+  Future<void> delete(String id) async {
+    if (blocked && id == 'locked') throw const FileSystemException('busy');
+    await super.delete(id);
+  }
 }
 
 class _FailingStore extends MemoryLogStore {

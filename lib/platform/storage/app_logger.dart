@@ -236,6 +236,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     entries.sort((a, b) => a.modifiedAt.compareTo(b.modifiedAt));
     var bytes = entries.fold<int>(0, (sum, e) => sum + e.bytes);
     var count = entries.length;
+    (Object, StackTrace)? failure;
     for (final entry in entries) {
       if (_active.containsKey(entry.id) ||
           _writesBySession.containsKey(entry.id)) {
@@ -246,11 +247,21 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
           _now().difference(entry.modifiedAt) <= maxAge) {
         continue;
       }
-      await _store.delete(entry.id);
-      _incomplete.remove(entry.id);
-      _pruned.add(entry.id);
+      // Plan the same retention window even when a file is temporarily
+      // locked. Never sacrifice a newer session to replace that deletion.
       bytes -= entry.bytes;
       count--;
+      try {
+        await _store.delete(entry.id);
+      } catch (error, stack) {
+        failure ??= (error, stack);
+        continue;
+      }
+      _incomplete.remove(entry.id);
+      if (!_pruned.isClosed) _pruned.add(entry.id);
+    }
+    if (failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   });
 
