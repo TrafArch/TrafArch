@@ -2769,7 +2769,12 @@ void _appendImportedRecords(
 }
 
 GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
-  final time = row['time'] as String?;
+  // Full backups retain scalar source fields, including older non-text values.
+  // Bad display metadata must not prevent the other rows from being shown.
+  final time = tuReaderText(row['time']);
+  final prefix = tuReaderDay(time);
+  final day = galleryRecordedDate({'isoDate': prefix}) == null ? null : prefix;
+  final type = tuReaderText(row['record_type']);
   final location = [
     tuReaderText(row['line']),
     tuReaderText(row['station']),
@@ -2805,18 +2810,20 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
       ),
   ];
   return {
-    'kind': row['record_type'] == '充值' ? 'recharge' : 'other',
-    'title': row['record_type'] ?? '交易记录',
+    'kind': type == '充值' ? 'recharge' : 'other',
+    'title': type ?? '交易记录',
     'sub': location.isEmpty
         ? tuReaderStatusLabel(row['tu_reader_status'])
         : location,
-    'mode': row['record_type'] ?? '其他',
-    'date': time == null ? '未知日期' : time.substring(0, 10),
-    'isoDate': time?.substring(0, 10),
-    'time': time == null || time.length < 19 ? '未记录' : time.substring(11),
-    'amount': row['amount'] ?? '未知',
-    'balanceAfter': row['balance'],
-    'city': row['city'],
+    'mode': type ?? '其他',
+    'date': day ?? '未知日期',
+    'isoDate': day,
+    'time': day == null || time == null || time.length < 19
+        ? '未记录'
+        : time.substring(11),
+    'amount': tuReaderText(row['amount']) ?? '未知',
+    'balanceAfter': tuReaderText(row['balance']),
+    'city': tuReaderText(row['city']),
     'source': tuReaderLabel,
     'sources': [tuReaderLabel],
     if (tuReaderText(row['terminal']) case final terminal?)

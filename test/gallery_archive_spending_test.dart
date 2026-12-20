@@ -733,6 +733,35 @@ void main() {
     expect(spending.rideCount, 3);
   });
 
+  test('行旅录旧备份的非文本日期、站名与非整数金额不会阻断其他消费', () {
+    const row = {
+      'tu_reader_wallet_transaction': true,
+      'currency': 'CNY',
+      'record_type': '消费',
+    };
+    final summary = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        importedRecords: const [
+          {
+            ...row,
+            'tu_reader_amount_fen': -150,
+            'time': 20240401,
+            'station': 12,
+            'line': '2号线',
+          },
+          {...row, 'time': '2024-05-01T08:00:00', 'tu_reader_amount_fen': -150},
+          {...row, 'tu_reader_amount_fen': '-150'},
+          {...row, 'tu_reader_amount_fen': -1.5},
+        ],
+      ),
+    );
+    expect(summary.total, 300);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, {DateTime.utc(2024, 5, 1): 150});
+    expect(summary.entries.last.record['title'], '2号线');
+  });
+
   test('已保存的 TU 应用关联和 CU 终端可恢复公交费用分类', () {
     const cuDebit = {
       'tu_reader_wallet_transaction': true,

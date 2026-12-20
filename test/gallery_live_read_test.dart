@@ -4791,6 +4791,57 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('完整备份中行旅录日期残缺或字段类型异常时仍能打开整张卡', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final original = _tuReaderArchive();
+    final rows = [
+      original.importedRecords.first,
+      for (final time in ['2024-04', 20240401, '2024-02-31T08:00:00'])
+        {...original.importedRecords.last, 'time': time},
+      {
+        ...original.importedRecords.last,
+        'time': '2024-04-01',
+        'record_type': 12,
+        'amount': true,
+        'city': 3100,
+        'balance': false,
+      },
+    ];
+    fixture.documents.file = PickedArchiveDocument(
+      name: 'tu-reader-backup.json',
+      content: CardArchiveBundle(
+        cards: [original.copyWith(importedRecords: rows)],
+        exportedAt: DateTime.utc(2026, 12, 20),
+      ).encode(),
+    );
+    final app = fixture.app;
+    final id = await tester.runAsync(() async {
+      final preview = (await app.archiveTransfer.pickImport())!;
+      await app.archiveTransfer.confirmImport(preview);
+      return (await app.cardRepository.getAllCards()).single.id;
+    });
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final ledger = live.ledger(live.selectedCard);
+    expect(ledger, hasLength(5));
+    expect(ledger.first['isoDate'], '2024-05-01');
+    expect(ledger[1]['isoDate'], '2024-04-01');
+    expect(ledger[1]['title'], '交易记录');
+    expect(ledger[1]['amount'], '未知');
+    expect(ledger[1]['balanceAfter'], isNull);
+    expect(ledger.skip(2).every((row) => row['isoDate'] == null), isTrue);
+    expect(ledger.skip(1).every((row) => row['time'] == '未记录'), isTrue);
+    expect(ledger.every((row) => row['tuReaderRaw'] != null), isTrue);
+    final saved = await tester.runAsync(
+      () => app.cardRepository.exportDocuments(),
+    );
+    expect(saved!.single.importedRecords, rows);
+    await _unmount(tester);
+  });
+
   testWidgets('字段 JSON 导入后卡包逐条展示记录并可查看原始字段', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final rows = [

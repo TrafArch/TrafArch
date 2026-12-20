@@ -2,6 +2,7 @@ import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
     show archiveExitSupportsFare;
 import '../features/archive/application/cu_archive_projection.dart';
+import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
@@ -267,15 +268,18 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         row['currency'] != 'CNY') {
       continue;
     }
-    final debit = row['tu_reader_amount_fen'] as int?;
-    if (debit == null || debit >= 0 || row['record_type'] == '充值') continue;
+    final debit = row['tu_reader_amount_fen'];
+    if (debit is! int || debit >= 0 || row['record_type'] == '充值') continue;
     addDebit(
       -debit,
       'CNY',
       2,
-      row['time'] as String?,
+      tuReaderText(row['time']),
       _spendingKind(_tuReaderDebitMode(row)),
-      (row['station'] ?? row['line'] ?? row['record_type'] ?? '消费') as String,
+      tuReaderText(row['station']) ??
+          tuReaderText(row['line']) ??
+          tuReaderText(row['record_type']) ??
+          '消费',
     );
   }
   final currency = currencies.length == 1
