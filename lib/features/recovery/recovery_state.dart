@@ -1,8 +1,9 @@
 import 'dart:convert';
 
-import '../archive/domain/pending_card_save.dart';
+import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_archive_identity.dart';
 import '../archive/domain/card_session_snapshot.dart';
+import '../archive/domain/pending_card_save.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 
 /// Temporary continuation data. Captured JSON is never reparsed by a protocol
@@ -78,6 +79,7 @@ class RecoveryCapture {
     if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
       throw const FormatException('Invalid recovery snapshot');
     }
+    final readAt = tryParseArchiveReadTime(json['readAt']);
     final p = json['pending'] as Map<String, dynamic>?;
     final identity = p?['identity'] as Map<String, dynamic>?;
     final pending = p == null || identity == null
@@ -85,7 +87,10 @@ class RecoveryCapture {
         : PendingCardSave(
             pendingSaveId: p['id'] as String,
             fingerprint: p['fingerprint'] as String,
-            readAt: DateTime.tryParse(p['readAt'] as String? ?? '')?.toLocal(),
+            // Older pending entries can omit their own timestamp. The
+            // checkpoint still records the read, so confirmation time must
+            // never make this capture newer than a later wallet observation.
+            readAt: tryParseArchiveReadTime(p['readAt']) ?? readAt,
             cardNumber: p['cardNumber'] as String?,
             balanceFen: p['balanceFen'] as int?,
             currencyCode: p['currencyCode'] as String?,
@@ -104,11 +109,15 @@ class RecoveryCapture {
         pending!.sessionDataJson != snapshot) {
       throw const FormatException('Mismatched recovery capture');
     }
+    final captureTime = readAt ?? pending?.readAt;
+    if (captureTime == null) {
+      throw const FormatException('Invalid recovery read time');
+    }
     final disposition = CaptureSaveDisposition.values
         .where((value) => value.name == json['saveDisposition'])
         .firstOrNull;
     return RecoveryCapture(
-      readAt: DateTime.parse(json['readAt'] as String).toLocal(),
+      readAt: captureTime,
       summary: Map<String, Object?>.from(json['summary'] as Map),
       frames: [
         for (final frame in json['frames'] as List)

@@ -189,6 +189,54 @@ void main() {
     expect(RecoveryState.decode(memory.text!).capture!.canSave, isFalse);
   });
 
+  for (final stamp in [null, 'bad-time', 123, '2026-11-31T09:10:00Z']) {
+    test('旧现场缺少有效待保存时间时按本次读取时间入库，不覆盖更新的余额 $stamp', () async {
+      final state = _state();
+      final data = jsonDecode(state.encode());
+      final pending = data['capture']['pending'] as Map;
+      pending['readAt'] = stamp;
+      pending['balanceFen'] = 350;
+      pending['currencyCode'] = 'CNY';
+      final app = appFor(_Memory()..text = jsonEncode(data));
+      final item = state.capture!.pending!;
+      final newer = state.capture!.readAt.add(const Duration(days: 1));
+      await app.cardRepository.saveIdentity(
+        fingerprint: item.fingerprint,
+        identity: item.identity,
+        balanceFen: 1250,
+        currencyCode: 'CNY',
+        readAt: newer,
+      );
+      await app.init();
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.updated);
+      final saved = (await app.cardRepository.exportDocuments()).single;
+      expect(saved.card.balanceFen, 1250);
+      expect(saved.card.lastReadAt, newer.millisecondsSinceEpoch);
+      final original = state.capture!.readAt.millisecondsSinceEpoch;
+      expect(
+        saved.batches.map((batch) => batch.readAt),
+        unorderedEquals([original, newer.millisecondsSinceEpoch]),
+      );
+      final older = saved.batches.singleWhere(
+        (batch) => batch.readAt == original,
+      );
+      expect(older.parseVersion, 7);
+      final payload = jsonDecode(older.payloadJson);
+      expect(payload['futureField'], 17);
+      expect(payload['observations']['balanceFen'], 350);
+    });
+  }
+
+  test('现场摘要时间失效时复用同一次待保存时间，两者都不可用时拒绝猜测', () {
+    final capture = _state().capture!;
+    final wire = capture.toJson()..['readAt'] = '2026-11-31T09:10:00Z';
+    expect(RecoveryCapture.fromJson(wire).readAt, capture.readAt);
+    wire.remove('readAt');
+    expect(RecoveryCapture.fromJson(wire).readAt, capture.readAt);
+    (wire['pending'] as Map)['readAt'] = '2026-02-30T00:00:00';
+    expect(() => RecoveryCapture.fromJson(wire), throwsFormatException);
+  });
+
   test('checkpoint timestamps unambiguously identify the read instant', () {
     final capture = _state().capture!;
     final wire = capture.toJson();

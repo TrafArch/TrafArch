@@ -6,6 +6,24 @@ final _civilIso = RegExp(
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
 );
 
+RegExpMatch? _checkedCivil(String civil) {
+  final match = _civilIso.firstMatch(civil);
+  if (match == null) return null;
+  // DateTime.tryParse normalizes invalid dates such as February 30.
+  final wall = match[1]!;
+  final date = DateTime.tryParse('${wall}Z');
+  return date != null && archiveCivilText(date) == wall ? match : null;
+}
+
+/// The device recorded this read, so a legacy timestamp without a zone
+/// keeps its local-time semantics. Card clocks keep their own basis below.
+DateTime? tryParseArchiveReadTime(Object? value) {
+  if (value is! String || _checkedCivil(value.replaceFirst(' ', 'T')) == null) {
+    return null;
+  }
+  return DateTime.tryParse(value)?.toLocal();
+}
+
 /// Reject normalized civil dates and contradictory claims about an instant.
 CapturedArchiveTime? readCapturedArchiveTime(
   Object? representation,
@@ -14,12 +32,8 @@ CapturedArchiveTime? readCapturedArchiveTime(
   if (representation is! Map) return null;
   final civil = representation['civil'];
   if (civil is! String) return null;
-  final match = _civilIso.firstMatch(civil);
+  final match = _checkedCivil(civil);
   if (match == null) return null;
-  // DateTime.tryParse normalizes invalid dates such as February 30.
-  final wall = match[1]!;
-  final date = DateTime.tryParse('${wall}Z');
-  if (date == null || archiveCivilText(date) != wall) return null;
   final zone = match[2];
   final utc =
       representation['basis'] == 'utc' || representation['isUtc'] == true;
