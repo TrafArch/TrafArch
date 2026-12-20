@@ -13,6 +13,7 @@ class _ImageDecoder extends MobileScannerPlatform {
   _ImageDecoder(this.result);
   final String? result;
   bool hadFile = false;
+  DateTime? disposedAt;
 
   @override
   Future<BarcodeCapture?> analyzeImage(
@@ -25,7 +26,7 @@ class _ImageDecoder extends MobileScannerPlatform {
   }
 
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async => disposedAt = DateTime.now().toUtc();
 }
 
 void main() {
@@ -60,6 +61,7 @@ void main() {
       expect(scanner.hadFile, isTrue);
       if (success) {
         expect((result as AcquiredQrPayload).bytes, [97, 98, 99]);
+        expect(result.receivedAt.isAfter(scanner.disposedAt!), isFalse);
       } else {
         expect(result, isA<QrAcquisitionFailed>());
       }

@@ -13,17 +13,22 @@ Future<void> scanQrAndParse(
   AppDependencies app, {
   void Function(String message, bool failed)? onNotice,
   bool Function()? canPublish,
+  DateTime Function()? now,
 }) async {
   try {
     final acquired = await app.runQrAcquisition((isCurrent) async {
       bool active() => isCurrent() && canPublish?.call() != false;
+      DateTime? detectedAt;
       final result = await const QrAcquisition().scan(
         openCamera: () async {
           if (!context.mounted || !active()) return null;
           final released = Completer<bool>();
           final payload = await Navigator.of(context).push<List<int>>(
             MaterialPageRoute<List<int>>(
-              builder: (_) => QrScanPage(onReleased: released.complete),
+              builder: (_) => QrScanPage(
+                onDetected: () => detectedAt = (now ?? DateTime.now)().toUtc(),
+                onReleased: released.complete,
+              ),
             ),
           );
           if (!await released.future) throw StateError('相机未确认关闭');
@@ -31,7 +36,14 @@ Future<void> scanQrAndParse(
         },
       );
       if (context.mounted && active()) {
-        await _present(context, app, result, onNotice, active);
+        await _present(
+          context,
+          app,
+          result,
+          onNotice,
+          active,
+          detectedAt: detectedAt,
+        );
       }
     });
     if (!acquired &&
@@ -74,8 +86,9 @@ Future<void> _present(
   AppDependencies app,
   QrAcquisitionResult result,
   void Function(String, bool)? onNotice,
-  bool Function() active,
-) async {
+  bool Function() active, {
+  DateTime? detectedAt,
+}) async {
   final String message;
   final bool failed;
   switch (result) {
@@ -85,7 +98,10 @@ Future<void> _present(
       message = result.message;
       failed = true;
     case AcquiredQrPayload():
-      failed = !app.parseQrBytes(result.bytes);
+      failed = !app.parseQrBytes(
+        result.bytes,
+        capturedAt: detectedAt ?? result.receivedAt,
+      );
       final saved = await app.qrCheckpointSaved;
       if (!context.mounted || !active()) return;
       if (!saved) {

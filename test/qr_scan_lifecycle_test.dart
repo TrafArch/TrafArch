@@ -4,7 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
+
+import 'support/jt_t1179_sample.dart';
+import 'support/test_database.dart';
 
 void main() {
   testWidgets('相机初始化前禁用闪光灯，就绪后才允许操作', (t) async {
@@ -159,6 +168,58 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     await tester.pump();
+  });
+
+  testWidgets('相机关闭失败后重试，获取时间保留首次成功识别时刻', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: NoopMemoryPlatform(),
+      bundle: MissingTestAssets(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    bool? parseFailed;
+    final clock = tester.binding.clock;
+    final result = scanQrAndParse(
+      tester.element(find.byType(Scaffold)),
+      app,
+      onNotice: (_, failed) => parseFailed = failed,
+      now: clock.now,
+    );
+    await tester.pumpAndSettle();
+    final stop = camera.stopping = Completer<void>();
+    final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+    final start = clock.now().toUtc();
+    final bytes = sampleQr(generated: start, validitySeconds: 3);
+    scanner.onDetect!(
+      BarcodeCapture(
+        barcodes: [Barcode(rawValue: String.fromCharCodes(bytes))],
+      ),
+    );
+    await tester.pump();
+    expect(app.qr.qrRaw, isNull);
+    stop.completeError(StateError('close failed'));
+    await tester.pumpAndSettle();
+    expect(app.qr.qrRaw, isNull);
+    camera.stopping = null;
+    await tester.pump(const Duration(seconds: 6));
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(app.qrAcquiring, isFalse);
+    await result;
+    expect(parseFailed, isFalse);
+    expect(app.qr.qrRaw, bytes);
+    final captured = app.qr.capturedAt!;
+    expect(captured, start);
+    expect(app.qr.qrData!.validityAt(captured), QrValidity.valid);
+    expect(app.qr.qrData!.validityAt(clock.now()), QrValidity.expired);
   });
 
   testWidgets('扫码返回等待相机关闭，失败留在原页并可重试', (tester) async {

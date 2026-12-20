@@ -10,7 +10,8 @@ import '../../../shared/presentation/adaptive_layout.dart';
 
 /// 保留二进制载荷，通过 Navigator.pop 返回原始字节而非解码文本。
 class QrScanPage extends StatefulWidget {
-  const QrScanPage({super.key, this.onReleased});
+  const QrScanPage({super.key, this.onDetected, this.onReleased});
+  final VoidCallback? onDetected;
   final ValueChanged<bool>? onReleased;
 
   @override
@@ -133,6 +134,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     if (!mounted || _handled || !_cameraWanted) return;
     final payload = qrPayloadOfBarcodes(capture.barcodes);
     if (payload != null && payload.isNotEmpty) {
+      widget.onDetected?.call();
       unawaited(_finish(payload));
     }
   }

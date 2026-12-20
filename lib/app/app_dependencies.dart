@@ -890,7 +890,8 @@ class AppDependencies extends OwnedNotifier {
     return parsed;
   }
 
-  bool parseQrBytes(List<int> bytes) => _parseQr(() => qr.parseQrBytes(bytes));
+  bool parseQrBytes(List<int> bytes, {DateTime? capturedAt}) =>
+      _parseQr(() => qr.parseQrBytes(bytes, capturedAt: capturedAt));
   bool parseQrText(String input) => _parseQr(() => qr.parseQrText(input));
 
   Future<bool> _replaceCheckpointQr(

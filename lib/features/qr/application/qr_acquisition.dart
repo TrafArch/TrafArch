@@ -11,9 +11,13 @@ sealed class QrAcquisitionResult {
 
 class AcquiredQrPayload extends QrAcquisitionResult {
   AcquiredQrPayload(List<int> bytes, this.origin)
-    : bytes = List<int>.unmodifiable(bytes);
+    : bytes = List<int>.unmodifiable(bytes),
+      receivedAt = DateTime.now().toUtc();
   final List<int> bytes;
   final QrPayloadOrigin origin;
+  // Gallery decoders hand the bytes over before releasing native resources
+  // and deleting the temporary image, both of which can take time.
+  final DateTime receivedAt;
 }
 
 class QrAcquisitionCancelled extends QrAcquisitionResult {
