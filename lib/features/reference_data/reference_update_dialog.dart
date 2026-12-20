@@ -28,28 +28,20 @@ class ReferenceUpdateDialog extends StatelessWidget {
     }
 
     final header = Padding(
-      padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(
-                '交通资料已更新',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w600,
-                  color: tokens.text,
-                ),
-              ),
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: Semantics(
+          header: true,
+          child: Text(
+            '交通资料已更新',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              color: tokens.text,
             ),
           ),
-          IconButton(
-            tooltip: '关闭',
-            onPressed: close,
-            icon: const Icon(Icons.close_rounded),
-          ),
-        ],
+        ),
       ),
     );
     final body = Padding(
@@ -96,7 +88,7 @@ class ReferenceUpdateDialog extends StatelessWidget {
         child: FilledButton(onPressed: close, child: const Text('知道了')),
       ),
     );
-    return GalleryPanelDialog(
+    final panel = GalleryPanelDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
@@ -129,5 +121,6 @@ class ReferenceUpdateDialog extends StatelessWidget {
         ),
       ),
     );
+    return PopScope<void>(canPop: false, child: panel);
   }
 }

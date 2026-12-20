@@ -245,6 +245,12 @@ void main() {
     expect(find.text('更新线路图标'), findsOneWidget);
     expect(find.text('• 补充深色图标'), findsOneWidget);
     expect(find.text('CU未更新，继续使用原有资料。'), findsOneWidget);
+    expect(find.byTooltip('关闭'), findsNothing);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.binding.handlePopRoute();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsOneWidget);
     await tester.tap(find.text('知道了'));
     await tester.pumpAndSettle();
     idle.value = false;
