@@ -338,6 +338,10 @@ belong to the parent Dart integration.
 | `transit_card_analyzer/qr_image` | `pickImage` | Cached absolute image path; null on user cancellation |
 | `transit_card_analyzer/export` | `saveToDownloads` with `fileName`, `content` | `Download/<actual name>` on API 29+; absolute path on older Android |
 
+On API 29+, writing the stream alone does not complete the export. Clearing
+`IS_PENDING` must update the inserted item. A failed write or publication
+returns `EXPORT_FAILED` and attempts to discard only that pending item.
+
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing
 `WRITE_EXTERNAL_STORAGE` permission. Photo picker/GET_CONTENT fallback is retained.
