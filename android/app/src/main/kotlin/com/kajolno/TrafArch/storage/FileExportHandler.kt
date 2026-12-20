@@ -158,7 +158,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
         val dir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS
         )
-        return writeLegacyDownload(dir, fileName, content).absolutePath
+        return writeLegacyDownload(dir, fileName, content, cancelled = { disposed }).absolutePath
     }
 
 }

@@ -357,6 +357,10 @@ subject to the system I/O boundary below.
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing
 `WRITE_EXTERNAL_STORAGE` permission. Photo picker/GET_CONTENT fallback is retained.
+On API 26–28 the export is staged in a hidden temporary file in the same
+directory. The worker checks cancellation, reserves an unused name, then
+moves the complete file into place. On cancellation or a failed move it
+attempts to remove its own temporary file and empty reservation only.
 Exports whose file name ends in `.json` use the `application/json` MIME type;
 other text exports retain `text/plain`. The method name and argument keys are unchanged.
 After the Dart picker times out, a late success is used only to release that
