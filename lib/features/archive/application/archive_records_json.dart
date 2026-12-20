@@ -454,7 +454,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
                     row['tu_reader_wallet_transaction'] == true =>
               _decimal(fen, 2),
             _ => null,
-          },
+          }
+        else if (isTuReaderProcessField(row) && _hasOriginalAmount(row))
+          'amount': null,
       });
     }
   }
@@ -858,6 +860,20 @@ TUnionTripRecord? _process(Object? raw) {
     acquirerId: _text(raw['acquirerId']),
     rawHex: _text(raw['rawHex']),
   );
+}
+
+/// Earlier TU-Reader field exports assigned a signed fare to process rows.
+/// Only the combination of that source and its process labels identifies
+/// them. A generic "公交" or "地铁" in another export can be a real debit.
+bool isTuReaderProcessField(Map<String, dynamic> row) =>
+    row['source'] == tuReaderLabel &&
+    const {'地铁', '公交', '过程记录'}.contains(row['record_type']);
+
+// Preserve the only surviving value in a cropped or damaged field file.
+bool _hasOriginalAmount(Map<String, dynamic> row) {
+  if (row['currency'] != 'CNY' || row['amount_unit'] != '分') return false;
+  final raw = int.tryParse(tuReaderText(row['amount_raw']) ?? '', radix: 10);
+  return raw != null && row['amount'] == _decimal(raw, 2);
 }
 
 // Full backups may preserve numeric and boolean observations. A selected

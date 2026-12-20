@@ -95,6 +95,56 @@ void main() {
     expect(projectGalleryArchiveSpending(_fieldHistory(repeated)).total, 1400);
   });
 
+  test('旧版行旅录字段的乘车过程不再入账，缺少来源或类型时保留独立扣款', () {
+    const payment = {
+      'source': tuReaderLabel,
+      'record_type': '消费',
+      'currency': 'CNY',
+      'amount': '-7.00',
+      'amount_raw': '-700',
+      'amount_unit': '分',
+    };
+    final old = _fieldHistory([
+      payment,
+      for (final type in ['地铁', '公交', '过程记录'])
+        {...payment, 'record_type': type},
+      payment,
+    ]);
+    expect(projectGalleryArchiveSpending(old).total, 1400);
+    final exported = projectArchiveRecords([old]);
+    expect(exported, hasLength(5));
+    expect(exported.map((row) => row['amount']), [
+      '-7.00',
+      null,
+      null,
+      null,
+      '-7.00',
+    ]);
+    expect(exported.every((row) => row['amount_raw'] == '-700'), isTrue);
+    final moneyOnly = encodeArchiveRecords(
+      exported,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    final again = _fieldHistory(decodeArchiveRecords(moneyOnly).records);
+    expect(projectGalleryArchiveSpending(again).total, 1400);
+    expect(old.importedRecords[1]['amount'], '-7.00');
+    final cropped = _fieldHistory([
+      {...payment, 'record_type': '地铁'}..remove('amount_raw'),
+      {...payment, 'record_type': '地铁', 'amount_raw': 'unknown'},
+    ]);
+    expect(projectGalleryArchiveSpending(cropped).total, 0);
+    expect(projectArchiveRecords([cropped]).map((row) => row['amount']), [
+      '-7.00',
+      '-7.00',
+    ]);
+    final partial = _fieldHistory([
+      {...payment, 'record_type': '地铁'}..remove('source'),
+      {...payment}..remove('record_type'),
+      {...payment, 'source': 'CU 0x18', 'record_type': '公交'},
+    ]);
+    expect(projectGalleryArchiveSpending(partial).total, 2100);
+  });
+
   test('交通联合独立过程扣款按默认字段往返后仍有消费金额', () async {
     final snapshot = CardSessionSnapshot(
       processTrips: [

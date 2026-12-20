@@ -1,6 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
-    show archiveExitSupportsFare;
+    show archiveExitSupportsFare, isTuReaderProcessField;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
@@ -366,6 +366,7 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
           .hasMatch(source);
   if (source == suicaHistorySourceLabel ||
+      isTuReaderProcessField(row) ||
       source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
       (source is String &&
           (source.startsWith('TU ') || source.startsWith('CU ')) &&
