@@ -160,12 +160,44 @@ void main() {
       '-7.00',
       '-7.00',
     ]);
+    for (final context in [
+      <ArchiveExportField>{},
+      {ArchiveExportField.source},
+      {ArchiveExportField.recordType},
+      {ArchiveExportField.source, ArchiveExportField.recordType},
+    ]) {
+      final json = encodeArchiveRecords(
+        projectArchiveRecords([cropped]),
+        fields: {
+          ArchiveExportField.amount,
+          ArchiveExportField.currency,
+          ...context,
+        },
+      );
+      final rows = decodeArchiveRecords(json).records;
+      expect(projectGalleryArchiveSpending(_fieldHistory(rows)).total, 0);
+      expect(rows, hasLength(2));
+      expect(
+        rows.map((r) => r['amount']),
+        everyElement(context.length == 2 ? equals('-7.00') : isNull),
+      );
+    }
     final partial = _fieldHistory([
       {...payment, 'record_type': '地铁'}..remove('source'),
       {...payment}..remove('record_type'),
       {...payment, 'source': 'CU 0x18', 'record_type': '公交'},
     ]);
     expect(projectGalleryArchiveSpending(partial).total, 2100);
+    final minimal = encodeArchiveRecords(
+      projectArchiveRecords([partial]),
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(
+      projectGalleryArchiveSpending(
+        _fieldHistory(decodeArchiveRecords(minimal).records),
+      ).total,
+      2100,
+    );
   });
 
   for (final type in [0x02, 0x04]) {

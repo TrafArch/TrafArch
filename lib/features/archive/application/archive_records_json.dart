@@ -47,6 +47,12 @@ Object? _selectedAmount(
 ) {
   final amount = record['amount'];
   if (amount is! String) return amount;
+  if (isTuReaderProcessField(record) &&
+      (!fields.contains(ArchiveExportField.source) ||
+          !fields.contains(ArchiveExportField.recordType))) {
+    // Without both labels this legacy process amount reads as a wallet fare.
+    return null;
+  }
   final type = record['record_type'];
   if (!fields.contains(ArchiveExportField.recordType) &&
       type is String &&
