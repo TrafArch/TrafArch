@@ -3655,6 +3655,30 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final withTu in [false, true]) {
+    test('深圳通换槽重读不重复列出旧流水，保留同批独立槽位与新序号 TU=$withTu', () async {
+      final reader = _ShenzhenReader(withTu: withTu)
+        ..walletLog = [(0x17, 0x09), (0x17, 0x09), (0x16, 0x02)];
+      final app = _Fixture(_CardKind.tu, reader: reader).app;
+      addTearDown(app.dispose);
+      await app.init();
+      await app.setAutoSaveEnabled(true);
+      await app.scanOnceForGallery();
+      reader.readAt = reader.readAt.add(const Duration(days: 1));
+      reader.walletLog = [(0x18, 0x09), ...reader.walletLog];
+      await app.scanOnceForGallery();
+      final card = (await app.cardRepository.getAllCards()).single;
+      final history = await ArchiveHistory(app.cardRepository).load(card.id);
+      expect(history.batches, hasLength(2));
+      expect(history.localCardRecords, hasLength(4));
+      final rows = projectArchiveRecords([history]);
+      expect(
+        rows.map((row) => row['amount']),
+        unorderedEquals(['-3.00', '-3.00', '-3.00', '3.00']),
+      );
+    });
+  }
+
   testWidgets('2.x shows the Shenzhen local wallet when TU balance is absent', (
     tester,
   ) async {
@@ -7092,6 +7116,7 @@ class _ShenzhenReader extends _Reader {
   _ShenzhenReader({required this.withTu}) : super(_CardKind.tu);
 
   final bool withTu;
+  List<(int, int)> walletLog = [(0x17, 0x09), (0x17, 0x02)];
   String? _application;
 
   @override
@@ -7140,11 +7165,11 @@ class _ShenzhenReader extends _Reader {
         return _Reader._ok(basic);
       }
       if (frame[1] == 0xB2 && frame[3] == 0xC4) {
-        if (frame[2] == 1 || frame[2] == 2) {
-          final kind = frame[2] == 1 ? 0x09 : 0x02;
+        if (frame[2] >= 1 && frame[2] <= walletLog.length) {
+          final (sequence, kind) = walletLog[frame[2] - 1];
           return _Reader._ok([
             0,
-            0x17,
+            sequence,
             0,
             0,
             0,
