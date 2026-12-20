@@ -20,9 +20,8 @@ sealed class GalleryFaceBackup {
 }
 
 class _FaceFileBackup extends GalleryFaceBackup {
-  const _FaceFileBackup(this.extension, this.bytes);
-  final String extension;
-  final Uint8List bytes;
+  const _FaceFileBackup(this.files);
+  final Map<String, Uint8List> files;
 }
 
 @immutable
@@ -118,7 +117,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
         late final Uint8List bytes;
         if (await file.exists()) {
           final contents = await file.readAsBytes();
-          if (forUndo) return _FaceFileBackup('face', contents);
+          if (forUndo) return _FaceFileBackup({'face': contents});
           final end = contents.indexOf(0x0a);
           if (end < 0) throw const FormatException('Invalid card face header');
           header = utf8.decode(Uint8List.sublistView(contents, 0, end));
@@ -128,13 +127,15 @@ class FileGalleryFaceStore implements GalleryFaceStore {
           final image = File(_path(dir, cardId, 'img'));
           final hasMetadata = await metadata.exists();
           final hasImage = await image.exists();
+          if (forUndo && (hasMetadata || hasImage)) {
+            // Undo depends on being able to copy the files, not on being able
+            // to decode the metadata or render the selected picture.
+            return _FaceFileBackup({
+              if (hasImage) 'img': await image.readAsBytes(),
+              if (hasMetadata) 'json': await metadata.readAsBytes(),
+            });
+          }
           if (hasMetadata != hasImage) {
-            if (forUndo) {
-              return _FaceFileBackup(
-                hasMetadata ? 'json' : 'img',
-                await (hasMetadata ? metadata : image).readAsBytes(),
-              );
-            }
             throw const FormatException('Incomplete legacy card face');
           }
           if (!hasImage) return null;
@@ -217,24 +218,44 @@ class FileGalleryFaceStore implements GalleryFaceStore {
     }
   });
 
-  Future<bool> _restorePart(String id, _FaceFileBackup part) =>
-      _withCard(id, () async {
-        final dir = await _directory();
-        for (final extension in ['face', 'img', 'json']) {
-          if (extension != part.extension &&
-              await File(_path(dir, id, extension)).exists()) {
-            return false;
+  Future<bool> _restoreFiles(String id, _FaceFileBackup backup) => _withCard(
+    id,
+    () async {
+      final dir = await _directory();
+      final missing = Map.of(backup.files);
+      // Check all siblings before publishing either half of a legacy face.
+      for (final extension in ['face', 'img', 'json']) {
+        final file = File(_path(dir, id, extension));
+        final type = await FileSystemEntity.type(file.path, followLinks: false);
+        if (type == FileSystemEntityType.notFound) continue;
+        final expected = missing.remove(extension);
+        if (type != FileSystemEntityType.file ||
+            expected == null ||
+            !listEquals(await file.readAsBytes(), expected)) {
+          return false;
+        }
+      }
+      if (missing.isEmpty) return true;
+      final staging = File(_path(dir, id, 'img.tmp'));
+      final restored = <File>[];
+      try {
+        for (final entry in missing.entries) {
+          await staging.writeAsBytes(entry.value, flush: true);
+          restored.add(await staging.rename(_path(dir, id, entry.key)));
+        }
+        return true;
+      } on FileSystemException {
+        for (final file in [staging, ...restored]) {
+          try {
+            if (await file.exists()) await file.delete();
+          } on FileSystemException {
+            // The failure is reported to the caller even if cleanup fails.
           }
         }
-        final file = File(_path(dir, id, part.extension));
-        if (await file.exists()) {
-          return listEquals(await file.readAsBytes(), part.bytes);
-        }
-        final staging = File(_path(dir, id, 'img.tmp'));
-        await staging.writeAsBytes(part.bytes, flush: true);
-        await staging.rename(file.path);
-        return true;
-      });
+        rethrow;
+      }
+    },
+  );
 
   Future<void> _remove(
     Directory dir,
@@ -611,7 +632,7 @@ class GalleryPreferences extends ChangeNotifier {
     }
     await _faceWrites[id];
     try {
-      final restored = await store._restorePart(id, backup);
+      final restored = await store._restoreFiles(id, backup);
       if (restored && !_disposed) {
         _faceRevisions[id] = (_faceRevisions[id] ?? 0) + 1;
         _faceReads.remove(id);
