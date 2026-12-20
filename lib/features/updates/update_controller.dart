@@ -372,6 +372,8 @@ class UpdateController extends OwnedNotifier {
     notifyListeners();
   }
 
+  static const _permissionCheckError = '暂时无法核对安装来源权限，请稍后重试';
+
   Future<void> _checkPermission() async {
     // The user may return twice, change the permission, or move on to a
     // different task before the platform answers the first request.
@@ -389,7 +391,7 @@ class UpdateController extends OwnedNotifier {
     } catch (_) {
       if (!current()) return;
       resumedPermission = false;
-      _set(stage, '暂时无法核对安装来源权限，请稍后重试');
+      _set(stage, _permissionCheckError);
     }
   }
 
@@ -440,7 +442,15 @@ class UpdateController extends OwnedNotifier {
         await _openInstaller(apk, interrupted);
         return;
       }
-      if (!await platform.canInstall()) {
+      final bool allowed;
+      try {
+        allowed = await platform.canInstall();
+      } catch (error) {
+        resumedPermission = false;
+        if (error is PlatformException && error.code == 'permission') rethrow;
+        throw const UpdateFailure(_permissionCheckError);
+      }
+      if (!allowed) {
         resumedPermission = false;
         _set(UpdateStage.permission);
         return;

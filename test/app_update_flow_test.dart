@@ -961,6 +961,35 @@ void main() {
     expect(calls, isNot(contains('submit')));
   });
 
+  test('继续备用安装时授权查询失败，撤下已授权提示并可重试', () async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    await controller.installFallback();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.resumedPermission, isTrue);
+    final query = permissionResponse = Completer<bool>();
+    final install = controller.installFallback();
+    await Future<void>.delayed(Duration.zero);
+    query.completeError(PlatformException(code: 'unavailable'));
+    await install;
+    expect(controller.stage, UpdateStage.fallback);
+    expect(controller.resumedPermission, isFalse);
+    expect(controller.message, contains('暂时无法核对'));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+    expect(cached, isTrue);
+    permissionResponse = null;
+    allowed = false;
+    await controller.installFallback();
+    expect(controller.stage, UpdateStage.permission);
+  });
+
   test('备用安装重新核对来源授权失败，不宣称仍已授权或自动提交', () async {
     cached = true;
     installerError = 'installer_unavailable';
