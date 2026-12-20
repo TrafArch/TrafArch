@@ -67,8 +67,16 @@ class StationFixtureBundle extends CachingAssetBundle {
   }
 }
 
+enum CuView { codes, labels }
+
 /// Only the schema exercised by the CU reader, with a made-up issuer and route.
-Uint8List cuFixture() => sqliteFixture((db) {
+Uint8List cuFixture({CuView? view}) => sqliteFixture((db) {
+  const labels = 'station_id,region_code,line_name,station_name';
+  final stationColumns = switch (view) {
+    CuView.labels => labels,
+    CuView.codes => '$labels,source_key,source_field',
+    null => '*',
+  };
   db.execute('''
     CREATE TABLE reference_package(key TEXT PRIMARY KEY, value TEXT);
     INSERT INTO reference_package VALUES
@@ -87,7 +95,7 @@ Uint8List cuFixture() => sqliteFixture((db) {
       source_region_name TEXT,raw_value_json TEXT,line_key TEXT,line_code TEXT,
       line_number TEXT,station_code TEXT,line_prefix_name TEXT,line_code_basis TEXT,
       line_name_matches_prefix INTEGER);
-    CREATE VIEW stations AS SELECT * FROM station_lookup;
+    CREATE VIEW stations AS SELECT $stationColumns FROM station_lookup;
     INSERT INTO regions VALUES (1,'2000','2000','测试城市','station_lookup',1);
     INSERT INTO station_lookup (region_code,match_key,match_mode,required_transaction_type,
       priority,station_id,transport_type,line_name,station_name,system_name,source_field,source_key,

@@ -459,11 +459,31 @@ class GalleryKnowledgeIndex {
           );
         }
 
+        // Some CU packages expose a compact station view. Use the validated
+        // lookup rows for missing fields, collapsing repeated lookup modes.
+        final columns = tu
+            ? const <String>{}
+            : db
+                  .select('PRAGMA table_info("stations")')
+                  .map((row) => row['name'] as String)
+                  .toSet();
+        final stations =
+            columns.containsAll([
+              'station_id',
+              'region_code',
+              'line_name',
+              'station_name',
+              'source_key',
+              'source_field',
+            ])
+            ? 'stations'
+            : '(SELECT DISTINCT station_id, region_code, line_name, station_name, '
+                  'source_key, source_field FROM station_lookup)';
         for (final row in db.select(
           tu
               ? 'SELECT * FROM all_records ORDER BY station_id'
               : 'SELECT region_code, line_name, station_name, source_key, '
-                    'source_field FROM stations ORDER BY station_id',
+                    'source_field FROM $stations ORDER BY station_id',
         )) {
           final city = tu
               ? regions[row['region_id']]
@@ -516,9 +536,21 @@ class GalleryKnowledgeIndex {
             'LEFT JOIN region_codes c ON c.region_code = r.region_code '
             'ORDER BY r.region_code, r.source_entry_index',
           );
+          final lineSource =
+              columns.containsAll([
+                'station_id',
+                'region_code',
+                'line_name',
+                'source_field',
+                'line_key',
+                'line_code',
+                'line_name_matches_prefix',
+              ])
+              ? 'stations'
+              : 'station_lookup';
           final stationLines = db.select(
             'SELECT region_code, line_name, line_key, line_code, source_field '
-            'FROM stations WHERE line_name_matches_prefix = 1 '
+            'FROM $lineSource WHERE line_name_matches_prefix = 1 '
             'GROUP BY region_code, line_name, line_key, line_code, source_field '
             'ORDER BY MIN(station_id)',
           );
@@ -535,7 +567,7 @@ class GalleryKnowledgeIndex {
           for (final row in db.select(
             'SELECT station.region_code, station.line_name, station.station_name, '
             'terminal.match_key AS source_key, station.source_field '
-            'FROM terminal_index AS terminal JOIN stations AS station '
+            'FROM terminal_index AS terminal JOIN $stations AS station '
             'ON station.station_id = terminal.station_id '
             'ORDER BY terminal.region_code, terminal.match_key',
           )) {

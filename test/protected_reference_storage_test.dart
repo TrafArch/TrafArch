@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/features/reference_data/visual_update_serv
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -156,6 +157,26 @@ void main() {
     await controller.initialize();
     expect(controller.knowledge, same(loaded));
   });
+
+  for (final view in CuView.values) {
+    test('CU 精简站点视图不挡住 TU 与 CU 的知识库检索 $view', () async {
+      final controller = ReferenceDataController(rootBundle);
+      addTearDown(controller.dispose);
+      await install(controller, 'TU', 1, stationScenario(intercityExample).tu);
+      await install(controller, 'CU', 3, cu);
+      await install(controller, 'CU', 4, cuFixture(view: view));
+      final active = controller.knowledge!.packagePaths;
+      expect(active.keys, unorderedEquals(['CU', 'TU']));
+      final index = await GalleryKnowledgeIndex.loadPaths(active);
+      final station = index.search('测试站')[GalleryKnowledgeKind.station]!.single;
+      expect(station.city.system, 'CU');
+      expect(station.station!.name, '测试站');
+      final tuStation = index
+          .search('终点站')[GalleryKnowledgeKind.station]!
+          .single;
+      expect(tuStation.city.system, 'TU');
+    });
+  }
 
   test('TU 缺少可选别名表时仍可浏览和搜索已安装的 CU 站点', () async {
     final controller = ReferenceDataController(rootBundle);
