@@ -110,6 +110,53 @@ void main() {
     }
   });
 
+  test('启动时支持目录暂不可读，离线检查时复用本地 TU 和 CU', () async {
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+    var blocked = true;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      return support.path;
+    });
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final fallback = controller.knowledge!;
+    expect(fallback.packagePaths, isEmpty);
+    await controller.initialize();
+    expect(controller.knowledge, same(fallback));
+
+    blocked = false;
+    final production = ReferenceUpdateCoordinator.production(controller);
+    addTearDown(production.dispose);
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: production.readCache,
+    );
+    addTearDown(offline.dispose);
+    final report = await offline.check();
+    final loaded = controller.knowledge!;
+    expect(loaded.packagePaths.keys, unorderedEquals(['TU', 'CU']));
+    for (final (index, protocol, version) in [(0, 'TU', 9), (1, 'CU', 7)]) {
+      expect(report[index].available, isTrue);
+      expect(
+        (await controller.cachedStationReference(protocol)).revision,
+        version,
+      );
+    }
+    final index = await GalleryKnowledgeIndex.loadPaths(loaded.packagePaths);
+    expect(index.search('测试站')[GalleryKnowledgeKind.station], hasLength(1));
+    await controller.initialize();
+    expect(controller.knowledge, same(loaded));
+  });
+
   test('TU 缺少可选别名表时仍可浏览和搜索已安装的 CU 站点', () async {
     final controller = ReferenceDataController(rootBundle);
     addTearDown(controller.dispose);
