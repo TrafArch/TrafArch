@@ -144,7 +144,7 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
-      if (recoveryReady) _discardRecoveryFile();
+      if (recoveryReady && !_unreadRecovery) _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
       _deferredCaptureId = null;
@@ -152,8 +152,8 @@ class AppDependencies extends OwnedNotifier {
       archive.clearSession();
     };
     scan.onTagDiscovered = (tag) {
-      if (!recoveryReady) {
-        _tagDiscoveredDuringStartup = true;
+      if (!recoveryReady || _unreadRecovery) {
+        if (!recoveryReady) _tagDiscoveredDuringStartup = true;
         _discardRecoveryFile();
       }
       recoveredCapture = null;
@@ -226,6 +226,7 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
+  bool _unreadRecovery = false;
   // A request owns navigation immediately; only discovering a new tag supersedes the capture.
   bool _startupNavigationClaimed = false;
   bool _tagDiscoveredDuringStartup = false;
@@ -253,6 +254,7 @@ class AppDependencies extends OwnedNotifier {
   }
 
   void _discardRecoveryFile() {
+    _unreadRecovery = false;
     unawaited(
       _withRecoveryStore(_memory.clearRecovery).catchError((Object _) {}),
     );
@@ -349,14 +351,42 @@ class AppDependencies extends OwnedNotifier {
     recoveryFilters.clear();
   }
 
-  Future<void> _restoreRecovery() async {
+  Future<T> _retryRecoveryIo<T>(Future<T> Function() operation) async {
     try {
-      final text = await _withRecoveryStore(() async {
-        final saved = await _memory.readRecovery();
-        if (saved != null && !disposed) await _memory.clearRecovery();
+      return await operation();
+    } on PlatformException catch (error) {
+      if (disposed || error.code != 'RECOVERY_IO_FAILED') rethrow;
+      return operation();
+    }
+  }
+
+  Future<void> _restoreRecovery() async {
+    final String? text;
+    try {
+      text = await _withRecoveryStore(() async {
+        final saved = await _retryRecoveryIo(_memory.readRecovery);
+        if (saved != null && !disposed) {
+          try {
+            await _retryRecoveryIo(_memory.clearRecovery);
+          } catch (_) {
+            // The bytes were read successfully. Cleanup cannot invalidate them.
+          }
+        }
         return saved;
       });
-      if (text == null || disposed) return;
+    } on MissingPluginException {
+      return;
+    } catch (_) {
+      // The file may still contain the only copy of a pending read. Never
+      // clear it or write an empty checkpoint over it on a storage failure.
+      if (!disposed && !_tagDiscoveredDuringStartup) {
+        _unreadRecovery = true;
+        recoveryNotice = '暂时无法读取上次现场，重新打开应用后可重试。';
+      }
+      return;
+    }
+    if (text == null || disposed) return;
+    try {
       final state = RecoveryState.decode(text);
       if (state.qrBytes case final bytes? when _qrContentRevision == 0) {
         qr.restoreQrBytes(bytes, state.qrCapturedAt);
@@ -376,12 +406,7 @@ class AppDependencies extends OwnedNotifier {
           : _startupNavigationClaimed
           ? null
           : '已恢复上次页面与读取结果。';
-    } on MissingPluginException {
-      // Non-Android hosts and unit tests have no native recovery store.
     } catch (_) {
-      try {
-        await _withRecoveryStore(_memory.clearRecovery);
-      } catch (_) {}
       if (!disposed && !_tagDiscoveredDuringStartup) {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
@@ -495,13 +520,15 @@ class AppDependencies extends OwnedNotifier {
         filters: Map.of(recoveryFilters),
       );
       await Future.wait([
-        _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
+        if (!_unreadRecovery)
+          _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
         flushDiagnostics(),
         settings.finishWrites(),
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
       ]).timeout(budget - elapsed.elapsed);
-      return !settings.hasUnsavedSettings &&
+      return !_unreadRecovery &&
+          !settings.hasUnsavedSettings &&
           _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
       return false;

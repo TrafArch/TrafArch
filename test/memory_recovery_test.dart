@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
@@ -29,9 +30,14 @@ import 'support/test_database.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  AppDependencies appFor(_Memory memory, {_Nfc? nfc, SettingsStore? settings}) {
+  AppDependencies appFor(
+    _Memory memory, {
+    _Nfc? nfc,
+    SettingsStore? settings,
+    AppDatabase? database,
+  }) {
     final app = AppDependencies(
-      database: testDatabase(),
+      database: database ?? testDatabase(),
       memoryPlatform: memory,
       channel: nfc ?? _Nfc(),
       bundle: MissingTestAssets(),
@@ -383,6 +389,85 @@ void main() {
     expect(nfc.scans, 0);
     expect(await result, isFalse);
     memory.blockWrite!.complete();
+  });
+
+  for (final read in [true, false]) {
+    test('恢复文件${read ? '读取' : '清理'}短暂失败不丢失已取得的待保存现场', () async {
+      final previous = _state();
+      final memory = _Memory()
+        ..text = previous.encode()
+        ..failedReads = read ? 1 : 0
+        ..failedClears = read ? 0 : 1;
+      final app = appFor(memory);
+      await app.init();
+      expect(app.recoveredCapture?.canSave, isTrue);
+      expect(app.recoveredCapture?.toJson(), previous.capture!.toJson());
+      expect(memory.text, isNull);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+    });
+  }
+
+  test('无法读取现场时保留原文件，下一次内存回收和等待取消都不能覆盖它', () async {
+    final previous = _state().encode();
+    final memory = _Memory()
+      ..text = previous
+      ..failedReads = 10;
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await app.init();
+    expect(app.recoveryReady, isTrue);
+    expect(app.recoveredCapture, isNull);
+    expect(memory.text, previous);
+    expect(await app.handleMemoryPressure(true), isFalse);
+    expect(memory.writes, 0);
+    final scan = app.scanOnce();
+    nfc.discovery.complete(null);
+    await scan;
+    expect(memory.text, previous);
+    expect(await app.handleMemoryPressure(true), isFalse);
+    final database = app.cardRepository.db;
+    app.dispose();
+    memory.failedReads = 0;
+    final reopened = appFor(memory, database: database);
+    await reopened.init();
+    expect(reopened.recoveredCapture?.canSave, isTrue);
+    expect(memory.text, isNull);
+  });
+
+  test('读到新的实体卡后允许替换无法恢复的旧现场', () async {
+    final memory = _Memory()
+      ..text = _state().encode()
+      ..failedReads = 10;
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await app.init();
+    final scan = app.scanOnce();
+    nfc.discovery.complete(
+      NfcScanResult(
+        uid: 'new-tag',
+        technologies: const [],
+        isoDepConnected: false,
+        timestamp: DateTime(2026),
+      ),
+    );
+    await scan;
+    expect(await app.handleMemoryPressure(true), isTrue);
+    expect(memory.writes, 1);
+    expect(memory.text, isNot(contains('captured-attempt')));
+  });
+
+  test('连续清理失败仍展示有效现场，明确放弃后可以清除旧文件', () async {
+    final previous = _state();
+    final memory = _Memory()
+      ..text = previous.encode()
+      ..failedClears = 2;
+    final app = appFor(memory);
+    await app.init();
+    expect(app.recoveredCapture?.toJson(), previous.capture?.toJson());
+    app.declineRecoveredCapture();
+    await Future<void>.delayed(Duration.zero);
+    expect(memory.text, isNull);
+    expect(app.recoveredCapture?.canSave, isFalse);
   });
 
   for (final invalid in ['corrupt', 'expired', 'version']) {
@@ -803,6 +888,8 @@ class _DelayedSettings extends MemorySettingsStore {
 class _Memory implements MemoryPlatform {
   String? text;
   int writes = 0;
+  int failedReads = 0;
+  int failedClears = 0;
   Completer<void>? blockRead;
   Completer<void>? blockWrite;
   @override
@@ -812,10 +899,20 @@ class _Memory implements MemoryPlatform {
   @override
   Future<String?> readRecovery() async {
     await blockRead?.future;
+    if (failedReads > 0) {
+      failedReads--;
+      throw PlatformException(code: 'RECOVERY_IO_FAILED');
+    }
     return text;
   }
   @override
-  Future<void> clearRecovery() async => text = null;
+  Future<void> clearRecovery() async {
+    if (failedClears > 0) {
+      failedClears--;
+      throw PlatformException(code: 'RECOVERY_IO_FAILED');
+    }
+    text = null;
+  }
   @override
   Future<void> writeRecovery(String content) async {
     writes++;

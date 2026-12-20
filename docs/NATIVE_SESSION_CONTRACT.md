@@ -33,6 +33,9 @@ the NFC close barrier. A successful memory reply means the continuation file and
 accepted persistence completed; it does not acknowledge physical NFC closure.
 Restored data never reconnects an old session. See `ARCHITECTURE.md` for the
 memory channel and private recovery-file lifecycle.
+If a cold start cannot read the existing checkpoint, waiting for a tag alone
+does not discard it. Until a new tag is discovered Dart preserves the unread
+file and cannot acknowledge a successful replacement checkpoint.
 
 Channel: **`transit_card_analyzer/nfc`**. All existing method names remain unchanged.
 
