@@ -1200,6 +1200,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('专家恢复信息与交通应用沿用已识别的解析器、AID、卡种和发行信息', (tester) async {
+    final app = appFor(_Memory());
+    app.recoveredCapture = RecoveryCapture(
+      readAt: DateTime(2026, 11, 24),
+      summary: const {
+        'cardName': '恢复应用身份',
+        'cardNumber': '99991',
+        'decoded': {
+          'parserId': CardParserIds.tunion,
+          'parserName': '捕获的解析器',
+          'selectedAidHex': 'A00001234567',
+          'info': {
+            'cardKind': '测试卡种',
+            'applicationSerial': '000012340000',
+            'issuerId': '12345678',
+            'appTypeId': 'A1',
+            'appVersion': '02',
+            'effectiveDate': '2026-12-01T00:00:00.000',
+            'expireDate': '2027-02-30T00:00:00.000',
+          },
+        },
+      },
+      frames: const [],
+    );
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-expert')));
+    await tester.pumpAndSettle();
+    expect(find.text('捕获的解析器'), findsOneWidget);
+    expect(find.text('A00001234567'), findsOneWidget);
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('测试卡种'), findsWidgets);
+    expect(find.text('12340000'), findsOneWidget);
+    expect(find.text('12345678'), findsOneWidget);
+    expect(find.text('A1'), findsOneWidget);
+    expect(find.text('02'), findsOneWidget);
+    expect(find.text('2026-12-01'), findsOneWidget);
+    expect(find.text('2027-03-02'), findsNothing);
+    expect(app.parsedCard, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('legacy recovery retains captured bytes without a JSON viewer', (
     tester,
   ) async {

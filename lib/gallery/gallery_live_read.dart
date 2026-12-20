@@ -169,13 +169,41 @@ class _GalleryLiveRead extends ChangeNotifier
     await app.cardRepository.setSuicaManualNumber(target.id, value);
   }
 
-  Map? get recoveredCountWallet =>
+  Map? get recoveredDecoded =>
       switch (app.recoveredCapture?.summary['decoded']) {
-        {'parserId': CardParserIds.localCard, 'localCard': final Map wallet}
-            when wallet['countWallet'] == true =>
-          wallet,
+        final Map fields => fields,
         _ => null,
       };
+
+  TUnionCardInfo? get recoveredApplicationInfo {
+    final summary = app.recoveredCapture?.summary;
+    if (summary == null) return null;
+    final info = recoveredDecoded?['info'];
+    String? field(String key) => info is Map ? tuReaderText(info[key]) : null;
+    return TUnionCardInfo(
+      issuerId: field('issuerId'),
+      appTypeId: field('appTypeId'),
+      appVersion: field('appVersion'),
+      applicationSerial:
+          field('applicationSerial') ??
+          tuReaderText(summary['applicationSerialRaw']),
+      effectiveDate: parseCardExpiryDate(field('effectiveDate')),
+      expireDate: parseCardExpiryDate(field('expireDate')),
+      issuerFci: field('issuerFci'),
+      countryCode: field('countryCode'),
+      provinceCode: field('provinceCode'),
+      cityCode: field('cityCode'),
+      interopCardType: field('interopCardType'),
+      cardKind: field('cardKind') ?? tuReaderText(summary['cardKindRaw']),
+    );
+  }
+
+  Map? get recoveredCountWallet => switch (recoveredDecoded) {
+    {'parserId': CardParserIds.localCard, 'localCard': final Map wallet}
+        when wallet['countWallet'] == true =>
+      wallet,
+    _ => null,
+  };
 
   Object? get currentFelicaSystems {
     if (app.recoveredCapture case final capture?) {
@@ -3389,15 +3417,31 @@ extension _GalleryLivePages on _GalleryViewState {
     final local = app.localReadResult;
     final identified = app.lastIdentified;
     if (tab == ExpertReadTab.information) {
+      final capture = app.recoveredCapture;
+      final decoded = live.recoveredDecoded;
+      final parser =
+          parsed?.parserName ??
+          felica?.displayName ??
+          tuReaderText(decoded?['parserName']) ??
+          tuReaderText(capture?.summary['parserName']) ??
+          tuReaderText(decoded?['displayName']);
+      final aid =
+          parsed?.selectedAidHex ??
+          tuReaderText(decoded?['selectedAidHex']) ??
+          tuReaderText(capture?.summary['selectedAid']);
+      final source =
+          identified?.identity.identificationSource ??
+          capture?.pending?.identity.identificationSource ??
+          tuReaderText(capture?.summary['identificationState']);
       return [
         {
           'title': '卡片识别',
           'open': true,
           'rows': <List<String>>[
             ['卡片名称', c.current.name],
-            ['解析器', parsed?.parserName ?? felica?.displayName ?? '未知'],
-            ['选中 AID', parsed?.selectedAidHex ?? '未提供'],
-            ['识别状态', identified?.identity.identificationSource ?? '未提供'],
+            ['解析器', parser ?? '未知'],
+            ['选中 AID', aid ?? '未提供'],
+            ['识别状态', source ?? '未提供'],
             if (c.current.applicationNumbers.isEmpty)
               ['卡号', identified?.cardNumber ?? c.current.pan]
             else
@@ -3497,7 +3541,11 @@ extension _GalleryLivePages on _GalleryViewState {
         ? app.currentOctopusResult?.purseValue
         : capturedOctopusPurse(live.currentHistory?.latestCapture?.snapshot);
     final parsed = app.parsedCard;
-    final info = parsed?.info;
+    final info = parsed?.info ?? live.recoveredApplicationInfo;
+    final parserId =
+        parsed?.parserId ??
+        tuReaderText(live.recoveredDecoded?['parserId']) ??
+        tuReaderText(app.recoveredCapture?.summary['parserId']);
     final analysis = app.analysis;
     final wallet = analysis?.wallet;
     final trips = analysis?.trips ?? const <TransitTrip>[];
@@ -3545,7 +3593,7 @@ extension _GalleryLivePages on _GalleryViewState {
               !app.balanceDisplay.isCityUnionBalance &&
               balance.observedBalanceText != null)
             [balance.observationLabel, balance.observedBalanceText!],
-          if (CardParserIds.isTUnionFamily(parsed?.parserId)) ...[
+          if (CardParserIds.isTUnionFamily(parserId)) ...[
             ['逻辑卡号', expertValue(info?.displayCardNumber)],
             ['应用类型标识', expertValue(info?.appTypeId)],
             ['应用版本', expertValue(info?.appVersion)],
