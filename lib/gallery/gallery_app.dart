@@ -72,6 +72,8 @@ import '../features/trips/journey_transport_icon.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/journey_presentation.dart';
 import '../features/trips/local_card_trip_presenter.dart';
+import '../features/trips/suica_trip_presenter.dart'
+    show suicaHistorySourceLabel;
 import '../features/trips/trip_filters.dart';
 import '../features/trips/trip_entry_presenter.dart';
 import '../features/trips/trip_card_presentation.dart';

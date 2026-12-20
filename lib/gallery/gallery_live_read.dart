@@ -2622,7 +2622,7 @@ List<GalleryRecord> _galleryRecords(
       },
     });
   }
-  _appendImportedRecords(records, history);
+  _appendImportedRecords(records, suicaRecords, history);
   final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
   String sortKey(GalleryRecord record) {
     final time = clockTime.stringMatch(record['time'] as String? ?? '');
@@ -2701,6 +2701,7 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
 
 void _appendImportedRecords(
   List<GalleryRecord> records,
+  List<GalleryRecord> suicaRecords,
   ArchiveHistoryResult history,
 ) {
   final matches = pairTuReaderWalletRows([
@@ -2714,7 +2715,12 @@ void _appendImportedRecords(
     if (tuReaderOriginals(imported).isEmpty) {
       if (history.card?.cardType == CardTypes.importedJson &&
           !imported.containsKey('tu_reader_originals')) {
-        records.add(_fieldJsonGalleryRecord(imported));
+        // The field exporter preserves the observed order within each day.
+        // A shopping timestamp cannot outrank a later day-only 090F block.
+        final target = imported['source'] == suicaHistorySourceLabel
+            ? suicaRecords
+            : records;
+        target.add(_fieldJsonGalleryRecord(imported));
       }
       continue;
     }

@@ -10,6 +10,8 @@ import 'trip_filters.dart';
 
 enum SuicaTripSource { history }
 
+const suicaHistorySourceLabel = 'Suica 090F 历史';
+
 /// A captured Suica display. Restoration uses these frozen words and endpoints,
 /// without interpreting raw bytes or looking up a newer station database.
 class SuicaTripPresentation {
@@ -193,7 +195,7 @@ SuicaTripPresentation _presentSuicaTrip(
       ? '${entryStation.station} → ${exitStation.station}'
       : null;
   final info = TripEntryInfo(
-    sourceLabel: 'Suica 090F 历史',
+    sourceLabel: suicaHistorySourceLabel,
     title: isRecharge ? '充值' : '$kindLabel · $processLabel',
     timeText: timeText,
     amountText: amount,

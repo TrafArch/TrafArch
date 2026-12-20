@@ -2550,6 +2550,32 @@ void main() {
     expect(records.last['isoDate'], record['isoDate']);
     expect(find.text('充值'), findsOneWidget);
     expect(find.text('00:00'), findsNothing);
+    final app = fixture.app;
+    Future<String> roundTrip() async {
+      await app.archiveTransfer.export(options: ArchiveExportOptions());
+      final preview = (await app.archiveTransfer.pickImport())!;
+      await app.archiveTransfer.confirmImport(preview);
+      final cards = await app.cardRepository.getAllCards();
+      return cards.singleWhere((c) => c.cardType == CardTypes.importedJson).id;
+    }
+
+    String? importedId;
+    unawaited(roundTrip().then((id) => importedId = id));
+    await pumpUntilGalleryReady(
+      tester,
+      () => importedId != null,
+      '已保存的 Suica 应支持默认字段导出及导回',
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$importedId')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final imported = live.ledger(live.selectedCard);
+    expect(imported, hasLength(2));
+    expect(imported.first['kind'], 'recharge');
+    expect(imported.first['isoDate'], record['isoDate']);
+    expect(imported.last['time'], '09:15');
     await _unmount(tester);
   });
 

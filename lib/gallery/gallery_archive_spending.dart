@@ -9,6 +9,8 @@ import '../features/archive/presentation/shanghai_archive_mirrored_records.dart'
 import '../features/reference_data/data/city_union_lookup_rules.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
+import '../features/trips/suica_trip_presenter.dart'
+    show suicaHistorySourceLabel;
 import '../features/trips/trip_filters.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
 import 'gallery_data.dart';
@@ -363,7 +365,7 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
           .hasMatch(source);
-  if (source == 'Suica 090F 历史' ||
+  if (source == suicaHistorySourceLabel ||
       source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
       (source is String &&
           (source.startsWith('TU ') || source.startsWith('CU ')) &&
