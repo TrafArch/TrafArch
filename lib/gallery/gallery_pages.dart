@@ -1671,6 +1671,7 @@ extension _GalleryPages on _GalleryViewState {
                     exportArchiveJson(
                       context,
                       live.app,
+                      navigationRevision: widget.navigationRevision,
                       onNotice: _archiveNotice,
                     ),
                   );

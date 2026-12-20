@@ -261,12 +261,14 @@ class ArchiveTransferController extends OwnedNotifier {
   Future<String?> export({
     required ArchiveExportOptions options,
     Set<String>? cardIds,
+    bool Function()? canPresent,
   }) => _run(() async {
     if (cardIds != null && cardIds.isEmpty) {
       throw const FormatException('请至少选择一张卡片');
     }
     final payloads = await repository.exportDocumentPayloads(cardIds: cardIds);
     _ensureAlive();
+    if (canPresent?.call() == false) return null;
     if (payloads.isEmpty) throw const FormatException('暂无卡片记录可导出');
     final now = DateTime.now().toUtc();
     final input = (payloads: payloads, options: options, time: now);
@@ -280,6 +282,7 @@ class ArchiveTransferController extends OwnedNotifier {
         ? 'trafarch_backup'
         : 'trafarch_records';
     _ensureAlive();
+    if (canPresent?.call() == false) return null;
     final stamp = now.toIso8601String().replaceAll(RegExp(r'[^0-9]'), '');
     return documents.saveJson('${prefix}_$stamp.json', content);
   });

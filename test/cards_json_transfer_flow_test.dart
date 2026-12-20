@@ -151,6 +151,75 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('备份准备期间离开设置又返回不再弹旧保存窗口，新导出仍可用', (tester) async {
+    final documents = _Documents()..next = _file();
+    final app = appFor(documents);
+    await tester.runAsync(
+      () async => app.archiveTransfer.confirmImport(
+        (await app.archiveTransfer.pickImport())!,
+      ),
+    );
+    await mount(tester, app);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    Future<void> startExport({bool scrollBack = false}) async {
+      final export = find.text('导出卡片记录');
+      await tester.scrollUntilVisible(
+        export,
+        scrollBack ? -150 : 150,
+        scrollable: galleryVerticalScroll(),
+      );
+      await tester.ensureVisible(export);
+      await tester.pumpAndSettle();
+      await tester.tap(export);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完整备份'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选择保存位置'));
+      await tester.pumpAndSettle();
+    }
+
+    // Hold the archive read behind a transaction until navigation completes.
+    final gate = Completer<void>();
+    final lock = app.cardRepository.db.transaction(() => gate.future);
+    try {
+      await startExport();
+      expect(app.archiveTransfer.busy, isTrue);
+      final feedback = find.text('问题反馈');
+      await tester.scrollUntilVisible(
+        feedback,
+        200,
+        scrollable: galleryVerticalScroll(),
+      );
+      await tester.ensureVisible(feedback);
+      await tester.pumpAndSettle();
+      await tester.tap(feedback);
+      await tester.pumpAndSettle();
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+    } finally {
+      gate.complete();
+      await tester.pump();
+      await lock;
+    }
+    await pumpUntilGalleryReady(
+      tester,
+      () => !app.archiveTransfer.busy,
+      '离开后应释放导出操作',
+    );
+    expect(documents.saved, isNull);
+    expect(find.textContaining('已保存：'), findsNothing);
+    await startExport(scrollBack: true);
+    await pumpUntilGalleryReady(
+      tester,
+      () => documents.saved != null,
+      '用户重新选择保存位置后可以保存',
+    );
+    expect(documents.saved, contains('trafarch.archive'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('单卡菜单导出限制卡片范围并遵守字段选择', (tester) async {
     final documents = _Documents()..next = _file(twoCards: true);
     final app = appFor(documents);

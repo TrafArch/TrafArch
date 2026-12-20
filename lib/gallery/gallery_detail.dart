@@ -309,6 +309,7 @@ extension _GalleryDetail on _GalleryViewState {
                         context,
                         live.app,
                         card: saved,
+                        navigationRevision: widget.navigationRevision,
                         onNotice: (message, failed) => _toast(
                           message,
                           type: failed
