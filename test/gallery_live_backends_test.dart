@@ -98,6 +98,45 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final failClose in [false, true]) {
+    testWidgets('等待 NFC 关闭时切页再回首页，放弃旧扫码请求 failClose=$failClose', (
+      tester,
+    ) async {
+      final native = _Nfc()..failClose = failClose;
+      final app = _App(channel: native);
+      await _show(tester, app);
+      await tester.tap(find.text('开始读取'));
+      await tester.pump();
+      final closing = native.close = Completer<void>();
+      await tester.tap(find.byTooltip('扫码'));
+      await tester.pump();
+      expect(native.closes, 1);
+      if (failClose) {
+        await tester.tap(find.byKey(const ValueKey('nav-cards')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('nav-home')));
+      } else {
+        await tester.tap(find.byTooltip('设置'));
+        await tester.pumpAndSettle();
+        expect(app.recoveryRoute, '/settings');
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('扫码'), findsOneWidget);
+      closing.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('乘车码解析'), findsNothing);
+      expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsNothing);
+      expect(app.recoveryRoute, isNull);
+      native.failClose = false;
+      await tester.tap(find.byTooltip('扫码'));
+      await tester.pumpAndSettle();
+      expect(find.text('乘车码解析'), findsOneWidget);
+      native.discovery.complete(null);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('2.x blocks QR on NFC failure and keeps one local picker owner', (
     tester,
   ) async {

@@ -1655,6 +1655,16 @@ class _GalleryLiveRead extends ChangeNotifier
 
   Future<bool> openQr() async {
     if (_disposed || openingQr || app.qrAcquiring) return true;
+    // The main route is shared by all tabs. A trip away and back to home
+    // while NFC closes must not resurrect the old navigation request.
+    var leftHome = false;
+    void checkHome() {
+      if (navigation.page != GalleryPage.home || navigation.overlay != null) {
+        leftHome = true;
+      }
+    }
+
+    navigation.addListener(checkHome);
     openingQr = true;
     notifyListeners();
     try {
@@ -1663,11 +1673,12 @@ class _GalleryLiveRead extends ChangeNotifier
       } else {
         await cancel();
       }
-      if (_disposed || navigation.page != GalleryPage.home) return true;
+      if (_disposed || leftHome || !_hostVisible) return true;
       if (app.nfcReleaseFailed) return false;
       navigation.navigate(GalleryPage.qr);
       return true;
     } finally {
+      navigation.removeListener(checkHome);
       openingQr = false;
       if (!_disposed) notifyListeners();
       _scheduleListening();
