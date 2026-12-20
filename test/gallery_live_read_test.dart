@@ -4972,6 +4972,57 @@ void main() {
     },
   );
 
+  testWidgets('同一卡导入较新完整备份后卡包采用更新的余额和日期，首页保留本次读卡', (tester) async {
+    final document = await tester.runAsync(() async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final source = _Fixture(_CardKind.tu, database: db);
+      source.native
+        ..readAt = _readAt.add(const Duration(days: 1))
+        ..balanceFen = 8000;
+      try {
+        await source.app.init();
+        await source.app.setAutoSaveEnabled(true);
+        await source.app.scanOnceForGallery();
+        await source.app.archiveTransfer.export(
+          options: ArchiveExportOptions(mode: ArchiveExportMode.fullBackup),
+        );
+        return source.documents.file!;
+      } finally {
+        source.app.dispose();
+        await db.close();
+      }
+    });
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取', saveNew: true);
+    final app = fixture.app;
+    final controller = _liveAdapter(tester).controller;
+    final original = controller.current;
+    expect(original.rawBalance, contains('100.00'));
+    fixture.documents.file = document;
+    await tester.runAsync(() async {
+      final preview = (await app.archiveTransfer.pickImport())!;
+      await app.archiveTransfer.confirmImport(preview);
+    });
+    final card = (await tester.runAsync(app.cardRepository.getAllCards))!
+        .single;
+    expect(card.balanceFen, 8000);
+    await pumpUntilGalleryReady(
+      tester,
+      () => !identical(original, controller.current),
+      '同卡备份应刷新已加载的档案',
+    );
+    await _navigate(tester, 'cards');
+    expect(controller.savedCards.single.rawBalance, contains('80.00'));
+    expect(controller.savedCards.single.when, '2026-11-22 10:42');
+    await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
+    await _settleIo(tester);
+    expect(controller.selectedCard.rawBalance, contains('80.00'));
+    expect(controller.selectedCard.when, '2026-11-22 10:42');
+    expect(controller.current.rawBalance, original.rawBalance);
+    expect(controller.current.when, original.when);
+    await _unmount(tester);
+  });
+
   testWidgets('默认字段 JSON 导出再导入后保留扣次和充次的显示', (tester) async {
     final reader = _SuzhouHomeReader()
       ..withCika = true

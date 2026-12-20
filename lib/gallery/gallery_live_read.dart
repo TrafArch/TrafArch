@@ -829,9 +829,12 @@ class _GalleryLiveRead extends ChangeNotifier
       // A failed read keeps its last summary on Home, but the matching
       // wallet row and its ledger must keep following the archive streams.
       final retained = !fresh && live != null;
-      navigation.retainedSummary = retained ? currentCard : null;
+      final newer = fresh ? live.newerArchiveCard : null;
+      navigation.retainedSummary = retained || newer != null
+          ? currentCard
+          : null;
       final cards = <GalleryCard>[
-        if (!retained) currentCard,
+        if (!retained) newer ?? currentCard,
         for (final card in saved)
           if (retained || card.id != currentCard.id)
             _detail[card.id]?.card ?? _archiveById[card.id]?.card ?? card,
@@ -1176,6 +1179,9 @@ class _GalleryLiveRead extends ChangeNotifier
       history: history,
       records: records,
       applications: app.applications,
+      newerArchiveCard: sameSavedRead
+          ? saved.newerHeader(summary.readAt)
+          : null,
       relatedArchiveId: imported?.saved.lastReadAt == null
           ? imported?.saved.id
           : null,
@@ -1413,6 +1419,7 @@ class _GalleryLiveRead extends ChangeNotifier
       history: history,
       records: records,
       applications: evidence,
+      newerArchiveCard: sameSavedRead ? saved.newerHeader(readAt) : null,
       relatedArchiveId: imported?.saved.lastReadAt == null
           ? imported?.saved.id
           : null,
@@ -1898,10 +1905,12 @@ class _LiveReadCard {
     required this.history,
     required this.records,
     required this.applications,
+    this.newerArchiveCard,
     this.relatedArchiveId,
   });
 
   final GalleryCard card;
+  final GalleryCard? newerArchiveCard;
   final String? fingerprint;
   final String? relatedArchiveId;
   final ArchiveHistoryResult? history;
@@ -2281,6 +2290,15 @@ class _LiveArchiveCard {
     tuReaderArchiveId: sourceArchiveId,
     importedFingerprints: importedFingerprints,
   );
+
+  // A newer imported or retained capture may share this scan's saved ID.
+  // Keep the latest archive header in the wallet and this scan on Home.
+  GalleryCard? newerHeader(DateTime readAt) {
+    final latest = saved.lastReadAt;
+    return latest != null && latest > readAt.millisecondsSinceEpoch
+        ? card
+        : null;
+  }
 
   Object? get _manualNumberJson => history.cardExtensions['suicaManualNumber'];
 
