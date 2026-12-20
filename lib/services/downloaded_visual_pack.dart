@@ -24,16 +24,8 @@ Future<VisualPackIdentity> activeDownloadedVisualIdentity() =>
 Future<int> activeDownloadedVisualRevision() async =>
     (await activeDownloadedVisualIdentity()).revision;
 Future<({int revision, String? sha256, bool available})>
-cachedDownloadedVisualRevision() async {
-  final identity = await _store.identity();
-  return (
-    revision: identity.revision,
-    sha256: identity.sha256,
-    available:
-        identity.revision > 0 &&
-        (await _store.load())?.revision == identity.revision,
-  );
-}
+cachedDownloadedVisualRevision({bool verifyFile = true}) =>
+    _store.cachedRevision(verifyFile: verifyFile);
 
 /// Call only after authenticating the manifest and checking the download.
 Future<void> installDownloadedVisualPack({
@@ -57,6 +49,21 @@ class DownloadedVisualPackStore {
   ValueListenable<int> get changes => _changes;
 
   Future<VisualPackIdentity> identity() async => _identity(await _directory());
+
+  Future<({int revision, String? sha256, bool available})> cachedRevision({
+    bool verifyFile = true,
+  }) async {
+    final directory = await _directory();
+    final identity = _identity(directory);
+    final digest = identity.sha256;
+    // A usable in-memory copy does not guarantee the next launch can load it.
+    // Keep the accepted identity even when the file needs same-revision repair.
+    final available =
+        digest != null &&
+        (await load())?.revision == identity.revision &&
+        (!verifyFile || await _verifyCachedFile(directory, digest));
+    return (revision: identity.revision, sha256: digest, available: available);
+  }
 
   Future<DownloadedVisualPack?> load() => _snapshot ??= _load();
 
@@ -130,14 +137,25 @@ VisualPackIdentity _identity(Directory dir) {
 
 String _hash(Uint8List bytes) => crypto.sha256.convert(bytes).toString();
 
+bool _matchesDigest(File file, String digest) =>
+    file.lengthSync() <= _maxSqliteBytes &&
+    _hash(file.readAsBytesSync()) == digest;
+
+Future<bool> _verifyCachedFile(Directory dir, String digest) => Isolate.run(() {
+  try {
+    return _matchesDigest(_packFile(dir, digest), digest);
+  } on FileSystemException {
+    return false;
+  }
+});
+
 DownloadedVisualPack? _readActive(String path) {
   final dir = Directory(path);
   final identity = _identity(dir);
   final digest = identity.sha256;
   if (digest == null) return null;
   final file = _packFile(dir, digest);
-  if (file.lengthSync() > _maxSqliteBytes ||
-      _hash(file.readAsBytesSync()) != digest) {
+  if (!_matchesDigest(file, digest)) {
     throw const FormatException('Active visual pack digest mismatch');
   }
   return _readPack(file, identity.revision);

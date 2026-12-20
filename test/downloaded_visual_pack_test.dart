@@ -130,7 +130,11 @@ void main() {
               },
             ),
             trustedSpkiBase64: [base64Encode(spki)],
-            readCachedRevision: isBus ? busStore.cachedRevision : null,
+            readCachedRevision: isBus
+                ? busStore.cachedRevision
+                : station == null
+                ? activeStore.cachedRevision
+                : null,
             readActiveRevision: isBus
                 ? busStore.identity
                 : station == null
@@ -209,6 +213,17 @@ void main() {
     ]);
     stationInstalls.clear();
 
+    // The second launch has a hot snapshot. Removing only the visual file
+    // must trigger a signed, same-revision repair without fetching other data.
+    final payload = File.fromUri(cache.uri.resolve('${_hash(sqlite)}.sqlite'));
+    await payload.delete();
+    blobs.clear();
+    final repair = startup();
+    expect((await repair.check())[2].message, '视觉库：已更新');
+    repair.dispose();
+    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(_hash(await payload.readAsBytes()), _hash(sqlite));
+
     // Old station data can be used with the new visual data. A later round
     // advances TU even though the CU and visual downloads fail validation.
     expect(references.knowledge!.packageHashes['TU'], _hash(tu));
@@ -283,6 +298,46 @@ void main() {
       revision: 1,
       sha256: _hash(cu),
     ));
+  });
+
+  test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final bytes = visualFixture(work);
+    final digest = _hash(bytes);
+    Future<void> activate() => installDownloadedVisualPack(
+      revision: 12,
+      sha256: digest,
+      sqliteBytes: bytes,
+    );
+    await activate();
+    final original = (await loadDownloadedVisualPack())!;
+    expect((await cachedDownloadedVisualRevision()).available, isTrue);
+    final file = File.fromUri(
+      work.uri.resolve('visual-packs-v1/$digest.sqlite'),
+    );
+    await file.writeAsBytes(Uint8List(bytes.length));
+    expect(await cachedDownloadedVisualRevision(), (
+      revision: 12,
+      sha256: digest,
+      available: false,
+    ));
+    expect(await loadDownloadedVisualPack(), same(original));
+    final data = ReferenceDataController(rootBundle);
+    addTearDown(data.dispose);
+    final update = ReferenceUpdateCoordinator.production(data);
+    addTearDown(update.dispose);
+    final usable = await update.readCache!(ReferenceUpdateStream.visuals);
+    expect(usable.available, isTrue);
+    await file.delete();
+    expect((await cachedDownloadedVisualRevision()).available, isFalse);
+    expect((await loadDownloadedVisualPack())!.systemSvg('下载城市'), isNotNull);
+    await activate();
+    expect((await cachedDownloadedVisualRevision()).available, isTrue);
+    expect(_hash(await file.readAsBytes()), digest);
   });
 
   test(

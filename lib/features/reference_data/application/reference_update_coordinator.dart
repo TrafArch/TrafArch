@@ -67,7 +67,9 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
       ).updateWithDetails();
     },
     prepare: data.initialize,
-    readCache: (stream) => _readProductionCache(data, stream),
+    readCache: (stream) => stream == ReferenceUpdateStream.visuals
+        ? cachedDownloadedVisualRevision(verifyFile: false)
+        : _readProductionCache(data, stream),
   );
 
   static (ReadVisualRevision, ActivateVisualRevision) _stationStorage(
