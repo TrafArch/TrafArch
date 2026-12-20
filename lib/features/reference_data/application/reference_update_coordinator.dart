@@ -111,6 +111,8 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
   final Future<CachedReferenceRevision> Function(ReferenceUpdateStream)?
   readCache;
   Future<List<ReferenceUpdateEntry>>? _pending;
+  Future<List<ReferenceUpdateEntry>>? _manualRound;
+  List<ReferenceUpdateEntry>? _unseenManualReport;
   List<ReferenceUpdateEntry>? _automaticReport;
   final Set<Object> _manualPresenters = {};
   bool _startupRequested = false;
@@ -122,6 +124,7 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
 
   void acknowledgeAutomaticReport(List<ReferenceUpdateEntry> report) {
     if (!identical(_automaticReport, report)) return;
+    if (identical(_unseenManualReport, report)) _unseenManualReport = null;
     _automaticReport = null;
     notifyListeners();
   }
@@ -137,6 +140,9 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
     List<ReferenceUpdateEntry>? displayed,
   }) {
     if (!_manualPresenters.remove(owner)) return;
+    if (displayed != null && identical(_unseenManualReport, displayed)) {
+      _unseenManualReport = null;
+    }
     if (displayed != null && identical(_automaticReport, displayed)) {
       _automaticReport = null;
     }
@@ -154,10 +160,23 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
 
   Future<List<ReferenceUpdateEntry>>? _automaticRound;
 
+  /// Reattach a settings route without launching a second round or treating
+  /// an automatic-only check as a manual request.
+  Future<List<ReferenceUpdateEntry>>? get pendingManualCheck {
+    final report = _unseenManualReport;
+    return _manualRound ?? (report == null ? null : Future.value(report));
+  }
+
+  Future<List<ReferenceUpdateEntry>> checkManually() => _manualRound = check();
+
   Future<List<ReferenceUpdateEntry>> check() {
     if (disposed) return Future.value(const []);
+    if (_pending == null) _unseenManualReport = null;
     return _pending ??= Future.microtask(_run)
         .then((report) {
+          if (!disposed && identical(_manualRound, _pending)) {
+            _unseenManualReport = report;
+          }
           if (identical(_automaticRound, _pending)) {
             _automaticRound = null;
             if (!disposed &&
@@ -189,6 +208,7 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
           return report;
         })
         .whenComplete(() {
+          _manualRound = null;
           _automaticRound = null;
           _pending = null;
           _current = null;
