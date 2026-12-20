@@ -128,8 +128,11 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 
   void _onDetect(BarcodeCapture capture) {
+    // A frame queued before the lifecycle change can arrive while the native
+    // camera is stopping. It must not dismiss the page or replace the last QR.
+    if (!mounted || _handled || !_cameraWanted) return;
     final payload = qrPayloadOfBarcodes(capture.barcodes);
-    if (!_handled && payload != null && payload.isNotEmpty) {
+    if (payload != null && payload.isNotEmpty) {
       unawaited(_finish(payload));
     }
   }

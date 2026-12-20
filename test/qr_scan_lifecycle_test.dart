@@ -105,6 +105,36 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('扫码失去焦点后忽略迟到的识别结果，恢复后可读取新码', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final result = navigator.push<List<int>>(
+      MaterialPageRoute(builder: (_) => const QrScanPage()),
+    );
+    await tester.pumpAndSettle();
+    void detect(String value) {
+      final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+      scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+    }
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    detect('late');
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsOneWidget);
+    expect(camera.starts, 2);
+    detect('fresh');
+    await tester.pumpAndSettle();
+    expect(await result, 'fresh'.codeUnits);
+    expect(camera.stops, 2);
+  });
+
   testWidgets('扫码前后台快速切换和权限启动中暂停均恢复相机', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera();
