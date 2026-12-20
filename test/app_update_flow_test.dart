@@ -55,6 +55,8 @@ void main() {
   Completer<String>? installer;
   String? installerError;
   String? verificationError;
+  String? cacheError;
+  bool verifiedUniversal = false;
   late String outcome;
   bool settingsUnavailable = false;
   setUp(() {
@@ -63,6 +65,8 @@ void main() {
     installer = null;
     installerError = null;
     verificationError = null;
+    cacheError = null;
+    verifiedUniversal = false;
     outcome = 'cancelled';
     settingsUnavailable = false;
     installed = 2337;
@@ -93,6 +97,14 @@ void main() {
             'abis': abis,
           };
         case 'cached':
+          if (verifiedUniversal &&
+              (call.arguments as Map)['abi'] == 'universal') {
+            return true;
+          }
+          if (cacheError case final code?) {
+            cached = false;
+            throw PlatformException(code: code);
+          }
           return cached;
         case 'prepare':
           return 'private/path.apk';
@@ -789,6 +801,54 @@ void main() {
     await controller.refreshInstall();
     expect(controller.message, '应用已更新');
     expect(calls, isNot(contains('submit')));
+  });
+
+  for (final code in ['storage', 'invalid']) {
+    test('同版安装包复核出错后不再报告已就绪，可重新下载 $code', () async {
+      cached = true;
+      await controller.check();
+      expect(controller.stage, UpdateStage.ready);
+      final build = controller.target!.build;
+      cacheError = code;
+      expect(await controller.check(), UpdateCheck.task);
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.received, 0);
+      expect(controller.target?.build, build);
+      expect(controller.resumedPermission, isFalse);
+      controller.setDialogVisible(true);
+      await controller.install();
+      expect(calls, isNot(contains('prepareInstaller')));
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stage, UpdateStage.downloading);
+      controller.cancelDownload();
+      await pending;
+    });
+  }
+
+  test('复核失败后仍可使用本次独立校验通过的通用包', () async {
+    cached = true;
+    await controller.check();
+    expect(controller.target!.abi, 'arm64-v8a');
+    cacheError = 'invalid';
+    verifiedUniversal = true;
+    await controller.check();
+    expect(controller.stage, UpdateStage.ready);
+    expect(controller.target!.abi, 'universal');
+    expect(controller.received, controller.target!.bytes);
+    expect(calls, isNot(contains('prepare')));
+  });
+
+  test('仅清单请求失败时保留原来已核验的安装包', () async {
+    cached = true;
+    await controller.check();
+    final original = controller.target!;
+    body = Uint8List.fromList(utf8.encode('{}'));
+    await expectLater(controller.check(), throwsFormatException);
+    expect(controller.stage, UpdateStage.ready);
+    expect(controller.received, original.bytes);
+    expect(controller.target, original);
+    expect(cached, isTrue);
   });
 
   test('有更新版本时保留已经下载的目标，删除旧包后展示新目标', () async {

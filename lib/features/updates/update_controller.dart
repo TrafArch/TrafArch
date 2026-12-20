@@ -78,6 +78,10 @@ class UpdateController extends OwnedNotifier {
   bool get working => _installing || _cancelled;
   bool get transferring =>
       stage == UpdateStage.downloading || stage == UpdateStage.verifying;
+  bool get _hasVerifiedPackage =>
+      stage == UpdateStage.ready ||
+      stage == UpdateStage.fallback ||
+      stage == UpdateStage.permission;
   bool get hasSession =>
       stage == UpdateStage.waiting ||
       stage == UpdateStage.confirm ||
@@ -85,10 +89,8 @@ class UpdateController extends OwnedNotifier {
   bool get hasTask =>
       transferring ||
       hasSession ||
-      stage == UpdateStage.ready ||
+      _hasVerifiedPackage ||
       stage == UpdateStage.external ||
-      stage == UpdateStage.fallback ||
-      stage == UpdateStage.permission ||
       stage == UpdateStage.preparing ||
       stage == UpdateStage.failed;
 
@@ -166,10 +168,7 @@ class UpdateController extends OwnedNotifier {
         stage != UpdateStage.available &&
         (found.build != previous.build ||
             release.apks[previous.abi]?.sha256 != previous.sha256)) {
-      if (found.build > previous.build &&
-          (stage == UpdateStage.ready ||
-              stage == UpdateStage.fallback ||
-              stage == UpdateStage.permission)) {
+      if (found.build > previous.build && _hasVerifiedPackage) {
         _newerRelease = found;
         resumedPermission = false;
         _set(UpdateStage.ready, _newerNotice);
@@ -179,12 +178,20 @@ class UpdateController extends OwnedNotifier {
     }
     // A ready cache is reusable only after re-reading and verifying the
     // *current* release. Re-checking must never replace an active transfer.
-    final options = [preferred, release.apks[CnbRelease.universal]!];
+    final options = {preferred, release.apks[CnbRelease.universal]!};
     ApkTarget? cached;
+    PlatformException? cacheFailure;
     for (final option in options) {
-      if (await platform.cached(option.toMap())) {
-        cached = option;
-        break;
+      try {
+        if (await platform.cached(option.toMap())) {
+          cached = option;
+          break;
+        }
+      } on PlatformException catch (error) {
+        // Android may already have removed the rejected candidate. Only a
+        // newly verified alternative may keep the task ready for install.
+        if (!_hasVerifiedPackage) rethrow;
+        cacheFailure ??= error;
       }
     }
     if (disposed || transferring || _installing || hasSession) {
@@ -192,6 +199,15 @@ class UpdateController extends OwnedNotifier {
     }
     manifest = found;
     recommended = preferred;
+    if (cached == null && cacheFailure != null) {
+      target = release.apks[previous?.abi] ?? preferred;
+      _requireRedownload(
+        cacheFailure.code == 'storage'
+            ? '无法复核已下载的安装包，请检查存储空间后重试'
+            : _error(cacheFailure),
+      );
+      return UpdateCheck.task;
+    }
     target = cached ?? preferred;
     resumedPermission = false;
     received = cached?.bytes ?? 0;
