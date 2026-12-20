@@ -176,14 +176,36 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     return result;
   }
 
-  Future<List<DiagnosticSession>> readSessions({Set<String>? ids}) {
+  Future<List<DiagnosticSession>> readSessions({
+    Set<String>? ids,
+    bool includeUnreadable = false,
+  }) {
     final active = _active.keys.toSet();
     final selectedIds = ids == null ? null : Set<String>.of(ids);
     return _readBarrier(() async {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
-        final raw = await _store.read(entry.id);
+        String raw;
+        try {
+          raw = await _store.read(entry.id);
+        } catch (_) {
+          // Only the manager may substitute a placeholder. Export and raw
+          // reads must fail instead of delivering an empty session.
+          if (!includeUnreadable) rethrow;
+          sessions.add(
+            DiagnosticSession(
+              id: entry.id,
+              raw: '',
+              events: const [],
+              bytes: entry.bytes,
+              running: active.contains(entry.id),
+              readFailed: true,
+              modifiedAt: entry.modifiedAt,
+            ),
+          );
+          continue;
+        }
         sessions.add(
           await _parseStoredSession(
             entry.id,
@@ -209,7 +231,22 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         }
       }
       if (selectedIds == null || selectedIds.contains('legacy')) {
-        final legacy = await _store.readLegacy();
+        String? legacy;
+        try {
+          legacy = await _store.readLegacy();
+        } catch (_) {
+          if (!includeUnreadable) rethrow;
+          sessions.add(
+            DiagnosticSession(
+              id: 'legacy',
+              raw: '',
+              events: const [],
+              bytes: 0,
+              legacy: true,
+              readFailed: true,
+            ),
+          );
+        }
         if (legacy != null && legacy.isNotEmpty) {
           sessions.add(
             DiagnosticSession(

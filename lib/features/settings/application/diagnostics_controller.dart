@@ -23,7 +23,7 @@ class DiagnosticsController extends OwnedNotifier {
   Stream<String> get prunedSessions => _logger.prunedSessions;
   bool isRecording(String id) => _logger.isRecording(id);
   Future<List<DiagnosticSession>> sessions({Set<String>? ids}) async =>
-      (await _logger.readSessions(ids: ids))
+      (await _logger.readSessions(ids: ids, includeUnreadable: true))
           .where((session) => session.visibleInManager)
           .toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);

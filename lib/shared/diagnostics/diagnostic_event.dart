@@ -109,6 +109,8 @@ class DiagnosticSession {
     this.damaged = false,
     this.legacy = false,
     this.storageIncomplete = false,
+    this.readFailed = false,
+    this.modifiedAt,
   });
   final String id;
   final String raw;
@@ -118,6 +120,8 @@ class DiagnosticSession {
   final bool damaged;
   final bool legacy;
   final bool storageIncomplete;
+  final bool readFailed;
+  final DateTime? modifiedAt;
   DiagnosticEvent? get first => events.isEmpty ? null : events.first;
   DiagnosticEvent? get last => events.isEmpty ? null : events.last;
   DateTime? get startedAt => first?.at;
@@ -168,6 +172,7 @@ class DiagnosticSession {
       events.any((e) => e.type == 'capture_gap');
 
   String get statusText {
+    if (readFailed) return '文件暂时无法读取，请重试或取消勾选后再导出';
     if (legacy) return '旧版文本；无法核实会话完整性';
     if (incomplete) return running ? '记录中，部分日志未完整保存' : '日志未完整记录';
     if (running) return '记录中，尚未结束';

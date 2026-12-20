@@ -63,8 +63,9 @@ class _DiagnosticExportDialog extends StatefulWidget {
 class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   late List<DiagnosticSession> sessions = widget.sessions;
   late final Set<String> selected = {
-    if (sessions.isNotEmpty)
-      sessions.where((s) => s.isScan).firstOrNull?.id ?? sessions.first.id,
+    ?(sessions.where((s) => s.isScan).firstOrNull ??
+            sessions.where((s) => !s.readFailed).firstOrNull)
+        ?.id,
   };
   bool busy = false;
   String? error;
@@ -130,6 +131,15 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   void dispose() {
     widget.app.diagnostics.removeListener(_refreshEndedSessions);
     super.dispose();
+  }
+
+  Future<void> _retryRead(Set<String> ids) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    await _reload(ids);
+    if (mounted) setState(() => busy = false);
   }
 
   Future<void> _export() async {
@@ -216,6 +226,8 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       title: Text(
         session.legacy
             ? '旧版日志'
+            : session.readFailed && session.modifiedAt != null
+            ? '日志文件 · 最后修改 ${AppLogger.formatTimestamp(session.modifiedAt!.toLocal())}'
             : '${session.isScan
                   ? '读卡'
                   : session.isQr
@@ -223,8 +235,10 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                   : '类型未知'} · ${time == null ? '时间未知' : AppLogger.formatTimestamp(time.toLocal())}',
       ),
       subtitle: Text(
-        '${session.statusText} · ${(session.bytes / 1024).toStringAsFixed(1)} KiB'
-        '${card == null ? '' : '\n${card['cardName'] ?? '卡片名称未知'} · ${card['cardTypeLabel'] ?? card['cardType'] ?? '卡种未知'}\n卡号：${card['cardNumber'] ?? '未读取'}'}',
+        session.readFailed
+            ? session.statusText
+            : '${session.statusText} · ${(session.bytes / 1024).toStringAsFixed(1)} KiB'
+                  '${card == null ? '' : '\n${card['cardName'] ?? '卡片名称未知'} · ${card['cardTypeLabel'] ?? card['cardType'] ?? '卡种未知'}\n卡号：${card['cardNumber'] ?? '未读取'}'}',
       ),
       onChanged: busy
           ? null
@@ -240,6 +254,11 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final unreadable = {
+      for (final s in sessions)
+        if (s.readFailed) s.id,
+    };
+    final canExport = selected.isNotEmpty && !selected.any(unreadable.contains);
     final canDelete =
         selected.isNotEmpty &&
         sessions.where((s) => selected.contains(s.id)).every((s) => !s.running);
@@ -261,22 +280,29 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
               const SizedBox(height: 12),
               const Text('导出所选读卡及二维码记录中已支持解析器的当次解析字段与原始响应，保存在本机下载目录。'),
               if (sessions.isNotEmpty)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => setState(() {
-                            if (selected.length == sessions.length) {
-                              selected.clear();
-                            } else {
-                              selected.addAll(sessions.map((s) => s.id));
-                            }
-                          }),
-                    child: Text(
-                      selected.length == sessions.length ? '取消全选' : '全选记录',
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (unreadable.isNotEmpty)
+                      TextButton(
+                        onPressed: busy ? null : () => _retryRead(unreadable),
+                        child: const Text('重试读取'),
+                      ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => setState(() {
+                              if (selected.length == sessions.length) {
+                                selected.clear();
+                              } else {
+                                selected.addAll(sessions.map((s) => s.id));
+                              }
+                            }),
+                      child: Text(
+                        selected.length == sessions.length ? '取消全选' : '全选记录',
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               const Divider(),
               if (sessions.isEmpty)
@@ -305,7 +331,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: busy || selected.isEmpty ? null : _export,
+                onPressed: busy || !canExport ? null : _export,
                 child: Text(busy ? '正在处理…' : '导出'),
               ),
             ],
