@@ -5191,6 +5191,50 @@ void main() {
     }
   });
 
+  testWidgets('专家原始页沿用逐应用探测的实际记录号，整体读取的文件不编号', (tester) async {
+    final tag = _Reader(_CardKind.tu);
+    final reader = _Reader(
+      _CardKind.tu,
+      replayApdu: (command) async {
+        if (tag._selected &&
+            command[1] == 0xB2 &&
+            command[2] == 2 &&
+            command[3] == 0xF4) {
+          return [0x13, 0x57, 0x90, 0];
+        }
+        if (tag._selected && command[1] == 0xB2 && command[2] == 1) {
+          if (command[3] == 0xD5) return [0x12, 0x34, 0x90, 0];
+          if (command[3] == 0xF4) {
+            return LocalHex.hexToBytes(
+              '0400000010090015480201590005000100000000C800003746'
+              '20261018102352100011011000FFFFFFFF0000000000009000',
+            );
+          }
+        }
+        return tag.transceive(command);
+      },
+    );
+    final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取');
+    final records = fixture.app.transitProcessRecords;
+    expect(records.map((r) => (r.sfi, r.recordNumber)), [
+      (0x1A, 0),
+      (0x1E, 1),
+      (0x1E, 2),
+    ]);
+    expect(records.last.recordNumberIsReliable, isFalse);
+    await _navigate(tester, 'expert');
+    final raw = find.text('APDU / Raw Data');
+    await tester.ensureVisible(raw);
+    await tester.tap(raw);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('SFI 0x1E · 记录 1\n04 00'), findsOneWidget);
+    expect(find.textContaining('SFI 0x1A · 整体数据'), findsOneWidget);
+    expect(find.textContaining('SFI 0x1A · 记录 1'), findsNothing);
+    expect(find.textContaining('展示序号 2（原记录号未核实）'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('首页整理较大的 NFC 快照时不阻塞读取完成通知', (tester) async {
     final tag = _Reader(_CardKind.tu);
     final reader = _Reader(

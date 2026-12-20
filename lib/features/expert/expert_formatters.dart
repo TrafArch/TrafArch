@@ -98,6 +98,22 @@ String daysRemainingText(int? days) {
   return days < 0 ? '已过期 ${-days} 天' : '$days 天';
 }
 
+String expertRawProcessRecord({
+  required int sfi,
+  required int number,
+  required String rawHex,
+  String? name,
+  bool reliable = true,
+}) {
+  final file = sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+  final label = switch (number) {
+    0 => name ?? '整体数据（未能按记录序号切分）',
+    _ when !reliable => '展示序号 $number（原记录号未核实）',
+    _ => '记录 $number',
+  };
+  return 'SFI 0x$file · $label\n$rawHex';
+}
+
 String hexBytes(List<int> bytes) => bytes
     .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
     .join(' ');

@@ -3925,8 +3925,13 @@ extension _GalleryLivePages on _GalleryViewState {
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _hexBox(
-                  'SFI 0x${record.sfi.toRadixString(16).padLeft(2, '0').toUpperCase()}'
-                  ' · 记录 ${record.recordNumber + 1}\n${record.rawHex}',
+                  expertRawProcessRecord(
+                    sfi: record.sfi,
+                    number: record.recordNumber,
+                    rawHex: record.rawHex,
+                    name: record.recordName,
+                    reliable: record.recordNumberIsReliable,
+                  ),
                 ),
               ),
         ],
