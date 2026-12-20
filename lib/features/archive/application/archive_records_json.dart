@@ -444,9 +444,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
         for (final field in ArchiveExportField.values)
           if (row.containsKey(field.key))
             field.key: _columnText(row[field.key]),
+        // TU-Reader process rows also record the fare. Their raw amount
+        // stays visible, but only wallet transactions are monetary entries
+        // in this source, even when a field export omits the source column.
         if (fromTuReader)
           'amount': switch (row['tu_reader_amount_fen']) {
-            final int fen when row['currency'] == 'CNY' => _decimal(fen, 2),
+            final int fen
+                when row['currency'] == 'CNY' &&
+                    row['tu_reader_wallet_transaction'] == true =>
+              _decimal(fen, 2),
             _ => null,
           },
       });

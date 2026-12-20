@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -45,6 +46,53 @@ void main() {
       null,
       null,
     ]);
+  });
+
+  test('行旅录同次钱包与出站记录按字段导回后不重复计费', () {
+    Map<String, dynamic> capture(String file, String hex) =>
+        matchTuReaderLocation({
+          'tu_reader_originals': jsonEncode([
+            {
+              'cardId': 'test',
+              'selectedAid': 'A000000632010105',
+              'sfi': file,
+              'hex': hex,
+              'data': {'app_id': 1, 'resolved_date': '20261026'},
+            },
+          ]),
+        }, null);
+    final wallet = capture(
+      '0x18',
+      '0029000000000002BC0930094900021020261026113749',
+    );
+    final process = capture(
+      '0x1E',
+      '040000300949000210015E0021004A0000000002BC0000310620261026113749100001011000FFFFFFFF000000000000',
+    );
+    expect(wallet['tu_reader_amount_fen'], -700);
+    expect(process['tu_reader_amount_fen'], -700);
+    final history = _fieldHistory([wallet, process]);
+    expect(projectGalleryArchiveSpending(history).total, 700);
+    final rows = projectArchiveRecords([history]);
+    expect(rows, hasLength(2));
+    for (final fields in [
+      ArchiveExportOptions.defaultFields,
+      {ArchiveExportField.amount, ArchiveExportField.currency},
+    ]) {
+      final encoded = encodeArchiveRecords(rows, fields: fields);
+      final imported = _fieldHistory(decodeArchiveRecords(encoded).records);
+      expect(projectGalleryArchiveSpending(imported).total, 700);
+    }
+    expect(rows.first['amount'], '-7.00');
+    expect(rows.last['amount'], isNull);
+    expect(rows.last['amount_raw'], '-700');
+    expect(rows.last['amount_unit'], '分');
+    expect(rows.last['currency'], 'CNY');
+    final repeated = projectArchiveRecords([
+      _fieldHistory([wallet, wallet, process]),
+    ]);
+    expect(repeated.map((row) => row['amount']), ['-7.00', '-7.00', null]);
+    expect(projectGalleryArchiveSpending(_fieldHistory(repeated)).total, 1400);
   });
 
   test('交通联合独立过程扣款按默认字段往返后仍有消费金额', () async {
