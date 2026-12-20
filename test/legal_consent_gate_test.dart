@@ -143,6 +143,62 @@ void main() {
     });
   }
 
+  for (final failure in ['isAvailable', 'disable', 'enable']) {
+    testWidgets('分析通道 $failure 出错不撤销已保存的协议选择', (tester) async {
+      final changes = <bool>[];
+      messenger.setMockMethodCallHandler(analytics, (call) async {
+        if (call.method == 'isAvailable') {
+          if (failure == 'isAvailable') {
+            throw PlatformException(code: 'ANALYTICS_UNAVAILABLE');
+          }
+          return true;
+        }
+        final enabled = call.arguments as bool;
+        changes.add(enabled);
+        if (failure == (enabled ? 'enable' : 'disable')) {
+          throw PlatformException(code: 'ANALYTICS_UNAVAILABLE');
+        }
+        return null;
+      });
+      final receipt = failure == 'enable'
+          ? 'v3:analytics-on'
+          : 'v3:analytics-off';
+      final store = MemorySettingsStore({SettingsKeys.legalConsent: receipt});
+      await tester.pumpWidget(gate(store));
+      await tester.pumpAndSettle();
+      expect(find.byKey(home), findsOneWidget);
+      expect(find.text(LegalConsentPrompt.title), findsNothing);
+      expect(store.values[SettingsKeys.legalConsent], receipt);
+      if (failure != 'enable') expect(changes, isNot(contains(true)));
+      expect(changes.last, isFalse);
+    });
+  }
+
+  testWidgets('启动时无法关闭可选分析仍需本人确认，确认后可正常进入', (tester) async {
+    final changes = <bool>[];
+    messenger.setMockMethodCallHandler(analytics, (call) async {
+      if (call.method == 'isAvailable') return true;
+      changes.add(call.arguments as bool);
+      throw PlatformException(code: 'ANALYTICS_UNAVAILABLE');
+    });
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v2:analytics-off',
+    });
+    await tester.pumpWidget(gate(store));
+    await tester.pumpAndSettle();
+    expect(find.byKey(home), findsNothing);
+    expect(find.text('无法读取同意记录，请重新确认。'), findsNothing);
+    final tile = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
+    expect(tile.value, isFalse);
+    expect(tile.onChanged, isNull);
+    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
+    await tester.tap(find.text('同意并继续'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(home), findsOneWidget);
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    expect(changes, isNot(contains(true)));
+  });
+
   testWidgets('无法读取或保存时不会放行，保存失败后可以重试', (tester) async {
     final store = _FailingStore()
       ..values[SettingsKeys.legalConsent] = 'v2:analytics-off';
