@@ -799,7 +799,7 @@ class _GalleryViewState extends State<_GalleryView>
 
   bool _importingRecords = false;
 
-  bool _ownsImportPreview((int, int) revision) =>
+  bool _ownsPageAction((int, int) revision) =>
       mounted &&
       c.navigationStack.last.id == _entry.id &&
       widget.navigationRevision() == revision;
@@ -812,7 +812,7 @@ class _GalleryViewState extends State<_GalleryView>
     try {
       final document = await const MethodChannelArchiveDocumentStore()
           .openJson();
-      if (document == null || !_ownsImportPreview(revision)) return;
+      if (document == null || !_ownsPageAction(revision)) return;
       String summary;
       try {
         final decoded = jsonDecode(document.content);
@@ -827,7 +827,7 @@ class _GalleryViewState extends State<_GalleryView>
       }, '预览导入文件');
       c.showOverlay(GalleryOverlay.importPreview);
     } catch (error) {
-      if (!_ownsImportPreview(revision)) return;
+      if (!_ownsPageAction(revision)) return;
       final message = switch (error) {
         MissingPluginException() => '当前平台不支持文件选择，请在 Android 上导入',
         PlatformException() => error.message ?? '无法读取所选文件，请重试',
@@ -841,8 +841,7 @@ class _GalleryViewState extends State<_GalleryView>
 
   Future<void> _openContact(String value, {bool email = false}) async {
     if (_openingLink != null) return;
-    final page = c.page;
-    final generation = c.generation;
+    final revision = widget.navigationRevision();
     setState(() {
       _openingLink = value;
       _linkError = null;
@@ -853,7 +852,7 @@ class _GalleryViewState extends State<_GalleryView>
         if (!opened) throw StateError('email unavailable');
       } else if (value == AppSupport.qqJoin) {
         // 优先唤起 QQ 加群卡片，失败再打开邀请页。
-        if (!await _openQqGroup()) {
+        if (!await _openQqGroup(revision)) {
           throw const FeedbackBrowserException('无法打开 QQ 或加群页，请安装 QQ 后重试。');
         }
       } else {
@@ -862,7 +861,7 @@ class _GalleryViewState extends State<_GalleryView>
         await open(Uri.parse(value));
       }
     } on FeedbackBrowserException catch (error) {
-      if (mounted && c.page == page && c.generation == generation) {
+      if (_ownsPageAction(revision)) {
         if (error.copiedToClipboard) {
           // 无可用浏览器时以气泡提示链接已复制。
           _toast(error.message, type: GalleryFeedbackType.info);
@@ -871,7 +870,7 @@ class _GalleryViewState extends State<_GalleryView>
         }
       }
     } catch (_) {
-      if (mounted && c.page == page && c.generation == generation) {
+      if (_ownsPageAction(revision)) {
         setState(
           () => _linkError = email
               ? '无法打开邮件应用，请安装或启用邮件应用。'
@@ -883,7 +882,7 @@ class _GalleryViewState extends State<_GalleryView>
     }
   }
 
-  Future<bool> _openQqGroup() async {
+  Future<bool> _openQqGroup((int, int) revision) async {
     final qqUrl = Uri(
       scheme: 'mqqapi',
       host: 'card',
@@ -897,6 +896,7 @@ class _GalleryViewState extends State<_GalleryView>
       },
     );
     for (final url in [qqUrl, Uri.parse(AppSupport.qqJoin)]) {
+      if (!_ownsPageAction(revision)) return false;
       try {
         if (await launchUrl(url, mode: LaunchMode.externalApplication)) {
           return true;

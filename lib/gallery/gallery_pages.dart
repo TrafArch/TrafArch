@@ -2018,7 +2018,7 @@ extension _GalleryPages on _GalleryViewState {
     var submitting = false;
     try {
       preview = await transfer.pickImport();
-      if (!mounted || preview == null || !_ownsImportPreview(revision)) return;
+      if (!mounted || preview == null || !_ownsPageAction(revision)) return;
       final selection = transfer.tuReaderSelection;
       if (selection != null) {
         final configured = await showTuReaderCardSelection(context, selection);
@@ -2030,7 +2030,7 @@ extension _GalleryPages on _GalleryViewState {
             excluded: configured.excluded,
             targets: configured.targets,
           );
-          if (!mounted || !_ownsImportPreview(revision)) return;
+          if (!mounted || !_ownsPageAction(revision)) return;
         }
       }
       final ready = preview;
@@ -2074,7 +2074,7 @@ extension _GalleryPages on _GalleryViewState {
       if (!mounted) return;
       _toast('导入完成：新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张');
     } catch (error) {
-      if (mounted && (submitting || _ownsImportPreview(revision))) {
+      if (mounted && (submitting || _ownsPageAction(revision))) {
         final message = switch (error) {
           FormatException() => error.message,
           StateError() => error.message,

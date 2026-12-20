@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -174,6 +175,38 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
+
+  for (final throws in [false, true]) {
+    testWidgets('离开反馈页后 QQ 唤起失败不再打开邀请页 throws=$throws', (tester) async {
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final pending = Completer<void>();
+      final launched = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final url = Uri.parse((call.arguments as Map)['url'] as String);
+        launched.add(url.scheme);
+        if (url.scheme == 'https') return true;
+        await pending.future;
+        if (throws) throw PlatformException(code: 'unavailable');
+        return false;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      c.navigate(GalleryPage.settings);
+      c.navigate(GalleryPage.feedback);
+      await tester.pumpWidget(GalleryApp(controller: c));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('QQ 群'));
+      await tester.pump();
+      expect(launched, ['mqqapi']);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(c.page, GalleryPage.settings);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(launched, ['mqqapi']);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('failed support links show a recoverable error and allow retry', (

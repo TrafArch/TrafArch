@@ -16,7 +16,7 @@ extension _GalleryLiveArchive on _GalleryViewState {
     try {
       final preview = await transfer.previewTuReaderRematch(cardId);
       pending = preview;
-      if (!mounted || !_ownsImportPreview(revision)) return;
+      if (!mounted || !_ownsPageAction(revision)) return;
       final confirmed = await showGalleryDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -42,7 +42,7 @@ extension _GalleryLiveArchive on _GalleryViewState {
       await transfer.confirmImport(preview);
       if (mounted) _archiveNotice('已重新解析行旅录档案', false);
     } catch (error) {
-      if (mounted && (submitting || _ownsImportPreview(revision))) {
+      if (mounted && (submitting || _ownsPageAction(revision))) {
         _archiveNotice(
           error is StateError ? error.message : '行旅录档案解析未完成，请重试。',
           true,
