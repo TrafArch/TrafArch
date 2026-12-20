@@ -2,6 +2,8 @@ package com.kajolno.TrafArch.storage
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.OutputStream
@@ -54,6 +56,86 @@ class ArchiveDocumentIoTest {
         val empty = ByteArrayOutputStream()
         ArchiveDocumentIo.writeNewDocument(empty, 0L, byteArrayOf(9)) { false }
         assertEquals(listOf<Byte>(9), empty.toByteArray().toList())
+    }
+
+    private fun withNewDocument(block: (File) -> Unit) {
+        val file = File.createTempFile("trafarch-export-", ".json")
+        try {
+            block(file)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun cancelledBackupClearsOwnPartialBytesAndAllowsRetry() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            assertThrows(InterruptedIOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, file.length(), ByteArray(32768)) {
+                    file.length() >= 16384L
+                }
+            }
+            assertEquals(0L, file.length())
+            ArchiveDocumentIo.writeNewDocument(output, file.length(), "{}".toByteArray()) { false }
+        }
+        assertEquals("{}", file.readText())
+    }
+
+    @Test fun failedSecondWriteDoesNotLeavePrivateBackupData() = withNewDocument { file ->
+        val stream = object : FileOutputStream(file) {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (offset > 0) throw IOException("no space")
+                super.write(bytes, offset, length)
+            }
+        }
+        stream.use { output ->
+            val failure = assertThrows(IOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) { false }
+            }
+            assertEquals("no space", failure.message)
+            assertEquals(0L, file.length())
+        }
+    }
+
+    @Test fun interruptedTransferRollsBackAndKeepsInterruptStatus() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            try {
+                assertThrows(InterruptedIOException::class.java) {
+                    ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) {
+                        if (file.length() > 0L) Thread.currentThread().interrupt()
+                        false
+                    }
+                }
+                assertEquals(true, Thread.currentThread().isInterrupted)
+            } finally {
+                Thread.interrupted()
+            }
+        }
+        assertEquals(0L, file.length())
+    }
+
+    @Test fun neverTruncateIfAnotherWriterAppendedBytes() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            assertThrows(InterruptedIOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) {
+                    if (file.length() == 0L) return@writeNewDocument false
+                    file.appendText("other")
+                    true
+                }
+            }
+        }
+        assertEquals("other", file.readText().takeLast(5))
+    }
+
+    @Test fun rollbackNeverTruncatesAnUnverifiedOrExistingBackup() = withNewDocument { file ->
+        file.writeText("previous backup")
+        FileOutputStream(file, true).use { output ->
+            for (size in listOf(-1L, file.length())) {
+                assertThrows(IOException::class.java) {
+                    ArchiveDocumentIo.writeNewDocument(output, size, ByteArray(32768)) { true }
+                }
+                assertEquals("previous backup", file.readText())
+            }
+        }
     }
 
     @Test fun writesUtf8WithoutChangingEvidence() {

@@ -197,6 +197,8 @@ Suica 的公开 IDm 与卡面 IDi（例如 JE 开头编号）分开显示。卡�
 
 UI → `AppDependencies.archiveTransfer` → `ArchiveTransferController` → `CardRepository` / `ArchiveDocumentStore`（平台）负责导入导出。文件通道 `transit_card_analyzer/archive_documents` 的 `openJson` / `saveJson` 调用 Android SAF，读取和写入严格 UTF-8，上限为 32 MiB。取消返回 null，错误向调用方报告。应用关闭等待已开始的操作，选择器迟到结果不能启动导入。导出在同一事务内按所选 ID 批量取完整 JSON，缺失或标脏的文档沿用档案修复流程。导入预览和确认分别批量核对卡片及批次归属，写入请求按 64 张卡分组并共用一个事务。大文件的 JSON 解码、记录投影与编码在后台 isolate 执行。
 
+Android SAF 导出只向已确认空白的文件描述符写入。写入失败或取消后，若同一描述符支持定位且文件末尾仍与本次写入位置一致，则尝试截回空文件。无法核实或不支持截断时保留原错误，不按 URI 重开或删除文件。
+
 完整备份以 `trafarch.archive` 封装完整卡片文档；字段导出使用独立 `trafarch.records` 平铺投影，不调用快照原文的 encode 来裁剪。TU/CU 各用冻结数据生成记录，只有已保存的确定关联才合并。字段文件导入在独立身份命名空间保存，不推断 NFC 身份、币种或缺失的字段。格式、字段和示例见 [JSON_ARCHIVE_FORMAT.md](JSON_ARCHIVE_FORMAT.md)。
 
 行旅录补导先核对来源卡、应用 ID、交易行 ID、AID、SFI、原始字节与日期。唯一匹配且已知应用卡号不冲突时，即使其中一次没有卡号，也保留为同笔交易的多次观察。其他交易继续按原分组和出现次数匹配，每次导入中一个既有位置只使用一次。
