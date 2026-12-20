@@ -368,6 +368,64 @@ void main() {
   });
 
   test(
+    'full backups across a location rematch count each payment once',
+    () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final before = (await repository.exportDocuments()).single;
+      final id = before.card.id;
+      knowledge = await KnowledgeBase.load(StationFixtureBundle());
+      await transfer.confirmImport(await transfer.previewTuReaderRematch(id));
+      final after = (await repository.exportDocuments()).single;
+      expect(after.importedRecords.first['station'], '测试站');
+      for (final backup in [before, after]) {
+        final preview = await repository.previewImportDocuments([backup]);
+        expect(preview.addedRecords, 0);
+        expect(preview.skippedRecords, 3);
+        final saved = await repository.importDocuments([backup]);
+        expect(saved.addedRecords, 0);
+        expect(
+          (await repository.exportDocuments()).single.importedRecords,
+          after.importedRecords,
+        );
+        final history = await ArchiveHistory(repository).load(id);
+        expect(projectGalleryArchiveSpending(history).total, 420);
+        await repository.deleteCard(id);
+        await repository.importDocuments([before]);
+      }
+
+      final first = after.importedRecords.first;
+      final extra = after.copyWith(
+        importedRecords: [
+          first,
+          first,
+          {...first, 'unknown': 'future'},
+          {...first, 'tu_reader_amount_fen': -211},
+        ],
+      );
+      expect((await repository.importDocuments([extra])).addedRecords, 3);
+      expect((await repository.importDocuments([extra])).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments()).single.importedRecords,
+        hasLength(6),
+      );
+      final corrupt = after.copyWith(
+        importedRecords: [
+          {...before.importedRecords.first, 'tu_reader_originals': '[]'},
+          {...first, 'tu_reader_originals': '[]'},
+        ],
+      );
+      await repository.importDocuments([
+        corrupt.copyWith(importedRecords: [corrupt.importedRecords.first]),
+      ]);
+      expect((await repository.importDocuments([corrupt])).addedRecords, 1);
+    },
+  );
+
+  test(
     'recognizes card information and reparses cards with no transactions',
     () async {
       picker.file = _createFixture(temp, cardInfo: true);

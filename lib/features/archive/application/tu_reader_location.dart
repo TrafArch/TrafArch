@@ -15,6 +15,54 @@ import '../data/tu_reader_backup.dart';
 
 const tuReaderLabel = 'TU-Reader 行旅录';
 
+const _locationFields = {
+  'tu_reader_rule',
+  'tu_reader_reference',
+  'tu_reader_reference_hash',
+  'tu_reader_match_city_code',
+  'tu_reader_match_city',
+  'tu_reader_match_line',
+  'tu_reader_match_station',
+  'tu_reader_candidates',
+  'city',
+  'line',
+  'station',
+  'line_code',
+  'station_code',
+};
+
+/// Restore the pre-lookup representation for backup comparisons only.
+/// The complete source string, amounts and unknown fields remain in the key.
+TuReaderFields tuReaderRecordEvidence(TuReaderFields row) {
+  if (row['source'] != tuReaderLabel ||
+      !const {'TU', 'CU'}.contains(row['tu_reader_protocol']) ||
+      !const {
+        'station',
+        'partial',
+        'ambiguous',
+        'unknown',
+      }.contains(row['tu_reader_status']) ||
+      tuReaderText(row['tu_reader_reference']) == null ||
+      _locationFields.any((key) => row[key] != null && row[key] is! String)) {
+    return row;
+  }
+  final originals = tuReaderOriginals(row);
+  if (originals.isEmpty ||
+      originals.any(
+        (source) =>
+            tuReaderText(source['cardId']) == null ||
+            source['data']['row_id'] is! int ||
+            tuReaderProtocolForAid(tuReaderHex(source['selectedAid'])) !=
+                row['tu_reader_protocol'] ||
+            tuReaderHex(source['hex']) == null,
+      )) {
+    return row;
+  }
+  return Map.of(row)
+    ..removeWhere((key, _) => _locationFields.contains(key))
+    ..['tu_reader_status'] = 'unavailable';
+}
+
 typedef TuReaderWalletKey = (String, int, String);
 
 /// Match only unique original records in the same wallet file and civil day.

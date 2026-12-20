@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 
 import 'app_database.dart';
 import '../application/tu_reader_card_info.dart';
+import '../application/tu_reader_location.dart';
 import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
 import 'tu_reader_backup.dart';
@@ -375,16 +376,20 @@ class ArchiveDocumentStore {
       final rows = List<Map<String, dynamic>>.of(
         existing?.importedRecords ?? const [],
       );
-      final available = <String, int>{};
-      for (final row in rows) {
-        final key = _canonical(row);
-        available[key] = (available[key] ?? 0) + 1;
+      final available = <String, List<int>>{};
+      for (final (index, row) in rows.indexed) {
+        final key = _canonical(tuReaderRecordEvidence(row));
+        (available[key] ??= []).add(index);
       }
       for (final row in source.importedRecords) {
-        final key = _canonical(row);
-        final remaining = available[key] ?? 0;
-        if (remaining > 0) {
-          available[key] = remaining - 1;
+        final key = _canonical(tuReaderRecordEvidence(row));
+        final matches = available[key];
+        if (matches != null && matches.isNotEmpty) {
+          final index = matches.removeLast();
+          if (rows[index]['tu_reader_status'] == 'unavailable' &&
+              row['tu_reader_status'] != 'unavailable') {
+            rows[index] = row;
+          }
           skippedRecords++;
         } else {
           rows.add(row);
