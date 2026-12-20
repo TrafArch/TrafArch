@@ -197,6 +197,8 @@ UI → `AppDependencies.archiveTransfer` → `ArchiveTransferController` → `Ca
 
 完整备份以 `trafarch.archive` 封装完整卡片文档；字段导出使用独立 `trafarch.records` 平铺投影，不调用快照原文的 encode 来裁剪。TU/CU 各用冻结数据生成记录，只有已保存的确定关联才合并。字段文件导入在独立身份命名空间保存，不推断 NFC 身份、币种或缺失的字段。格式、字段和示例见 [JSON_ARCHIVE_FORMAT.md](JSON_ARCHIVE_FORMAT.md)。
 
+行旅录补导先核对来源卡、应用 ID、交易行 ID、AID、SFI、原始字节与日期。唯一匹配且已知应用卡号不冲突时，即使其中一次没有卡号，也保留为同笔交易的多次观察。其他交易继续按原分组和出现次数匹配，每次导入中一个既有位置只使用一次。
+
 合并时被替换的原始摘要保存在 `retainedSummaries`，按稳定身份进入历史与字段导出投影，来源为 `imported_summary`；不写成 NFC 读取批次，也不作为余额来源的批次证明。摘要字段与其观察时间一起选取，完整导入显式写入 null 并同步观察时间索引，避免刷新复活旧币种或旧时钟。
 
 卡片列表与详情的 `ArchiveRecordCount` 复用 `projectArchiveRecords` 的去重记录行计数，不修改 `SavedCard.transactionCount`（最近一次交易文件观察数量）。计数包含 TU、CU、字段导入及保留摘要；上海 CU 镜像保留独立来源行，不等于票卡数量。旧数字摘要无明细时明确回退“最近读取交易”。`watchArchiveCardSummaries` 监听卡片表和读取批次表的变动，在一个读事务中批量取档案文档。完整且干净的文档直接提供历史，只有缺少文档或标脏的卡需要再查询批次索引。标脏的文档仍提供 JSON 独有字段。每卡文档或输入投影错误只令该卡记录数待核实。列表 state 保存流，重建不重复订阅。

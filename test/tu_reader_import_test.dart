@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -15,6 +16,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
 import 'support/online_reference_fixture.dart';
@@ -110,6 +112,60 @@ void main() {
     await expectLater(transfer.confirmImport(latest), throwsStateError);
     await expectLater(transfer.previewTuReader(), throwsStateError);
     expect(await repository.getAllCards(), isEmpty);
+  });
+
+  for (final numbers in [
+    [null, '00001'],
+    ['00001', null],
+  ]) {
+    test('同一行旅录交易的应用卡号从缺失到补全不重复扣款 $numbers', () async {
+      final files = [
+        for (final number in numbers)
+          _createFixture(temp.createTempSync(), applicationNumber: number),
+      ];
+      for (final (index, file) in [...files, ...files].indexed) {
+        picker.file = file;
+        await transfer.pickImport();
+        final preview = await transfer.previewTuReader(
+          excluded: {'unselected'},
+        );
+        expect(preview.result.addedRecords, index == 0 ? 3 : 0);
+        await transfer.confirmImport(preview);
+        final stored = (await repository.exportDocuments()).single;
+        expect(stored.importedRecords, hasLength(3));
+        final history = await ArchiveHistory(repository).load(stored.card.id);
+        final spending = projectGalleryArchiveSpending(history);
+        expect(spending.entries, hasLength(2));
+        expect(spending.total, 420);
+        for (final (i, row) in stored.importedRecords.indexed) {
+          final originals = tuReaderOriginals(row);
+          expect(originals, hasLength(index == 0 ? 1 : 2));
+          expect(originals.map((r) => r['data']['row_id']).toSet(), {i + 1});
+          if (index > 0) {
+            expect(originals.map((r) => r['applicationNumber']).toSet(), {
+              null,
+              '00001',
+            });
+          }
+        }
+      }
+    });
+  }
+
+  test('两次导入的已知应用卡号冲突时不按行号或相同字节强行合并', () async {
+    const numbers = [null, '00001', '00002'];
+    for (final (i, number) in [...numbers, ...numbers].indexed) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        applicationNumber: number,
+      );
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.addedRecords, i == 0 || i == 2 ? 3 : 0);
+      await transfer.confirmImport(preview);
+    }
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.importedRecords, hasLength(6));
   });
 
   test('previews selected DB cards and preserves source data, multiplicity and reimports', () async {
@@ -419,6 +475,7 @@ PickedArchiveFile _createFixture(
   bool cardInfo = false,
   bool secondTransaction = false,
   bool zeroFare = false,
+  String? applicationNumber = '00001',
 }) {
   final file = File('${directory.path}/fixture.db');
   final source = sqlite3.open(file.path);
@@ -429,13 +486,16 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO cards VALUES ('card-fixture','测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0);
-      INSERT INTO card_app VALUES (1,'card-fixture','A00000000386980701','00001',NULL,0,NULL,0);
       INSERT INTO transactions_archive VALUES
         (1,1,'0x18','$_debit','20240828','test-hash',1,2),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
+    source.execute(
+      "INSERT INTO card_app VALUES (1,'card-fixture','A00000000386980701',?,NULL,0,NULL,0)",
+      [applicationNumber],
+    );
     if (zeroFare) {
       source.execute(
         "INSERT INTO transactions_archive VALUES (5,1,'0x18',?,'20240828','test-hash',1,2)",

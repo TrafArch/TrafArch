@@ -118,22 +118,64 @@ class TuReaderImport {
       final rows = document.importedRecords.toList();
       final incoming = <Object, List<TuReaderFields>>{};
       final existing = <Object, List<int>>{};
-      for (final row in card.records) {
-        (incoming[_recordKey(tuReaderOriginals(row).single)] ??= []).add(row);
-      }
+      final bySource = <Object, Map<String?, int?>>{};
+      final knownNumbers = <int, String>{};
       for (final (index, row) in rows.indexed) {
-        final original = tuReaderOriginals(row).firstOrNull;
-        if (original == null || original['cardId'] != card.id) continue;
-        (existing[_recordKey(original)] ??= []).add(index);
+        final originals = tuReaderOriginals(row);
+        if (originals.isEmpty || originals.first['cardId'] != card.id) continue;
+        final numbers = {
+          for (final source in originals)
+            ?tuReaderText(source['applicationNumber']),
+        };
+        if (numbers.length > 1) continue;
+        if (numbers.isNotEmpty) knownNumbers[index] = numbers.single;
+        final key = _recordKey(originals.first, number: knownNumbers[index]);
+        (existing[key] ??= []).add(index);
+        for (final source in originals) {
+          if (_sourceRowKey(source) case final sourceKey?) {
+            final observed = bySource[sourceKey] ??= {};
+            observed.update(
+              tuReaderText(source['applicationNumber']),
+              (prior) => prior == index ? index : null,
+              ifAbsent: () => index,
+            );
+          }
+        }
+      }
+      // Reserve exact row identities first. A card number may be absent in
+      // one export, but a different known number must never reuse that row.
+      final exact = Map<TuReaderFields, int>.identity();
+      final reserved = <int>{};
+      for (final row in card.records) {
+        final source = tuReaderOriginals(row).single;
+        final number = tuReaderText(source['applicationNumber']);
+        (incoming[_recordKey(source, number: number)] ??= []).add(row);
+        if (bySource.isEmpty) continue;
+        final observed = bySource[_sourceRowKey(source)];
+        if (observed == null) continue;
+        // Once two numbered cards disagree, only a previously observed
+        // version (including a blank one) can still locate its original row.
+        final index = observed.containsKey(number)
+            ? observed[number]
+            : observed.values.toSet().singleOrNull;
+        if (index == null) continue;
+        final previousNumber = knownNumbers[index];
+        if (number != null &&
+            previousNumber != null &&
+            number != previousNumber) {
+          continue;
+        }
+        if (reserved.add(index)) exact[row] = index;
       }
       // Archive rows keep their multiplicity even when a file contains
       // two transactions with identical bytes and resolved dates.
       for (final group in incoming.entries) {
-        final previousIndices = existing[group.key] ?? const [];
-        for (final (occurrence, row) in group.value.indexed) {
-          final previousIndex = occurrence < previousIndices.length
-              ? previousIndices[occurrence]
-              : null;
+        final available = (existing[group.key] ?? const <int>[])
+            .where((index) => !reserved.contains(index))
+            .iterator;
+        for (final row in group.value) {
+          final previousIndex =
+              exact[row] ?? (available.moveNext() ? available.current : null);
           final old = previousIndex == null ? null : rows[previousIndex];
           final originals = {
             for (final source in [
@@ -194,13 +236,20 @@ class TuReaderImport {
   }
 }
 
-Object _recordKey(TuReaderFields source) {
+Object? _sourceRowKey(TuReaderFields source) {
+  final data = source['data'] as Map;
+  final app = data['app_id'];
+  final row = data['row_id'];
+  if (app is! int || row is! int) return null;
+  return (source['cardId'], row, _recordKey(source, number: null));
+}
+
+Object _recordKey(TuReaderFields source, {required String? number}) {
   final data = source['data'] as Map;
   final aid = tuReaderHex(source['selectedAid']);
   final hex = tuReaderHex(source['hex']);
   final sfi = tuReaderSfi(source['sfi']);
   if (aid == null || hex == null || sfi == null) return jsonEncode(source);
-  final number = tuReaderText(source['applicationNumber']);
   return (
     aid,
     number,
