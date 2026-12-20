@@ -145,6 +145,33 @@ void main() {
     expect(projectGalleryArchiveSpending(partial).total, 2100);
   });
 
+  for (final type in [0x02, 0x04]) {
+    test('交通联合下车扣款按默认字段往返后仍归入公共汽电车 type=$type', () async {
+      final snapshot = CardSessionSnapshot(
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: type,
+            terminalId: '0000300000000001',
+            appTypeCode: 2,
+            lineStationCode: '00010002000300',
+            amountFen: 200,
+            balanceFen: 9000,
+            time: DateTime.utc(2026, 10, 1, 8),
+          ),
+        ],
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+      );
+      final imported = await reimportArchiveFields(snapshot.encode());
+      final row = imported.importedRecords.single;
+      expect(row['source'], 'TU 0x1E');
+      expect(row['record_type'], '下车');
+      final summary = projectGalleryArchiveSpending(imported);
+      expect(summary.total, 200);
+      expect(summary.categories, {'公共汽电车': 200});
+      expect(summary.rideCount, 1);
+    });
+  }
+
   test('交通联合独立过程扣款按默认字段往返后仍有消费金额', () async {
     final snapshot = CardSessionSnapshot(
       processTrips: [
@@ -161,6 +188,7 @@ void main() {
     expect(row['record_type'], '单次消费');
     expect(row['amount'], '-2.00');
     expect(projectGalleryArchiveSpending(imported).total, 200);
+    expect(projectGalleryArchiveSpending(imported).rideCount, 0);
   });
 
   test('地方钱包字段往返不把未知流水变成消费，保留原始金额和已确认的充值', () {

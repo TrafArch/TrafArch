@@ -381,7 +381,11 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
       (operation != null && operation.contains('余额'))) {
     return null;
   }
-  final kind = _spendingKind(_retainedDebitMode(type));
+  // Only the TU bus application emits the 1E label "下车". A generic
+  // single debit or "出站" carries no equivalent mode guarantee.
+  final kind = source == 'TU 0x1E' && type == '下车'
+      ? 'bus'
+      : _spendingKind(_retainedDebitMode(type));
   final unit = row['amount_unit'];
   if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
   final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
