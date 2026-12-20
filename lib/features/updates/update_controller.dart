@@ -16,6 +16,7 @@ enum UpdateStage {
   available,
   downloading,
   verifying,
+  cleanupFailed,
   failed,
   ready,
   external,
@@ -90,6 +91,7 @@ class UpdateController extends OwnedNotifier {
       transferring ||
       hasSession ||
       _hasVerifiedPackage ||
+      stage == UpdateStage.cleanupFailed ||
       stage == UpdateStage.external ||
       stage == UpdateStage.preparing ||
       stage == UpdateStage.failed;
@@ -138,7 +140,9 @@ class UpdateController extends OwnedNotifier {
       throw const UpdateFailure('检查更新失败，请稍后重试');
     }
     if (hasSession || _installing) return UpdateCheck.task;
-    if (transferring) {
+    // A cancelled download awaiting removal must not become installable
+    // again just because the user re-opened the task via Check for updates.
+    if (transferring || stage == UpdateStage.cleanupFailed) {
       final release = found.release!;
       _newerRelease =
           found.build > target!.build &&
@@ -270,10 +274,14 @@ class UpdateController extends OwnedNotifier {
       }
     } finally {
       if (_cancelled && !disposed) {
-        await _cleanUpDownload(published ? apk : null);
-        _switchToNewer();
-        received = 0;
-        _set(UpdateStage.available);
+        final removed = await _cleanUpDownload(published ? apk : null);
+        if (published && !removed) {
+          _set(UpdateStage.cleanupFailed, _removalError);
+        } else {
+          _switchToNewer();
+          received = 0;
+          _set(UpdateStage.available);
+        }
       }
       _transfer = null;
       _cancelled = false;
@@ -281,15 +289,18 @@ class UpdateController extends OwnedNotifier {
     }
   }
 
-  Future<void> _cleanUpDownload(ApkTarget? apk) async {
+  static const _removalError = '下载已取消，但未能删除安装包。请重试删除。';
+
+  Future<bool> _cleanUpDownload(ApkTarget? apk) async {
     try {
       if (apk == null) {
         await platform.cancelDownload();
       } else {
         await platform.discard(apk.toMap());
       }
+      return true;
     } catch (_) {
-      // Private cache will be rechecked or purged before any later use.
+      return false;
     }
   }
 
@@ -341,7 +352,10 @@ class UpdateController extends OwnedNotifier {
       resumedPermission = false;
       _set(UpdateStage.available);
     } catch (error) {
-      _set(stage, _error(error));
+      _set(
+        stage,
+        stage == UpdateStage.cleanupFailed ? _removalError : _error(error),
+      );
     } finally {
       _installing = false;
       notifyListeners();

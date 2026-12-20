@@ -56,6 +56,7 @@ void main() {
   String? installerError;
   String? verificationError;
   String? cacheError;
+  bool discardFails = false;
   bool verifiedUniversal = false;
   late String outcome;
   bool settingsUnavailable = false;
@@ -66,6 +67,7 @@ void main() {
     installerError = null;
     verificationError = null;
     cacheError = null;
+    discardFails = false;
     verifiedUniversal = false;
     outcome = 'cancelled';
     settingsUnavailable = false;
@@ -112,6 +114,7 @@ void main() {
           await verified.future;
           return true;
         case 'discard':
+          if (discardFails) throw PlatformException(code: 'storage');
           cached = false;
           return null;
         case 'cancelDownload':
@@ -1100,6 +1103,52 @@ void main() {
     await pending;
     expect(calls, contains('discard'));
     expect(controller.stage, UpdateStage.available);
+    expect(calls, isNot(contains('submit')));
+  });
+
+  testWidgets('取消校验后安装包删除失败，保留重试删除且不恢复安装', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    transfer.done.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(controller.stage, UpdateStage.verifying);
+    await tester.tap(find.text('取消下载'));
+    cached = true;
+    discardFails = true;
+    verified.complete();
+    await tester.pumpAndSettle();
+    expect(cached, isTrue);
+    expect(calls, contains('discard'));
+    expect(inDialog(find.textContaining('未能删除')), findsOneWidget);
+    expect(inDialog(find.text('下载更新')), findsNothing);
+    await tester.tap(inDialog(find.text('关闭')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('更新已就绪')), findsNothing);
+    expect(inDialog(find.text('安装')), findsNothing);
+    await controller.install();
+    expect(calls, isNot(contains('prepareInstaller')));
+    final retry = inDialog(find.text('重试删除'));
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(inDialog(find.textContaining('未能删除')), findsOneWidget);
+    body = newerRelease();
+    expect(await controller.check(), UpdateCheck.task);
+    await tester.pumpAndSettle();
+    expect(controller.target!.build, 2338);
+    discardFails = false;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(cached, isFalse);
+    expect(controller.received, 0);
+    expect(controller.stage, UpdateStage.available);
+    expect(controller.target!.build, 2339);
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(calls.where((call) => call == 'prepare'), hasLength(1));
     expect(calls, isNot(contains('submit')));
   });
 
