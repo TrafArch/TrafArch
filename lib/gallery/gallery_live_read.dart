@@ -2956,13 +2956,21 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   final entryLineEndpoint = kind == 'rail' || _isBrtLine(firstEndpoint?.line)
       ? firstEndpoint
       : start;
+  JourneyEvent<Object?>? sideEvidence(JourneyEndpoint? endpoint) =>
+      journey == null
+      ? event
+      : events.where((side) => identical(side.endpoint, endpoint)).firstOrNull;
+
+  String acceptingCities() {
+    final from = sideEvidence(start)?.displayCityLabel;
+    final to = sideEvidence(end)?.displayCityLabel;
+    if (from == null && to == null) return '跨城';
+    return '${from ?? '未记录'} → ${to ?? '未记录'}';
+  }
+
   Map<String, String>? lineCity(JourneyEndpoint? endpoint) {
     if (citySystem == null || endpoint?.line == null) return null;
-    final evidence = journey == null
-        ? event
-        : events
-              .where((side) => identical(side.endpoint, endpoint))
-              .firstOrNull;
+    final evidence = sideEvidence(endpoint);
     final code = evidence?.displayCityCode;
     final name = evidence?.displayCityLabel;
     if (code == null && name == null) return null;
@@ -3019,7 +3027,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'recharge' => '充值',
       _ => '其他',
     },
-    if (city.isNotEmpty) 'city': city,
+    if (journey?.isCrossCity == true) ...{
+      'isCrossCity': true,
+      'acceptingCities': acceptingCities(),
+    } else if (city.isNotEmpty)
+      'city': city,
     'foreign': info.remoteCityText != null,
     'rawHex': info.rawHex,
     if (citySystem != null)

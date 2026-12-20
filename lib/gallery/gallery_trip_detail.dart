@@ -59,7 +59,12 @@ extension _GalleryTripDetail on _GalleryViewState {
             ),
           if (kind == 'recharge' || kind == 'other')
             ('交易时间', _recordedTripValue(trip['time'])),
-          ('受理城市', _recordedTripValue(trip['city']) ?? '未记录'),
+          (
+            '受理城市',
+            trip['isCrossCity'] == true
+                ? _recordedTripValue(trip['acceptingCities']) ?? '跨城'
+                : _recordedTripValue(trip['city']) ?? '未记录',
+          ),
           if (trip['entryOnly'] == true)
             ('记录类型', kind == 'rail' ? '进站记录' : '上车记录')
           else ...[

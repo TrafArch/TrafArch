@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -18,6 +19,9 @@ TransitTrip _rail(
   int minute, {
   required int amount,
   required String? station,
+  String cityCode = '3100',
+  String cityName = '上海市',
+  String line = '2号线',
 }) => TransitTrip(
   time: DateTime(2026, 10, 27, 8, minute),
   amountFen: amount,
@@ -26,9 +30,9 @@ TransitTrip _rail(
   typeName: '消费',
   sequence: sequence,
   terminalId: sequence.toString().padLeft(12, '0'),
-  cityCode: '3100',
-  cityName: '上海市',
-  lineLabel: '2号线',
+  cityCode: cityCode,
+  cityName: cityName,
+  lineLabel: line,
   stationLabel: station,
   appTypeName: '城市轨道交通',
   balanceAfterFen: 8900,
@@ -93,6 +97,55 @@ Future<void> _openArchive(WidgetTester tester, List<TransitTrip> trips) async {
 }
 
 void main() {
+  testWidgets('跨城行程保留两端受理城市，不把整段行程标为首站城市', (tester) async {
+    await _openArchive(tester, [
+      _rail(
+        '出站',
+        13,
+        40,
+        amount: 300,
+        station: '乙站',
+        cityCode: '3310',
+        cityName: '杭州市',
+        line: '3号线',
+      ),
+      _rail(
+        '进站',
+        12,
+        1,
+        amount: 0,
+        station: '丙站',
+        cityCode: '3370',
+        cityName: '绍兴市',
+        line: '1号线',
+      ),
+    ]);
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    final icon = tester.widget<JourneyTransportIcon>(
+      find.byType(JourneyTransportIcon),
+    );
+    expect(icon.isCrossCity, isTrue);
+    expect(icon.cityLabel, isEmpty);
+    expect(find.text('绍兴'), findsNothing);
+    expect(find.text('杭州'), findsNothing);
+    for (final (side, line) in [('entry', '1号线'), ('exit', '3号线')]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('trip-$side-line-badge')),
+          matching: find.text(line),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(find.text('丙站'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: _field('受理城市'), matching: find.text('绍兴 → 杭州')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('补票和出站各有独立金额，补票地点保留身份', (tester) async {
     await _openArchive(tester, [
       _rail('出站', 12, 30, amount: 200, station: '终点站'),
@@ -154,6 +207,11 @@ void main() {
       _rail('进站', 10, 0, amount: 0, station: '起点站'),
     ]);
     expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    final icon = tester.widget<JourneyTransportIcon>(
+      find.byType(JourneyTransportIcon),
+    );
+    expect(icon.isCrossCity, isFalse);
+    expect(icon.cityLabel, '上海');
     expect(find.textContaining('3.00'), findsOneWidget);
     await tester.tap(find.text('起点站'));
     await tester.pumpAndSettle();
