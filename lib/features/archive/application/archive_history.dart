@@ -562,7 +562,13 @@ class ArchiveHistory {
         final shenzhenLog =
             (section == 'shenzhenTong' || fields['profile'] == 'shenzhen') &&
             fields['fileSelector'] == 0xC4;
-        final hasFullLog = (tft || wuhanLog || lingnanLog || shenzhenLog) &&
+        final suzhouLog =
+            (fields['profile'] == 'suzhou_suxin' ||
+                fields['profile'] == 'suzhou_cika') &&
+            fields['fileSelector'] == 0xC4;
+        final rotates = lingnanLog || shenzhenLog || suzhouLog;
+        final hasFullLog =
+            (tft || wuhanLog || rotates) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
@@ -570,13 +576,15 @@ class ArchiveHistory {
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
-        } else if ((lingnanLog || shenzhenLog) &&
-            hasFullLog &&
-            fields['recordNumber'] is int) {
+        } else if (rotates && hasFullLog && fields['recordNumber'] is int) {
           // Slots rotate on reread. Keep the maximum multiplicity witnessed
           // in one scan if several physical slots contain identical bytes.
           final identity = jsonEncode([
-            lingnanLog ? 'lingnan' : 'shenzhen',
+            if (suzhouLog) ...[
+              fields['profile'],
+              directory,
+            ] else
+              lingnanLog ? 'lingnan' : 'shenzhen',
             walletNumber,
             raw,
           ]);

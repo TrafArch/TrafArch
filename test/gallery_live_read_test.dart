@@ -3782,6 +3782,35 @@ void main() {
     await _unmount(tester);
   });
 
+  test('苏州钱包与计次应用换槽重读，分别保留交易且不随槽号重复导出', () async {
+    final reader = _SuzhouHomeReader()
+      ..withCika = true
+      ..walletLog = [(7, 0x09), (6, 0x01)];
+    final app = _Fixture(_CardKind.tu, reader: reader).app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.setAutoSaveEnabled(true);
+    await app.scanOnceForGallery();
+    final first = (await app.cardRepository.getAllCards()).single;
+    final archive = ArchiveHistory(app.cardRepository);
+    final initial = await archive.load(first.id);
+    expect(initial.localCardRecords, hasLength(4));
+    reader.readAt = reader.readAt.add(const Duration(days: 1));
+    reader.walletLog = [(8, 0x09), ...reader.walletLog];
+    await app.scanOnceForGallery();
+    final history = await archive.load(first.id);
+    expect(history.batches, hasLength(2));
+    expect(history.localCardRecords, hasLength(6));
+    final rows = projectArchiveRecords([history]);
+    expect(
+      rows.where((r) => r['amount_unit'] == '分').map((r) => r['amount']),
+      unorderedEquals(['-10.00', '-10.00', '10.00']),
+    );
+    final counted = rows.where((r) => r['amount_unit'] == '次');
+    expect(counted, hasLength(3));
+    expect(counted.every((r) => r['amount'] == null), isTrue);
+  });
+
   for (final withTu in [false, true]) {
     testWidgets('深圳通本地钱包的扣款计入消费，充值不抵扣也不猜乘车次数 TU=$withTu', (tester) async {
       final fixture = await _showGallery(
@@ -7184,19 +7213,41 @@ class _SuzhouHomeReader extends _Reader {
   _SuzhouHomeReader() : super(_CardKind.tu);
 
   bool suzhou = true;
-  bool _suxinSelected = false;
+  bool withCika = false;
+  List<(int, int)> walletLog = [];
+  String? _directory;
 
   @override
   List<int> _apdu(List<int> frame) {
     if (!suzhou) return super._apdu(frame);
     if (frame[1] == 0xA4) {
-      _suxinSelected = listEquals(
-        frame.skip(5).toList(),
-        'SUXIN.DDF01'.codeUnits,
-      );
-      return _suxinSelected ? _Reader._ok([]) : [0x6A, 0x82];
+      final aid = frame.skip(5).toList();
+      _directory = switch (aid) {
+        [0x3F, 0x00] when withCika => '3F00',
+        _ when listEquals(aid, 'SUXIN.DDF01'.codeUnits) => 'SUXIN.DDF01',
+        _ when withCika && listEquals(aid, 'SZPK_ZYY'.codeUnits) => 'SZPK_ZYY',
+        _ => null,
+      };
+      return _directory != null ? _Reader._ok([]) : [0x6A, 0x82];
     }
-    if (!_suxinSelected) return [0x6A, 0x82];
+    if (_directory == null) return [0x6A, 0x82];
+    if (_directory == '3F00') {
+      if (frame[1] != 0xB0 || frame[2] != 0x86) return [0x6A, 0x82];
+      return _Reader._ok(List.filled(26, 0)..[6] = 2);
+    }
+    if (frame[1] == 0xB2 && frame[3] == 0xC4 && walletLog.isNotEmpty) {
+      final index = frame[2] - 1;
+      if (index < 0 || index >= walletLog.length) return [0x6A, 0x83];
+      final (sequence, type) = walletLog[index];
+      return _Reader._ok(
+        _Reader._transaction.toList()
+          ..[1] = sequence
+          ..[9] = type,
+      );
+    }
+    if (_directory == 'SZPK_ZYY') {
+      return frame[1] == 0x5C ? _Reader._ok([0, 0, 0, 5]) : [0x6A, 0x83];
+    }
     return switch (frame) {
       [0, 0x20, 0, 0, 3, 0x12, 0x34, 0x56] => _Reader._ok([]),
       [0, 0xB0, 0x95, 0, 0x1E] => _Reader._ok(_Reader._cuPublic),
