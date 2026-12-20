@@ -2524,6 +2524,36 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('Suica 行程详情区分余额差和交易金额并说明来源', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.suica);
+    fixture.native.suicaBlocks = [
+      _Reader._suicaBlock.toList()
+        ..[10] = 0x84
+        ..[14] = 2,
+      _Reader._suicaBlock,
+    ];
+    await _read(tester, '开始读取', saveNew: true);
+    await _navigate(tester, 'trips');
+    final controller = _liveAdapter(tester).controller;
+    final record = controller.trips.first;
+    expect(record['amount'], '-JP￥100');
+    controller.showOverlay(GalleryOverlay.trip, trip: record);
+    await tester.pumpAndSettle();
+    Finder field(String label) =>
+        find.byKey(ValueKey('trip-detail-field-$label'));
+    expect(field('交易金额'), findsNothing);
+    expect(
+      find.descendant(of: field('余额差'), matching: find.text('-JP￥100')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('不保证等同单笔票价'), findsOneWidget);
+    expect(
+      find.descendant(of: field('交易后余额'), matching: find.text('JP￥900')),
+      findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('2.x preserves mixed-precision Suica block order', (
     tester,
   ) async {

@@ -2584,8 +2584,10 @@ List<GalleryRecord> _galleryRecords(
   final suica = projectSuicaArchive(history);
   final suicaRecords = <GalleryRecord>[];
   for (final record in suica.records) {
-    suicaRecords.add(
-      _recordFromPresentation(
+    final fields = record.presentation.entry.info.fields;
+    final note = fields.where((field) => field.$1 == '余额差说明').firstOrNull;
+    suicaRecords.add({
+      ..._recordFromPresentation(
         record.presentation.entry,
         infos: [
           for (final event in record.presentation.journey.events)
@@ -2593,7 +2595,9 @@ List<GalleryRecord> _galleryRecords(
         ],
         journey: record.presentation.journey,
       ),
-    );
+      'amountLabel': '余额差',
+      'balanceChangeNote': ?note?.$2,
+    });
   }
   final cu = projectCuArchive(history);
   final independent = partitionShanghaiArchiveMirroredRecords(
