@@ -1095,6 +1095,111 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('专家原始页恢复命令响应、失败帧和过程记录，不重新碰卡', (tester) async {
+    final now = DateTime.now();
+    final capture = RecoveryCapture(
+      readAt: now,
+      summary: const {
+        'cardName': '恢复测试',
+        'decoded': {
+          'parserId': CardParserIds.tunion,
+          'processRecords': [
+            {
+              'sfi': 30,
+              'recordNumber': 1,
+              'recordNumberIsReliable': true,
+              'rawHex': '04 00 AB',
+            },
+            {'sfi': 26, 'recordNumber': 0, 'rawHex': 'AB 23'},
+            {'sfi': 'bad', 'recordNumber': 7, 'rawHex': 'not hex'},
+          ],
+        },
+      },
+      frames: const [
+        {
+          'command': [0, 164],
+          'response': [144, 0],
+        },
+        {
+          'command': [0, 178, 1, 244],
+          'response': null,
+          'errorCode': 'TAG_LOST',
+        },
+        {
+          'command': [6, 1],
+          'transport': 'nfc-f',
+          'response': [],
+        },
+        {
+          'command': [256],
+          'response': [1, 2],
+        },
+      ],
+    );
+    final memory = _Memory()
+      ..text = RecoveryState(savedAt: now, tab: 3, capture: capture).encode();
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    final raw = find.text('APDU / Raw Data');
+    await tester.ensureVisible(raw);
+    await tester.tap(raw);
+    await tester.pumpAndSettle();
+    expect(find.text('APDU 命令 / 响应（3 项）'), findsOneWidget);
+    expect(find.textContaining('>> 00 A4\n<< 90 00'), findsOneWidget);
+    expect(find.textContaining('00 B2 01 F4'), findsOneWidget);
+    expect(find.textContaining('TAG_LOST'), findsOneWidget);
+    expect(find.textContaining('>> FeliCa 06 01\n<< 空响应'), findsOneWidget);
+    expect(find.textContaining('>> 100'), findsNothing);
+    expect(find.text('0x1A / 0x1E 原始记录（2 条）'), findsOneWidget);
+    expect(find.textContaining('SFI 0x1E · 记录 1\n04 00 AB'), findsOneWidget);
+    expect(find.textContaining('SFI 0x1A · 整体数据'), findsOneWidget);
+    expect(app.apduLog, isEmpty);
+    expect(nfc.scans, 0);
+    expect(app.recoveredCapture!.toJson(), capture.toJson());
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('专家原始页只剩本次快照时保留帧和过程证据', (tester) async {
+    final app = appFor(_Memory());
+    final snapshot = CardSessionSnapshot(
+      rawEvidence: const [
+        {
+          'kind': 'physical_frame',
+          'command': [0, 164],
+          'response': [144, 0],
+        },
+        {
+          'kind': 'tu_process_record',
+          'sfi': 30,
+          'recordNumber': 2,
+          'recordNumberIsReliable': false,
+          'rawHex': '55 AA',
+        },
+      ],
+    ).encode();
+    app.recoveredCapture = RecoveryCapture(
+      readAt: DateTime(2026, 11, 24),
+      summary: const {'cardName': '旧现场'},
+      frames: const [],
+      snapshotJson: snapshot,
+    );
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-expert')));
+    await tester.pumpAndSettle();
+    final raw = find.text('APDU / Raw Data');
+    await tester.ensureVisible(raw);
+    await tester.tap(raw);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('>> 00 A4\n<< 90 00'), findsOneWidget);
+    expect(find.textContaining('展示序号 2（原记录号未核实）\n55 AA'), findsOneWidget);
+    expect(app.recoveredCapture!.snapshotJson, snapshot);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('legacy recovery retains captured bytes without a JSON viewer', (
     tester,
   ) async {

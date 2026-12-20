@@ -44,6 +44,14 @@ class _GalleryLiveRead extends ChangeNotifier
   final GalleryPreferences preferences;
   final Future<void> Function(String brand) _prepareBrand;
   final _faceReady = Expando<bool>();
+  final _rawEvidence = Expando<RecoveredRawEvidence>();
+
+  RecoveredRawEvidence? get recoveredRaw {
+    final capture = app.recoveredCapture;
+    if (capture == null) return null;
+    return _rawEvidence[capture] ??= recoveredRawEvidence(capture);
+  }
+
   final _facePending = Map<GalleryCard, Timer>.identity();
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
@@ -1699,6 +1707,7 @@ class _GalleryLiveRead extends ChangeNotifier
 
   @override
   void didHaveMemoryPressure() {
+    if (app.recoveredCapture case final capture?) _rawEvidence[capture] = null;
     _lastDetail = null;
     _walletPreload.clear(suspend: true);
     _finishWalletPreload();
@@ -3326,7 +3335,7 @@ extension _GalleryLivePages on _GalleryViewState {
                 color: t.muted,
               ),
             ],
-            ExpertReadTab.raw => _liveRawSections(live.app),
+            ExpertReadTab.raw => _liveRawSections(live),
           },
         ),
       ),
@@ -3900,9 +3909,21 @@ extension _GalleryLivePages on _GalleryViewState {
     ];
   }
 
-  List<Widget> _liveRawSections(AppDependencies app) {
-    final log = app.apduLog;
-    final records = app.transitProcessRecords;
+  List<Widget> _liveRawSections(_GalleryLiveRead live) {
+    final recovery = live.recoveredRaw;
+    final log = recovery?.log ?? live.app.apduLog;
+    final records =
+        recovery?.records ??
+        [
+          for (final record in live.app.transitProcessRecords)
+            expertRawProcessRecord(
+              sfi: record.sfi,
+              number: record.recordNumber,
+              rawHex: record.rawHex,
+              name: record.recordName,
+              reliable: record.recordNumberIsReliable,
+            ),
+        ];
     return [
       _text(
         '以下为本次会话保留的原始命令、响应和应用记录。',
@@ -3924,15 +3945,7 @@ extension _GalleryLivePages on _GalleryViewState {
             for (final record in records)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: _hexBox(
-                  expertRawProcessRecord(
-                    sfi: record.sfi,
-                    number: record.recordNumber,
-                    rawHex: record.rawHex,
-                    name: record.recordName,
-                    reliable: record.recordNumberIsReliable,
-                  ),
-                ),
+                child: _hexBox(record),
               ),
         ],
         initiallyOpen: true,
