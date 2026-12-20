@@ -3656,6 +3656,34 @@ void main() {
   });
 
   for (final withTu in [false, true]) {
+    testWidgets('深圳通本地钱包的扣款计入消费，充值不抵扣也不猜乘车次数 TU=$withTu', (tester) async {
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        shenzhen: true,
+        tuWallet: withTu,
+      );
+      await _read(tester, '开始读取', saveNew: true);
+      final card = (await tester.runAsync(
+        fixture.app.cardRepository.getAllCards,
+      ))!.single;
+      await _navigate(tester, 'cards');
+      await tester.tap(find.text(card.displayName));
+      await _settleIo(tester);
+      await tester.tap(find.text('消费统计'));
+      await tester.pumpAndSettle();
+      final summary = find.byKey(const ValueKey('spending-overview'));
+      expect(
+        find.descendant(of: summary, matching: find.text('¥3.00')),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(of: summary, matching: find.text('0 次')),
+        findsOneWidget,
+      );
+      await _unmount(tester);
+    });
+
     test('深圳通换槽重读不重复列出旧流水，保留同批独立槽位与新序号 TU=$withTu', () async {
       final reader = _ShenzhenReader(withTu: withTu)
         ..walletLog = [(0x17, 0x09), (0x17, 0x09), (0x16, 0x02)];

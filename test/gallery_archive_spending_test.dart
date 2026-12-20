@@ -62,6 +62,37 @@ void main() {
     expect(projectGalleryArchiveSpending(imported).total, 200);
   });
 
+  test('深圳通只计本地钱包明确扣款，未知日期仍计总额', () {
+    final summary = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(
+        card: null,
+        localCardRecords: [
+          for (final (file, operation, amount) in [
+            (0xc4, 0x09, -150),
+            (0xc4, 0x02, 300),
+            (0xc4, 0xfe, -200),
+            (0x84, 0x09, -300),
+          ])
+            LocalCardHistoryRecord(
+              cardType: 'shenzhenTong',
+              batchId: 'szt',
+              fields: {
+                'recordNumber': 1,
+                'fileSelector': file,
+                'posType': operation,
+                'balanceDelta': amount,
+                'timestamp': 0,
+              },
+            ),
+        ],
+      ),
+    );
+    expect(summary.total, 150);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, isEmpty);
+    expect(summary.rideCount, 0);
+  });
+
   test('武汉通统计已知人民币扣款，排除充值与未知操作', () {
     final card = _fieldHistory([]).card!;
     final history = ArchiveHistoryResult(card: card, localCardRecords: [

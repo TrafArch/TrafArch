@@ -216,17 +216,19 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       continue;
     }
     final profile = localTripProfileOf(row.fields, cardType: row.cardType);
-    // PAY.TICL stores yuan cents. TFT needs an explicit purse currency and
-    // also exposes a separate count ledger under the same card profile.
+    // PAY.TICL and PAY.SZT store yuan cents. TFT needs an explicit purse
+    // currency and also exposes a separate count ledger.
     final tft = profile == LocalTripProfile.tft;
     final wuhan = profile == LocalTripProfile.wuhan;
-    if (profile != LocalTripProfile.lingnan && !tft && !wuhan) {
+    final shenzhen = profile == LocalTripProfile.shenzhen;
+    if (profile != LocalTripProfile.lingnan && !tft && !wuhan && !shenzhen) {
       continue;
     }
     final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
         record.tripDelta != null ||
+        (shenzhen && (record.fileSelector != 0xc4 || record.posType != 0x09)) ||
         (wuhan && record.posType != 0x06 && record.posType != 0x09) ||
         (tft && !isTftCnyPurseRecord(record, row.walletCurrencyCode))) {
       continue;
