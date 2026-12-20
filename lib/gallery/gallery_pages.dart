@@ -90,6 +90,18 @@ extension _GalleryPages on _GalleryViewState {
                 )
               : _face(card),
         ),
+        if (live?.app.unreadRecoveryNotice case final notice?) ...[
+          _gap(12),
+          Semantics(
+            liveRegion: true,
+            child: _text(
+              notice,
+              role: GalleryTypography.label,
+              color: t.warn,
+              align: TextAlign.center,
+            ),
+          ),
+        ],
         if (showResult) ...[
           _gap(10),
           Row(

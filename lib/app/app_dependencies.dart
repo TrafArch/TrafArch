@@ -227,6 +227,7 @@ class AppDependencies extends OwnedNotifier {
   String? recoveryNotice;
   bool recoveryReady = false;
   bool _unreadRecovery = false;
+  String? get unreadRecoveryNotice => _unreadRecovery ? recoveryNotice : null;
   // A request owns navigation immediately; only discovering a new tag supersedes the capture.
   bool _startupNavigationClaimed = false;
   bool _tagDiscoveredDuringStartup = false;
@@ -381,7 +382,7 @@ class AppDependencies extends OwnedNotifier {
       // clear it or write an empty checkpoint over it on a storage failure.
       if (!disposed && !_tagDiscoveredDuringStartup) {
         _unreadRecovery = true;
-        recoveryNotice = '暂时无法读取上次现场，重新打开应用后可重试。';
+        recoveryNotice = '暂时无法读取上次现场。请重启应用重试，再次贴卡会替换上次现场。';
       }
       return;
     }

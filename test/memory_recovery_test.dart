@@ -482,6 +482,40 @@ void main() {
     expect(memory.text, isNull);
   });
 
+  testWidgets('首页在贴卡替换未读现场前提示重试，读到实卡后撤下提示', (tester) async {
+    final previous = _state().encode();
+    final memory = _Memory()
+      ..text = previous
+      ..failedReads = 10;
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法读取上次现场'), findsOneWidget);
+    expect(find.textContaining('重启应用'), findsOneWidget);
+    expect(find.textContaining('贴卡会替换'), findsOneWidget);
+    expect(find.text('开始读取'), findsOneWidget);
+    expect(memory.text, previous);
+    expect(nfc.scans, 0);
+    await tester.runAsync(() async {
+      final scan = app.scanOnce();
+      nfc.discovery.complete(
+        NfcScanResult(
+          uid: 'new-tag',
+          technologies: const [],
+          isoDepConnected: false,
+          timestamp: DateTime(2026),
+        ),
+      );
+      await scan;
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法读取上次现场'), findsNothing);
+    expect(memory.text, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('读到新的实体卡后允许替换无法恢复的旧现场', () async {
     final memory = _Memory()
       ..text = _state().encode()
