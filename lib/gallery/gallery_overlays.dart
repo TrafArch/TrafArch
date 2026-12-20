@@ -406,15 +406,23 @@ extension _GalleryOverlays on _GalleryViewState {
         await live.protect(() => live.saveHomeCard(capture));
         return;
       }
-      final exists = await live.app.hasArchiveSaveTarget(capture);
-      if (!mounted ||
-          c.page != GalleryPage.home ||
-          c.overlay != null ||
-          live.busy ||
-          !identical(pending, live.app.pendingCardSave) ||
-          !identical(recovery, live.app.recoveredCapture)) {
+      bool current() =>
+          mounted &&
+          c.page == GalleryPage.home &&
+          c.overlay == null &&
+          !live.busy &&
+          identical(pending, live.app.pendingCardSave) &&
+          identical(recovery, live.app.recoveredCapture);
+      final bool exists;
+      try {
+        exists = await live.app.hasArchiveSaveTarget(capture);
+      } catch (_) {
+        if (current()) {
+          _toast('无法核对已有卡片，请重试。', type: GalleryFeedbackType.error);
+        }
         return;
       }
+      if (!current()) return;
       if (exists) {
         await _saveLiveCard(live, '');
       } else {

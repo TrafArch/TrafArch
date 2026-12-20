@@ -652,7 +652,7 @@ class ArchiveController extends OwnedNotifier {
       return match != null;
     } catch (e) {
       log('卡片档案存在性检查失败：$e');
-      return false;
+      rethrow;
     }
   }
 

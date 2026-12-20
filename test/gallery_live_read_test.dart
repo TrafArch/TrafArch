@@ -874,6 +874,57 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('恢复现场查卡包失败时保留待保存结果，重试仍按旧卡策略处理', (tester) async {
+      final gate = _BlockedArchiveRead(fingerprintOnly: true);
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: interceptedArchive(gate),
+      );
+      final app = fixture.app;
+      await _read(tester, '开始读取');
+      final item = app.pendingCardSave!;
+      await tester.runAsync(
+        () => app.cardRepository.saveIdentity(
+          fingerprint: item.fingerprint,
+          identity: item.identity,
+          balanceFen: 123,
+          readAt: item.readAt!.subtract(const Duration(days: 1)),
+        ),
+      );
+      app.archive.clearSession();
+      app.recoveredCapture = RecoveryCapture(
+        readAt: item.readAt!,
+        summary: {'cardName': item.displayName},
+        frames: const [],
+        pending: item,
+        snapshotJson: item.sessionDataJson,
+        canSave: true,
+      );
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+      await _settleIo(tester);
+      gate.armed = true;
+      await tester.tap(find.text('保存卡片'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => gate.entered.isCompleted,
+        '核对同卡',
+      );
+      gate.release.completeError(StateError('temporary lookup failure'));
+      await _settleIo(tester);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('无法核对已有卡片，请重试。'), findsOneWidget);
+      expect(app.recoveredCapture!.canSave, isTrue);
+      await tester.tap(find.text('保存卡片'));
+      await _settleIo(tester);
+      expect(find.text('已跳过'), findsOneWidget);
+      expect(app.recoveredCapture!.canSave, isFalse);
+      final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+          .single;
+      expect(saved.balanceFen, 123);
+      await _unmount(tester);
+    });
+
     testWidgets('自动保存匹配档案失败时不把卡片当作新卡', (tester) async {
       final gate = _BlockedArchiveRead(fingerprintOnly: true);
       final fixture = await _showGallery(
@@ -5257,7 +5308,9 @@ void main() {
     });
 
     test('更新安装前等待最后一次日志开关落盘', () async {
-      final store = _PendingSettingsStore({SettingsKeys.loggingEnabled: 'true'});
+      final store = _PendingSettingsStore({
+        SettingsKeys.loggingEnabled: 'true',
+      });
       final fixture = _Fixture(
         _CardKind.tu,
         settingsStore: store,
