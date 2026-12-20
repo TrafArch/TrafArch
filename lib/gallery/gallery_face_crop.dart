@@ -544,11 +544,17 @@ extension _GalleryFaceCropper on _GalleryViewState {
   }
 
   void _confirmResetAllCrops() {
-    _toast(
+    final controller = c;
+    final session = controller.faceCrop;
+    if (session == null || !session.editing) return;
+    GalleryFeedbackHost.showScopedAction(
+      context,
       '重置两个区域的裁切？',
-      type: GalleryFeedbackType.info,
+      owner: controller,
+      isActive: () =>
+          mounted && identical(controller.faceCrop, session) && session.editing,
       actionLabel: '重置',
-      onAction: () => c.updateFaceCrop(
+      onAction: () => controller.updateFaceCrop(
         detail: const GalleryFaceCrop(),
         list: const GalleryFaceCrop(),
       ),

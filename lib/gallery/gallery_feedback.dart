@@ -50,6 +50,47 @@ class GalleryFeedbackHost extends StatefulWidget {
     };
   }
 
+  /// Unlike undo, an editor confirmation must expire with its owner, even
+  /// when another message is still ahead of it in the window queue.
+  static void showScopedAction(
+    BuildContext context,
+    String message, {
+    required Listenable owner,
+    required bool Function() isActive,
+    required String actionLabel,
+    required VoidCallback onAction,
+  }) {
+    final host = context.findAncestorStateOfType<_GalleryFeedbackHostState>()!;
+    late final _Message item;
+    void check() {
+      if (host.mounted && isActive()) return;
+      if (host.mounted && host._current == item) {
+        host._dismiss();
+      } else {
+        host._pending.remove(item);
+        owner.removeListener(check);
+      }
+    }
+
+    item = (
+      type: GalleryFeedbackType.info,
+      title: null,
+      message: message,
+      actionLabel: actionLabel,
+      onAction: () {
+        owner.removeListener(check);
+        if (isActive()) onAction();
+      },
+      prioritizeAction: false,
+      read: null,
+      loading: false,
+      lifetime: null,
+      onClosed: () => owner.removeListener(check),
+    );
+    owner.addListener(check);
+    host._show(item);
+  }
+
   /// Replace the loading indicator in place. The token prevents a late
   /// completion from clearing feedback belonging to a later tap.
   static void readStatus(
@@ -311,6 +352,9 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void dispose() {
     _timer?.cancel();
     if (!_dismissing) _current?.onClosed?.call();
+    for (final item in _pending) {
+      item.onClosed?.call();
+    }
     _curve.dispose();
     _animation.dispose();
     _remaining.dispose();

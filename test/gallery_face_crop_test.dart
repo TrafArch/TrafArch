@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 import 'support/gallery_back_gesture.dart';
@@ -492,6 +493,50 @@ void main() {
     expect(c.faceCrop!.list.offsetY, 0);
     expect(tester.takeException(), isNull);
   });
+
+  for (final leave in ['换图', '关闭', '排队时结束裁切']) {
+    testWidgets('重置全部只作用于发起确认的裁切，$leave 后失效', (tester) async {
+      mockPicker(() async => imagePath);
+      await mountFace(tester);
+      await pickAndFinish(tester);
+      final reset = find.text('重置全部');
+      final first = c.faceCrop!;
+      if (leave == '排队时结束裁切') {
+        GalleryFeedbackHost.show(tester.element(reset), '保留这一条提示');
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      final action = find.byKey(const ValueKey('gallery-feedback-action'));
+      final oldAction = leave == '排队时结束裁切'
+          ? null
+          : tester.widget<TextButton>(action).onPressed;
+      if (leave == '换图') {
+        await pickAndFinish(tester, label: '换一张');
+        expect(c.faceCrop, isNot(same(first)));
+        c.updateFaceCrop(detail: const GalleryFaceCrop(scale: 2));
+        // The real image decoder initiated the dismissal outside fake time.
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      } else {
+        c.back();
+        if (leave == '关闭') c.back();
+      }
+      await tester.pumpAndSettle();
+      if (leave == '排队时结束裁切') {
+        expect(find.text('保留这一条提示'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(action, findsNothing);
+      expect(find.text('重置两个区域的裁切？'), findsNothing);
+      oldAction?.call();
+      await tester.pump();
+      if (leave == '换图') expect(c.faceCrop!.detail.scale, 2);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('back keeps the session; the outer 完成 commits both crops', (
     tester,
