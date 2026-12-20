@@ -17,6 +17,7 @@ import 'package:transit_card_analyzer/app/app_info.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -3834,6 +3835,39 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('苏州计次卡逐笔显示扣次和充次，文本和 JSON 导出均保留次数', (tester) async {
+    final reader = _SuzhouHomeReader()
+      ..withCika = true
+      ..cikaCount = 1
+      ..walletLog = [(7, 0x09), (6, 0x12)];
+    final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取', saveNew: true);
+    final controller = _liveAdapter(tester).controller;
+    final counted = controller.trips.where((r) => r['source'] == '苏州计次卡流水');
+    expect(counted.map((r) => r['amount']), unorderedEquals(['-1 次', '+1 次']));
+    final repo = fixture.app.cardRepository;
+    final card = (await tester.runAsync(repo.getAllCards))!.single;
+    final history = (await tester.runAsync(
+      () => ArchiveHistory(repo).load(card.id),
+    ))!;
+    expect(counted.map((r) => r['title']), unorderedEquals(['扣次', '充次']));
+    final rows = projectArchiveRecords([
+      history,
+    ]).where((r) => r['amount_unit'] == '次');
+    expect(rows.map((r) => r['record_type']), unorderedEquals(['扣次', '充次']));
+    expect(
+      rows.every((r) => r['amount'] == null && r['currency'] == null),
+      isTrue,
+    );
+    final text = buildArchiveHistoryExport([history]);
+    expect(text, contains('次数变化 -1 次'));
+    expect(text, contains('次数变化 +1 次'));
+    await _navigate(tester, 'trips');
+    expect(find.text('-1 次'), findsOneWidget);
+    expect(find.text('+1 次'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('苏州市民卡消费统计只汇总钱包扣款，排除充值和同卡计次', (tester) async {
     final reader = _SuzhouHomeReader()
       ..withCika = true
@@ -7292,6 +7326,7 @@ class _SuzhouHomeReader extends _Reader {
 
   bool suzhou = true;
   bool withCika = false;
+  int? cikaCount;
   List<(int, int)> walletLog = [];
   String? _directory;
 
@@ -7317,11 +7352,13 @@ class _SuzhouHomeReader extends _Reader {
       final index = frame[2] - 1;
       if (index < 0 || index >= walletLog.length) return [0x6A, 0x83];
       final (sequence, type) = walletLog[index];
-      return _Reader._ok(
-        _Reader._transaction.toList()
-          ..[1] = sequence
-          ..[9] = type,
-      );
+      final body = _Reader._transaction.toList()
+        ..[1] = sequence
+        ..[9] = type;
+      if (_directory == 'SZPK_ZYY' && cikaCount != null) {
+        body.setRange(6, 9, [0, 0, cikaCount!]);
+      }
+      return _Reader._ok(body);
     }
     if (_directory == 'SZPK_ZYY') {
       return frame[1] == 0x5C ? _Reader._ok([0, 0, 0, 5]) : [0x6A, 0x83];

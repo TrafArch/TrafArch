@@ -165,7 +165,7 @@ String buildArchiveHistoryExport(
           profile: profile,
         );
         final tft = profile == local_presenter.LocalTripProfile.tft;
-        final count = tft ? trip.tripDelta : null;
+        final count = trip.tripDelta;
         final change = count == null
             ? presentation.info.amountText ?? '金额未知'
             : '次数变化 ${count > 0 ? '+' : ''}$count 次';

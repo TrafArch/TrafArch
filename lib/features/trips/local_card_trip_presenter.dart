@@ -114,6 +114,13 @@ String localTripKindLabel(
   ApduRecord record, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
+  if (profile == LocalTripProfile.cika) {
+    return switch (record.tripDelta) {
+      final int count when count > 0 => '充次',
+      final int count when count < 0 => '扣次',
+      _ => '交易',
+    };
+  }
   if (profile == LocalTripProfile.tft) {
     final credit = record.posType == 0x02 || record.posType == 0x12;
     if (record.tripDelta case final int count) {

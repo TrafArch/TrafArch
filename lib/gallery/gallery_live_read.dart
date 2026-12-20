@@ -2609,9 +2609,13 @@ List<GalleryRecord> _galleryRecords(
       },
       if (tft && trip.terminalCarrier != null && trip.cityCode == 6100)
         'city': '成都',
-      if (tft)
-        if (trip.tripDelta case final int count)
-          'amount': '${count > 0 ? '+' : ''}$count 次',
+      if (trip.tripDelta case final int count) ...{
+        'amount': '${count > 0 ? '+' : ''}$count 次',
+        if (profile == LocalTripProfile.cika) ...{
+          'title': localTripKindLabel(trip, profile: profile),
+          'sub': '${entry.info.sourceLabel} · 序号 ${trip.recordNumber}',
+        },
+      },
     });
   }
   _appendImportedRecords(records, history);
