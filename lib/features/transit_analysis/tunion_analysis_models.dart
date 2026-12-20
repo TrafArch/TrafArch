@@ -92,6 +92,15 @@ class Currency {
   }
 }
 
+/// The printed expiry is a civil date. Compare calendar fields so neither
+/// the scan's time of day nor a clock change shortens the remaining term.
+int? cardExpiryDaysRemaining(DateTime? expiry, DateTime today) {
+  if (expiry == null) return null;
+  final end = DateTime.utc(expiry.year, expiry.month, expiry.day);
+  final start = DateTime.utc(today.year, today.month, today.day);
+  return end.difference(start).inDays;
+}
+
 /// 钱包摘要（金额口径为 [currency] 的最小单位"分"）。
 class WalletSummary {
   final String? cardNumber;
@@ -120,13 +129,14 @@ class WalletSummary {
     Currency currency = Currency.cny,
   }) {
     final exp = info.expireDate;
+    final remaining = cardExpiryDaysRemaining(exp, now);
     return WalletSummary(
       cardNumber: info.displayCardNumber,
       balanceFen: info.balanceFen,
       effectiveDate: info.effectiveDate,
       expireDate: exp,
-      expired: exp != null && exp.isBefore(now),
-      daysRemaining: exp?.difference(now).inDays,
+      expired: remaining != null && remaining < 0,
+      daysRemaining: remaining,
       currency: currency,
     );
   }
