@@ -5315,6 +5315,9 @@ void main() {
       expect(find.text('下载更新'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsOneWidget);
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
       expect(find.byType(UpdateDialog), findsNothing);
       expect(entry, findsOneWidget);
       installed = 2338;

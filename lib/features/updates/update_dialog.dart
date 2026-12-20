@@ -77,6 +77,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           theme.extension<GalleryTokens>() ??
           GalleryTokens(scheme: theme.colorScheme);
       final title = c.stage == UpdateStage.downloading ? '正在下载更新' : c.taskLabel;
+      final needsDecision = c.stage == UpdateStage.available;
       final header = Padding(
         padding: const EdgeInsets.fromLTRB(20, 10, 8, 10),
         child: Row(
@@ -95,11 +96,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 ),
               ),
             ),
-            IconButton(
-              tooltip: c.hasTask ? '收起更新窗口' : '关闭',
-              onPressed: _close,
-              icon: const Icon(Icons.close_rounded),
-            ),
+            if (!needsDecision)
+              IconButton(
+                tooltip: c.hasTask ? '收起更新窗口' : '关闭',
+                onPressed: _close,
+                icon: const Icon(Icons.close_rounded),
+              ),
           ],
         ),
       );
@@ -154,7 +156,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         ),
       );
       final actions = _actions(tokens);
-      return GalleryPanelDialog(
+      final panel = GalleryPanelDialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(24),
@@ -194,6 +196,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           ),
         ),
       );
+      return PopScope<void>(canPop: !needsDecision, child: panel);
     },
   );
 
