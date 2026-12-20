@@ -69,13 +69,14 @@ Future<DownloadedBusCycleSupplements?> supplementBusCycles({
     for (final item in pending.entries) {
       final (input, current) = item.value;
       if (current.pendingRoute case final route?) {
-        final name = bus.lookupRouteName(input.city, route.key, item.key.time);
+        final name = bus.lookupRouteName(
+          input.city,
+          route.key,
+          item.key.time,
+          routeNumber: route.formula,
+        );
         final label = _label(name);
         if (label == null) continue;
-        // Shenzhen's historical route must agree with the formula when it
-        // produced a number. The operator label is not a route number.
-        final formula = route.formula;
-        if (formula != null && !label.contains(formula)) continue;
         locations[item.key] = TunionBusLocation(lineLabel: label);
         continue;
       }

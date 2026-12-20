@@ -179,6 +179,30 @@ void main() {
     expect(result?.secondaryDisplay, '站点10');
   });
 
+  test('深圳历史线路名只补充完整匹配的数字线路号', () {
+    BusLookupResult? lookup(String head) => tu(
+      city: 5840,
+      line: '${head}00000000',
+      terminal: '0000000224ABCD12',
+      date: DateTime.utc(2024, 1, 1),
+    );
+    expect(lookup('000B')?.display, '1');
+    expect(lookup('0015')?.display, '2');
+    expect(lookup('0015')?.historicalEntry, isNull);
+    expect(lookup('0079')?.display, 'M12路');
+    expect(lookup('0079')?.historicalEntry?.key, '24ABCD12');
+    expect(lookup('0000')?.display, 'M12路');
+    expect(
+      tu(
+        city: 5840,
+        line: '001500000000',
+        terminal: '0000000224ABCD02',
+        date: DateTime.utc(2024, 1, 1),
+      )?.display,
+      'M02路',
+    );
+  });
+
   test(
     'CU Shenzhen old terminal is dated and has no TU arithmetic fallback',
     () {

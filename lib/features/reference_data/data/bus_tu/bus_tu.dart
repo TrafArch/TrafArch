@@ -256,9 +256,9 @@ final class BusTuDatabase {
         return _static(entry);
       }
       final current = formula(areaOverride: 5840);
-      final historical = _shenzhenHistory(terminal, date);
+      final historical = _shenzhenHistory(terminal, date, routeNumber: current);
       final oldLabel = historical?.routeName;
-      if (oldLabel != null && (current == null || oldLabel.contains(current))) {
+      if (oldLabel != null) {
         return _derived(oldLabel, staticEntry: entry, historical: historical);
       }
       return current == null
@@ -402,15 +402,24 @@ final class BusTuDatabase {
 
   /// Look up just the missing name. An existing formula or operator hit may
   /// request a name, but must never acquire a different station or service.
-  String? lookupRouteName(String city, String key, DateTime date) {
+  String? lookupRouteName(
+    String city,
+    String key,
+    DateTime date, {
+    String? routeNumber,
+  }) {
     if (city == '2900') return _shanghaiAlias(key);
     if (city == '5840' && key.length == 16 && key.startsWith('00000002')) {
-      return _shenzhenHistory(key, date)?.routeName;
+      return _shenzhenHistory(key, date, routeNumber: routeNumber)?.routeName;
     }
     return null;
   }
 
-  BusReferenceEntry? _shenzhenHistory(String terminal, DateTime date) {
+  BusReferenceEntry? _shenzhenHistory(
+    String terminal,
+    DateTime date, {
+    String? routeNumber,
+  }) {
     final key = terminal.substring(terminal.length - 8);
     final field = switch (key) {
       _ when key.startsWith('20') => 'M0.J.a',
@@ -418,7 +427,12 @@ final class BusTuDatabase {
       _ when key.startsWith('3101') => 'M0.L.a',
       _ => 'M0.M.a',
     };
-    return _find(field, [key], city: '5840', date: date);
+    final entry = _find(field, [key], city: '5840', date: date);
+    if (entry == null || routeNumber == null) return entry;
+    // A terminal can be reassigned. Route 2 is compatible with M2 or M02,
+    // but a digit inside M12 or M20 is not evidence for that route.
+    final numbers = _routeDigits.allMatches(entry.routeName ?? '');
+    return numbers.any((match) => match[1] == routeNumber) ? entry : null;
   }
 
   _PrefixMatch _prefix(String field, String key, {String? city}) {
@@ -462,6 +476,7 @@ final class BusTuDatabase {
 }
 
 final _hexKey = RegExp(r'^[0-9A-F]+$');
+final _routeDigits = RegExp(r'0*([0-9]+)');
 final _cityPattern = RegExp(r'^[0-9]{4}$');
 
 String? _nonEmpty(String? value) => value == '' ? null : value;

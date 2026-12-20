@@ -180,6 +180,41 @@ void main() {
     },
   );
 
+  test('深圳同一终端的历史 M12 路不能覆盖卡内 1 路或 2 路', () async {
+    TUnionProcessRecord record(String head) => _cycle(
+      city: '5840',
+      terminal: '0000000224ABCD12',
+      field: '${head}0000000000',
+      civilTime: '20240101120000',
+    );
+    final reference = _reference();
+    final one = record('000B');
+    final two = record('0015');
+    final twelve = record('0079');
+    final supplement = await supplementBusCycles(
+      knowledge: reference,
+      records: [one, two, twelve],
+      open: _openCatalog,
+    );
+    final locations = supplement!.locations;
+    expect(locations.keys, [twelve.trip!]);
+    for (final (process, line) in [(one, '1'), (two, '2'), (twelve, 'M12路')]) {
+      final trip = process.trip!;
+      expect(
+        captureProcessDisplay(reference, trip, busSupplement: locations[trip]),
+        {'line': line},
+      );
+    }
+    expect(
+      await supplementBusCycles(
+        knowledge: reference,
+        records: [one, two],
+        open: _openCatalog,
+      ),
+      isNull,
+    );
+  });
+
   test(
     'TU names take priority and a bus route cannot replace a station',
     () async {

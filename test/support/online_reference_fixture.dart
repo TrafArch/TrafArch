@@ -186,6 +186,8 @@ void populateBusFixture(Database db) {
   row('2900', 'M0.S.c', '2900260');
   row('2900', 'M0.I.a', '3114', route: '示例支线');
   row('5840', 'M0.K.a', '24ABCDEF', route: '测试2路', before: 1735675200000);
+  row('5840', 'M0.K.a', '24ABCD12', route: 'M12路', before: 1735675200000);
+  row('5840', 'M0.K.a', '24ABCD02', route: 'M02路', before: 1735675200000);
   for (final entry in counts.entries) {
     db.execute('INSERT INTO regions VALUES(?,?,?,?)', [
       entry.key,
