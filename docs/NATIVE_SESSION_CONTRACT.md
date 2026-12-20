@@ -349,6 +349,10 @@ belong to the parent Dart integration.
 On API 29+, writing the stream alone does not complete the export. Clearing
 `IS_PENDING` must update the inserted item. A failed write or publication
 returns `EXPORT_FAILED` and attempts to discard only that pending item.
+Check cancellation before opening the stream and again after closing it,
+before clearing `IS_PENDING`. Disposal or interruption before that final
+check discards the pending item. Publication already in progress remains
+subject to the system I/O boundary below.
 
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing

@@ -22,7 +22,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
     private val io = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-export") }
     private val replies = mutableSetOf<OnceResult>() // Main looper only, including in-flight writes.
     private var waitingPermission: Request? = null
-    private var disposed = false
+    @Volatile private var disposed = false
 
     init {
         channel.setMethodCallHandler { call, rawResult ->
@@ -130,10 +130,13 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("无法在下载目录创建文件")
         commitPendingDownload(
-            writeAndPublish = {
+            cancelled = { disposed },
+            write = {
                 resolver.openOutputStream(uri)?.use { out ->
                     out.write(content.toByteArray(Charsets.UTF_8))
                 } ?: throw IOException("无法写入下载文件")
+            },
+            publish = {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)

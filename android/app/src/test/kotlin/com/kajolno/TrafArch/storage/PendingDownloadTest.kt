@@ -5,11 +5,47 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import java.io.InterruptedIOException
 
 class PendingDownloadTest {
+    @Test fun interruptedExportDiscardsItsPendingRowWithoutPublishing() {
+        var published = false
+        var discarded = 0
+        try {
+            Thread.currentThread().interrupt()
+            assertThrows(InterruptedIOException::class.java) {
+                commitPendingDownload(
+                    publish = {
+                        published = true
+                        1
+                    },
+                    discard = { discarded++ }
+                )
+            }
+        } finally {
+            Thread.interrupted()
+        }
+        assertEquals(false, published)
+        assertEquals(1, discarded)
+    }
+
+    @Test fun ownerDisposalDuringStreamClosePreventsPublication() {
+        var cancelled = false
+        var discarded = 0
+        assertThrows(InterruptedIOException::class.java) {
+            commitPendingDownload(
+                write = { cancelled = true },
+                cancelled = { cancelled },
+                publish = { throw AssertionError("published after cancellation") },
+                discard = { discarded++ }
+            )
+        }
+        assertEquals(1, discarded)
+    }
+
     @Test fun displayNameFailureAfterPublicationStillReportsTheDownloadDirectory() {
         var discarded = false
-        commitPendingDownload(writeAndPublish = { 1 }, discard = { discarded = true })
+        commitPendingDownload(publish = { 1 }, discard = { discarded = true })
         val path = publishedDownloadPath { throw SecurityException("metadata unavailable") }
         assertEquals("Download/", path)
         assertEquals(false, discarded)
@@ -24,7 +60,7 @@ class PendingDownloadTest {
     @Test fun zeroPublishedRowsDiscardThePendingDownloadAndReportFailure() {
         var discarded = 0
         assertThrows(IOException::class.java) {
-            commitPendingDownload(writeAndPublish = { 0 }, discard = { discarded++ })
+            commitPendingDownload(publish = { 0 }, discard = { discarded++ })
         }
         assertEquals(1, discarded)
     }
@@ -32,7 +68,7 @@ class PendingDownloadTest {
     @Test fun onePublishedRowKeepsTheDownload() {
         var published = 0
         commitPendingDownload(
-            writeAndPublish = { ++published },
+            publish = { ++published },
             discard = { throw AssertionError("Published download was discarded") }
         )
         assertEquals(1, published)
@@ -43,7 +79,8 @@ class PendingDownloadTest {
         var discarded = 0
         val reported = assertThrows(IOException::class.java) {
             commitPendingDownload(
-                writeAndPublish = { throw failure },
+                write = { throw failure },
+                publish = { throw AssertionError("published after a failed write") },
                 discard = {
                     discarded++
                     throw IOException("cleanup failed")
