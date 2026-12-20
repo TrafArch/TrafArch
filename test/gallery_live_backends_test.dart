@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -18,6 +18,7 @@ import 'package:transit_card_analyzer/shared/app_support.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/online_reference_fixture.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -160,6 +161,51 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('知识库仅安装 CU 时，城市码表和卡片目录均来自 CU，TU 页不借用数量', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('trafarch-cu-metadata-');
+    addTearDown(() => temp.delete(recursive: true));
+    final path = File('${temp.path}/cu-test.sqlite')
+      ..writeAsBytesSync(cuFixture());
+    final empty = KnowledgeBase.empty();
+    final cu = KnowledgeBase.fromJsonStrings(
+      cardPrefixes: '[{"issuer":"86002000","city":"测试城市"}]',
+      cityUnionCatalog: '[{"city":"甲"},{"city":"乙"}]',
+    );
+    final app = _App(
+      channel: _Nfc(),
+      active: KnowledgeBase(
+        cities: empty.cities,
+        issuers: empty.issuers,
+        terminalRules: empty.terminalRules,
+        cuCities: cu.cities,
+        cityUnionCards: cu.cityUnionCards,
+        packagePaths: {'CU': path.path},
+        packageVersions: const {'CU': 'cu-fixture'},
+      ),
+    );
+    await _show(tester, app);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('知识库'));
+    await tester.pump();
+    await _waitFor(tester, find.text('暂无可用资料'));
+    await tester.tap(find.text('数据来源与版本'));
+    await tester.pumpAndSettle();
+    expect(find.text('机构指纹'), findsNothing);
+    expect(find.text('终端规则'), findsNothing);
+    await tester.tap(find.text('城市一卡通 CU'));
+    await tester.pumpAndSettle();
+    if (find.text('cu-fixture').evaluate().isEmpty) {
+      await tester.tap(find.text('数据来源与版本'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('cu-fixture'), findsOneWidget);
+    expect(_metadataValue('城市码表', '1'), findsOneWidget);
+    expect(_metadataValue('卡片目录', '2'), findsOneWidget);
+    expect(find.text('机构指纹'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x browse and search use the active package, not the Gallery loader',
     (tester) async {
@@ -189,10 +235,14 @@ void main() {
         database.close();
       }
       final empty = KnowledgeBase.empty();
+      final catalog = KnowledgeBase.fromJsonStrings(
+        issuerFingerprints: '[{"issuerId":"0011"},{"issuerId":"0022"}]',
+        terminalRules: '[{"id":"A"},{"id":"B"},{"id":"C"}]',
+      );
       final active = KnowledgeBase(
         cities: empty.cities,
-        issuers: empty.issuers,
-        terminalRules: empty.terminalRules,
+        issuers: catalog.issuers,
+        terminalRules: catalog.terminalRules,
         packagePaths: {'TU': path},
         packageVersions: const {'TU': 'active-test-v3'},
       );
@@ -238,6 +288,8 @@ void main() {
       await tester.tap(find.text('数据来源与版本'));
       await tester.pumpAndSettle();
       expect(find.text('active-test-v3'), findsOneWidget);
+      expect(_metadataValue('机构指纹', '2'), findsOneWidget);
+      expect(_metadataValue('终端规则', '3'), findsOneWidget);
       expect(find.textContaining('数据快照'), findsNothing);
       final entry = find.byKey(const ValueKey('knowledge-search-entry'));
       await tester.tap(entry);
@@ -477,6 +529,11 @@ Future<_DelayedLogListing> _startSlowLogOpen(WidgetTester tester) async {
   expect(find.text('日志管理器'), findsNothing);
   return store;
 }
+
+Finder _metadataValue(String label, String value) => find.descendant(
+  of: find.widgetWithText(Row, label).first,
+  matching: find.text(value),
+);
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   await _waitUntil(tester, () => finder.evaluate().isNotEmpty);
