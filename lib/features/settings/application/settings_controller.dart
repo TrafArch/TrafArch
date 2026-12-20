@@ -32,6 +32,15 @@ class SettingsController extends OwnedNotifier {
   final _unsaved = <String>{};
   bool get hasUnsavedSettings => _unsaved.isNotEmpty;
 
+  /// Include reversals queued while an earlier write is still in progress.
+  Future<void> finishWrites() async {
+    while (true) {
+      final pending = _writes;
+      await pending;
+      if (identical(pending, _writes)) return;
+    }
+  }
+
   Future<void> retryUnsavedSettings() => Future.wait([
     for (final key in _unsaved.toList()) _set(key, _values[key]!),
   ]);
@@ -167,7 +176,9 @@ class SettingsController extends OwnedNotifier {
     notifyListeners();
     return _writes = _writes.then((_) async {
       // Coalesce stale pending values for this key; the latest intent wins.
-      if (disposed || _revisions[key] != revision) return;
+      // Disposal stops new input and notifications, but must not drop a
+      // setting the user has already selected, e.g. disabling local logs.
+      if (_revisions[key] != revision) return;
       try {
         await store.write(key, value);
         if (disposed || _revisions[key] != revision) return;

@@ -214,6 +214,30 @@ void main() {
     });
   });
 
+  test('关闭应用时完成已经接受的设置，迟到调用不修改用户最后选项', () async {
+    final store = _BlockingSettingsStore();
+    store.values[SettingsKeys.loggingEnabled] = 'true';
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(store, logger);
+    await controller.initialize();
+    final first = controller.setAutoSaveEnabled(true);
+    await store.firstWriteStarted.future;
+    final disable = controller.setLoggingEnabled(false);
+    final undo = controller.setAutoSaveEnabled(false);
+    expect(logger.enabled, isFalse);
+    controller.dispose();
+    await controller.setLoggingEnabled(true);
+    store.releaseFirstWrite.complete();
+    await Future.wait([first, disable, undo]);
+    final restored = SettingsController(store, logger);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.loggingEnabled, isFalse);
+    expect(restored.autoSaveEnabled, isFalse);
+    expect(logger.enabled, isFalse);
+  });
+
   test('快速反向立即更新并跳过队列中已过期的写入', () async {
     final store = _BlockingSettingsStore();
     final controller = SettingsController(

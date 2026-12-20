@@ -96,6 +96,33 @@ void main() {
     );
   });
 
+  test('KILL 等待已接受的设置写入，未保存的开关不报告成功', () async {
+    final store = _PendingSettings();
+    final memory = _Memory();
+    final app = appFor(memory, settings: store);
+    await app.init();
+    final saving = app.setAutoSaveEnabled(true);
+    await store.started.future;
+    var finished = false;
+    final preparation = app.handleMemoryPressure(true).whenComplete(() {
+      finished = true;
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(memory.writes, 1);
+    expect(finished, isFalse);
+    store.release.complete();
+    expect(await preparation, isTrue);
+    await saving;
+    expect(store.values[SettingsKeys.autoSaveEnabled], 'true');
+    store.fail = true;
+    await app.setAutoSaveEnabled(false);
+    expect(await app.handleMemoryPressure(true), isFalse);
+    store.fail = false;
+    await app.settings.retryUnsavedSettings();
+    expect(await app.handleMemoryPressure(true), isTrue);
+    expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
+  });
+
   test('KILL 区分本次冲刷失败与已经结束的日志错误', () async {
     final store = _TransientLogStore();
     final logger = AppLogger(store: store);
@@ -747,6 +774,20 @@ RecoveryState _state({DateTime? savedAt}) {
       ),
     ),
   );
+}
+
+class _PendingSettings extends MemorySettingsStore {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  bool fail = false;
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (!started.isCompleted) started.complete();
+    await release.future;
+    if (fail) throw StateError('test storage unavailable');
+    return super.write(key, value);
+  }
 }
 
 class _DelayedSettings extends MemorySettingsStore {

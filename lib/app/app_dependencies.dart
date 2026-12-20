@@ -497,10 +497,12 @@ class AppDependencies extends OwnedNotifier {
       await Future.wait([
         _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
         flushDiagnostics(),
+        settings.finishWrites(),
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
       ]).timeout(budget - elapsed.elapsed);
-      return _logger.issueRevision == logIssueBeforeRecovery;
+      return !settings.hasUnsavedSettings &&
+          _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
       return false;
     } finally {
@@ -1070,6 +1072,7 @@ class AppDependencies extends OwnedNotifier {
     checkActivity();
     try {
       await Future.wait([
+        settings.finishWrites(),
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
         if (_recoveredSave case final saving?) saving.future,
@@ -1089,6 +1092,7 @@ class AppDependencies extends OwnedNotifier {
 
   Future<void> _closeStorage() async {
     await scan.finishPending();
+    await settings.finishWrites();
     await archive.finishWrites();
     await archiveTransfer.finishWrites();
     await _archiveIndexPreparation;

@@ -5202,6 +5202,33 @@ void main() {
       await _unmount(tester);
     });
 
+    test('更新安装前等待最后一次日志开关落盘', () async {
+      final store = _PendingSettingsStore({SettingsKeys.loggingEnabled: 'true'});
+      final fixture = _Fixture(
+        _CardKind.tu,
+        settingsStore: store,
+        updateService: UpdateService(
+          currentBuild: 1,
+          manifestUrl: CnbRelease.latest,
+          fetch: (_, _) async => release,
+        ),
+      );
+      final app = fixture.app;
+      addTearDown(app.dispose);
+      await app.init();
+      final write = app.setLoggingEnabled(false);
+      var finished = false;
+      final check = app.appUpdate!.beforeInstall().whenComplete(() {
+        finished = true;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(store.pendingWrites, 1);
+      expect(finished, isFalse);
+      store.releaseAll();
+      await Future.wait([write, check]);
+      expect(store.values[SettingsKeys.loggingEnabled], 'false');
+    });
+
     for (final succeeds in [true, false]) {
       test('安装前等待已认领的存档写入，${succeeds ? "成功后放行" : "回滚后阻止"}', () async {
         final gate = _BlockedCardInsert();
