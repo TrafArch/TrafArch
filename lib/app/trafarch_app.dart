@@ -43,6 +43,8 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
       writeGlance: (value) =>
           store.write(SettingsKeys.gallerySidebarGlance, value),
     )..load();
+    _app.settings.finishUiPreferenceWrites =
+        _preferences.finishPreferenceWrites;
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());
     if (widget.enableUpdateChecks) {

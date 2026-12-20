@@ -6404,6 +6404,73 @@ void main() {
       await expectLater(app.appUpdate!.beforeInstall(), completes);
     });
 
+    for (final glance in [true, false]) {
+      testWidgets('更新安装前等待${glance ? "侧栏速览" : "返回手势"}的最后一次选择', (tester) async {
+        _size(tester);
+        final store = _PendingSettingsStore({});
+        final fixture = _Fixture(
+          _CardKind.tu,
+          settingsStore: store,
+          updateService: UpdateService(
+            currentBuild: 1,
+            manifestUrl: CnbRelease.latest,
+            fetch: (_, _) async => release,
+          ),
+        );
+        await tester.runAsync(fixture.app.init);
+        await tester.pumpWidget(
+          TransitCardAnalyzerApp(
+            createDependencies: () => fixture.app,
+            enableUpdateChecks: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final preferences = tester
+            .widget<GalleryApp>(find.byType(GalleryApp))
+            .preferences!;
+        Future<void> select(bool value) => glance
+            ? preferences.setGlance(
+                GalleryGlanceConfig(
+                  types: [GalleryGlanceType.todayTrips],
+                  hideAmounts: value,
+                ),
+              )
+            : preferences.setEnabled(value);
+        final first = select(false);
+        await tester.pump();
+        expect(store.pendingWrites, 1);
+        var finished = false;
+        final check = fixture.app.appUpdate!.beforeInstall().whenComplete(() {
+          finished = true;
+        });
+        await tester.pump();
+        final beforeFirstWrite = finished;
+        final last = select(true);
+        store.releaseAll();
+        await tester.pump();
+        final beforeLastWrite = finished;
+        expect(store.pendingWrites, 1);
+        store.releaseAll();
+        await tester.pump();
+        await Future.wait([first, last, check]);
+        await _unmount(tester);
+        expect(beforeFirstWrite, isFalse);
+        expect(beforeLastWrite, isFalse);
+        expect(finished, isTrue);
+        if (glance) {
+          expect(
+            store.values[SettingsKeys.gallerySidebarGlance],
+            preferences.glance.encode(),
+          );
+        } else {
+          expect(
+            store.values[SettingsKeys.galleryPredictiveBackEnabled],
+            'true',
+          );
+        }
+      });
+    }
+
     test('更新安装前等待最后一次日志开关落盘', () async {
       final store = _PendingSettingsStore({
         SettingsKeys.loggingEnabled: 'true',

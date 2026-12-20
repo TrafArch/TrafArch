@@ -28,6 +28,7 @@ class SettingsController extends OwnedNotifier {
   bool _initialized = false;
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
+  Future<void> Function()? finishUiPreferenceWrites;
   String? persistenceError;
   final _unsaved = <String>{};
   bool get hasUnsavedSettings => _unsaved.isNotEmpty;
@@ -37,6 +38,7 @@ class SettingsController extends OwnedNotifier {
     while (true) {
       final pending = _writes;
       await pending;
+      if (finishUiPreferenceWrites case final finish?) await finish();
       if (identical(pending, _writes)) return;
     }
   }

@@ -383,6 +383,16 @@ class GalleryPreferences extends ChangeNotifier {
     await Future.wait([_loadEnabled(), _loadGlance()]);
   }
 
+  /// Both preferences can change again while an earlier write is in flight.
+  Future<void> finishPreferenceWrites() async {
+    while (true) {
+      final back = _writes;
+      final glance = _glanceWrites;
+      await Future.wait<void>([?back, glance]);
+      if (identical(back, _writes) && identical(glance, _glanceWrites)) return;
+    }
+  }
+
   Future<void> _loadGlance() async {
     final read = readGlance;
     if (_disposed || glanceLoading || read == null) return;
