@@ -76,10 +76,13 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
         copying = true
         io.execute {
             try {
-                val path = cachePickedImage(uri, limit)
+                val file = cachePickedImage(uri, limit)
                 activity.runOnUiThread {
-                    if (pending === result) { pending = null; copying = false }
-                    result.success(path)
+                    PickedImageCache.deliver(file, current = pending === result) { path ->
+                        pending = null
+                        copying = false
+                        result.success(path)
+                    }
                 }
             } catch (error: Exception) {
                 Log.w("QRImage", "Failed to cache picked image: ${error.message}")
@@ -105,7 +108,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     companion object { private const val REQUEST_PICK_QR_IMAGE = 1002 }
 
     /** 将所选图片复制到应用私有缓存目录（每次选择前清理旧文件），返回绝对路径。 */
-    private fun cachePickedImage(uri: Uri, limit: Long?): String {
+    private fun cachePickedImage(uri: Uri, limit: Long?): File {
         val dir = File(activity.cacheDir, "qr_picked")
         if (dir.exists()) {
             dir.listFiles()?.forEach { it.delete() }
@@ -118,7 +121,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
                 PickedImageCache.write(file, input, descriptor.length, limit)
             }
         } ?: throw IOException("无法打开所选图片")
-        return file.absolutePath
+        return file
     }
 
 }

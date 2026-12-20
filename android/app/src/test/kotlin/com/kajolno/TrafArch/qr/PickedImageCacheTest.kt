@@ -11,6 +11,18 @@ import java.io.IOException
 class PickedImageCacheTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun aCopyFinishingAfterDisposalIsRemovedWithoutASecondReply() {
+        val stale = folder.newFile("picked_1.img").apply { writeText("first") }
+        val next = folder.newFile("picked_2.img").apply { writeText("second") }
+        val replies = mutableListOf<String>()
+        PickedImageCache.deliver(stale, current = false) { replies.add(it) }
+        assertFalse(stale.exists())
+        assertTrue(replies.isEmpty())
+        PickedImageCache.deliver(next, current = true) { replies.add(it) }
+        assertEquals(listOf(next.absolutePath), replies)
+        assertEquals("second", next.readText())
+    }
+
     @Test fun knownOversizeDoesNotReadOrCreateFile() {
         val file = File(folder.root, "image")
         val input = ByteArrayInputStream(ByteArray(32))

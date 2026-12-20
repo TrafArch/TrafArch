@@ -349,6 +349,8 @@ Exports whose file name ends in `.json` use the `application/json` MIME type;
 other text exports retain `text/plain`. The method name and argument keys are unchanged.
 After the Dart picker times out, a late success is used only to release that
 request's private cached copy. A late failure cannot alter a later selection.
+If Android disposes the handler before a worker can return its copy, the
+worker's completion discards that file without sending another channel reply.
 Camera scanning uses the in-app scanner; the Google Code Scanner channel and module
 warm-up have been removed.
 

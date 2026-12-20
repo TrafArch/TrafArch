@@ -7,6 +7,19 @@ import java.io.InputStream
 internal object PickedImageCache {
     class TooLarge : IOException("所选图片超过大小限制")
 
+    inline fun deliver(file: File, current: Boolean, reply: (String) -> Unit) {
+        if (current) {
+            reply(file.absolutePath)
+        } else {
+            // Disposal already cancelled the reply, so Dart cannot own this copy.
+            try {
+                file.delete()
+            } catch (_: SecurityException) {
+                // Cleanup must not deliver a second result or crash the UI.
+            }
+        }
+    }
+
     fun write(file: File, input: InputStream, size: Long, limit: Long?) {
         if (limit != null && size > limit) throw TooLarge()
         var completed = false
