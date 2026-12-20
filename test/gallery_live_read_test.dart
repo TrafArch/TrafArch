@@ -4009,6 +4009,61 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('本月消费在午夜切换到新月份，手动翻到的历史月份保持不变', (tester) async {
+    var now = DateTime(2026, 12, 31, 23, 59, 30);
+    Future<void> resumeAt(DateTime after) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      now = after;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+    }
+
+    final fixture = await _showGallery(tester, _CardKind.tu, now: () => now);
+    await _read(tester, '开始读取', saveNew: true);
+    final card = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    await _navigate(tester, 'cards');
+    await tester.tap(find.text(card.displayName));
+    await _settleIo(tester);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    final monthButton = find.byKey(const ValueKey('spending-period-month'));
+    await tester.tap(monthButton);
+    await tester.pumpAndSettle();
+    const firstMonth = '2026-12-01 ～ 2026-12-31';
+    expect(find.text(firstMonth), findsOneWidget);
+    now = DateTime(2027, 1, 1, 0, 0, 1);
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pumpAndSettle();
+    expect(find.text('2027-01-01 ～ 2027-01-31'), findsOneWidget);
+    bool selected() => tester
+        .getSemantics(monthButton)
+        .flagsCollection
+        .isSelected
+        .toBoolOrNull()!;
+    expect(selected(), isTrue);
+    await tester.tap(find.byTooltip('上一时段'));
+    await tester.pumpAndSettle();
+    expect(find.text(firstMonth), findsOneWidget);
+    expect(selected(), isFalse);
+    await resumeAt(DateTime(2027, 2, 1));
+    expect(find.text(firstMonth), findsOneWidget);
+    await tester.tap(monthButton);
+    await tester.pumpAndSettle();
+    expect(find.text('2027-02-01 ～ 2027-02-28'), findsOneWidget);
+    expect(selected(), isTrue);
+    await tester.tap(find.byKey(const ValueKey('spending-period-week')));
+    await tester.pumpAndSettle();
+    await resumeAt(DateTime(2027, 2, 8));
+    expect(find.text('2027-02-08 ～ 2027-02-14'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('spending-period-year')));
+    await tester.pumpAndSettle();
+    await resumeAt(DateTime(2028, 1, 1));
+    expect(find.text('2028-01-01 ～ 2028-12-31'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('苏州市民卡消费统计只汇总钱包扣款，排除充值和同卡计次', (tester) async {
     final reader = _SuzhouHomeReader()
       ..withCika = true

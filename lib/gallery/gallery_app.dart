@@ -649,6 +649,7 @@ class _GalleryViewState extends State<_GalleryView>
   final _walletDepartures = <String, _WalletDeparture>{};
   GallerySpendingSelection _spendingSelection =
       const GallerySpendingSelection.all();
+  bool _followCurrentSpendingPeriod = false;
   final _archiveSpending = GalleryArchiveSpendingCache();
   Future<GalleryKnowledgeIndex>? _liveKnowledgeBrowse;
   KnowledgeBase? _browsedKnowledge;
@@ -658,6 +659,19 @@ class _GalleryViewState extends State<_GalleryView>
   final ScrollController _knowledgeScroll = ScrollController();
   int _knowledgeRevealToken = -1;
   GlobalKey? _knowledgeRevealKey;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_followCurrentSpendingPeriod) return;
+    final today = _GalleryLiveScope.of(context)?._today;
+    if (today != null && !_spendingSelection.contains(today)) {
+      _spendingSelection = GallerySpendingSelection.forPeriod(
+        _spendingSelection.period,
+        today,
+      );
+    }
+  }
 
   @override
   void dispose() {

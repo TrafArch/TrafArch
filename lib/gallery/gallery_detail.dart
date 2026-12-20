@@ -52,9 +52,7 @@ extension _GalleryDetail on _GalleryViewState {
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final tripRows = c.detailTab == 0 ? _tripGroupRows(ledger) : const [];
     final periods = !loading && c.detailTab == 1
-        ? _spendingPeriods(
-            live == null ? GalleryController.clock : DateTime.now(),
-          )
+        ? _spendingPeriods(live?._today ?? GalleryController.clock)
         : null;
     final body = switch (c.detailTab) {
       _ when loading => const <Widget>[],
@@ -462,12 +460,10 @@ extension _GalleryDetail on _GalleryViewState {
     DateTime now,
   ) async {
     if (period != GallerySpendingPeriod.custom) {
-      _updateDetail(
-        () => _spendingSelection = GallerySpendingSelection.forPeriod(
-          period,
-          now,
-        ),
-      );
+      _updateDetail(() {
+        _spendingSelection = GallerySpendingSelection.forPeriod(period, now);
+        _followCurrentSpendingPeriod = period != GallerySpendingPeriod.all;
+      });
       return;
     }
     final first = _spendingSelection.start ?? galleryCalendarDay(now);
@@ -482,12 +478,25 @@ extension _GalleryDetail on _GalleryViewState {
       ),
     );
     if (!mounted || selected == null) return;
-    _updateDetail(
-      () => _spendingSelection = GallerySpendingSelection.between(
+    _updateDetail(() {
+      _spendingSelection = GallerySpendingSelection.between(
         selected.start,
         selected.end,
-      ),
-    );
+      );
+      _followCurrentSpendingPeriod = false;
+    });
+  }
+
+  void _shiftSpendingPeriod(int direction) {
+    final today =
+        _GalleryLiveScope.of(context)?._today ??
+        galleryCalendarDay(GalleryController.clock);
+    _updateDetail(() {
+      _spendingSelection = _spendingSelection.shift(direction);
+      _followCurrentSpendingPeriod =
+          _spendingSelection.period != GallerySpendingPeriod.custom &&
+          _spendingSelection.contains(today);
+    });
   }
 
   String _spendingDate(DateTime date) =>
@@ -498,7 +507,11 @@ extension _GalleryDetail on _GalleryViewState {
     String label,
     DateTime now,
   ) {
-    final selected = _spendingSelection.period == period;
+    final selected =
+        _spendingSelection.period == period &&
+        (period == GallerySpendingPeriod.all ||
+            period == GallerySpendingPeriod.custom ||
+            _followCurrentSpendingPeriod);
     return Semantics(
       button: true,
       selected: selected,
@@ -586,9 +599,7 @@ extension _GalleryDetail on _GalleryViewState {
               tooltip: '上一时段',
               onPressed: _spendingSelection.start == null
                   ? null
-                  : () => _updateDetail(
-                      () => _spendingSelection = _spendingSelection.shift(-1),
-                    ),
+                  : () => _shiftSpendingPeriod(-1),
               icon: const Icon(Icons.chevron_left_rounded),
             ),
             Expanded(
@@ -602,9 +613,7 @@ extension _GalleryDetail on _GalleryViewState {
               tooltip: '下一时段',
               onPressed: _spendingSelection.start == null
                   ? null
-                  : () => _updateDetail(
-                      () => _spendingSelection = _spendingSelection.shift(1),
-                    ),
+                  : () => _shiftSpendingPeriod(1),
               icon: const Icon(Icons.chevron_right_rounded),
             ),
           ],
