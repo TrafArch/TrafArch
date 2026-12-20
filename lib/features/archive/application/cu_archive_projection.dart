@@ -125,6 +125,10 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
       final path = 'cuProjection.transactions[$index]';
       try {
         final view = _restoreView(entries[index]);
+        if (entries[index]['timeUtcMillis'] != null &&
+            view.transactionTime == null) {
+          issues.add('${batch.id}/$path: CU 时间戳越界，原始快照已保留');
+        }
         final record = view.record;
         final slot = record.recordNumber;
         // Duplicate copies of a numbered file record in this capture refer
@@ -290,6 +294,15 @@ CuTransactionView? _capturedRecharge(int sfi, Object? raw, Object? slot) {
   );
 }
 
+// CU stores a four-digit civil year at UTC+08. Check the instant before
+// applying that offset, including values at the limits of Dart's DateTime.
+final _firstCuMillis = DateTime.utc(1)
+    .subtract(const Duration(hours: 8))
+    .millisecondsSinceEpoch;
+final _pastCuMillis = DateTime.utc(10000)
+    .subtract(const Duration(hours: 8))
+    .millisecondsSinceEpoch;
+
 CuTransactionView _restoreView(Object? value) {
   final data = _map(value);
   final recordData = _map(data['record']);
@@ -340,7 +353,9 @@ CuTransactionView _restoreView(Object? value) {
     throw const FormatException('CU captured match cardinality');
   }
   final millis = data['timeUtcMillis'];
-  if (millis != null) _integer(millis, -8640000000000000, 8640000000000000);
+  if (millis != null && millis is! int) {
+    throw const FormatException('CU timestamp');
+  }
   final carrier = data['carrier'];
   if (carrier != null) _integer(carrier, 0, 65535);
   if ((sfi == 0x06 || sfi == 0x18) && transactionType == '02') {
@@ -374,9 +389,10 @@ CuTransactionView _restoreView(Object? value) {
   }
   return CuTransactionView(
     record: _CapturedCuRecord(Map.unmodifiable(recordData), sfi, kind),
-    transactionTime: millis == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(millis as int, isUtc: true),
+    transactionTime:
+        millis is int && millis >= _firstCuMillis && millis < _pastCuMillis
+        ? DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true)
+        : null,
     regionCode: _optionalString(data['regionCode']),
     carrier: carrier as int?,
     qingdaoMetro: metro,
