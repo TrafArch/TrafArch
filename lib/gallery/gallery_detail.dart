@@ -67,7 +67,7 @@ extension _GalleryDetail on _GalleryViewState {
                 Icon(Icons.credit_card_outlined, size: 40, color: t.onTone),
                 _gap(16),
                 _text(
-                  '暂无交易记录',
+                  _emptyLedgerLabel(live?.historyFor(card.id)),
                   role: GalleryTypography.card,
                   weight: FontWeight.w600,
                   align: TextAlign.center,
@@ -202,6 +202,15 @@ extension _GalleryDetail on _GalleryViewState {
         );
       },
     );
+  }
+
+  String _emptyLedgerLabel(ArchiveHistoryResult? history) {
+    if (history != null) {
+      final suica = projectSuicaArchive(history);
+      if (suica.isHistoryUnobserved) return '尚未读取到 Suica 历史记录';
+      if (suica.issues.isNotEmpty) return 'Suica 历史记录无法解析';
+    }
+    return '暂无交易记录';
   }
 
   Widget _detailLoadingStatus() {

@@ -30,6 +30,46 @@ const _editNumber = '修改卡面编号';
 const _extension = 'suicaManualNumber';
 
 void main() {
+  for (final observed in [false, true, null]) {
+    testWidgets('Suica 详情区分履历未读到和确认没有交易 observed=$observed', (tester) async {
+      _size(tester);
+      final database = testDatabase();
+      final card = await _runIo(
+        tester,
+        'seed Suica history observation',
+        () => _seed(
+          CardRepository(database),
+          fingerprint: _fingerprint,
+          name: 'Suica',
+          capturedIdm: _idm,
+          historyObserved: observed,
+        ),
+      );
+      await _mount(tester, database);
+      await _navigateWallet(tester, [card]);
+      await tester.tap(_walletCard(card));
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('卡片信息').evaluate().isNotEmpty,
+        '打开卡片详情',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('暂无交易记录'),
+        observed == true ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('尚未读取到 Suica 历史记录'),
+        observed == false ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Suica 历史记录无法解析'),
+        observed == null ? findsOneWidget : findsNothing,
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('saved Suica keeps only its own printed number across sessions', (
     tester,
   ) async {
@@ -215,6 +255,7 @@ Future<SavedCard> _seed(
   required String name,
   String cardType = CardTypes.suica,
   String? capturedIdm,
+  bool? historyObserved,
 }) async {
   await repository.saveIdentity(
     fingerprint: fingerprint,
@@ -223,7 +264,15 @@ Future<SavedCard> _seed(
     currencyCode: cardType == CardTypes.suica ? 'JPY' : 'CNY',
     sessionDataJson: CardSessionSnapshot(
       extensions: {
-        if (capturedIdm != null) 'suica': {'version': 1, 'idm': capturedIdm},
+        if (capturedIdm != null)
+          'suica': {
+            'version': 1,
+            'idm': capturedIdm,
+            if (historyObserved != null) ...{
+              'historyObserved': historyObserved,
+              'records': const [],
+            },
+          },
       },
     ).encode(),
     readAt: _readAt.subtract(const Duration(days: 1)),
