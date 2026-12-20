@@ -197,10 +197,13 @@ class RecoveryState {
         }
       }
     }
-    final qr = (data['qrBytes'] as List?)?.cast<int>();
-    if (qr != null && qr.any((b) => b < 0 || b > 255)) {
-      throw const FormatException('Recovery QR bytes');
-    }
+    // The QR payload is independent of the NFC capture. Never salvage a
+    // subset of its bytes, which would present a different code to the user.
+    final rawQr = data['qrBytes'];
+    final qr =
+        rawQr is List && rawQr.every((b) => b is int && b >= 0 && b <= 255)
+        ? rawQr.cast<int>()
+        : null;
     return RecoveryState(
       savedAt: savedAt,
       tab: tab is int && tab >= 0 && tab <= 3 ? tab : 0,
@@ -209,7 +212,7 @@ class RecoveryState {
           ? null
           : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
       qrBytes: qr,
-      qrCapturedAt: data['qrCapturedAt'] is String
+      qrCapturedAt: qr != null && data['qrCapturedAt'] is String
           ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
           : null,
       filters: filters,

@@ -594,6 +594,45 @@ void main() {
     });
   }
 
+  for (final brokenQr in [
+    'not a byte list',
+    [1, null, 2],
+    [0, 256],
+  ]) {
+    test('恢复时丢弃异常二维码字段，保留独立的待保存读卡结果 $brokenQr', () async {
+      final state = _state();
+      final data = jsonDecode(state.encode());
+      data['qrBytes'] = brokenQr;
+      data['qrCapturedAt'] = '2026-11-04T00:05:00Z';
+      final memory = _Memory()..text = jsonEncode(data);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.recoveredCapture?.toJson(), state.capture!.toJson());
+      expect(app.qrRaw, isNull);
+      expect(app.qr.capturedAt, isNull);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final recovered = jsonDecode(memory.text!);
+      expect(recovered['qrBytes'], isNull);
+      expect(recovered.containsKey('qrCapturedAt'), isFalse);
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      final card = (await app.cardRepository.getAllCards()).single;
+      expect(card.cardFingerprint, state.capture!.pending!.fingerprint);
+    });
+  }
+
+  test('字节范围内但无法解析的二维码仍能与卡片一起恢复供查看原始数据', () async {
+    final data = jsonDecode(_state().encode());
+    data['qrBytes'] = [0, 255, 1];
+    data['qrCapturedAt'] = '2026-11-04T00:05:00Z';
+    final app = appFor(_Memory()..text = jsonEncode(data));
+    await app.init();
+    expect(app.recoveredCapture?.canSave, isTrue);
+    expect(app.qrRaw, [0, 255, 1]);
+    expect(app.qrError, isNotNull);
+    expect(app.qr.capturedAt, DateTime.utc(2026, 11, 4, 0, 5));
+  });
+
   for (final invalid in ['corrupt', 'expired', 'version']) {
     test('$invalid recovery is discarded without partial state', () async {
       final text = switch (invalid) {
