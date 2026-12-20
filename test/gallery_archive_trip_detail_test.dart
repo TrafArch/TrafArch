@@ -93,6 +93,48 @@ Future<void> _openArchive(WidgetTester tester, List<TransitTrip> trips) async {
 }
 
 void main() {
+  testWidgets('补票和出站各有独立金额，补票地点保留身份', (tester) async {
+    await _openArchive(tester, [
+      _rail('出站', 12, 30, amount: 200, station: '终点站'),
+      _rail('补票', 11, 10, amount: 300, station: '中途站'),
+    ]);
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.text('补票'), findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    expect(find.textContaining('2.00'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(r'中途站 补票 .*3\.00，终点站 出站 .*2\.00')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('中途站'));
+    await tester.pumpAndSettle();
+    expect(_field('交易金额'), findsNothing);
+    for (final (label, amount) in [('补票金额', '3.00'), ('出站金额', '2.00')]) {
+      expect(
+        find.descendant(
+          of: _field(label),
+          matching: find.textContaining(amount),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('单独补票不冒充进站，也不显示出站金额', (tester) async {
+    await _openArchive(tester, [
+      _rail('补票', 11, 10, amount: 300, station: '中途站'),
+    ]);
+    expect(find.text('中途站'), findsOneWidget);
+    expect(find.text('补票'), findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    await tester.tap(find.text('中途站'));
+    await tester.pumpAndSettle();
+    expect(_field('补票金额'), findsOneWidget);
+    expect(_field('出站金额'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('仅有进站记录时票面和详情不展示最终金额或余额', (tester) async {
     await _openArchive(tester, [_rail('进站', 10, 0, amount: 0, station: '起点站')]);
     expect(find.byKey(const ValueKey('trip-one-way')), findsOneWidget);

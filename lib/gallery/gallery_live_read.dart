@@ -2913,6 +2913,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         };
   final ride = kind == 'rail' || kind == 'bus';
   final completed = journey?.state == JourneyState.completed;
+  final adjustment =
+      journey?.startsWithFareAdjustment == true ||
+      (!completed &&
+          (events.firstOrNull?.role ?? event?.role) ==
+              JourneyEventRole.fareAdjustment);
   final entryOnly =
       ride &&
       (journey == null
@@ -2995,6 +3000,11 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     },
     'title': title,
     'sub': sub,
+    if (adjustment) ...{
+      'fareAdjustment': true,
+      'amountLabel': completed ? '出站金额' : '补票金额',
+      if (completed) 'fareAdjustmentAmount': journey?.fareAdjustmentAmountText,
+    },
     if (entryOnly)
       'entryOnly': true
     else ...{

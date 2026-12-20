@@ -63,6 +63,8 @@ extension _GalleryTripDetail on _GalleryViewState {
           if (trip['entryOnly'] == true)
             ('记录类型', kind == 'rail' ? '进站记录' : '上车记录')
           else ...[
+            if (trip.containsKey('fareAdjustmentAmount'))
+              ('补票金额', _recordedTripValue(trip['fareAdjustmentAmount'])),
             (
               trip['amountLabel'] as String? ?? '交易金额',
               amount == null ? null : galleryDisplayAmount(amount),

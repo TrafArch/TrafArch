@@ -642,6 +642,11 @@ extension _GalleryPages on _GalleryViewState {
     final oneWay = trip['oneWay'] == true;
     final amount = galleryDisplayAmount(trip['amount'] as String? ?? '—');
     final entryOnly = trip['entryOnly'] == true;
+    final adjustment = trip['fareAdjustment'] == true;
+    final pairedAdjustment = adjustment && !oneWay;
+    final adjustmentAmount = pairedAdjustment
+        ? galleryDisplayAmount(trip['fareAdjustmentAmount'] as String? ?? '—')
+        : null;
     final summary = entryOnly ? (rail ? '进站记录' : '上车记录') : amount;
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
@@ -707,6 +712,18 @@ extension _GalleryPages on _GalleryViewState {
       );
     }
 
+    Widget stationLabel(String name, {required bool isEntry}) {
+      final text = _text(name, role: GalleryJourneyTypography.station);
+      if (!adjustment || !isEntry) return text;
+      return Wrap(
+        spacing: 4,
+        children: [
+          text,
+          _text('补票', role: GalleryTypography.caption, color: t.onTone),
+        ],
+      );
+    }
+
     Widget endpoint(
       String line,
       String time,
@@ -721,7 +738,11 @@ extension _GalleryPages on _GalleryViewState {
       final badge = line.trim().isEmpty
           ? null
           : lineBadge(line, isEntry: isEntry);
-      final label = rail ? (isEntry ? '进站' : '出站') : (isEntry ? '上车' : '下车');
+      final label = adjustment && isEntry
+          ? '补票'
+          : rail
+          ? (isEntry ? '进站' : '出站')
+          : (isEntry ? '上车' : '下车');
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -748,7 +769,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
             ),
           _gap(6),
-          _text(station, role: GalleryJourneyTypography.station),
+          stationLabel(station, isEntry: isEntry),
         ],
       );
       return Semantics(label: label, child: content);
@@ -772,7 +793,7 @@ extension _GalleryPages on _GalleryViewState {
             ),
             if (entryLine.trim().isNotEmpty)
               lineBadge(entryLine, isEntry: true),
-            _text(entry, role: GalleryJourneyTypography.station),
+            stationLabel(entry, isEntry: true),
           ],
         );
       }
@@ -880,6 +901,21 @@ extension _GalleryPages on _GalleryViewState {
                         role: GalleryTypography.label,
                         color: t.muted,
                       )
+                    else if (adjustmentAmount != null)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _text(
+                            '出站 $amount',
+                            role: GalleryJourneyTypography.amount,
+                          ),
+                          _text(
+                            '补票 $adjustmentAmount',
+                            role: GalleryTypography.label,
+                            color: t.muted,
+                          ),
+                        ],
+                      )
                     else
                       _text(amount, role: GalleryJourneyTypography.amount),
                   ],
@@ -893,6 +929,10 @@ extension _GalleryPages on _GalleryViewState {
       button: true,
       label: facility != null
           ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
+          : pairedAdjustment
+          ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount'
+          : adjustment
+          ? '$entry 补票 $amount'
           : bus
           ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary'
           : '${trip['title']}，${trip['sub']}，$summary',
