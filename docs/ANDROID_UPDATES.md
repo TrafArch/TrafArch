@@ -39,6 +39,8 @@
 
 准备安装前和复核文件后都检查业务状态。每次最多等待 5 秒让已接手的存档写入结束，超时只退出本次安装动作。失败回滚可能重新出现待保存的卡片，必须先让用户处理。复核期间若弹窗收起、应用离开前台或新增未保存的读卡结果，则撤销本次交接并保留已校验包。
 
+日志等设置的写入结束后，还要检查是否有未保存项。若有，保留安装包并引导用户在设置页点「重试保存」。保存成功后可再次安装，避免更新重启后恢复旧的日志开关。
+
 ### 默认安装器
 
 原生层只接受本机私有更新目录中与目标匹配且未过期的成品。复算 SHA-256 并检查包名、版本、证书和原生库后签发一次性令牌。交接时核对文件状态、实装版本和前台状态，通过[非公开的 FileProvider](https://developer.android.com/reference/androidx/core/content/FileProvider) 生成 `content://com.kajolno.TrafArch.updates/apk/…`。前台 Activity 使用隐式 `ACTION_VIEW`、`application/vnd.android.package-archive` 和单文件临时只读授权，请 Android 解析接收方。尊重系统默认选择，不指定包名或伪造安装来源。

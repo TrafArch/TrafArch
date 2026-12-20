@@ -1128,6 +1128,9 @@ class AppDependencies extends OwnedNotifier {
         recoveredCapture?.canSave == true) {
       throw const UpdateFailure('请先处理未保存的读卡结果');
     }
+    if (settings.hasUnsavedSettings) {
+      throw const UpdateFailure('部分设置尚未保存，请先到设置页点「重试保存」');
+    }
   }
 
   Future<void> _closeStorage() async {

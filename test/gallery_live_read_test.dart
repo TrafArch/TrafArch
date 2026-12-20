@@ -6117,6 +6117,47 @@ void main() {
       await _unmount(tester);
     });
 
+    test('关闭日志写入失败时提示重试保存，再次写入完成后才允许安装', () async {
+      final store = _PendingSettingsStore({
+        SettingsKeys.loggingEnabled: 'true',
+      });
+      final fixture = _Fixture(
+        _CardKind.tu,
+        settingsStore: store,
+        updateService: UpdateService(
+          currentBuild: 1,
+          manifestUrl: CnbRelease.latest,
+          fetch: (_, _) async => release,
+        ),
+      );
+      final app = fixture.app;
+      addTearDown(app.dispose);
+      await app.init();
+      final write = app.setLoggingEnabled(false);
+      final check = app.appUpdate!.beforeInstall();
+      final validation = expectLater(
+        check,
+        throwsA(
+          isA<UpdateFailure>().having(
+            (failure) => failure.message,
+            '指引',
+            contains('重试保存'),
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      store._pending.removeAt(0).$3.completeError(StateError('写入失败'));
+      await Future.wait([write, validation]);
+      expect(app.loggingEnabled, isFalse);
+      expect(store.values[SettingsKeys.loggingEnabled], 'true');
+      final retry = app.settings.retryUnsavedSettings();
+      await Future<void>.delayed(Duration.zero);
+      store.releaseAll();
+      await retry;
+      expect(store.values[SettingsKeys.loggingEnabled], 'false');
+      await expectLater(app.appUpdate!.beforeInstall(), completes);
+    });
+
     test('更新安装前等待最后一次日志开关落盘', () async {
       final store = _PendingSettingsStore({
         SettingsKeys.loggingEnabled: 'true',
