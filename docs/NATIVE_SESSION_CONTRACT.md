@@ -351,6 +351,8 @@ After the Dart picker times out, a late success is used only to release that
 request's private cached copy. A late failure cannot alter a later selection.
 If Android disposes the handler before a worker can return its copy, the
 worker's completion discards that file without sending another channel reply.
+The picker closes the input stream and its descriptor before returning a path.
+If either close fails after copying, it removes the undelivered private copy.
 Camera scanning uses the in-app scanner; the Google Code Scanner channel and module
 warm-up have been removed.
 

@@ -23,6 +23,22 @@ class PickedImageCacheTest {
         assertEquals("second", next.readText())
     }
 
+    @Test fun aSourceCloseFailureRemovesTheUndeliveredCopyOnly() {
+        val file = File(folder.root, "picked_3.img")
+        val sibling = folder.newFile("picked_4.img").apply { writeText("keep") }
+        val source = object : ByteArrayInputStream(byteArrayOf(1, 2, 3)) {
+            override fun close() = throw IOException("provider close failed")
+        }
+        val error = assertThrows(IOException::class.java) {
+            PickedImageCache.createCopy(file) {
+                source.use { input -> PickedImageCache.write(file, input, 3, 3) }
+            }
+        }
+        assertEquals("provider close failed", error.message)
+        assertFalse(file.exists())
+        assertEquals("keep", sibling.readText())
+    }
+
     @Test fun knownOversizeDoesNotReadOrCreateFile() {
         val file = File(folder.root, "image")
         val input = ByteArrayInputStream(ByteArray(32))

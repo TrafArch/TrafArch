@@ -7,16 +7,32 @@ import java.io.InputStream
 internal object PickedImageCache {
     class TooLarge : IOException("所选图片超过大小限制")
 
+    inline fun createCopy(file: File, copy: () -> Unit): File {
+        // The provider can fail on close after all output bytes were written.
+        // Only hand off the path once both input handles have closed.
+        try {
+            copy()
+            return file
+        } catch (failure: Exception) {
+            discard(file)
+            throw failure
+        }
+    }
+
+    private fun discard(file: File) {
+        try {
+            file.delete()
+        } catch (_: SecurityException) {
+            // Cleanup must not mask the original error or crash the UI.
+        }
+    }
+
     inline fun deliver(file: File, current: Boolean, reply: (String) -> Unit) {
         if (current) {
             reply(file.absolutePath)
         } else {
             // Disposal already cancelled the reply, so Dart cannot own this copy.
-            try {
-                file.delete()
-            } catch (_: SecurityException) {
-                // Cleanup must not deliver a second result or crash the UI.
-            }
+            discard(file)
         }
     }
 
@@ -43,7 +59,7 @@ internal object PickedImageCache {
             }
             completed = true
         } finally {
-            if (!completed) file.delete()
+            if (!completed) discard(file)
         }
     }
 }

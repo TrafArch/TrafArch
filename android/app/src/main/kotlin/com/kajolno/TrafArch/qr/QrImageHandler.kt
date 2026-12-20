@@ -116,12 +116,13 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             dir.mkdirs()
         }
         val file = File(dir, "picked_${System.currentTimeMillis()}.img")
-        activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
-            descriptor.createInputStream().use { input ->
-                PickedImageCache.write(file, input, descriptor.length, limit)
-            }
-        } ?: throw IOException("无法打开所选图片")
-        return file
+        return PickedImageCache.createCopy(file) {
+            activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                descriptor.createInputStream().use { input ->
+                    PickedImageCache.write(file, input, descriptor.length, limit)
+                }
+            } ?: throw IOException("无法打开所选图片")
+        }
     }
 
 }
