@@ -6747,11 +6747,9 @@ void main() {
     gate.armed = true;
     try {
       await tester.tap(find.text('大档案回放'));
-      await pumpUntilGalleryReady(
-        tester,
-        () => gate.entered.isCompleted,
-        '详情请求已到达数据库',
-      );
+      // Measure from the first frame. Waiting for the real SQLite worker
+      // also advances the frame clock and can outlast the feedback delay.
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 70));
       expect(
         find.byKey(const ValueKey('detail-card-face-$id')),
@@ -6772,6 +6770,11 @@ void main() {
       expect(find.text('消费统计'), findsNothing);
       expect(find.byTooltip('导出本卡记录'), findsNothing);
       expect(find.byTooltip('大档案回放 管理'), findsNothing);
+      await pumpUntilGalleryReady(
+        tester,
+        () => gate.entered.isCompleted,
+        '详情请求已到达数据库',
+      );
       tester.platformDispatcher.accessibilityFeaturesTestValue =
           FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(
