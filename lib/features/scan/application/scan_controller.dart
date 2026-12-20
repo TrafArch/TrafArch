@@ -670,7 +670,11 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> _close(String id) {
-    if (_released == id) return Future.value();
+    // A cancelled exchange can outlive the next successful read. Retain its
+    // close acknowledgement until this particular attempt finishes unwinding.
+    if (_released == id || _recordings[id]?.releaseConfirmed == true) {
+      return Future.value();
+    }
     final pending = _pendingCloses[id];
     if (pending != null) return pending;
     final done = Completer<void>();
@@ -759,6 +763,7 @@ class _ScanRecording {
   bool cancelled = false;
   bool failed = false;
   bool closeFailed = false;
+  bool releaseConfirmed = false;
   bool _closing = false;
   bool _closed = false;
   String? stage;
@@ -830,6 +835,7 @@ class _ScanRecording {
   }
 
   void closed({Object? error}) {
+    if (error == null) releaseConfirmed = true;
     if (_closed) return;
     _closed = true;
     closeFailed = error != null;

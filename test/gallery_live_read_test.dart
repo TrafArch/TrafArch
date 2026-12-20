@@ -526,7 +526,10 @@ void main() {
       await _unmount(tester);
     });
 
-    testWidgets('旧连接已释放但回包迟到时，前台重试仍能等卡和读卡', (tester) async {
+    Future<void> retryAfterRelease(
+      WidgetTester tester, {
+      required bool afterSecondRead,
+    }) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final states = StreamController<NfcAdapterState>.broadcast(sync: true);
       addTearDown(states.close);
@@ -555,10 +558,12 @@ void main() {
       await tester.tap(find.text('开始读取'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      final armedBeforeOldResponse = reader.armed;
-      response.complete();
-      await tester.pump();
-      expect(armedBeforeOldResponse, isTrue);
+      expect(reader.armed, isTrue);
+      reader.block = null;
+      if (!afterSecondRead) {
+        response.complete();
+        await tester.pump();
+      }
       expect(reader.current, isNot(first));
       expect(reader.closes, 1);
       expect(fixture.app.pendingCardSave, isNull);
@@ -568,10 +573,26 @@ void main() {
         () => fixture.app.pendingCardSave != null,
         '新会话读卡成功',
       );
+      final capture = fixture.app.pendingCardSave;
+      if (afterSecondRead) {
+        response.complete();
+        await tester.pumpAndSettle();
+      }
+      expect(fixture.app.pendingCardSave, same(capture));
+      expect(reader.closeRequests, [first, reader.current]);
       expect(reader.closes, 2);
       expect(reader.armed, isFalse);
       await _unmount(tester);
-    });
+    }
+
+    testWidgets(
+      '旧连接已释放但回包迟到时，前台重试仍能等卡和读卡',
+      (tester) => retryAfterRelease(tester, afterSecondRead: false),
+    );
+    testWidgets(
+      '前台新卡读取完成后旧回包才到，不重复释放旧会话',
+      (tester) => retryAfterRelease(tester, afterSecondRead: true),
+    );
 
     testWidgets('前台重读中关闭 NFC 仅保留上次摘要，重新开启后可以再读', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -7081,6 +7102,7 @@ class _Reader implements NfcChannel, FelicaChannel {
 
 class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
   _ForegroundReader() : super(_CardKind.tu);
+  final closeRequests = <String>[];
   Completer<NfcScanResult>? waiting;
   String? current;
   final commands = <List<int>>[];
@@ -7125,6 +7147,7 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
 
   @override
   Future<void> closeSession(String sessionId) async {
+    closeRequests.add(sessionId);
     expectSync(sessionId, current);
     waiting?.completeError(PlatformException(code: 'NFC_STOPPED'));
     waiting = null;

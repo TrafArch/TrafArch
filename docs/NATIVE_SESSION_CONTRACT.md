@@ -89,6 +89,9 @@ scan and directed probe channels share the same retirement barrier.
 The UI's discovery guard ends when a tag is promoted to a read. Once the
 native close has succeeded, a cancelled exchange's late callback can finish
 its original diagnostics without delaying or resetting a new discovery.
+Keep a successful release acknowledgement for each outstanding scan until
+its final callback returns, even if a later scan has also closed. A failed
+close remains eligible for retry.
 
 Reader reactivation can immediately rediscover a card still in range.
 `NfcTapGuard` remembers the most recent capture's radio IDs in memory and

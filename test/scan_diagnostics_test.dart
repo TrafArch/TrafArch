@@ -82,6 +82,32 @@ void main() {
     expect(interrupted.events.any((e) => e.type == 'tag_discovered'), isFalse);
   });
 
+  test('新会话完成后旧回包才到，已释放的会话各自只关闭一次', () async {
+    final channel = _DelayedSessions();
+    final scan = ScanController(
+      channel: channel,
+      felicaChannel: const MethodChannelFelicaChannel(),
+      coordinator: _OneExchangeCoordinator(),
+      logEvent: (_) {},
+    );
+    addTearDown(scan.dispose);
+    final first = scan.scanOnce();
+    final oldId = channel.discoveries.keys.single;
+    channel.discoveries[oldId]!.complete(_tag(oldId));
+    await channel.entered.future;
+    await scan.stop();
+    final second = scan.scanOnce();
+    final newId = channel.discoveries.keys.last;
+    channel.discoveries[newId]!.complete(_tag(newId));
+    await second;
+    expect(channel.closed, [oldId, newId]);
+    channel.response.complete([0x01, 0x90, 0]);
+    await first;
+    expect(channel.closed, [oldId, newId]);
+    expect(scan.releaseError, isNull);
+    expect(scan.tag?.sessionId, newId);
+  });
+
   test('取消时迟到成功响应仍归旧会话，不能伪装成无响应', () async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     addTearDown(logger.close);
@@ -249,6 +275,7 @@ NfcScanResult _tag(String id) => NfcScanResult(
 class _Sessions implements SessionNfcChannel {
   final discoveries = <String, Completer<NfcScanResult?>>{};
   final commands = <List<int>>[];
+  final closed = <String>[];
   bool closeFails = false;
   @override
   Future<NfcScanResult?> scanSession(String sessionId) =>
@@ -266,6 +293,7 @@ class _Sessions implements SessionNfcChannel {
 
   @override
   Future<void> closeSession(String sessionId) async {
+    closed.add(sessionId);
     if (closeFails) {
       throw PlatformException(
         code: 'NFC_CLOSE_FAILED',
