@@ -391,7 +391,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
       result.add({
         if (fromTuReader) 'card_name': card.displayName,
         for (final field in ArchiveExportField.values)
-          if (row.containsKey(field.key)) field.key: row[field.key],
+          if (row.containsKey(field.key))
+            field.key: _columnText(row[field.key]),
         if (fromTuReader)
           'amount': switch (row['tu_reader_amount_fen']) {
             final int fen when row['currency'] == 'CNY' => _decimal(fen, 2),
@@ -832,13 +833,18 @@ TUnionTripRecord? _process(Object? raw) {
   );
 }
 
+// Full backups may preserve numeric and boolean observations. A selected
+// column has no safe text representation for those values (e.g. leading
+// zeroes on identifiers or the scale of an amount). Keep the column unknown.
+String? _columnText(Object? value) => value is String ? value : null;
+
 void _copyMissing(
   Map<String, dynamic> destination,
   Map<String, dynamic> source,
   List<String> keys,
 ) {
   for (final key in keys) {
-    destination[key] ??= source[key];
+    destination[key] ??= _columnText(source[key]);
   }
 }
 

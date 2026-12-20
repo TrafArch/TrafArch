@@ -120,6 +120,55 @@ void main() {
     },
   );
 
+  test('完整备份中的非文本值不会阻断其他记录按字段导出或泄露未选字段', () async {
+    store.next = PickedArchiveDocument(name: 'records.json', content: _rows());
+    await controller.confirmImport((await controller.pickImport())!);
+    final backup = ArchiveExportOptions(mode: ArchiveExportMode.fullBackup);
+    await controller.export(options: backup);
+    final file = jsonDecode(store.saved!) as Map<String, dynamic>;
+    final rows = file['cards'].single['importedRecords'] as List;
+    rows[1] = {
+      'entry_station': 12,
+      'amount': -2.5,
+      'time': true,
+      'station_code': '0008',
+      'card_number': '000123',
+      'source': '未选来源',
+    };
+    await repository.deleteCard((await repository.getAllCards()).single.id);
+    store.next = PickedArchiveDocument(
+      name: 'backup.json',
+      content: jsonEncode(file),
+    );
+    final preview = (await controller.pickImport())!;
+    expect(preview.recordCount, 2);
+    await controller.confirmImport(preview);
+    await controller.export(
+      options: ArchiveExportOptions(
+        fields: {
+          ArchiveExportField.entryStation,
+          ArchiveExportField.amount,
+          ArchiveExportField.time,
+          ArchiveExportField.stationCode,
+        },
+      ),
+    );
+    final selected = jsonDecode(store.saved!) as Map<String, dynamic>;
+    expect(selected['records'], [
+      {'entry_station': '001号站', 'amount': '2.50'},
+      {
+        'entry_station': null,
+        'amount': null,
+        'time': null,
+        'station_code': '0008',
+      },
+    ]);
+    expect(store.saved, isNot(contains('000123')));
+    expect(store.saved, isNot(contains('未选来源')));
+    await controller.export(options: backup);
+    expect(jsonDecode(store.saved!)['cards'].single['importedRecords'], rows);
+  });
+
   test('full backup restores imported rows into a clean database', () async {
     store.next = PickedArchiveDocument(name: 'rows.json', content: _rows());
     await controller.confirmImport((await controller.pickImport())!);
