@@ -232,12 +232,16 @@ class GalleryController extends ChangeNotifier {
   final Map<String, GalleryCardRemoval> _removedCards = {};
   GalleryLiveAdapter? live;
   String currentCardId = 'shanghai';
+  // A retained scan can outlive the saved card it used to represent.
+  GalleryCard? retainedSummary;
   Map<String, List<GalleryRecord>> liveLedgers = const {};
 
-  GalleryCard get current => cards.firstWhere(
-    (card) => card.id == currentCardId,
-    orElse: () => cards.first,
-  );
+  GalleryCard get current =>
+      retainedSummary ??
+      cards.firstWhere(
+        (card) => card.id == currentCardId,
+        orElse: () => cards.first,
+      );
   GalleryCard get selectedCard =>
       cards.firstWhere((c) => c.id == selectedCardId, orElse: () => current);
 
@@ -408,6 +412,7 @@ class GalleryController extends ChangeNotifier {
   void _reset() {
     cancelRead();
     qr.reset();
+    retainedSummary = null;
     cards = data.cards.map(GalleryCard.fromJson).toList();
     trips = data.trips.map((r) => Map<String, dynamic>.from(r)).toList();
     footprints = data.footprints

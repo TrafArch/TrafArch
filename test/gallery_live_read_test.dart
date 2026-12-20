@@ -4290,6 +4290,64 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('重读失败后从卡包改名和删除不受首页上次结果影响，且可撤回', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repo = fixture.app.cardRepository;
+    await _read(tester, '开始读取', saveNew: true);
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    final controller = _liveAdapter(tester).controller;
+    final balance = controller.current.rawBalance;
+    fixture.native.noTag = true;
+    await _read(tester, '再次读取');
+    expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+    expect(controller.trips, isEmpty);
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(ValueKey('wallet-card-${saved.id}')));
+    await _settleIo(tester);
+    await tester.tap(find.byTooltip('${saved.displayName} 管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '新卡名');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await _settleIo(tester);
+    expect(
+      (await tester.runAsync(repo.getAllCards))!.single.displayName,
+      '新卡名',
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.savedCards.singleOrNull?.name == '新卡名',
+      '卡包和详情应接收重命名后的档案',
+    );
+    expect(controller.ledger(controller.selectedCard), isNotEmpty);
+    await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('新卡名 管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除本卡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除卡片'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), isEmpty);
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.savedCards.isEmpty,
+      '首页上次读卡的摘要不能继续出现在卡包中',
+    );
+    expect(find.text('还没有保存的卡片'), findsOneWidget);
+    expect(controller.current.rawBalance, balance);
+    expect(controller.trips, isEmpty);
+    await tester.tap(find.text('撤回'));
+    await _settleIo(tester);
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.savedCards.singleOrNull?.name == '新卡名',
+      '撤回后恢复刚改名的卡片',
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('删除另一张卡期间打开的重命名不能写到首页卡片', (tester) async {
     final store = _MemoryFaceStore();
     final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);

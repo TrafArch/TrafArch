@@ -187,8 +187,8 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   ArchiveHistoryResult? historyFor(String id) =>
-      id == _current?.card.id ||
-          (_freshCurrent && id == _current?.relatedArchiveId)
+      _freshCurrent &&
+          (id == _current?.card.id || id == _current?.relatedArchiveId)
       ? _current?.history
       : _savedArchive(id)?.history;
   List<ApplicationEvidence> get currentApplications =>
@@ -458,7 +458,9 @@ class _GalleryLiveRead extends ChangeNotifier
             navigation.overlay == GalleryOverlay.face
         ? navigation.selectedCardId
         : null;
-    _watchDetail(selected == _current?.card.id ? null : selected);
+    _watchDetail(
+      _freshCurrent && selected == _current?.card.id ? null : selected,
+    );
     _walletPreload.schedule();
     final preparing = _preparingLedger;
     final fingerprint = preparing
@@ -823,13 +825,18 @@ class _GalleryLiveRead extends ChangeNotifier
       final saved = _watchingWallet ? _walletCards : savedCards;
       final detailCard = _detail[_detailId]?.card;
       final currentCard = live?.card ?? _placeholderCard;
+      final fresh = _freshCurrent && live != null;
+      // A failed read keeps its last summary on Home, but the matching
+      // wallet row and its ledger must keep following the archive streams.
+      final retained = !fresh && live != null;
+      navigation.retainedSummary = retained ? currentCard : null;
       final cards = <GalleryCard>[
-        currentCard,
+        if (!retained) currentCard,
         for (final card in saved)
-          if (card.id != currentCard.id)
+          if (retained || card.id != currentCard.id)
             _detail[card.id]?.card ?? _archiveById[card.id]?.card ?? card,
         if (detailCard != null &&
-            detailCard.id != currentCard.id &&
+            (retained || detailCard.id != currentCard.id) &&
             !saved.any((card) => card.id == detailCard.id))
           detailCard,
       ];
@@ -840,13 +847,12 @@ class _GalleryLiveRead extends ChangeNotifier
           !cards.any((card) => card.id == navigation.selectedCardId)) {
         navigation.selectedCardId = currentCard.id;
       }
-      final fresh = _freshCurrent && live != null;
       navigation.trips = fresh ? live.records : const [];
       navigation.hasRead = live != null;
       navigation.liveLedgers = {
         for (final item in [..._archive, ..._detail.values])
           item.card.id: item.records,
-        if (live != null) live.card.id: live.records,
+        if (fresh) live.card.id: live.records,
         if (fresh) ?live.relatedArchiveId: live.records,
       };
       _syncedArchive = _archive;
