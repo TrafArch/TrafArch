@@ -330,28 +330,39 @@ void main() {
     expect(all.undatedCount, 1);
   });
 
+  test('字段回导的 1E 扣款保留同批槽位笔数，同槽重读不重复', () async {
+    final debit = _cycleDebit();
+    String capture(int count, {bool linked = false}) => CardSessionSnapshot(
+      processTrips: List.filled(count, debit),
+      trips: [if (linked) _cycleWallet(debit)],
+      context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+    ).encode();
+    for (final (older, latest, expected) in [
+      (null, capture(2), 2),
+      (null, capture(2, linked: true), 2),
+      (capture(1), capture(1), 1),
+      (capture(2), capture(1), 2),
+      (capture(1), capture(2), 2),
+    ]) {
+      final restored = await reimportArchiveFields(
+        latest,
+        previousSnapshots: [?older],
+      );
+      final stats = projectGalleryArchiveSpending(restored);
+      expect(stats.total, 200 * expected);
+      // A field-only "单次消费" need not identify the transport mode.
+      expect(stats.entries, hasLength(expected));
+      expect(restored.importedRecords, hasLength(expected));
+      for (final row in restored.importedRecords) {
+        expect(row['amount_raw'], '200');
+        expect(row['amount'], '-2.00');
+      }
+    }
+  });
+
   test('旧档同一笔过程扣款的重读只计一次，同批两个相同槽位各自计费', () {
-    final debit = TUnionTripRecord(
-      typeCode: 6,
-      terminalId: '0000300000000001',
-      appTypeCode: 2,
-      lineStationCode: '00010002000300',
-      amountFen: 200,
-      balanceFen: 9000,
-      time: DateTime.utc(2026, 10, 1, 8),
-    );
+    final debit = _cycleDebit();
     final card = _fieldHistory([]).card!.copyWith(cardType: 'china_tunion');
-    TransitTrip wallet(Currency currency, bool consume) => TransitTrip(
-      sequence: 2,
-      time: debit.time,
-      terminalId: debit.terminalId,
-      amountFen: 200,
-      overdraftLimitFen: 0,
-      isConsume: consume,
-      typeName: consume ? '消费' : '未知',
-      currency: currency,
-      matchedProcessTrip: debit,
-    );
     ArchiveHistoryResult captures(TransitTrip? transaction) =>
         ArchiveHistory.project(
           ArchiveRows(
@@ -382,9 +393,9 @@ void main() {
     const unidentified = Currency(code: 'XXX', symbol: '', unit: '');
     for (final transaction in [
       null,
-      wallet(Currency.cny, true),
-      wallet(unidentified, true),
-      wallet(Currency.cny, false),
+      _cycleWallet(debit),
+      _cycleWallet(debit, currency: unidentified),
+      _cycleWallet(debit, consume: false),
     ]) {
       final history = captures(transaction);
       expect(
@@ -883,6 +894,32 @@ void main() {
     expect(summary.entries.single.record['title'], '长江索道');
   });
 }
+
+TUnionTripRecord _cycleDebit() => TUnionTripRecord(
+  typeCode: 6,
+  terminalId: '0000300000000001',
+  appTypeCode: 2,
+  lineStationCode: '00010002000300',
+  amountFen: 200,
+  balanceFen: 9000,
+  time: DateTime.utc(2026, 10, 1, 8),
+);
+
+TransitTrip _cycleWallet(
+  TUnionTripRecord debit, {
+  Currency currency = Currency.cny,
+  bool consume = true,
+}) => TransitTrip(
+  sequence: 2,
+  time: debit.time,
+  terminalId: debit.terminalId,
+  amountFen: 200,
+  overdraftLimitFen: 0,
+  isConsume: consume,
+  typeName: consume ? '消费' : '未知',
+  currency: currency,
+  matchedProcessTrip: debit,
+);
 
 ArchiveHistoryResult _fieldHistory(List<Map<String, dynamic>> rows) =>
     ArchiveHistoryResult(

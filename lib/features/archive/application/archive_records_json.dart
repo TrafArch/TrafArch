@@ -173,14 +173,26 @@ List<Map<String, dynamic>> projectArchiveRecords(
       }
       if (record.kind == ArchiveRecordKind.process) {
         final process = _process(record.fields);
-        final recipients = process == null
-            ? null
-            : links.consume(record, cycleDisplayKey(process));
-        if (recipients != null) {
+        final key = process == null ? null : cycleDisplayKey(process);
+        for (final batches in _slotBatches(record.sources)) {
+          final row = _tuRow(card, record);
+          final recipients = key == null
+              ? null
+              : links.consume(record, key, slotBatches: batches);
+          if (recipients == null) {
+            witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
+            result.add(row);
+            continue;
+          }
           for (final recipient in recipients) {
             recipient.addSource('0x1E');
-            witness('A000000632010105', 0x1e, record.fields['rawHex'], recipient.row);
-            _copyMissing(recipient.row, _tuRow(card, record), const [
+            witness(
+              'A000000632010105',
+              0x1e,
+              record.fields['rawHex'],
+              recipient.row,
+            );
+            _copyMissing(recipient.row, row, const [
               'entry_time',
               'exit_time',
               'entry_station',
@@ -193,11 +205,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
               'exit_line_code',
             ]);
           }
-          continue;
         }
-        final row = _tuRow(card, record);
-        witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
-        result.add(row);
         continue;
       }
       final original = _tuRow(card, record);
@@ -966,10 +974,12 @@ class _SavedLinks {
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
+    List<String>? slotBatches,
     Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
-    final batches = record.sources.map((source) => source.batchId).toSet();
+    final batches =
+        slotBatches ?? record.sources.map((source) => source.batchId).toSet();
     if (batches.isEmpty) return null;
     final matches = <(List<_TransactionRow>, int)>[];
     for (final batch in batches) {
