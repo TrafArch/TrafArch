@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -220,6 +221,58 @@ void main() {
     expect(captured, start);
     expect(app.qr.qrData!.validityAt(captured), QrValidity.valid);
     expect(app.qr.qrData!.validityAt(clock.now()), QrValidity.expired);
+  });
+
+  testWidgets('宽屏扫码期间侧栏不能绕过相机关闭确认和失败重试', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 800);
+    addTearDown(tester.view.reset);
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: NoopMemoryPlatform(),
+      bundle: MissingTestAssets(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('扫码'));
+    await tester.pumpAndSettle();
+    final cards = find.byKey(const ValueKey('nav-cards')).hitTestable();
+    expect(cards, findsOneWidget);
+    await tester.tap(find.text('扫描二维码'));
+    await tester.pumpAndSettle();
+    expect(camera.starts, 1);
+    final stop = camera.stopping = Completer<void>();
+    if (cards.evaluate().isNotEmpty) {
+      await tester.tap(cards);
+      await tester.pumpAndSettle();
+    }
+    expect(find.byType(QrScanPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(camera.stops, 1);
+    expect(app.qrAcquiring, isTrue);
+    stop.completeError(StateError('close failed'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+    expect(cards, findsNothing);
+    camera.stopping = null;
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(app.qrAcquiring, isFalse);
+    expect(find.text('乘车码解析'), findsOneWidget);
+    expect(cards, findsOneWidget);
+    await tester.tap(cards);
+    await tester.pumpAndSettle();
+    expect(find.text('乘车码解析'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('扫码返回等待相机关闭，失败留在原页并可重试', (tester) async {

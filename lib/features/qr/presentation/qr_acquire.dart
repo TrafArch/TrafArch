@@ -23,14 +23,18 @@ Future<void> scanQrAndParse(
         openCamera: () async {
           if (!context.mounted || !active()) return null;
           final released = Completer<bool>();
-          final payload = await Navigator.of(context).push<List<int>>(
-            MaterialPageRoute<List<int>>(
-              builder: (_) => QrScanPage(
-                onDetected: () => detectedAt = (now ?? DateTime.now)().toUtc(),
-                onReleased: released.complete,
-              ),
-            ),
-          );
+          // Cover the adaptive rail too. A tab switch must not tear down
+          // the scanner's parent route before the camera acknowledges stop.
+          final payload = await Navigator.of(context, rootNavigator: true)
+              .push<List<int>>(
+                MaterialPageRoute<List<int>>(
+                  builder: (_) => QrScanPage(
+                    onDetected: () =>
+                        detectedAt = (now ?? DateTime.now)().toUtc(),
+                    onReleased: released.complete,
+                  ),
+                ),
+              );
           if (!await released.future) throw StateError('相机未确认关闭');
           return payload;
         },

@@ -372,6 +372,8 @@ Both UI shells use a shared acquisition owner. Before opening the camera or
 photo picker it awaits the ordinary and Octopus NFC close acknowledgements;
 NFC cannot restart while acquisition or camera teardown is pending. The
 scanner serializes camera start/stop around permission and foreground changes.
+The scanner uses the root navigator so a rail selection cannot bypass its
+close confirmation. The QR result page itself keeps ordinary navigation.
 If the scanner mounts while the app is inactive, hidden, paused or detached,
 it waits for the resumed lifecycle event before requesting camera startup.
 Frames delivered while the app is inactive are ignored, including callbacks
