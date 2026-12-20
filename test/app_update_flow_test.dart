@@ -50,6 +50,7 @@ void main() {
   late Uint8List body;
   late Completer<void> verified;
   late Completer<void> fetch;
+  Completer<bool>? permissionResponse;
   Completer<void>? writing;
   Completer<String>? installer;
   String? installerError;
@@ -57,6 +58,7 @@ void main() {
   late String outcome;
   bool settingsUnavailable = false;
   setUp(() {
+    permissionResponse = null;
     writing = null;
     installer = null;
     installerError = null;
@@ -123,6 +125,7 @@ void main() {
           expect(call.arguments, 'verified-2338');
           return null;
         case 'canInstall':
+          if (permissionResponse case final response?) return response.future;
           return allowed;
         case 'openSettings':
           if (settingsUnavailable) throw PlatformException(code: 'settings');
@@ -824,6 +827,92 @@ void main() {
     await expectLater(controller.check(), throwsA(isA<UpdateFailure>()));
     expect(calls, isNot(contains('prepare')));
   });
+
+  testWidgets('备用安装授权被撤回后返回应用，撤下已允许提示并保留安装包', (tester) async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用备用安装'));
+    await tester.pumpAndSettle();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已允许此来源'), findsOneWidget);
+    controller.setForeground(false);
+    allowed = false;
+    controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已允许此来源'), findsNothing);
+    expect(find.text('去设置'), findsOneWidget);
+    expect(controller.resumedPermission, isFalse);
+    expect(cached, isTrue);
+    expect(calls, isNot(contains('openSettings')));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
+  test('备用安装重新核对来源授权失败，不宣称仍已授权或自动提交', () async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    await controller.installFallback();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.resumedPermission, isTrue);
+    controller.setForeground(false);
+    final failed = permissionResponse = Completer<bool>();
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    failed.completeError(PlatformException(code: 'unavailable'));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.stage, UpdateStage.fallback);
+    expect(controller.resumedPermission, isFalse);
+    expect(controller.message, contains('暂时无法核对'));
+    expect(cached, isTrue);
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
+  for (final lateError in [false, true]) {
+    test('再次回前台后，先前的安装授权回包不覆盖较新的状态 lateError=$lateError', () async {
+      cached = true;
+      installerError = 'installer_unavailable';
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      await controller.installFallback();
+      expect(controller.stage, UpdateStage.permission);
+      controller.setForeground(false);
+      final earlier = permissionResponse = Completer<bool>();
+      controller.setForeground(true);
+      await Future<void>.delayed(Duration.zero);
+      controller.setForeground(false);
+      permissionResponse = null;
+      allowed = false;
+      controller.setForeground(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.message, contains('尚未允许'));
+      if (lateError) {
+        earlier.completeError(PlatformException(code: 'permission'));
+      } else {
+        earlier.complete(true);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stage, UpdateStage.permission);
+      expect(controller.resumedPermission, isFalse);
+      expect(controller.message, contains('尚未允许'));
+      expect(calls, isNot(contains('stageInstall')));
+      expect(calls, isNot(contains('submit')));
+    });
+  }
 
   testWidgets('拒绝备用安装授权后不自动再次弹设置', (tester) async {
     cached = true;

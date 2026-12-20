@@ -47,6 +47,8 @@
 
 用户选择「使用备用安装」后，若缺少来源授权，点击「去设置」完成授权，返回后再次点击「继续安装」。拒绝时保留安装包。写入会话之前、提交之前以及打开系统确认界面之前均复核业务状态。
 
+等待来源授权或已显示「已允许此来源」期间，每次回到前台都重新查询。只接收当前阶段最近一次查询的回复。撤销授权时保留安装包并恢复「去设置」，查询失败时撤下已授权提示，后续操作由用户主动发起。
+
 [PackageInstaller.Session](https://developer.android.com/reference/android/content/pm/PackageInstaller.Session#commit(android.content.IntentSender)) 使用单包完整安装模式。原生校验安装目标后写入会话，对写入的实际字节再次计算 SHA-256，完成同步后提交。Android 12 起显式要求用户操作。结果通过带有会话令牌的显式可变 PendingIntent 返回内部接收器。系统确认 Intent 仅保存在内存中，接收器不自行启动界面。
 
 | 状态 | 客户端处理 |

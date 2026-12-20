@@ -58,6 +58,7 @@ class UpdateController extends OwnedNotifier {
   bool _foreground = true;
   bool _visible = false;
   int _interruptions = 0;
+  int _permissionRevision = 0;
   bool _startup = false;
   bool _manual = false;
   bool _cancelled = false;
@@ -92,6 +93,7 @@ class UpdateController extends OwnedNotifier {
       stage == UpdateStage.failed;
 
   void _set(UpdateStage next, [String? detail]) {
+    _permissionRevision++;
     stage = next;
     message = detail;
     notifyListeners();
@@ -345,23 +347,33 @@ class UpdateController extends OwnedNotifier {
       _launchOnReceipt = false;
       _poll?.cancel();
     } else {
-      if (stage == UpdateStage.permission) unawaited(_checkPermission());
+      if (stage == UpdateStage.permission ||
+          (stage == UpdateStage.fallback && resumedPermission)) {
+        unawaited(_checkPermission());
+      }
       if (hasSession) unawaited(refreshInstall());
     }
     notifyListeners();
   }
 
   Future<void> _checkPermission() async {
+    // The user may return twice, change the permission, or move on to a
+    // different task before the platform answers the first request.
+    final revision = ++_permissionRevision;
+    bool current() =>
+        !disposed && _foreground && revision == _permissionRevision;
     try {
       final granted = await platform.canInstall();
-      if (disposed || stage != UpdateStage.permission) return;
+      if (!current() || (granted && resumedPermission)) return;
       resumedPermission = granted;
       _set(
         granted ? UpdateStage.fallback : UpdateStage.permission,
         granted ? null : '尚未允许此来源，可以稍后再安装',
       );
-    } catch (error) {
-      _set(stage, _error(error));
+    } catch (_) {
+      if (!current()) return;
+      resumedPermission = false;
+      _set(stage, '暂时无法核对安装来源权限，请稍后重试');
     }
   }
 
