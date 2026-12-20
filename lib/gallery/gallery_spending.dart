@@ -197,6 +197,9 @@ class GallerySpendingSummary {
   }
 
   final List<GallerySpendingGroup> _groups;
+
+  bool get hasMixedCurrencies => _groups.isNotEmpty;
+
   final _debits = <GallerySpendingEntry>[];
   // Totals, charts and date filtering do not need a chronological list.
   late final List<GallerySpendingEntry> entries = _debits

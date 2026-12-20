@@ -4194,6 +4194,78 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('混币时说明不能合计，切到单币种月份恢复支出与乘车次数', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      now: () => DateTime(2026, 11, 30, 12),
+    );
+    const id = 'mixed-field-card';
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        CardArchiveDocument(
+          card: const SavedCard(
+            id: id,
+            cardFingerprint: 'json-import:mixed-field-card',
+            cardType: CardTypes.importedJson,
+            customName: '混币导入',
+            identificationSource: 'fields',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+          batches: const [],
+          fieldObservationTimes: const {},
+          importedRecords: const [
+            {
+              'time': '2026-11-30',
+              'record_type': '公交',
+              'amount': '-1.25',
+              'currency': 'CNY',
+            },
+            {
+              'time': '2026-12-01',
+              'record_type': '地铁',
+              'amount': '-100',
+              'currency': 'JPY',
+            },
+          ],
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    final warning = find.textContaining('币种或金额单位不同');
+    expect(warning, findsOneWidget);
+    expect(find.text('0 次'), findsNothing);
+    expect(find.text('暂无支出'), findsNothing);
+    await tester.tap(find.text('本月'));
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    final summary = find.byKey(const ValueKey('spending-overview'));
+    expect(
+      find.descendant(of: summary, matching: find.text('¥1.25')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: summary, matching: find.text('1 次')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('下一时段'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: summary, matching: find.textContaining('100')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(warning, findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('苏州市民卡消费统计只汇总钱包扣款，排除充值和同卡计次', (tester) async {
     final reader = _SuzhouHomeReader()
       ..withCika = true

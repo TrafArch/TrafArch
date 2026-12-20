@@ -629,6 +629,21 @@ extension _GalleryDetail on _GalleryViewState {
           ],
         ),
       ),
+      if (summary.hasMixedCurrencies)
+        _panel(
+          _empty(
+            '币种或金额单位不同，无法合计',
+            '请选择只包含一种币种和金额单位的时段，或在最近交易中查看明细。',
+            icon: Icons.currency_exchange_outlined,
+          ),
+        )
+      else
+        ..._spendingFigures(summary),
+    ];
+  }
+
+  List<Widget> _spendingFigures(GallerySpendingSummary summary) {
+    return <Widget>[
       _panel(
         Row(
           key: const ValueKey('spending-overview'),
@@ -683,7 +698,7 @@ extension _GalleryDetail on _GalleryViewState {
         _text(
           _spendingSelection.period == GallerySpendingPeriod.all
               ? '${summary.undatedCount} 笔消费未记录完整日期，已计入总额和分类，未纳入趋势及日均。'
-              : '${summary.undatedCount} 笔消费未记录完整日期，未纳入所选日期；仅在“全部”中计入总额和分类。',
+              : '${summary.undatedCount} 笔同币种消费未记录完整日期，未纳入所选日期。可在最近交易中查看。',
           role: GalleryTypography.caption,
           color: t.muted,
         ),
