@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -532,6 +533,12 @@ void main() {
       ]);
       expect(known.single['amount_unit'], '10^-2 CNY');
       expect(known.single['amount_raw'], '1');
+      String report(ArchiveContext context) =>
+          buildArchiveHistoryExport([historyWith(context)]);
+      expect(
+        report(const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2)),
+        contains('交易金额：-¥0.01'),
+      );
       expect(
         decodeArchiveRecords(encodeArchiveRecords(known, fields: fields))
             .records,
@@ -540,10 +547,13 @@ void main() {
         ],
       );
       for (final context in [
+        const ArchiveContext(),
         const ArchiveContext(currencyCode: 'CNY'),
         const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 0),
         const ArchiveContext(currencyCode: 'HKD', minorUnitDigits: 2),
       ]) {
+        expect(report(context), contains('交易金额：未知'));
+        expect(report(context), contains('金额四字节原始值：1'));
         final unknown = projectArchiveRecords([historyWith(context)]).single;
         expect(unknown['amount'], isNull);
         expect(unknown['currency'], isNull);

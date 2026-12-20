@@ -51,6 +51,7 @@ String buildArchiveHistoryExport(
     final card = history.card;
     if (card == null) continue;
     final cityUnion = projectCuArchive(history);
+    final cuAmountsInFen = cityUnion.transactionsInCnyFen(history.batches);
     final suica = projectSuicaArchive(history);
     final cuSourceLabels = cityUnion.sourceLabels;
     index++;
@@ -134,11 +135,14 @@ String buildArchiveHistoryExport(
       buffer.writeln('城市一卡通记录（${cityUnion.transactions.length} 条）：');
     }
     for (final transaction in cityUnion.transactions) {
+      final amount = cuAmountsInFen.contains(transaction)
+          ? transaction.amountText()
+          : null;
       buffer
         ..writeln('  · ${transaction.kindLabel} · ${transaction.locationLabel}')
         ..writeln('    ${transaction.timeLabel} | ${transaction.sourceLabel}')
         ..writeln('    终端原始编码：${transaction.record.terminalHex ?? '未知'}')
-        ..writeln('    交易金额：${transaction.amountText() ?? '未知'}')
+        ..writeln('    交易金额：${amount ?? '未知'}')
         ..writeln('    金额原始字段：${transaction.record.amountHex}')
         ..writeln('    金额四字节原始值：${transaction.record.amountRaw}')
         ..writeln('    来源：${cuSourceLabels[transaction]}')

@@ -2724,7 +2724,10 @@ List<GalleryRecord> _galleryRecords(
     history: history,
     cityUnion: cu,
   ).independent;
-  final cuEntries = describeCuTrips(independent);
+  final cuEntries = describeCuTrips(
+    independent,
+    amountsInFen: cu.transactionsInCnyFen(history.batches),
+  );
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );

@@ -3125,6 +3125,35 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('城市一卡通旧流水缺少金额精度，卡包不按人民币分推算票价', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.cu);
+    fixture.native.cuRecharge = _Reader._transaction.toList()..[9] = 0x02;
+    await _read(tester, '开始读取');
+    final capture = fixture.app.pendingCardSave!;
+    final data = jsonDecode(capture.sessionDataJson!) as Map;
+    data['context'].remove('minorUnitDigits');
+    final repo = fixture.app.cardRepository;
+    await tester.runAsync(
+      () => repo.saveIdentity(
+        fingerprint: 'legacy-cu',
+        identity: capture.identity,
+        sessionDataJson: jsonEncode(data),
+        readAt: capture.readAt,
+      ),
+    );
+    final card = (await tester.runAsync(repo.getAllCards))!.single;
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final rows = live.ledger(live.selectedCard);
+    final row = rows.singleWhere((record) => record['kind'] == 'recharge');
+    expect(row['amount'], '金额未知');
+    expect(row['events'].single['amount'], '金额未知');
+    expect(row['infoFields'], contains(equals(['金额四字节原始值', '1000'])));
+    await _unmount(tester);
+  });
+
   testWidgets('2.x retains a CU recharge date when the card clock is invalid', (
     tester,
   ) async {
