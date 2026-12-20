@@ -248,7 +248,7 @@ class UpdateController extends OwnedNotifier {
     } catch (error) {
       if (!_cancelled && !disposed) {
         await _cleanUpDownload(published ? apk : null);
-        _set(UpdateStage.failed, _error(error));
+        _requireRedownload(_error(error));
       }
     } finally {
       if (_cancelled && !disposed) {
@@ -292,6 +292,19 @@ class UpdateController extends OwnedNotifier {
       recommended = target = newer.release!.select(device!.abis)!;
       _newerRelease = null;
     }
+  }
+
+  void _requireRedownload(String failure) {
+    // There is no longer a usable file to keep. A retry should target the
+    // latest compatible release we already checked, just like cancellation.
+    final newer = _newerRelease;
+    _switchToNewer();
+    received = 0;
+    resumedPermission = false;
+    _set(
+      UpdateStage.failed,
+      newer == null ? failure : '$failure。重新下载将使用较新的构建 ${newer.build}。',
+    );
   }
 
   Future<void> discard() async {
@@ -433,7 +446,7 @@ class UpdateController extends OwnedNotifier {
         'stale',
       }.contains(code)) {
         await _cleanUpDownload(apk);
-        _set(UpdateStage.failed, _error(error));
+        _requireRedownload(_error(error));
       } else if (!fallback && code == 'installer_unavailable') {
         _set(UpdateStage.fallback);
       } else if (fallback && code == 'permission') {
@@ -568,11 +581,13 @@ class UpdateController extends OwnedNotifier {
               'incompatible',
               'conflict',
             }.contains(result.state);
-            if (invalid) await _cleanUpDownload(target!);
-            _set(
-              invalid ? UpdateStage.failed : UpdateStage.ready,
-              _error(PlatformException(code: result.state)),
-            );
+            final failure = _error(PlatformException(code: result.state));
+            if (invalid) {
+              await _cleanUpDownload(target!);
+              _requireRedownload(failure);
+            } else {
+              _set(UpdateStage.ready, failure);
+            }
         }
       } catch (error) {
         if (hasSession) _set(stage, '暂时无法查询系统安装状态，请稍后重试');

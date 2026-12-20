@@ -545,6 +545,68 @@ void main() {
     });
   }
 
+  for (final duringVerification in [false, true]) {
+    test('已查到新版本，旧包${duringVerification ? '校验' : '下载'}失败后重试使用新目标', () async {
+      await controller.check();
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      if (duringVerification) {
+        transfer.done.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.stage, UpdateStage.verifying);
+      }
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      expect(transfer.selected.build, 2338);
+      if (duringVerification) {
+        verified.completeError(PlatformException(code: 'hash'));
+      } else {
+        transfer.done.completeError(const UpdateFailure('下载中断'));
+      }
+      await pending;
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.message, isNotEmpty);
+      expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+      expect(calls, isNot(contains('discard')));
+      expect(controller.target!.build, 2339);
+      expect(controller.manifest!.build, 2339);
+      expect(controller.message, contains('2339'));
+      expect(controller.received, 0);
+      expect(calls.where((call) => call == 'prepare'), hasLength(1));
+
+      transfer = _Transfer();
+      final retry = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.build, 2339);
+      controller.cancelDownload();
+      await retry;
+    });
+  }
+
+  for (final atHandoff in [true, false]) {
+    test('旧包在${atHandoff ? '交接前' : '系统安装时'}失效后，重试切换到已查到的新版本', () async {
+      cached = true;
+      await controller.check();
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      expect(controller.target!.build, 2338);
+      if (atHandoff) {
+        verificationError = 'hash';
+        controller.setDialogVisible(true);
+        await controller.install();
+      } else {
+        state = 'invalid';
+        await controller.refreshInstall();
+      }
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.target!.build, 2339);
+      expect(controller.message, contains('2339'));
+      expect(controller.received, 0);
+      expect(calls.where((call) => call == 'discard'), hasLength(1));
+      expect(calls, isNot(contains('prepare')));
+    });
+  }
+
   for (final finish in [true, false]) {
     test('传输期间查到较新发布，${finish ? '保留旧包直到删除' : '主动取消后切换'}', () async {
       await controller.check();
