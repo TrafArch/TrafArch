@@ -8,6 +8,8 @@ import '../../../shared/application/owned_notifier.dart';
 import '../../../shared/domain/archive_conflict_policy.dart';
 
 class SettingsController extends OwnedNotifier {
+  @Deprecated('随时读取已在正式版移除，仅用于旧安装迁移兼容。')
+  bool get readAnytimeEnabled => _values[SettingsKeys.readAnytimeEnabled] == 'true';
   SettingsController(
     this.store,
     this.logger, {
@@ -34,8 +36,6 @@ class SettingsController extends OwnedNotifier {
     for (final key in _unsaved.toList()) _set(key, _values[key]!),
   ]);
   bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
-  bool get readAnytimeEnabled =>
-      _values[SettingsKeys.readAnytimeEnabled] == 'true';
   bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';
   ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
   bool get includeShanghaiOverdraft =>
@@ -96,7 +96,6 @@ class SettingsController extends OwnedNotifier {
     final appearance = initializeAppearance();
     for (final key in [
       SettingsKeys.loggingEnabled,
-      SettingsKeys.readAnytimeEnabled,
       SettingsKeys.autoSaveEnabled,
       SettingsKeys.includeShanghaiOverdraft,
       SettingsKeys.includeOctopusOverdraft,
@@ -128,8 +127,10 @@ class SettingsController extends OwnedNotifier {
     await logger.flush();
   }
 
+  @Deprecated('随时读取已在正式版移除；仅保存旧偏好，不启动非首页监听。')
   Future<void> setReadAnytimeEnabled(bool value) =>
       _set(SettingsKeys.readAnytimeEnabled, value.toString());
+
   Future<void> setAutoSaveEnabled(bool value) =>
       _set(SettingsKeys.autoSaveEnabled, value.toString());
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy value) {

@@ -68,7 +68,7 @@ export '../features/archive/application/archive_controller.dart'
 /// resources; this object wires their lifetimes and propagates UI notifications.
 class AppDependencies extends OwnedNotifier {
   AppDependencies({
-    this.readAnytimeAvailable = false,
+    @Deprecated('随时读取已在正式版移除。') bool readAnytimeAvailable = false,
     NfcChannel? channel,
     Stream<NfcAdapterState>? nfcAdapterStates,
     Future<bool?> Function()? felicaReaderSupport,
@@ -726,9 +726,6 @@ class AppDependencies extends OwnedNotifier {
   bool get logExportFailed => diagnostics.logExportFailed;
 
   /// The release disables this feature without changing stored preferences.
-  final bool readAnytimeAvailable;
-  bool get readAnytimeEnabled =>
-      readAnytimeAvailable && settings.readAnytimeEnabled;
   bool get autoSaveEnabled => settings.autoSaveEnabled;
   bool get foregroundSupported => supportsForegroundReading(scan.channel);
   bool get canListen =>
@@ -906,8 +903,6 @@ class AppDependencies extends OwnedNotifier {
     return write;
   }
 
-  Future<void> setReadAnytimeEnabled(bool enabled) =>
-      settings.setReadAnytimeEnabled(enabled);
   Future<void> setAutoSaveEnabled(bool enabled) =>
       settings.setAutoSaveEnabled(enabled);
   Future<void> setArchiveConflictPolicy(ArchiveConflictPolicy policy) =>
@@ -1044,6 +1039,13 @@ class AppDependencies extends OwnedNotifier {
       onClaim: _discardRecoveryFile,
     );
   }
+
+  @Deprecated('随时读取已在正式版移除，仅用于旧调用兼容。')
+  bool get readAnytimeEnabled => settings.readAnytimeEnabled;
+
+  @Deprecated('随时读取已在正式版移除。')
+  Future<void> setReadAnytimeEnabled(bool enabled) =>
+      settings.setReadAnytimeEnabled(enabled);
 
   Future<bool> archiveCardExists(String fingerprint) =>
       archive.cardExists(fingerprint);

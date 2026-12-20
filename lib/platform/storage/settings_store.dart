@@ -17,6 +17,7 @@ abstract final class SettingsKeys {
   static const loggingEnabled = 'logging_enabled';
 
   /// Android 前台非首页贴卡读取，仅在用户明确开启时生效。
+  @Deprecated('随时读取已在正式版移除，仅保留旧安装迁移键。')
   static const readAnytimeEnabled = 'read_anytime_enabled';
 
   /// 沿用原「读取后自动保存」偏好，适用于所有 NFC 读卡入口，缺省关闭。
@@ -75,7 +76,9 @@ class FileSettingsStore implements SettingsStore {
     final file = await _file();
     if (!await file.exists()) return null;
     final (values, damaged) = await _readValues(file);
-    if (key == SettingsKeys.legalConsent && values[key] == null && damaged.isNotEmpty) {
+    if (key == SettingsKeys.legalConsent &&
+        values[key] == null &&
+        damaged.isNotEmpty) {
       throw FileSystemException('无法确认已有的同意记录', file.path);
     }
     return values[key];

@@ -1,7 +1,7 @@
 part of 'gallery_app.dart';
 
 extension _ForegroundReading on _GalleryLiveRead {
-  bool get continuous => app.foregroundSupported && app.readAnytimeEnabled;
+  bool get continuous => false;
 
   bool get _sensitive =>
       _holds > 0 ||

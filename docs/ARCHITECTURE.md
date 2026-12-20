@@ -315,7 +315,7 @@ flowchart TD
 
 ## 采集和取消
 
-Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。协议确认、偏好和现场恢复就绪后，首页自动等卡。仅在 `read_anytime_enabled` 明确为 `true` 时允许非首页等卡，未设置或值无效时默认关闭。切换监听范围不改变新卡保存偏好 `auto_save_enabled`。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。普通模式的首页按钮只提前显示等卡引导。
+Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。协议确认、偏好和现场恢复就绪后，首页自动等卡。正式版不提供非首页持续等卡；旧 `read_anytime_enabled` 仅作为兼容数据保留，不参与运行。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。普通模式的首页按钮只提前显示等卡引导。
 
 Android 通过独立的 `transit_card_analyzer/nfc_status` 事件通道发布 NFC 适配器状态。`AppDependencies` 持有订阅，两套首页共享同一状态。关闭 NFC 会取消正在等待或读取的会话；重新开启后发起的新读取仍等待旧会话释放。
 
@@ -351,7 +351,7 @@ CU 从同一会话收集到零金额与正金额的消费时，可核对 19 文�
 
 逐应用证据通过 `ApplicationEvidence.toJson`／`tryParse` 序列化，读取快照保存 `applicationEvidence` 扩展。只有专家页展示各应用的探测状态和记录原码入口，以及 FeliCa 逐系统详情。恢复现场遵循同一规则。卡片信息继续展示主卡资料，文本导出与诊断 `card_info` 事件保留逐应用清单。旧档案没有该扩展时沿用原展示。档案详情按批次展示解码状态与记录来源，恢复页使用快照中的结构化字段。逐帧 JSON 由诊断日志导出，原始快照随完整备份保存。
 
-物理连接关闭并成功解析后，`ArchiveController.autoSave` 在同一事务中通过 `CardRepository.matchRead` 查找同指纹档案或可唯一归属的行旅录导入档案，并按策略处理。首页直接贴卡、点按读取和非首页随时读取共用 `AppDependencies._scanOnce` 中的保存判断。`auto_save_enabled` 为 `true` 时按默认卡名新建档案，与监听范围无关。其他情况使用 `existingOnly`，新卡留待首页点按保存或非首页弹窗确认。
+物理连接关闭并成功解析后，`ArchiveController.autoSave` 在同一事务中通过 `CardRepository.matchRead` 查找同指纹档案或可唯一归属的行旅录导入档案，并按策略处理。首页直接贴卡和点按读取共用 `AppDependencies._scanOnce` 中的保存判断。`auto_save_enabled` 为 `true` 时按默认卡名新建档案。其他情况使用 `existingOnly`，新卡留待首页点按保存。
 
 首页自动保存成功后在卡面显示「已自动保存」。非首页原位更新悬浮提示并继续等卡，上一张卡的卡面或行程刷新不打断下一次非首页等卡。新卡写入失败时保留待保存项，首页通过保存按钮重试，非首页通过命名弹窗重试。档案匹配出错时只提示失败，不判为新卡。非首页放弃新卡或读取失败时，恢复先前展示的解析结果、帧证据和待保存状态。确认操作绑定采集 ID，旧卡询问还会复核目标档案 ID。
 

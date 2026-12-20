@@ -1606,15 +1606,6 @@ extension _GalleryPages on _GalleryViewState {
       _panel(
         Column(
           children: [
-            if (live?.app.readAnytimeAvailable == true) ...[
-              _switch(
-                '随时读取',
-                c.readAnytime,
-                c.setReadAnytime,
-                subtitle: '在行程、专家、卡包等页面也能直接贴卡读取',
-              ),
-              const Divider(),
-            ],
             _switch(
               '自动保存',
               c.autoSaveEnabled,
