@@ -135,7 +135,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       _ => CuTripSourceFilter.other,
     },
     mode: mode,
-    dateText: record.transactionDate ?? '日期未知',
+    dateText: transaction.recordedDay ?? '日期未知',
     remote: metro == null && remote,
     journeyEvent: JourneyEvent(
       payload: info,

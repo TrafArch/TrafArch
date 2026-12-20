@@ -194,7 +194,8 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       -debit,
       'CNY',
       2,
-      trip.journeyEvent?.endpoint.time?.toIso8601String(),
+      trip.journeyEvent?.endpoint.time?.toIso8601String() ??
+          transaction.recordedDay,
       _spendingKind(trip.mode),
       transaction.locationLabel,
     );

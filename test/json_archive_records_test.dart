@@ -356,6 +356,77 @@ void main() {
     },
   );
 
+  for (final day in [0x20, 0x31]) {
+    test('CU 时钟越界时保留可核实的刷卡日期，9 月 ${day.toRadixString(16)} 日', () async {
+      final record = CityUnionFileParser.parseWalletRecord(
+        0x06,
+        [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          6,
+          0x20,
+          0,
+          0x11,
+          0x0A,
+          1,
+          0,
+          0x20,
+          0x24,
+          9,
+          day,
+          0x25,
+          0,
+          0,
+        ],
+        kind: CityUnionTransactionKind.foreignConsumption,
+        recordNumber: 5,
+      );
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        extensions: {
+          'cuProjection': captureCuProjection([
+            CuTransactionView(
+              record: record,
+              location: ReferenceMatch(ReferenceMatchStatus.unavailable, []),
+            ),
+          ]),
+        },
+      ).encode();
+      final history = ArchiveHistoryResult(
+        card: _card,
+        batches: [
+          ArchiveBatchEvidence(
+            id: 'cu',
+            readAt: 1,
+            storedParseVersion: 1,
+            origin: 'capture',
+            timeSource: 'read_at',
+            decoded: CardSessionSnapshot.decodeResult(snapshot),
+            issues: const [],
+          ),
+        ],
+      );
+      final valid = day == 0x20;
+      for (final data in [history, await reimportArchiveFields(snapshot)]) {
+        final spending = projectGalleryArchiveSpending(data);
+        expect(spending.total, 1);
+        expect(spending.daily[DateTime.utc(2024, 9, 20)], valid ? 1 : null);
+        expect(spending.undatedCount, valid ? 0 : 1);
+        expect(spending.entries.single.record['time'], isNull);
+        final row = projectArchiveRecords([data]).single;
+        expect(row['time'], valid ? '2024-09-20' : null);
+        expect(row['time_basis'], valid ? '卡内日期，时刻未知' : 'unknown');
+      }
+    });
+  }
+
   test(
     'CU frozen location stays unsided, raw amount and HEX terminal stay exact',
     () {

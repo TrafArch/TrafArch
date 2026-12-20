@@ -51,7 +51,7 @@ workflow 遍历 `records`，每个对象映射一行、字段名映射列。`fie
 | city | 交易城市；不以发卡城市补齐未知受理地区 |
 | terminal | 原始终端编码，可能含 A–F |
 
-`time_basis` 为 `card_local_unverified` 时，时间保留卡内民用时间且不追加假定时区；旧快照只有时间戳时使用 `stored_epoch_unverified` 并输出对应 UTC 表示；CU 投影已有 UTC+08 依据时标注 `UTC+08:00`。未知为 `unknown`。`exportedAt` 必须带 `Z` 或 `±HH:mm`，它表示导出时间，不是刷卡时间。
+`time_basis` 为 `card_local_unverified` 时，时间保留卡内民用时间且不追加假定时区。旧快照只有时间戳时使用 `stored_epoch_unverified` 并输出对应 UTC 表示。CU 投影已有 UTC+08 依据时标注 `UTC+08:00`。CU 仅能核实日期时，`time` 保留 `YYYY-MM-DD`，依据为 `卡内日期，时刻未知`。未知为 `unknown`。`exportedAt` 必须带 `Z` 或 `±HH:mm`，表示导出时间。
 
 TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留；标准 14 位 HEX 的 1E `lineStationCode` 按既有模型提取原始线路码和站码，保留前导零，其他布局不硬拆。一个已完成消费金额不同时附在其剩余独立进站侧。1E 进站记录和未知交易类型不作为收入金额，只提供原始金额；确认消费或充值才赋有符号金额。CU 独立处理，未知单位不推断；站点只有一侧且方向不明时进入普通 station/line 列。
 

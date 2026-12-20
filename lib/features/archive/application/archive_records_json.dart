@@ -330,8 +330,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
             'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}',
-        'time': civil == null ? null : '${archiveCivilText(civil)}+08:00',
-        'time_basis': utc == null ? 'unknown' : 'UTC+08:00',
+        'time': civil == null
+            ? view.recordedDay
+            : '${archiveCivilText(civil)}+08:00',
+        'time_basis': utc != null
+            ? 'UTC+08:00'
+            : view.recordedDay != null
+            ? '卡内日期，时刻未知'
+            : 'unknown',
         'station': location?.station,
         'station_code': location?.stationCode,
         'line': location?.line,
