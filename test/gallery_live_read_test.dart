@@ -643,6 +643,15 @@ void main() {
       expect(find.text('保存卡片'), findsNothing);
       expect(controller.trips, isEmpty);
       expect(reader.armed, isFalse);
+      await tester.tap(find.text('重新读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '重试时等卡');
+      await _navigate(tester, 'trips');
+      expect(reader.armed, isFalse);
+      expect(controller.trips, isEmpty);
+      await _navigate(tester, 'home');
+      expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+      expect(controller.current.id, first.id);
+      expect(fixture.app.pendingCardSave, isNull);
       await tapCard('重新读取');
       await pumpUntilGalleryReady(
         tester,

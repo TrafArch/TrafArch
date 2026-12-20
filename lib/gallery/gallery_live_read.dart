@@ -1573,7 +1573,8 @@ class _GalleryLiveRead extends ChangeNotifier
     if (app.foregroundSupported && !app.nfcReleaseFailed) {
       _guiding = true;
       promptStage = _ReadPromptStage.waiting;
-      _error = null;
+      // Waiting can end without a tap. Only _readCard starts a new attempt
+      // and supersedes the previous result and its failure status.
       _syncController();
       notifyListeners();
       _scheduleListening();
