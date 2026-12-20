@@ -1445,12 +1445,23 @@ class _GalleryLiveRead extends ChangeNotifier
       cardType: context?.displayCardType ?? capturedType,
       currencyCode: currency,
     );
-    final adjustedBalance =
-        display.offsetFen != 0 &&
-            context != null &&
+    // The TU account status can say "unread" when a CU or local wallet did
+    // return the primary balance. Require that same capture's currency, scale
+    // and observation before displaying its amount instead of the TU status.
+    final parser = context?.systemId;
+    final localOrCu =
+        parser == CardParserIds.cityUnion ||
+        CardParserIds.isLocalWalletPrimary(parser) ||
+        parser == CardParserIds.shenzhenTunion ||
+        parser == CardParserIds.lingnanTunion;
+    final walletBalance =
+        context != null &&
             context.currencyCode == 'CNY' &&
+            currency == 'CNY' &&
             context.minorUnitDigits == 2 &&
-            !context.extensions.containsKey('balanceInterpretation')
+            !context.extensions.containsKey('balanceInterpretation') &&
+            (display.offsetFen != 0 ||
+                (localOrCu && context.observedFields['balanceFen'] == true))
         ? display.formatBalance(balanceFen)
         : null;
     final card = _liveCard(
@@ -1471,7 +1482,7 @@ class _GalleryLiveRead extends ChangeNotifier
       cardNumber: cardNumber,
       applicationNumbers: _observedApplicationNumbers(evidence),
       balance:
-          adjustedBalance ??
+          walletBalance ??
           rawBalance ??
           (balanceFen == null
               ? '余额未知'

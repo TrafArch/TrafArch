@@ -2140,10 +2140,12 @@ void main() {
   ) async {
     _size(tester);
     final memory = _RecoveryMemory();
+    final database = testDatabase();
     Future<AppDependencies> launch(_Reader? channel) async {
       final app = _Fixture(
         reader.kind,
         reader: channel,
+        database: database,
         memoryPlatform: memory,
       ).app;
       addTearDown(app.dispose);
@@ -2177,6 +2179,38 @@ void main() {
       expect(find.text(include ? '82.00' : '74.00'), findsOneWidget);
       expect(capture.pending?.balanceFen, 8200);
     }
+    await _unmount(tester);
+  });
+
+  for (final withTu in [true, false]) {
+    testWidgets('恢复深圳通已读取的本地钱包余额 withTu=$withTu', (tester) async {
+      final app = await recoverWallet(
+        tester,
+        _ShenzhenReader(withTu: withTu),
+        '123.45',
+      );
+      expect(app.recoveredCapture?.pending?.balanceFen, 12345);
+      expect(find.text('余额未读取'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('恢复城市一卡通时保留明确的零余额', (tester) async {
+    final app = await recoverWallet(
+      tester,
+      _Reader(_CardKind.cu)..balanceFen = 0,
+      '0.00',
+    );
+    expect(app.recoveredCapture?.pending?.balanceFen, 0);
+    await _unmount(tester);
+  });
+
+  testWidgets('城市一卡通恢复已读取的余额，切换上海透支设置不改变金额', (tester) async {
+    final app = await recoverWallet(tester, _Reader(_CardKind.cu), '100.00');
+    expect(app.recoveredCapture?.pending?.balanceFen, 10000);
+    await app.setIncludeShanghaiOverdraft(true);
+    await tester.pumpAndSettle();
+    expect(find.text('100.00'), findsOneWidget);
     await _unmount(tester);
   });
 
