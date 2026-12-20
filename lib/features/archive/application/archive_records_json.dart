@@ -673,12 +673,8 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
           : process?.isRecharge == true
           ? false
           : null,
-    // An in-progress rail record can retain the previous ride's exit fields.
-    ArchiveRecordKind.rail when fields['status'] == 1 => null,
-    ArchiveRecordKind.rail when fields['status'] == 2 => true,
-    ArchiveRecordKind.rail => exitTime != null ? true : null,
-    ArchiveRecordKind.bus =>
-      _busExitSupportsFare(fields, entryTime, exitTime) ? true : null,
+    ArchiveRecordKind.rail || ArchiveRecordKind.bus =>
+      _applicationExitSupportsFare(fields, entryTime, exitTime) ? true : null,
   };
   final amount = displayedAmount is int && debit != null
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
@@ -780,7 +776,7 @@ String? _knownSide(ArchiveHistoryRecord record, TUnionTripRecord? process) {
   };
 }
 
-bool _busExitSupportsFare(
+bool _applicationExitSupportsFare(
   Map<String, dynamic> fields,
   CapturedArchiveTime? entry,
   CapturedArchiveTime? exit,

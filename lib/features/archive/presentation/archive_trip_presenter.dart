@@ -1157,6 +1157,14 @@ class _ArchiveEvent {
   String get timeKey => side == null ? 'time' : '${side}Time';
   int? get epoch => archiveRecordEpoch(fields, timeKey);
 
+  bool get _staleRailExit {
+    if (!rail || side != 'exit') return false;
+    if (fields['status'] == 1) return true;
+    final start = archiveRecordEpoch(fields, 'entryTime');
+    final end = epoch;
+    return start != null && end != null && end < start;
+  }
+
   String? text(String key) {
     final value = fields[key];
     return value == null || value == '' ? null : value.toString();
@@ -1257,7 +1265,7 @@ class _ArchiveEvent {
   }) {
     final clock = _archiveClock(fields, timeKey, record.context);
     final application = rail || record.kind == ArchiveRecordKind.bus;
-    final staleExit = rail && side == 'exit' && fields['status'] == 1;
+    final staleExit = _staleRailExit;
     final facility = details.facility;
     final JourneyEventRole role;
     if (record.isTunionRecharge) {
@@ -1514,7 +1522,7 @@ class _ArchiveEvent {
         ? fields['consume'] == true
         : cycle != null
         ? cycle.isConsume && cycle.amountFen > 0
-        : !entry;
+        : !entry && !_staleRailExit;
     final amountKey = side == null || !rail ? 'amountFen' : '${side}AmountFen';
     final balance = transaction || cycle != null
         ? recordBalanceText

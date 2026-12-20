@@ -229,6 +229,36 @@ void main() {
       isFalse,
     );
   });
+  test('轨道出闸时间缺失或倒序时精简字段不应多计票价', () async {
+    final start = DateTime.utc(2026, 10, 2);
+    for (final end in [null, start.subtract(const Duration(days: 1))]) {
+      final snapshot = CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            entryTime: start,
+            exitTime: end,
+            exitAmountFen: 300,
+          ),
+        ],
+      ).encode();
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        ArchiveExportOptions.defaultFields.difference({
+          ArchiveExportField.exitTime,
+        }),
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(snapshot, fields: fields);
+        final row = imported.importedRecords.single;
+        expect(projectGalleryArchiveSpending(imported).total, 0);
+        if (row.containsKey('amount_raw')) expect(row['amount_raw'], '300');
+        expect(row['amount'], isNull);
+      }
+    }
+  });
+
   test('轨道已出站记录的本地钟与旧毫秒时间在默认字段回导后仍可比较', () async {
     final start = DateTime.utc(2026, 10, 2);
     final data = jsonDecode(

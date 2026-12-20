@@ -18,6 +18,19 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_match
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('轨道同条记录的出站时刻早于进站时保留证据但不据此记账', () {
+    final start = DateTime.utc(2026, 10, 2).millisecondsSinceEpoch;
+    final record = _record(ArchiveRecordKind.rail, {
+      'status': 2,
+      'entryTime': start,
+      'exitTime': start - 60000,
+      'exitAmountFen': 300,
+    });
+    final projection = presentArchiveTrips([record]);
+    expect(projection.independentFares([record]), isEmpty);
+    expect(record.fields['exitAmountFen'], 300);
+  });
+
   test('公交旧下车早于本次上车时卡包保留上车但不计旧票价', () {
     final start = DateTime.utc(2026, 10, 2, 10).millisecondsSinceEpoch;
     final previousExit = DateTime.utc(2026, 10, 1, 18).millisecondsSinceEpoch;
