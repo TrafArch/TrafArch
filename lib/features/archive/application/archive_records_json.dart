@@ -327,9 +327,11 @@ List<Map<String, dynamic>> projectArchiveRecords(
       );
       final macau = profile == LocalTripProfile.macau;
       final tft = profile == LocalTripProfile.tft;
-      final monetary =
-          trip.tripDelta == null &&
-          (!tft || isTftCnyPurseRecord(trip, record.walletCurrencyCode));
+      final monetary = hasLocalWalletAmount(
+        trip,
+        profile,
+        record.walletCurrencyCode,
+      );
       final utc8 = macau || (tft && trip.timestamp.isUtc);
       final kind = localTripKindLabel(trip, profile: profile);
       final time = presentation.info.timeText;

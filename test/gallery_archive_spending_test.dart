@@ -3,6 +3,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -60,6 +61,64 @@ void main() {
     expect(row['record_type'], '单次消费');
     expect(row['amount'], '-2.00');
     expect(projectGalleryArchiveSpending(imported).total, 200);
+  });
+
+  test('地方钱包字段往返不把未知流水变成消费，保留原始金额和已确认的充值', () {
+    final history = ArchiveHistoryResult(
+      card: _fieldHistory([]).card!.copyWith(cardType: CardTypes.localCard),
+      localCardRecords: [
+        for (final (profile, currency, file, operation, delta) in [
+          ('suzhou_suxin', 'CNY', 0xc4, 0x06, -150),
+          ('suzhou_suxin', 'CNY', 0xc4, 0x01, 1000),
+          ('suzhou_suxin', 'CNY', 0xc4, 0xfe, -150),
+          ('suzhou_suxin', null, 0xc4, 0x09, -150),
+          ('suzhou_suxin', 'MOP', 0xc4, 0x12, -150),
+          ('suzhou_suxin', 'CNY', 0x84, 0x09, -150),
+          ('wuhan', null, 0xc4, 0x09, -200),
+          ('wuhan', null, 0xc4, 0xfe, -200),
+          ('shenzhen', null, 0xc4, 0x09, -300),
+          ('shenzhen', null, 0xc4, 0xfe, -300),
+          ('shenzhen', null, 0x84, 0x09, -300),
+        ])
+          LocalCardHistoryRecord(
+            cardType: 'localCardTrips',
+            batchId: profile,
+            walletCurrencyCode: currency,
+            fields: {
+              'profile': profile,
+              'recordNumber': 1,
+              if (profile == 'suzhou_suxin') 'directory': 'SUXIN.DDF01',
+              'fileSelector': file,
+              'posType': operation,
+              'balanceDelta': delta,
+              'timestamp': 0,
+            },
+          ),
+      ],
+    );
+    final before = projectGalleryArchiveSpending(history);
+    expect(before.total, 650);
+    final rows = projectArchiveRecords([history]);
+    for (final fields in [
+      ArchiveExportField.values.toSet(),
+      {ArchiveExportField.amount, ArchiveExportField.currency},
+    ]) {
+      final encoded = encodeArchiveRecords(rows, fields: fields);
+      final imported = _fieldHistory(decodeArchiveRecords(encoded).records);
+      expect(projectGalleryArchiveSpending(imported).total, before.total);
+    }
+    expect(rows.map((row) => row['amount']).whereType<String>(), [
+      '-1.50',
+      '10.00',
+      '-2.00',
+      '-3.00',
+    ]);
+    for (final i in [2, 3, 4, 5, 7, 9, 10]) {
+      final original = history.localCardRecords[i].fields;
+      expect(rows[i]['amount_raw'], original['balanceDelta'].toString());
+      expect(rows[i]['amount_unit'], 'unknown');
+      expect(rows[i]['currency'], isNull);
+    }
   });
 
   test('苏州只汇总已确认币种和操作的钱包扣款，不从次数或未知记录推算金额', () {

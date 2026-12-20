@@ -221,32 +221,12 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         profile == LocalTripProfile.macau) {
       continue;
     }
-    // Suzhou and TFT have separate monetary and count applications. Use
-    // the currency observed on the actual purse, never a companion wallet.
     final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
-        record.tripDelta != null) {
+        !hasLocalWalletAmount(record, profile, row.walletCurrencyCode)) {
       continue;
     }
-    final debit = switch (profile) {
-      LocalTripProfile.lingnan => true,
-      LocalTripProfile.shenzhen =>
-        record.fileSelector == 0xc4 && record.posType == 0x09,
-      LocalTripProfile.wuhan =>
-        record.posType == 0x06 || record.posType == 0x09,
-      LocalTripProfile.tft => isTftCnyPurseRecord(
-        record,
-        row.walletCurrencyCode,
-      ),
-      LocalTripProfile.suxin =>
-        row.walletCurrencyCode == 'CNY' &&
-            record.directory == 'SUXIN.DDF01' &&
-            record.fileSelector == 0xc4 &&
-            const {0x06, 0x09, 0x12}.contains(record.posType),
-      _ => false,
-    };
-    if (!debit) continue;
     final trip = describeLocalTrip(
       record,
       currencySymbol: '¥',

@@ -96,6 +96,36 @@ LocalTripSourceFilter localTripSourceOf(
   return LocalTripSourceFilter.other;
 }
 
+/// Signed amounts survive a field export even when the source and operation
+/// are omitted. Use the same evidence for those amounts and local spending.
+bool hasLocalWalletAmount(
+  ApduRecord record,
+  LocalTripProfile profile,
+  String? walletCurrency,
+) {
+  if (record.tripDelta != null) return false;
+  final negative = record.balanceDelta < 0;
+  return switch (profile) {
+    LocalTripProfile.cika => false,
+    LocalTripProfile.suxin =>
+      walletCurrency == 'CNY' &&
+          record.directory == 'SUXIN.DDF01' &&
+          record.fileSelector == 0xc4 &&
+          (negative
+              ? const {0x06, 0x09, 0x12}.contains(record.posType)
+              : record.posType == 0x01),
+    LocalTripProfile.shenzhen =>
+      !negative || (record.fileSelector == 0xc4 && record.posType == 0x09),
+    LocalTripProfile.wuhan =>
+      !negative || record.posType == 0x06 || record.posType == 0x09,
+    LocalTripProfile.tft => isTftCnyPurseRecord(record, walletCurrency),
+    // Preserve the existing formats for legacy rows and single-purse cards.
+    LocalTripProfile.general ||
+    LocalTripProfile.lingnan ||
+    LocalTripProfile.macau => true,
+  };
+}
+
 bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   if (walletCurrency != 'CNY' || record.tripDelta != null) return false;
   if (record.directory != null) return record.directory == 'TFT';
