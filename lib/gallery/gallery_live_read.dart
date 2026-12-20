@@ -2920,6 +2920,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     end: end,
     info: info,
     dateText: entry.dateText,
+    allowTextFallback: entry.source is! ArchiveRecordKind,
   );
   final kind = info.isRecharge
       ? 'recharge'
@@ -3140,10 +3141,27 @@ _clockFor({
   required JourneyEndpoint? end,
   required TripEntryInfo info,
   required String dateText,
+  required bool allowTextFallback,
 }) {
   final source = end ?? start;
   final text = source?.timeText ?? info.timeText;
   DateTime? date = source?.time;
+  if (date == null && !allowTextFallback) {
+    // The archive presenter has already rejected this clock. The original
+    // stays in event details. Only a separately valid day may group the row.
+    final day = galleryRecordedDate({'isoDate': dateText});
+    final missing = day == null ? '未记录' : '时刻未记录';
+    return (
+      date: day == null ? '日期未记录' : _dateLabel(day),
+      isoDate: day == null ? null : dateText,
+      entryTime: start?.time != null
+          ? start!.timeText ?? _hhmm(start.time!)
+          : end == null
+          ? missing
+          : null,
+      exitTime: end == null ? null : missing,
+    );
+  }
   if (date == null && text != null) {
     for (final pattern in [
       RegExp(r'^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})'),

@@ -1441,21 +1441,31 @@ class _ArchiveEvent {
   String? get city => text(side == null ? 'cityCode' : '${side}CityCode');
   bool get remote => isRemoteCardUse(record.cardCityCode, city);
 
-  String? timeText(String key) {
-    final value = archiveRecordEpoch(fields, key);
-    if (value == null) return null;
+  String? _capturedCivil(String key) {
     final captured = fields['capturedTimes'];
     final representation = captured is Map ? captured[key] : null;
     final civil = representation is Map ? representation['civil'] : null;
-    if (civil is String &&
-        RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}').hasMatch(civil)) {
+    return civil is String &&
+            RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}').hasMatch(civil)
+        ? civil
+        : null;
+  }
+
+  String? timeText(String key) {
+    final value = archiveRecordEpoch(fields, key);
+    if (value == null) return null;
+    if (_capturedCivil(key) case final civil?) {
       return '${civil.replaceFirst('T', ' ')}（卡内时间，时区未经核实）';
     }
     return archiveTimeText(value, record.context);
   }
 
   String get dateText {
-    final time = timeText(timeKey);
+    // The UTC explanation for a stored epoch is not a card calendar date.
+    if (epoch == null) return '日期未知';
+    final time = record.context.timeZoneOffsetMinutes == null
+        ? _capturedCivil(timeKey)
+        : timeText(timeKey);
     return time == null
         ? '日期未知'
         : RegExp(r'^\d{4}-\d{2}-\d{2}').stringMatch(time) ?? '日期未知';

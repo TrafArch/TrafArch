@@ -2929,14 +2929,46 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('卡包旧时间戳保留 UTC 证据，不从说明文字推测交易日期', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final card = _journeyCard('epoch-test', 0, numberSuffix: 1, credits: 2);
+    final data = jsonDecode(card.batches.single.payloadJson);
+    data['context'].remove('timeZoneOffsetMinutes');
+    final time = DateTime.utc(2026, 11, 30, 16, 30);
+    data['trips'][0].remove('capturedTimes');
+    data['trips'][0]['time'] = time.millisecondsSinceEpoch;
+    final payload = jsonEncode(data);
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        card.copyWith(
+          card: card.card.copyWith(sessionDataJson: Value(payload)),
+          batches: [card.batches.single.copyWith(payloadJson: payload)],
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(const ValueKey('wallet-card-epoch-test')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final rows = live.ledger(live.selectedCard);
+    expect(rows.map((row) => row['isoDate']), ['2026-10-01', null]);
+    expect(rows.last['date'], '日期未记录');
+    expect(rows.last['time'], '未记录');
+    expect(rows.last['events'].single['time'], contains('16:30:00 UTC'));
+    expect(rows.last['events'].single['time'], contains('时区未知'));
+    await _unmount(tester);
+  });
+
   testWidgets('卡包不会把档案中的二月三十日和越界时钟自动推到另一天', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
-    final card = _journeyCard('clock-test', 0, numberSuffix: 1, credits: 3);
+    final card = _journeyCard('clock-test', 0, numberSuffix: 1, credits: 4);
     final data = jsonDecode(card.batches.single.payloadJson);
     final trips = data['trips'] as List;
     trips[0]['capturedTimes']['time']['civil'] = '2026-02-30T08:30:00';
     trips[1]['capturedTimes']['time']['civil'] = '2026-04-30T25:00:00';
     trips[2]['capturedTimes']['time']['civil'] = '2024-02-29T23:59:00';
+    trips[3]['capturedTimes']['time']['civil'] = '2026-04-30T23:59:00';
     final payload = jsonEncode(data);
     await tester.runAsync(
       () => fixture.app.cardRepository.importDocuments([
@@ -2954,9 +2986,14 @@ void main() {
     final ledger = live.ledger(live.selectedCard);
     expect(ledger.map((row) => row['isoDate']), [
       '2026-04-30',
+      '2026-04-30',
       '2024-02-29',
       null,
     ]);
+    expect(ledger.first['time'], contains('23:59'));
+    expect(ledger[1]['time'], '时刻未记录');
+    expect(ledger[1]['events'].single['time'], contains('25:00:00'));
+    expect(ledger.last['time'], '未记录');
     expect(ledger.last['date'], '日期未记录');
     final docs = await tester.runAsync(
       () => fixture.app.cardRepository.exportDocuments(),
