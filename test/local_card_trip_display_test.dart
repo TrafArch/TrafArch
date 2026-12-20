@@ -17,6 +17,7 @@ import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
+import 'package:transit_card_analyzer/protocols/transit/multiapp/local_application_capture.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/test_database.dart';
@@ -228,6 +229,45 @@ void main() {
         projectJourneys([unknown.journeyEvent!]).single.balanceAfterText,
         isNull,
       );
+    });
+
+    test('快照中的越界时间统一按未知展示，保留金额与原文', () {
+      for (final timestamp in [8640000000000001, -9223372036854775808]) {
+        final fields = {
+          'timestamp': timestamp,
+          'recordNumber': 1,
+          'balanceDelta': -150,
+          'rawBody': [1, 2, 3],
+        };
+        for (final restored in [
+          restoreLocalTripRecord(fields)!,
+          restoreApplicationRecord(fields),
+        ]) {
+          final trip = describeLocalTrip(restored, currencySymbol: '¥');
+          expect(trip.info.timeText, isNull);
+          expect(trip.dateText, '日期未知');
+          expect(trip.info.amountText, '-¥1.50');
+          expect(trip.info.rawHex, '010203');
+        }
+        expect(fields['timestamp'], timestamp);
+      }
+    });
+
+    test('天府通换算当地时间越界时保留原始时刻，不显示错误日期', () {
+      final record = restoreLocalTripRecord({
+        'timestamp': 8640000000000000,
+        'utc': true,
+        'recordNumber': 1,
+        'balanceDelta': -150,
+      }, profile: LocalTripProfile.tft)!;
+      final trip = describeLocalTrip(
+        record,
+        currencySymbol: '¥',
+        profile: LocalTripProfile.tft,
+      );
+      expect(trip.info.timeText, isNull);
+      expect(trip.journeyEvent?.endpoint.time, isNull);
+      expect(record.timestamp.millisecondsSinceEpoch, 8640000000000000);
     });
 
     test('归档字段还原：restoreLocalTripRecord 往返保留关键字段', () {

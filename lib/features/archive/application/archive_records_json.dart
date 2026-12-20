@@ -348,8 +348,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'source': presentation.info.sourceLabel,
         'time': utc8 && time != null ? '$time+08:00' : time,
         'time_basis': switch (profile) {
-          _ when utc8 => time == null ? 'unknown' : 'UTC+08:00',
-          LocalTripProfile.tft when time == null => 'unknown',
+          _ when time == null => 'unknown',
+          _ when utc8 => 'UTC+08:00',
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },

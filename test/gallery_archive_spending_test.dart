@@ -99,6 +99,41 @@ void main() {
     expect(summary.rideCount, 0);
   });
 
+  test('地方钱包有越界时间时仍能导出并导入，异常记录保留金额且不借用日期', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: {
+        'shenzhenTong': {
+          'records': [
+            for (final (index, timestamp) in [
+              DateTime(2026, 12, 3, 12).millisecondsSinceEpoch,
+              8640000000000001,
+              -9223372036854775808,
+            ].indexed)
+              {
+                'recordNumber': index + 1,
+                'fileSelector': 0xc4,
+                'posType': 0x09,
+                'balanceDelta': -150,
+                'timestamp': timestamp,
+              },
+          ],
+        },
+      },
+    );
+    final original = snapshot.encode();
+    final imported = await reimportArchiveFields(original);
+    expect(imported.importedRecords, hasLength(3));
+    final unknown = imported.importedRecords.where(
+      (row) => row['time'] == null,
+    );
+    expect(unknown.map((row) => row['time_basis']), ['unknown', 'unknown']);
+    final summary = projectGalleryArchiveSpending(imported);
+    expect(summary.total, 450);
+    expect(summary.undatedCount, 2);
+    expect(summary.daily.values.single, 150);
+    expect(snapshot.encode(), original);
+  });
+
   test('深圳通只计本地钱包明确扣款，未知日期仍计总额', () {
     final summary = projectGalleryArchiveSpending(
       ArchiveHistoryResult(

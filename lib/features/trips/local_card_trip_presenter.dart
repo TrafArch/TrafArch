@@ -202,10 +202,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
                 ? '+'
                 : ''}$symbol'
             '${(amountFen.abs() / 100).toStringAsFixed(2)}';
+  final epoch = record.timestamp.millisecondsSinceEpoch;
   final time = _recordTime(
-    (macau || (profile == LocalTripProfile.tft && record.timestamp.isUtc)) &&
-            record.timestamp.millisecondsSinceEpoch != 0
-        ? record.timestamp.toUtc().add(const Duration(hours: 8))
+    (macau || (tft && record.timestamp.isUtc)) && epoch != 0
+        ? ApduRecord.restoreTimestamp(
+            epoch + const Duration(hours: 8).inMilliseconds,
+            isUtc: true,
+          )
         : record.timestamp,
     secondsKnown: !wuhan && profile != LocalTripProfile.lingnan,
   );
@@ -283,9 +286,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       role: JourneyEventRole.unknown,
       endpoint: JourneyEndpoint(
         station: station,
-        time:
-            profile == LocalTripProfile.lingnan ||
-                record.timestamp.millisecondsSinceEpoch == 0
+        time: profile == LocalTripProfile.lingnan || time == null
             ? null
             : record.timestamp,
         timeText: timeLabel,
@@ -360,7 +361,7 @@ ApduRecord? restoreLocalTripRecord(
         ? fields['terminalStation'] as String
         : null
     ..label = fields['label'] is String ? fields['label'] as String : null;
-  record.timestamp = DateTime.fromMillisecondsSinceEpoch(
+  record.timestamp = ApduRecord.restoreTimestamp(
     timestamp,
     isUtc:
         profile == LocalTripProfile.lingnan ||
