@@ -11,6 +11,16 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
     return FutureBuilder<GalleryKnowledgeIndex>(
       future: _liveKnowledgeBrowse ??= widget.loadKnowledge(),
       builder: (context, snapshot) {
+        // FutureBuilder retains the previous data or error while replacing
+        // its future. It belongs to the previous package, not the active one.
+        if (snapshot.connectionState != ConnectionState.done) {
+          return _knowledgeHomeList([
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          ]);
+        }
         if (snapshot.hasError) {
           return _knowledgeHomeList([
             _empty(
@@ -25,15 +35,7 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
             ),
           ]);
         }
-        final index = snapshot.data;
-        if (index == null) {
-          return _knowledgeHomeList([
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 48),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-          ]);
-        }
+        final index = snapshot.requireData;
         final cities = {
           for (final city in index.cities)
             if (city.system == system) city.code: city,

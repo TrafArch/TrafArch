@@ -291,6 +291,19 @@ void main() {
       expect(_metadataValue('机构指纹', '2'), findsOneWidget);
       expect(_metadataValue('终端规则', '3'), findsOneWidget);
       expect(find.textContaining('数据快照'), findsNothing);
+      await tester.tap(find.text('数据来源与版本'));
+      await tester.pumpAndSettle();
+      expect(find.text('生效包测试市'), findsOneWidget);
+      // The new package metadata must never be paired with the old city index,
+      // including the first frame while the background index is still loading.
+      app.useKnowledge(empty);
+      await tester.pump();
+      expect(find.text('生效包测试市'), findsNothing);
+      await _waitFor(tester, find.text('暂无可用资料'));
+      app.useKnowledge(active);
+      await tester.pump();
+      expect(find.text('暂无可用资料'), findsNothing);
+      await _waitFor(tester, find.text('生效包测试市'));
       final entry = find.byKey(const ValueKey('knowledge-search-entry'));
       await tester.tap(entry);
       await tester.pumpAndSettle();
