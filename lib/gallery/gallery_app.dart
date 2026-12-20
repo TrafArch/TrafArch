@@ -699,9 +699,10 @@ class _GalleryViewState extends State<_GalleryView>
       _pickingFaceImage = true;
       _faceImageError = null;
     });
+    String? path;
     try {
       const maxBytes = 20 * 1024 * 1024;
-      final path = await pickQrImageFromGallery(maxBytes: maxBytes);
+      path = await pickQrImageFromGallery(maxBytes: maxBytes);
       if (path == null || !active()) return;
       final file = File(path);
       if (await file.length() > maxBytes) {
@@ -714,7 +715,6 @@ class _GalleryViewState extends State<_GalleryView>
       try {
         final data = await frame.image.toByteData(format: ImageByteFormat.png);
         if (data != null && active()) {
-          // The native picker clears its previous cache on each selection.
           // The bytes stay in a crop session until the sheet's 完成 commits
           // them (spec 2.4 §8.2).
           c.beginFaceCrop(
@@ -744,6 +744,7 @@ class _GalleryViewState extends State<_GalleryView>
       if (active()) setState(() => _faceImageError = '无法读取所选图片，请选择其他图片重试');
     } finally {
       if (replacingInEditor) c.removeListener(observeEditor);
+      await releasePickedImage(path);
       if (mounted) setState(() => _pickingFaceImage = false);
     }
   }

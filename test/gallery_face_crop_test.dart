@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 import 'support/gallery_back_gesture.dart';
+import 'support/picked_image_fixture.dart';
 
 class _FaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
@@ -119,6 +120,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('裁切会话持有已解码图片，选图完成不残留私有缓存副本', (tester) async {
+    final cache = pickedImageCache();
+    final picked = File(imagePath)
+        .copySync(File.fromUri(cache.uri.resolve('picked_42.img')).path);
+    mockPicker(() async => picked.path);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    expect(c.faceCrop?.editing, isTrue);
+    expect(picked.existsSync(), isFalse);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(c.faceCrop?.editing, isNot(true));
+    expect(tester.takeException(), isNull);
+  });
 
   for (final delayed in [false, true]) {
     testWidgets('卡面保存失败通过窗口播报错误（延迟 $delayed）', (tester) async {

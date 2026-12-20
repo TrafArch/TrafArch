@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 /// 原生相册选图通道（Android 侧见 MainActivity：transit_card_analyzer/qr_image）。
 ///
@@ -11,6 +14,7 @@ const MethodChannel qrImagePickerChannel = MethodChannel(
 /// 打开系统相册选择一张二维码图片。
 ///
 /// 返回原生侧缓存后的图片绝对路径；用户取消时返回 null。
+/// 调用方读取结束后在 finally 中调用 [releasePickedImage] 释放私有副本。
 /// 等待 5 分钟未收到结果（如 Activity 被系统回收导致回调丢失）时抛出
 /// TimeoutException，调用方可据此恢复界面状态。
 Future<String?> pickQrImageFromGallery({int? maxBytes}) {
@@ -20,4 +24,27 @@ Future<String?> pickQrImageFromGallery({int? maxBytes}) {
         maxBytes == null ? null : {'maxBytes': maxBytes},
       )
       .timeout(const Duration(minutes: 5));
+}
+
+/// Only the single private copy created by Android's QrImageHandler is ours.
+Future<void> releasePickedImage(String? path) async {
+  if (path == null) return;
+  try {
+    final name = path.split(Platform.pathSeparator).last;
+    if (!RegExp(r'^picked_\d+\.img$').hasMatch(name)) return;
+    final root = await getTemporaryDirectory();
+    final copy = File.fromUri(root.uri.resolve('qr_picked/$name'));
+    if (copy.path != path) return;
+    if (await FileSystemEntity.type(copy.parent.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return;
+    }
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return;
+    }
+    await copy.delete();
+  } catch (_) {
+    // The OS or the next selection can also evict the cache. Keep the result.
+  }
 }

@@ -1,6 +1,31 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:transit_card_analyzer/features/qr/application/qr_acquisition.dart';
 import 'package:transit_card_analyzer/platform/qr/qr_image_picker.dart';
+
+import 'support/picked_image_fixture.dart';
+
+class _ImageDecoder extends MobileScannerPlatform {
+  _ImageDecoder(this.result);
+  final String? result;
+  bool hadFile = false;
+
+  @override
+  Future<BarcodeCapture?> analyzeImage(
+    String path, {
+    List<BarcodeFormat> formats = const <BarcodeFormat>[],
+  }) async {
+    hadFile = File(path).existsSync();
+    if (result == null) return null;
+    return BarcodeCapture(barcodes: [Barcode(rawValue: result)]);
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -11,6 +36,43 @@ void main() {
   tearDown(() {
     messenger.setMockMethodCallHandler(qrImagePickerChannel, null);
   });
+
+  for (final success in [true, false]) {
+    test('相册识别结束只清理本次私有缓存副本（识别成功 $success）', () async {
+      final cache = pickedImageCache();
+      final current = File.fromUri(cache.uri.resolve('picked_123.img'))
+        ..writeAsBytesSync([1, 2, 3]);
+      final other = File.fromUri(cache.uri.resolve('picked_124.img'))
+        ..writeAsBytesSync([4, 5, 6]);
+      final original = File.fromUri(cache.parent.uri.resolve('picked_123.img'))
+        ..writeAsBytesSync([7, 8, 9]);
+      final previous = MobileScannerPlatform.instance;
+      final scanner = _ImageDecoder(success ? 'abc' : null);
+      MobileScannerPlatform.instance = scanner;
+      addTearDown(() => MobileScannerPlatform.instance = previous);
+      messenger.setMockMethodCallHandler(
+        qrImagePickerChannel,
+        (_) async => current.path,
+      );
+
+      final result = await const QrAcquisition().gallery();
+      expect(scanner.hadFile, isTrue);
+      if (success) {
+        expect((result as AcquiredQrPayload).bytes, [97, 98, 99]);
+      } else {
+        expect(result, isA<QrAcquisitionFailed>());
+      }
+      expect(current.existsSync(), isFalse);
+      expect(other.readAsBytesSync(), [4, 5, 6]);
+
+      messenger.setMockMethodCallHandler(
+        qrImagePickerChannel,
+        (_) async => original.path,
+      );
+      await const QrAcquisition().gallery();
+      expect(original.readAsBytesSync(), [7, 8, 9]);
+    });
+  }
 
   test('成功选择：返回原生回传的图片绝对路径', () async {
     messenger.setMockMethodCallHandler(qrImagePickerChannel, (call) async {

@@ -36,8 +36,9 @@ class QrAcquisition {
   }
 
   Future<QrAcquisitionResult> gallery() async {
+    String? path;
     try {
-      final path = await pickQrImageFromGallery();
+      path = await pickQrImageFromGallery();
       if (path == null) return const QrAcquisitionCancelled();
       var mlkitUnavailable = false;
       MobileScannerController? controller;
@@ -73,6 +74,8 @@ class QrAcquisition {
       );
     } catch (error) {
       return QrAcquisitionFailed('从相册导入失败：$error');
+    } finally {
+      await releasePickedImage(path);
     }
   }
 
