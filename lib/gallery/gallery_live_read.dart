@@ -328,6 +328,7 @@ class _GalleryLiveRead extends ChangeNotifier
         !continuous &&
         _attempt != null &&
         app.nfcUnavailableMessage != null &&
+        !app.finishingReadLocally &&
         !_hasCompletedCurrentRead) {
       // Manual reads share the same interruption state, whether the adapter
       // goes away during discovery or an exchange with a foreground tag.
@@ -1721,6 +1722,7 @@ class _GalleryLiveRead extends ChangeNotifier
             state == AppLifecycleState.detached) &&
         _attempt != null &&
         !_deciding &&
+        !app.finishingReadLocally &&
         !app.hasCompletedRead) {
       unawaited(cancel());
     }

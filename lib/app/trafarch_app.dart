@@ -64,7 +64,8 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
-        _app.scanning) {
+        _app.scanning &&
+        !_app.finishingReadLocally) {
       unawaited(_app.stop());
     }
     if (state == AppLifecycleState.inactive ||

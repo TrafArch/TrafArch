@@ -5114,6 +5114,65 @@ void main() {
     );
   }
 
+  for (final pause in [true, false]) {
+    testWidgets('已读完卡片的本地整理遇到${pause ? "切后台" : "关闭 NFC"}仍保留结果', (tester) async {
+      _size(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = StreamController<NfcAdapterState>.broadcast(sync: true);
+      addTearDown(states.close);
+      final fixture = _Fixture(
+        _CardKind.suica,
+        nfcAdapterStates: states.stream,
+      );
+      final app = fixture.app;
+      final processing = Completer<void>();
+      final entered = Completer<void>();
+      final complete = app.scan.onCompleted!;
+      app.scan.onCompleted = (result, id, time, current) async {
+        entered.complete();
+        await processing.future;
+        await complete(result, id, time, current);
+      };
+      await tester.pumpWidget(
+        TransitCardAnalyzerApp(
+          enableUpdateChecks: false,
+          createDependencies: () => app,
+        ),
+      );
+      await tester.pumpAndSettle();
+      states.add(NfcAdapterState.enabled);
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => entered.isCompleted, '进入本地整理');
+      expect(fixture.native.closes, 1);
+      expect(app.pendingCardSave, isNull);
+      if (pause) {
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+      } else {
+        states.add(NfcAdapterState.disabled);
+        states.add(NfcAdapterState.enabled);
+      }
+      processing.complete();
+      await pumpUntilGalleryReady(tester, () => !app.scanning, '结束本地整理');
+      await tester.pumpAndSettle();
+      expect(app.hasCompletedRead, isTrue);
+      expect(fixture.native.discoveries, 1);
+      expect(fixture.native.closes, 1);
+      expect(app.pendingCardSave, isNotNull);
+      expect(find.text('1,000'), findsOneWidget);
+      expect(find.text('保存到卡包'), findsOneWidget);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('the bar follows the percentage the reader reports mid-read', (
     tester,
   ) async {

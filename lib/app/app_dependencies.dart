@@ -682,12 +682,8 @@ class AppDependencies extends OwnedNotifier {
     _nfcAdapterState = state;
     if (state == NfcAdapterState.enabled) {
       scan.adapterEnabled();
-    } else if (scan.listening ||
-        scan.scanning ||
-        (_unifiedScanRequest != null &&
-            _unifiedScanRequest != _completedScanRequest)) {
+    } else if (!finishingReadLocally && (scan.listening || scanning)) {
       // Invalidate the attempt now; a quick retry still joins its physical close.
-      // After the read commits, an outstanding archive write needs no NFC.
       unawaited(stop());
     }
     notifyListeners();
@@ -695,6 +691,15 @@ class AppDependencies extends OwnedNotifier {
 
   bool get nfcReleaseFailed => scan.releaseError != null;
   bool get scanning => _unifiedScanRequest != null || scan.scanning;
+
+  // The physical close precedes processing. Neither local analysis nor the
+  // ensuing archive write needs a tag or an enabled adapter.
+  bool get finishingReadLocally =>
+      !nfcReleaseFailed &&
+      (scan.phase == ScanPhase.processing ||
+          (_unifiedScanRequest != null &&
+              _unifiedScanRequest == _completedScanRequest));
+
   bool get isOctopusCard =>
       (parsedCard != null &&
           BalanceInterpretation.fromParsedCard(parsedCard!).isOctopusTunion) ||
