@@ -511,7 +511,7 @@ ArchiveTripProjection _presentArchiveRecords(
     for (final batch in batches) {
       final keys = links[batch]!;
       final wallet = keys.removeAt(keys.indexWhere(matches)).$3;
-      if (fareSide && _useIndependentCycleFare(wallet, record)) {
+      if (fareSide && archiveCycleSuppliesFare(wallet, record)) {
         fallbackCycles[wallet] = eventFor(record);
       } else if (fareSide) {
         onWalletFare?.call(record);
@@ -775,7 +775,7 @@ TUnionTripRecord? _processFromFields(
 /// A display link may hide a real debited cycle behind a wallet row that
 /// has lost its currency or transaction type. Take the cycle's own facts only
 /// when the wallet actually retained that same process and agrees on the fare.
-bool _useIndependentCycleFare(
+bool archiveCycleSuppliesFare(
   ArchiveHistoryRecord wallet,
   ArchiveHistoryRecord cycle,
 ) {

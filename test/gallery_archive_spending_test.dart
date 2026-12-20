@@ -425,6 +425,44 @@ void main() {
     }
   });
 
+  for (final missingCurrency in [true, false]) {
+    test('钱包缺少币种或扣款类型时，字段回导沿用已核对的过程扣款 $missingCurrency', () async {
+      final debit = _cycleDebit();
+      const unknown = Currency(code: 'XXX', symbol: '', unit: '');
+      final wallet = _cycleWallet(
+        debit,
+        currency: missingCurrency ? unknown : Currency.cny,
+        consume: missingCurrency,
+      );
+      final original = CardSessionSnapshot(
+        processTrips: [debit],
+        trips: [wallet],
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+      ).encode();
+      final restored = await reimportArchiveFields(original);
+      final stats = projectGalleryArchiveSpending(restored);
+      expect(stats.total, 200);
+      expect(stats.entries, hasLength(1));
+      final rows = restored.importedRecords;
+      final cycle = rows.singleWhere((row) => row['source'] == 'TU 0x1E');
+      expect(cycle['amount'], '-2.00');
+      expect(cycle['currency'], 'CNY');
+      final transaction = rows.singleWhere((row) => row['source'] == 'TU 0x18');
+      expect(transaction['amount'], isNull);
+      expect(transaction['amount_raw'], '200');
+      expect(transaction['currency'], missingCurrency ? 'XXX' : 'CNY');
+      final minimal = await reimportArchiveFields(
+        original,
+        fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+      );
+      expect(projectGalleryArchiveSpending(minimal).total, 200);
+      expect(
+        minimal.importedRecords.map((row) => row['amount']),
+        unorderedEquals([null, '-2.00']),
+      );
+    });
+  }
+
   test('旧档同一笔过程扣款的重读只计一次，同批两个相同槽位各自计费', () {
     final debit = _cycleDebit();
     final card = _fieldHistory([]).card!.copyWith(cardType: 'china_tunion');

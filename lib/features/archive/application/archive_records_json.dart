@@ -179,8 +179,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
           final recipients = key == null
               ? null
               : links.consume(record, key, slotBatches: batches);
-          if (recipients == null) {
-            if (key != null &&
+          // An incomplete wallet can identify the cycle without supplying
+          // the fare. Keep that debit on the verified cycle, never on 0x18.
+          if (recipients == null ||
+              recipients.every(
+                (wallet) => archiveCycleSuppliesFare(wallet.record, record),
+              )) {
+            if (recipients == null &&
+                key != null &&
                 links.consumeRepeatedCycleFare(record, key, batches, row)) {
               // A later read can retain the same cycle after the wallet
               // entry rolls out. Keep its fields, but never sign it twice.
