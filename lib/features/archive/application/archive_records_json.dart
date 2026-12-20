@@ -8,6 +8,7 @@ import '../data/app_database.dart';
 import '../data/tu_reader_backup.dart';
 import '../domain/archive_context.dart';
 import '../domain/archive_export_options.dart';
+import '../domain/captured_archive_time.dart';
 import '../domain/captured_cycle_money.dart';
 import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
@@ -285,7 +286,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
             'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}',
-        'time': civil == null ? null : '${_civilText(civil)}+08:00',
+        'time': civil == null ? null : '${archiveCivilText(civil)}+08:00',
         'time_basis': utc == null ? 'unknown' : 'UTC+08:00',
         'station': location?.station,
         'station_code': location?.stationCode,
@@ -658,8 +659,8 @@ String? _knownSide(ArchiveHistoryRecord record, TUnionTripRecord? process) {
 
 bool _busExitSupportsFare(
   Map<String, dynamic> fields,
-  _ExportTime? entry,
-  _ExportTime? exit,
+  CapturedArchiveTime? entry,
+  CapturedArchiveTime? exit,
 ) {
   if (exit == null) return false;
   if (entry == null) return true;
@@ -689,17 +690,10 @@ bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
   return start != null && end != null && !end.isBefore(start);
 }
 
-typedef _ExportTime = ({String text, String basis});
-
-final _civilIso = RegExp(
-  r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?'
-  r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
-);
-
 // Retain the original civil display and its unverified basis.
 // Only publish a conversion offset if the capture itself verifies it.
-_ExportTime _withRecordedOffset(
-  _ExportTime clock,
+CapturedArchiveTime _withRecordedOffset(
+  CapturedArchiveTime clock,
   Map<String, dynamic> fields,
   String key,
 ) {
@@ -709,48 +703,11 @@ _ExportTime _withRecordedOffset(
   final offset = source is Map ? source['conversionOffsetMinutes'] : null;
   if (offset is! int || offset < -840 || offset > 840) return clock;
   final epoch = fields[key];
-  final text = '${clock.text}${_offset(offset)}';
+  final text = '${clock.text}${archiveOffsetText(offset)}';
   return epoch is int &&
           DateTime.tryParse(text)?.millisecondsSinceEpoch == epoch
       ? (text: text, basis: clock.basis)
       : clock;
-}
-
-_ExportTime? _capturedTime(Object? representation, Object? epoch) {
-  if (representation is! Map) return null;
-  final civil = representation['civil'];
-  if (civil is! String) return null;
-  final match = _civilIso.firstMatch(civil);
-  if (match == null) return null;
-  // DateTime.tryParse normalizes invalid dates such as February 30.
-  final wall = match[1]!;
-  final date = DateTime.tryParse('${wall}Z');
-  if (date == null || _civilText(date) != wall) return null;
-  final zone = match[2];
-  final utc =
-      representation['basis'] == 'utc' || representation['isUtc'] == true;
-  final local =
-      representation['basis'] == 'parser-local-unverified' ||
-      representation['isUtc'] == false;
-  if ((utc || zone == 'Z') && local) return null;
-  if (zone == null && !utc) {
-    return (text: civil, basis: 'card_local_unverified');
-  }
-
-  final offset = zone == null || zone == 'Z' ? '+00:00' : zone;
-  if (utc && offset != '+00:00') return null;
-  final capturedOffset = representation['conversionOffsetMinutes'];
-  if (capturedOffset != null &&
-      (capturedOffset is! int || _offset(capturedOffset) != offset)) {
-    return null;
-  }
-  final text = zone == null ? '${civil}Z' : civil;
-  final instant = DateTime.tryParse(text);
-  if (instant == null ||
-      (epoch is int && instant.millisecondsSinceEpoch != epoch)) {
-    return null;
-  }
-  return (text: text, basis: 'UTC$offset');
 }
 
 // Zero by itself is the old unknown-time sentinel.
@@ -762,14 +719,17 @@ int? _storedEpoch(Object? value) =>
     ? value
     : null;
 
-_ExportTime? _time(
+CapturedArchiveTime? _time(
   Map<String, dynamic> fields,
   String key,
   ArchiveContext context,
 ) {
   final captured = fields['capturedTimes'];
   final epoch = fields[key];
-  final clock = _capturedTime(captured is Map ? captured[key] : null, epoch);
+  final clock = readCapturedArchiveTime(
+    captured is Map ? captured[key] : null,
+    epoch,
+  );
   if (clock != null) return clock;
   final stored = _storedEpoch(epoch);
   if (stored == null) return null;
@@ -782,8 +742,8 @@ _ExportTime? _time(
   final shifted = stored + offset * 60000;
   if (shifted < -8640000000000000 || shifted > 8640000000000000) return null;
   final local = DateTime.fromMillisecondsSinceEpoch(shifted, isUtc: true);
-  final suffix = _offset(offset);
-  return (text: '${_civilText(local)}$suffix', basis: 'UTC$suffix');
+  final suffix = archiveOffsetText(offset);
+  return (text: '${archiveCivilText(local)}$suffix', basis: 'UTC$suffix');
 }
 
 String _decimal(int value, int digits) {
@@ -792,11 +752,6 @@ String _decimal(int value, int digits) {
   return '${value < 0 ? '-' : ''}${digits == 0 ? magnitude : '${magnitude.substring(0, magnitude.length - digits)}.${magnitude.substring(magnitude.length - digits)}'}';
 }
 
-String _civilText(DateTime value) =>
-    '${value.year.toString().padLeft(4, '0')}-${_two(value.month)}-${_two(value.day)}T${_two(value.hour)}:${_two(value.minute)}:${_two(value.second)}';
-String _two(int value) => value.toString().padLeft(2, '0');
-String _offset(int minutes) =>
-    '${minutes < 0 ? '-' : '+'}${_two(minutes.abs() ~/ 60)}:${_two(minutes.abs() % 60)}';
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 String? _identifier(Object? value) => value is String

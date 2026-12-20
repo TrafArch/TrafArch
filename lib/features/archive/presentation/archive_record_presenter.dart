@@ -1,4 +1,5 @@
 import '../domain/archive_context.dart';
+import '../domain/captured_archive_time.dart';
 import '../application/archive_history.dart';
 import '../domain/captured_transaction_balance.dart';
 import '../domain/captured_cycle_money.dart';
@@ -81,6 +82,10 @@ String archiveRecordText(ArchiveHistoryRecord record) {
     'exitTime': '离开',
   }.entries) {
     if (fields[pair.key] case final int time) {
+      if (time == 0 && archiveRecordEpoch(fields, pair.key) == null) {
+        parts.add('${pair.value} 未知');
+        continue;
+      }
       final captured = fields['capturedTimes'];
       final representation = captured is Map ? captured[pair.key] : null;
       final civil = representation is Map ? representation['civil'] : null;

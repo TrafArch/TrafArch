@@ -15,6 +15,7 @@ import '../../trips/trip_entry_presenter.dart';
 import '../../trips/trip_filters.dart';
 import '../application/archive_history.dart';
 import '../domain/archive_context.dart';
+import '../domain/captured_archive_time.dart';
 import '../domain/captured_cycle_money.dart';
 import 'archive_record_presenter.dart';
 import 'archive_journey_merge.dart';
@@ -29,11 +30,6 @@ TripModeFilter archiveRecordMode(ArchiveHistoryRecord record) =>
 /// A zero legacy timestamp alone does not establish a transaction date.
 DateTime? archiveTransactionCivilTime(ArchiveHistoryRecord record) {
   final fields = record.fields;
-  final captured = fields['capturedTimes'];
-  final clock = captured is Map ? captured['time'] : null;
-  if (fields['time'] == 0 && !(clock is Map && clock['civil'] is String)) {
-    return null;
-  }
   final time = _archiveClock(fields, 'time', record.context).time;
   return time != null && time.year >= 1 && time.year <= 9999 ? time : null;
 }
@@ -817,18 +813,15 @@ String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 
 List<String> _archiveApplicationSides(ArchiveHistoryRecord record) {
-  final entry = record.fields['entryTime'];
-  final exit = record.fields['exitTime'];
+  final entry = archiveRecordEpoch(record.fields, 'entryTime');
+  final exit = archiveRecordEpoch(record.fields, 'exitTime');
   // A bus can retain the previous ride's exit and fare after the next boarding.
   final staleExit =
       record.kind == ArchiveRecordKind.bus &&
-      entry is int &&
-      exit is int &&
+      entry != null &&
+      exit != null &&
       exit < entry;
-  return [
-    if (entry is int) 'entry',
-    if (exit is int && !staleExit) 'exit',
-  ];
+  return [if (entry != null) 'entry', if (exit != null && !staleExit) 'exit'];
 }
 
 String _archiveApplicationKey(ArchiveHistoryRecord record, String side) {
@@ -1148,7 +1141,7 @@ class _ArchiveEvent {
   bool get rail => record.kind == ArchiveRecordKind.rail;
   bool get transaction => record.kind == ArchiveRecordKind.transaction;
   String get timeKey => side == null ? 'time' : '${side}Time';
-  int? get epoch => fields[timeKey] as int?;
+  int? get epoch => archiveRecordEpoch(fields, timeKey);
 
   String? text(String key) {
     final value = fields[key];
@@ -1435,8 +1428,8 @@ class _ArchiveEvent {
   bool get remote => isRemoteCardUse(record.cardCityCode, city);
 
   String? timeText(String key) {
-    final value = fields[key];
-    if (value is! int) return null;
+    final value = archiveRecordEpoch(fields, key);
+    if (value == null) return null;
     final captured = fields['capturedTimes'];
     final representation = captured is Map ? captured[key] : null;
     final civil = representation is Map ? representation['civil'] : null;
@@ -1772,6 +1765,8 @@ String? _archiveScope(ArchiveHistoryRecord record, String? clockScope) {
 
 typedef _ArchiveClock = ({DateTime? time, String? text, String? scope});
 
+final _clockOffsetSuffix = RegExp(r'[+-]\d{2}:\d{2}$');
+
 _ArchiveClock _archiveClock(
   Map<String, dynamic> fields,
   String key,
@@ -1780,8 +1775,19 @@ _ArchiveClock _archiveClock(
   final epoch = fields[key];
   final captured = fields['capturedTimes'];
   final representation = captured is Map ? captured[key] : null;
+  if (epoch == 0 && archiveRecordEpoch(fields, key) == null) {
+    return (time: null, text: null, scope: null);
+  }
   final civil = representation is Map ? representation['civil'] : null;
   if (civil is String) {
+    // A verified explicit offset establishes the displayed local day. It
+    // does not grant matching scope to otherwise unrelated observations.
+    if (civil.length >= 25 &&
+        _clockOffsetSuffix.hasMatch(civil) &&
+        readCapturedArchiveTime(representation, epoch) != null) {
+      final wall = DateTime.parse('${civil.substring(0, civil.length - 6)}Z');
+      return (time: wall, text: _archiveClockText(wall), scope: null);
+    }
     final match = RegExp(
       r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z)?$',
     ).firstMatch(civil);

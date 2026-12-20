@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
@@ -1240,6 +1241,65 @@ void main() {
     ]);
     expect(events.last.endpoint.timeText, '08:00:00');
     expect(projectJourneys(events), hasLength(2));
+  });
+
+  test('零时间戳必须有有效的独立时钟才显示纪元日期，保留原字段和扣款', () {
+    ArchiveHistoryRecord debit(Map<String, dynamic>? clock) => _transaction(
+      sequence: 1,
+      minute: 0,
+      context: _context(offset: 480),
+      extra: {
+        'time': 0,
+        'capturedTimes': clock == null ? null : {'time': clock},
+      },
+    );
+    for (final clock in <Map<String, dynamic>?>[
+      null,
+      {'civil': 'invalid'},
+      {'civil': '1970-02-30T00:00:00'},
+      {'civil': '1970-01-01T00:00:00Z', 'isUtc': false},
+      {'civil': '1970-01-01T00:00:00Z', 'conversionOffsetMinutes': 480},
+      {'civil': '1970-01-01T01:00:00Z'},
+    ]) {
+      final record = debit(clock);
+      final raw = jsonEncode(record.fields);
+      final entry = presentArchiveTrips([record]).entries.single;
+      expect(entry.dateText, '日期未知', reason: '$clock');
+      expect(entry.info.timeText, isNull);
+      expect(entry.journeyEvent!.endpoint.time, isNull);
+      expect(entry.journeyEvent!.endpoint.timeText, isNull);
+      expect(entry.journeyEvent!.scopeKey, isNull);
+      expect(entry.info.amountText, '-¥ 3.00');
+      expect(archiveTransactionCivilTime(record), isNull);
+      expect(archiveRecordText(record), contains('时间 未知'));
+      expect(record.time?.millisecondsSinceEpoch, 0);
+      expect(jsonEncode(record.fields), raw);
+    }
+    for (final (civil, wall) in [
+      ('1970-01-01T00:00:00.000Z', DateTime.utc(1970)),
+      ('1970-01-01T08:00:00', DateTime.utc(1970, 1, 1, 8)),
+      ('1969-12-31T19:00:00-05:00', DateTime.utc(1969, 12, 31, 19)),
+    ]) {
+      final record = debit({'civil': civil});
+      final entry = presentArchiveTrips([record]).entries.single;
+      expect(entry.dateText, civil.substring(0, 10));
+      expect(archiveTransactionCivilTime(record), wall);
+      expect(record.time?.millisecondsSinceEpoch, 0);
+    }
+  });
+
+  test('零时间戳不把未知的 1A 端点配成真实进出站', () {
+    for (final kind in [ArchiveRecordKind.bus, ArchiveRecordKind.rail]) {
+      final record = _application(
+        kind,
+        extra: {'entryTime': 0, 'exitTime': 0, 'capturedTimes': null},
+      );
+      final event = _project([record]).single;
+      expect(event.role, JourneyEventRole.unknown);
+      expect(event.endpoint.time, isNull);
+      expect(event.endpoint.timeText, isNull);
+      expect(event.applicationRecordId, isNull);
+    }
   });
 
   test('非法civil日期不经过自动进位成为可配对日期', () {
