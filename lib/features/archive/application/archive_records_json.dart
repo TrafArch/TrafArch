@@ -180,6 +180,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
               ? null
               : links.consume(record, key, slotBatches: batches);
           if (recipients == null) {
+            if (key != null &&
+                links.consumeRepeatedCycleFare(record, key, batches, row)) {
+              // A later read can retain the same cycle after the wallet
+              // entry rolls out. Keep its fields, but never sign it twice.
+              row['amount'] = null;
+            }
             witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
             result.add(row);
             continue;
@@ -881,7 +887,7 @@ class _TransactionRow {
   final List<String> batches;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
-  bool matchesExitFare(int epoch, Map<String, dynamic> fare) =>
+  bool matchesFare(int epoch, Map<String, dynamic> fare) =>
       row['time'] != null &&
       record.fields['time'] == epoch &&
       row['amount_raw'] == fare['amount_raw'] &&
@@ -933,6 +939,46 @@ class _SavedLinks {
   // the separate display queues have consumed their matching observations.
   final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
 
+  bool consumeRepeatedCycleFare(
+    ArchiveHistoryRecord record,
+    String key,
+    List<String> batches,
+    Map<String, dynamic> cycle,
+  ) {
+    final amount = cycle['amount'];
+    final epoch = record.fields['time'];
+    if (batches.length < 2 ||
+        epoch is! int ||
+        amount is! String ||
+        !amount.startsWith('-')) {
+      return false;
+    }
+    // Only a link saved within one of this slot's own batches can witness
+    // payment. Do not assign a shared terminal or a conflicting wallet.
+    final queues = <List<_TransactionRow>>[];
+    final candidates = <_TransactionRow>{};
+    for (final batch in batches) {
+      final queue = _byBatch[batch]?[(key, false)];
+      if (queue == null || queue.isEmpty) continue;
+      if (queue.length != 1) return false;
+      queues.add(queue);
+      candidates.add(queue.single);
+    }
+    final wallet = candidates.singleOrNull;
+    if (wallet == null ||
+        queues.length == batches.length ||
+        wallet.record.fields['isEntry'] == true ||
+        wallet.record.context.systemId != record.context.systemId ||
+        wallet.record.context.applicationId != record.context.applicationId ||
+        !wallet.matchesFare(epoch, cycle)) {
+      return false;
+    }
+    for (final queue in queues) {
+      queue.removeLast();
+    }
+    return true;
+  }
+
   bool coversRepeatedExit(
     ArchiveHistoryRecord record,
     String key,
@@ -965,7 +1011,7 @@ class _SavedLinks {
     final wallet = candidates.singleOrNull;
     return partialRead &&
         wallet != null &&
-        wallet.matchesExitFare(record.fields['exitTime'] as int, application) &&
+        wallet.matchesFare(record.fields['exitTime'] as int, application) &&
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
         wallet.record.context.applicationId == record.context.applicationId;
@@ -988,10 +1034,8 @@ class _SavedLinks {
       final index = exitFare == null
           ? 0
           : queue.indexWhere(
-              (row) => row.matchesExitFare(
-                record.fields['exitTime'] as int,
-                exitFare,
-              ),
+              (row) =>
+                  row.matchesFare(record.fields['exitTime'] as int, exitFare),
             );
       if (index < 0) return null;
       matches.add((queue, index));

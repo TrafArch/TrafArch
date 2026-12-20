@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
@@ -357,6 +359,69 @@ void main() {
         expect(row['amount_raw'], '200');
         expect(row['amount'], '-2.00');
       }
+    }
+  });
+
+  test('钱包流水滚出后重复 1E 只计一次扣款，保留独立读取的原始金额', () async {
+    final debit = _cycleDebit();
+    String capture({required bool linked, int slots = 1}) =>
+        CardSessionSnapshot(
+          processTrips: List.filled(slots, debit),
+          trips: [if (linked) _cycleWallet(debit)],
+          context: const ArchiveContext(
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+        ).encode();
+    final complete = capture(linked: true);
+    final partial = capture(linked: false);
+    final multiple = capture(linked: false, slots: 2);
+    for (final (first, last, expected) in [
+      (complete, partial, 200),
+      (partial, complete, 200),
+      (complete, multiple, 400),
+      (multiple, complete, 400),
+    ]) {
+      final restored = await reimportArchiveFields(
+        last,
+        previousSnapshots: [first],
+      );
+      final spending = projectGalleryArchiveSpending(restored);
+      expect(spending.total, expected);
+      expect(spending.entries, hasLength(expected ~/ 200));
+      expect(restored.importedRecords, hasLength(1 + expected ~/ 200));
+      final reread = restored.importedRecords.singleWhere(
+        (row) => row['amount'] == null,
+      );
+      expect(reread['source'], 'TU 0x1E');
+      expect(reread['amount_raw'], '200');
+    }
+    for (final conflict in ['amount', 'link', 'ambiguous']) {
+      final data = jsonDecode(complete);
+      final trips = data['trips'] as List;
+      switch (conflict) {
+        case 'amount':
+          trips.single['amountFen'] = 300;
+        case 'link':
+          trips.single.remove('matchedProcess');
+        case 'ambiguous':
+          trips.add(trips.single);
+      }
+      final restored = await reimportArchiveFields(
+        partial,
+        previousSnapshots: [jsonEncode(data)],
+      );
+      expect(projectGalleryArchiveSpending(restored).total, switch (conflict) {
+        'amount' => 500,
+        'link' => 400,
+        _ => 600,
+      }, reason: conflict);
+      expect(
+        restored.importedRecords.singleWhere(
+          (row) => row['source'] == 'TU 0x1E',
+        )['amount'],
+        '-2.00',
+      );
     }
   });
 
