@@ -70,8 +70,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   Set<(String, String)>? repeatedTransactionSources,
   List<ArchiveJourneyFare>? independentTuFares,
 }) {
-  final currencies = <(String, int)>{};
-  final entries = <GallerySpendingEntry>[];
+  final groups = <(String, int), GallerySpendingGroup>{};
   final days = <String, DateTime?>{};
   final currencyPattern = RegExp(r'^[A-Z]{3}$');
   void addDebit(
@@ -85,9 +84,16 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     if (amount <= 0 || !currencyPattern.hasMatch(code) || code == 'XXX') {
       return;
     }
-    currencies.add((code, digits));
-    final currency = _currency(code, digits);
-    if (currency == null) return;
+    final group = groups.putIfAbsent(
+      (code, digits),
+      () => (
+        currency: _currency(code, digits),
+        entries: <GallerySpendingEntry>[],
+      ),
+    );
+    final currency = group.currency;
+    // Unsupported units still participate in the date-range check. We
+    // cannot silently total only the supported part of a mixed period.
     final presentation = <String, dynamic>{
       'kind': kind,
       'title': title,
@@ -96,7 +102,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         'isoDate': displayTime.substring(0, 10),
         'time': displayTime.substring(11, 16),
       },
-      'amount': '−${currency.format(amount)}',
+      if (currency != null) 'amount': '−${currency.format(amount)}',
     };
     // Only the calendar day is shared. Keep each debit and its original
     // clock separate, including entries with invalid or absent dates.
@@ -105,8 +111,8 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         ? days.putIfAbsent(day, () => galleryRecordedDate(presentation))
         : null;
     if (date == null) presentation.remove('time');
-    entries.add(
-      GallerySpendingEntry(presentation, date, amount, entries.length),
+    group.entries.add(
+      GallerySpendingEntry(presentation, date, amount, group.entries.length),
     );
   }
 
@@ -285,14 +291,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
           '消费',
     );
   }
-  final currency = currencies.length == 1
-      ? _currency(currencies.single.$1, currencies.single.$2)
-      : null;
-  return GallerySpendingSummary.fromEntries(
-    currency,
-    entries,
-    selection: selection,
-  );
+  return GallerySpendingSummary.fromGroups(groups.values, selection: selection);
 }
 
 TripModeFilter _archiveDebitMode(ArchiveHistoryRecord record) {

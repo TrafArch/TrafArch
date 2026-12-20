@@ -111,6 +111,10 @@ class GallerySpendingEntry {
 }
 
 typedef GallerySpendingBucket = ({DateTime date, String label, int amount});
+typedef GallerySpendingGroup = ({
+  GalleryCurrency? currency,
+  List<GallerySpendingEntry> entries,
+});
 
 /// The aggregation a trend bar represents; it follows the selected range.
 enum GallerySpendingBucketUnit { day, month, year }
@@ -127,11 +131,42 @@ class GallerySpendingSummary {
          selection: selection,
        );
 
+  /// Keep incompatible amounts apart. A date range may select just one
+  /// currency even when the complete history cannot be totalled.
+  factory GallerySpendingSummary.fromGroups(
+    Iterable<GallerySpendingGroup> groups, {
+    GallerySpendingSelection selection = const GallerySpendingSelection.all(),
+  }) {
+    final active =
+        groups.length < 2 || selection.period == GallerySpendingPeriod.all
+        ? groups
+        : groups.where(
+            (group) =>
+                group.entries.any((entry) => selection.contains(entry.date)),
+          );
+    final selected = active.toList(growable: false);
+    if (selected.length > 1) {
+      return GallerySpendingSummary._mixed(selected, selection);
+    }
+    final group = selected.singleOrNull;
+    return GallerySpendingSummary.fromEntries(
+      group?.currency,
+      group?.entries ?? const [],
+      selection: selection,
+    );
+  }
+
+  GallerySpendingSummary._mixed(this._groups, this.selection)
+    : currency = null {
+    firstDay = selection.start;
+    lastDay = selection.end;
+  }
+
   GallerySpendingSummary.fromEntries(
     this.currency,
     Iterable<GallerySpendingEntry> debits, {
     this.selection = const GallerySpendingSelection.all(),
-  }) {
+  }) : _groups = const [] {
     DateTime? earliest, latest;
     for (final entry in debits) {
       final record = entry.record;
@@ -161,6 +196,7 @@ class GallerySpendingSummary {
     lastDay = selection.end ?? latest;
   }
 
+  final List<GallerySpendingGroup> _groups;
   final _debits = <GallerySpendingEntry>[];
   // Totals, charts and date filtering do not need a chronological list.
   late final List<GallerySpendingEntry> entries = _debits
@@ -181,13 +217,15 @@ class GallerySpendingSummary {
   /// Apply a date filter to the already interpreted debits of the entire card.
   GallerySpendingSummary inRange(GallerySpendingSelection range) {
     assert(selection.period == GallerySpendingPeriod.all);
-    return range.period == GallerySpendingPeriod.all
-        ? this
-        : GallerySpendingSummary.fromEntries(
-            currency,
-            _debits,
-            selection: range,
-          );
+    if (range.period == GallerySpendingPeriod.all) return this;
+    if (_groups.isNotEmpty) {
+      return GallerySpendingSummary.fromGroups(_groups, selection: range);
+    }
+    return GallerySpendingSummary.fromEntries(
+      currency,
+      _debits,
+      selection: range,
+    );
   }
 
   static Iterable<GallerySpendingEntry> _sampleEntries(

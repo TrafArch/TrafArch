@@ -942,6 +942,67 @@ void main() {
     }
   });
 
+  test('混币档案切换到只有一种币种的月份时，直接统计和缓存均恢复该月消费', () {
+    final history = _fieldHistory([
+      {
+        'time': '2026-11-30',
+        'record_type': '公共汽电车',
+        'amount': '-1.25',
+        'currency': 'CNY',
+      },
+      {
+        'time': '2026-12-01',
+        'record_type': '地铁',
+        'amount': '-100',
+        'currency': 'JPY',
+      },
+      {'currency': 'HKD', 'amount': '-2.00'},
+      {'time': '2027-01-04', 'currency': 'USD', 'amount': '-1.05'},
+    ]);
+    final cache = GalleryArchiveSpendingCache();
+    final all = projectGalleryArchiveSpending(history);
+    expect(all.currency, isNull);
+    expect(all.entries, isEmpty);
+    const ledger = <GalleryRecord>[];
+    for (final (month, currency, total) in [
+      (11, GalleryCurrency.cny, 125),
+      (12, GalleryCurrency.jpy, 100),
+      (11, GalleryCurrency.cny, 125),
+    ]) {
+      final selection = GallerySpendingSelection.forPeriod(
+        GallerySpendingPeriod.month,
+        DateTime(2026, month),
+      );
+      for (final summary in [
+        projectGalleryArchiveSpending(history, selection: selection),
+        all.inRange(selection),
+        cache.summary(history, ledger, selection),
+      ]) {
+        expect(summary.currency, currency);
+        expect(summary.total, total);
+        expect(summary.rideCount, 1);
+        expect(summary.daily.values.single, total);
+        expect(summary.entries.single.date!.month, month);
+      }
+    }
+    for (final selection in [
+      const GallerySpendingSelection.all(),
+      GallerySpendingSelection.between(
+        DateTime(2026, 11, 30),
+        DateTime(2026, 12),
+      ),
+      GallerySpendingSelection.between(
+        DateTime(2026, 12),
+        DateTime(2027, 1, 4),
+      ),
+    ]) {
+      final summary = cache.summary(history, ledger, selection);
+      expect(summary.currency, isNull);
+      expect(summary.total, 0);
+      expect(summary.entries, isEmpty);
+    }
+  });
+
   test('totals do not mix independently captured currencies', () {
     final mixed = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
