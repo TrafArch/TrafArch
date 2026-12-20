@@ -140,12 +140,13 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
             },
             discard = { resolver.delete(uri, null, null) }
         )
-        val displayName = resolver.query(
-            uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else fileName
-        } ?: fileName
-        return "Download/$displayName"
+        return publishedDownloadPath {
+            resolver.query(
+                uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }
     }
 
     /** 公共 Download 目录写入（API 26-28，需 WRITE_EXTERNAL_STORAGE）。 */

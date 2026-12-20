@@ -7,6 +7,20 @@ import org.junit.Test
 import java.io.IOException
 
 class PendingDownloadTest {
+    @Test fun displayNameFailureAfterPublicationStillReportsTheDownloadDirectory() {
+        var discarded = false
+        commitPendingDownload(writeAndPublish = { 1 }, discard = { discarded = true })
+        val path = publishedDownloadPath { throw SecurityException("metadata unavailable") }
+        assertEquals("Download/", path)
+        assertEquals(false, discarded)
+    }
+
+    @Test fun reportsTheNameAssignedByAndroidAfterAConflict() {
+        assertEquals("Download/log (1).json", publishedDownloadPath { "log (1).json" })
+        assertEquals("Download/", publishedDownloadPath { null })
+        assertEquals("Download/", publishedDownloadPath { " " })
+    }
+
     @Test fun zeroPublishedRowsDiscardThePendingDownloadAndReportFailure() {
         var discarded = 0
         assertThrows(IOException::class.java) {

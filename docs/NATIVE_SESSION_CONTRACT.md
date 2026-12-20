@@ -336,7 +336,7 @@ belong to the parent Dart integration.
 | Channel | Methods | Preserved results |
 |---|---|---|
 | `transit_card_analyzer/qr_image` | `pickImage` | Cached absolute image path; null on user cancellation |
-| `transit_card_analyzer/export` | `saveToDownloads` with `fileName`, `content` | `Download/<actual name>` on API 29+; absolute path on older Android |
+| `transit_card_analyzer/export` | `saveToDownloads` with `fileName`, `content` | `Download/<actual name>` on API 29+ or `Download/` if the name cannot be queried after publication. Older Android returns an absolute path. |
 
 On API 29+, writing the stream alone does not complete the export. Clearing
 `IS_PENDING` must update the inserted item. A failed write or publication
