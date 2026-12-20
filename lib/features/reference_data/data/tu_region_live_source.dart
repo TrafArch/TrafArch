@@ -4,7 +4,8 @@ import 'tu_station_repository.dart';
 
 /// 把原始地区表直查包装成 [LiveStationSource]：
 /// 替换旧的 TU 派生索引，供 `StationCodeTable` 的 0x1A / 0x1E 通道使用。
-class TuRegionLiveSource implements LiveStationSource, LiveRegionLines {
+class TuRegionLiveSource
+    implements LiveStationSource, LiveRegionLines, TuBusKeySource {
   TuRegionLiveSource(this.repository);
 
   final TuStationRepository repository;
@@ -27,6 +28,34 @@ class TuRegionLiveSource implements LiveStationSource, LiveRegionLines {
     final entries = rows.map(repository.entryForRecord).toList();
     final identities = entries.map((r) => (r.line, r.station, r.kind)).toSet();
     return identities.length == 1 ? entries.first : null;
+  }
+
+  @override
+  StationMatch matchTuBusKey({
+    required String cityCode,
+    required String key,
+    String? sourceField,
+  }) {
+    final rows = repository.findByKey(cityCode, key);
+    final direct = repository.queryOverride(cityCode, key);
+    if (repository.queryIssue != null) return StationMatch.unavailable;
+    if (direct != null) {
+      final entry = direct.toEntry(
+        original: rows.length == 1 ? rows.single.toEntry() : null,
+      );
+      if (StationCodeTable.isTuBusKeyEntry(entry, key, sourceField)) {
+        return StationMatch(entry, StationMatchConfidence.exact);
+      }
+      return StationMatch.unmatched;
+    }
+    return StationMatch.fromCandidates(
+      rows
+          .map(repository.entryForRecord)
+          .where(
+            (entry) =>
+                StationCodeTable.isTuBusKeyEntry(entry, key, sourceField),
+          ),
+    );
   }
 
   @override

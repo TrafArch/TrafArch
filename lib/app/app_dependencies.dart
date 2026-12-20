@@ -12,6 +12,8 @@ import '../features/updates/update_controller.dart';
 import '../features/updates/update_service.dart';
 import '../platform/updates/android_update_platform.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
+import '../features/transit_analysis/downloaded_bus_cycle_lookup.dart';
+import '../services/downloaded_bus_tu.dart';
 import '../features/transit_analysis/tft_terminal_analysis.dart';
 import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
@@ -81,7 +83,8 @@ class AppDependencies extends OwnedNotifier {
     FeedbackBrowser? feedbackBrowser,
     ArchiveDocumentStore? archiveDocumentStore,
     MemoryPlatform? memoryPlatform,
-  }) {
+    OpenDownloadedBusDatabase? openBusDatabase,
+  }) : _openBusDatabase = openBusDatabase ?? openDownloadedBusTuWithIdentity {
     updates =
         updateService ??
         UpdateService(
@@ -200,6 +203,7 @@ class AppDependencies extends OwnedNotifier {
   late final AppDatabase _database;
   late final bool _ownsDatabase;
   late final List<OwnedNotifier> _children;
+  final OpenDownloadedBusDatabase _openBusDatabase;
   ScanPresentation? _view;
   Future<void>? _initializing;
   Future<void>? _archiveIndexPreparation;
@@ -515,13 +519,27 @@ class AppDependencies extends OwnedNotifier {
     // SELECT/READ APDUs or requires an active card to remain in the field.
     await Future.wait([references.initialize(), settings.initialize()]);
     if (!isCurrent()) return;
+    final knowledge = references.knowledge ?? KnowledgeBase.empty();
+    final busSupplements = switch (result) {
+      TransitReadOutcome(:final card)
+          when CardParserIds.isTUnionFamily(card.parserId) =>
+        await supplementBusCycles(
+          knowledge: knowledge,
+          records: card.transitProcessRecords,
+          open: _openBusDatabase,
+        ),
+      _ => null,
+    };
+    if (!isCurrent()) return;
     if (result case TransitReadOutcome(:final applications)) {
-      identifyTftTerminals(applications, references.knowledge?.tuLookup);
+      identifyTftTerminals(applications, knowledge.tuLookup);
     }
     final view = ScanPresentation(
       result,
-      references.knowledge ?? KnowledgeBase.empty(),
+      knowledge,
       tag: scan.tag,
+      busSupplements: busSupplements?.locations ?? const {},
+      busSupplementIdentity: busSupplements?.identity,
     );
     _view = view;
     final deferSave = _gallerySave;
@@ -706,6 +724,7 @@ class AppDependencies extends OwnedNotifier {
   bool get exportingLog => diagnostics.exportingLog;
   String? get logExportMessage => diagnostics.logExportMessage;
   bool get logExportFailed => diagnostics.logExportFailed;
+
   /// The release disables this feature without changing stored preferences.
   final bool readAnytimeAvailable;
   bool get readAnytimeEnabled =>

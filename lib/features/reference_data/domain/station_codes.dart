@@ -127,6 +127,15 @@ abstract interface class TuRailPrefixSource {
   });
 }
 
+/// Point lookup preserving all candidates in the existing TU bus tables.
+abstract interface class TuBusKeySource {
+  StationMatch matchTuBusKey({
+    required String cityCode,
+    required String key,
+    String? sourceField,
+  });
+}
+
 /// 站点/线路代码数据集；发布数据可通过惰性查询提供覆盖概况。
 class StationDataset {
   /// 数据集相对路径（如 Fujian/Fuzhou/metro-tu.csv，溯源用）。
@@ -802,18 +811,56 @@ class StationCodeTable {
       return _miss;
     }
     final key = '$city$line$station';
-    final entry =
-        _sourceOf('tu')?.lookupEntry(city, key) ?? _entries['$city|$key'];
-    if (entry == null ||
-        (entry.system != null && entry.system != 'tu') ||
-        !(entry.kind == 'brt' ||
-            entry.kind == 'bus' ||
-            entry.type == 'BRT' ||
-            entry.type == '公交')) {
-      return _miss;
-    }
-    return StationMatch(entry, StationMatchConfidence.exact);
+    return matchTuBusKey(cityCode: city, key: key);
   }
+
+  StationMatch matchTuBusKey({
+    required String cityCode,
+    required String key,
+    String? sourceField,
+  }) {
+    final city = _normalizeCity(cityCode);
+    final disk = _sourceOf('tu');
+    StationMatch diskMatch() {
+      if (disk is TuBusKeySource) {
+        return (disk as TuBusKeySource).matchTuBusKey(
+          cityCode: city,
+          key: key,
+          sourceField: sourceField,
+        );
+      }
+      final entry = disk?.lookupEntry(city, key);
+      return entry != null && isTuBusKeyEntry(entry, key, sourceField)
+          ? StationMatch(entry, StationMatchConfidence.exact)
+          : _miss;
+    }
+
+    final local = StationMatch.fromCandidates(
+      (_tuByFullKey['$city|$key'] ?? const <StationCodeEntry>[]).where(
+        (entry) => isTuBusKeyEntry(entry, key, sourceField),
+      ),
+    );
+    // Preserve bundled precedence: full keys prefer the TU database, while
+    // the source-specific longest prefix path prefers in-memory entries.
+    if (sourceField != null && !local.isUnmatched) return local;
+    final liveMatch = diskMatch();
+    return liveMatch.isUnmatched && !local.isUnmatched ? local : liveMatch;
+  }
+
+  static bool isTuBusKeyEntry(
+    StationCodeEntry entry,
+    String key,
+    String? sourceField,
+  ) =>
+      (entry.system == null || entry.system == 'tu') &&
+      (sourceField == null
+          ? entry.kind == 'bus' ||
+                entry.kind == 'brt' ||
+                entry.type == '公交' ||
+                entry.type == 'BRT'
+          : entry.sourceField == sourceField &&
+                (entry.sourceKey == null || entry.sourceKey == key) &&
+                (entry.kind == 'bus' || entry.kind == 'brt'));
 
   /// TU 候选集置信判定：站名唯一 → 精确；站名不唯一 → 歧义；候选全部
   /// 无站名时仍记精确（查表命中，仅缺站名，展示层回退原始编码）。

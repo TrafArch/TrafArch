@@ -263,7 +263,7 @@ Future<_Manifest> _verifyManifest(
   }
   final json = jsonDecode(utf8.decode(payload));
   if (json is! Map<String, dynamic> ||
-      json['kind'] != 'trafarch.${stream.name}' ||
+      json['kind'] != 'trafarch.${stream.wireName}' ||
       json['version'] is! int ||
       json['version'] != 1 ||
       json['schemaVersion'] is! int ||
@@ -285,7 +285,7 @@ Future<_Manifest> _verifyManifest(
   final gzipDigest = _digest(gzip['sha256']);
   final sqliteDigest = _digest(sqlite['sha256']);
   if (gzip['path'] !=
-          '/reference/v1/${stream.name}/blobs/$gzipDigest.sqlite.gz' ||
+          '/reference/v1/${stream.wireName}/blobs/$gzipDigest.sqlite.gz' ||
       json['contentVersion'] != sqliteDigest) {
     throw const FormatException('Invalid reference blob metadata.');
   }

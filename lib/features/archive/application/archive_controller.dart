@@ -186,6 +186,12 @@ class ArchiveController extends OwnedNotifier {
             'contentVersion': e.value,
             'sha256': view.knowledge.packageHashes[e.key],
           },
+        if (view.busSupplementIdentity case final busPack?)
+          'BUS_TU': {
+            'contentVersion': busPack.sha256,
+            'sequence': busPack.revision,
+            'sha256': busPack.sha256,
+          },
       };
       final trips = view.analysis?.trips ?? const <TransitTrip>[];
       // Archive protocol observations before the current-page presentation
@@ -476,6 +482,7 @@ class ArchiveController extends OwnedNotifier {
               'capturedDisplay': captureProcessDisplay(
                 view.knowledge,
                 view.cycleProcessTrips[i],
+                busSupplement: view.busSupplements[view.cycleProcessTrips[i]],
               ),
               if (processPositions[view.cycleProcessTrips[i]]?['live']
                   case final position?) ...{

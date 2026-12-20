@@ -78,7 +78,9 @@ void main() {
     bool wrongSignature = false,
     Object? releaseNotes,
   }) async {
-    final name = gateway.stream.name;
+    final name = gateway.stream == ReferenceUpdateStream.busTu
+        ? 'bus-tu'
+        : gateway.stream.name;
     final digest = sqliteSha ?? sqliteDigest;
     // Preserve whitespace to exercise verification of original signed bytes.
     final payload = utf8.encode(
@@ -190,6 +192,28 @@ void main() {
       expect(gateway.calls, ['manifest']);
     });
   }
+
+  test(
+    'bus-tu rejects signed manifests from other reference streams',
+    () async {
+      gateway = _Gateway(ReferenceUpdateStream.busTu)
+        ..blob = Uint8List.fromList(gzipBytes);
+      for (final make in [
+        () => issue(kind: 'trafarch.tu'),
+        () => issue(path: '/reference/v1/tu/blobs/$gzipDigest.sqlite.gz'),
+        () => issue(wrongSignature: true),
+      ]) {
+        gateway.calls.clear();
+        await make();
+        await expectLater(
+          service().update(),
+          failure(VisualUpdateFailure.invalidManifest),
+        );
+        expect(gateway.calls, ['manifest']);
+      }
+      expect(activated, isEmpty);
+    },
+  );
 
   test('an unconfigured build makes no gateway request', () async {
     await expectLater(

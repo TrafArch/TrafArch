@@ -246,9 +246,10 @@ void main() {
     await tester.tap(inDialog(find.text('暂不更新')));
     await tester.pumpAndSettle();
     expect(find.text('交通资料已更新'), findsOneWidget);
-    expect(find.text('本次已自动更新 2 项资料。'), findsOneWidget);
-    expect(find.text('此版本未提供更新说明'), findsOneWidget);
+    expect(find.text('本次已自动更新 3 项资料。'), findsOneWidget);
+    expect(find.text('此版本未提供更新说明'), findsNWidgets(2));
     expect(find.text('视觉库 · 发布序号 3'), findsOneWidget);
+    expect(find.text('公交库 · 发布序号 3'), findsOneWidget);
     expect(find.text('更新线路图标'), findsOneWidget);
     expect(find.text('• 补充深色图标'), findsOneWidget);
     expect(find.text('CU未更新，继续使用原有资料。'), findsOneWidget);

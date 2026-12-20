@@ -14,6 +14,7 @@ void main() {
         ReferenceUpdateStream.tu,
         ReferenceUpdateStream.cu,
         ReferenceUpdateStream.visuals,
+        ReferenceUpdateStream.busTu,
       ];
       final updates = ReferenceUpdateCoordinator((stream) async {
         calls.add(stream);
@@ -23,6 +24,7 @@ void main() {
           ),
           ReferenceUpdateStream.cu => VisualUpdateResult.upToDate,
           ReferenceUpdateStream.visuals => VisualUpdateResult.updated,
+          ReferenceUpdateStream.busTu => VisualUpdateResult.upToDate,
         };
       }, prepare: () => ready.future);
       addTearDown(updates.dispose);
@@ -38,6 +40,7 @@ void main() {
         'TU：更新服务暂不可用',
         'CU：已是最新',
         '视觉库：已更新',
+        '公交库：已是最新',
       ]);
       await startup;
       expect(updates.pendingAutomaticReport, same(report));
@@ -45,6 +48,7 @@ void main() {
         ReferenceUpdateStatus.failed,
         ReferenceUpdateStatus.upToDate,
         ReferenceUpdateStatus.updated,
+        ReferenceUpdateStatus.upToDate,
       ]);
       updates.acknowledgeAutomaticReport(List.of(report));
       expect(updates.pendingAutomaticReport, same(report));
@@ -111,6 +115,9 @@ void main() {
             VisualUpdateFailure.invalidDownload,
           );
         }
+        if (stream == ReferenceUpdateStream.busTu) {
+          throw const VisualUpdateException(VisualUpdateFailure.gateway);
+        }
         installed.add(stream);
         return (
           result: VisualUpdateResult.updated,
@@ -134,9 +141,10 @@ void main() {
     finishCu.complete();
     await startup;
     final report = updates.pendingAutomaticReport!;
-    expect(report.map((entry) => entry.available), [true, false, true]);
+    expect(report.map((entry) => entry.available), [true, false, true, false]);
     expect(report[1].message, contains('暂无可用资料'));
     expect(report[2].message, contains('保留现有资料'));
+    expect(report[3].message, '公交库：更新服务暂不可用，暂无可用资料');
   });
 
   test('disposing the app stops remaining streams', () async {
@@ -180,6 +188,7 @@ void main() {
       expect(updates.pendingAutomaticReport!.map((entry) => entry.stream), [
         ReferenceUpdateStream.tu,
         ReferenceUpdateStream.cu,
+        ReferenceUpdateStream.busTu,
       ]);
       changing.add(ReferenceUpdateStream.tu);
       await updates.check();

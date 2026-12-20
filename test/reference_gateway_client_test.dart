@@ -10,7 +10,8 @@ void main() {
   final origin = Uri.parse('https://gateway.example');
 
   for (final stream in ReferenceUpdateStream.values) {
-    test('uses only anonymous GETs for ${stream.name}', () async {
+    final path = stream == ReferenceUpdateStream.busTu ? 'bus-tu' : stream.name;
+    test('uses only anonymous GETs for $path', () async {
       final requests = <_Transport>[];
       final replies = <Object>[
         {'version': 1},
@@ -36,8 +37,8 @@ void main() {
 
       expect(requests.map((request) => request.method), ['GET', 'GET']);
       expect(requests.map((request) => request.uri.toString()), [
-        '$origin/reference/v1/${stream.name}/manifest.json',
-        '$origin/reference/v1/${stream.name}/blobs/$digest.sqlite.gz',
+        '$origin/reference/v1/$path/manifest.json',
+        '$origin/reference/v1/$path/blobs/$digest.sqlite.gz',
       ]);
       expect(requests[0].request.headers.values, {
         HttpHeaders.acceptHeader: 'application/json',
