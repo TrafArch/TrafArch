@@ -712,6 +712,61 @@ void main() {
     }
   });
 
+  test('重建匹配索引与导入共用同一应用的有效身份，时间或身份冲突时不猜测', () async {
+    Map<String, dynamic> snapshot(
+      int at,
+      List<String> files, {
+      String number = '01',
+    }) => {
+      ..._source(files),
+      'card': {'card_id': 'source'},
+      'apps': [
+        {
+          'app_id': 1,
+          'selected_aid': 'A000000632010105',
+          'app_card_number': number,
+          'read_at': at,
+        },
+      ],
+    };
+    final known = snapshot(2, [_public]);
+    final old = snapshot(1, []);
+    final different = snapshot(3, [_public.replaceAll('23456789', '99999999')]);
+    for (final (id, snapshots) in [
+      ('eligible', [known, old]),
+      ('newer', [known, snapshot(3, [])]),
+      ('undated', [known, snapshot(0, [])]),
+      ('different', [known, snapshot(1, [], number: '02')]),
+      ('conflicting', [known, different, old]),
+      ('newIdentity', [known, different]),
+    ]) {
+      final document = _document(id, snapshots: snapshots);
+      expect(
+        tuReaderCardFingerprints(document.cardExtensions)
+            .contains(_fingerprint),
+        id == 'eligible',
+        reason: id,
+      );
+      // Populate the in-memory fixture through the normal pending-index path.
+      await db.into(db.savedCards).insert(document.card);
+      await db.customStatement(
+        'INSERT INTO archive_documents(card_id,payload_json) VALUES(?,?)',
+        [id, document.encode()],
+      );
+    }
+    read.values.clear();
+    final rows = await repository
+        .watchArchiveRowsForRead(
+          fingerprint: _fingerprint,
+          tuReaderFingerprints: {},
+        )
+        .first;
+    expect(rows.map((r) => r.card!.id), ['eligible']);
+    final sent = read.values.whereType<String>().join();
+    expect(sent, isNot(contains('private-ledger-conflicting')));
+    expect(sent, isNot(contains('private-ledger-different')));
+  });
+
   test('committed replacement, rollback, deletion and undo keep exact import identities', () async {
     final original = _document(
       'replace',

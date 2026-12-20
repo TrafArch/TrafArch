@@ -6,6 +6,7 @@ import '../../../protocols/transit/multiapp/application_evidence.dart';
 import '../application/tu_reader_card_info.dart';
 import '../domain/card_session_snapshot.dart';
 import 'app_database.dart';
+import 'tu_reader_backup.dart';
 
 Set<String> storedCuFingerprints(String? scalar) {
   if (scalar == null || !scalar.contains('"cu"') && !scalar.contains(r'\u')) {
@@ -227,29 +228,31 @@ class ArchiveIdentityIndex {
 
   Future<Map<String, Set<String>>> _pendingImports() async {
     // CROSS JOIN starts with the small changed-ID set, then uses the card PK.
-    // Only application IDs/AIDs and public READ BINARY bytes cross to Dart.
+    // Only identity headers, their observation times and public READ BINARY
+    // bytes cross to Dart. Never transfer the transaction ledger for indexing.
     final evidence = await db.customSelect(r'''
       SELECT p.card_id,
-        json_object(
+        (SELECT json_group_array(CASE WHEN snap.type='object' THEN json_object(
+          'card',json_object('card_id',snap.value -> '$.card.card_id'),
           'apps',json((SELECT json_group_array(json_object(
-            'app_id',a.value -> '$.app_id','selected_aid',a.value -> '$.selected_aid'))
-            FROM json_each(src.value,'$[#-1].apps') a WHERE a.type='object' AND typeof(a.key)='integer')),
-          'raw',json((SELECT json_group_array(json_object(
+            'app_id',a.value -> '$.app_id','selected_aid',a.value -> '$.selected_aid',
+            'app_card_number',a.value -> '$.app_card_number','read_at',a.value -> '$.read_at'))
+            FROM json_each(snap.value,'$.apps') a WHERE a.type='object' AND typeof(a.key)='integer')),
+          'raw',CASE WHEN json_type(snap.value,'$.raw')='array' THEN json((SELECT json_group_array(json_object(
             'app_id',r.value -> '$.app_id','rec_no',0,'sfi',r.value -> '$.sfi','hex',r.value -> '$.hex'))
-            FROM json_each(src.value,'$[#-1].raw') r WHERE r.type='object' AND typeof(r.key)='integer'
+            FROM json_each(snap.value,'$.raw') r WHERE r.type='object' AND typeof(r.key)='integer'
             AND json_type(r.value,'$.rec_no') IN ('integer','real') AND r.value ->> '$.rec_no'=0
-            AND (r.value ->> '$.sfi' LIKE '%21%' OR r.value ->> '$.sfi' LIKE '%x%15%')))
-        ) AS evidence
+            AND (r.value ->> '$.sfi' LIKE '%21%' OR r.value ->> '$.sfi' LIKE '%x%15%'))) END
+        ) END) FROM json_each(src.value) snap) AS evidence
       FROM archive_import_pending p CROSS JOIN archive_documents d ON d.card_id=p.card_id
       CROSS JOIN json_each(CASE WHEN json_valid(d.payload_json) THEN d.payload_json END,'$.card.tuReaderDatabase') src
       WHERE typeof(src.key)='text' AND src.type='array'
     ''').get();
     final imports = <String, Set<String>>{};
     for (final row in evidence) {
+      final snapshots = jsonDecode(row.read<String>('evidence')) as List;
       (imports[row.read<String>('card_id')] ??= {}).addAll(
-        tuReaderSnapshotFingerprints([
-          jsonDecode(row.read<String>('evidence')) as Map<String, dynamic>,
-        ]),
+        tuReaderSnapshotFingerprints([?tuReaderCurrentSnapshot(snapshots)]),
       );
     }
     return imports;

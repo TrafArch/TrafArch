@@ -60,10 +60,80 @@ Iterable<TuReaderFields> tuReaderStoredCards(
     if (snapshots is! List) continue;
     if (includeHistory) {
       yield* snapshots.whereType<TuReaderFields>();
-    } else if (snapshots.lastOrNull case final TuReaderFields snapshot) {
+    } else if (tuReaderCurrentSnapshot(snapshots) case final snapshot?) {
       yield snapshot;
     }
   }
+}
+
+/// Imports are appended in file selection order. A demonstrably older,
+/// incomplete backup must not displace a later read of the same applications.
+/// Keep the original list and every READ BINARY observation unchanged.
+TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
+  final last = snapshots.lastOrNull;
+  if (last is! TuReaderFields) return null;
+  if (snapshots.length == 1 || last['raw'] is! List) return last;
+  final raw = last['raw'] as List;
+  if (raw.any(_isPublicInfo)) return last;
+  final current = _applicationTimes(last);
+  if (current == null) return last;
+  final card = last['card'];
+  if (card is! Map || tuReaderText(card['card_id']) == null) return last;
+  TuReaderFields? selected;
+  Set<(int, String)>? identity;
+  for (final snapshot
+      in snapshots.reversed.skip(1).whereType<TuReaderFields>()) {
+    final other = snapshot['card'];
+    final files = snapshot['raw'];
+    if (other is! Map ||
+        other['card_id'] != card['card_id'] ||
+        files is! List) {
+      continue;
+    }
+    final times = _applicationTimes(snapshot);
+    if (times == null ||
+        times.length != current.length ||
+        current.entries.any((e) => (times[e.key] ?? 0) <= e.value)) {
+      continue;
+    }
+    final public = <(int, String)>{};
+    for (final file in files.where(_isPublicInfo)) {
+      if ((file['app_id'], tuReaderHex(file['hex'])) case (
+        final int id,
+        final String hex,
+      )) {
+        public.add((id, hex));
+      } else {
+        return last;
+      }
+    }
+    if (public.isEmpty) continue;
+    if (identity != null &&
+        (identity.length != public.length || !identity.containsAll(public))) {
+      return last;
+    }
+    identity = public;
+    selected ??= snapshot;
+  }
+  return selected ?? last;
+}
+
+bool _isPublicInfo(Object? row) =>
+    row is Map && row['rec_no'] == 0 && tuReaderSfi(row['sfi']) == 0x15;
+
+Map<(int, String, String?), int>? _applicationTimes(TuReaderFields snapshot) {
+  final apps = snapshot['apps'];
+  if (apps is! List || apps.isEmpty) return null;
+  final result = <(int, String, String?), int>{};
+  for (final app in apps) {
+    if (app is! Map) return null;
+    final id = app['app_id'];
+    final aid = tuReaderHex(app['selected_aid']);
+    final at = app['read_at'];
+    if (id is! int || aid == null || at is! int || at <= 0) return null;
+    result[(id, aid, tuReaderText(app['app_card_number']))] = at;
+  }
+  return result.length == apps.length ? result : null;
 }
 
 bool isTuReaderSqlite(Uint8List bytes) {

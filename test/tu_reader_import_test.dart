@@ -218,6 +218,56 @@ void main() {
     expect(repeated.importedRecords, hasLength(3));
   });
 
+  test('补导较早且缺公共信息的备份后首次贴卡沿用原档案和自定义名称', () async {
+    final current = _createFixture(temp.createTempSync(), cardInfo: true);
+    final older = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicFile: false,
+      appReadAt: 1,
+    );
+    Future<void> add(PickedArchiveFile file) async {
+      picker.file = file;
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(
+        excluded: {'card-fixture'},
+      );
+      await transfer.confirmImport(preview);
+    }
+
+    await add(current);
+    final before = (await repository.exportDocuments()).single;
+    final fingerprint = tuReaderCardFingerprints(before.cardExtensions).single;
+    await repository.renameCard(before.card.id, '我的卡');
+    for (final file in [older, current, older]) {
+      await add(file);
+      final stored = (await repository.exportDocuments()).single;
+      expect(tuReaderCardFingerprints(stored.cardExtensions), {fingerprint});
+      expect(
+        tuReaderMatchedApplications(stored.cardExtensions).single['serial'],
+        '03104770012345678901',
+      );
+      final snapshots = tuReaderStoredCards(
+        stored.cardExtensions,
+        includeHistory: true,
+      );
+      expect(
+        snapshots.map((s) => (s['raw'] as List).length),
+        unorderedEquals([0, 2]),
+      );
+    }
+    await repository.saveIdentity(
+      fingerprint: fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 350,
+    );
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.card.id, before.card.id);
+    expect(saved.card.cardFingerprint, fingerprint);
+    expect(saved.card.customName, '我的卡');
+    expect(saved.card.balanceFen, 350);
+  });
+
   test(
     'restores a two-card backup on either side of a first physical read',
     () async {
@@ -473,6 +523,8 @@ const _credit = '0002000000000003E80220001102340020240828130000';
 PickedArchiveFile _createFixture(
   Directory directory, {
   bool cardInfo = false,
+  bool publicFile = true,
+  int appReadAt = 2,
   bool secondTransaction = false,
   bool zeroFare = false,
   String? applicationNumber = '00001',
@@ -512,16 +564,19 @@ PickedArchiveFile _createFixture(
       const public =
           '020029000000000001010310477001234567890120240828203111160000';
       source.execute(
-        "INSERT INTO card_app VALUES (2,'unselected','A000000632010105','00002','9000',321,'0000012C',2)",
+        "INSERT INTO card_app VALUES (2,'unselected','A000000632010105','00002','9000',321,'0000012C',?)",
+        [appReadAt],
       );
-      source.execute(
-        """
+      if (publicFile) {
+        source.execute(
+          """
         INSERT INTO raw_records VALUES
           (2,2,'0x15',?1,0,'test-hash',1,2),
           (3,2,'0x17',?2,0,'test-hash',1,2);
       """,
-        [public, '0000000000002900000100${'00' * 49}'],
-      );
+          [public, '0000000000002900000100${'00' * 49}'],
+        );
+      }
     }
   } finally {
     source.close();
