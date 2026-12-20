@@ -2018,6 +2018,79 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final retained in [true, false]) {
+    testWidgets('冷启动等完整流水再核对仅旧批次包含的充值筛选，保留卡包=$retained', (tester) async {
+      _size(tester);
+      final memory = _RecoveryMemory();
+      final fixture = _Fixture(_CardKind.tu, memoryPlatform: memory);
+      final app = fixture.app;
+      addTearDown(app.dispose);
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      await app.setAutoSaveEnabled(true);
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+      final previous = _Reader._transaction.toList()..[9] = 0x02;
+      fixture.native.transactions = [previous];
+      await _read(tester, '开始读取');
+      fixture.native.transactions = [
+        previous.toList()
+          ..[1] = 2
+          ..[9] = 0x06
+          ..[19] = 2,
+      ];
+      fixture.native.readAt = _readAt.add(const Duration(days: 1));
+      await _read(tester, '再次读取');
+      await _navigate(tester, 'trips');
+      final navigation = _liveAdapter(tester).controller;
+      await pumpUntilGalleryReady(
+        tester,
+        () => navigation.trips.length == 2,
+        '最新扣款和上一批次的充值都应可筛选',
+      );
+      await tester.tap(find.text('全部方式'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('menu-option-充值')));
+      await tester.pumpAndSettle();
+      expect(navigation.filteredTrips.single['kind'], 'recharge');
+      expect(
+        await tester.runAsync(() => app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      final id = navigation.current.id;
+      await _unmount(tester);
+      if (!retained) {
+        await tester.runAsync(() => app.cardRepository.deleteCardWithUndo(id));
+      }
+
+      final restored = _Fixture(
+        _CardKind.tu,
+        database: app.cardRepository.db,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(restored.dispose);
+      await tester.runAsync(restored.init);
+      expect(restored.recoveryFilters['gallery:trips']?.last, '充值');
+      await tester.pumpWidget(GalleryApp(liveApp: restored));
+      await tester.pumpAndSettle();
+      final controller = _liveAdapter(tester).controller;
+      expect(controller.page, GalleryPage.trips);
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            retained ? controller.trips.length == 2 : controller.mode == '全部方式',
+        '卡包加载后核对筛选',
+      );
+      expect(controller.mode, retained ? '充值' : '全部方式');
+      expect(
+        controller.filteredTrips.single['kind'],
+        retained ? 'recharge' : 'other',
+      );
+      expect(restored.recoveryFilters['gallery:trips']?.last, controller.mode);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('行程来源和方式筛选随真实读取现场恢复', (tester) async {
     _size(tester);
     final memory = _RecoveryMemory();

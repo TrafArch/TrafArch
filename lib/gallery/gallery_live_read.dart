@@ -417,12 +417,24 @@ class _GalleryLiveRead extends ChangeNotifier
     _knownSavedFaces.removeWhere((_, value) => value.id == cardId);
   }
 
+  // A restored filter can refer to a transaction in an earlier saved batch.
+  // Keep the user's current choice until the first scoped result arrives.
+  bool get _awaitingRecoveryArchive =>
+      app.recoveredCapture != null &&
+      !_receivedReadArchive &&
+      _archiveIssue == null &&
+      (_watchedFingerprint != null || _watchedCuFingerprints.isNotEmpty);
+
   void _archiveChanged(List<_LiveArchiveCard> archive, bool includeOverdraft) {
+    final validateFilters = _awaitingRecoveryArchive;
     _receivedReadArchive = true;
     _archiveOverdraft = includeOverdraft;
     // A new query can confirm the same absence of a saved card, e.g. after
     // changing overdraft display. The current read already used this setting.
-    if (archive.isEmpty && _archive.isEmpty && _archiveIssue == null) {
+    if (!validateFilters &&
+        archive.isEmpty &&
+        _archive.isEmpty &&
+        _archiveIssue == null) {
       _rememberArchiveFaces();
       if (_firstReadArchive != null) {
         _syncController();
@@ -863,11 +875,13 @@ class _GalleryLiveRead extends ChangeNotifier
       _syncedDetail = _detail;
       _syncedCards = cards;
       _syncedFresh = _freshCurrent;
-      if (!sources.contains(navigation.source)) {
-        navigation.source = '全部来源';
-      }
-      if (!modes.contains(navigation.mode)) {
-        navigation.mode = '全部方式';
+      if (!_awaitingRecoveryArchive) {
+        if (!sources.contains(navigation.source)) {
+          navigation.source = '全部来源';
+        }
+        if (!modes.contains(navigation.mode)) {
+          navigation.mode = '全部方式';
+        }
       }
     }
     if (_syncReadSettings()) changed = true;
