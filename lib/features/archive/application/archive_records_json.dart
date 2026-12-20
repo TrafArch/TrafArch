@@ -742,15 +742,28 @@ bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
 
 // Field files can have a date alone or a clock at minute/second precision.
 // DateTime.tryParse accepts overflow in every component, including offsets.
-final _fareIso = RegExp(
+final _fieldIso = RegExp(
   r'^(\d{4})-?(\d\d)-?(\d\d)'
   r'(?:[ T]([01]\d|2[0-3])(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
   r'(?: ?([zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
 );
 
+final _fieldDayPrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)');
+final _clockWithoutDay = RegExp(
+  r'^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?$',
+);
+
+/// Keep the printed civil day when only the clock or offset is malformed.
+/// The ledger and spending projection validate the day before using it.
+String? archiveFieldDisplayTime(String text) {
+  final day = _fieldDayPrefix.firstMatch(text)?[1];
+  if (day == null) return _clockWithoutDay.hasMatch(text) ? text : null;
+  return _fieldIso.hasMatch(text) ? text : day;
+}
+
 ({DateTime time, bool zoned})? _fareClock(Object? text) {
   if (text is! String) return null;
-  final match = _fareIso.firstMatch(text);
+  final match = _fieldIso.firstMatch(text);
   if (match == null) return null;
   final month = int.parse(match[2]!);
   final day = int.parse(match[3]!);

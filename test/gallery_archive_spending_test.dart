@@ -18,6 +18,29 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('字段中的越界钟点和时区不进入消费明细，独立有效的日期仍可统计', () {
+    final summary = projectGalleryArchiveSpending(
+      _fieldHistory([
+        for (final text in [
+          '2026-04-30T25:00:00',
+          '2026-04-30T08:00:00+08:75',
+          '2026-04-30T08:00:60',
+          '2026-02-30T13:00:00',
+        ])
+          {
+            'source': 'TU 0x18',
+            'amount': '-1.25',
+            'currency': 'CNY',
+            'time': text,
+          },
+      ]),
+    );
+    expect(summary.total, 500);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, {DateTime.utc(2026, 4, 30): 375});
+    expect(summary.entries.map((e) => e.record['time']), everyElement(isNull));
+  });
+
   test('同日交易只解析一次日期，保留每笔的时间和金额并隔离无效日期', () {
     final summary = projectGalleryArchiveSpending(
       _fieldHistory([

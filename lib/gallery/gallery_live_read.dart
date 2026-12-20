@@ -2847,8 +2847,10 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
       .firstMatch(clock ?? '')
       ?.group(1);
   final day = galleryRecordedDate({'isoDate': datePrefix});
-  final time = day == null
+  final time = datePrefix == null
       ? clock
+      : day == null
+      ? null
       : clock!.substring(10).replaceFirst(RegExp(r'^[ T]'), '');
   final source = text('source');
   final amount = text('amount');

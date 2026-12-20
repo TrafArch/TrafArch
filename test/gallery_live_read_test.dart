@@ -3130,6 +3130,62 @@ void main() {
     });
   }
 
+  testWidgets('字段导回的越界时间不参与排序，详情保留原字段', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    const id = 'invalid-field-clock';
+    const times = [
+      '2026-02-30T22:00:00',
+      '2026-04-30T25:00:00',
+      '2026-04-30T12:00:00+14:15',
+      '2026-04-30T08:20:00+08:00',
+      '2026-04-30',
+      '07:30',
+    ];
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        CardArchiveDocument(
+          card: const SavedCard(
+            id: id,
+            cardFingerprint: 'synthetic-field-clock',
+            cardType: CardTypes.importedJson,
+            identificationSource: 'fields',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+          batches: const [],
+          fieldObservationTimes: const {},
+          importedRecords: [
+            for (final time in times) {'time': time, 'record_type': '消费'},
+          ],
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final rows = live.ledger(live.selectedCard);
+    expect(rows.map((r) => r['fieldJson']['time']), [
+      times[3],
+      times[1],
+      times[2],
+      times[4],
+      times[5],
+      times[0],
+    ]);
+    expect(rows.first['time'], '08:20:00+08:00');
+    expect(rows.skip(1).map((r) => r['time']), [
+      '未记录',
+      '未记录',
+      '未记录',
+      '07:30',
+      '未记录',
+    ]);
+    expect(rows.take(4).map((r) => r['isoDate']), everyElement('2026-04-30'));
+    expect(rows.last['isoDate'], isNull);
+    await _unmount(tester);
+  });
+
   testWidgets('字段导回的旧 TU 时间戳不当作卡内日期，保留时间依据', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final app = fixture.app;

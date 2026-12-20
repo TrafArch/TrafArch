@@ -1,3 +1,6 @@
+import '../features/archive/application/archive_records_json.dart'
+    show archiveFieldDisplayTime;
+
 /// Compare the supplied calendar dates without converting the card's civil
 /// time or depending on the length of a day in the device's local time zone.
 DateTime galleryCalendarDay(DateTime date) =>
@@ -9,7 +12,9 @@ String? galleryFieldRecordTime(Map<String, dynamic> row) {
   if (row['time_basis'] == 'stored_epoch_unverified') return null;
   for (final key in const ['time', 'exit_time', 'entry_time']) {
     final value = row[key];
-    if (value is String && value.trim().isNotEmpty) return value;
+    if (value is String && value.trim().isNotEmpty) {
+      return archiveFieldDisplayTime(value.trim());
+    }
   }
   return null;
 }
