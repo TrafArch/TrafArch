@@ -201,6 +201,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
           }
           final route = showGalleryDialog<void>(
             context: context,
+            barrierDismissible: false,
             builder: (_) => ReferenceUpdateDialog(report: report),
           );
           coordinator.acknowledgeAutomaticReport(report);
