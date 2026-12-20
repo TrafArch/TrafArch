@@ -88,6 +88,23 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('扫码页在失去焦点时挂载，回到前台后才启动相机', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await tester.pump();
+    final startsBeforeResume = camera.starts;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(startsBeforeResume, 0);
+    expect(camera.starts, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('扫码前后台快速切换和权限启动中暂停均恢复相机', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera();

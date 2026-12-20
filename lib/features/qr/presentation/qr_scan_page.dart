@@ -38,9 +38,9 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _cameraWanted =
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
-    _syncCamera();
+    final state = WidgetsBinding.instance.lifecycleState;
+    _cameraWanted = state == null || state == AppLifecycleState.resumed;
+    if (_cameraWanted) _syncCamera();
   }
 
   @override

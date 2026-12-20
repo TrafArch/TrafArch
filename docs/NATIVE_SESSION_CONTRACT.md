@@ -347,6 +347,8 @@ Both UI shells use a shared acquisition owner. Before opening the camera or
 photo picker it awaits the ordinary and Octopus NFC close acknowledgements;
 NFC cannot restart while acquisition or camera teardown is pending. The
 scanner serializes camera start/stop around permission and foreground changes.
+If the scanner mounts while the app is inactive, hidden, paused or detached,
+it waits for the resumed lifecycle event before requesting camera startup.
 Back or barcode detection waits for camera stop before popping; a failed stop
 keeps the camera screen open for retry. On Android the retry uses the installed
 `mobile_scanner` 7.5 channel's existing forced stop, because both the Dart
