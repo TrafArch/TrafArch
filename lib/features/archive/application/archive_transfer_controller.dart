@@ -64,6 +64,7 @@ class ArchiveTransferController extends OwnedNotifier {
   static const maxFileBytes = 32 * 1024 * 1024;
   final Set<Future<void>> _operations = {};
   ArchiveImportPreview? _pending;
+  bool get hasPendingImport => _pending != null || tuReaderSelection != null;
   bool busy = false;
 
   Future<T> _run<T>(Future<T> Function() action) async {
@@ -87,10 +88,19 @@ class ArchiveTransferController extends OwnedNotifier {
     if (disposed) throw StateError('卡片导入导出已关闭');
   }
 
-  Future<ArchiveImportPreview?> pickImport() => _run(() async {
+  /// An older dialog may finish closing after a newer preview was prepared.
+  void discardPreview(ArchiveImportPreview? preview) {
+    if (preview != null && identical(_pending, preview)) _clearImport();
+  }
+
+  void _clearImport() {
     _pending = null;
     tuReaderSelection = null;
     _tuReaderName = null;
+  }
+
+  Future<ArchiveImportPreview?> pickImport() => _run(() async {
+    _clearImport();
     final picker = documents;
     final PickedArchiveFile? file;
     if (picker is ArchiveFilePicker) {
@@ -144,11 +154,17 @@ class ArchiveTransferController extends OwnedNotifier {
     _pending = null;
     final selection = tuReaderSelection;
     if (selection == null) throw StateError('请重新选择行旅录文件');
-    final plan = selection.plan(
-      knowledge?.call(),
-      excluded: excluded,
-      targets: targets,
-    );
+    final TuReaderImportPlan plan;
+    try {
+      plan = selection.plan(
+        knowledge?.call(),
+        excluded: excluded,
+        targets: targets,
+      );
+    } catch (_) {
+      _clearImport();
+      rethrow;
+    }
     _ensureAlive();
     return _pending = ArchiveImportPreview._(
       name: _tuReaderName!,
@@ -165,8 +181,7 @@ class ArchiveTransferController extends OwnedNotifier {
 
   Future<ArchiveImportPreview> previewTuReaderRematch(String id) =>
       _run(() async {
-        _pending = null;
-        tuReaderSelection = null;
+        _clearImport();
         final documents = await repository.exportDocuments(cardIds: {id});
         final original = documents.singleOrNull;
         if (original == null) throw StateError('卡片档案已不存在');
@@ -233,7 +248,7 @@ class ArchiveTransferController extends OwnedNotifier {
               plan.documents,
               plan.expected,
             );
-            tuReaderSelection = null;
+            _clearImport();
             return plan.result;
           }
           return await repository.importDocuments(preview._documents);
@@ -277,8 +292,7 @@ class ArchiveTransferController extends OwnedNotifier {
 
   @override
   void dispose() {
-    _pending = null;
-    tuReaderSelection = null;
+    _clearImport();
     super.dispose();
   }
 }

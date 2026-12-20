@@ -1999,9 +1999,10 @@ extension _GalleryPages on _GalleryViewState {
   }
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
+    final transfer = live.app.archiveTransfer;
+    ArchiveImportPreview? preview;
     try {
-      final transfer = live.app.archiveTransfer;
-      var preview = await transfer.pickImport();
+      preview = await transfer.pickImport();
       if (!mounted || preview == null) return;
       final selection = transfer.tuReaderSelection;
       if (selection != null) {
@@ -2064,6 +2065,8 @@ extension _GalleryPages on _GalleryViewState {
         };
         _toast(message, type: GalleryFeedbackType.error);
       }
+    } finally {
+      transfer.discardPreview(preview);
     }
   }
 

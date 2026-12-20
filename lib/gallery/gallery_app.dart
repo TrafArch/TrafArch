@@ -28,6 +28,7 @@ import '../app/legal_consent_gate.dart';
 import '../app/startup_placeholder.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
+import '../features/archive/application/archive_transfer_controller.dart';
 import '../features/archive/application/tu_reader_card_info.dart';
 import '../features/archive/application/tu_reader_import.dart';
 import '../features/archive/application/tu_reader_location.dart';

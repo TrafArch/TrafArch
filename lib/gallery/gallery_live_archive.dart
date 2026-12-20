@@ -9,8 +9,10 @@ extension _GalleryLiveArchive on _GalleryViewState {
 
   Future<void> _applyRematch(_GalleryLiveRead live, String cardId) async {
     final transfer = live.app.archiveTransfer;
+    ArchiveImportPreview? pending;
     try {
       final preview = await transfer.previewTuReaderRematch(cardId);
+      pending = preview;
       if (!mounted) return;
       final confirmed = await showGalleryDialog<bool>(
         context: context,
@@ -39,6 +41,8 @@ extension _GalleryLiveArchive on _GalleryViewState {
       if (mounted) _archiveNotice(error.message, true);
     } catch (_) {
       if (mounted) _archiveNotice('行旅录档案解析未完成，请重试。', true);
+    } finally {
+      transfer.discardPreview(pending);
     }
   }
 

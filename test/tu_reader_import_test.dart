@@ -97,6 +97,21 @@ void main() {
     expect(preview.cardCount, 2);
   });
 
+  test('退出行旅录预览解除文件与本机档案的引用，旧窗口不能关闭新预览', () async {
+    picker.file = _createFixture(temp);
+    final original = (await transfer.pickImport())!;
+    final latest = await transfer.previewTuReader(excluded: {'unselected'});
+    transfer.discardPreview(original);
+    expect(transfer.hasPendingImport, isTrue);
+    expect(transfer.tuReaderSelection, isNotNull);
+    transfer.discardPreview(latest);
+    expect(transfer.hasPendingImport, isFalse);
+    expect(transfer.tuReaderSelection, isNull);
+    await expectLater(transfer.confirmImport(latest), throwsStateError);
+    await expectLater(transfer.previewTuReader(), throwsStateError);
+    expect(await repository.getAllCards(), isEmpty);
+  });
+
   test('previews selected DB cards and preserves source data, multiplicity and reimports', () async {
     picker.file = _createFixture(temp);
     final originalPreview = (await transfer.pickImport())!;

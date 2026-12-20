@@ -57,8 +57,16 @@ void main() {
     documents.next = _file();
     await tester.tap(import);
     await tester.pumpAndSettle();
+    expect(app.archiveTransfer.hasPendingImport, isTrue);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
+    expect(app.archiveTransfer.hasPendingImport, isFalse);
+    await tester.tap(import);
+    await tester.pumpAndSettle();
+    expect(app.archiveTransfer.hasPendingImport, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(app.archiveTransfer.hasPendingImport, isFalse);
     expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
