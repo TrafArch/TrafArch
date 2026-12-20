@@ -280,6 +280,17 @@ class _ObservedDetailRepository extends CardRepository {
       );
 }
 
+class _FailSavedCardLookup extends CardRepository {
+  _FailSavedCardLookup(super.db);
+  bool failLookup = false;
+
+  @override
+  Future<SavedCard?> cardByFingerprint(String fingerprint) {
+    if (failLookup) throw StateError('读取刚保存的卡片失败');
+    return super.cardByFingerprint(fingerprint);
+  }
+}
+
 class _ObservedDetailApp extends AppDependencies {
   _ObservedDetailApp(this.cardRepository, {super.channel})
     : super(
@@ -3191,6 +3202,38 @@ void main() {
     expect(app.recoveredCapture!.saveDisposition?.name, 'saved');
     expect(find.text('已保存到卡包'), findsOneWidget);
     expect(_liveAdapter(tester).controller.overlay, isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('手动保存已提交后名称查询失败仍如实提示成功并能重命名', (tester) async {
+    _size(tester);
+    final repo = _FailSavedCardLookup(testDatabase());
+    final app = _ObservedDetailApp(repo, channel: _Reader(_CardKind.tu));
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    final preferences = GalleryPreferences(faceStore: _MemoryFaceStore());
+    addTearDown(preferences.dispose);
+    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
+    await tester.pumpAndSettle();
+    await _read(tester, '开始读取');
+    repo.failLookup = true;
+    await tester.tap(find.text('保存到卡包'));
+    await _settleIo(tester);
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    expect(app.pendingCardSave, isNull);
+    expect(find.text('卡片保存未完成'), findsNothing);
+    expect(find.text('已保存“${saved.displayName}”'), findsOneWidget);
+    expect(find.text('重命名'), findsOneWidget);
+    repo.failLookup = false;
+    await tester.tap(find.text('重命名'));
+    await _settleIo(tester);
+    final name = find.byType(TextField);
+    await tester.enterText(name, '通勤卡');
+    await tester.tap(find.text('确认'));
+    await _settleIo(tester);
+    final renamed = (await tester.runAsync(repo.getAllCards))!.single;
+    expect(renamed.id, saved.id);
+    expect(renamed.displayName, '通勤卡');
     await _unmount(tester);
   });
 

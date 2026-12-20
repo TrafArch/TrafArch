@@ -555,6 +555,7 @@ class ArchiveController extends OwnedNotifier {
     }
     final generation = _generation;
     PendingCardSave? claimed;
+    SavedCard? written;
     final done = Completer<void>();
     _writes[done.future] = id;
     try {
@@ -581,12 +582,20 @@ class ArchiveController extends OwnedNotifier {
         if (existing != null && conflictPolicy == ArchiveConflictPolicy.skip) {
           return ArchiveSaveResult.skipped;
         }
-        await _save(item, existing, capturedParseVersion, initialCustomName);
+        written = await _save(
+          item,
+          existing,
+          capturedParseVersion,
+          initialCustomName,
+        );
         return existing == null
             ? ArchiveSaveResult.created
             : ArchiveSaveResult.updated;
       });
       if (claimed != null && !disposed && generation == _generation) {
+        // Publish the transaction's final card only after commit. A failed
+        // write must not leave an apparent match for a newly created card.
+        if (written != null) matchedCard = written;
         saveDisposition = result == ArchiveSaveResult.skipped
             ? CaptureSaveDisposition.skipped
             : automatic
@@ -633,7 +642,7 @@ class ArchiveController extends OwnedNotifier {
     }
   }
 
-  Future<void> _save(
+  Future<SavedCard> _save(
     PendingCardSave item,
     SavedCard? existing,
     int? parseVersion,
@@ -653,7 +662,7 @@ class ArchiveController extends OwnedNotifier {
         (at != null &&
             existing?.lastReadAt != null &&
             at < existing!.lastReadAt!);
-    await repository.writeReadInTransaction(
+    return repository.writeReadInTransaction(
       item,
       existing: existing,
       payloadWithRetainedBalance: payload,

@@ -89,7 +89,7 @@ class CardRepository {
 
   /// The caller resolves the fingerprint and any conflict in this same
   /// transaction. The complete JSON is rebuilt after all index changes.
-  Future<void> writeReadInTransaction(
+  Future<SavedCard> writeReadInTransaction(
     PendingCardSave capture, {
     required SavedCard? existing,
     int? parseVersion,
@@ -269,7 +269,9 @@ class CardRepository {
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
-    await ArchiveDocumentStore(db).refresh(cardId);
+    final document = await ArchiveDocumentStore(db).refresh(cardId);
+    if (document == null) throw StateError('无法确认写入的卡片档案');
+    return document.card;
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported

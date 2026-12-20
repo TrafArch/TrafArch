@@ -386,9 +386,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       _readError(capture, '卡片保存失败，请重试。');
       return;
     }
-    final saved =
-        existing ??
-        await app.cardRepository.cardByFingerprint(capture.fingerprint);
+    final saved = app.archive.matchedCard;
     final context = _host;
     if (_disposed || context == null || !context.mounted || saved == null) {
       return;
