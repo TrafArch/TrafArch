@@ -1,6 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
-    show archiveExitSupportsFare, isTuReaderProcessField;
+    show archiveEntryTypes, archiveExitSupportsFare, isTuReaderProcessField;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
@@ -407,15 +407,18 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   }
   final operation = type is String ? type.split(' · ').last : null;
   if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
-      const {'进站', '进闸', '上车', '充值', '充次', '扣次', '过程记录'}.contains(operation) ||
+      archiveEntryTypes.contains(operation) ||
+      const {'充值', '充次', '扣次', '过程记录'}.contains(operation) ||
       (operation != null && operation.contains('余额'))) {
     return null;
   }
   // Only the TU bus application emits the 1E label "下车". A generic
   // single debit or "出站" carries no equivalent mode guarantee.
-  final kind = source == 'TU 0x1E' && type == '下车'
-      ? 'bus'
-      : _spendingKind(_retainedDebitMode(type));
+  final kind = switch (type) {
+    '一票制设施 · 消费' => 'facility',
+    '下车' when source == 'TU 0x1E' => 'bus',
+    _ => _spendingKind(_retainedDebitMode(type)),
+  };
   final unit = row['amount_unit'];
   if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
   final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')

@@ -39,6 +39,23 @@ class ArchiveRecordsDocument {
   final DateTime exportedAt;
 }
 
+const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
+
+Object? _selectedAmount(
+  Map<String, dynamic> record,
+  Set<ArchiveExportField> fields,
+) {
+  final amount = record['amount'];
+  if (amount is! String) return amount;
+  final type = record['record_type'];
+  if (!fields.contains(ArchiveExportField.recordType) &&
+      type is String &&
+      archiveEntryTypes.contains(type.split(' · ').last)) {
+    return null;
+  }
+  return amount;
+}
+
 String encodeArchiveRecords(
   List<Map<String, dynamic>> records, {
   required Set<ArchiveExportField> fields,
@@ -50,7 +67,10 @@ String encodeArchiveRecords(
     for (final record in records)
       {
         for (final field in ordered)
-          if (record.containsKey(field.key)) field.key: record[field.key],
+          if (record.containsKey(field.key))
+            field.key: field == ArchiveExportField.amount
+                ? _selectedAmount(record, fields)
+                : record[field.key],
       },
   ];
   // Validate field types before encoding; no fallback stringifies an object
@@ -664,12 +684,23 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
       : null;
   final knownSide = isRecharge ? null : _knownSide(record, process);
+  final entry = knownSide == 'entry' || fields['isEntry'] == true;
+  final facility = entry && archiveTransactionFacility(record) != null;
+  // Preserve an explicitly labelled wallet entry for inspection. If only
+  // the snapshot knows this is an entry, a signed amount would look paid.
+  final labelledEntry =
+      record.kind == ArchiveRecordKind.transaction &&
+      process?.isEntry != true &&
+      archiveEntryTypes.contains(fields['rideStatusName']);
+  final includeAmount = isRecharge || !entry || facility || labelledEntry;
   final time = _time(fields, 'time', record.context);
   final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
     'record_type': isRecharge
         ? '充值'
+        : facility
+        ? '一票制设施 · 消费'
         : _text(fields['rideStatusName']) ??
               _text(fields['typeName']) ??
               process?.statusShortName ??
@@ -714,8 +745,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
           (location is Map ? _identifier(location['lineCode']) : null) ??
           codedProcess?.lineCode,
     },
-    'amount':
-        knownMoney && amount != null && (isRecharge || process?.isEntry != true)
+    'amount': knownMoney && amount != null && includeAmount
         ? _decimal(amount, scale)
         : null,
     'amount_raw': rawAmount is int ? rawAmount.toString() : null,

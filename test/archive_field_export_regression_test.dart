@@ -518,6 +518,55 @@ void main() {
     expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
   });
 
+  test('独立进站交易不计消费，已核实一票制设施仍保留实际扣款', () async {
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, amount, line) in [
+          (1, 999, null),
+          (2, 160, '702'),
+          (3, 150, '701'),
+        ])
+          TransitTrip(
+            sequence: sequence,
+            time: DateTime.utc(2026, 11, 30, sequence),
+            terminalId: '000102030405',
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            isEntry: true,
+            typeName: '消费',
+            cityCode: '6900',
+            lineLabel: line,
+            appTypeName: line == null ? '轨道交通' : '公共汽电车',
+            rideStatusName: line == null ? null : '上车',
+          ),
+      ],
+    ).encode();
+    final full = await reimportArchiveFields(snapshot);
+    expect(
+      {
+        for (final row in full.importedRecords)
+          row['amount_raw']: row['amount'],
+      },
+      {'999': null, '160': '-1.60', '150': '-1.50'},
+    );
+    expect(
+      full.importedRecords.singleWhere(
+        (r) => r['amount_raw'] == '160',
+      )['record_type'],
+      '上车',
+    );
+    final summary = projectGalleryArchiveSpending(full);
+    expect(summary.total, 150);
+    expect(summary.entries.single.record['kind'], 'facility');
+    final minimal = await reimportArchiveFields(
+      snapshot,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(projectGalleryArchiveSpending(minimal).total, 150);
+  });
+
   test('旧 TU 时间戳字段导回保留 UTC 原值，消费不借用 UTC 日期', () async {
     final time = DateTime.utc(2026, 11, 30, 16, 30);
     final raw = CardSessionSnapshot(
