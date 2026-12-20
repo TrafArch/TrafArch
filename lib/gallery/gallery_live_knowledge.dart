@@ -76,6 +76,7 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
     );
     return {
       'name': system == 'TU' ? '交通联合' : '城市一卡通',
+      'unavailable': active?.packagePaths.containsKey(system) != true,
       'formatVersion': 1,
       'version': active?.packageVersions[system] ?? '不可用',
       'source': system == 'TU'

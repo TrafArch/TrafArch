@@ -286,7 +286,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.binding.sendFramesToEngine, isTrue);
     expect(find.text(LegalConsentPrompt.title), findsOneWidget);
-    store.receipt!.complete('v2:analytics-off');
+    store.receipt!.complete('v3:analytics-off');
     await tester.pumpAndSettle();
     expect(find.byKey(protected), findsNothing);
     expect(find.text(LegalConsentPrompt.title), findsOneWidget);
@@ -391,7 +391,7 @@ void main() {
 class _Store extends MemorySettingsStore {
   _Store()
     : super({
-        SettingsKeys.legalConsent: 'v2:analytics-off',
+        SettingsKeys.legalConsent: 'v3:analytics-off',
         SettingsKeys.monetEnabled: 'false',
       });
 

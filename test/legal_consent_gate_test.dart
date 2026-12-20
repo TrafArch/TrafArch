@@ -93,7 +93,7 @@ void main() {
     expect(find.byKey(home), findsNothing);
     store.allowWrite.complete();
     await tester.pumpAndSettle();
-    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-on');
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
     expect(find.byKey(home), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(gate(store));
@@ -101,6 +101,47 @@ void main() {
     expect(find.byKey(home), findsOneWidget);
     expect(find.text(LegalConsentPrompt.title), findsNothing);
   });
+
+  for (final (oldReceipt, analyticsAvailable, choice) in [
+    ('true', false, false),
+    ('v2:analytics-off', true, false),
+    ('v2:analytics-on', true, true),
+  ]) {
+    testWidgets('旧协议 $oldReceipt 必须重新同意', (tester) async {
+      final collection = <bool>[];
+      messenger.setMockMethodCallHandler(analytics, (call) async {
+        if (call.method == 'isAvailable') return analyticsAvailable;
+        collection.add(call.arguments as bool);
+        return null;
+      });
+      final store = MemorySettingsStore({
+        SettingsKeys.legalConsent: oldReceipt,
+        SettingsKeys.monetEnabled: 'false',
+      });
+      await tester.pumpWidget(gate(store));
+      await tester.pumpAndSettle();
+      expect(find.byKey(home), findsNothing);
+      expect(find.text(LegalConsentPrompt.title), findsOneWidget);
+      expect(collection.contains(true), isFalse);
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        choice,
+      );
+      expect(store.values[SettingsKeys.legalConsent], oldReceipt);
+      await tester.tap(find.text('同意并继续'));
+      await tester.pumpAndSettle();
+      expect(
+        store.values[SettingsKeys.legalConsent],
+        'v3:analytics-${choice ? 'on' : 'off'}',
+      );
+      expect(store.values[SettingsKeys.monetEnabled], 'false');
+      expect(find.byKey(home), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(gate(store));
+      await tester.pumpAndSettle();
+      expect(find.byKey(home), findsOneWidget);
+    });
+  }
 
   testWidgets('无法读取或保存时不会放行，保存失败后可以重试', (tester) async {
     final store = _FailingStore()
@@ -120,7 +161,7 @@ void main() {
     await tester.tap(find.text('同意并继续'));
     await tester.pumpAndSettle();
     expect(find.byKey(home), findsOneWidget);
-    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
   });
 }
 

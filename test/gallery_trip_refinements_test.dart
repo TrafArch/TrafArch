@@ -3,7 +3,6 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
@@ -15,6 +14,7 @@ import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/rail_visual_fixture.dart';
 
 class _ObservedTrip extends MapView<String, dynamic> {
   _ObservedTrip(super.map, this.index, this.formatted);
@@ -32,7 +32,7 @@ void main() {
   late GalleryRailLineCatalog bundledRailLineCatalog;
   late GalleryController controller;
   setUpAll(() async {
-    bundledRailLineCatalog = await GalleryRailLineCatalog.load(rootBundle);
+    bundledRailLineCatalog = await loadRailVisualFixture();
   });
   setUp(() {
     controller = GalleryController(
@@ -218,7 +218,7 @@ void main() {
     expect(find.text('08:42:10'), findsNothing);
   });
 
-  testWidgets('logo follows spending city and preserves the existing badge', (
+  testWidgets('rail without a downloaded logo preserves the generic badge', (
     tester,
   ) async {
     final sample = {...controller.trips.first, 'city': '北京市', 'foreign': true};
@@ -230,20 +230,14 @@ void main() {
     for (final theme in [ThemeMode.light, ThemeMode.dark]) {
       controller.update(() => controller.themeMode = theme);
       await tester.pumpAndSettle();
-      final logo = find.descendant(
+      final railIcon = find.descendant(
         of: find.byType(JourneyTransportIcon),
-        matching: find.byType(SvgPicture),
+        matching: find.byIcon(Icons.train_outlined),
       );
-      expect(logo, findsOneWidget);
-      final picture = tester.widget<SvgPicture>(logo);
-      expect(
-        (picture.bytesLoader as SvgAssetLoader).assetName,
-        'assets/metro/metro_logo_beijing.svg',
-      );
-      expect(picture.colorFilter, isNull);
-      expect(tester.getSize(logo), const Size(23, 23));
+      expect(railIcon, findsOneWidget);
+      expect(tester.getSize(railIcon), const Size(23, 23));
       final badge = find.ancestor(
-        of: logo,
+        of: railIcon,
         matching: find.byWidgetPredicate(
           (w) =>
               w is Container &&
@@ -260,7 +254,7 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     expect(jsonEncode(controller.trips), original);
-    // The card issuer remains Shanghai while the ticket uses Beijing's logo.
+    // The card issuer remains Shanghai and is not used to select a logo.
     expect(controller.current.city, '上海');
   });
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'application/reference_update_coordinator.dart';
@@ -14,18 +16,64 @@ class ReferenceUpdateTile extends StatefulWidget {
 class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
   bool _checking = false;
   List<String> _results = const [];
+  Object? _manualOwner;
+
+  @override
+  void didUpdateWidget(ReferenceUpdateTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.updates != widget.updates) {
+      _releaseManualPresentation(oldWidget.updates);
+      _checking = false;
+      _results = const [];
+    }
+  }
+
+  @override
+  void dispose() {
+    _releaseManualPresentation(widget.updates);
+    super.dispose();
+  }
+
+  void _releaseManualPresentation(ReferenceUpdateCoordinator updates) {
+    if (_manualOwner case final owner?) {
+      _manualOwner = null;
+      // Route removal may dispose this tile during a build. Notify once that
+      // frame finishes rather than rebuilding the presenter during disposal.
+      scheduleMicrotask(() => updates.endManualPresentation(owner));
+    }
+  }
 
   Future<void> _update() async {
     if (_checking) return;
+    final updates = widget.updates;
+    final owner = _manualOwner = Object();
+    updates.beginManualPresentation(owner);
     setState(() {
       _checking = true;
       _results = const [];
     });
-    final results = await widget.updates.check();
-    if (!mounted) return;
+    final List<ReferenceUpdateEntry> report;
+    try {
+      report = await updates.check();
+    } catch (_) {
+      if (!mounted || !identical(_manualOwner, owner)) return;
+      setState(() => _checking = false);
+      _releaseManualPresentation(updates);
+      return;
+    }
+    if (!mounted || !identical(_manualOwner, owner)) return;
     setState(() {
       _checking = false;
-      _results = results;
+      _results = [for (final entry in report) entry.message];
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !identical(_manualOwner, owner)) return;
+      _manualOwner = null;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final visible =
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+          (ModalRoute.of(context)?.isCurrent ?? true);
+      updates.endManualPresentation(owner, displayed: visible ? report : null);
     });
   }
 

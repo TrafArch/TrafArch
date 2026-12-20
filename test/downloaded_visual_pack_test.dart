@@ -33,244 +33,231 @@ void main() {
         sqliteBytes: bytes,
       );
 
-  test(
-    'signed startup, mixed versions and visual-only rollback preserve independent caches',
-    () async {
-      final oldVisual = _pack(work);
-      final sqlite = _pack(work, secondLine: true);
-      final key = await Ed25519().newKeyPair();
-      final spki = Uint8List.fromList([
-        ..._spkiPrefix,
-        ...(await key.extractPublicKey()).bytes,
-      ]);
-      final calls = <ReferenceUpdateStream>[];
-      final blobs = <ReferenceUpdateStream>[];
-      final stationInstalls = <ReferenceUpdateStream>[];
-      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
-      addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
-      final references = ReferenceDataController(rootBundle);
-      addTearDown(references.dispose);
-      final tuBefore = await references.activeVisualReference('TU');
-      final cuBefore = await references.activeVisualReference('CU');
-      final tu = await File('assets/data/TrafArch_Database_TU.sqlite')
-          .readAsBytes();
-      final cu = await File('assets/data/TrafArch_Database_CU.sqlite')
-          .readAsBytes();
-      final candidate = await File('${work.path}/tu-fixture.sqlite')
-          .writeAsBytes(tu);
-      final fixture = sqlite3.open(candidate.path);
-      try {
-        fixture.execute(
-          "UPDATE reference_package SET value = 'mixed-version-test' WHERE key = 'content_version'",
-        );
-      } finally {
-        fixture.close();
-      }
-      final newTu = await candidate.readAsBytes();
-      final stations = {
-        ReferenceUpdateStream.tu: (revision: 1, bytes: tu),
-        ReferenceUpdateStream.cu: (revision: 1, bytes: cu),
-      };
-      for (final (protocol, bytes) in [('TU', tu), ('CU', cu)]) {
-        await references.activateVisualReference(
-          protocol,
-          revision: 1,
-          sha256: _hash(bytes),
-          sqliteBytes: bytes,
-        );
-      }
-      final badDownload = <ReferenceUpdateStream>{};
-      var visualRevision = 12;
-      var visualBytes = sqlite;
-      var activeStore = store;
-      ReferenceUpdateCoordinator startup() => ReferenceUpdateCoordinator((
-        stream,
-      ) async {
-        calls.add(stream);
-        final station = stations[stream];
-        final protocol = stream == ReferenceUpdateStream.tu ? 'TU' : 'CU';
-        final bytes = station?.bytes ?? visualBytes;
-        final compressed = Uint8List.fromList(gzip.encode(bytes));
-        final digest = _hash(bytes);
-        final gzipDigest = _hash(compressed);
-        final payload = utf8.encode(
-          jsonEncode({
-            'kind': 'trafarch.${stream.name}',
-            'version': 1,
-            'schemaVersion': 1,
-            'sequence': station?.revision ?? visualRevision,
-            'publishedAt': '2026-12-20T00:00:00.000Z',
-            'contentVersion': digest,
-            'sqlite': {'sha256': digest, 'bytes': bytes.length},
-            'gzip': {
-              'sha256': gzipDigest,
-              'bytes': compressed.length,
-              'path':
-                  '/reference/v1/${stream.name}/blobs/$gzipDigest.sqlite.gz',
-            },
-          }),
-        );
-        final signature = await Ed25519().sign(payload, keyPair: key);
-        return VisualUpdateService(
-          gateway: _FixtureGateway(
-            stream,
-            {
-              'algorithm': 'Ed25519',
-              'keyId': _hash(spki),
-              'payload': _unpadded(payload),
-              'signature': _unpadded(signature.bytes),
-            },
-            (requested) {
-              expect(requested, gzipDigest);
-              blobs.add(stream);
-              if (badDownload.contains(stream)) return Uint8List(1);
-              return compressed;
-            },
-          ),
-          trustedSpkiBase64: [base64Encode(spki)],
-          readActiveRevision: station == null
-              ? activeStore.identity
-              : () => references.activeVisualReference(protocol),
-          activate: station == null
-              ? activeStore.install
-              : ({
-                  required revision,
-                  required sha256,
-                  required sqliteBytes,
-                }) async {
-                  await references.activateVisualReference(
-                    protocol,
-                    revision: revision,
-                    sha256: sha256,
-                    sqliteBytes: sqliteBytes,
-                  );
-                  stationInstalls.add(stream);
-                },
-        ).update();
-      });
-      const order = [
-        ReferenceUpdateStream.tu,
-        ReferenceUpdateStream.cu,
-        ReferenceUpdateStream.visuals,
-      ];
-      final first = startup();
-      await first.checkAtStartup();
-      first.dispose();
-      expect(calls, order);
-      expect(blobs, [ReferenceUpdateStream.visuals]);
-
-      activeStore = DownloadedVisualPackStore(() async => cache);
-      expect(await activeStore.identity(), (
-        revision: 12,
-        sha256: _hash(sqlite),
-      ));
-      final recovered = (await activeStore.load())!;
-      expect(recovered.systemSvg('下载城市'), isNotNull);
-      final catalog = GalleryRailLineCatalog.fromJson(
-        {},
-        {},
-      ).withDownloaded(recovered);
-      expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
-      expect(
-        catalog.icon('0100', '1号线')?.darkPath,
-        endsWith('/download_black.svg'),
+  test('signed startup, mixed versions and visual-only rollback preserve independent caches', () async {
+    final oldVisual = _pack(work);
+    final sqlite = _pack(work, secondLine: true);
+    final key = await Ed25519().newKeyPair();
+    final spki = Uint8List.fromList([
+      ..._spkiPrefix,
+      ...(await key.extractPublicKey()).bytes,
+    ]);
+    final calls = <ReferenceUpdateStream>[];
+    final blobs = <ReferenceUpdateStream>[];
+    final stationInstalls = <ReferenceUpdateStream>[];
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final references = ReferenceDataController(rootBundle);
+    addTearDown(references.dispose);
+    final tuBefore = await references.activeVisualReference('TU');
+    final cuBefore = await references.activeVisualReference('CU');
+    final tu = await File('assets/data/TrafArch_Database_TU.sqlite')
+        .readAsBytes();
+    final cu = await File('assets/data/TrafArch_Database_CU.sqlite')
+        .readAsBytes();
+    final candidate = await File('${work.path}/tu-fixture.sqlite')
+        .writeAsBytes(tu);
+    final fixture = sqlite3.open(candidate.path);
+    try {
+      fixture.execute(
+        "UPDATE reference_package SET value = 'mixed-version-test' WHERE key = 'content_version'",
       );
-      expect(catalog.icon('0100', '2号线')?.path, endsWith('/second.svg'));
-      expect(
-        catalog.icon('0100', '2号线')?.darkPath,
-        endsWith('/second_black.svg'),
-      );
-      final second = startup();
-      await second.checkAtStartup();
-      second.dispose();
-      expect(calls, [...order, ...order]);
-      expect(blobs, [ReferenceUpdateStream.visuals]);
-      expect(stationInstalls, isEmpty);
-
-      // Old station data can be used with the new visual data. A later round
-      // advances TU even though the CU and visual downloads fail validation.
-      expect(tuBefore.sha256, _hash(tu));
-      expect(cuBefore.sha256, _hash(cu));
-      expect(references.knowledge!.packageHashes['TU'], tuBefore.sha256);
-      expect(references.knowledge!.packageHashes['CU'], cuBefore.sha256);
-      stations[ReferenceUpdateStream.tu] = (revision: 2, bytes: newTu);
-      stations[ReferenceUpdateStream.cu] = (revision: 2, bytes: cu);
-      visualRevision = 13;
-      visualBytes = oldVisual;
-      badDownload.addAll([
-        ReferenceUpdateStream.cu,
-        ReferenceUpdateStream.visuals,
-      ]);
-      final mixed = startup();
-      expect(await mixed.check(), [
-        'TU：已更新',
-        'CU：校验未通过，保留现有资料',
-        '视觉库：校验未通过，保留现有资料',
-      ]);
-      mixed.dispose();
-      expect(await references.activeVisualReference('TU'), (
-        revision: 2,
-        sha256: _hash(newTu),
-      ));
-      expect(await references.activeVisualReference('CU'), (
+    } finally {
+      fixture.close();
+    }
+    final newTu = await candidate.readAsBytes();
+    final stations = {
+      ReferenceUpdateStream.tu: (revision: 1, bytes: tu),
+      ReferenceUpdateStream.cu: (revision: 1, bytes: cu),
+    };
+    for (final (protocol, bytes) in [('TU', tu), ('CU', cu)]) {
+      await references.activateVisualReference(
+        protocol,
         revision: 1,
-        sha256: _hash(cu),
-      ));
-      expect(await activeStore.identity(), (
-        revision: 12,
-        sha256: _hash(sqlite),
-      ));
-      expect(references.knowledge!.loadIssues, isEmpty);
-
-      // An old sequence is rejected, but the same old content is accepted
-      // when reissued at a higher sequence. Neither case replaces TU or CU.
-      stations[ReferenceUpdateStream.cu] = (revision: 1, bytes: cu);
-      badDownload.clear();
-      visualRevision = 11;
-      blobs.clear();
-      final restore = startup();
-      expect((await restore.check()).last, '视觉库：校验未通过，保留现有资料');
-      expect(blobs, isEmpty);
-      expect(await activeStore.identity(), (
-        revision: 12,
-        sha256: _hash(sqlite),
-      ));
-      visualRevision = 14;
-      expect(await restore.check(), ['TU：已是最新', 'CU：已是最新', '视觉库：已更新']);
-      restore.dispose();
-      expect(blobs, [ReferenceUpdateStream.visuals]);
-      expect(stationInstalls, [ReferenceUpdateStream.tu]);
-      final restoredVisuals = DownloadedVisualPackStore(() async => cache);
-      expect(await restoredVisuals.identity(), (
-        revision: 14,
-        sha256: _hash(oldVisual),
-      ));
-      final restoredCatalog = GalleryRailLineCatalog.fromJson(
-        {},
-        {},
-      ).withDownloaded((await restoredVisuals.load())!);
-      expect(
-        restoredCatalog.icon('0100', '1号线')?.path,
-        endsWith('/download.svg'),
+        sha256: _hash(bytes),
+        sqliteBytes: bytes,
       );
-      expect(restoredCatalog.icon('0100', '2号线'), isNull);
-      final restartedReferences = ReferenceDataController(rootBundle);
-      addTearDown(restartedReferences.dispose);
-      expect(await restartedReferences.activeVisualReference('TU'), (
-        revision: 2,
-        sha256: _hash(newTu),
-      ));
-      expect(await restartedReferences.activeVisualReference('CU'), (
-        revision: 1,
-        sha256: _hash(cu),
-      ));
-    },
-  );
+    }
+    final badDownload = <ReferenceUpdateStream>{};
+    var visualRevision = 12;
+    var visualBytes = sqlite;
+    var activeStore = store;
+    ReferenceUpdateCoordinator startup() => ReferenceUpdateCoordinator((
+      stream,
+    ) async {
+      calls.add(stream);
+      final station = stations[stream];
+      final protocol = stream == ReferenceUpdateStream.tu ? 'TU' : 'CU';
+      final bytes = station?.bytes ?? visualBytes;
+      final compressed = Uint8List.fromList(gzip.encode(bytes));
+      final digest = _hash(bytes);
+      final gzipDigest = _hash(compressed);
+      final payload = utf8.encode(
+        jsonEncode({
+          'kind': 'trafarch.${stream.name}',
+          'version': 1,
+          'schemaVersion': 1,
+          'sequence': station?.revision ?? visualRevision,
+          'publishedAt': '2026-12-20T00:00:00.000Z',
+          'contentVersion': digest,
+          'sqlite': {'sha256': digest, 'bytes': bytes.length},
+          'gzip': {
+            'sha256': gzipDigest,
+            'bytes': compressed.length,
+            'path': '/reference/v1/${stream.name}/blobs/$gzipDigest.sqlite.gz',
+          },
+        }),
+      );
+      final signature = await Ed25519().sign(payload, keyPair: key);
+      return VisualUpdateService(
+        gateway: _FixtureGateway(
+          stream,
+          {
+            'algorithm': 'Ed25519',
+            'keyId': _hash(spki),
+            'payload': _unpadded(payload),
+            'signature': _unpadded(signature.bytes),
+          },
+          (requested) {
+            expect(requested, gzipDigest);
+            blobs.add(stream);
+            if (badDownload.contains(stream)) return Uint8List(1);
+            return compressed;
+          },
+        ),
+        trustedSpkiBase64: [base64Encode(spki)],
+        readActiveRevision: station == null
+            ? activeStore.identity
+            : () => references.activeVisualReference(protocol),
+        activate: station == null
+            ? activeStore.install
+            : ({
+                required revision,
+                required sha256,
+                required sqliteBytes,
+              }) async {
+                await references.activateVisualReference(
+                  protocol,
+                  revision: revision,
+                  sha256: sha256,
+                  sqliteBytes: sqliteBytes,
+                );
+                stationInstalls.add(stream);
+              },
+      ).update();
+    });
+    const order = [
+      ReferenceUpdateStream.tu,
+      ReferenceUpdateStream.cu,
+      ReferenceUpdateStream.visuals,
+    ];
+    final first = startup();
+    await first.checkAtStartup();
+    first.dispose();
+    expect(calls, order);
+    expect(blobs, [ReferenceUpdateStream.visuals]);
 
-  test('reopens persisted revision with downloaded icons, colors, and bundled fallback', () async {
+    activeStore = DownloadedVisualPackStore(() async => cache);
+    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    final recovered = (await activeStore.load())!;
+    expect(recovered.systemSvg('下载城市'), isNotNull);
+    final catalog = GalleryRailLineCatalog.fromDownloaded(recovered);
+    expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
+    expect(
+      catalog.icon('0100', '1号线')?.darkPath,
+      endsWith('/download_black.svg'),
+    );
+    expect(catalog.icon('0100', '2号线')?.path, endsWith('/second.svg'));
+    expect(
+      catalog.icon('0100', '2号线')?.darkPath,
+      endsWith('/second_black.svg'),
+    );
+    final second = startup();
+    await second.checkAtStartup();
+    second.dispose();
+    expect(calls, [...order, ...order]);
+    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(stationInstalls, isEmpty);
+
+    // Old station data can be used with the new visual data. A later round
+    // advances TU even though the CU and visual downloads fail validation.
+    expect(tuBefore.sha256, _hash(tu));
+    expect(cuBefore.sha256, _hash(cu));
+    expect(references.knowledge!.packageHashes['TU'], tuBefore.sha256);
+    expect(references.knowledge!.packageHashes['CU'], cuBefore.sha256);
+    stations[ReferenceUpdateStream.tu] = (revision: 2, bytes: newTu);
+    stations[ReferenceUpdateStream.cu] = (revision: 2, bytes: cu);
+    visualRevision = 13;
+    visualBytes = oldVisual;
+    badDownload.addAll([
+      ReferenceUpdateStream.cu,
+      ReferenceUpdateStream.visuals,
+    ]);
+    final mixed = startup();
+    expect((await mixed.check()).map((entry) => entry.message), [
+      'TU：已更新',
+      'CU：校验未通过，保留现有资料',
+      '视觉库：校验未通过，保留现有资料',
+    ]);
+    mixed.dispose();
+    expect(await references.activeVisualReference('TU'), (
+      revision: 2,
+      sha256: _hash(newTu),
+    ));
+    expect(await references.activeVisualReference('CU'), (
+      revision: 1,
+      sha256: _hash(cu),
+    ));
+    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    expect(references.knowledge!.loadIssues, isEmpty);
+
+    // An old sequence is rejected, but the same old content is accepted
+    // when reissued at a higher sequence. Neither case replaces TU or CU.
+    stations[ReferenceUpdateStream.cu] = (revision: 1, bytes: cu);
+    badDownload.clear();
+    visualRevision = 11;
+    blobs.clear();
+    final restore = startup();
+    expect((await restore.check()).last.message, '视觉库：校验未通过，保留现有资料');
+    expect(blobs, isEmpty);
+    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    visualRevision = 14;
+    expect((await restore.check()).map((entry) => entry.message), [
+      'TU：已是最新',
+      'CU：已是最新',
+      '视觉库：已更新',
+    ]);
+    restore.dispose();
+    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(stationInstalls, [ReferenceUpdateStream.tu]);
+    final restoredVisuals = DownloadedVisualPackStore(() async => cache);
+    expect(await restoredVisuals.identity(), (
+      revision: 14,
+      sha256: _hash(oldVisual),
+    ));
+    final restoredCatalog = GalleryRailLineCatalog.fromDownloaded(
+      (await restoredVisuals.load())!,
+    );
+    expect(
+      restoredCatalog.icon('0100', '1号线')?.path,
+      endsWith('/download.svg'),
+    );
+    expect(restoredCatalog.icon('0100', '2号线'), isNull);
+    final restartedReferences = ReferenceDataController(rootBundle);
+    addTearDown(restartedReferences.dispose);
+    expect(await restartedReferences.activeVisualReference('TU'), (
+      revision: 2,
+      sha256: _hash(newTu),
+    ));
+    expect(await restartedReferences.activeVisualReference('CU'), (
+      revision: 1,
+      sha256: _hash(cu),
+    ));
+  });
+
+  test('reopens persisted revision with only downloaded icons and colors', () async {
     expect(await store.load(), isNull);
     final bytes = _pack(work);
     await install(12, bytes);
@@ -286,27 +273,15 @@ void main() {
     expect(pack.paletteOverride('city-id', 'line-id')?.swatches.values, [
       '#123456',
     ]);
-    final bundled = GalleryRailLineCatalog.fromJson({
-      '0100': {
-        'name': '下载城市',
-        'icons': {
-          '1号线': ['bundled.svg', 2, 1],
-          '2号线': ['local.svg', 1, 1],
-        },
-      },
-    }, {});
-    final catalog = bundled.withDownloaded(pack);
+    final catalog = GalleryRailLineCatalog.fromDownloaded(pack);
     expect(catalog.tuCode('9900', '下载城市', 'cu'), '0100');
     expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
     expect(
       catalog.icon('0100', '1号线')?.darkPath,
       endsWith('/download_black.svg'),
     );
-    expect(catalog.icon('0100', '2号线')?.downloaded, isFalse);
-    expect(
-      catalog.bundledIconPath('0100', '1号线', dark: false),
-      endsWith('/bundled.svg'),
-    );
+    expect(catalog.icon('0100', '2号线'), isNull);
+    expect(catalog.paletteColor('2900', '1号线'), isNull);
     expect(catalog.paletteColor('0100', '2号线')?.toARGB32(), 0xff010203);
   });
 

@@ -1,7 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../services/downloaded_visual_pack.dart';
@@ -12,7 +8,7 @@ class GalleryRailLineCatalog {
     Map<String, dynamic> palette, [
     this._darkAssets = const {},
     this._downloaded,
-    this._bundled,
+    this.fixtureBundle,
   ]) : _cities = _jsonObject(palette['cities']),
        _cuToTu = _jsonObject(palette['cuToTu']),
        _rmgCities = _jsonObject(palette['rmgCities']) {
@@ -31,8 +27,11 @@ class GalleryRailLineCatalog {
 
   factory GalleryRailLineCatalog.fromJson(
     Map<String, dynamic> local,
-    Map<String, dynamic> palette,
-  ) => GalleryRailLineCatalog._(local, palette);
+    Map<String, dynamic> palette, {
+    Set<String> darkAssets = const {},
+    AssetBundle? fixtureBundle,
+  }) =>
+      GalleryRailLineCatalog._(local, palette, darkAssets, null, fixtureBundle);
 
   static const _assetDirectory = 'assets/Line_Icon';
   static const _darkSuffix = '_black.svg';
@@ -45,70 +44,32 @@ class GalleryRailLineCatalog {
   final Map<String, dynamic> _rmgCities;
   final Set<String> _darkAssets;
   final DownloadedVisualPack? _downloaded;
-  final GalleryRailLineCatalog? _bundled;
+  final AssetBundle? fixtureBundle;
   final _names = <String, String?>{};
 
-  static Future<GalleryRailLineCatalog> load(AssetBundle bundle) async {
-    final (local, palette, darkAssets, downloaded) = await (
-      _read(bundle, '$_assetDirectory/icons.json'),
-      _read(bundle, 'third_party/railmapgen_palette/tu_colors.json'),
-      _readDarkAssets(bundle),
-      loadDownloadedVisualPack(),
-    ).wait;
-    final bundled = GalleryRailLineCatalog._(local, palette, darkAssets);
-    return downloaded == null ? bundled : bundled.withDownloaded(downloaded);
+  static Future<GalleryRailLineCatalog> load() async {
+    final downloaded = await loadDownloadedVisualPack();
+    return downloaded == null
+        ? GalleryRailLineCatalog.empty()
+        : GalleryRailLineCatalog.fromDownloaded(downloaded);
   }
 
-  GalleryRailLineCatalog withDownloaded(DownloadedVisualPack downloaded) =>
-      GalleryRailLineCatalog._(
-        downloaded.lineCities,
-        downloaded.fallbackPalette,
-        downloaded.linePaths.map((path) => '$_assetDirectory/$path').toSet(),
-        downloaded,
-        this,
-      );
-
-  static Future<Set<String>> _readDarkAssets(AssetBundle bundle) async {
-    try {
-      final manifest = await AssetManifest.loadFromAssetBundle(bundle);
-      return manifest.listAssets().where((path) {
-        return path.startsWith('$_assetDirectory/') &&
-            path.endsWith(_darkSuffix);
-      }).toSet();
-    } on FlutterError {
-      return const {};
-    } on FormatException {
-      return const {};
-    }
-  }
-
-  static Future<Map<String, dynamic>> _read(
-    AssetBundle bundle,
-    String path,
-  ) async {
-    try {
-      return _jsonObject(jsonDecode(await bundle.loadString(path)));
-    } on FlutterError {
-      return const {};
-    } on FormatException {
-      return const {};
-    }
-  }
+  factory GalleryRailLineCatalog.fromDownloaded(
+    DownloadedVisualPack downloaded,
+  ) => GalleryRailLineCatalog._(
+    downloaded.lineCities,
+    downloaded.fallbackPalette,
+    downloaded.linePaths.map((path) => '$_assetDirectory/$path').toSet(),
+    downloaded,
+  );
 
   String? tuCode(String? code, String? name, String? system) {
     final nameKey = name == null ? null : _cityKey(name);
-    final byName = _names.containsKey(nameKey)
-        ? _names[nameKey]
-        : _bundled?._names[nameKey];
+    final byName = _names[nameKey];
     if (code == null) return byName;
-    final byCode = system?.toLowerCase() == 'cu'
-        ? _cuToTu[code] ?? _bundled?._cuToTu[code]
-        : code;
+    final byCode = system?.toLowerCase() == 'cu' ? _cuToTu[code] : code;
     if (byCode is! String ||
-        (!_cities.containsKey(byCode) &&
-            !_local.containsKey(byCode) &&
-            !(_bundled?._cities.containsKey(byCode) ?? false) &&
-            !(_bundled?._local.containsKey(byCode) ?? false))) {
+        (!_cities.containsKey(byCode) && !_local.containsKey(byCode))) {
       return byName;
     }
     return byName != null && byName != byCode ? null : byCode;
@@ -119,7 +80,7 @@ class GalleryRailLineCatalog {
     final numbered = _numberedLine.firstMatch(text);
     if (numbered != null) return '${int.parse(numbered[1]!)}号线';
     final alias = _jsonObject(_jsonObject(_local[code])['aliases'])[text];
-    return alias is String ? alias : _bundled?.lineKey(code, label) ?? text;
+    return alias is String ? alias : text;
   }
 
   ({String path, String? darkPath, double aspectRatio, bool downloaded})? icon(
@@ -145,28 +106,21 @@ class GalleryRailLineCatalog {
         downloaded: _downloaded != null,
       );
     }
-    return _bundled?.icon(code, line);
+    return null;
   }
 
   Uint8List? downloadedLineSvg(String path) =>
       _downloaded?.lineSvg(path.substring(_assetDirectory.length + 1));
 
-  String? bundledIconPath(String code, String line, {required bool dark}) {
-    final icon = _bundled?.icon(code, line);
-    return dark ? icon?.darkPath ?? icon?.path : icon?.path;
-  }
-
   Color? approvedColor(String code, String line) =>
-      _color(_jsonObject(_local[code]), line) ??
-      _bundled?.approvedColor(code, line);
+      _color(_jsonObject(_local[code]), line);
 
   Color? paletteColor(String code, String line) {
     final city = _jsonObject(_cities[code]);
     final selected = _color(city, line);
     if (selected != null) return selected;
     final rmg = city['rmg'];
-    final color = rmg is String ? _rmgLineColor(code, rmg, line) : null;
-    return color ?? _bundled?.paletteColor(code, line);
+    return rmg is String ? _rmgLineColor(code, rmg, line) : null;
   }
 
   Color? _rmgLineColor(String code, String rmgCity, String line) {

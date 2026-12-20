@@ -7,64 +7,170 @@ typedef ReferenceStreamUpdate = Future<VisualUpdateResult> Function(
   ReferenceUpdateStream stream,
 );
 
+enum ReferenceUpdateStatus { updated, upToDate, failed }
+
+typedef ReferenceUpdateEntry = ({
+  ReferenceUpdateStream stream,
+  String title,
+  ReferenceUpdateStatus status,
+  String message,
+  int? revision,
+  ReferenceReleaseNotes? releaseNotes,
+  bool? available,
+});
+
 class ReferenceUpdateCoordinator extends OwnedNotifier {
-  ReferenceUpdateCoordinator(this._update, {this.prepare});
+  ReferenceUpdateCoordinator(
+    ReferenceStreamUpdate update, {
+    Future<void> Function()? prepare,
+  }) : this.withDetails(
+         (stream) async =>
+             (result: await update(stream), revision: null, releaseNotes: null),
+         prepare: prepare,
+       );
 
-  factory ReferenceUpdateCoordinator.production(ReferenceDataController data) =>
-      ReferenceUpdateCoordinator((stream) {
-        final protocol = switch (stream) {
-          ReferenceUpdateStream.tu => 'TU',
-          ReferenceUpdateStream.cu => 'CU',
-          ReferenceUpdateStream.visuals => null,
-        };
-        return VisualUpdateService.production(
-          stream: stream,
-          readActiveRevision: protocol == null
-              ? activeDownloadedVisualIdentity
-              : () => data.activeVisualReference(protocol),
-          activate:
-              ({required revision, required sha256, required sqliteBytes}) {
-                if (data.disposed) throw StateError('Reference data disposed');
-                return protocol == null
-                    ? installDownloadedVisualPack(
-                        revision: revision,
-                        sha256: sha256,
-                        sqliteBytes: sqliteBytes,
-                      )
-                    : data.activateVisualReference(
-                        protocol,
-                        revision: revision,
-                        sha256: sha256,
-                        sqliteBytes: sqliteBytes,
-                      );
-              },
-        ).update();
-      }, prepare: data.initialize);
+  ReferenceUpdateCoordinator.withDetails(
+    this._update, {
+    this.prepare,
+    this.readCache,
+  });
 
-  final ReferenceStreamUpdate _update;
+  factory ReferenceUpdateCoordinator.production(
+    ReferenceDataController data,
+  ) => ReferenceUpdateCoordinator.withDetails(
+    (stream) {
+      final protocol = switch (stream) {
+        ReferenceUpdateStream.tu => 'TU',
+        ReferenceUpdateStream.cu => 'CU',
+        ReferenceUpdateStream.visuals => null,
+      };
+      return VisualUpdateService.production(
+        stream: stream,
+        readActiveRevision: protocol == null
+            ? activeDownloadedVisualIdentity
+            : () => data.activeVisualReference(protocol),
+        readCachedRevision: () => _readProductionCache(data, stream),
+        activate: ({required revision, required sha256, required sqliteBytes}) {
+          if (data.disposed) throw StateError('Reference data disposed');
+          return protocol == null
+              ? installDownloadedVisualPack(
+                  revision: revision,
+                  sha256: sha256,
+                  sqliteBytes: sqliteBytes,
+                )
+              : data.activateVisualReference(
+                  protocol,
+                  revision: revision,
+                  sha256: sha256,
+                  sqliteBytes: sqliteBytes,
+                );
+        },
+      ).updateWithDetails();
+    },
+    prepare: data.initialize,
+    readCache: (stream) => _readProductionCache(data, stream),
+  );
+
+  static Future<CachedReferenceRevision> _readProductionCache(
+    ReferenceDataController data,
+    ReferenceUpdateStream stream,
+  ) => switch (stream) {
+    ReferenceUpdateStream.tu => data.cachedStationReference('TU'),
+    ReferenceUpdateStream.cu => data.cachedStationReference('CU'),
+    ReferenceUpdateStream.visuals => cachedDownloadedVisualRevision(),
+  };
+
+  final Future<ReferenceStreamResult> Function(ReferenceUpdateStream) _update;
   final Future<void> Function()? prepare;
-  Future<List<String>>? _pending;
+  final Future<CachedReferenceRevision> Function(ReferenceUpdateStream)? readCache;
+  Future<List<ReferenceUpdateEntry>>? _pending;
+  List<ReferenceUpdateEntry>? _automaticReport;
+  final Set<Object> _manualPresenters = {};
   bool _startupRequested = false;
   String? _current;
   String? get current => _current;
 
+  List<ReferenceUpdateEntry>? get pendingAutomaticReport =>
+      disposed || _manualPresenters.isNotEmpty ? null : _automaticReport;
+
+  void acknowledgeAutomaticReport(List<ReferenceUpdateEntry> report) {
+    if (!identical(_automaticReport, report)) return;
+    _automaticReport = null;
+    notifyListeners();
+  }
+
+  void beginManualPresentation(Object owner) {
+    if (!disposed && _manualPresenters.add(owner) && _automaticReport != null) {
+      notifyListeners();
+    }
+  }
+
+  void endManualPresentation(
+    Object owner, {
+    List<ReferenceUpdateEntry>? displayed,
+  }) {
+    if (!_manualPresenters.remove(owner)) return;
+    if (displayed != null && identical(_automaticReport, displayed)) {
+      _automaticReport = null;
+    }
+    if (_automaticReport != null && _manualPresenters.isEmpty) {
+      notifyListeners();
+    }
+  }
+
   Future<void> checkAtStartup() async {
     if (disposed || _startupRequested) return;
     _startupRequested = true;
-    await check();
+    _automaticRound = check();
+    await _automaticRound;
   }
 
-  Future<List<String>> check() {
+  Future<List<ReferenceUpdateEntry>>? _automaticRound;
+
+  Future<List<ReferenceUpdateEntry>> check() {
     if (disposed) return Future.value(const []);
-    return _pending ??= Future.microtask(_run).whenComplete(() {
-      _pending = null;
-      _current = null;
-      notifyListeners();
-    });
+    return _pending ??= Future.microtask(_run)
+        .then((report) {
+          if (identical(_automaticRound, _pending)) {
+            _automaticRound = null;
+            if (!disposed &&
+                report.any(
+                  (entry) => entry.status == ReferenceUpdateStatus.updated,
+                )) {
+              _automaticReport = report;
+            }
+          } else if (_automaticReport case final previous?) {
+            // A later manual install can supersede an automatic result that
+            // is still waiting for a safe time to display. Retain the other
+            // streams, but never announce a version no longer in use.
+            final changed = {
+              for (final entry in report)
+                if (entry.status == ReferenceUpdateStatus.updated) entry.stream,
+            };
+            if (previous.any((entry) => changed.contains(entry.stream))) {
+              final remaining = previous.where(
+                (entry) => !changed.contains(entry.stream),
+              );
+              _automaticReport =
+                  remaining.any(
+                    (entry) => entry.status == ReferenceUpdateStatus.updated,
+                  )
+                  ? List.unmodifiable(remaining)
+                  : null;
+            }
+          }
+          return report;
+        })
+        .whenComplete(() {
+          _automaticRound = null;
+          _pending = null;
+          _current = null;
+          notifyListeners();
+        });
   }
 
-  Future<List<String>> _run() async {
-    final results = <String>[];
+  Future<List<ReferenceUpdateEntry>> _run() async {
+    final results = <ReferenceUpdateEntry>[];
     if (disposed) return const [];
     await prepare?.call();
     for (final (stream, title) in const [
@@ -75,23 +181,66 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
       if (disposed) break;
       _current = title;
       notifyListeners();
+      Future<ReferenceUpdateEntry> failure(
+        String message, {
+        bool mentionRetained = true,
+      }) async {
+        bool? available;
+        try {
+          available = (await readCache?.call(stream))?.available;
+        } catch (_) {
+          // A bad cache record must not stop checks for other streams.
+          available = false;
+        }
+        return (
+          stream: stream,
+          title: title,
+          status: ReferenceUpdateStatus.failed,
+          message:
+              '$title：$message${available == false
+                  ? '，暂无可用资料'
+                  : mentionRetained
+                  ? '，保留现有资料'
+                  : ''}',
+          revision: null,
+          releaseNotes: null,
+          available: available,
+        );
+      }
+
       try {
         final result = await _update(stream);
-        results.add(
-          '$title：${result == VisualUpdateResult.updated ? '已更新' : '已是最新'}',
-        );
+        final updated = result.result == VisualUpdateResult.updated;
+        results.add((
+          stream: stream,
+          title: title,
+          status: updated
+              ? ReferenceUpdateStatus.updated
+              : ReferenceUpdateStatus.upToDate,
+          message: '$title：${updated ? '已更新' : '已是最新'}',
+          revision: result.revision,
+          releaseNotes: updated ? result.releaseNotes : null,
+          available: true,
+        ));
       } on VisualUpdateException catch (error) {
         final message = switch (error.failure) {
           VisualUpdateFailure.unconfigured => '此版本未配置更新公钥',
           VisualUpdateFailure.gateway => '更新服务暂不可用',
           VisualUpdateFailure.invalidManifest ||
           VisualUpdateFailure.rollback ||
-          VisualUpdateFailure.invalidDownload => '校验未通过，保留现有资料',
-          VisualUpdateFailure.activation => '未能启用，保留现有资料',
+          VisualUpdateFailure.invalidDownload => '校验未通过',
+          VisualUpdateFailure.activation => '未能启用',
         };
-        results.add('$title：$message');
+        results.add(
+          await failure(
+            message,
+            mentionRetained:
+                error.failure != VisualUpdateFailure.gateway &&
+                error.failure != VisualUpdateFailure.unconfigured,
+          ),
+        );
       } catch (_) {
-        results.add('$title：更新失败，保留现有资料');
+        results.add(await failure('更新失败'));
       }
     }
     return List.unmodifiable(results);

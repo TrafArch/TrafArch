@@ -33,9 +33,7 @@ class ReferenceUpdates {
     Map<String, Map<String, dynamic>> updates,
   ) async {
     final directory = await _directory();
-    final manifest = jsonDecode(
-      await builtin.loadString('assets/data/reference_manifest.json'),
-    ) as Map<String, dynamic>;
+    final manifest = await ReferencePackage.readManifest(builtin);
     final files = <String, Uint8List>{};
     for (final entry in updates.entries) {
       final spec = Map<String, dynamic>.from(entry.value);
@@ -48,14 +46,14 @@ class ReferenceUpdates {
       }
       files['assets/data/${spec['file']}'] = await file.readAsBytes();
     }
-    files['assets/data/reference_manifest.json'] = Uint8List.fromList(
+    files[ReferencePackage.manifestAsset] = Uint8List.fromList(
       utf8.encode(jsonEncode(manifest)),
     );
     return _OverlayBundle(builtin, files);
   }
 
-  /// False when a stored activation could not be verified. Its files may be
-  /// needed again even if the built-in packages let this launch continue.
+  /// False when a stored activation could not be verified. Keep its identity
+  /// and cache copies for repair without blocking other reference streams.
   Future<bool> restore() async {
     final directory = await _directory();
     var complete = true;
@@ -68,7 +66,7 @@ class ReferenceUpdates {
         package.close();
         active[protocol] = record.spec;
       } catch (_) {
-        // Corrupt or incompatible installed package: use built-in independently.
+        // Corrupt or incompatible installed package: keep other streams usable.
         complete = false;
       }
     }
@@ -156,12 +154,10 @@ class ReferenceUpdates {
       throw const FormatException('Reference download size mismatch');
     }
     // Validate before persisting any candidate bytes using the same package path.
-    final manifest = jsonDecode(
-      await builtin.loadString('assets/data/reference_manifest.json'),
-    ) as Map<String, dynamic>;
+    final manifest = await ReferencePackage.readManifest(builtin);
     (manifest['packages'] as Map)[protocol] = spec;
     final overlay = _OverlayBundle(builtin, {
-      'assets/data/reference_manifest.json': Uint8List.fromList(
+      ReferencePackage.manifestAsset: Uint8List.fromList(
         utf8.encode(jsonEncode(manifest)),
       ),
       'assets/data/${spec['file']}': bytes,
@@ -192,12 +188,13 @@ class ReferenceUpdates {
   Future<void> activateProtected(
     String protocol,
     Map<String, dynamic> spec,
-    int revision,
-  ) {
+    int revision, {
+    bool repair = false,
+  }) {
     if (revision <= 0) {
       throw const FormatException('Invalid reference revision');
     }
-    return _activate(protocol, spec, revision: revision);
+    return _activate(protocol, spec, revision: revision, repair: repair);
   }
 
   /// Read the persisted high-water mark even when its package is corrupt and
@@ -206,18 +203,32 @@ class ReferenceUpdates {
     String protocol,
     String? loadedHash,
   ) async {
+    final state = await cachedStationState(protocol, loadedHash);
+    return (
+      revision: state.revision,
+      sha256: state.available ? state.sha256 : null,
+    );
+  }
+
+  /// Returns the recorded protected digest even if the payload cannot load.
+  /// A repair must match the existing accepted identity exactly.
+  Future<({int revision, String? sha256, bool available})> cachedStationState(
+    String protocol,
+    String? loadedHash,
+  ) async {
     checkProtocol(protocol);
     final directory = await _directory();
     final record = await _readRecord(directory, protocol);
     final revision = record?.revision ?? 0;
+    if (revision == 0) {
+      return (revision: 0, sha256: loadedHash, available: loadedHash != null);
+    }
+    final expected = record!.spec['sha256'] as String;
     return (
       revision: revision,
-      sha256:
-          revision == 0 ||
-              active[protocol]?['sha256'] == record!.spec['sha256'] &&
-                  record.spec['sha256'] == loadedHash
-          ? loadedHash
-          : null,
+      sha256: expected,
+      available:
+          loadedHash == expected && active[protocol]?['sha256'] == expected,
     );
   }
 
@@ -253,6 +264,7 @@ class ReferenceUpdates {
     Map<String, dynamic> spec, {
     int revision = 0,
     String? url,
+    bool repair = false,
   }) async {
     checkProtocol(protocol);
     final directory = await _directory();
@@ -266,8 +278,12 @@ class ReferenceUpdates {
       try {
         await lock.lock(FileLock.blockingExclusive);
         final current = await _readRecord(directory, protocol);
-        if ((revision == 0 && (current?.revision ?? 0) > 0) ||
-            (revision > 0 && revision <= (current?.revision ?? 0))) {
+        final previousRevision = current?.revision ?? 0;
+        if ((revision == 0 && previousRevision > 0) ||
+            (revision > 0 && revision < previousRevision) ||
+            (revision > 0 &&
+                revision == previousRevision &&
+                (!repair || current?.spec['sha256'] != spec['sha256']))) {
           throw const FormatException(
             'Protected reference revision is not newer',
           );

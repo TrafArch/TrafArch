@@ -123,7 +123,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(find.text('未能更新 Firebase 分析，请重试。'), findsOneWidget);
-    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     failEnabling = false;
     await tester.tap(tile);
     await tester.pumpAndSettle();

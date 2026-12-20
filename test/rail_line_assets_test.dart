@@ -7,8 +7,41 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 
+import 'support/rail_visual_fixture.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'Flutter asset manifest excludes streamed reference resources',
+    () async {
+      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+      final assets = manifest.listAssets();
+      expect(assets, isNot(contains('assets/data/reference_manifest.json')));
+      expect(
+        assets,
+        isNot(contains('assets/data/TrafArch_Database_TU.sqlite')),
+      );
+      expect(
+        assets,
+        isNot(contains('assets/data/TrafArch_Database_CU.sqlite')),
+      );
+      expect(assets, isNot(contains('assets/data/TrafArch_Bus_TU.sqlite')));
+      expect(assets, isNot(contains('dev/gallery/metro_logo_seed.json')));
+      expect(
+        assets.where(
+          (path) =>
+              path.startsWith('assets/Line_Icon/') ||
+              path.startsWith('assets/metro/') ||
+              path == 'third_party/railmapgen_palette/tu_colors.json',
+        ),
+        isEmpty,
+      );
+      expect(assets, contains('assets/icon/app_icon.png'));
+      expect(assets, contains('assets/suica/manifest.json'));
+      expect(assets, contains('third_party/railmapgen_palette/GPL-3.0.txt'));
+    },
+  );
 
   test(
     'rail SVG artwork uses the intended visible line badge heights',
@@ -79,9 +112,7 @@ void main() {
       '6510',
       '6900',
     });
-    final assetManifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-    final bundled = assetManifest.listAssets().toSet();
-    final catalog = await GalleryRailLineCatalog.load(rootBundle);
+    final catalog = await loadRailVisualFixture();
 
     final registered = <String>{};
     for (final city in manifest.entries) {
@@ -94,7 +125,6 @@ void main() {
         final path = 'assets/Line_Icon/${city.key}/$file';
         final darkPath = catalog.icon(city.key, entry.key)?.darkPath;
         for (final asset in [path, ?darkPath]) {
-          expect(bundled, contains(asset));
           expect(File(asset).existsSync(), isTrue, reason: asset);
           final source = File(asset).readAsStringSync();
           expect(source, isNot(contains('<style')), reason: asset);
@@ -188,7 +218,7 @@ void main() {
   });
 
   test('rail artwork follows the source line names and city codes', () async {
-    final catalog = await GalleryRailLineCatalog.load(rootBundle);
+    final catalog = await loadRailVisualFixture();
     const examples = [
       ('3010', 'TU', '3号线', '3010/3010_Line_07', true),
       ('3010', 'TU', 'S2/宁马线', '3010/3010_Line_10', true),
@@ -239,7 +269,7 @@ void main() {
   });
 
   test('Guangdong intercity line names resolve to the supplied SVGs', () async {
-    final catalog = await GalleryRailLineCatalog.load(rootBundle);
+    final catalog = await loadRailVisualFixture();
     const files = {
       '广清城际': '70',
       '广州东环城际': '71_75_76',
@@ -264,7 +294,7 @@ void main() {
   });
 
   test('Shenzhen line names resolve to the supplied SVGs', () async {
-    final catalog = await GalleryRailLineCatalog.load(rootBundle);
+    final catalog = await loadRailVisualFixture();
     const code = '5840';
     expect(catalog.tuCode('5180', '深圳市', 'CU'), code);
     for (final (number, suffix) in [
@@ -376,7 +406,7 @@ void main() {
 
 Future<double> _paintedHeight(String path) async {
   final info = await vg.loadPicture(
-    SvgAssetLoader('assets/Line_Icon/$path'),
+    SvgBytesLoader(File('assets/Line_Icon/$path').readAsBytesSync()),
     null,
   );
   const samplesPerDp = 8.0;

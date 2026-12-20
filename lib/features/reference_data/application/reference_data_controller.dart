@@ -26,7 +26,7 @@ class ReferenceDataController extends OwnedNotifier {
       try {
         restored = await _updates.restore();
       } catch (_) {
-        // Storage unavailable: built-in assets remain usable.
+        // Storage unavailable: card acquisition and raw results remain usable.
       }
       var loaded = await KnowledgeBase.load(
         _updates.active.isEmpty
@@ -90,23 +90,37 @@ class ReferenceDataController extends OwnedNotifier {
     return _updates.protectedState(protocol, _kb?.packageHashes[protocol]);
   }
 
+  Future<({int revision, String? sha256, bool available})>
+  cachedStationReference(String protocol) async {
+    ReferenceUpdates.checkProtocol(protocol);
+    await initialize();
+    return _updates.cachedStationState(protocol, _kb?.packageHashes[protocol]);
+  }
+
   Future<void> activateVisualReference(
     String protocol, {
     required int revision,
     required String sha256,
     required Uint8List sqliteBytes,
   }) => _install(protocol, () async {
-    final current = await _updates.protectedState(
-      protocol,
-      _kb?.packageHashes[protocol],
-    );
-    if (revision <= current.revision) {
+    final current = await cachedStationReference(protocol);
+    final repair =
+        revision > 0 &&
+        revision == current.revision &&
+        !current.available &&
+        sha256 == current.sha256;
+    if (revision <= current.revision && !repair) {
       throw const FormatException('Protected reference revision is not newer');
     }
     final staged = await _updates.stageProtected(protocol, sha256, sqliteBytes);
     return (
       overlay: staged.bundle,
-      commit: () => _updates.activateProtected(protocol, staged.spec, revision),
+      commit: () => _updates.activateProtected(
+        protocol,
+        staged.spec,
+        revision,
+        repair: repair,
+      ),
     );
   });
 
@@ -127,7 +141,7 @@ class ReferenceDataController extends OwnedNotifier {
       final staged = await stage();
       if (disposed) throw StateError('Reference controller disposed');
       candidate = await KnowledgeBase.load(staged.overlay);
-      if (candidate.loadIssues.containsKey(protocol) ||
+      if (!candidate.packageHashes.containsKey(protocol) ||
           (_kb?.packageHashes.keys.any(candidate.loadIssues.containsKey) ??
               false)) {
         throw FormatException(
@@ -196,7 +210,7 @@ class ReferenceDataController extends OwnedNotifier {
     int? lineValue,
   }) {
     final kb = _kb;
-    if (kb == null || kb.loadIssues.containsKey('TU')) {
+    if (kb == null || !kb.packageHashes.containsKey('TU')) {
       return StationMatch.unavailable;
     }
     if (rawCode == null || rawCode.isEmpty) {
@@ -232,7 +246,7 @@ class ReferenceDataController extends OwnedNotifier {
     int? appType,
   }) {
     final kb = _kb;
-    if (kb == null || kb.loadIssues.containsKey('TU')) {
+    if (kb == null || !kb.packageHashes.containsKey('TU')) {
       return StationMatch.unavailable;
     }
     if (field == null || field.isEmpty) {

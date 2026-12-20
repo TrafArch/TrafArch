@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -14,14 +13,18 @@ import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/rail_visual_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const beijingLineOne = 'assets/Line_Icon/1000/1000_Line_01.svg';
   late GalleryRailLineCatalog railLineCatalog;
   setUpAll(() async {
-    railLineCatalog = await GalleryRailLineCatalog.load(rootBundle);
-    await const SvgAssetLoader(beijingLineOne).loadBytes(null);
+    railLineCatalog = await loadRailVisualFixture();
+    await SvgAssetLoader(
+      beijingLineOne,
+      assetBundle: railLineCatalog.fixtureBundle,
+    ).loadBytes(null);
   });
 
   GalleryRecord fixture() =>
@@ -142,7 +145,12 @@ void main() {
     tester,
   ) async {
     const asset = 'assets/Line_Icon/3930/3930_Line_21.svg';
-    await tester.runAsync(() => const SvgAssetLoader(asset).loadBytes(null));
+    await tester.runAsync(
+      () => SvgAssetLoader(
+        asset,
+        assetBundle: railLineCatalog.fixtureBundle,
+      ).loadBytes(null),
+    );
     await openCity(
       tester,
       city(name: '厦门', code: '3930', lines: [line('BRT', stations: 1)]),

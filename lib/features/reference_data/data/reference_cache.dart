@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -64,17 +65,25 @@ abstract final class ReferenceCache {
   }) async {
     final keep = <String>{
       for (final protocol in ['TU', 'CU'])
-        '${protocol.toLowerCase()}-${currentHashes[protocol]!}.sqlite',
+        if (currentHashes[protocol] case final hash?)
+          '${protocol.toLowerCase()}-$hash.sqlite',
     };
     if (bundledFallback != null) {
-      final manifest = jsonDecode(
-        await bundledFallback.loadString('assets/data/reference_manifest.json'),
-      ) as Map;
-      for (final protocol in ['TU', 'CU']) {
-        final hash = manifest['packages'][protocol]['sha256'];
-        final name = '${protocol.toLowerCase()}-$hash.sqlite';
-        if (!_packageName.hasMatch(name)) return;
-        keep.add(name);
+      try {
+        final manifest = jsonDecode(
+          await bundledFallback.loadString(
+            'assets/data/reference_manifest.json',
+          ),
+        ) as Map;
+        for (final protocol in ['TU', 'CU']) {
+          final hash = manifest['packages'][protocol]?['sha256'];
+          if (hash == null) continue;
+          final name = '${protocol.toLowerCase()}-$hash.sqlite';
+          if (!_packageName.hasMatch(name)) return;
+          keep.add(name);
+        }
+      } on FlutterError {
+        // Online-only installations have no bundled station manifest.
       }
     }
     final root = await getApplicationSupportDirectory();
@@ -86,7 +95,7 @@ abstract final class ReferenceCache {
     await _pruneDirectory(
       Directory('${root.path}/$suicaDirectory'),
       _suicaName,
-      {'${currentHashes['SUICA']!}.db'},
+      {if (currentHashes['SUICA'] case final hash?) '$hash.db'},
     );
   }
 
