@@ -673,21 +673,37 @@ bool _busExitSupportsFare(
 /// A field document has no hidden epoch or capture offset. Compare instants
 /// or two civil clocks; importing on a different phone must give the same fare.
 bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
-  if (exitText is! String) return false;
-  final exit = DateTime.tryParse(exitText);
+  final exit = _fareClock(exitText);
   if (exit == null) return false;
   if (entryText == null) return true;
-  if (entryText is! String) return false;
-  final entry = DateTime.tryParse(entryText);
-  if (entry == null || entry.isUtc != exit.isUtc) return false;
-  if (entry.isUtc) return !exit.isBefore(entry);
-  // Parse both original wall clocks on the same neutral timeline, including
-  // civil times that would be skipped by daylight saving on the import device.
-  DateTime? wall(String text) =>
-      DateTime.tryParse('${text}Z') ?? DateTime.tryParse('${text}T00:00:00Z');
-  final start = wall(entryText);
-  final end = wall(exitText);
-  return start != null && end != null && !end.isBefore(start);
+  final entry = _fareClock(entryText);
+  return entry != null &&
+      entry.zoned == exit.zoned &&
+      !exit.time.isBefore(entry.time);
+}
+
+// Field files can have a date alone or a clock at minute/second precision.
+// DateTime.tryParse accepts overflow in every component, including offsets.
+final _fareIso = RegExp(
+  r'^(\d{4})-?(\d\d)-?(\d\d)'
+  r'(?:[ T]([01]\d|2[0-3])(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
+  r'(?: ?([zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
+);
+
+({DateTime time, bool zoned})? _fareClock(Object? text) {
+  if (text is! String) return null;
+  final match = _fareIso.firstMatch(text);
+  if (match == null) return null;
+  final month = int.parse(match[2]!);
+  final day = int.parse(match[3]!);
+  final date = DateTime.utc(int.parse(match[1]!), month, day);
+  if (date.month != month || date.day != day) return null;
+  if (match[4] == null) return (time: date, zoned: false);
+  // Compare wall clocks on a neutral timeline, even in the import device's
+  // daylight-saving gap. Never compare one to an absolute instant.
+  final zoned = match[5] != null;
+  final time = DateTime.tryParse(zoned ? text : '${text}Z');
+  return time == null ? null : (time: time, zoned: zoned);
 }
 
 // Retain the original civil display and its unverified basis.

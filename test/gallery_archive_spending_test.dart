@@ -474,6 +474,42 @@ void main() {
     expect(stats.daily[DateTime.utc(2026, 10, 1)], 600);
   });
 
+  test('进出站字段的无效日历、时分秒或偏移不能作为已完成扣款的证据', () {
+    for (final type in ['公交上下车', '轨道进出站']) {
+      final rows = [
+        for (final (entry, exit) in [
+          (null, '2026-02-30T08:00:00'),
+          ('2026-02-29', '2026-03-02'),
+          ('2026-05-01T08:00', '2026-05-01T25:00'),
+          ('2026-05-01T08:00:00Z', '2026-05-01T09:60:00Z'),
+          (null, '2026-05-01T10:00:60+08:00'),
+          (null, '2026-05-01T10:00:00+08:75'),
+          (null, '2026-05-01T10:00:00+14:30'),
+          ('2024-02-29', '2024-02-29'),
+          ('2026-04-30 23:59', '2026-05-01 00:01'),
+          ('2026-10-25T02:50:00+02:00', '2026-10-25T02:10:00+01:00'),
+        ])
+          {
+            'source': 'TU 0x1A',
+            'record_type': type,
+            'entry_time': entry,
+            'exit_time': exit,
+            'amount': '-2.50',
+            'currency': 'CNY',
+          },
+      ];
+      final summary = projectGalleryArchiveSpending(_fieldHistory(rows));
+      expect(summary.total, 750);
+      expect(summary.rideCount, 3);
+      expect(summary.undatedCount, 0);
+      expect(summary.daily, {
+        DateTime.utc(2024, 2, 29): 250,
+        DateTime.utc(2026, 5, 1): 250,
+        DateTime.utc(2026, 10, 25): 250,
+      });
+    }
+  });
+
   test('字段扣款保留重复行、原币精度和日期，排除进站、充值、次卡及独立过程记录', () {
     const sale = {
       'source': 'TU 0x18',

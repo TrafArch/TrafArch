@@ -61,6 +61,8 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 
 合成示例见 [trafarch-records.example.json](examples/trafarch-records.example.json)，不含真实用户卡号或行程。
 
+已选择 `exit_time` 的交通联合进出站或上下车记录，需要有效的离开时间才能据此计费。进入和离开时间同时存在时，二者都须符合日历和时钟范围。带时区的时间按实际时刻比较，未指定时区的时间按原钟面比较。二者混用、离开早于进入或时间越界时保留原记录，消费统计不采信该笔票价。
+
 ## 完整备份：trafarch.archive v1
 
 外层为 `format, version, exportedAt, cards`。cards 每项是 `trafarch.card` v1：
