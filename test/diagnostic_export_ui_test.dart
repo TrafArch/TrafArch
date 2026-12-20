@@ -152,6 +152,35 @@ void main() {
     expect(sessions.single['sessionId'], 'current');
   });
 
+  testWidgets('清理第二条日志失败后仅保留并导出尚未删除的所选会话', (tester) async {
+    final store = _PartialDelete();
+    final logger = AppLogger(store: store)..enabled = true;
+    logger.startSession('first').end(DiagnosticOutcome.success);
+    logger.startSession('second').end(DiagnosticOutcome.success);
+    await logger.flush();
+    final exporter = _Exporter();
+    await _showManagerButton(tester, logger, exporter: exporter);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选记录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '清理所选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '清理'));
+    await tester.pumpAndSettle();
+    expect(store.sessions, hasLength(1));
+    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(find.textContaining('部分日志'), findsOneWidget);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isTrue,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '导出'));
+    await tester.pumpAndSettle();
+    final sessions = jsonDecode(exporter.content!)['sessions'] as List;
+    expect(sessions.single['sessionId'], store.sessions.keys.single);
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -229,6 +258,16 @@ Future<void> _showManagerButton(
       ),
     ),
   );
+}
+
+class _PartialDelete extends MemoryLogStore {
+  int calls = 0;
+
+  @override
+  Future<void> delete(String id) async {
+    if (++calls == 2) throw StateError('temporary error');
+    await super.delete(id);
+  }
 }
 
 class _DelayedEntries extends MemoryLogStore {

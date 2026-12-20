@@ -269,6 +269,9 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
           await _store.delete(id);
         }
         _incomplete.remove(id);
+        // A later file may fail. Publish each completed deletion so open
+        // managers never keep a removed file in an export selection.
+        if (!_pruned.isClosed) _pruned.add(id);
       }
     });
   }

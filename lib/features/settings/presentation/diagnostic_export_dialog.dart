@@ -172,8 +172,9 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       busy = true;
       error = null;
     });
+    final requested = Set.of(selected);
     try {
-      await widget.app.diagnostics.deleteSessions(Set.of(selected));
+      await widget.app.diagnostics.deleteSessions(requested);
       final remaining = await widget.app.diagnostics.sessions();
       if (!mounted) return;
       setState(() {
@@ -185,7 +186,9 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       if (mounted) {
         setState(() {
           busy = false;
-          error = '日志清理失败，请稍后重试。';
+          error = selected.isNotEmpty && !selected.containsAll(requested)
+              ? '已清理部分日志，未清理的记录仍保留选中，可重试。'
+              : '日志清理失败，请稍后重试。';
         });
       }
     }
