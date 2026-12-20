@@ -210,6 +210,46 @@ void main() {
     },
   );
 
+  for (final missing in [true, false]) {
+    test('本次运行内下载原件丢失或同长度损坏时可以同版本修复 missing=$missing', () async {
+      final controller = ReferenceDataController(rootBundle);
+      addTearDown(controller.dispose);
+      await install(controller, 'TU', 9, tu);
+      final payload = installed('${digest(tu)}.sqlite');
+      final record = await installed('TU.json').readAsString();
+      expect((await controller.cachedStationReference('TU')).available, isTrue);
+      if (missing) {
+        await payload.delete();
+      } else {
+        final changed = Uint8List.fromList(tu);
+        changed[changed.length - 1] ^= 1;
+        await payload.writeAsBytes(changed, flush: true);
+      }
+      expect(await controller.cachedStationReference('TU'), (
+        revision: 9,
+        sha256: digest(tu),
+        available: false,
+      ));
+      expect(controller.knowledge!.packageHashes['TU'], digest(tu));
+      await expectLater(
+        install(controller, 'TU', 8, tu),
+        throwsFormatException,
+      );
+      await expectLater(
+        install(controller, 'TU', 9, cu),
+        throwsFormatException,
+      );
+      expect(await installed('TU.json').readAsString(), record);
+      await install(controller, 'TU', 9, tu);
+      expect(digest(await payload.readAsBytes()), digest(tu));
+      expect((await controller.cachedStationReference('TU')).available, isTrue);
+      await expectLater(
+        install(controller, 'TU', 9, tu),
+        throwsFormatException,
+      );
+    });
+  }
+
   test('corrupt active bytes retain the revision high-water mark', () async {
     final first = ReferenceDataController(rootBundle);
     addTearDown(first.dispose);

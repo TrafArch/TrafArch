@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ class ReferenceUpdates {
   ReferenceUpdates(this.builtin);
   final AssetBundle builtin;
   final Map<String, Map<String, dynamic>> active = {};
+  final _verifiedFiles = <String, (String, int, DateTime, DateTime)>{};
   static final _commits = <String, Future<void>>{};
 
   static void checkProtocol(String protocol) {
@@ -61,10 +63,18 @@ class ReferenceUpdates {
       try {
         final record = await _readRecord(directory, protocol);
         if (record == null) continue;
+        final digest = record.spec['sha256'] as String;
+        final stat = await File('${directory.path}/$digest.sqlite').stat();
         final bundle = await bundleFor({protocol: record.spec});
         final package = await ReferencePackage.open(protocol, bundle: bundle);
         package.close();
         active[protocol] = record.spec;
+        _verifiedFiles[protocol] = (
+          digest,
+          stat.size,
+          stat.modified,
+          stat.changed,
+        );
       } catch (_) {
         // Corrupt or incompatible installed package: keep other streams usable.
         complete = false;
@@ -228,8 +238,48 @@ class ReferenceUpdates {
       revision: revision,
       sha256: expected,
       available:
-          loadedHash == expected && active[protocol]?['sha256'] == expected,
+          loadedHash == expected &&
+          active[protocol]?['sha256'] == expected &&
+          await _payloadAvailable(
+            directory,
+            protocol,
+            expected,
+            record.spec['bytes'],
+          ),
     );
+  }
+
+  // An open SQLite handle can still work after the downloaded copy has gone
+  // missing. Reuse the restore check while the file is unchanged. If it has
+  // changed, check its contents off the UI isolate before reporting it current.
+  Future<bool> _payloadAvailable(
+    Directory directory,
+    String protocol,
+    String digest,
+    Object? length,
+  ) async {
+    final path = '${directory.path}/$digest.sqlite';
+    try {
+      final stat = await FileStat.stat(path);
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size != length ||
+          stat.size > ReferenceUpdate.maxPackageBytes) {
+        _verifiedFiles.remove(protocol);
+        return false;
+      }
+      final stamp = (digest, stat.size, stat.modified, stat.changed);
+      if (_verifiedFiles[protocol] == stamp) return true;
+      final actual = await Isolate.run(
+        () async =>
+            (await crypto.sha256.bind(File(path).openRead()).first).toString(),
+      );
+      if (actual != digest) return false;
+      _verifiedFiles[protocol] = stamp;
+      return true;
+    } on FileSystemException {
+      _verifiedFiles.remove(protocol);
+      return false;
+    }
   }
 
   static final _digest = RegExp(r'^[0-9a-f]{64}$');
