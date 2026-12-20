@@ -102,14 +102,28 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       _receipt(_analyticsAvailable && enabled),
     );
     if (!_analyticsAvailable) return;
+    // The local consent record has committed. Keep the switch in sync with
+    // that record even if the optional SDK or the compensating write fails.
+    _analyticsEnabled = enabled;
     try {
       await FirebaseCollection.setEnabled(enabled);
     } catch (_) {
       if (enabled) {
-        await _store.write(SettingsKeys.legalConsent, _withoutAnalytics);
-        await FirebaseCollection.setEnabled(false);
+        try {
+          await _store.write(SettingsKeys.legalConsent, _withoutAnalytics);
+          _analyticsEnabled = false;
+          _analyticsError = '未能更新 Firebase 分析，请重试。';
+        } catch (_) {
+          _analyticsError = '分析开启失败，未能保存关闭选择。请重新关闭。';
+        }
       }
-      rethrow;
+      try {
+        await FirebaseCollection.setEnabled(false);
+      } catch (_) {
+        _analyticsError = _analyticsEnabled
+            ? '未能确认分析状态，也未能保存关闭选择。请重新关闭。'
+            : '已保存关闭选择，但未能确认 Firebase 分析已停止。请重启后重试。';
+      }
     }
   }
 
@@ -121,7 +135,6 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     });
     try {
       await _saveConsent(enabled);
-      if (mounted) setState(() => _analyticsEnabled = enabled);
     } catch (_) {
       if (mounted) setState(() => _analyticsError = '未能更新 Firebase 分析，请重试。');
     } finally {
