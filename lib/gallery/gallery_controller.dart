@@ -13,7 +13,6 @@ abstract interface class GalleryLiveAdapter {
   Future<void> cancel();
   Future<void> save(String name);
   Future<void> rename(String name);
-  Future<void> setReadAnytime(bool value);
   Future<void> setAutoSaveEnabled(bool value);
   Future<void> setIncludeOverdraft(bool value);
   Future<void> setIncludeOctopusOverdraft(bool value);
@@ -156,6 +155,8 @@ class GalleryFaceCropSession {
 
 /// UI-only session. No repositories, platform channels, IO or real card models.
 class GalleryController extends ChangeNotifier {
+  @Deprecated('随时读取已在正式版移除，仅用于旧测试兼容。')
+  bool readAnytime = false;
   GalleryController(this.data) {
     qr = GalleryQrController(data)..addListener(_qrChanged);
     _reset();
@@ -183,7 +184,6 @@ class GalleryController extends ChangeNotifier {
   GalleryOverlay? overlay;
   GalleryReadState readState = GalleryReadState.unread;
   bool hasRead = false;
-  bool readAnytime = false;
   bool autoSaveEnabled = false;
   bool includeOverdraft = false;
   bool includeOctopusOverdraft = false;
@@ -417,7 +417,6 @@ class GalleryController extends ChangeNotifier {
     _history.clear();
     overlay = null;
     readState = GalleryReadState.unread;
-    readAnytime = false;
     autoSaveEnabled = false;
     hasRead = includeOverdraft = logsEnabled = docked = false;
     includeOctopusOverdraft = false;
@@ -697,14 +696,6 @@ class GalleryController extends ChangeNotifier {
     return true;
   }
 
-  void setReadAnytime(bool value) {
-    if (live != null) {
-      unawaited(live!.setReadAnytime(value));
-      return;
-    }
-    update(() => readAnytime = value, '修改随时读取');
-  }
-
   void setAutoSaveEnabled(bool value) {
     if (live != null) {
       unawaited(live!.setAutoSaveEnabled(value));
@@ -712,6 +703,9 @@ class GalleryController extends ChangeNotifier {
     }
     update(() => autoSaveEnabled = value, '修改自动保存');
   }
+
+  @Deprecated('随时读取已在正式版移除。')
+  void setReadAnytime(bool value) {}
 
   void setIncludeOverdraft(bool value) {
     if (live != null) {

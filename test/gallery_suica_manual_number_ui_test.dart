@@ -246,6 +246,7 @@ Future<AppDependencies> _mount(
 ) async {
   final nfc = _SuicaReader();
   final app = AppDependencies(
+    readAnytimeAvailable: true,
     database: database,
     bundle: MissingTestAssets(),
     settingsStore: MemorySettingsStore({

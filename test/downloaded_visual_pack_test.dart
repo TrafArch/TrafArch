@@ -11,6 +11,7 @@ import 'package:transit_card_analyzer/features/reference_data/application/refere
 import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/platform/attestation/reference_gateway_client.dart';
+import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
 import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 
 void main() {
@@ -57,6 +58,10 @@ void main() {
         .readAsBytes();
     final cu = await File('assets/data/TrafArch_Database_CU.sqlite')
         .readAsBytes();
+    final bus = await File('assets/data/TrafArch_Bus_TU.sqlite').readAsBytes();
+    final busStore = DownloadedBusTuStore(
+      () async => Directory.fromUri(work.uri.resolve('bus-cache/')),
+    );
     final candidate = await File('${work.path}/tu-fixture.sqlite')
         .writeAsBytes(tu);
     final fixture = sqlite3.open(candidate.path);
@@ -84,80 +89,98 @@ void main() {
     var visualRevision = 12;
     var visualBytes = sqlite;
     var activeStore = store;
-    ReferenceUpdateCoordinator startup() => ReferenceUpdateCoordinator((
-      stream,
-    ) async {
-      calls.add(stream);
-      final station = stations[stream];
-      final protocol = stream == ReferenceUpdateStream.tu ? 'TU' : 'CU';
-      final bytes = station?.bytes ?? visualBytes;
-      final compressed = Uint8List.fromList(gzip.encode(bytes));
-      final digest = _hash(bytes);
-      final gzipDigest = _hash(compressed);
-      final payload = utf8.encode(
-        jsonEncode({
-          'kind': 'trafarch.${stream.name}',
-          'version': 1,
-          'schemaVersion': 1,
-          'sequence': station?.revision ?? visualRevision,
-          'publishedAt': '2026-12-20T00:00:00.000Z',
-          'contentVersion': digest,
-          'sqlite': {'sha256': digest, 'bytes': bytes.length},
-          'gzip': {
-            'sha256': gzipDigest,
-            'bytes': compressed.length,
-            'path': '/reference/v1/${stream.name}/blobs/$gzipDigest.sqlite.gz',
-          },
-        }),
-      );
-      final signature = await Ed25519().sign(payload, keyPair: key);
-      return VisualUpdateService(
-        gateway: _FixtureGateway(
-          stream,
-          {
-            'algorithm': 'Ed25519',
-            'keyId': _hash(spki),
-            'payload': _unpadded(payload),
-            'signature': _unpadded(signature.bytes),
-          },
-          (requested) {
-            expect(requested, gzipDigest);
-            blobs.add(stream);
-            if (badDownload.contains(stream)) return Uint8List(1);
-            return compressed;
-          },
-        ),
-        trustedSpkiBase64: [base64Encode(spki)],
-        readActiveRevision: station == null
-            ? activeStore.identity
-            : () => references.activeVisualReference(protocol),
-        activate: station == null
-            ? activeStore.install
-            : ({
-                required revision,
-                required sha256,
-                required sqliteBytes,
-              }) async {
-                await references.activateVisualReference(
-                  protocol,
-                  revision: revision,
-                  sha256: sha256,
-                  sqliteBytes: sqliteBytes,
-                );
-                stationInstalls.add(stream);
+    ReferenceUpdateCoordinator startup() =>
+        ReferenceUpdateCoordinator((stream) async {
+          calls.add(stream);
+          final station = stations[stream];
+          final protocol = stream == ReferenceUpdateStream.tu ? 'TU' : 'CU';
+          final isBus = stream == ReferenceUpdateStream.busTu;
+          final slug = isBus ? 'bus-tu' : stream.name;
+          final bytes = isBus ? bus : station?.bytes ?? visualBytes;
+          final compressed = Uint8List.fromList(gzip.encode(bytes));
+          final digest = _hash(bytes);
+          final gzipDigest = _hash(compressed);
+          final payload = utf8.encode(
+            jsonEncode({
+              'kind': 'trafarch.$slug',
+              'version': 1,
+              'schemaVersion': 1,
+              'sequence': isBus ? 1 : station?.revision ?? visualRevision,
+              'publishedAt': '2026-12-20T00:00:00.000Z',
+              'contentVersion': digest,
+              'sqlite': {'sha256': digest, 'bytes': bytes.length},
+              'gzip': {
+                'sha256': gzipDigest,
+                'bytes': compressed.length,
+                'path': '/reference/v1/$slug/blobs/$gzipDigest.sqlite.gz',
               },
-      ).update();
-    });
+            }),
+          );
+          final signature = await Ed25519().sign(payload, keyPair: key);
+          return VisualUpdateService(
+            gateway: _FixtureGateway(
+              stream,
+              {
+                'algorithm': 'Ed25519',
+                'keyId': _hash(spki),
+                'payload': _unpadded(payload),
+                'signature': _unpadded(signature.bytes),
+              },
+              (requested) {
+                expect(requested, gzipDigest);
+                blobs.add(stream);
+                if (badDownload.contains(stream)) return Uint8List(1);
+                return compressed;
+              },
+            ),
+            trustedSpkiBase64: [base64Encode(spki)],
+            readCachedRevision: isBus ? busStore.cachedRevision : null,
+            readActiveRevision: isBus
+                ? busStore.identity
+                : station == null
+                ? activeStore.identity
+                : () => references.activeVisualReference(protocol),
+            activate: isBus
+                ? busStore.install
+                : station == null
+                ? activeStore.install
+                : ({
+                    required revision,
+                    required sha256,
+                    required sqliteBytes,
+                  }) async {
+                    await references.activateVisualReference(
+                      protocol,
+                      revision: revision,
+                      sha256: sha256,
+                      sqliteBytes: sqliteBytes,
+                    );
+                    stationInstalls.add(stream);
+                  },
+          ).update();
+        });
     const order = [
       ReferenceUpdateStream.tu,
       ReferenceUpdateStream.cu,
       ReferenceUpdateStream.visuals,
+      ReferenceUpdateStream.busTu,
     ];
     final first = startup();
     await first.checkAtStartup();
     first.dispose();
     expect(calls, order);
-    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(blobs, [ReferenceUpdateStream.visuals, ReferenceUpdateStream.busTu]);
+    expect(await busStore.identity(), (revision: 1, sha256: _hash(bus)));
+    final busReader = (await busStore.open())!;
+    try {
+      expect(busReader.select('SELECT * FROM regions'), hasLength(17));
+      expect(
+        () => busReader.execute('DELETE FROM regions'),
+        throwsA(isA<SqliteException>()),
+      );
+    } finally {
+      busReader.close();
+    }
 
     activeStore = DownloadedVisualPackStore(() async => cache);
     expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
@@ -178,7 +201,7 @@ void main() {
     await second.checkAtStartup();
     second.dispose();
     expect(calls, [...order, ...order]);
-    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(blobs, [ReferenceUpdateStream.visuals, ReferenceUpdateStream.busTu]);
     expect(stationInstalls, isEmpty);
 
     // Old station data can be used with the new visual data. A later round
@@ -200,6 +223,7 @@ void main() {
       'TU：已更新',
       'CU：校验未通过，保留现有资料',
       '视觉库：校验未通过，保留现有资料',
+      '公交库：已是最新',
     ]);
     mixed.dispose();
     expect(await references.activeVisualReference('TU'), (
@@ -220,7 +244,7 @@ void main() {
     visualRevision = 11;
     blobs.clear();
     final restore = startup();
-    expect((await restore.check()).last.message, '视觉库：校验未通过，保留现有资料');
+    expect((await restore.check())[2].message, '视觉库：校验未通过，保留现有资料');
     expect(blobs, isEmpty);
     expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
     visualRevision = 14;
@@ -228,6 +252,7 @@ void main() {
       'TU：已是最新',
       'CU：已是最新',
       '视觉库：已更新',
+      '公交库：已是最新',
     ]);
     restore.dispose();
     expect(blobs, [ReferenceUpdateStream.visuals]);
@@ -257,33 +282,36 @@ void main() {
     ));
   });
 
-  test('reopens persisted revision with only downloaded icons and colors', () async {
-    expect(await store.load(), isNull);
-    final bytes = _pack(work);
-    await install(12, bytes);
-    expect(store.changes.value, 12);
-    final restarted = DownloadedVisualPackStore(() async => cache);
-    expect(await restarted.identity(), (revision: 12, sha256: _hash(bytes)));
-    final pack = (await restarted.load())!;
-    expect(pack.revision, 12);
-    expect(utf8.decode(pack.systemSvg('下载城市')!), contains('<svg'));
-    expect(pack.systemSvg('unknown'), isNull);
-    expect(pack.paletteOverride('city-id', 'line-id')?.mainColor, '#abcdef');
-    expect(pack.paletteOverride('city-id', '1号线'), isNull);
-    expect(pack.paletteOverride('city-id', 'line-id')?.swatches.values, [
-      '#123456',
-    ]);
-    final catalog = GalleryRailLineCatalog.fromDownloaded(pack);
-    expect(catalog.tuCode('9900', '下载城市', 'cu'), '0100');
-    expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
-    expect(
-      catalog.icon('0100', '1号线')?.darkPath,
-      endsWith('/download_black.svg'),
-    );
-    expect(catalog.icon('0100', '2号线'), isNull);
-    expect(catalog.paletteColor('2900', '1号线'), isNull);
-    expect(catalog.paletteColor('0100', '2号线')?.toARGB32(), 0xff010203);
-  });
+  test(
+    'reopens persisted revision with only downloaded icons and colors',
+    () async {
+      expect(await store.load(), isNull);
+      final bytes = _pack(work);
+      await install(12, bytes);
+      expect(store.changes.value, 12);
+      final restarted = DownloadedVisualPackStore(() async => cache);
+      expect(await restarted.identity(), (revision: 12, sha256: _hash(bytes)));
+      final pack = (await restarted.load())!;
+      expect(pack.revision, 12);
+      expect(utf8.decode(pack.systemSvg('下载城市')!), contains('<svg'));
+      expect(pack.systemSvg('unknown'), isNull);
+      expect(pack.paletteOverride('city-id', 'line-id')?.mainColor, '#abcdef');
+      expect(pack.paletteOverride('city-id', '1号线'), isNull);
+      expect(pack.paletteOverride('city-id', 'line-id')?.swatches.values, [
+        '#123456',
+      ]);
+      final catalog = GalleryRailLineCatalog.fromDownloaded(pack);
+      expect(catalog.tuCode('9900', '下载城市', 'cu'), '0100');
+      expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
+      expect(
+        catalog.icon('0100', '1号线')?.darkPath,
+        endsWith('/download_black.svg'),
+      );
+      expect(catalog.icon('0100', '2号线'), isNull);
+      expect(catalog.paletteColor('2900', '1号线'), isNull);
+      expect(catalog.paletteColor('0100', '2号线')?.toARGB32(), 0xff010203);
+    },
+  );
 
   test(
     'invalid SQLite, schema, references and digest leave active state alone',

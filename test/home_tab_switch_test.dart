@@ -21,6 +21,7 @@ void main() {
       ReferenceUpdateStream.tu,
       ReferenceUpdateStream.cu,
       ReferenceUpdateStream.visuals,
+      ReferenceUpdateStream.busTu,
     ];
     final pending = Completer<VisualUpdateResult>();
     final app = AppDependencies(

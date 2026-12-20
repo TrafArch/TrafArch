@@ -30,6 +30,7 @@ class TunionBusDecodeContext {
   /// Shenzhen path reads these; a missing value never selects another table.
   final String? terminalId;
   final int? carrierCode;
+  final int? classificationCode;
 
   /// Source caller gate, when the record supplies classification context.
   /// Direct known-bus callers (including 1A) may leave this absent.
@@ -45,6 +46,7 @@ class TunionBusDecodeContext {
     this.transactionTime,
     this.terminalId,
     this.carrierCode,
+    this.classificationCode,
     this.routeFallbackAllowed,
     this.language = 1,
   });

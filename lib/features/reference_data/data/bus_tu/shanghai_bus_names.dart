@@ -5,7 +5,7 @@ String? _originalShanghaiBusName(int code, int language) {
   return _shanghaiBusNames[code]?[language - 1];
 }
 
-// Shanghai line names from the original M0.I.a reference field.
+// Shanghai line names from the M0.I.a reference field.
 // Language order is Simplified Chinese, Traditional Chinese, English, Japanese.
 const _shanghaiBusNames = <int, List<String>>{
   1151: [

@@ -2,7 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-enum ReferenceUpdateStream { visuals, tu, cu }
+enum ReferenceUpdateStream {
+  visuals('visuals'),
+  tu('tu'),
+  cu('cu'),
+  busTu('bus-tu');
+
+  const ReferenceUpdateStream(this.wireName);
+
+  final String wireName;
+}
 
 /// Fetches reference updates anonymously from one configured HTTPS origin.
 /// [clientFactory], when supplied, must create a fresh client.
@@ -22,7 +31,7 @@ class ReferenceGatewayClient {
 
   Future<Map<String, dynamic>> fetchManifest() async {
     final bytes = await _get(
-      '${stream.name}/manifest.json',
+      '${stream.wireName}/manifest.json',
       maxBytes: 64 * 1024,
       accept: 'application/json',
     );
@@ -39,7 +48,7 @@ class ReferenceGatewayClient {
   Future<Uint8List> fetchBlob(String sha256) {
     _validateDigest(sha256);
     return _get(
-      '${stream.name}/blobs/$sha256.sqlite.gz',
+      '${stream.wireName}/blobs/$sha256.sqlite.gz',
       maxBytes: stream.maxGzipBytes,
       accept: 'application/gzip, application/octet-stream',
     );

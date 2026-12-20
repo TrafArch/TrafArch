@@ -1,6 +1,7 @@
 import '../../../protocols/octopus/octopus_balance.dart';
 import '../../../protocols/octopus/octopus_balance_reader.dart';
 import '../../transit_analysis/tunion_analysis_engine.dart';
+import '../../transit_analysis/downloaded_bus_cycle_lookup.dart';
 import '../../transit_analysis/cu_transaction_analysis.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../../transit_analysis/balance_interpretation.dart';
@@ -8,6 +9,7 @@ import '../../../platform/nfc/nfc_models.dart';
 import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
+import '../../reference_data/data/tunion_bus_location.dart';
 import '../../reference_data/domain/city_union_knowledge_base.dart';
 import '../../reference_data/application/card_provider_resolver.dart';
 import '../../../protocols/felica/felica.dart';
@@ -24,18 +26,23 @@ import '../../trips/shanghai_mirrored_records.dart';
 /// Immutable display projection, rebuilt once when an attempt completes.
 /// Original protocol data remains available independently of derived trips.
 class ScanPresentation {
-  ScanPresentation(this.outcome, KnowledgeBase knowledge, {NfcScanResult? tag})
-    : knowledge = knowledge,
-      parsedCard = outcome is TransitReadOutcome ? outcome.card : null,
-      cardProviders = CardProviderResolver(knowledge.cardProviders)
-          .resolve(tag) {
+  ScanPresentation(
+    this.outcome,
+    KnowledgeBase knowledge, {
+    NfcScanResult? tag,
+    this.busSupplements = const {},
+    this.busSupplementIdentity,
+  }) : knowledge = knowledge,
+       parsedCard = outcome is TransitReadOutcome ? outcome.card : null,
+       cardProviders = CardProviderResolver(knowledge.cardProviders)
+           .resolve(tag) {
     final card = parsedCard;
     cityUnionTransactions = analyzeCuTransactions(
       card?.cityUnionFiles ?? const [],
       knowledge,
     );
     if (card != null && CardParserIds.isTUnionFamily(card.parserId)) {
-      final engine = AnalysisEngine(knowledge);
+      final engine = AnalysisEngine(knowledge, busSupplements: busSupplements);
       final identity = engine.identifier.identify(card.info);
       final mirrors = partitionShanghaiMirroredRecords(
         wallet: MirroredWallet.identify(
@@ -70,6 +77,8 @@ class ScanPresentation {
   }
   final CardReadOutcome outcome;
   final KnowledgeBase knowledge;
+  final Map<TUnionTripRecord, TunionBusLocation> busSupplements;
+  final DownloadedBusCaptureIdentity? busSupplementIdentity;
   final ParsedCard? parsedCard;
   final CardProviderInfo cardProviders;
   late final CardAnalysisResult? analysis;

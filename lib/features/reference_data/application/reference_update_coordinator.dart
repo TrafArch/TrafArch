@@ -1,3 +1,4 @@
+import '../../../services/downloaded_bus_tu.dart';
 import '../../../services/downloaded_visual_pack.dart';
 import '../../../shared/application/owned_notifier.dart';
 import '../visual_update_service.dart';
@@ -39,36 +40,48 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
     ReferenceDataController data,
   ) => ReferenceUpdateCoordinator.withDetails(
     (stream) {
-      final protocol = switch (stream) {
-        ReferenceUpdateStream.tu => 'TU',
-        ReferenceUpdateStream.cu => 'CU',
-        ReferenceUpdateStream.visuals => null,
+      final (readIdentity, activate) = switch (stream) {
+        ReferenceUpdateStream.tu => _stationStorage(data, 'TU'),
+        ReferenceUpdateStream.cu => _stationStorage(data, 'CU'),
+        ReferenceUpdateStream.visuals => (
+          activeDownloadedVisualIdentity,
+          installDownloadedVisualPack,
+        ),
+        ReferenceUpdateStream.busTu => (
+          activeDownloadedBusTuIdentity,
+          installDownloadedBusTu,
+        ),
       };
       return VisualUpdateService.production(
         stream: stream,
-        readActiveRevision: protocol == null
-            ? activeDownloadedVisualIdentity
-            : () => data.activeVisualReference(protocol),
+        readActiveRevision: readIdentity,
         readCachedRevision: () => _readProductionCache(data, stream),
         activate: ({required revision, required sha256, required sqliteBytes}) {
           if (data.disposed) throw StateError('Reference data disposed');
-          return protocol == null
-              ? installDownloadedVisualPack(
-                  revision: revision,
-                  sha256: sha256,
-                  sqliteBytes: sqliteBytes,
-                )
-              : data.activateVisualReference(
-                  protocol,
-                  revision: revision,
-                  sha256: sha256,
-                  sqliteBytes: sqliteBytes,
-                );
+          return activate(
+            revision: revision,
+            sha256: sha256,
+            sqliteBytes: sqliteBytes,
+          );
         },
       ).updateWithDetails();
     },
     prepare: data.initialize,
     readCache: (stream) => _readProductionCache(data, stream),
+  );
+
+  static (ReadVisualRevision, ActivateVisualRevision) _stationStorage(
+    ReferenceDataController data,
+    String protocol,
+  ) => (
+    () => data.activeVisualReference(protocol),
+    ({required revision, required sha256, required sqliteBytes}) =>
+        data.activateVisualReference(
+          protocol,
+          revision: revision,
+          sha256: sha256,
+          sqliteBytes: sqliteBytes,
+        ),
   );
 
   static Future<CachedReferenceRevision> _readProductionCache(
@@ -78,11 +91,13 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
     ReferenceUpdateStream.tu => data.cachedStationReference('TU'),
     ReferenceUpdateStream.cu => data.cachedStationReference('CU'),
     ReferenceUpdateStream.visuals => cachedDownloadedVisualRevision(),
+    ReferenceUpdateStream.busTu => cachedDownloadedBusTuRevision(),
   };
 
   final Future<ReferenceStreamResult> Function(ReferenceUpdateStream) _update;
   final Future<void> Function()? prepare;
-  final Future<CachedReferenceRevision> Function(ReferenceUpdateStream)? readCache;
+  final Future<CachedReferenceRevision> Function(ReferenceUpdateStream)?
+  readCache;
   Future<List<ReferenceUpdateEntry>>? _pending;
   List<ReferenceUpdateEntry>? _automaticReport;
   final Set<Object> _manualPresenters = {};
@@ -177,6 +192,7 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
       (ReferenceUpdateStream.tu, 'TU'),
       (ReferenceUpdateStream.cu, 'CU'),
       (ReferenceUpdateStream.visuals, '视觉库'),
+      (ReferenceUpdateStream.busTu, '公交库'),
     ]) {
       if (disposed) break;
       _current = title;

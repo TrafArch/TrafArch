@@ -279,6 +279,7 @@ class _ObservedDetailRepository extends CardRepository {
 class _ObservedDetailApp extends AppDependencies {
   _ObservedDetailApp(this.cardRepository, {super.channel})
     : super(
+        readAnytimeAvailable: true,
         database: cardRepository.db,
         bundle: MissingTestAssets(),
         settingsStore: MemorySettingsStore({
@@ -458,6 +459,31 @@ void main() {
       expect(updated.id, skipped.id);
       expect(updated.cardFingerprint, app.lastCardFingerprint);
       expect(updated.balanceFen, 10000);
+      await _unmount(tester);
+    });
+
+    testWidgets('功能屏蔽后旧开启偏好不触发非首页等卡，首页仍可贴卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final store = MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'});
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        readAnytime: true,
+        readAnytimeAvailable: false,
+        settingsStore: store,
+      );
+      expect(reader.armed, isTrue);
+      final autoSave = find.widgetWithText(SwitchListTile, '自动保存');
+      await _openSettingsControl(tester, autoSave);
+      expect(find.text('随时读取'), findsNothing);
+      expect(autoSave, findsOneWidget);
+      expect(reader.armed, isFalse);
+      expect(store.values[SettingsKeys.readAnytimeEnabled], 'true');
+      await tester.binding.handlePopRoute();
+      await pumpUntilGalleryReady(tester, () => reader.armed, '返回首页恢复等卡');
+      expect(fixture.app.readAnytimeEnabled, isFalse);
       await _unmount(tester);
     });
 
@@ -5315,6 +5341,9 @@ void main() {
       expect(find.text('下载更新'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsOneWidget);
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
       expect(find.byType(UpdateDialog), findsNothing);
       expect(entry, findsOneWidget);
       installed = 2338;
@@ -5992,6 +6021,8 @@ void main() {
     expect(debugPreparedWalletDetails(controller), 0);
     response.complete(null);
     await _settleIo(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(reader.discoveries, 1);
     await pumpUntilGalleryReady(
       tester,
       () => debugPreparedWalletDetails(controller) == 2,
@@ -6656,8 +6687,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(successes, isEmpty);
     expect(controller.readState, GalleryReadState.reading);
-    expect(find.text('正在整理读卡结果'), findsOneWidget);
-    expect(find.text('已读完卡片，可以移开'), findsOneWidget);
+    expect(find.text('把交通卡贴近手机背面'), findsOneWidget);
+    expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
     expect(find.textContaining('读取完成'), findsNothing);
     if (boundary != null) {
       await captureGalleryFrame(
@@ -7110,6 +7141,7 @@ Future<_Fixture> _showGallery(
   WidgetTester tester,
   _CardKind kind, {
   bool readAnytime = false,
+  bool readAnytimeAvailable = true,
   DateTime Function() now = DateTime.now,
   _Reader? reader,
   bool shenzhen = false,
@@ -7127,6 +7159,7 @@ Future<_Fixture> _showGallery(
     kind,
     reader: reader,
     readAnytime: readAnytime,
+    readAnytimeAvailable: readAnytimeAvailable,
     shenzhen: shenzhen,
     tuWallet: tuWallet,
     settingsStore: settingsStore,
@@ -7136,7 +7169,7 @@ Future<_Fixture> _showGallery(
   );
   addTearDown(fixture.app.dispose);
   await tester.runAsync(fixture.app.init);
-  expect(fixture.app.readAnytimeEnabled, readAnytime);
+  expect(fixture.app.readAnytimeEnabled, readAnytimeAvailable && readAnytime);
   final preferences = GalleryPreferences(
     faceStore: faceStore ?? _MemoryFaceStore(),
   );
@@ -7215,6 +7248,7 @@ class _Fixture {
   _Fixture(
     _CardKind kind, {
     bool readAnytime = false,
+    bool readAnytimeAvailable = true,
     _Reader? reader,
     bool shenzhen = false,
     bool tuWallet = true,
@@ -7228,6 +7262,7 @@ class _Fixture {
            reader ??
            (shenzhen ? _ShenzhenReader(withTu: tuWallet) : _Reader(kind)) {
     app = AppDependencies(
+      readAnytimeAvailable: readAnytimeAvailable,
       database: database ?? testDatabase(),
       memoryPlatform: memoryPlatform,
       bundle: MissingTestAssets(),

@@ -85,6 +85,7 @@ void main() {
 
 AppDependencies _createApp(NfcChannel channel) {
   final app = AppDependencies(
+    readAnytimeAvailable: true,
     database: testDatabase(),
     channel: channel,
     bundle: MissingTestAssets(),

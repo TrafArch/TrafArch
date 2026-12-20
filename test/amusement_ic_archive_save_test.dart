@@ -52,6 +52,7 @@ AppDependencies _app(
   bool readAnytime = false,
 }) {
   final app = AppDependencies(
+    readAnytimeAvailable: true,
     database: db,
     memoryPlatform: memory ?? _Memory(),
     bundle: MissingTestAssets(),

@@ -68,8 +68,9 @@ Map<String, dynamic> captureBusApplicationDisplay(
 /// stay absent; raw city, line/station bytes and terminal remain in the record.
 Map<String, String> captureProcessDisplay(
   KnowledgeBase knowledge,
-  TUnionTripRecord record,
-) {
+  TUnionTripRecord record, {
+  TunionBusLocation? busSupplement,
+}) {
   if (knowledge.loadIssues.containsKey('TU')) return const {};
   final cityName = _cityName(knowledge, record.cityCode);
   if (isTunionBusCycle(record)) {
@@ -78,7 +79,7 @@ Map<String, String> captureProcessDisplay(
       cityCode: _city(record.cityCode),
       field: record.lineStationCode,
       context: busContextForCycle(record),
-    );
+    ).withSupplement(busSupplement);
     return _labels(
       location.lineLabel,
       location.stationLabel,

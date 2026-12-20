@@ -295,7 +295,7 @@ def bus_documents(files, index, cu_history):
             "", "## 独立公交资料", "",
             f"`{path.name}` 的 SHA256 为 `{digest}`。资料来自独立的 Trip Reader 简体中文公交库，"
             "以下文件供查询 [standalone/bus_tu](../../standalone/bus_tu/bus_tu.dart) 使用。"
-            "该库未列入应用的 Flutter 资产，不代表正式入口已接入。",
+            "该库不打进 APK。App 独立下载并验证后，仅在本次 TU 0x1E 公交记录的原有识别明确未命中时补查；不会改写历史档案。",
             "", f"深圳 {sum(history.values())} 条历史终端映射逐条核对后复用上方 CU 5180 的 bus_routes 分页。"
             "查询其他公交资料时以各行的编码体系、来源字段和适用条件为准，不能从分表名推断协议。", "",
             "| 城市 | TU 分表码 | 原表记录数 | 本页记录数 |", "|---|---|---|---|",

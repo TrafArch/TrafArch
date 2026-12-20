@@ -1,6 +1,6 @@
 part of 'bus_tu.dart';
 
-// Keys omitted by the bus split. The full source and the split give the
+// Keys omitted by the bus split. The full source and the split yield the
 // same winning bus key when these non-bus prefixes also mask lookups.
 // A shorter excluded parent already masks its excluded descendants until
 // a more specific bus key intervenes, so only boundaries are retained.

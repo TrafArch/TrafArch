@@ -90,7 +90,7 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
           )
         : Text(
             _results.isEmpty
-                ? '手动检查 TU、CU 和视觉库；失败时继续使用本地资料'
+                ? '手动检查 TU、CU、视觉库和公交库；失败时继续使用本地资料'
                 : _results.join('\n'),
           ),
     trailing: _checking

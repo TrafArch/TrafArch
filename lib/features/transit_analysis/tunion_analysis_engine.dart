@@ -19,10 +19,11 @@ import 'tunion_record_context.dart';
 /// 分析引擎：识别 → 行程聚合 → 符合性检查 → 异常检测。
 class AnalysisEngine {
   final KnowledgeBase knowledge;
+  final Map<TUnionTripRecord, TunionBusLocation> busSupplements;
   final CardIdentifier identifier;
   final TerminalDecoder terminalDecoder;
 
-  AnalysisEngine(this.knowledge)
+  AnalysisEngine(this.knowledge, {this.busSupplements = const {}})
     : identifier = CardIdentifier(knowledge),
       terminalDecoder = TerminalDecoder(knowledge.terminalRules);
 
@@ -222,7 +223,7 @@ class AnalysisEngine {
                         card.info.cityCode,
                     field: annotation.record.lineStationCode,
                     context: busContextForCycle(annotation.record),
-                  )
+                  ).withSupplement(busSupplements[annotation.record])
                 : fallback?.busLocation)
           : null;
       final processMatch = isBus

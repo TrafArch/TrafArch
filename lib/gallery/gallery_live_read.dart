@@ -754,11 +754,9 @@ class _GalleryLiveRead extends ChangeNotifier
 
   // Settings stay interactive while an off-home read is still provisional.
   bool _syncReadSettings() {
-    if (navigation.readAnytime == app.readAnytimeEnabled &&
-        navigation.autoSaveEnabled == app.autoSaveEnabled) {
+    if (navigation.autoSaveEnabled == app.autoSaveEnabled) {
       return false;
     }
-    navigation.readAnytime = app.readAnytimeEnabled;
     navigation.autoSaveEnabled = app.autoSaveEnabled;
     return true;
   }
@@ -774,10 +772,10 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
+      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
       ScanPhase.waiting => _ReadPromptStage.waiting,
       ScanPhase.reading => _ReadPromptStage.reading,
       ScanPhase.processing => _ReadPromptStage.processing,
-      _ when _hasCompletedCurrentRead => _ReadPromptStage.processing,
       _ => promptStage,
     };
     final live = _buildCurrent();
@@ -1479,17 +1477,6 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   @override
-  Future<void> setReadAnytime(bool value) async {
-    // SettingsController publishes optimistically before awaiting storage, so
-    // its notification already syncs the Gallery toggle in this turn;
-    // _syncController publishes the flag only when it actually changed.
-    final write = app.setReadAnytimeEnabled(value);
-    navigation.readAnytime = value;
-    _syncController();
-    await write;
-  }
-
-  @override
   Future<void> setAutoSaveEnabled(bool value) => app.setAutoSaveEnabled(value);
 
   @override
@@ -1514,7 +1501,6 @@ class _GalleryLiveRead extends ChangeNotifier
 
   @override
   Future<void> setHaptic(bool value) async {
-    // Same optimistic scalar pattern as setReadAnytime: the settings controller
     // publishes before awaiting storage, so this notification already syncs
     // the Gallery flag; _syncController publishes only when it changed.
     final write = app.setHapticEnabled(value);

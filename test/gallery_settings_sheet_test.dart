@@ -93,6 +93,7 @@ void main() {
     final links = <String>[];
     await mount(tester, links: links);
     expect(c.readAnytime, isFalse);
+    expect(find.text('随时读取'), findsNothing);
     expect(c.autoSaveEnabled, isFalse);
     expect(find.text('开启后各页面新卡自动入包，旧卡行程始终按已有记录策略处理'), findsOneWidget);
     expect(find.text('样例管理'), findsNothing);
@@ -110,7 +111,6 @@ void main() {
 
     for (final item in [
       '读卡与数据',
-      '随时读取',
       '自动保存',
       '余额与透支额度',
       '知识库',

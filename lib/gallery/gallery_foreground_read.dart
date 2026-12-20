@@ -1,7 +1,7 @@
 part of 'gallery_app.dart';
 
 extension _ForegroundReading on _GalleryLiveRead {
-  bool get continuous => app.foregroundSupported && app.readAnytimeEnabled;
+  bool get continuous => false;
 
   bool get _sensitive =>
       _holds > 0 ||
@@ -30,7 +30,9 @@ extension _ForegroundReading on _GalleryLiveRead {
       app.canListen &&
       // Off home the previous card's artwork or ledger can refresh after
       // listening resumes. Do not discard the next tag for that UI work.
-      (navigation.page == GalleryPage.home ? !busy : continuous);
+      (navigation.page == GalleryPage.home
+          ? !busy && _guiding
+          : continuous);
 
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.

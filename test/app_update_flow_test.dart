@@ -236,12 +236,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('发现新版本'), findsOneWidget);
     expect(find.text('交通资料已更新'), findsNothing);
-    await tester.tap(inDialog(find.byTooltip('关闭')));
+    expect(inDialog(find.byTooltip('关闭')), findsNothing);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.binding.handlePopRoute();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.drag(find.text('发现新版本'), const Offset(0, 240));
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsOneWidget);
+    await tester.tap(inDialog(find.text('暂不更新')));
     await tester.pumpAndSettle();
     expect(find.text('交通资料已更新'), findsOneWidget);
-    expect(find.text('本次已自动更新 2 项资料。'), findsOneWidget);
-    expect(find.text('此版本未提供更新说明'), findsOneWidget);
+    expect(find.text('本次已自动更新 3 项资料。'), findsOneWidget);
+    expect(find.text('此版本未提供更新说明'), findsNWidgets(2));
     expect(find.text('视觉库 · 发布序号 3'), findsOneWidget);
+    expect(find.text('公交库 · 发布序号 3'), findsOneWidget);
     expect(find.text('更新线路图标'), findsOneWidget);
     expect(find.text('• 补充深色图标'), findsOneWidget);
     expect(find.text('CU未更新，继续使用原有资料。'), findsOneWidget);
@@ -705,7 +713,7 @@ void main() {
     expect(calls, isNot(contains('submit')));
   });
 
-  testWidgets('大字号、深色与长日志下可滚动到下载操作并返回', (tester) async {
+  testWidgets('大字号、深色与长日志下可滚动到更新选项并明确退出', (tester) async {
     tester.view.physicalSize = const Size(390, 610);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -734,6 +742,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('下载更新').hitTestable(), findsOneWidget);
     await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(UpdateDialog), findsOneWidget);
+    await tester.ensureVisible(find.text('暂不更新'));
+    await tester.tap(find.text('暂不更新'));
     await tester.pumpAndSettle();
     expect(find.byType(UpdateDialog), findsNothing);
     expect(tester.takeException(), isNull);

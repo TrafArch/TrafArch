@@ -21,6 +21,13 @@ class TunionBusLocation {
     this.match = StationMatch.unmatched,
   });
 
+  /// Formula labels also count as a result, even without a station table row.
+  bool get isExplicitMiss =>
+      match.isUnmatched && lineLabel == null && stationLabel == null;
+
+  TunionBusLocation withSupplement(TunionBusLocation? supplement) =>
+      isExplicitMiss && supplement != null ? supplement : this;
+
   static const unknown = TunionBusLocation();
 }
 
@@ -115,15 +122,12 @@ StationMatch? _sourceBusPrefix(
   final key = '$city${field.substring(0, 12).toUpperCase()}';
   for (var length = key.length; length >= 5; length--) {
     final candidate = key.substring(0, length);
-    final entry = stations.lookup(code: candidate, cityCode: city);
-    if (entry == null ||
-        entry.sourceField != 'M0.S.c' ||
-        (entry.sourceKey != null && entry.sourceKey != candidate) ||
-        entry.system != 'tu' ||
-        !(entry.kind == 'bus' || entry.kind == 'brt')) {
-      continue;
-    }
-    return StationMatch(entry, StationMatchConfidence.exact);
+    final match = stations.matchTuBusKey(
+      cityCode: city,
+      key: candidate,
+      sourceField: 'M0.S.c',
+    );
+    if (!match.isUnmatched) return match;
   }
   return null;
 }

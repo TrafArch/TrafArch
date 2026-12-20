@@ -24,9 +24,10 @@ TuTransitFacility? facilityForBusTransaction({
 }
 
 ({int classification, int carrier}) _busCallerForCycle(
-  TUnionTripRecord record,
-) {
-  final city = record.cityCode ?? '';
+  TUnionTripRecord record, {
+  String? cityCode,
+}) {
+  final city = cityCode ?? record.cityCode ?? '';
   final classification = TunionBusCaller.classification(
     city: city,
     terminal: record.terminalId,
@@ -92,12 +93,15 @@ int? cycleCityPair(TUnionTripRecord record, int offset) {
 /// Original m764r inputs taken from this record, never from the issuing card.
 /// The two city pairs use the original byte conversion arithmetic, including
 /// non-BCD nibbles. Missing raw bytes remain absent rather than becoming zero.
-TunionBusDecodeContext busContextForCycle(TUnionTripRecord record) {
+TunionBusDecodeContext busContextForCycle(
+  TUnionTripRecord record, {
+  String? cityCode,
+}) {
   final shenzhenOverride =
       record.cityCode == '5840' &&
       record.terminalId.length == 16 &&
       record.terminalId.startsWith('00000002');
-  final caller = _busCallerForCycle(record);
+  final caller = _busCallerForCycle(record, cityCode: cityCode);
   return TunionBusDecodeContext(
     rawCity32: shenzhenOverride ? 5840 : cycleCityPair(record, 32),
     rawCity36: shenzhenOverride ? 5840 : cycleCityPair(record, 36),
@@ -107,6 +111,7 @@ TunionBusDecodeContext busContextForCycle(TUnionTripRecord record) {
     transactionTime: record.time,
     terminalId: record.terminalId,
     carrierCode: caller.carrier,
+    classificationCode: caller.classification,
     routeFallbackAllowed: TunionBusCaller.routeFallbackAllowed(
       caller.classification,
       caller.carrier,

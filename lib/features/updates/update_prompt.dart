@@ -172,7 +172,8 @@ class _UpdatePromptState extends State<UpdatePrompt>
       widget.controller?.automaticPending != true &&
       widget.controller?.checking != true &&
       (WidgetsBinding.instance.lifecycleState == null ||
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) &&
+          WidgetsBinding.instance.lifecycleState ==
+              AppLifecycleState.resumed) &&
       ModalRoute.isCurrentOf(context) != false &&
       widget.canPresent?.call() != false;
 
@@ -423,6 +424,7 @@ Future<bool> _showRelease(
       try {
         await showGalleryDialog<void>(
           context: context,
+          barrierDismissible: false,
           builder: (_) => UpdateDialog(controller: controller),
         );
       } finally {
@@ -456,6 +458,7 @@ Future<void> showUpdateDialog(
   return visible[manifest.build] ??=
       showGalleryDialog<void>(
         context: context,
+        barrierDismissible: false,
         builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
       ).whenComplete(() {
         visible.remove(manifest.build);
@@ -504,18 +507,21 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text('发现新版本 ${widget.manifest.version}'),
-    content: SingleChildScrollView(child: Text(widget.manifest.notes)),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('暂不更新'),
-      ),
-      TextButton(
-        onPressed: _opening ? null : _download,
-        child: const Text('前往下载'),
-      ),
-    ],
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: false,
+    child: AlertDialog(
+      title: Text('发现新版本 ${widget.manifest.version}'),
+      content: SingleChildScrollView(child: Text(widget.manifest.notes)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('暂不更新'),
+        ),
+        TextButton(
+          onPressed: _opening ? null : _download,
+          child: const Text('前往下载'),
+        ),
+      ],
+    ),
   );
 }
