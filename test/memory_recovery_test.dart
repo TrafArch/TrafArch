@@ -994,6 +994,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('恢复计次票时专家沿用次数，不补人民币', (tester) async {
+    final now = DateTime.now();
+    final capture = RecoveryCapture(
+      readAt: now,
+      summary: const {
+        'cardName': '恢复计次票',
+        'decoded': {
+          'parserId': CardParserIds.localCard,
+          'localCard': {'countWallet': true, 'remainingTrips': 5},
+        },
+      },
+      frames: const [],
+    );
+    final memory = _Memory()
+      ..text = RecoveryState(savedAt: now, tab: 3, capture: capture).encode();
+    final app = appFor(memory);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    expect(find.text('货币'), findsNothing);
+    expect(find.text('CNY'), findsNothing);
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('剩余次数'), findsOneWidget);
+    expect(find.text('剩余 5 次'), findsWidgets);
+    expect(find.text('余额'), findsNothing);
+    expect(find.text('币种'), findsNothing);
+    expect(find.text('CNY'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('legacy recovery retains captured bytes without a JSON viewer', (
     tester,
   ) async {

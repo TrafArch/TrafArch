@@ -161,6 +161,14 @@ class _GalleryLiveRead extends ChangeNotifier
     await app.cardRepository.setSuicaManualNumber(target.id, value);
   }
 
+  Map? get recoveredCountWallet =>
+      switch (app.recoveredCapture?.summary['decoded']) {
+        {'parserId': CardParserIds.localCard, 'localCard': final Map wallet}
+            when wallet['countWallet'] == true =>
+          wallet,
+        _ => null,
+      };
+
   Object? get currentFelicaSystems {
     if (app.recoveredCapture case final capture?) {
       final systems =
@@ -1312,11 +1320,7 @@ class _GalleryLiveRead extends ChangeNotifier
         parseCardExpiryDate(info is Map ? info['expireDate'] : null) ??
         primaryWalletExpiry ??
         capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
-    final countWallet =
-        decoded is Map &&
-        decoded['parserId'] == CardParserIds.localCard &&
-        local is Map &&
-        local['countWallet'] == true;
+    final countWallet = recoveredCountWallet;
     final capturedBalance = tuReaderText(summary['balanceText']);
     final purse = capturedOctopusPurse(
       capturedHistory?.latestCapture?.snapshot,
@@ -1341,9 +1345,9 @@ class _GalleryLiveRead extends ChangeNotifier
     final macauWallet = evidence.where((a) => a.appId == 'macau').firstOrNull;
     final rawBalance = macauPrimary
         ? _recoveredMacauBalance(local, macauWallet)
-        : countWallet
-        ? local['remainingTrips'] is int
-              ? '剩余 ${local['remainingTrips']} 次'
+        : countWallet != null
+        ? countWallet['remainingTrips'] is int
+              ? '剩余 ${countWallet['remainingTrips']} 次'
               : '剩余次数未知'
         : octopusBalance
         ? switch (purse?.balanceMinor) {
@@ -1356,7 +1360,7 @@ class _GalleryLiveRead extends ChangeNotifier
       final int amount => amount,
       _ => null,
     };
-    final currency = countWallet
+    final currency = countWallet != null
         ? null
         : macauPrimary
         ? 'MOP'
@@ -1408,7 +1412,9 @@ class _GalleryLiveRead extends ChangeNotifier
               : (currency == 'JPY'
                     ? formatJpyAmount(balanceFen)
                     : '${currency ?? ''} ${(balanceFen / 100).toStringAsFixed(2)}')),
-      currencyCode: countWallet ? null : currency ?? saved?.card.currencyCode,
+      currencyCode: countWallet != null
+          ? null
+          : currency ?? saved?.card.currencyCode,
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
           switch (summary['octopusInclusiveBalanceMinor']) {
@@ -3376,7 +3382,7 @@ extension _GalleryLivePages on _GalleryViewState {
                 ['${entry.key} 卡号', entry.value],
             ['识别城市', identified?.identity.cityName ?? c.current.city],
             ['卡种', identified?.identity.cardType ?? c.current.type],
-            if (local?.info.isCika != true)
+            if (local?.info.isCika != true && live.recoveredCountWallet == null)
               ['货币', c.current.currencyCode ?? app.accountCurrency.code],
             ['读取时间', c.current.when],
           ],
@@ -3482,8 +3488,9 @@ extension _GalleryLivePages on _GalleryViewState {
         ? null
         : BalanceInterpretation.fromParsedCard(parsed);
     final isCountWallet =
-        parsed?.parserId == CardParserIds.localCard &&
-        app.localReadResult?.info.isCika == true;
+        live.recoveredCountWallet != null ||
+        (parsed?.parserId == CardParserIds.localCard &&
+            app.localReadResult?.info.isCika == true);
     final sections = <GalleryRecord>[
       {
         'title': '交通应用信息',
