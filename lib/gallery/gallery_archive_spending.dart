@@ -216,23 +216,37 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       continue;
     }
     final profile = localTripProfileOf(row.fields, cardType: row.cardType);
-    // PAY.TICL and PAY.SZT store yuan cents. TFT needs an explicit purse
-    // currency and also exposes a separate count ledger.
-    final tft = profile == LocalTripProfile.tft;
-    final wuhan = profile == LocalTripProfile.wuhan;
-    final shenzhen = profile == LocalTripProfile.shenzhen;
-    if (profile != LocalTripProfile.lingnan && !tft && !wuhan && !shenzhen) {
+    if (profile == LocalTripProfile.general ||
+        profile == LocalTripProfile.cika ||
+        profile == LocalTripProfile.macau) {
       continue;
     }
+    // Suzhou and TFT have separate monetary and count applications. Use
+    // the currency observed on the actual purse, never a companion wallet.
     final record = restoreLocalTripRecord(row.fields, profile: profile);
     if (record == null ||
         record.balanceDelta >= 0 ||
-        record.tripDelta != null ||
-        (shenzhen && (record.fileSelector != 0xc4 || record.posType != 0x09)) ||
-        (wuhan && record.posType != 0x06 && record.posType != 0x09) ||
-        (tft && !isTftCnyPurseRecord(record, row.walletCurrencyCode))) {
+        record.tripDelta != null) {
       continue;
     }
+    final debit = switch (profile) {
+      LocalTripProfile.lingnan => true,
+      LocalTripProfile.shenzhen =>
+        record.fileSelector == 0xc4 && record.posType == 0x09,
+      LocalTripProfile.wuhan =>
+        record.posType == 0x06 || record.posType == 0x09,
+      LocalTripProfile.tft => isTftCnyPurseRecord(
+        record,
+        row.walletCurrencyCode,
+      ),
+      LocalTripProfile.suxin =>
+        row.walletCurrencyCode == 'CNY' &&
+            record.directory == 'SUXIN.DDF01' &&
+            record.fileSelector == 0xc4 &&
+            const {0x06, 0x09, 0x12}.contains(record.posType),
+      _ => false,
+    };
+    if (!debit) continue;
     final trip = describeLocalTrip(
       record,
       currencySymbol: '¥',

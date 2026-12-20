@@ -621,7 +621,9 @@ class ArchiveHistory {
             }),
           );
         }
-        if (tft && walletCurrency is String && walletCurrency.isNotEmpty) {
+        if ((tft || fields['profile'] == 'suzhou_suxin') &&
+            walletCurrency is String &&
+            walletCurrency.isNotEmpty) {
           (walletCurrencies[key] ??= {}).add(walletCurrency);
         }
         final currency = walletCurrencies[key]?.singleOrNull;

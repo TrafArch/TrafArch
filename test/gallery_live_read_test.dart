@@ -3782,6 +3782,32 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('苏州市民卡消费统计只汇总钱包扣款，排除充值和同卡计次', (tester) async {
+    final reader = _SuzhouHomeReader()
+      ..withCika = true
+      ..walletLog = [(7, 0x09), (6, 0x01)];
+    final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+    await _read(tester, '开始读取', saveNew: true);
+    final card = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    await _navigate(tester, 'cards');
+    await tester.tap(find.text(card.displayName));
+    await _settleIo(tester);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    final summary = find.byKey(const ValueKey('spending-overview'));
+    expect(
+      find.descendant(of: summary, matching: find.text('¥10.00')),
+      findsWidgets,
+    );
+    expect(
+      find.descendant(of: summary, matching: find.text('0 次')),
+      findsOneWidget,
+    );
+    await _unmount(tester);
+  });
+
   test('苏州钱包与计次应用换槽重读，分别保留交易且不随槽号重复导出', () async {
     final reader = _SuzhouHomeReader()
       ..withCika = true

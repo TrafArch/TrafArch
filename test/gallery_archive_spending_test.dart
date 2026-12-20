@@ -62,6 +62,43 @@ void main() {
     expect(projectGalleryArchiveSpending(imported).total, 200);
   });
 
+  test('苏州只汇总已确认币种和操作的钱包扣款，不从次数或未知记录推算金额', () {
+    final rows = [
+      for (final (op, dir, unit, count) in [
+        (0x06, 'SUXIN.DDF01', 'CNY', null),
+        (0x09, 'SUXIN.DDF01', 'CNY', null),
+        (0x12, 'SUXIN.DDF01', 'CNY', null),
+        (0x01, 'SUXIN.DDF01', 'CNY', null),
+        (0xfe, 'SUXIN.DDF01', 'CNY', null),
+        (0x09, 'SZPK_ZYY', 'CNY', null),
+        (0x09, 'SUXIN.DDF01', 'CNY', -1),
+        (0x09, 'SUXIN.DDF01', 'MOP', null),
+        (0x09, 'SUXIN.DDF01', null, null),
+      ])
+        LocalCardHistoryRecord(
+          cardType: 'localCardTrips',
+          batchId: 'suzhou',
+          walletCurrencyCode: unit,
+          fields: {
+            'profile': 'suzhou_suxin',
+            'recordNumber': 1,
+            'directory': dir,
+            'fileSelector': 0xc4,
+            'posType': op,
+            'balanceDelta': -150,
+            'tripDelta': ?count,
+            'timestamp': 0,
+          },
+        ),
+    ];
+    final summary = projectGalleryArchiveSpending(
+      ArchiveHistoryResult(card: null, localCardRecords: rows),
+    );
+    expect(summary.total, 450);
+    expect(summary.undatedCount, 3);
+    expect(summary.rideCount, 0);
+  });
+
   test('深圳通只计本地钱包明确扣款，未知日期仍计总额', () {
     final summary = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
