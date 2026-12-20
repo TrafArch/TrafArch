@@ -86,6 +86,9 @@ Backgrounding suspends waiting. If the physical close fails, the home page
 exits the waiting prompt and offers a manual retry. The retry must confirm
 retirement of the same session before starting fresh discovery. The normal
 scan and directed probe channels share the same retirement barrier.
+The UI's discovery guard ends when a tag is promoted to a read. Once the
+native close has succeeded, a cancelled exchange's late callback can finish
+its original diagnostics without delaying or resetting a new discovery.
 
 Reader reactivation can immediately rediscover a card still in range.
 `NfcTapGuard` remembers the most recent capture's radio IDs in memory and

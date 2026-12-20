@@ -82,6 +82,7 @@ extension _ForegroundReading on _GalleryLiveRead {
 
   Future<void> _waitForCard() async {
     _waiting = true;
+    var promoted = false;
     try {
       final tag = await app.waitForTag();
       if (tag == null) return;
@@ -89,6 +90,10 @@ extension _ForegroundReading on _GalleryLiveRead {
         await app.stopListening();
         return;
       }
+      // The read attempt and native close now own this session. A cancelled
+      // exchange may complete after a fresh wait has already started.
+      promoted = true;
+      _waiting = false;
       await _readCard(discovered: tag);
     } catch (_) {
       if (_disposed) return;
@@ -98,7 +103,7 @@ extension _ForegroundReading on _GalleryLiveRead {
         _scheduleListening();
       });
     } finally {
-      _waiting = false;
+      if (!promoted) _waiting = false;
       _scheduleListening();
     }
   }

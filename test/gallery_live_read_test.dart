@@ -526,6 +526,53 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('旧连接已释放但回包迟到时，前台重试仍能等卡和读卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = StreamController<NfcAdapterState>.broadcast(sync: true);
+      addTearDown(states.close);
+      final response = Completer<void>();
+      final reader = _ForegroundReader()..block = response;
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        nfcAdapterStates: states.stream,
+      );
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '首次等卡');
+      final first = reader.current;
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => reader.commands.isNotEmpty,
+        '首次逐应用探测',
+      );
+      states.add(NfcAdapterState.disabled);
+      await tester.pumpAndSettle();
+      expect(reader.closes, 1);
+      states.add(NfcAdapterState.enabled);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始读取'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      final armedBeforeOldResponse = reader.armed;
+      response.complete();
+      await tester.pump();
+      expect(armedBeforeOldResponse, isTrue);
+      expect(reader.current, isNot(first));
+      expect(reader.closes, 1);
+      expect(fixture.app.pendingCardSave, isNull);
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => fixture.app.pendingCardSave != null,
+        '新会话读卡成功',
+      );
+      expect(reader.closes, 2);
+      expect(reader.armed, isFalse);
+      await _unmount(tester);
+    });
+
     testWidgets('前台重读中关闭 NFC 仅保留上次摘要，重新开启后可以再读', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final states = StreamController<NfcAdapterState>.broadcast(sync: true);
