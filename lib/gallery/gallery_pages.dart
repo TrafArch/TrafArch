@@ -1999,21 +1999,26 @@ extension _GalleryPages on _GalleryViewState {
   }
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
+    if (!mounted || c.navigationStack.last.id != _entry.id) return;
     final transfer = live.app.archiveTransfer;
     ArchiveImportPreview? preview;
+    var revision = widget.navigationRevision();
+    var submitting = false;
     try {
       preview = await transfer.pickImport();
-      if (!mounted || preview == null) return;
+      if (!mounted || preview == null || !_ownsImportPreview(revision)) return;
       final selection = transfer.tuReaderSelection;
       if (selection != null) {
         final configured = await showTuReaderCardSelection(context, selection);
         if (!mounted || configured == null) return;
+        // The selection dialog itself changed the root navigation stack.
+        revision = widget.navigationRevision();
         if (configured.excluded.isNotEmpty || configured.targets.isNotEmpty) {
           preview = await transfer.previewTuReader(
             excluded: configured.excluded,
             targets: configured.targets,
           );
-          if (!mounted) return;
+          if (!mounted || !_ownsImportPreview(revision)) return;
         }
       }
       final ready = preview;
@@ -2052,11 +2057,12 @@ extension _GalleryPages on _GalleryViewState {
         ),
       );
       if (!mounted || confirmed != true) return;
+      submitting = true;
       final result = await transfer.confirmImport(ready);
       if (!mounted) return;
       _toast('导入完成：新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (submitting || _ownsImportPreview(revision))) {
         final message = switch (error) {
           FormatException() => error.message,
           StateError() => error.message,

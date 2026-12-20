@@ -783,14 +783,20 @@ class _GalleryViewState extends State<_GalleryView>
 
   bool _importingRecords = false;
 
+  bool _ownsImportPreview((int, int) revision) =>
+      mounted &&
+      c.navigationStack.last.id == _entry.id &&
+      widget.navigationRevision() == revision;
+
   /// 样例模式只预览文件名和卡片数量。
   Future<void> _importCardRecords() async {
     if (_importingRecords) return;
+    final revision = widget.navigationRevision();
     setState(() => _importingRecords = true);
     try {
       final document = await const MethodChannelArchiveDocumentStore()
           .openJson();
-      if (document == null || !mounted) return;
+      if (document == null || !_ownsImportPreview(revision)) return;
       String summary;
       try {
         final decoded = jsonDecode(document.content);
@@ -804,12 +810,14 @@ class _GalleryViewState extends State<_GalleryView>
         c.exportText = '${document.name}\n$summary';
       }, '预览导入文件');
       c.showOverlay(GalleryOverlay.importPreview);
-    } on MissingPluginException {
-      _toast('当前平台不支持文件选择，请在 Android 上导入', type: GalleryFeedbackType.error);
-    } on PlatformException catch (error) {
-      _toast(error.message ?? '无法读取所选文件，请重试', type: GalleryFeedbackType.error);
-    } catch (_) {
-      _toast('无法读取所选文件，请重试', type: GalleryFeedbackType.error);
+    } catch (error) {
+      if (!_ownsImportPreview(revision)) return;
+      final message = switch (error) {
+        MissingPluginException() => '当前平台不支持文件选择，请在 Android 上导入',
+        PlatformException() => error.message ?? '无法读取所选文件，请重试',
+        _ => '无法读取所选文件，请重试',
+      };
+      _toast(message, type: GalleryFeedbackType.error);
     } finally {
       if (mounted) setState(() => _importingRecords = false);
     }

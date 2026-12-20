@@ -8,12 +8,15 @@ extension _GalleryLiveArchive on _GalleryViewState {
   }
 
   Future<void> _applyRematch(_GalleryLiveRead live, String cardId) async {
+    if (!mounted || c.navigationStack.last.id != _entry.id) return;
     final transfer = live.app.archiveTransfer;
     ArchiveImportPreview? pending;
+    final revision = widget.navigationRevision();
+    var submitting = false;
     try {
       final preview = await transfer.previewTuReaderRematch(cardId);
       pending = preview;
-      if (!mounted) return;
+      if (!mounted || !_ownsImportPreview(revision)) return;
       final confirmed = await showGalleryDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -35,12 +38,16 @@ extension _GalleryLiveArchive on _GalleryViewState {
         ),
       );
       if (!mounted || confirmed != true) return;
+      submitting = true;
       await transfer.confirmImport(preview);
       if (mounted) _archiveNotice('已重新解析行旅录档案', false);
-    } on StateError catch (error) {
-      if (mounted) _archiveNotice(error.message, true);
-    } catch (_) {
-      if (mounted) _archiveNotice('行旅录档案解析未完成，请重试。', true);
+    } catch (error) {
+      if (mounted && (submitting || _ownsImportPreview(revision))) {
+        _archiveNotice(
+          error is StateError ? error.message : '行旅录档案解析未完成，请重试。',
+          true,
+        );
+      }
     } finally {
       transfer.discardPreview(pending);
     }
