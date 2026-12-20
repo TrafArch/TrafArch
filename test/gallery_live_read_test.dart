@@ -488,6 +488,44 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('等卡时切到后台关闭失败，回到首页能重试并完成逐应用读取', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _RetryForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final controller = _liveAdapter(tester).controller;
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '首次等卡');
+      final first = reader.current;
+      reader.closeFails = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pumpUntilGalleryReady(
+        tester,
+        () => fixture.app.nfcReleaseFailed,
+        '后台释放等卡会话失败',
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(controller.readState, GalleryReadState.failed);
+      await tester.pumpAndSettle();
+      expect(reader.armed, isFalse);
+      expect(find.text('正在等待 NFC 卡片'), findsNothing);
+      reader.closeFails = false;
+      await tester.tap(find.text('重新读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '释放后重试');
+      expect(reader.current, isNot(first));
+      expect(fixture.app.nfcReleaseFailed, isFalse);
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.readState == GalleryReadState.success,
+        '重新贴卡成功',
+      );
+      await tester.pumpAndSettle();
+      expect(fixture.app.pendingCardSave, isNotNull);
+      expect(reader.armed, isFalse);
+      await _unmount(tester);
+    });
+
     testWidgets('手动点按开始读取也使用全局自动保存，关闭后新卡仍能手动保存', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;
@@ -6934,6 +6972,12 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
     waiting = null;
     await stopScan();
   }
+}
+
+// A manual retry after a failed close uses ordinary discovery.
+class _RetryForegroundReader extends _ForegroundReader {
+  @override
+  Future<NfcScanResult?> scanSession(String sessionId) => waitForTag(sessionId);
 }
 
 class _GatedProgressReader extends _Reader {

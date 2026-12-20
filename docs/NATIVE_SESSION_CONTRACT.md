@@ -81,10 +81,11 @@ joins its physical close. On delivery Dart promotes the connected session to
 one logical read, starting diagnostics and the ordinary application probes.
 Idle waiting preserves the last displayed result.
 
-Dart arms discovery on the visible home page and, with `read_anytime_enabled`,
-on other eligible pages after startup. Backgrounding, import, card editing,
-new-card confirmation and QR acquisition suspend passive discovery. The
-normal scan and directed probe channels share the same retirement barrier.
+Dart arms discovery on the visible home page after a manual read request.
+Backgrounding suspends waiting. If the physical close fails, the home page
+exits the waiting prompt and offers a manual retry. The retry must confirm
+retirement of the same session before starting fresh discovery. The normal
+scan and directed probe channels share the same retirement barrier.
 
 Reader reactivation can immediately rediscover a card still in range.
 `NfcTapGuard` remembers the most recent capture's radio IDs in memory and

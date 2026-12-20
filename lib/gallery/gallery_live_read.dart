@@ -275,7 +275,11 @@ class _GalleryLiveRead extends ChangeNotifier
 
   void _appChanged() {
     _scheduleListening();
-    if (app.nfcUnavailableMessage != null) _guiding = false;
+    // A failed close blocks discovery until the user retries. Do not leave
+    // the waiting prompt covering the retry action after a lifecycle change.
+    if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
+      _guiding = false;
+    }
     if (!app.foregroundSupported &&
         _attempt != null &&
         app.nfcUnavailableMessage != null &&
