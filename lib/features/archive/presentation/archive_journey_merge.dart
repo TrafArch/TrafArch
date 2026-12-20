@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../reference_data/domain/tunion_terminal_decoder.dart';
 import '../../transit_analysis/balance_interpretation.dart';
@@ -93,6 +94,60 @@ repeatedArchiveTransactions(
   }
 }
 
+final _clockSeparators = RegExp('[T:-]');
+
+/// A TU 0x18 record contains a wall clock. Only for comparing repeated
+/// operations, discount the device offset when it exactly explains the
+/// stored epoch and the clock agrees with the bytes. Do not change event
+/// scope for pairing, the original evidence or any other captured fields.
+({String? scope, Map<String, dynamic> fields}) _operationFacts(
+  ArchiveHistoryRecord record,
+  JourneyEvent<dynamic> event,
+  String raw,
+) {
+  final fields = record.fields;
+  final original = (scope: event.scopeKey, fields: fields);
+  final context = record.context;
+  final wall = event.endpoint.time;
+  if (record.kind != ArchiveRecordKind.transaction ||
+      raw.length != 46 ||
+      wall == null ||
+      !wall.isUtc ||
+      context.timeZoneOffsetMinutes != null ||
+      context.clockBasis != 'device-local-card-time-unverified' ||
+      !CardParserIds.isTUnionFamily(archiveJourneySystemId(context))) {
+    return original;
+  }
+  final times = fields['capturedTimes'];
+  if (times is! Map<String, dynamic>) return original;
+  final clock = times['time'];
+  if (clock is! Map<String, dynamic>) return original;
+  final offset = clock['conversionOffsetMinutes'];
+  final civil = wall.toIso8601String().replaceFirst('Z', '');
+  if (offset is! int ||
+      offset.abs() > 14 * 60 ||
+      clock['basis'] != 'parser-local-unverified' ||
+      clock['civil'] != civil ||
+      !civil.endsWith('.000') ||
+      !raw.endsWith(civil.substring(0, 19).replaceAll(_clockSeparators, '')) ||
+      fields['time'] !=
+          wall.millisecondsSinceEpoch -
+              offset * Duration.millisecondsPerMinute) {
+    return original;
+  }
+  return (
+    scope: 'tu-wallet-wall-clock',
+    fields: {
+      ...fields,
+      'time': civil,
+      'capturedTimes': {
+        ...times,
+        'time': {...clock}..remove('conversionOffsetMinutes'),
+      },
+    },
+  );
+}
+
 /// Unlike an operation key, this can witness an unclassified interrupted read.
 /// City, mode and role remain strict in the normal journey merge below.
 ArchiveTransactionObservation? archiveTransactionObservation(
@@ -114,8 +169,9 @@ ArchiveTransactionObservation? archiveTransactionObservation(
   };
   if (balances.length != 1) return null;
   final balance = balances.single;
+  final facts = _operationFacts(record, event, raw);
   final occurrence = {
-    'scope': event.scopeKey,
+    'scope': facts.scope,
     'cardCityCode': record.cardCityCode,
     'context': _identityContext(record),
     'rawHex': raw,
@@ -131,7 +187,7 @@ ArchiveTransactionObservation? archiveTransactionObservation(
       _canonical({
         ...occurrence,
         'identity': {
-          for (final field in record.fields.entries)
+          for (final field in facts.fields.entries)
             if (!_transactionAnnotations.contains(field.key) &&
                 field.key != 'cityCode')
               field.key: field.key == 'rawHex' ? raw : field.value,
@@ -154,7 +210,8 @@ String? archiveJourneyOperationKey(
   if (raw == null || event.scopeKey == null || event.endpoint.time == null) {
     return null;
   }
-  final fields = record.fields;
+  final facts = _operationFacts(record, event, raw);
+  final fields = facts.fields;
   final Object identity;
   switch (record.kind) {
     case ArchiveRecordKind.transaction:
@@ -230,7 +287,7 @@ String? archiveJourneyOperationKey(
   return jsonEncode(
     _canonical({
       'kind': record.kind.name,
-      'scope': event.scopeKey,
+      'scope': facts.scope,
       'cardCityCode': record.cardCityCode,
       'context': _identityContext(record),
       'city': event.cityCode,

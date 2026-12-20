@@ -66,6 +66,8 @@ attachArchivePartialCaptures(
 
   bool consistent(List<_Event> events) {
     final witnesses = [for (final event in events) observation(event)!];
+    // The witness already includes the wallet and clock scope. It discounts
+    // a proven device conversion only for the same complete TU wallet bytes.
     if (witnesses.map((w) => w.identity).toSet().length != 1) return false;
     final balances = {
       for (final witness in witnesses)
@@ -75,8 +77,7 @@ attachArchivePartialCaptures(
     if (balances.length > 1) return false;
     bool unique<V>(V? Function(_Event) field) =>
         events.map(field).whereType<V>().toSet().length <= 1;
-    return unique<String>((e) => e.scopeKey) &&
-        unique<DateTime>((e) => e.endpoint.time) &&
+    return unique<DateTime>((e) => e.endpoint.time) &&
         events
                 .map((e) => e.endpoint.time?.isUtc)
                 .whereType<bool>()
