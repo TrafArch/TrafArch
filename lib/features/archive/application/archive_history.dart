@@ -542,7 +542,7 @@ class ArchiveHistory {
       importedRecords: rows.importedRecords,
       cardExtensions: rows.cardExtensions,
       latestCapture: latest,
-      balanceObservedAt: balanceObservedAt,
+      balanceObservedAt: balanceObservedAt ?? rows.balanceObservedAt,
       documentReadIssue: rows.documentReadIssue,
     );
   }

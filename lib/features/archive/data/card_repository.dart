@@ -963,7 +963,11 @@ class CardRepository {
     final rows = await db
         .customSelect(
           '''
-      SELECT s.*, d.payload_json, d.dirty
+      SELECT s.*, d.payload_json, d.dirty,
+        CASE WHEN d.dirty=0 THEN NULL ELSE (
+          SELECT observed_at FROM archive_field_observation_times
+          WHERE card_id=s.id AND field_name='balanceFen'
+        ) END AS indexed_balance_at
       FROM saved_cards s LEFT JOIN archive_documents d ON d.card_id=s.id
       $filter
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
@@ -997,14 +1001,23 @@ class CardRepository {
     }
     return [
       for (final row in rows)
-        _listEntry(row, batches[row.read<String>('id')] ?? const []),
+        _listEntry(
+          row,
+          batches[row.read<String>('id')] ?? const [],
+          indexedBalanceAt: row.readNullable<int>('indexed_balance_at'),
+        ),
     ];
   }
 
-  _ArchiveListInput _listEntry(QueryRow row, List<CardReadBatch> batches) => (
+  _ArchiveListInput _listEntry(
+    QueryRow row,
+    List<CardReadBatch> batches, {
+    int? indexedBalanceAt,
+  }) => (
     card: db.savedCards.map(row.data),
     payload: row.readNullable<String>('payload_json'),
     dirty: row.readNullable<int>('dirty'),
+    indexedBalanceAt: indexedBalanceAt,
     batches: List<CardReadBatch>.unmodifiable(batches),
   );
 
@@ -1086,7 +1099,11 @@ class CardRepository {
     final indexedBatches = entry.batches;
     final payload = entry.payload;
     if (payload == null) {
-      return ArchiveRows(card: indexedCard, batches: indexedBatches);
+      return ArchiveRows(
+        card: indexedCard,
+        batches: indexedBatches,
+        balanceObservedAt: entry.indexedBalanceAt,
+      );
     }
     try {
       final document = CardArchiveDocument.decode(payload);
@@ -1096,10 +1113,11 @@ class CardRepository {
       }
       // A dirty document preserves JSON-only fields while current index rows
       // supply the latest card and batches, as ArchiveDocumentStore.read does.
-      final clean = entry.dirty == 0;
+      if (entry.dirty == 0) return ArchiveRows.fromDocument(document);
       return ArchiveRows(
-        card: clean ? document.card : indexedCard,
-        batches: clean ? document.batches : indexedBatches,
+        card: indexedCard,
+        batches: indexedBatches,
+        balanceObservedAt: entry.indexedBalanceAt,
         importedRecords: document.importedRecords,
         retainedSummaries: document.retainedSummaries,
         cardExtensions: document.cardExtensions,
@@ -1195,6 +1213,7 @@ typedef _ArchiveListInput = ({
   SavedCard card,
   String? payload,
   int? dirty,
+  int? indexedBalanceAt,
   List<CardReadBatch> batches,
 });
 
@@ -1241,6 +1260,7 @@ bool _sameArchiveListInput(_ArchiveListInput left, _ArchiveListInput right) {
   if (left.card != right.card ||
       left.payload != right.payload ||
       left.dirty != right.dirty ||
+      left.indexedBalanceAt != right.indexedBalanceAt ||
       left.batches.length != right.batches.length) {
     return false;
   }
@@ -1267,6 +1287,7 @@ class ArchiveCardDeletion {
 class ArchiveRows {
   final SavedCard? card;
   final List<CardReadBatch> batches;
+  final int? balanceObservedAt;
   final List<Map<String, dynamic>> importedRecords;
   final List<Map<String, dynamic>> retainedSummaries;
   final Map<String, dynamic> cardExtensions;
@@ -1274,6 +1295,7 @@ class ArchiveRows {
   const ArchiveRows({
     required this.card,
     required this.batches,
+    this.balanceObservedAt,
     this.importedRecords = const [],
     this.retainedSummaries = const [],
     this.cardExtensions = const {},
@@ -1284,6 +1306,7 @@ class ArchiveRows {
       ArchiveRows(
         card: document?.card,
         batches: document?.batches ?? const [],
+        balanceObservedAt: document?.fieldObservationTimes['balanceFen'],
         importedRecords: document?.importedRecords ?? const [],
         retainedSummaries: document?.retainedSummaries ?? const [],
         cardExtensions: document?.cardExtensions ?? const {},
