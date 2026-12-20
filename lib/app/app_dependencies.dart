@@ -66,6 +66,7 @@ export '../features/archive/application/archive_controller.dart'
 /// resources; this object wires their lifetimes and propagates UI notifications.
 class AppDependencies extends OwnedNotifier {
   AppDependencies({
+    this.readAnytimeAvailable = false,
     NfcChannel? channel,
     Stream<NfcAdapterState>? nfcAdapterStates,
     Future<bool?> Function()? felicaReaderSupport,
@@ -705,7 +706,10 @@ class AppDependencies extends OwnedNotifier {
   bool get exportingLog => diagnostics.exportingLog;
   String? get logExportMessage => diagnostics.logExportMessage;
   bool get logExportFailed => diagnostics.logExportFailed;
-  bool get readAnytimeEnabled => settings.readAnytimeEnabled;
+  /// The release disables this feature without changing stored preferences.
+  final bool readAnytimeAvailable;
+  bool get readAnytimeEnabled =>
+      readAnytimeAvailable && settings.readAnytimeEnabled;
   bool get autoSaveEnabled => settings.autoSaveEnabled;
   bool get foregroundSupported => supportsForegroundReading(scan.channel);
   bool get canListen =>

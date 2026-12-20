@@ -31,6 +31,7 @@ void main() {
 
   AppDependencies appFor(_Memory memory, {_Nfc? nfc, SettingsStore? settings}) {
     final app = AppDependencies(
+      readAnytimeAvailable: true,
       database: testDatabase(),
       memoryPlatform: memory,
       channel: nfc ?? _Nfc(),
