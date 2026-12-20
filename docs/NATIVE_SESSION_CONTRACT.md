@@ -353,6 +353,10 @@ If Android disposes the handler before a worker can return its copy, the
 worker's completion discards that file without sending another channel reply.
 The picker closes the input stream and its descriptor before returning a path.
 If either close fails after copying, it removes the undelivered private copy.
+Each request reserves its own `picked_<digits>.img` under `qr_picked`.
+Only the first request per process sweeps leftover copies from a previous
+process. Further picks leave paths still used by the QR or card-face decoder
+alone. Each consumer releases its own path after use.
 Camera scanning uses the in-app scanner; the Google Code Scanner channel and module
 warm-up have been removed.
 

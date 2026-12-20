@@ -11,6 +11,30 @@ import java.io.IOException
 class PickedImageCacheTest {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun nextPickPreservesTheCopyStillBeingDecoded() {
+        val dir = File(folder.root, "qr_picked")
+        val first = PickedImageCache.reserve(dir).apply { writeText("qr") }
+        val second = PickedImageCache.reserve(dir).apply { writeText("face") }
+        assertNotEquals(first, second)
+        assertTrue(second.name.matches(Regex("""picked_\d+\.img""")))
+        assertEquals("qr", first.readText())
+        PickedImageCache.deliver(second, current = false) { fail() }
+        assertFalse(second.exists())
+        assertEquals("qr", first.readText())
+    }
+
+    @Test fun firstPickOnlySweepsLeftoverPrivateCopies() {
+        val dir = folder.newFolder("qr_picked")
+        val orphan = File(dir, "picked_123.img").apply { writeText("interrupted") }
+        val unrelated = File(dir, "original.jpg").apply { writeText("keep") }
+        val subdirectory = File(dir, "picked_4.img").apply { mkdir() }
+        val next = PickedImageCache.reserve(dir)
+        assertFalse(orphan.exists())
+        assertTrue(unrelated.isFile)
+        assertTrue(subdirectory.isDirectory)
+        assertTrue(next.isFile)
+    }
+
     @Test fun aCopyFinishingAfterDisposalIsRemovedWithoutASecondReply() {
         val stale = folder.newFile("picked_1.img").apply { writeText("first") }
         val next = folder.newFile("picked_2.img").apply { writeText("second") }

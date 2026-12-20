@@ -107,15 +107,10 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
 
     companion object { private const val REQUEST_PICK_QR_IMAGE = 1002 }
 
-    /** 将所选图片复制到应用私有缓存目录（每次选择前清理旧文件），返回绝对路径。 */
+    /** 每次选择独占一份私有副本，交付成功后由对应的 Dart 调用方释放。 */
     private fun cachePickedImage(uri: Uri, limit: Long?): File {
         val dir = File(activity.cacheDir, "qr_picked")
-        if (dir.exists()) {
-            dir.listFiles()?.forEach { it.delete() }
-        } else {
-            dir.mkdirs()
-        }
-        val file = File(dir, "picked_${System.currentTimeMillis()}.img")
+        val file = PickedImageCache.reserve(dir)
         return PickedImageCache.createCopy(file) {
             activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
                 descriptor.createInputStream().use { input ->
