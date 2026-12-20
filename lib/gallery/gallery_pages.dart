@@ -651,9 +651,8 @@ extension _GalleryPages on _GalleryViewState {
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
     String stationFallback(String label) {
-      // Without a station, a projected bus transaction may reuse the
-      // presenter's balance subtitle. It's not a stop name.
-      if (bus &&
+      // A one-sided ride may have only a balance in its subtitle.
+      if ((bus || rail) &&
           (label.startsWith('记录余额 ') ||
               label.startsWith('交易后余额 ') ||
               label.startsWith('余额 '))) {
@@ -933,7 +932,7 @@ extension _GalleryPages on _GalleryViewState {
           ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount'
           : adjustment
           ? '$entry 补票 $amount'
-          : bus
+          : bus || rail
           ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary'
           : '${trip['title']}，${trip['sub']}，$summary',
       child: InkWell(

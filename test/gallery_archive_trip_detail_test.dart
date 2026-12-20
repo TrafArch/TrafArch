@@ -97,6 +97,35 @@ Future<void> _openArchive(WidgetTester tester, List<TransitTrip> trips) async {
 }
 
 void main() {
+  testWidgets('只有出站记录且缺少站名时，余额不占站名位置，详情仍可核对余额', (tester) async {
+    await _openArchive(tester, [
+      _rail('出站', 11, 30, amount: 300, station: null),
+    ]);
+    final ticket = find.byKey(const ValueKey('trip-one-way'));
+    expect(ticket, findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    expect(
+      find.descendant(of: ticket, matching: find.textContaining('余额')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: ticket, matching: find.text('未记录')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp('交易后余额.*89.00')), findsNothing);
+    await tester.tap(ticket);
+    await tester.pumpAndSettle();
+    expect(_field('交易金额'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: _field('交易后余额'),
+        matching: find.textContaining('89.00'),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('跨城行程保留两端受理城市，不把整段行程标为首站城市', (tester) async {
     await _openArchive(tester, [
       _rail(
