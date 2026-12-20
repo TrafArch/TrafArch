@@ -31,7 +31,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       // Off home the previous card's artwork or ledger can refresh after
       // listening resumes. Do not discard the next tag for that UI work.
       (navigation.page == GalleryPage.home
-          ? !busy && (!app.hasCompletedRead || _guiding)
+          ? !busy && _guiding
           : continuous);
 
   // Coalesce navigation, lifecycle and app notifications. In particular a
