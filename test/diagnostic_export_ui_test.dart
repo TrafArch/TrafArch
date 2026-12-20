@@ -181,6 +181,34 @@ void main() {
     expect(sessions.single['sessionId'], store.sessions.keys.single);
   });
 
+  testWidgets('日志已清理但刷新失败时显示实际结果并保留其他记录', (tester) async {
+    final store = _RefreshFailure();
+    final logger = AppLogger(store: store)..enabled = true;
+    logger.startSession('first').end(DiagnosticOutcome.success);
+    logger.startSession('second').end(DiagnosticOutcome.success);
+    await logger.flush();
+    await _showManagerButton(tester, logger);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '清理所选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '清理'));
+    await tester.pumpAndSettle();
+    expect(store.sessions, hasLength(1));
+    expect(find.textContaining('所选日志已清理'), findsOneWidget);
+    expect(find.textContaining('列表刷新失败'), findsOneWidget);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '导出'))
+          .onPressed,
+      isNull,
+    );
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -267,6 +295,25 @@ class _PartialDelete extends MemoryLogStore {
   Future<void> delete(String id) async {
     if (++calls == 2) throw StateError('temporary error');
     await super.delete(id);
+  }
+}
+
+class _RefreshFailure extends MemoryLogStore {
+  bool fail = false;
+
+  @override
+  Future<void> delete(String id) async {
+    await super.delete(id);
+    fail = true;
+  }
+
+  @override
+  Future<List<LogStoreEntry>> entries() async {
+    if (fail) {
+      fail = false;
+      throw StateError('list failed after deletion');
+    }
+    return super.entries();
   }
 }
 

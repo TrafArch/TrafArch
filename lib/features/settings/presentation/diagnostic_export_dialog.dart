@@ -175,13 +175,6 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     final requested = Set.of(selected);
     try {
       await widget.app.diagnostics.deleteSessions(requested);
-      final remaining = await widget.app.diagnostics.sessions();
-      if (!mounted) return;
-      setState(() {
-        sessions = remaining;
-        selected.clear();
-        busy = false;
-      });
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -191,7 +184,27 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
               : '日志清理失败，请稍后重试。';
         });
       }
+      return;
     }
+    if (!mounted) return;
+    List<DiagnosticSession>? remaining;
+    try {
+      remaining = await widget.app.diagnostics.sessions();
+    } catch (_) {
+      // The files were removed even if the refreshed listing is unavailable.
+    }
+    if (!mounted) return;
+    setState(() {
+      sessions =
+          remaining ??
+          [
+            for (final session in sessions)
+              if (!requested.contains(session.id)) session,
+          ];
+      selected.clear();
+      busy = false;
+      if (remaining == null) error = '所选日志已清理，列表刷新失败，请重新打开日志管理器。';
+    });
   }
 
   Widget _sessionTile(DiagnosticSession session) {
