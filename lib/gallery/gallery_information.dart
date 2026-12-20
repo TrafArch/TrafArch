@@ -7,8 +7,18 @@ extension _GalleryInformation on _GalleryViewState {
   }
 
   Future<void> _copyContact(String value, String label) async {
-    await Clipboard.setData(ClipboardData(text: value));
-    if (mounted) _toast('$label已复制到剪贴板', title: '操作成功');
+    final revision = widget.navigationRevision();
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+    } catch (_) {
+      if (_ownsPageAction(revision)) {
+        _toast('$label复制失败，请重试。', type: GalleryFeedbackType.error);
+      }
+      return;
+    }
+    if (_ownsPageAction(revision)) {
+      _toast('$label已复制到剪贴板', title: '操作成功');
+    }
   }
 
   Widget _informationHero(Widget icon, String title, String subtitle) =>

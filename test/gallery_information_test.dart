@@ -275,6 +275,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('致谢页剪贴板写入失败有提示且可原地重试', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copied = <String>[];
+    var attempts = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (++attempts == 1) throw PlatformException(code: 'unavailable');
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    c.navigate(GalleryPage.acknowledgements);
+    await tester.pumpWidget(GalleryApp(controller: c));
+    await tester.pumpAndSettle();
+    final button = find.byTooltip('复制社区项目地址');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(copied, isEmpty);
+    expect(find.textContaining('复制失败'), findsOneWidget);
+    expect(find.textContaining('已复制到剪贴板'), findsNothing);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(copied, [AppSupport.community]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('acknowledgements keep their copy buttons', (tester) async {
     final copied = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
