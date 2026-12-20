@@ -88,10 +88,14 @@ class ReferenceDataController extends OwnedNotifier {
   }
 
   Future<({int revision, String? sha256, bool available})>
-  cachedStationReference(String protocol) async {
+  cachedStationReference(String protocol, {bool verifyFile = true}) async {
     ReferenceUpdates.checkProtocol(protocol);
     await initialize();
-    return _updates.cachedStationState(protocol, _kb?.packageHashes[protocol]);
+    return _updates.cachedStationState(
+      protocol,
+      _kb?.packageHashes[protocol],
+      verifyFile: verifyFile,
+    );
   }
 
   Future<void> activateVisualReference(

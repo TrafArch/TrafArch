@@ -55,7 +55,8 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
       return VisualUpdateService.production(
         stream: stream,
         readActiveRevision: readIdentity,
-        readCachedRevision: () => _readProductionCache(data, stream),
+        readCachedRevision: () =>
+            _readProductionCache(data, stream, verifyFile: true),
         activate: ({required revision, required sha256, required sqliteBytes}) {
           if (data.disposed) throw StateError('Reference data disposed');
           return activate(
@@ -67,9 +68,9 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
       ).updateWithDetails();
     },
     prepare: data.initialize,
-    readCache: (stream) => stream == ReferenceUpdateStream.visuals
-        ? cachedDownloadedVisualRevision(verifyFile: false)
-        : _readProductionCache(data, stream),
+    // A failed update reports what users can still access in this session.
+    readCache: (stream) =>
+        _readProductionCache(data, stream, verifyFile: false),
   );
 
   static (ReadVisualRevision, ActivateVisualRevision) _stationStorage(
@@ -88,11 +89,20 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
 
   static Future<CachedReferenceRevision> _readProductionCache(
     ReferenceDataController data,
-    ReferenceUpdateStream stream,
-  ) => switch (stream) {
-    ReferenceUpdateStream.tu => data.cachedStationReference('TU'),
-    ReferenceUpdateStream.cu => data.cachedStationReference('CU'),
-    ReferenceUpdateStream.visuals => cachedDownloadedVisualRevision(),
+    ReferenceUpdateStream stream, {
+    required bool verifyFile,
+  }) => switch (stream) {
+    ReferenceUpdateStream.tu => data.cachedStationReference(
+      'TU',
+      verifyFile: verifyFile,
+    ),
+    ReferenceUpdateStream.cu => data.cachedStationReference(
+      'CU',
+      verifyFile: verifyFile,
+    ),
+    ReferenceUpdateStream.visuals => cachedDownloadedVisualRevision(
+      verifyFile: verifyFile,
+    ),
     ReferenceUpdateStream.busTu => cachedDownloadedBusTuRevision(),
   };
 

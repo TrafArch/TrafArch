@@ -235,8 +235,9 @@ class ReferenceUpdates {
   /// A repair must match the existing accepted identity exactly.
   Future<({int revision, String? sha256, bool available})> cachedStationState(
     String protocol,
-    String? loadedHash,
-  ) async {
+    String? loadedHash, {
+    bool verifyFile = true,
+  }) async {
     checkProtocol(protocol);
     final directory = await _directory();
     final record = await _readRecord(directory, protocol);
@@ -251,12 +252,13 @@ class ReferenceUpdates {
       available:
           loadedHash == expected &&
           active[protocol]?['sha256'] == expected &&
-          await _payloadAvailable(
-            directory,
-            protocol,
-            expected,
-            record.spec['bytes'],
-          ),
+          (!verifyFile ||
+              await _payloadAvailable(
+                directory,
+                protocol,
+                expected,
+                record.spec['bytes'],
+              )),
     );
   }
 

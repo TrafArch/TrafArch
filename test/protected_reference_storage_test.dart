@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
 import 'support/online_reference_fixture.dart';
@@ -209,6 +211,46 @@ void main() {
       expect(await installed('TU.json').readAsString(), record);
     },
   );
+
+  test('同版修复失败时按当前会话已载入的 TU 与 CU 提示，冷启动时重新判断', () async {
+    Future<List<ReferenceUpdateEntry>> failedCheck(
+      ReferenceDataController controller,
+    ) {
+      final production = ReferenceUpdateCoordinator.production(controller);
+      addTearDown(production.dispose);
+      final update = ReferenceUpdateCoordinator.withDetails(
+        (_) async => throw const VisualUpdateException(
+          VisualUpdateFailure.invalidDownload,
+        ),
+        prepare: production.prepare,
+        readCache: production.readCache,
+      );
+      addTearDown(update.dispose);
+      return update.check();
+    }
+
+    final first = ReferenceDataController(rootBundle);
+    addTearDown(first.dispose);
+    await install(first, 'TU', 9, tu);
+    await install(first, 'CU', 7, cu);
+    await installed('${digest(tu)}.sqlite').delete();
+    await installed('${digest(cu)}.sqlite').writeAsBytes([1, 2, 3]);
+    final active = await failedCheck(first);
+    for (final (index, protocol) in ['TU', 'CU'].indexed) {
+      expect(first.knowledge!.packagePaths, contains(protocol));
+      expect((await first.cachedStationReference(protocol)).available, isFalse);
+      expect(active[index].available, isTrue);
+      expect(active[index].message, '$protocol：校验未通过，保留现有资料');
+    }
+
+    final restart = ReferenceDataController(rootBundle);
+    addTearDown(restart.dispose);
+    final unavailable = await failedCheck(restart);
+    for (final (index, protocol) in ['TU', 'CU'].indexed) {
+      expect(unavailable[index].available, isFalse);
+      expect(unavailable[index].message, '$protocol：校验未通过，暂无可用资料');
+    }
+  });
 
   for (final missing in [true, false]) {
     test('本次运行内下载原件丢失或同长度损坏时可以同版本修复 missing=$missing', () async {
