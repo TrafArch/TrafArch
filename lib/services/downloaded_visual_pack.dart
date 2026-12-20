@@ -44,6 +44,7 @@ class DownloadedVisualPackStore {
   final Future<Directory> Function() _directory;
   final _changes = ValueNotifier<int>(0);
   Future<DownloadedVisualPack?>? _snapshot;
+  bool _retryAfterIo = false;
   Future<void> _pending = Future.value();
 
   ValueListenable<int> get changes => _changes;
@@ -65,20 +66,39 @@ class DownloadedVisualPackStore {
     return (revision: identity.revision, sha256: digest, available: available);
   }
 
-  Future<DownloadedVisualPack?> load() => _snapshot ??= _load();
-
-  Future<DownloadedVisualPack?> _load() async {
-    try {
-      final path = (await _directory()).path;
-      return await _readInIsolate(path);
-    } on Object catch (error) {
-      // Corrupt/unavailable packs leave generic visuals usable.
-      if (error is! MissingPluginException) {
-        debugPrint('Unable to load downloaded visuals: $error');
-      }
-      return null;
-    }
+  Future<DownloadedVisualPack?> load() {
+    final cached = _snapshot;
+    if (cached != null) return cached;
+    late final Future<DownloadedVisualPack?> pending;
+    pending = _read().then<DownloadedVisualPack?>(
+      (pack) {
+        if (_retryAfterIo && identical(_snapshot, pending)) {
+          _retryAfterIo = false;
+          if (pack != null) _changes.value = pack.revision;
+        }
+        return pack;
+      },
+      onError: (Object error) {
+        // A temporary I/O failure must not pin the fallback for this session.
+        // Never evict an intervening install or keep reopening malformed data.
+        if (identical(_snapshot, pending) &&
+            (error is PlatformException ||
+                error is FileSystemException &&
+                    error is! PathNotFoundException)) {
+          _snapshot = null;
+          _retryAfterIo = true;
+        }
+        if (error is! MissingPluginException) {
+          debugPrint('Unable to load downloaded visuals: $error');
+        }
+        return null;
+      },
+    );
+    return _snapshot = pending;
   }
+
+  Future<DownloadedVisualPack?> _read() async =>
+      _readInIsolate((await _directory()).path);
 
   Future<void> install({
     required int revision,
@@ -98,6 +118,7 @@ class DownloadedVisualPackStore {
     final update = _pending.then((_) async {
       final path = (await _directory()).path;
       final snapshot = await _installInIsolate(path, revision, sha256, bytes);
+      _retryAfterIo = false;
       _snapshot = Future.value(snapshot);
       _changes.value = revision;
     });

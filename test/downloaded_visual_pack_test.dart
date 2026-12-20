@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -338,6 +339,51 @@ void main() {
     await activate();
     expect((await cachedDownloadedVisualRevision()).available, isTrue);
     expect(_hash(await file.readAsBytes()), digest);
+  });
+
+  test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    var requests = 0;
+    final interrupted = DownloadedVisualPackStore(() async {
+      if (++requests == 1) throw const FileSystemException('temporarily busy');
+      return cache;
+    });
+    final revisions = <int>[];
+    interrupted.changes.addListener(
+      () => revisions.add(interrupted.changes.value),
+    );
+    expect(await interrupted.load(), isNull);
+    expect(revisions, isEmpty);
+    final retry = interrupted.load();
+    expect(interrupted.load(), same(retry));
+    expect((await retry)?.systemSvg('下载城市'), isNotNull);
+    expect(revisions, [12]);
+    expect(await interrupted.load(), same(await retry));
+    expect(requests, 2);
+  });
+
+  test('迟到的视觉目录错误不撤下已成功启用的新版', () async {
+    final bytes = visualFixture(work);
+    final first = Completer<Directory>();
+    var requests = 0;
+    final interrupted = DownloadedVisualPackStore(() {
+      if (++requests == 1) return first.future;
+      return Future.value(cache);
+    });
+    final old = interrupted.load();
+    await interrupted.install(
+      revision: 15,
+      sha256: _hash(bytes),
+      sqliteBytes: bytes,
+    );
+    final active = interrupted.load();
+    first.completeError(const FileSystemException('late error'));
+    expect(await old, isNull);
+    expect(interrupted.load(), same(active));
+    expect((await active)?.revision, 15);
+    expect(interrupted.changes.value, 15);
+    expect(requests, 2);
   });
 
   test(
