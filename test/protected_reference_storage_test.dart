@@ -7,6 +7,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
 import 'support/online_reference_fixture.dart';
 
@@ -105,6 +106,20 @@ void main() {
     } finally {
       restart.dispose();
     }
+  });
+
+  test('TU 缺少可选别名表时仍可浏览和搜索已安装的 CU 站点', () async {
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await install(controller, 'CU', 3, cu);
+    await install(controller, 'TU', 1, tu);
+    final active = controller.knowledge!.packagePaths;
+    expect(active.keys, unorderedEquals(['CU', 'TU']));
+    final index = await GalleryKnowledgeIndex.loadPaths(active);
+    final station = index.search('测试站')[GalleryKnowledgeKind.station]!.single;
+    expect(station.city.system, 'CU');
+    expect(station.station!.name, '测试站');
   });
 
   test(

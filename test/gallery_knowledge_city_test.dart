@@ -552,6 +552,7 @@ void main() {
         'CREATE TABLE region_aliases (region_id INTEGER, '
         'source_region_name TEXT)',
       );
+      database.execute("INSERT INTO region_aliases VALUES (1, '线路别称')");
       database.execute(
         'CREATE TABLE all_records (region_id INTEGER, station_id INTEGER, '
         'line_name TEXT, station_name TEXT, source_key TEXT, source_field TEXT)',
@@ -564,6 +565,10 @@ void main() {
       database.close();
     }
     final loaded = GalleryKnowledgeIndex.fromPaths({'TU': path});
+    expect(
+      loaded.search('线路别称')[GalleryKnowledgeKind.city]!.single.city,
+      same(loaded.cities.single),
+    );
     final view = GalleryKnowledgeCityView.fromCity(loaded.cities.single);
     expect(view.lines, hasLength(1));
     expect(view.lines.single.codes, ['line-key']);

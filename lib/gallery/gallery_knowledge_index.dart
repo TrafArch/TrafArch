@@ -359,7 +359,14 @@ class GalleryKnowledgeIndex {
           );
         }
 
-        if (tu) {
+        // Aliases are optional in a validated TU package. Absence must not
+        // prevent building the station index for either installed system.
+        if (tu &&
+            db
+                .select('PRAGMA table_info("region_aliases")')
+                .map((column) => column['name'])
+                .toSet()
+                .containsAll(['region_id', 'source_region_name'])) {
           for (final row in db.select(
             'SELECT region_id, source_region_name FROM region_aliases',
           )) {
