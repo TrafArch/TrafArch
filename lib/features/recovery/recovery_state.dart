@@ -176,12 +176,17 @@ class RecoveryState {
     if (age > maxAge || age < const Duration(minutes: -5)) {
       throw const FormatException('Recovery expired');
     }
-    final tab = data['tab'] as int;
-    if (tab < 0 || tab > 3) throw const FormatException('Recovery tab');
-    final route = data['route'] as String?;
-    if (route != null && route.startsWith('/card/')) {
-      // Validate before navigation, so malformed escaping cannot crash build.
-      Uri.decodeComponent(route.substring(6));
+    // View preferences are independent of the pending read. Validate whole
+    // filter groups now, before a lazy cast can fail while building a page.
+    final tab = data['tab'];
+    final filters = <String, List<String>>{};
+    if (data['filters'] case final Map<String, dynamic> groups) {
+      for (final entry in groups.entries) {
+        final values = entry.value;
+        if (values is List && values.every((item) => item is String)) {
+          filters[entry.key] = List<String>.from(values, growable: false);
+        }
+      }
     }
     final qr = (data['qrBytes'] as List?)?.cast<int>();
     if (qr != null && qr.any((b) => b < 0 || b > 255)) {
@@ -189,8 +194,8 @@ class RecoveryState {
     }
     return RecoveryState(
       savedAt: savedAt,
-      tab: tab,
-      route: route,
+      tab: tab is int && tab >= 0 && tab <= 3 ? tab : 0,
+      route: _restoreRoute(data['route']),
       capture: data['capture'] == null
           ? null
           : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
@@ -198,10 +203,21 @@ class RecoveryState {
       qrCapturedAt: data['qrCapturedAt'] is String
           ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
           : null,
-      filters: {
-        for (final entry in (data['filters'] as Map).entries)
-          entry.key as String: (entry.value as List).cast<String>(),
-      },
+      filters: filters,
     );
+  }
+
+  static String? _restoreRoute(Object? route) {
+    if (route is! String) return null;
+    if (route.startsWith('/card/')) {
+      try {
+        Uri.decodeComponent(route.substring(6));
+      } on ArgumentError {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+    return route;
   }
 }

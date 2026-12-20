@@ -470,6 +470,82 @@ void main() {
     expect(app.recoveredCapture?.canSave, isFalse);
   });
 
+  testWidgets('恢复筛选项含非文本值时略过整组，仍能启动查看并保存原卡', (tester) async {
+    final state = _state();
+    final memory = _Memory()
+      ..text = jsonEncode({
+        ...jsonDecode(state.encode()) as Map,
+        'filters': {
+          ...state.filters,
+          'gallery:trips': ['全部来源', 3],
+        },
+      });
+    final nfc = _Nfc();
+    final app = appFor(memory, nfc: nfc);
+    await tester.runAsync(app.init);
+    expect(app.recoveryFilters.containsKey('gallery:trips'), isFalse);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(
+        createDependencies: () => app,
+        enableUpdateChecks: false,
+      ),
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => !app.pendingRecoveryNavigation,
+      '应使用默认筛选打开行程页',
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(app.recoveryTab, 1);
+    expect(app.recoveryFilters['live'], ['mode:metro']);
+    expect(app.recoveryFilters['gallery:trips'], ['全部来源', '全部方式']);
+    expect(app.recoveredCapture?.toJson(), state.capture!.toJson());
+    expect(nfc.scans, 0);
+    await tester.runAsync(() => app.saveRecoveredCapture());
+    final cards = await tester.runAsync(app.cardRepository.getAllCards);
+    final saved = jsonDecode(cards!.single.sessionDataJson!);
+    final source = jsonDecode(state.capture!.snapshotJson!);
+    expect(saved['rawEvidence'], source['rawEvidence']);
+    expect(saved['futureField'], source['futureField']);
+    expect(saved['parseVersion'], source['parseVersion']);
+    expect(cards.single.lastReadAt, state.capture!.readAt.millisecondsSinceEpoch);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (name, overrides, tab) in [
+    ('旧版缺少筛选', {'filters': null}, 1),
+    ('损坏的卡片地址', {'route': '/card/bad%XX'}, 1),
+    ('损坏的标签索引', {'tab': 99}, 0),
+    ('非文本地址', {'route': 123}, 1),
+    (
+      '非列表筛选',
+      {
+        'filters': {'gallery:trips': 3},
+      },
+      1,
+    ),
+  ]) {
+    test('页面状态异常仍可找回待保存结果和原始数据 $name', () async {
+      final state = _state();
+      final memory = _Memory()
+        ..text = jsonEncode({
+          ...jsonDecode(state.encode()) as Map,
+          ...overrides,
+        });
+      final app = appFor(memory);
+      await app.init();
+      expect(app.recoveredCapture?.toJson(), state.capture!.toJson());
+      expect(app.recoveryTab, tab);
+      expect(app.pendingRecoveryRoute, isNull);
+      expect(app.recoveryFilters, isNot(contains('gallery:trips')));
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final restored = RecoveryState.decode(memory.text!);
+      expect(restored.capture?.toJson(), state.capture!.toJson());
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+    });
+  }
+
   for (final invalid in ['corrupt', 'expired', 'version']) {
     test('$invalid recovery is discarded without partial state', () async {
       final text = switch (invalid) {
