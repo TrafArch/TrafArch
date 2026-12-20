@@ -72,6 +72,25 @@ class ArchiveHistoryRecord {
     required this.sources,
   });
 
+  /// Count identical slots in one capture, but not a second observation of
+  /// the same slot. A journey can also prove repeats across distinct rows.
+  int occurrenceCount({Set<(String, String)>? excluding}) {
+    if (sources.isEmpty) return 1;
+    if (sources.length == 1) {
+      final source = sources.single;
+      return excluding?.contains((source.batchId, source.path)) == true ? 0 : 1;
+    }
+    final byBatch = <String, int>{};
+    var count = 0;
+    for (final source in sources) {
+      if (excluding?.contains((source.batchId, source.path)) == true) continue;
+      final n = (byBatch[source.batchId] ?? 0) + 1;
+      byBatch[source.batchId] = n;
+      if (n > count) count = n;
+    }
+    return count;
+  }
+
   int? get _timeMillis {
     final millis = fields['time'] ?? fields['exitTime'] ?? fields['entryTime'];
     return millis is int ? millis : null;

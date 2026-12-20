@@ -9,6 +9,8 @@ import 'package:transit_card_analyzer/features/archive/presentation/archive_trip
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 void main() {
   test('部分重读沿用同一应用最近一次已读取的有效期', () {
     String capture(String aid, [String? expiry, int? observedAt]) =>
@@ -109,6 +111,35 @@ void main() {
         _history([other, enriched]),
       );
       expect(spending.total, total);
+    }
+  });
+
+  test('补全站名的同笔扣款经字段导出再导入仍只计一次，冲突和同批重复独立保留', () async {
+    final enriched = _harbinRecord(mirror: true);
+    for (final (first, last, total) in [
+      (_harbinRecord(), enriched, 400),
+      (enriched, _harbinRecord(), 400),
+      (_harbinRecord(balance: 8800), enriched, 800),
+      (_harbinRecord(station: '其他站'), enriched, 800),
+      (_harbinRecord(duplicate: true), enriched, 1200),
+    ]) {
+      final restored = await reimportArchiveFields(
+        last,
+        previousSnapshots: [first],
+      );
+      final spending = projectGalleryArchiveSpending(restored);
+      expect(spending.total, total);
+      expect(spending.entries, hasLength(total ~/ 400));
+      if (total == 400) {
+        expect(restored.importedRecords.map((row) => row['amount_raw']), [
+          '400',
+          '400',
+        ]);
+        final charged = restored.importedRecords.singleWhere(
+          (row) => row['amount'] != null,
+        );
+        expect(charged['station'], '上海火车站');
+      }
     }
   });
 

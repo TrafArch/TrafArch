@@ -413,29 +413,7 @@ Iterable<ArchiveHistoryRecord> _spendingTransactions(
 ) sync* {
   for (final record in history.records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
-    if (record.sources.isEmpty) {
-      yield record;
-      continue;
-    }
-    if (record.sources.length == 1) {
-      final source = record.sources.single;
-      if (repeated == null ||
-          repeated.isEmpty ||
-          !repeated.contains((source.batchId, source.path))) {
-        yield record;
-      }
-      continue;
-    }
-    // Exact aggregate records may contain two slots in a single capture.
-    // Preserve that multiplicity while counting identical rereads only once.
-    final byBatch = <String, int>{};
-    var count = 0;
-    for (final source in record.sources) {
-      if (repeated?.contains((source.batchId, source.path)) == true) continue;
-      final n = (byBatch[source.batchId] ?? 0) + 1;
-      byBatch[source.batchId] = n;
-      if (n > count) count = n;
-    }
+    final count = record.occurrenceCount(excluding: repeated);
     for (var i = 0; i < count; i++) {
       yield record;
     }

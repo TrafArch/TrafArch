@@ -12,6 +12,7 @@ import '../domain/captured_archive_time.dart';
 import '../domain/captured_cycle_money.dart';
 import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
+import '../presentation/archive_trip_presenter.dart';
 import '../presentation/shanghai_archive_mirrored_records.dart';
 import '../../trips/local_card_trip_presenter.dart';
 import 'archive_history.dart';
@@ -265,6 +266,29 @@ List<Map<String, dynamic>> projectArchiveRecords(
         original['amount_raw'] = null;
       }
       result.add(original);
+    }
+    // Keep both sets of exported fields when a reread fills in missing
+    // details. Only the preferred observation carries the signed amount.
+    // Delay this until saved 1A/1E links have used the original amounts.
+    if (history.batches.length > 1 &&
+        _mayRepeatWalletTransaction(transactions.keys)) {
+      final projection = presentArchiveJourneys(
+        history.records,
+        batches: history.batches,
+        cardType: card.cardType,
+      );
+      final repeats = {
+        for (final journey in projection.journeys)
+          ...projection.repeatedTransactionSources(journey),
+      };
+      if (repeats.isNotEmpty) {
+        for (final MapEntry(key: record, value: rows) in transactions.entries) {
+          final count = record.occurrenceCount(excluding: repeats);
+          for (final transaction in rows.skip(count)) {
+            transaction.row['amount'] = null;
+          }
+        }
+      }
     }
     final cu = projectCuArchive(history);
     final cnyTransactions = cu.transactionsInCnyFen(history.batches);
@@ -817,6 +841,17 @@ void _copyMissing(
   for (final key in keys) {
     destination[key] ??= _columnText(source[key]);
   }
+}
+
+// Avoid rebuilding journeys for exports with no candidate rereads. Only the
+// journey projection can establish that the observations are compatible.
+bool _mayRepeatWalletTransaction(Iterable<ArchiveHistoryRecord> records) {
+  final seen = <String>{};
+  for (final record in records) {
+    final raw = tuReaderHex(record.fields['rawHex']);
+    if (raw != null && raw.length >= 46 && !seen.add(raw)) return true;
+  }
+  return false;
 }
 
 // Each ordinal is one physical occurrence within a read. The same ordinal in
