@@ -772,10 +772,10 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     // A failed or cancelled attempt keeps its last caption while fading out.
     promptStage = switch (app.scan.phase) {
+      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
       ScanPhase.waiting => _ReadPromptStage.waiting,
       ScanPhase.reading => _ReadPromptStage.reading,
       ScanPhase.processing => _ReadPromptStage.processing,
-      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
       _ => promptStage,
     };
     final live = _buildCurrent();
