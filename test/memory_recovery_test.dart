@@ -399,6 +399,42 @@ void main() {
     );
   });
 
+  for (final missing in ['snapshot', 'snapshotJson']) {
+    test('现场缺少 $missing 时用另一份原始快照恢复和保存', () async {
+      final original = _state();
+      final text = original.capture!.snapshotJson!;
+      final wire = jsonDecode(original.encode()) as Map;
+      final capture = wire['capture'] as Map;
+      final pending = capture['pending'] as Map;
+      (missing == 'snapshot' ? pending : capture).remove(missing);
+      final memory = _Memory()..text = jsonEncode(wire);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.recoveredCapture?.snapshotJson, text);
+      expect(app.recoveredCapture?.canSave, isTrue);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      await app.saveRecoveredCapture();
+      final doc = (await app.cardRepository.exportDocuments()).single;
+      final batch = doc.batches.single;
+      expect(batch.parseVersion, 7);
+      final saved = jsonDecode(batch.payloadJson) as Map;
+      expect(saved['rawEvidence'], jsonDecode(text)['rawEvidence']);
+      expect(saved['futureField'], 17);
+      expect(app.recoveredCapture?.pending?.sessionDataJson, text);
+    });
+  }
+
+  test('现场的两份快照冲突或仅存的快照损坏时不拼接证据', () {
+    final wire = jsonDecode(_state().encode()) as Map;
+    final capture = wire['capture'] as Map<String, dynamic>;
+    final pending = capture['pending'] as Map;
+    pending['snapshot'] = CardSessionSnapshot(parseVersion: 3).encode();
+    expect(() => RecoveryCapture.fromJson(capture), throwsFormatException);
+    capture.remove('snapshotJson');
+    pending['snapshot'] = 'invalid';
+    expect(() => RecoveryCapture.fromJson(capture), throwsFormatException);
+  });
+
   test(
     'explicit save keeps captured parser version and original observation time',
     () async {

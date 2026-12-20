@@ -75,12 +75,17 @@ class RecoveryCapture {
   };
 
   factory RecoveryCapture.fromJson(Map<String, dynamic> json) {
-    final snapshot = json['snapshotJson'] as String?;
+    final p = json['pending'] as Map<String, dynamic>?;
+    final display = json['snapshotJson'] as String?;
+    final queued = p?['snapshot'] as String?;
+    if (display != null && queued != null && display != queued) {
+      throw const FormatException('Mismatched recovery capture');
+    }
+    final snapshot = display ?? queued;
     if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
       throw const FormatException('Invalid recovery snapshot');
     }
     final readAt = tryParseArchiveReadTime(json['readAt']);
-    final p = json['pending'] as Map<String, dynamic>?;
     final identity = p?['identity'] as Map<String, dynamic>?;
     final pending = p == null || identity == null
         ? null
@@ -95,7 +100,7 @@ class RecoveryCapture {
             balanceFen: p['balanceFen'] as int?,
             currencyCode: p['currencyCode'] as String?,
             transactionCount: p['transactionCount'] as int?,
-            sessionDataJson: p['snapshot'] as String?,
+            sessionDataJson: snapshot,
             identity: CardArchiveIdentity(
               cardType: identity['cardType'] as String,
               officialName: identity['officialName'] as String?,
@@ -105,10 +110,6 @@ class RecoveryCapture {
               confidence: (identity['confidence'] as num?)?.toDouble(),
             ),
           );
-    if (pending?.sessionDataJson != null &&
-        pending!.sessionDataJson != snapshot) {
-      throw const FormatException('Mismatched recovery capture');
-    }
     final captureTime = readAt ?? pending?.readAt;
     if (captureTime == null) {
       throw const FormatException('Invalid recovery read time');
