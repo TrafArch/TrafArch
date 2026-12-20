@@ -1127,7 +1127,9 @@ class _GalleryViewState extends State<_GalleryView>
         load: widget.loadKnowledge,
         onBack: c.back,
         onResult: c.openKnowledgeResult,
-        revision: live?.app.knowledgeBase,
+        packages: live == null
+            ? null
+            : live.app.knowledgeBase?.packagePaths ?? const {},
       ),
       GalleryPage.knowledgeCity => _knowledgeCityPage(),
       GalleryPage.qr => _qr(),

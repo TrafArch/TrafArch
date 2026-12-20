@@ -242,11 +242,22 @@ void main() {
       final entry = find.byKey(const ValueKey('knowledge-search-entry'));
       await tester.tap(entry);
       await tester.pumpAndSettle();
+      expect(find.textContaining('当前仅可检索交通联合'), findsOneWidget);
+      app.useKnowledge(empty);
+      await tester.pumpAndSettle();
+      expect(find.text('暂无可用资料'), findsOneWidget);
       await tester.enterText(
         find.byKey(const ValueKey('knowledge-search-input')),
         '090000001234',
       );
       await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('暂无可用资料'), findsOneWidget);
+      expect(find.textContaining('检查交通资料更新'), findsOneWidget);
+      expect(find.text('没有找到相关内容'), findsNothing);
+      // The package becomes available while the search field retains its query.
+      app.useKnowledge(active);
+      await tester.pump();
       final result = find.widgetWithText(ListTile, '090000001234');
       await _waitFor(tester, result);
       await tester.tap(result);
@@ -512,7 +523,13 @@ class _App extends AppDependencies {
          logger: logger ?? AppLogger(store: MemoryLogStore()),
          logExporter: exporter,
        );
-  final KnowledgeBase? active;
+  KnowledgeBase? active;
+
+  void useKnowledge(KnowledgeBase knowledge) {
+    active = knowledge;
+    notifyListeners();
+  }
+
   @override
   KnowledgeBase? get knowledgeBase => active ?? super.knowledgeBase;
 }

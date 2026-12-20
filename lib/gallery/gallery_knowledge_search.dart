@@ -1,6 +1,7 @@
 part of 'gallery_app.dart';
 
 const _knowledgeHint = '搜索城市、线路、站点或编码';
+const _knowledgeDownloadHint = '联网后，前往设置的「关于 TrafArch」，点「检查交通资料更新」。';
 const _knowledgeCapsule = BorderRadius.all(Radius.circular(26));
 
 String _knowledgeStationCountLabel(int count) =>
@@ -63,13 +64,14 @@ class _GalleryKnowledgeSearch extends StatefulWidget {
     required this.load,
     required this.onBack,
     required this.onResult,
-    this.revision,
+    this.packages,
   });
 
   final Future<GalleryKnowledgeIndex> Function() load;
   final VoidCallback onBack;
   final ValueChanged<GalleryKnowledgeResult> onResult;
-  final Object? revision;
+  // Live views use the immutable active package paths. Previews supply a loader.
+  final Map<String, String>? packages;
 
   @override
   State<_GalleryKnowledgeSearch> createState() =>
@@ -91,7 +93,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
   @override
   void didUpdateWidget(covariant _GalleryKnowledgeSearch oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.revision, widget.revision)) return;
+    if (identical(oldWidget.packages, widget.packages)) return;
     _index = null;
     _rows = [];
     _changed(_field.text, immediate: true);
@@ -106,7 +108,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
       _rows = [];
       _searched = false;
     });
-    if (input.trim().isEmpty) return;
+    if (input.trim().isEmpty || widget.packages?.isEmpty == true) return;
     if (immediate) {
       unawaited(_search(input, revision));
     } else {
@@ -260,13 +262,24 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
         },
       );
     }
-    final (title, message) = _loading
+    final packages = widget.packages;
+    final limited = packages != null && packages.length == 1
+        ? '当前仅可检索${packages.containsKey('TU') ? '交通联合' : '城市一卡通'}。'
+        : null;
+    final (title, message) = packages?.isEmpty == true
+        ? ('暂无可用资料', _knowledgeDownloadHint)
+        : _loading
         ? ('正在检索本地知识库…', '')
         : _failed
         ? ('知识库暂时无法搜索', '请重试。本地原始数据不会更改。')
         : _searched
-        ? ('没有找到相关内容', '请尝试其他城市、线路、站点名称或编码。')
-        : ('查找知识库', '试试「北京」「1号线」，或输入完整编码。可同时检索交通联合和城市一卡通。');
+        ? (
+            '没有找到相关内容',
+            limited == null
+                ? '请尝试其他城市、线路、站点名称或编码。'
+                : '$limited$_knowledgeDownloadHint',
+          )
+        : ('查找知识库', limited ?? '试试「北京」「1号线」，或输入完整编码。可同时检索交通联合和城市一卡通。');
     return ListView(
       padding: EdgeInsets.fromLTRB(20, 24, 20, bottom),
       children: [
