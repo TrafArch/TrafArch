@@ -50,18 +50,22 @@ void main() {
     activated = [];
   });
 
-  VisualUpdateService service({bool pinned = true, bool failStorage = false}) =>
-      VisualUpdateService(
-        gateway: gateway,
-        trustedSpkiBase64: pinned ? [base64Encode(spki)] : [],
-        readActiveRevision: () async => active,
-        activate:
-            ({required revision, required sha256, required sqliteBytes}) async {
-              if (failStorage) throw StateError('private path');
-              active = (revision: revision, sha256: sha256);
-              activated.add(sqliteBytes);
-            },
-      );
+  VisualUpdateService service({
+    bool pinned = true,
+    bool failStorage = false,
+    ReadCachedReferenceRevision? readCache,
+  }) => VisualUpdateService(
+    gateway: gateway,
+    trustedSpkiBase64: pinned ? [base64Encode(spki)] : [],
+    readActiveRevision: () async => active,
+    readCachedRevision: readCache,
+    activate:
+        ({required revision, required sha256, required sqliteBytes}) async {
+          if (failStorage) throw StateError('private path');
+          active = (revision: revision, sha256: sha256);
+          activated.add(sqliteBytes);
+        },
+  );
 
   Future<void> issue({
     int sequence = 42,
@@ -72,6 +76,7 @@ void main() {
     int? gzipSize,
     bool wrongKeyId = false,
     bool wrongSignature = false,
+    Object? releaseNotes,
   }) async {
     final name = gateway.stream.name;
     final digest = sqliteSha ?? sqliteDigest;
@@ -86,6 +91,7 @@ void main() {
         'contentVersion': digest,
         'sqlite': {'sha256': digest, 'bytes': sqliteSize ?? sqlite.length},
         'gzip': {'sha256': gzipDigest, 'bytes': gzipSize ?? gzipBytes.length, 'path': path ?? '/reference/v1/$name/blobs/$gzipDigest.sqlite.gz'},
+        'releaseNotes': ?releaseNotes,
       })}\n',
     );
     final signature = await Ed25519().sign(
@@ -99,6 +105,70 @@ void main() {
       'signature': _base64url(signature.bytes),
     };
   }
+
+  test(
+    'exposes signed notes only once a new revision has been activated',
+    () async {
+      await issue(
+        releaseNotes: {
+          'summary': ' 更新了一条线路 ',
+          'items': ['更新深色图标'],
+        },
+      );
+      final updater = service();
+      final detail = updater.updateWithDetails();
+      expect(updater.updateWithDetails(), same(detail));
+      expect(await updater.update(), VisualUpdateResult.updated);
+      final applied = await detail;
+      expect(activated, hasLength(1));
+      expect(applied.revision, 42);
+      expect(applied.releaseNotes?.summary, '更新了一条线路');
+      expect(applied.releaseNotes?.items, ['更新深色图标']);
+      final unchanged = await updater.updateWithDetails();
+      expect(unchanged.result, VisualUpdateResult.upToDate);
+      expect(unchanged.releaseNotes, isNull);
+    },
+  );
+
+  test(
+    'missing or malformed notes never block otherwise valid packages',
+    () async {
+      final cases = [
+        null,
+        'text',
+        {'summary': ' ', 'items': []},
+        {'summary': '🚇' * 81, 'items': []},
+        {'summary': '标题', 'items': List.filled(13, '条目')},
+        {
+          'summary': '标题',
+          'items': ['🚇' * 121],
+        },
+        {
+          'summary': '标题',
+          'items': [null],
+        },
+      ];
+      for (final (index, notes) in cases.indexed) {
+        await issue(sequence: index + 1, releaseNotes: notes);
+        final applied = await service().updateWithDetails();
+        expect(applied.result, VisualUpdateResult.updated);
+        expect(applied.releaseNotes, isNull);
+      }
+      expect(activated, hasLength(cases.length));
+    },
+  );
+
+  test('accepts item-only notes', () async {
+    await issue(
+      releaseNotes: {
+        'summary': '',
+        'items': ['仅更新深色图标'],
+      },
+    );
+    final result = await service().updateWithDetails();
+    expect(result.releaseNotes?.summary, '');
+    expect(result.releaseNotes?.items, ['仅更新深色图标']);
+  });
 
   Matcher failure(VisualUpdateFailure reason) => throwsA(
     isA<VisualUpdateException>().having((e) => e.failure, 'reason', reason),
@@ -128,6 +198,41 @@ void main() {
     );
     expect(gateway.calls, isEmpty);
   });
+
+  test(
+    'repairs only the exact signed bytes of an unavailable active revision',
+    () async {
+      active = (revision: 42, sha256: sqliteDigest);
+      var available = false;
+      final updater = service(
+        readCache: () async => (
+          revision: active.revision,
+          sha256: active.sha256,
+          available: available,
+        ),
+      );
+      await issue(sequence: 41);
+      await expectLater(
+        updater.update(),
+        failure(VisualUpdateFailure.rollback),
+      );
+      await issue(sqliteSha: 'a' * 64);
+      await expectLater(
+        updater.update(),
+        failure(VisualUpdateFailure.rollback),
+      );
+      expect(gateway.calls, ['manifest', 'manifest']);
+      gateway.calls.clear();
+      await issue();
+      expect(await updater.update(), VisualUpdateResult.updated);
+      expect(activated.single, sqlite);
+      expect(gateway.calls, ['manifest', 'blob:$gzipDigest']);
+      available = true;
+      gateway.calls.clear();
+      expect(await updater.update(), VisualUpdateResult.upToDate);
+      expect(gateway.calls, ['manifest']);
+    },
+  );
 
   test('rejects wrong key, signature, stream, URL and signed size bounds', () async {
     for (final make in <Future<void> Function()>[

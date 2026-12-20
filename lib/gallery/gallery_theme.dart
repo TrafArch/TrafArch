@@ -129,10 +129,6 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   Color get onTone => roles.onPrimaryContainer;
   Color get action => roles.primary;
   Color get onAction => roles.onPrimary;
-  Color get shanghaiLineOne =>
-      Color.lerp(const Color(0xffc92135), const Color(0xffffb3b9), _depth)!;
-  Color get onShanghaiLineOne =>
-      Color.lerp(const Color(0xffffffff), const Color(0xff650012), _depth)!;
   Color get secondary => scheme.secondary;
   Color get secondaryContainer => scheme.secondaryContainer;
   Color get onSecondaryContainer => scheme.onSecondaryContainer;
@@ -171,8 +167,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
     ));
   }
 
-  /// Trip line badges keep their pre-2.2 colors and do not follow the new
-  /// color engine (user exception). Shanghai line 1 keeps its own red below.
+  /// Generic trip badge colors when the visual pack has no matching route.
   Color get tripBadgeRail =>
       dark ? const Color(0xff2b3658) : const Color(0xffe3e8ff);
   Color get tripBadgeOnRail =>

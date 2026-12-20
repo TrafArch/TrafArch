@@ -1,0 +1,189 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
+import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
+
+void main() {
+  test(
+    'startup and manual share one round; a failed stream does not stop it',
+    () async {
+      final ready = Completer<void>();
+      final calls = <ReferenceUpdateStream>[];
+      const order = [
+        ReferenceUpdateStream.tu,
+        ReferenceUpdateStream.cu,
+        ReferenceUpdateStream.visuals,
+      ];
+      final updates = ReferenceUpdateCoordinator((stream) async {
+        calls.add(stream);
+        return switch (stream) {
+          ReferenceUpdateStream.tu => throw const VisualUpdateException(
+            VisualUpdateFailure.gateway,
+          ),
+          ReferenceUpdateStream.cu => VisualUpdateResult.upToDate,
+          ReferenceUpdateStream.visuals => VisualUpdateResult.updated,
+        };
+      }, prepare: () => ready.future);
+      addTearDown(updates.dispose);
+
+      final startup = updates.checkAtStartup();
+      final manual = updates.check();
+      expect(updates.check(), same(manual));
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, isEmpty);
+      ready.complete();
+      final report = await manual;
+      expect(report.map((entry) => entry.message), [
+        'TU：更新服务暂不可用',
+        'CU：已是最新',
+        '视觉库：已更新',
+      ]);
+      await startup;
+      expect(updates.pendingAutomaticReport, same(report));
+      expect(report.map((entry) => entry.status), [
+        ReferenceUpdateStatus.failed,
+        ReferenceUpdateStatus.upToDate,
+        ReferenceUpdateStatus.updated,
+      ]);
+      updates.acknowledgeAutomaticReport(List.of(report));
+      expect(updates.pendingAutomaticReport, same(report));
+      updates.acknowledgeAutomaticReport(report);
+      await updates.checkAtStartup();
+      expect(updates.pendingAutomaticReport, isNull);
+      expect(calls, order);
+      await updates.check();
+      expect(calls, [...order, ...order]);
+    },
+  );
+
+  for (final displayed in [false, true]) {
+    test(
+      'manual visibility controls suppression of automatic result: $displayed',
+      () async {
+        final updates = ReferenceUpdateCoordinator(
+          (_) async => VisualUpdateResult.updated,
+        );
+        addTearDown(updates.dispose);
+        final startup = updates.checkAtStartup();
+        final owner = Object();
+        updates.beginManualPresentation(owner);
+        final report = await updates.check();
+        await startup;
+        expect(updates.pendingAutomaticReport, isNull);
+        updates.endManualPresentation(
+          owner,
+          displayed: displayed ? report : null,
+        );
+        expect(
+          updates.pendingAutomaticReport,
+          displayed ? isNull : same(report),
+        );
+      },
+    );
+  }
+
+  test('startup stays silent unless a stream was actually updated', () async {
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      if (stream == ReferenceUpdateStream.tu) {
+        throw const VisualUpdateException(VisualUpdateFailure.gateway);
+      }
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(updates.dispose);
+    await updates.checkAtStartup();
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
+  test('successful TU is available while CU is still running', () async {
+    final cuStarted = Completer<void>();
+    final finishCu = Completer<void>();
+    final installed = <ReferenceUpdateStream>{};
+    final updates = ReferenceUpdateCoordinator.withDetails(
+      (stream) async {
+        if (stream == ReferenceUpdateStream.cu) {
+          cuStarted.complete();
+          await finishCu.future;
+          throw const VisualUpdateException(VisualUpdateFailure.gateway);
+        }
+        if (stream == ReferenceUpdateStream.visuals) {
+          throw const VisualUpdateException(
+            VisualUpdateFailure.invalidDownload,
+          );
+        }
+        installed.add(stream);
+        return (
+          result: VisualUpdateResult.updated,
+          revision: 1,
+          releaseNotes: null,
+        );
+      },
+      readCache: (stream) async => (
+        revision: installed.contains(stream) ? 1 : 0,
+        sha256: null,
+        available:
+            installed.contains(stream) ||
+            stream == ReferenceUpdateStream.visuals,
+      ),
+    );
+    addTearDown(updates.dispose);
+    final startup = updates.checkAtStartup();
+    await cuStarted.future;
+    expect(installed, {ReferenceUpdateStream.tu});
+    expect(updates.pendingAutomaticReport, isNull);
+    finishCu.complete();
+    await startup;
+    final report = updates.pendingAutomaticReport!;
+    expect(report.map((entry) => entry.available), [true, false, true]);
+    expect(report[1].message, contains('暂无可用资料'));
+    expect(report[2].message, contains('保留现有资料'));
+  });
+
+  test('disposing the app stops remaining streams', () async {
+    final entered = Completer<void>();
+    final pending = Completer<VisualUpdateResult>();
+    final calls = <ReferenceUpdateStream>[];
+    final updates = ReferenceUpdateCoordinator((stream) {
+      calls.add(stream);
+      entered.complete();
+      return pending.future;
+    });
+    final check = updates.check();
+    await entered.future;
+    updates.dispose();
+    pending.complete(VisualUpdateResult.upToDate);
+    await check;
+    expect(calls, [ReferenceUpdateStream.tu]);
+  });
+
+  test(
+    'a later round cannot announce an automatic result for superseded streams',
+    () async {
+      final changing = {
+        ReferenceUpdateStream.tu,
+        ReferenceUpdateStream.visuals,
+      };
+      final updates = ReferenceUpdateCoordinator(
+        (stream) async => changing.contains(stream)
+            ? VisualUpdateResult.updated
+            : VisualUpdateResult.upToDate,
+      );
+      addTearDown(updates.dispose);
+      await updates.checkAtStartup();
+      final automatic = updates.pendingAutomaticReport;
+      expect(automatic, isNotNull);
+      changing.clear();
+      await updates.check();
+      expect(updates.pendingAutomaticReport, same(automatic));
+      changing.add(ReferenceUpdateStream.visuals);
+      await updates.check();
+      expect(updates.pendingAutomaticReport!.map((entry) => entry.stream), [
+        ReferenceUpdateStream.tu,
+        ReferenceUpdateStream.cu,
+      ]);
+      changing.add(ReferenceUpdateStream.tu);
+      await updates.check();
+      expect(updates.pendingAutomaticReport, isNull);
+    },
+  );
+}

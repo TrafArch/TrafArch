@@ -248,7 +248,7 @@ class _GalleryAppState extends State<GalleryApp> {
   void initState() {
     super.initState();
     _railLineCatalog = widget.railLineCatalog == null
-        ? GalleryRailLineCatalog.load(rootBundle)
+        ? GalleryRailLineCatalog.load()
         : Future.value(widget.railLineCatalog);
     downloadedVisualChanges.addListener(_reloadRailLineCatalog);
     _systemColorLifecycle = AppLifecycleListener(
@@ -391,7 +391,7 @@ class _GalleryAppState extends State<GalleryApp> {
 
   void _reloadRailLineCatalog() {
     if (widget.railLineCatalog != null) return;
-    setState(() => _railLineCatalog = GalleryRailLineCatalog.load(rootBundle));
+    setState(() => _railLineCatalog = GalleryRailLineCatalog.load());
   }
 
   @override
@@ -508,6 +508,7 @@ class _GalleryAppState extends State<GalleryApp> {
                           canPresent: () => _liveRead?.canPresentUpdate == true,
                           presenter: _liveRead?.presentUpdate,
                           shouldShow: claimStartupUpdate,
+                          referenceUpdates: widget.liveApp?.referenceUpdates,
                           child: home,
                         )
                       : home,

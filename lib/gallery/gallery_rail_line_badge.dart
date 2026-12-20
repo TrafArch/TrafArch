@@ -73,9 +73,6 @@ class _GalleryRailLineBadge extends StatelessWidget {
       if (labelFallback != null) return neutral;
       final approved = catalog.approvedColor(code, label);
       if (approved != null) return _coloredLabel(approved);
-      if (code == '2900' && label == '1号线') {
-        return _label(tokens.shanghaiLineOne, tokens.onShanghaiLineOne);
-      }
       final color = catalog.paletteColor(code, label);
       return color == null ? neutral : _coloredLabel(color);
     }
@@ -93,10 +90,17 @@ class _GalleryRailLineBadge extends StatelessWidget {
           24 * scale * icon.aspectRatio,
         );
         final height = width / icon.aspectRatio;
-        Widget asset(String assetPath, Widget Function() onError) =>
-            SvgPicture.asset(
-              assetPath,
-              key: ValueKey(assetPath),
+        Widget svg(String path) {
+          Widget onError() => path == icon.path ? fallback() : svg(icon.path);
+          if (!icon.downloaded) {
+            // Explicitly injected design fixtures only; production never
+            // returns an asset-backed rail catalog.
+            final bundle = catalog.fixtureBundle;
+            if (bundle == null) return onError();
+            return SvgPicture.asset(
+              path,
+              bundle: bundle,
+              key: ValueKey(path),
               width: width,
               height: height,
               fit: BoxFit.contain,
@@ -104,26 +108,9 @@ class _GalleryRailLineBadge extends StatelessWidget {
               placeholderBuilder: labelFallback == null ? null : (_) => neutral,
               errorBuilder: (_, _, _) => onError(),
             );
-        Widget bundled() {
-          final bundledPath = catalog.bundledIconPath(
-            code,
-            label,
-            dark: theme.brightness == Brightness.dark,
-          );
-          return bundledPath == null
-              ? fallback()
-              : asset(bundledPath, fallback);
-        }
-
-        Widget svg(String path) {
-          if (!icon.downloaded) {
-            return asset(
-              path,
-              path == icon.path ? fallback : () => svg(icon.path),
-            );
           }
           final data = catalog.downloadedLineSvg(path);
-          if (data == null) return bundled();
+          if (data == null) return onError();
           return SvgPicture.memory(
             data,
             key: ObjectKey(data),
@@ -132,8 +119,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
             fit: BoxFit.contain,
             excludeFromSemantics: true,
             placeholderBuilder: labelFallback == null ? null : (_) => neutral,
-            errorBuilder: (_, _, _) =>
-                path == icon.path ? bundled() : svg(icon.path),
+            errorBuilder: (_, _, _) => onError(),
           );
         }
 

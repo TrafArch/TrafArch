@@ -29,8 +29,9 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   String? _error;
   bool _analyticsAvailable = false;
   bool _analyticsEnabled = false;
-  static const _withAnalytics = 'v2:analytics-on';
-  static const _withoutAnalytics = 'v2:analytics-off';
+  static const _legalVersion = 'v3';
+  static const _withAnalytics = '$_legalVersion:analytics-on';
+  static const _withoutAnalytics = '$_legalVersion:analytics-off';
 
   String _receipt(bool enabled) => enabled ? _withAnalytics : _withoutAnalytics;
 
@@ -47,11 +48,12 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       final receipt = await _store
           .read(SettingsKeys.legalConsent)
           .timeout(const Duration(seconds: 3));
-      final hasChoice =
+      final accepted =
           receipt == _withAnalytics || receipt == _withoutAnalytics;
-      final accepted = hasChoice || (receipt == 'true' && !_analyticsAvailable);
       _analyticsEnabled =
-          _analyticsAvailable && (!hasChoice || receipt == _withAnalytics);
+          _analyticsAvailable &&
+          receipt != _withoutAnalytics &&
+          receipt != 'v2:analytics-off';
       if (_analyticsAvailable) {
         await FirebaseCollection.setEnabled(accepted && _analyticsEnabled);
       }
@@ -91,7 +93,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   Future<void> _saveConsent(bool enabled) async {
     await _store.write(
       SettingsKeys.legalConsent,
-      _analyticsAvailable ? _receipt(enabled) : 'true',
+      _receipt(_analyticsAvailable && enabled),
     );
     if (!_analyticsAvailable) return;
     try {

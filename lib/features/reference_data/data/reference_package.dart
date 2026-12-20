@@ -2,11 +2,22 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'reference_cache.dart';
+
+/// The absence of an optional, not yet installed station package is normal.
+class ReferencePackageMissing implements Exception {
+  const ReferencePackageMissing(this.protocol);
+
+  final String protocol;
+
+  @override
+  String toString() => '$protocol reference package is not installed';
+}
 
 /// A published, validated package. The owning controller closes this handle.
 class ReferencePackage {
@@ -45,18 +56,37 @@ class ReferencePackage {
     ReferenceCache.release(path);
   }
 
+  static const manifestAsset = 'assets/data/reference_manifest.json';
+
+  /// APKs without built-in station resources have no manifest. Online packages
+  /// provide the same format as an in-memory overlay of installed specs.
+  static Future<Map<String, dynamic>> readManifest(AssetBundle assets) async {
+    final String contents;
+    try {
+      contents = await assets.loadString(manifestAsset);
+    } on FlutterError {
+      return {'format_version': 1, 'packages': <String, dynamic>{}};
+    }
+    final manifest = jsonDecode(contents);
+    if (manifest is! Map<String, dynamic> ||
+        manifest['format_version'] != 1 ||
+        manifest['packages'] is! Map<String, dynamic>) {
+      throw const FormatException('Unsupported reference manifest');
+    }
+    return manifest;
+  }
+
   static Future<ReferencePackage> open(
     String protocol, {
     AssetBundle? bundle,
   }) async {
     final assets = bundle ?? rootBundle;
-    final manifest = jsonDecode(
-      await assets.loadString('assets/data/reference_manifest.json'),
-    ) as Map<String, dynamic>;
-    if (manifest['format_version'] != 1) {
-      throw const FormatException('Unsupported reference manifest');
+    final manifest = await readManifest(assets);
+    final packages = manifest['packages'] as Map<String, dynamic>;
+    if (!packages.containsKey(protocol)) {
+      throw ReferencePackageMissing(protocol);
     }
-    var spec = (manifest['packages'] as Map)[protocol] as Map;
+    final spec = packages[protocol] as Map;
     final name = spec['file'] as String;
     final hash = spec['sha256'] as String;
     if (!RegExp(r'^[A-Za-z0-9_.-]+\.sqlite$').hasMatch(name) ||

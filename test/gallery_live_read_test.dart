@@ -62,6 +62,7 @@ import 'support/gallery_async.dart';
 import 'support/gallery_capture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
+import 'support/rail_visual_fixture.dart';
 import 'support/test_database.dart';
 import 'support/jt_t1179_sample.dart';
 
@@ -2416,9 +2417,12 @@ void main() {
   testWidgets('厦门 BRT 档案按乘车端城市码显示标识', (tester) async {
     const asset = 'assets/Line_Icon/3930/3930_Line_21.svg';
     final catalog = await tester.runAsync(() async {
-      await const SvgAssetLoader(asset).loadBytes(null);
-      // A bundle future cached by an earlier widget test belongs to its clock.
-      return GalleryRailLineCatalog.load(PlatformAssetBundle());
+      final catalog = await loadRailVisualFixture();
+      await SvgAssetLoader(
+        asset,
+        assetBundle: catalog.fixtureBundle,
+      ).loadBytes(null);
+      return catalog;
     });
     final fixture = await _showGallery(
       tester,
@@ -6212,11 +6216,7 @@ void main() {
         captureBoundary: boundary,
         railLineCatalog: boundary == null
             ? null
-            : await tester.runAsync(
-                // A preceding widget test may have left a pending rootBundle
-                // future on its own simulated clock. Use a fresh cache here.
-                () => GalleryRailLineCatalog.load(PlatformAssetBundle()),
-              ),
+            : await tester.runAsync(loadRailVisualFixture),
       );
       final controller = _liveAdapter(tester).controller;
       await pumpUntilGalleryReady(

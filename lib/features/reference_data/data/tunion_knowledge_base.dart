@@ -10,6 +10,7 @@ import 'tu_region_live_source.dart';
 import 'tu_database.dart';
 import 'suica_station_repository.dart';
 import 'card_provider_registry_asset.dart';
+import 'reference_package.dart';
 
 import '../domain/card_catalog.dart';
 import '../domain/card_provider_registry.dart';
@@ -159,6 +160,8 @@ class KnowledgeBase {
           if (owner.userStorageError != null) {
             issues['user_data'] = owner.userStorageError!;
           }
+        } on ReferencePackageMissing {
+          // First download has not completed. Other data remains usable.
         } catch (e) {
           tu?.close();
           tu = null;
@@ -170,6 +173,8 @@ class KnowledgeBase {
         try {
           cu = await CityUnionRegionDatabase.load(bundle: bundle);
           cuCatalog = cu!.live!.package.document('card_catalog');
+        } on ReferencePackageMissing {
+          // TU and CU do not have to arrive together.
         } catch (e) {
           cu?.live?.close();
           cu = null;

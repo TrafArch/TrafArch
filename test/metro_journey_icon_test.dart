@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -9,93 +10,46 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 
-const _cities = <String, String>{
-  '北京': 'beijing',
-  '长春': 'changchun',
-  '长沙': 'changsha',
-  '常州': 'changzhou',
-  '成都': 'chengdu',
-  '重庆': 'chongqing',
-  '大连': 'dalian',
-  '东莞': 'dongguan',
-  '佛山': 'foshan',
-  '福州': 'fuzhou',
-  '广州': 'guangzhou',
-  '贵阳': 'guiyang',
-  '海宁': 'haining',
-  '杭州': 'hangzhou',
-  '哈尔滨': 'harbin',
-  '合肥': 'hefei',
-  '香港': 'hongkong',
-  '呼和浩特': 'huhhot',
-  '济南': 'jinan',
-  '金华': 'jinhua',
-  '高雄': 'kaohsiung',
-  '昆明': 'kunming',
-  '兰州': 'lanzhou',
-  '柳州': 'liuzhou',
-  '洛阳': 'luoyang',
-  '澳门': 'macau',
-  '南昌': 'nanchang',
-  '南京': 'nanjing',
-  '南宁': 'nanning',
-  '南通': 'nantong',
-  '新北': 'newtaipei',
-  '宁波': 'ningbo',
-  '青岛': 'qingdao',
-  '上海': 'shanghai',
-  '绍兴': 'shaoxing',
-  '沈阳': 'shenyang',
-  '深圳': 'shenzhen',
-  '石家庄': 'shijiazhuang',
-  '苏州': 'suzhou',
-  '台中': 'taichung',
-  '台北': 'taipei',
-  '太原': 'taiyuan',
-  '台州': 'taizhou',
-  '桃园': 'taoyuan',
-  '天津': 'tianjin',
-  '乌鲁木齐': 'urumqi',
-  '温州': 'wenzhou',
-  '芜湖': 'wuhu',
-  '无锡': 'wuxi',
-  '厦门': 'xiamen',
-  '西安': 'xian',
-  '徐州': 'xuzhou',
-  '郑州': 'zhengzhou',
-  '武汉': 'wuhan',
-};
+final _cities = Map<String, String>.from(
+  jsonDecode(File('dev/gallery/metro_logo_seed.json').readAsStringSync())
+      as Map,
+);
+
+Uint8List _logo(String name) =>
+    File('assets/metro/metro_logo_$name.svg').readAsBytesSync();
 
 void main() {
-  testWidgets('custom badge size and fallback survive a missing city asset', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      DefaultAssetBundle(
-        bundle: _MissingBundle(),
-        child: const MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: JourneyTransportIcon(
-                mode: TripModeFilter.rail,
-                cityLabel: '上海',
-                isCrossCity: false,
-                size: 23,
-                fallbackIcon: Icons.train_outlined,
-                fallbackColor: Colors.teal,
+  testWidgets(
+    'custom badge size and fallback are used before a logo is downloaded',
+    (tester) async {
+      await tester.pumpWidget(
+        DefaultAssetBundle(
+          bundle: _MissingBundle(),
+          child: const MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: JourneyTransportIcon(
+                  mode: TripModeFilter.rail,
+                  cityLabel: '上海',
+                  isCrossCity: false,
+                  size: 23,
+                  fallbackIcon: Icons.train_outlined,
+                  fallbackColor: Colors.teal,
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final fallback = find.byIcon(Icons.train_outlined);
-    expect(fallback, findsOneWidget);
-    expect(tester.widget<Icon>(fallback).color, Colors.teal);
-    expect(tester.widget<Icon>(fallback).size, 23);
-    expect(tester.takeException(), isNull);
-  });
+      );
+      await tester.pumpAndSettle();
+      final fallback = find.byIcon(Icons.train_outlined);
+      expect(fallback, findsOneWidget);
+      expect(tester.widget<Icon>(fallback).color, Colors.teal);
+      expect(tester.widget<Icon>(fallback).size, 23);
+      expect(find.byType(SvgPicture), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final brightness in Brightness.values) {
     testWidgets('$brightness theme leaves SVG surroundings transparent', (
@@ -110,10 +64,10 @@ void main() {
               alignment: Alignment.topLeft,
               child: RepaintBoundary(
                 key: key,
-                child: const JourneyTransportIcon(
-                  mode: TripModeFilter.rail,
-                  cityLabel: '北京',
-                  isCrossCity: false,
+                child: SvgPicture.memory(
+                  _logo(_cities['北京']!),
+                  width: 21,
+                  height: 21,
                 ),
               ),
             ),
@@ -161,7 +115,7 @@ void main() {
   test('all supplied SVGs decode and render nonempty colored pixels', () async {
     for (final city in _cities.entries) {
       final picture = await vg.loadPicture(
-        SvgAssetLoader('assets/metro/metro_logo_${city.value}.svg'),
+        SvgBytesLoader(_logo(city.value)),
         null,
       );
       final image = await picture.picture.toImage(100, 100);
@@ -224,8 +178,8 @@ void main() {
                               Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  SvgPicture.asset(
-                                    'assets/metro/metro_logo_${city.value}.svg',
+                                  SvgPicture.memory(
+                                    _logo(city.value),
                                     width: 36,
                                     height: 36,
                                   ),

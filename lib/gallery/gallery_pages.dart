@@ -1923,7 +1923,7 @@ extension _GalleryPages on _GalleryViewState {
                   color: t.muted,
                 ),
                 iconColor: t.onTone,
-                child: ReferenceUpdateTile(references: live.app.references),
+                child: ReferenceUpdateTile(updates: live.app.referenceUpdates),
               ),
               const Divider(),
             ],

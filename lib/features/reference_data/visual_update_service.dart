@@ -17,6 +17,13 @@ const productionReferenceSigningSpkiBase64 =
 
 typedef ReadVisualRevision =
     Future<({int revision, String? sha256})> Function();
+typedef CachedReferenceRevision = ({
+  int revision,
+  String? sha256,
+  bool available,
+});
+typedef ReadCachedReferenceRevision =
+    Future<CachedReferenceRevision> Function();
 typedef ActivateVisualRevision = Future<void> Function({
   required int revision,
   required String sha256,
@@ -24,6 +31,42 @@ typedef ActivateVisualRevision = Future<void> Function({
 });
 
 enum VisualUpdateResult { updated, upToDate }
+
+class ReferenceReleaseNotes {
+  ReferenceReleaseNotes({required this.summary, required List<String> items})
+    : items = List.unmodifiable(items);
+
+  final String summary;
+  final List<String> items;
+
+  static ReferenceReleaseNotes? _parse(Object? value) {
+    if (value is! Map<String, dynamic>) return null;
+    final summary = value['summary'];
+    final items = value['items'];
+    if (summary is! String ||
+        summary.length > 160 ||
+        items is! List ||
+        items.length > 12) {
+      return null;
+    }
+    final lines = <String>[];
+    for (final item in items) {
+      if (item is! String || item.length > 240 || item.trim().isEmpty) {
+        return null;
+      }
+      lines.add(item.trim());
+    }
+    final trimmed = summary.trim();
+    if (trimmed.isEmpty && lines.isEmpty) return null;
+    return ReferenceReleaseNotes(summary: trimmed, items: lines);
+  }
+}
+
+typedef ReferenceStreamResult = ({
+  VisualUpdateResult result,
+  int? revision,
+  ReferenceReleaseNotes? releaseNotes,
+});
 
 enum VisualUpdateFailure {
   unconfigured,
@@ -43,7 +86,7 @@ class VisualUpdateException implements Exception {
   String toString() => 'Reference update failed: ${failure.name}';
 }
 
-/// Manually fetches a reference package anonymously and verifies its signature.
+/// Fetches a reference package anonymously and verifies its signature.
 /// Storage must validate the database itself, atomically activate it and
 /// persist a high-water mark, rejecting obsolete revisions even on races.
 class VisualUpdateService {
@@ -52,12 +95,14 @@ class VisualUpdateService {
     required Iterable<String> trustedSpkiBase64,
     required this._readActiveRevision,
     required this._activate,
+    this.readCachedRevision,
   }) : _trustedKeys = _loadTrustedKeys(trustedSpkiBase64);
 
   factory VisualUpdateService.production({
     ReferenceUpdateStream stream = ReferenceUpdateStream.visuals,
     required ReadVisualRevision readActiveRevision,
     required ActivateVisualRevision activate,
+    ReadCachedReferenceRevision? readCachedRevision,
   }) => VisualUpdateService(
     gateway: ReferenceGatewayClient(
       origin: Uri.https('api.trafarch.top'),
@@ -68,19 +113,26 @@ class VisualUpdateService {
       defaultValue: productionReferenceSigningSpkiBase64,
     ).split(','),
     readActiveRevision: readActiveRevision,
+    readCachedRevision: readCachedRevision,
     activate: activate,
   );
 
   final ReferenceGatewayClient _gateway;
   final Map<String, SimplePublicKey> _trustedKeys;
   final ReadVisualRevision _readActiveRevision;
+  final ReadCachedReferenceRevision? readCachedRevision;
   final ActivateVisualRevision _activate;
-  Future<VisualUpdateResult>? _pending;
+  Future<VisualUpdateResult>? _legacyPending;
+  Future<ReferenceStreamResult>? _pending;
 
-  Future<VisualUpdateResult> update() =>
+  Future<VisualUpdateResult> update() => _legacyPending ??= updateWithDetails()
+      .then((result) => result.result)
+      .whenComplete(() => _legacyPending = null);
+
+  Future<ReferenceStreamResult> updateWithDetails() =>
       _pending ??= _update().whenComplete(() => _pending = null);
 
-  Future<VisualUpdateResult> _update() async {
+  Future<ReferenceStreamResult> _update() async {
     if (_trustedKeys.isEmpty) {
       throw const VisualUpdateException(VisualUpdateFailure.unconfigured);
     }
@@ -94,15 +146,27 @@ class VisualUpdateService {
     );
     final active = await _stage(
       VisualUpdateFailure.activation,
-      _readActiveRevision,
+      readCachedRevision ??
+          () async {
+            final record = await _readActiveRevision();
+            return (
+              revision: record.revision,
+              sha256: record.sha256,
+              available: true,
+            );
+          },
     );
     if (manifest.sequence < active.revision ||
         (manifest.sequence == active.revision &&
             manifest.sqliteDigest != active.sha256)) {
       throw const VisualUpdateException(VisualUpdateFailure.rollback);
     }
-    if (manifest.sequence == active.revision) {
-      return VisualUpdateResult.upToDate;
+    if (manifest.sequence == active.revision && active.available) {
+      return (
+        result: VisualUpdateResult.upToDate,
+        revision: manifest.sequence,
+        releaseNotes: null,
+      );
     }
 
     final gzipBytes = await _stage(
@@ -121,7 +185,11 @@ class VisualUpdateService {
         sqliteBytes: sqliteBytes,
       ),
     );
-    return VisualUpdateResult.updated;
+    return (
+      result: VisualUpdateResult.updated,
+      revision: manifest.sequence,
+      releaseNotes: manifest.releaseNotes,
+    );
   }
 }
 
@@ -169,6 +237,7 @@ typedef _Manifest = ({
   String gzipDigest,
   int sqliteLength,
   String sqliteDigest,
+  ReferenceReleaseNotes? releaseNotes,
 });
 
 final _digestPattern = RegExp(r'^[a-f0-9]{64}$');
@@ -226,6 +295,7 @@ Future<_Manifest> _verifyManifest(
     gzipDigest: gzipDigest,
     sqliteLength: _positiveInt(sqlite['bytes'], stream.maxSqliteBytes),
     sqliteDigest: sqliteDigest,
+    releaseNotes: ReferenceReleaseNotes._parse(json['releaseNotes']),
   );
 }
 

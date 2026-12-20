@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../gallery/gallery_popup.dart';
+import '../reference_data/application/reference_update_coordinator.dart';
+import '../reference_data/reference_update_dialog.dart';
 import 'cnb_release.dart';
 import 'cnb_transport.dart';
 import 'update_controller.dart';
@@ -21,6 +23,7 @@ class UpdatePrompt extends StatefulWidget {
     this.presenter,
     this.openUrl,
     this.shouldShow,
+    this.referenceUpdates,
   });
   final UpdateService service;
   final UpdateController? controller;
@@ -30,6 +33,7 @@ class UpdatePrompt extends StatefulWidget {
   final Widget child;
   final Future<bool> Function(Uri)? openUrl;
   final bool Function()? shouldShow;
+  final ReferenceUpdateCoordinator? referenceUpdates;
   @override
   State<UpdatePrompt> createState() => _UpdatePromptState();
 }
@@ -38,6 +42,9 @@ class _UpdatePromptState extends State<UpdatePrompt>
     with WidgetsBindingObserver {
   bool _scheduled = false;
   bool _presenting = false;
+  bool _apkCheckSettled = false;
+  bool _referenceScheduled = false;
+  bool _referencePresenting = false;
 
   @override
   void initState() {
@@ -45,6 +52,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
     WidgetsBinding.instance.addObserver(this);
     widget.readiness?.addListener(_schedule);
     widget.controller?.addListener(_schedule);
+    widget.referenceUpdates?.addListener(_scheduleReference);
     WidgetsBinding.instance.addPostFrameCallback((_) => _check());
   }
 
@@ -58,7 +66,12 @@ class _UpdatePromptState extends State<UpdatePrompt>
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller?.removeListener(_schedule);
       widget.controller?.addListener(_schedule);
+      _apkCheckSettled = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    }
+    if (widget.referenceUpdates != oldWidget.referenceUpdates) {
+      oldWidget.referenceUpdates?.removeListener(_scheduleReference);
+      widget.referenceUpdates?.addListener(_scheduleReference);
     }
     _schedule();
   }
@@ -75,24 +88,36 @@ class _UpdatePromptState extends State<UpdatePrompt>
     WidgetsBinding.instance.removeObserver(this);
     widget.readiness?.removeListener(_schedule);
     widget.controller?.removeListener(_schedule);
+    widget.referenceUpdates?.removeListener(_scheduleReference);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     widget.controller?.setForeground(state == AppLifecycleState.resumed);
+    _scheduleReference();
   }
 
   Future<void> _check() async {
     if (!mounted) return;
     final controller = widget.controller;
+    try {
+      await _checkApk(controller);
+    } finally {
+      if (mounted && identical(widget.controller, controller)) {
+        _apkCheckSettled = true;
+        _schedule();
+      }
+    }
+  }
+
+  Future<void> _checkApk(UpdateController? controller) async {
     if (controller != null) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       controller.setForeground(
         lifecycle == null || lifecycle == AppLifecycleState.resumed,
       );
       await controller.coldStart();
-      if (mounted) _schedule();
       return;
     }
     final manifest = await widget.service.checkOnce();
@@ -113,6 +138,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
       widget.canPresent?.call() != false;
 
   void _schedule() {
+    _scheduleReference();
     if (_scheduled ||
         _presenting ||
         !mounted ||
@@ -133,6 +159,62 @@ class _UpdatePromptState extends State<UpdatePrompt>
         );
       } finally {
         _presenting = false;
+        _scheduleReference();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  bool get _referenceReady =>
+      mounted &&
+      _apkCheckSettled &&
+      !_presenting &&
+      widget.controller?.automaticPending != true &&
+      widget.controller?.checking != true &&
+      (WidgetsBinding.instance.lifecycleState == null ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) &&
+      ModalRoute.isCurrentOf(context) != false &&
+      widget.canPresent?.call() != false;
+
+  void _scheduleReference() {
+    if (!mounted ||
+        _referenceScheduled ||
+        _referencePresenting ||
+        !_apkCheckSettled ||
+        widget.referenceUpdates?.pendingAutomaticReport == null) {
+      return;
+    }
+    _referenceScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _referenceScheduled = false;
+      if (!_referenceReady) return;
+      final coordinator = widget.referenceUpdates;
+      final report = coordinator?.pendingAutomaticReport;
+      if (coordinator == null || report == null) return;
+      _referencePresenting = true;
+      try {
+        Future<void> present() async {
+          if (!_referenceReady ||
+              !identical(widget.referenceUpdates, coordinator) ||
+              !identical(coordinator.pendingAutomaticReport, report)) {
+            return;
+          }
+          final route = showGalleryDialog<void>(
+            context: context,
+            builder: (_) => ReferenceUpdateDialog(report: report),
+          );
+          coordinator.acknowledgeAutomaticReport(report);
+          await route;
+        }
+
+        final presenter = widget.presenter;
+        if (presenter == null) {
+          await present();
+        } else {
+          await presenter(present);
+        }
+      } finally {
+        _referencePresenting = false;
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();

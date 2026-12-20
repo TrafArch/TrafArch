@@ -23,6 +23,17 @@ Future<VisualPackIdentity> activeDownloadedVisualIdentity() =>
     _store.identity();
 Future<int> activeDownloadedVisualRevision() async =>
     (await activeDownloadedVisualIdentity()).revision;
+Future<({int revision, String? sha256, bool available})>
+cachedDownloadedVisualRevision() async {
+  final identity = await _store.identity();
+  return (
+    revision: identity.revision,
+    sha256: identity.sha256,
+    available:
+        identity.revision > 0 &&
+        (await _store.load())?.revision == identity.revision,
+  );
+}
 
 /// Call only after authenticating the manifest and checking the download.
 Future<void> installDownloadedVisualPack({
@@ -54,7 +65,7 @@ class DownloadedVisualPackStore {
       final path = (await _directory()).path;
       return await _readInIsolate(path);
     } on Object catch (error) {
-      // Corrupt/unavailable packs must not interfere with bundled visuals.
+      // Corrupt/unavailable packs leave generic visuals usable.
       if (error is! MissingPluginException) {
         debugPrint('Unable to load downloaded visuals: $error');
       }

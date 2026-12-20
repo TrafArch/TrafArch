@@ -4,8 +4,8 @@ class AppInfo {
 
   static const String appName = 'TrafArch';
 
-  static const String version = '2.0.0-beta.5';
-  static const String buildNumber = '2304';
+  static const String version = '2.0.1';
+  static const String buildNumber = '2306';
 
   /// 关于页展示的构建号与 Android versionCode 保持同值。
   static String get displayBuildNumber => buildNumber;

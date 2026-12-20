@@ -319,7 +319,9 @@ class GalleryKnowledgeIndex {
   }
 
   static Future<GalleryKnowledgeIndex> loadPaths(Map<String, String> paths) {
-    if (paths.isEmpty) throw StateError('本地参考数据包不可用');
+    if (paths.isEmpty) {
+      return Future.value(GalleryKnowledgeIndex.fromPaths(paths));
+    }
     return ReferenceCache.withReaders(
       paths.values,
       () => Isolate.run(() => GalleryKnowledgeIndex.fromPaths(paths)),
@@ -559,8 +561,12 @@ class GalleryKnowledgeIndex {
   ) {
     if (row['record_kind'] != 'station_mapping' ||
         row['lookup_key_namespace'] != 'TU' ||
-        !const {'metro', 'tram', 'light_rail', 'intercity_rail'}
-            .contains(row['transport_type']) ||
+        !const {
+          'metro',
+          'tram',
+          'light_rail',
+          'intercity_rail',
+        }.contains(row['transport_type']) ||
         !StationCodeTable.isTuRailSourceField(city, source) ||
         !_hexCode.hasMatch(code)) {
       return null;

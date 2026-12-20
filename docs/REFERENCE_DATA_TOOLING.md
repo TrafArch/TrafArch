@@ -1,5 +1,7 @@
 # Offline reference data tooling
 
+TU、CU SQLite 和参考清单在仓库中保留为离线制备、测试及 Seminar 基线对账源，不再随正式 APK 分发。线路素材、色号源和 `dev/gallery/metro_logo_seed.json` 同样只用于制备和测试；App 使用 Seminar 已签发并下载到私有目录的三套资料。每份独立启用，Suica 仍按下文保留内置。
+
 ## Suica 原始站点包（2026-11-16）
 
 Suica 独立使用 `assets/suica/suica_stationcode.db` 与 `manifest.json`。它不是

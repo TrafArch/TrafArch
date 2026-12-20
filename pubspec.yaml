@@ -1,7 +1,7 @@
 name: transit_card_analyzer
 description: "TrafArch - NFC 交通卡读取与分析"
 publish_to: 'none'
-version: 2.0.0-beta.5+2305
+version: 2.0.1+2307
 
 environment:
   sdk: ^3.13.5
@@ -34,7 +34,7 @@ dependencies:
   sqlite3: ^3.9.3
   # 卡片档案 ID 生成
   uuid: ^4.4.0
-  # 本地城市地铁标志（SVG，保留原色和渐变）
+  # 已下载的线路和城市交通 SVG、应用自带的界面 SVG
   flutter_svg: 2.5.1
 
 dev_dependencies:
@@ -52,38 +52,10 @@ flutter:
   assets:
     - assets/suica/
     - third_party/amusement_ic/
-    - third_party/railmapgen_palette/
-    - assets/data/TrafArch_Database_TU.sqlite
-    - assets/data/TrafArch_Database_CU.sqlite
-    - assets/data/reference_manifest.json
+    # 线上配色资源的来源与许可证，不包含实际色号表。
+    - third_party/railmapgen_palette/README.md
+    - third_party/railmapgen_palette/GPL-3.0.txt
     - assets/data/card_provider_registry.json
     - assets/icon/
     - assets/contributors/
     - assets/gallery/
-    - assets/metro/
-    - assets/Line_Icon/icons.json
-    - assets/Line_Icon/1000/
-    - assets/Line_Icon/1121/
-    - assets/Line_Icon/2900/
-    - assets/Line_Icon/3010/
-    - assets/Line_Icon/3020/
-    - assets/Line_Icon/3030/
-    - assets/Line_Icon/3040/
-    - assets/Line_Icon/3050/
-    - assets/Line_Icon/3060/
-    - assets/Line_Icon/3310/
-    - assets/Line_Icon/3320/
-    - assets/Line_Icon/3330/
-    - assets/Line_Icon/3370/
-    - assets/Line_Icon/3380/
-    - assets/Line_Icon/3450/
-    - assets/Line_Icon/3620/
-    - assets/Line_Icon/3750/
-    - assets/Line_Icon/3910/
-    - assets/Line_Icon/3930/
-    - assets/Line_Icon/5810/
-    - assets/Line_Icon/5840/
-    - assets/Line_Icon/5880/
-    - assets/Line_Icon/6020/
-    - assets/Line_Icon/6510/
-    - assets/Line_Icon/6900/

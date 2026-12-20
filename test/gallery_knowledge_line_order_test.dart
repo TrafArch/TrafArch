@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
@@ -15,13 +14,14 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/rail_visual_fixture.dart';
 import 'support/test_database.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late GalleryRailLineCatalog railLineCatalog;
   setUpAll(() async {
-    railLineCatalog = await GalleryRailLineCatalog.load(rootBundle);
+    railLineCatalog = await loadRailVisualFixture();
   });
 
   test('city projection only sorts single numbered metro lines, stably', () {

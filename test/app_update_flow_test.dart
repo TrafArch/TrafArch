@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
+import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 import 'package:transit_card_analyzer/features/updates/apk_download.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_release.dart';
 import 'package:transit_card_analyzer/features/updates/cnb_transport.dart';
@@ -175,7 +177,11 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
   });
 
-  Widget app({ValueNotifier<bool>? idle, UpdatePresenter? presenter}) {
+  Widget app({
+    ValueNotifier<bool>? idle,
+    UpdatePresenter? presenter,
+    ReferenceUpdateCoordinator? references,
+  }) {
     // Create pending work in the widget test's fake asynchronous zone.
     transfer = _Transfer();
     verified = Completer<void>();
@@ -186,6 +192,7 @@ void main() {
         service: service,
         controller: controller,
         readiness: idle,
+        referenceUpdates: references,
         presenter: presenter,
         canPresent: () => idle?.value ?? true,
         child: Scaffold(
@@ -198,6 +205,69 @@ void main() {
       ),
     );
   }
+
+  testWidgets('交通资料结果等待业务空闲和软件弹窗，合并展示一次', (tester) async {
+    final idle = ValueNotifier(false);
+    final updates = ReferenceUpdateCoordinator.withDetails((stream) async {
+      if (stream == ReferenceUpdateStream.cu) {
+        throw const VisualUpdateException(VisualUpdateFailure.invalidDownload);
+      }
+      return (
+        result: VisualUpdateResult.updated,
+        revision: 3,
+        releaseNotes: stream == ReferenceUpdateStream.visuals
+            ? ReferenceReleaseNotes(summary: '更新线路图标', items: ['补充深色图标'])
+            : null,
+      );
+    });
+    addTearDown(idle.dispose);
+    addTearDown(updates.dispose);
+    fetch = Completer<void>();
+    await tester.pumpWidget(app(idle: idle, references: updates));
+    await updates.checkAtStartup();
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsNothing);
+    fetch.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsNothing);
+    expect(find.text('交通资料已更新'), findsNothing);
+
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsOneWidget);
+    expect(find.text('交通资料已更新'), findsNothing);
+    await tester.tap(inDialog(find.byTooltip('关闭')));
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsOneWidget);
+    expect(find.text('本次已自动更新 2 项资料。'), findsOneWidget);
+    expect(find.text('此版本未提供更新说明'), findsOneWidget);
+    expect(find.text('视觉库 · 发布序号 3'), findsOneWidget);
+    expect(find.text('更新线路图标'), findsOneWidget);
+    expect(find.text('• 补充深色图标'), findsOneWidget);
+    expect(find.text('CU未更新，继续使用原有资料。'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    idle.value = false;
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsNothing);
+  });
+
+  testWidgets('资料没有成功启用时只完成检查，不弹结果', (tester) async {
+    installed = 2338;
+    final updates = ReferenceUpdateCoordinator((stream) async {
+      if (stream == ReferenceUpdateStream.cu) {
+        throw const VisualUpdateException(VisualUpdateFailure.gateway);
+      }
+      return VisualUpdateResult.upToDate;
+    });
+    addTearDown(updates.dispose);
+    await tester.pumpWidget(app(references: updates));
+    await updates.checkAtStartup();
+    await tester.pumpAndSettle();
+    expect(find.text('交通资料已更新'), findsNothing);
+    expect(find.text('发现新版本'), findsNothing);
+  });
 
   testWidgets('首帧和手动共用一次请求，关闭后可以重新检查，回前台不重复', (tester) async {
     fetch = Completer<void>();

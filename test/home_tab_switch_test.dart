@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
+import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -11,6 +13,59 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'support/test_database.dart';
 
 void main() {
+  testWidgets('startup reference update does not delay home or rerun on resume', (
+    tester,
+  ) async {
+    final calls = <ReferenceUpdateStream>[];
+    const order = [
+      ReferenceUpdateStream.tu,
+      ReferenceUpdateStream.cu,
+      ReferenceUpdateStream.visuals,
+    ];
+    final pending = Completer<VisualUpdateResult>();
+    final app = AppDependencies(
+      database: testDatabase(),
+      settingsStore: MemorySettingsStore(),
+      bundle: MissingTestAssets(),
+      channel: _NoopNfcChannel(),
+      updateReferenceStream: (stream) {
+        calls.add(stream);
+        return pending.future;
+      },
+    );
+    await tester.runAsync(app.init);
+    expect(calls, isEmpty);
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(createDependencies: () => app),
+    );
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await app.references.initialize();
+    });
+    await tester.pump();
+    expect(find.text('开始读取'), findsOneWidget);
+    expect(calls, [ReferenceUpdateStream.tu]);
+
+    pending.complete(VisualUpdateResult.upToDate);
+    await tester.pumpAndSettle();
+    expect(calls, order);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.lifecycle.name,
+      SystemChannels.lifecycle.codec.encodeMessage('AppLifecycleState.paused'),
+      (_) {},
+    );
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.lifecycle.name,
+      SystemChannels.lifecycle.codec.encodeMessage('AppLifecycleState.resumed'),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(calls, order);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('home enables manual reading after NFC is turned on', (
     tester,
   ) async {
