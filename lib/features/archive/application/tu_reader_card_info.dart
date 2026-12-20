@@ -19,6 +19,14 @@ import 'card_identification_service.dart';
 import 'tu_reader_location.dart';
 
 const _projection = 'tuReaderCardInfo';
+const tuReaderReferenceFields = {
+  'officialName',
+  'cityName',
+  'issuerName',
+  'identificationSource',
+  'referenceVersion',
+  'referenceHash',
+};
 const _appyAid = '5041592E41505059';
 const _ticlAid = '5041592E5449434C';
 const _cashAid = 'A000000632010106';
@@ -294,14 +302,7 @@ CardArchiveDocument matchTuReaderCardInfo(
           _balanceBody(app['balance_resp']),
         ),
         if (protocol != null && reference == null && previous != null)
-          for (final key in const [
-            'officialName',
-            'cityName',
-            'issuerName',
-            'identificationSource',
-            'referenceVersion',
-            'referenceHash',
-          ])
+          for (final key in tuReaderReferenceFields)
             if (previous.containsKey(key)) key: previous[key],
         'referenceVersion': ?reference,
         'referenceHash': ?knowledge?.packageHashes[protocol],

@@ -411,6 +411,81 @@ void main() {
     },
   );
 
+  test('restores other cards across a card information rematch', () async {
+    picker.file = _createFixture(temp, cardInfo: true);
+    await transfer.confirmImport((await transfer.pickImport())!);
+    final before = await repository.exportDocuments();
+    final original = before.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = before.singleWhere((d) => d.card.id != original.card.id);
+    await repository.renameCard(original.card.id, '春游');
+    knowledge = await KnowledgeBase.load(
+      stationScenario((data) => data.city('2900', '示例城市')),
+    );
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(original.card.id),
+    );
+    await repository.deleteCard(other.card.id);
+    final matched = (await repository.exportDocuments()).single;
+    final info = tuReaderMatchedApplications(original.cardExtensions).single;
+    for (final change in [
+      {'serial': '03104770012345678902'},
+      {'balanceFen': 301},
+      {'unknown': 'preserve'},
+      {'cityName': 123},
+    ]) {
+      final conflict = original.copyWith(
+        cardExtensions: {
+          ...original.cardExtensions,
+          'tuReaderCardInfo': [
+            {...info, ...change},
+          ],
+        },
+      );
+      await expectLater(
+        repository.importDocuments([other, conflict]),
+        throwsFormatException,
+      );
+    }
+    final differentSource = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderDatabase': other.cardExtensions['tuReaderDatabase'],
+      },
+    );
+    await expectLater(
+      repository.importDocuments([other, differentSource]),
+      throwsFormatException,
+    );
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      matched.toJson(),
+    );
+    final preview = await repository.previewImportDocuments(before);
+    expect(preview.insertedCards, 1);
+    expect(preview.mergedCards, 1);
+    await repository.importDocuments(before);
+    final restored = await repository.exportDocuments();
+    expect(
+      restored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+      other.toJson(),
+    );
+    final merged = restored.singleWhere((d) => d.card.id == original.card.id);
+    expect(merged.card.customName, '春游');
+    expect(merged.cardExtensions, matched.cardExtensions);
+    expect(
+      tuReaderMatchedApplications(merged.cardExtensions).single['cityName'],
+      '示例城市',
+    );
+
+    await repository.deleteCard(merged.card.id);
+    await repository.importDocuments([original]);
+    await repository.importDocuments([matched]);
+    final upgraded = (await repository.exportDocuments()).singleWhere(
+      (d) => d.card.id == original.card.id,
+    );
+    expect(upgraded.cardExtensions, matched.cardExtensions);
+  });
+
   test('rejects non-TrafArch JSON and CSV without writing', () async {
     for (final (name, source) in [
       (

@@ -8,6 +8,7 @@ import 'app_database.dart';
 import '../application/tu_reader_card_info.dart';
 import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
+import 'tu_reader_backup.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
@@ -616,6 +617,61 @@ _SummaryMerge _mergeCard(
   return _SummaryMerge(SavedCard.fromJson(fields), times);
 }
 
+// The database extension is still merged strictly. Only a new reference pack
+// can change the display fields without changing the source application.
+List<TuReaderFields>? _mergeCardInfo(
+  TuReaderFields previous,
+  TuReaderFields incoming,
+) {
+  if (!incoming.containsKey('tuReaderDatabase')) return null;
+  final local = previous['tuReaderCardInfo'];
+  final backup = incoming['tuReaderCardInfo'];
+  if (local is! List ||
+      backup is! List ||
+      local.isEmpty ||
+      local.length != backup.length) {
+    return null;
+  }
+  final sources = {
+    for (final snapshot in tuReaderStoredCards(previous))
+      if (snapshot case {
+        'card': {'card_id': final String id},
+        'apps': final List apps,
+      })
+        for (final app in apps.whereType<TuReaderFields>())
+          if ((app['app_id'], tuReaderHex(app['selected_aid'])) case (
+            final int appId,
+            final String aid,
+          ))
+            (id, appId, aid),
+  };
+  TuReaderFields facts(TuReaderFields row) =>
+      Map.of(row)
+        ..removeWhere((key, _) => tuReaderReferenceFields.contains(key));
+  final result = <TuReaderFields>[];
+  for (var i = 0; i < local.length; i++) {
+    final a = local[i];
+    final b = backup[i];
+    if (a is! TuReaderFields || b is! TuReaderFields) return null;
+    if (_canonical(a) != _canonical(b)) {
+      if (!sources.contains((a['sourceCardId'], a['appId'], a['aid'])) ||
+          !const {'TU', 'CU'}.contains(a['protocol']) ||
+          (tuReaderText(a['referenceVersion']) == null &&
+              tuReaderText(b['referenceVersion']) == null) ||
+          _canonical(facts(a)) != _canonical(facts(b))) {
+        return null;
+      }
+      for (final row in [a, b]) {
+        for (final field in tuReaderReferenceFields) {
+          if (row.containsKey(field) && row[field] is! String) return null;
+        }
+      }
+    }
+    result.add(tuReaderText(a['referenceVersion']) != null ? a : b);
+  }
+  return result;
+}
+
 Map<String, dynamic> _mergeExtras(
   Map<String, dynamic> previous,
   Map<String, dynamic> incoming,
@@ -625,6 +681,13 @@ Map<String, dynamic> _mergeExtras(
   for (final entry in incoming.entries) {
     if (result.containsKey(entry.key) &&
         _canonical(result[entry.key]) != _canonical(entry.value)) {
+      if (label == '卡片扩展' && entry.key == 'tuReaderCardInfo') {
+        final merged = _mergeCardInfo(previous, incoming);
+        if (merged != null) {
+          result[entry.key] = merged;
+          continue;
+        }
+      }
       if (label == '卡片扩展' && entry.key == 'suicaManualNumber') {
         throw const FormatException('备份中的 Suica 手工卡面号码与本地记录冲突（含清除操作），原始数据未覆盖');
       }
