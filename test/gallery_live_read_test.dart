@@ -954,6 +954,34 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final choice in ['跳过', '覆盖']) {
+      testWidgets('恢复保存确认时原卡已删除，$choice 不应新建同卡或阻止撤回', (tester) async {
+        final fixture = await _recoverOverExisting(tester);
+        final app = fixture.app;
+        final repo = app.cardRepository;
+        final saved = (await tester.runAsync(repo.getAllCards))!.single;
+        await tester.tap(find.text('保存卡片'));
+        await _settleIo(tester);
+        expect(find.text('记录已存在'), findsOneWidget);
+        final deletion = await tester.runAsync(
+          () => repo.deleteCardWithUndo(saved.id),
+        );
+        await _settleIo(tester);
+        await tester.tap(find.text(choice));
+        await _settleIo(tester);
+        expect(await tester.runAsync(repo.getAllCards), isEmpty);
+        expect(app.recoveredCapture!.canSave, isTrue);
+        expect(find.text('保存卡片'), findsOneWidget);
+        expect(find.text('原卡片已变化，请重新确认保存'), findsOneWidget);
+        expect(
+          await tester.runAsync(() => repo.undoCardDeletion(deletion!)),
+          isTrue,
+        );
+        expect(await tester.runAsync(repo.getAllCards), [saved]);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('恢复现场查卡包失败时保留待保存结果，重试仍按旧卡策略处理', (tester) async {
       final gate = _BlockedArchiveRead(fingerprintOnly: true);
       final fixture = await _showGallery(
@@ -8208,6 +8236,33 @@ Future<(AppDependencies, _BlockedCardInsert)> _openRecoveredCardNameForm(
   await tester.tap(find.text('保存卡片'));
   await _settleIo(tester);
   return (app, gate);
+}
+
+Future<_Fixture> _recoverOverExisting(WidgetTester tester) async {
+  final fixture = await _showGallery(tester, _CardKind.tu);
+  final app = fixture.app;
+  await _read(tester, '开始读取');
+  final item = app.pendingCardSave!;
+  await tester.runAsync(
+    () => app.cardRepository.saveIdentity(
+      fingerprint: item.fingerprint,
+      identity: item.identity,
+      balanceFen: 123,
+      readAt: item.readAt!.subtract(const Duration(days: 1)),
+    ),
+  );
+  app.archive.clearSession();
+  app.recoveredCapture = RecoveryCapture(
+    readAt: item.readAt!,
+    summary: {'cardName': item.displayName},
+    frames: const [],
+    pending: item,
+    snapshotJson: item.sessionDataJson,
+    canSave: true,
+  );
+  await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+  await _settleIo(tester);
+  return fixture;
 }
 
 Future<_Fixture> _showGallery(

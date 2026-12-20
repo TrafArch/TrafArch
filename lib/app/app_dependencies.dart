@@ -264,6 +264,7 @@ class AppDependencies extends OwnedNotifier {
   Future<ArchiveSaveResult> saveRecoveredCapture({
     ArchiveConflictPolicy? conflictPolicy,
     String? initialCustomName,
+    String? expectedCardId,
   }) async {
     final capture = recoveredCapture;
     final item = capture?.pending;
@@ -285,6 +286,7 @@ class AppDependencies extends OwnedNotifier {
             : CardSessionSnapshot.decode(capture.snapshotJson!)?.parseVersion,
         conflictPolicy: conflictPolicy ?? settings.archiveConflictPolicy,
         initialCustomName: initialCustomName,
+        expectedCardId: expectedCardId,
         onClaim: _discardRecoveryFile,
       );
       if (identical(capture, recoveredCapture)) {

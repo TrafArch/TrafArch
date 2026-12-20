@@ -1545,7 +1545,10 @@ class _GalleryLiveRead extends ChangeNotifier
                 ?.pendingSaveId ==
             pending.pendingSaveId;
 
-    Future<ArchiveSaveResult> saveWith(ArchiveConflictPolicy policy) async {
+    Future<ArchiveSaveResult> saveWith(
+      ArchiveConflictPolicy policy, {
+      String? expectedCardId,
+    }) async {
       if (!identical(recovery, app.recoveredCapture)) {
         return ArchiveSaveResult.stale;
       }
@@ -1554,21 +1557,29 @@ class _GalleryLiveRead extends ChangeNotifier
               pending.pendingSaveId,
               conflictPolicy: policy,
               initialCustomName: name,
+              expectedCardId: expectedCardId,
             )
           : app.saveRecoveredCapture(
               conflictPolicy: policy,
               initialCustomName: name,
+              expectedCardId: expectedCardId,
             );
     }
 
     var result = await saveWith(app.archiveConflictPolicy);
     if (!ownsPrompt()) return null;
     if (result == ArchiveSaveResult.needsConfirmation) {
+      final target = app.archive.matchedCard?.id;
       final chosen = await resolveConflict?.call();
       if (!ownsPrompt()) return null;
       if (chosen == null) return (message: '已取消保存', succeeded: false);
-      result = await saveWith(chosen);
+      result = target == null
+          ? ArchiveSaveResult.stale
+          : await saveWith(chosen, expectedCardId: target);
       if (!ownsPrompt()) return null;
+      if (result == ArchiveSaveResult.stale) {
+        return (message: '原卡片已变化，请重新确认保存', succeeded: false);
+      }
     }
     final message = result == ArchiveSaveResult.skipped
         ? '已跳过已存在的记录'
