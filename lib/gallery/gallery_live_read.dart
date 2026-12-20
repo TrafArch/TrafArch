@@ -2570,6 +2570,7 @@ List<GalleryRecord> _galleryRecords(
     final first = journey.events.first.payload;
     final infos = [for (final event in journey.events) event.payload.info];
     final repeated = tu.repeatedTransactionSources(journey);
+    final adjustedRide = tu.adjustedRideSources(journey);
     records.add({
       ..._recordFromPresentation(
         first,
@@ -2578,6 +2579,7 @@ List<GalleryRecord> _galleryRecords(
         citySystem: 'tu',
       ),
       if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
+      if (adjustedRide.isNotEmpty) 'adjustedRideSources': adjustedRide,
       'independentTuFares': fares[journey] ?? const <ArchiveJourneyFare>[],
     });
   }

@@ -30,8 +30,19 @@ class GalleryArchiveSpendingCache {
     GallerySpendingSelection selection,
   ) {
     if (!identical(history, _history) || !identical(ledger, _ledger)) {
+      final hasTuProjection = ledger.any(
+        (trip) => trip.containsKey('independentTuFares'),
+      );
       final all = projectGalleryArchiveSpending(
         history,
+        adjustedRides: hasTuProjection
+            ? [
+                for (final trip in ledger)
+                  if (trip['adjustedRideSources']
+                      case final Set<(String, String)> sources)
+                    sources,
+              ]
+            : null,
         repeatedTransactionSources: ledger.isEmpty
             ? null
             : {
@@ -39,8 +50,7 @@ class GalleryArchiveSpendingCache {
                   ...?(trip['repeatedTransactionSources']
                       as Set<(String, String)>?),
               },
-        independentTuFares:
-            ledger.any((trip) => trip.containsKey('independentTuFares'))
+        independentTuFares: hasTuProjection
             ? [
                 for (final trip in ledger)
                   ...?(trip['independentTuFares'] as List<ArchiveJourneyFare>?),
@@ -68,6 +78,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   GallerySpendingSelection selection = const GallerySpendingSelection.all(),
   Set<int> mergedTuReaderIndexes = const {},
   Set<(String, String)>? repeatedTransactionSources,
+  List<Set<(String, String)>>? adjustedRides,
   List<ArchiveJourneyFare>? independentTuFares,
 }) {
   final groups = <(String, int), GallerySpendingGroup>{};
@@ -79,8 +90,9 @@ GallerySpendingSummary projectGalleryArchiveSpending(
     int digits,
     String? displayTime,
     String kind,
-    String title,
-  ) {
+    String title, {
+    int? rideId,
+  }) {
     if (amount <= 0 || !currencyPattern.hasMatch(code) || code == 'XXX') {
       return;
     }
@@ -112,7 +124,13 @@ GallerySpendingSummary projectGalleryArchiveSpending(
         : null;
     if (date == null) presentation.remove('time');
     group.entries.add(
-      GallerySpendingEntry(presentation, date, amount, group.entries.length),
+      GallerySpendingEntry(
+        presentation,
+        date,
+        amount,
+        group.entries.length,
+        rideId: rideId,
+      ),
     );
   }
 
@@ -120,6 +138,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       independentTuFares == null &&
       history.records.any(
         (record) =>
+            record.fields['rideStatusName'] == '补票' ||
             record.kind == ArchiveRecordKind.process &&
                 record.fields['typeCode'] is int ||
             (record.kind == ArchiveRecordKind.rail ||
@@ -137,12 +156,22 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       for (final journey in projection.journeys)
         ...projection.repeatedTransactionSources(journey),
     };
+    adjustedRides ??= [
+      for (final journey in projection.journeys)
+        if (journey.startsWithFareAdjustment)
+          projection.adjustedRideSources(journey),
+    ];
     independentTuFares ??= projection
         .independentFares(history.records)
         .values
         .expand((fares) => fares)
         .toList();
   }
+  final rideBySource = <(String, String), int>{
+    if (adjustedRides != null)
+      for (final (index, sources) in adjustedRides.indexed)
+        for (final source in sources) source: index,
+  };
   for (final fare in independentTuFares ?? const <ArchiveJourneyFare>[]) {
     addDebit(
       fare.amount,
@@ -151,11 +180,13 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       fare.time?.toIso8601String(),
       fare.facility ? 'facility' : _spendingKind(fare.mode),
       fare.title,
+      rideId: _rideIds(fare.sources, rideBySource).singleOrNull,
     );
   }
-  for (final record in _spendingTransactions(
+  for (final (record, rideId) in _spendingTransactions(
     history,
     repeatedTransactionSources,
+    rideBySource,
   )) {
     final fields = record.fields;
     final amount = fields['amountFen'];
@@ -181,6 +212,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
           (fields['stationLabel'] is String
               ? fields['stationLabel'] as String
               : '消费'),
+      rideId: rideId,
     );
   }
   final cu = projectCuArchive(history);
@@ -414,15 +446,29 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   return (amount: amount, code: code, digits: digits, kind: kind);
 }
 
-Iterable<ArchiveHistoryRecord> _spendingTransactions(
+Set<int> _rideIds(
+  List<ArchiveRecordSource> sources,
+  Map<(String, String), int> rideBySource, {
+  Set<(String, String)>? excluding,
+}) => rideBySource.isEmpty
+    ? const {}
+    : {
+        for (final source in sources)
+          if (excluding?.contains((source.batchId, source.path)) != true)
+            ?rideBySource[(source.batchId, source.path)],
+      };
+
+Iterable<(ArchiveHistoryRecord, int?)> _spendingTransactions(
   ArchiveHistoryResult history,
   Set<(String, String)>? repeated,
+  Map<(String, String), int> rideBySource,
 ) sync* {
   for (final record in history.records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
     final count = record.occurrenceCount(excluding: repeated);
+    final rides = _rideIds(record.sources, rideBySource, excluding: repeated);
     for (var i = 0; i < count; i++) {
-      yield record;
+      yield (record, rides.elementAtOrNull(i));
     }
   }
 }

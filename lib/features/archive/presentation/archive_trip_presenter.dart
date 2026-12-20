@@ -246,6 +246,20 @@ class ArchiveJourneyProjection {
     return fares;
   }
 
+  /// These are separate debits but one completed ride. Only the existing
+  /// journey pairing binds them together, never the amounts or civil dates.
+  Set<(String, String)> adjustedRideSources(ArchiveJourney journey) {
+    if (!journey.startsWithFareAdjustment ||
+        journey.state != JourneyState.completed) {
+      return const {};
+    }
+    return {
+      for (final event in journey.events)
+        if (_fareEvidence[event.payload] case (final record, _))
+          for (final source in record.sources) (source.batchId, source.path),
+    };
+  }
+
   /// Within an already merged journey, an entry and exit are still separate
   /// operations. Count a repeat only for the same captured transaction facts
   /// across distinct batches. The merge orders the preferred capture first.

@@ -98,10 +98,17 @@ class GallerySpendingSelection {
 }
 
 class GallerySpendingEntry {
-  const GallerySpendingEntry(this.record, this.date, this.amount, this.index);
+  const GallerySpendingEntry(
+    this.record,
+    this.date,
+    this.amount,
+    this.index, {
+    this.rideId,
+  });
   final GalleryRecord record;
   final DateTime? date;
   final int amount, index;
+  final int? rideId;
   String get category =>
       tripModeLabels[switch (record['kind']) {
         'rail' => TripModeFilter.rail,
@@ -168,6 +175,7 @@ class GallerySpendingSummary {
     this.selection = const GallerySpendingSelection.all(),
   }) : _groups = const [] {
     DateTime? earliest, latest;
+    final countedRides = <int>{};
     for (final entry in debits) {
       final record = entry.record;
       final date = entry.date;
@@ -177,7 +185,8 @@ class GallerySpendingSummary {
       if (!selection.contains(date)) continue;
       _debits.add(entry);
       total += amount;
-      if (const {'rail', 'bus', 'facility'}.contains(record['kind'])) {
+      if (const {'rail', 'bus', 'facility'}.contains(record['kind']) &&
+          (entry.rideId == null || countedRides.add(entry.rideId!))) {
         rideCount++;
       }
       categories.update(

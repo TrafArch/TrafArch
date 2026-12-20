@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
@@ -43,7 +46,10 @@ TransitTrip _rail(
 
 Finder _field(String name) => find.byKey(ValueKey('trip-detail-field-$name'));
 
-Future<void> _openArchive(WidgetTester tester, List<TransitTrip> trips) async {
+Future<AppDependencies> _openArchive(
+  WidgetTester tester,
+  List<TransitTrip> trips,
+) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(412, 892);
   addTearDown(tester.view.reset);
@@ -94,6 +100,7 @@ Future<void> _openArchive(WidgetTester tester, List<TransitTrip> trips) async {
     '等待已保存的行程',
   );
   await tester.pumpAndSettle();
+  return app;
 }
 
 void main() {
@@ -174,6 +181,49 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final another in [false, true]) {
+    testWidgets('已配对的补票和出站分别计费但只计一次乘车 另有一趟=$another', (tester) async {
+      final app = await _openArchive(tester, [
+        if (another) ...[
+          _rail('出站', 14, 55, amount: 200, station: '终点站'),
+          _rail('进站', 13, 45, amount: 0, station: '中途站'),
+        ],
+        _rail('出站', 12, 30, amount: 200, station: '终点站'),
+        _rail('补票', 11, 10, amount: 300, station: '中途站'),
+      ]);
+      await tester.tap(find.text('消费统计'));
+      await tester.pumpAndSettle();
+      final overview = find.byKey(const ValueKey('spending-overview'));
+      final trips = another ? 2 : 1;
+      final amount = another ? '¥7.00' : '¥5.00';
+      expect(
+        find.descendant(of: overview, matching: find.text(amount)),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(of: overview, matching: find.text('$trips 次')),
+        findsOneWidget,
+      );
+      final history = await tester.runAsync(() async {
+        final repo = app.cardRepository;
+        final card = (await repo.getAllCards()).single;
+        return ArchiveHistory(repo).load(card.id);
+      });
+      final summary = projectGalleryArchiveSpending(history!);
+      expect(summary.rideCount, trips);
+      expect(summary.categories, {'轨道交通': another ? 700 : 500});
+      expect(summary.entries, hasLength(trips + 1));
+      final beforeLedger = GalleryArchiveSpendingCache().summary(
+        history,
+        const [],
+        const GallerySpendingSelection.all(),
+      );
+      expect(beforeLedger.rideCount, trips);
+      expect(beforeLedger.total, summary.total);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('补票和出站各有独立金额，补票地点保留身份', (tester) async {
     await _openArchive(tester, [
