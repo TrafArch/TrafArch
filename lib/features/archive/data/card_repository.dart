@@ -56,7 +56,7 @@ class CardRepository {
   /// [SavedCards.customName]）；未命中时新建档案。
   /// [sessionDataJson] 为本次读取的原始记录快照（CardSessionSnapshot v3）；
   /// 作为**读取批次**写入 [CardReadBatches]。同卡稳定捕获内容的重读会
-  /// 替换旧批次，不同记录、余额、应用或解析上下文仍会累积；[parseVersion]
+  /// 更新最新等价批次，不同记录、余额、应用或解析上下文仍会累积；[parseVersion]
   /// 记录产出批次的解析口径版本。
   Future<void> saveIdentity({
     required String fingerprint,
@@ -233,15 +233,15 @@ class CardRepository {
       if (hasIdentityObservation) 'identity': at,
     });
     String? reusedBatchId;
-    // 读取批次按稳定捕获内容去重。重复读取会替换旧的等价批次，
-    // 但不同记录、余额、应用或解析上下文仍保留为独立批次。
+    // 完整备份可能带来内容相同、ID 不同的批次。只更新最新匹配项，
+    // 其他批次仍承载各自的原始证据、扩展字段与余额来源引用。
     {
-      final duplicates = await _equivalentBatches(cardId, payload);
+      final matched = await _newestEquivalentBatch(cardId, payload);
       final parser =
           parseVersion ??
           CardSessionSnapshot.decodeResult(payload).snapshot?.parseVersion ??
           1;
-      if (duplicates.isEmpty) {
+      if (matched == null) {
         await _insertBatch(
           id: const Uuid().v4(),
           cardId: cardId,
@@ -250,28 +250,24 @@ class CardRepository {
           parseVersion: parser,
           payload: payload,
         );
-      } else if (at > duplicates.first.readAt &&
+      } else if (at > matched.readAt &&
           (existing?.lastReadAt == null || at >= existing!.lastReadAt!)) {
         // Keep the newest existing ID and its original capture time so
         // retained balance sources and JSON batch extensions continue to
         // point at the replaced capture. SavedCards.lastReadAt carries the
         // newer observation time; the immutable batch chronology does not
         // get relabelled by a replay.
-        for (final duplicate in duplicates) {
-          await (db.delete(
-            db.cardReadBatches,
-          )..where((t) => t.id.equals(duplicate.id))).go();
-        }
-        await _insertBatch(
-          id: duplicates.first.id,
-          cardId: cardId,
-          fingerprint: fingerprint,
-          readAt: duplicates.first.readAt,
-          parseVersion: parser,
-          payload: payload,
+        await (db.update(
+          db.cardReadBatches,
+        )..where((t) => t.id.equals(matched.id))).write(
+          CardReadBatchesCompanion(
+            cardFingerprint: Value(fingerprint),
+            parseVersion: Value(parser),
+            payloadJson: Value(payload),
+          ),
         );
       } else {
-        reusedBatchId = duplicates.first.id;
+        reusedBatchId = matched.id;
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
@@ -341,7 +337,7 @@ class CardRepository {
     return matched?.card;
   }
 
-  Future<List<CardReadBatch>> _equivalentBatches(
+  Future<CardReadBatch?> _newestEquivalentBatch(
     String cardId,
     String payload,
   ) async {
@@ -354,14 +350,15 @@ class CardRepository {
                 (t) => OrderingTerm.desc(t.id),
               ]))
             .get();
-    return [
-      for (final batch in batches)
-        if (batch.payloadJson == payload ||
-            incoming != null &&
-                CardSessionSnapshot.contentIdentity(batch.payloadJson) ==
-                    incoming)
-          batch,
-    ];
+    for (final batch in batches) {
+      if (batch.payloadJson == payload ||
+          incoming != null &&
+              CardSessionSnapshot.contentIdentity(batch.payloadJson) ==
+                  incoming) {
+        return batch;
+      }
+    }
+    return null;
   }
 
   Future<void> _insertBatch({

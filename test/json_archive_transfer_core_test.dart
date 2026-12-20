@@ -46,6 +46,56 @@ void main() {
     },
   );
 
+  test('合并两台设备的独立批次后重读仍保留原始证据和批次扩展', () async {
+    final first = AppDatabase(NativeDatabase.memory());
+    final second = AppDatabase(NativeDatabase.memory());
+    addTearDown(first.close);
+    addTearDown(second.close);
+    final repo = CardRepository(first);
+    Future<CardArchiveDocument> capture(CardRepository store, int time) async {
+      await store.saveIdentity(
+        fingerprint: 'same-wallet',
+        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+        readAt: DateTime.fromMillisecondsSinceEpoch(time, isUtc: true),
+        sessionDataJson: CardSessionSnapshot(
+          extensions: {'captureAttemptId': 'device-read-$time'},
+          rawEvidence: [
+            {
+              'kind': 'physical_frame',
+              'sessionId': 'session-$time',
+              'response': [144, 0],
+            },
+          ],
+        ).encode(),
+      );
+      return (await store.exportDocuments()).single;
+    }
+
+    final local = await capture(repo, 100);
+    final original = local.batches.single;
+    const extras = {'future': 'kept'};
+    await repo.importDocuments([
+      local.copyWith(batchExtensions: {original.id: extras}),
+    ]);
+    final remote = await capture(CardRepository(second), 200);
+    final latest = remote.batches.single;
+    expect(latest.id, isNot(original.id));
+    expect((await repo.importDocuments([remote])).addedBatches, 1);
+    expect((await repo.exportDocuments()).single.batches, hasLength(2));
+
+    for (final time in [300, 400]) {
+      final refreshed = await capture(repo, time);
+      expect(refreshed.batches, contains(original));
+      expect(refreshed.batchExtensions[original.id], extras);
+      expect(refreshed.batches, hasLength(2));
+      final replay = refreshed.batches.singleWhere((b) => b.id == latest.id);
+      expect(replay.readAt, latest.readAt);
+      expect(replay.payloadJson, contains('session-$time'));
+      expect(refreshed.card.lastReadAt, time);
+      expect((await repo.importDocuments([local])).addedBatches, 0);
+    }
+  });
+
   for (final newerFirst in [false, true]) {
     test(
       'full backups merge a replayed batch, newer first: $newerFirst',
