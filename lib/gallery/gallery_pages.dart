@@ -1429,6 +1429,7 @@ extension _GalleryPages on _GalleryViewState {
       return;
     }
     final controller = c;
+    final position = controller.savedCards.indexWhere((c) => c.id == cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
     final detailRouteId = controller.navigationStack
@@ -1488,6 +1489,7 @@ extension _GalleryPages on _GalleryViewState {
           );
           return;
         }
+        controller.restoreWalletPosition(cardId, position);
         if (deletedFace == null) return;
         try {
           if (await preferences.restoreFaceBackup(cardId, deletedFace)) return;

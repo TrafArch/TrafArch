@@ -668,6 +668,20 @@ class GalleryController extends ChangeNotifier {
     }, '调整卡包顺序');
   }
 
+  /// Reordering the remaining cards can remove an in-flight undo's slot.
+  /// Leave the natural archive order alone when no manual order is active.
+  void restoreWalletPosition(String id, int index) {
+    if (_disposed ||
+        index < 0 ||
+        _walletOrder.isEmpty ||
+        _walletOrder.contains(id)) {
+      return;
+    }
+    _walletOrder = [..._walletOrder]
+      ..insert(index.clamp(0, _walletOrder.length), id);
+    notifyListeners();
+  }
+
   GalleryCardRemoval? deleteCard([GalleryCard? target]) {
     final card = target ?? selectedCard;
     if (_disposed || !cards.contains(card) || !card.saved) return null;

@@ -4549,6 +4549,38 @@ void main() {
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
+  testWidgets('删除后调整余下卡片顺序，再撤回时原卡回到手动排序的位置', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repo = fixture.app.cardRepository;
+    await tester.runAsync(
+      () => repo.importDocuments([
+        for (final id in ['a', 'b', 'c']) walletCard(id),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    List<String> ids() => [for (final card in c.savedCards) card.id];
+    void reorder() => tester
+        .widget<SliverReorderableList>(find.byType(SliverReorderableList))
+        .onReorderItem!(0, 1);
+    expect(ids(), ['a', 'b', 'c']);
+    reorder();
+    await tester.pumpAndSettle();
+    expect(ids(), ['b', 'a', 'c']);
+    c.showOverlay(GalleryOverlay.delete, card: c.savedCards.first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除卡片'));
+    await _settleIo(tester);
+    expect(ids(), ['a', 'c']);
+    reorder();
+    await tester.pumpAndSettle();
+    expect(ids(), ['c', 'a']);
+    await tester.tap(find.text('撤回'));
+    await _settleIo(tester);
+    expect(ids(), ['b', 'c', 'a']);
+    await _unmount(tester);
+  });
+
   testWidgets('卡包同一次会话返回后保留手动顺序和新增卡片', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;
