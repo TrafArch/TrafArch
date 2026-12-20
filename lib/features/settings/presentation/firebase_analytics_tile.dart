@@ -6,6 +6,7 @@ class AnalyticsPreferenceScope extends InheritedWidget {
     required this.enabled,
     required this.available,
     required this.onChanged,
+    this.pendingWrite,
     this.error,
     required super.child,
   });
@@ -13,6 +14,7 @@ class AnalyticsPreferenceScope extends InheritedWidget {
   final bool enabled, available;
   final String? error;
   final ValueChanged<bool>? onChanged;
+  final Future<bool>? Function()? pendingWrite;
 
   static AnalyticsPreferenceScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<AnalyticsPreferenceScope>();
@@ -22,6 +24,7 @@ class AnalyticsPreferenceScope extends InheritedWidget {
       enabled != oldWidget.enabled ||
       available != oldWidget.available ||
       onChanged != oldWidget.onChanged ||
+      pendingWrite != oldWidget.pendingWrite ||
       error != oldWidget.error;
 }
 

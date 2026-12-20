@@ -336,6 +336,8 @@ flowchart TD
 
 用户主动同意后以本机写入结果为准。分析开启失败时分别尝试回写关闭偏好与停用 SDK，其中一步失败仍执行另一步。设置页显示最后一次写入的偏好，并说明是否仍需关闭或重试。
 
+同意页放行后，根组件通过 `AnalyticsPreferenceScope` 提供当前隐私设置写入的完成状态。准备回收、更新安装及关闭存储时，设置队列一并等待本机回执、平台确认和必要的补偿写入。等待期间的确认失败会使本次回收或安装检查失败，保留原有超时限制。
+
 启动时独立核对协议记录和分析通道。分析通道异常时尝试关闭分析，保留现有协议和用户选择。未同意或需重新确认协议时，分析通道异常使该选项暂时不可用，只有用户主动确认并成功写入协议后才进入主程序。
 
 反馈问卷、EULA 和隐私政策使用 `FeedbackBrowser` 的独立 `transit_card_analyzer/browser` 通道。主界面经 `AppDependencies → SettingsController` 调用，首次确认弹窗直接复用同一浏览器实现，无需启动业务依赖。原生先通过 `CustomTabsClient.getPackageName(activity, null)` 检测已安装浏览器的 Custom Tabs 支持，不限制包名；有提供方则显式指定该包打开 Custom Tab，没有提供方或启动失败则用 `ACTION_VIEW` 交给默认浏览器直接打开原网址（未设置默认浏览器时由系统选择）。通道返回提供方包名或 `default_browser` 表示打开成功，仅两种方式均失败时返回 null，由 Dart 复制链接并提示。QQ 群入口经 `AppDependencies → SettingsController` 使用 `url_launcher` 的外部应用模式，优先以 `mqqapi://card/show_pslcard` 打开指定群资料页；启动失败时改用原 HTTPS 邀请页，两种方式均失败则提示用户复制群号搜索。

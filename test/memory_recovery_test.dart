@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -128,6 +130,59 @@ void main() {
     expect(await app.handleMemoryPressure(true), isTrue);
     expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
   });
+
+  for (final fail in [false, true]) {
+    testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail', (tester) async {
+      const channel = MethodChannel('transit_card_analyzer/analytics');
+      final sdk = Completer<void>();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        if (call.arguments == false) await sdk.future;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final store = _PendingSettings()..fail = fail;
+      store.values[SettingsKeys.legalConsent] = 'v3:analytics-on';
+      final memory = _Memory();
+      final app = appFor(memory);
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(
+        LegalConsentGate(
+          settingsStore: store,
+          child: TransitCardAnalyzerApp(
+            createDependencies: () => app,
+            enableUpdateChecks: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(TransitCardAnalyzerApp));
+      final scope = AnalyticsPreferenceScope.maybeOf(context)!;
+      expect(scope.enabled, isTrue);
+      scope.onChanged!(false);
+      expect(store.started.isCompleted, isTrue);
+      bool? result;
+      final preparing = app.handleMemoryPressure(true).then((v) => result = v);
+      for (var i = 0; i < 3; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+      expect(memory.writes, 1);
+      expect(result, isNull);
+      store.release.complete();
+      await tester.pump();
+      if (!fail) expect(result, isNull);
+      sdk.complete();
+      await tester.pumpAndSettle();
+      expect(await preparing, !fail);
+      expect(
+        store.values[SettingsKeys.legalConsent],
+        fail ? 'v3:analytics-on' : 'v3:analytics-off',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   test('KILL 区分本次冲刷失败与已经结束的日志错误', () async {
     final store = _TransientLogStore();

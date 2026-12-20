@@ -530,15 +530,17 @@ class AppDependencies extends OwnedNotifier {
         qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
+      final consentSaved = settings.finishWrites();
       await Future.wait([
         if (!_unreadRecovery)
           _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
         flushDiagnostics(),
-        settings.finishWrites(),
+        consentSaved,
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
       ]).timeout(budget - elapsed.elapsed);
       return !_unreadRecovery &&
+          await consentSaved &&
           !settings.hasUnsavedSettings &&
           _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
@@ -1117,9 +1119,10 @@ class AppDependencies extends OwnedNotifier {
     }
 
     checkActivity();
+    final consentSaved = settings.finishWrites();
     try {
       await Future.wait([
-        settings.finishWrites(),
+        consentSaved,
         archive.finishWrites(),
         archiveTransfer.finishWrites(),
         if (_recoveredSave case final saving?) saving.future,
@@ -1129,7 +1132,11 @@ class AppDependencies extends OwnedNotifier {
     } catch (_) {
       throw const UpdateFailure('保存未完成，请先检查读卡结果');
     }
+    final confirmed = await consentSaved;
     checkActivity();
+    if (!confirmed) {
+      throw const UpdateFailure('隐私设置尚未保存，请先检查 Firebase 分析开关');
+    }
     if (savingRecoveredCapture ||
         pendingCardSave != null ||
         recoveredCapture?.canSave == true) {

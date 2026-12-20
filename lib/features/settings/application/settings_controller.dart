@@ -29,17 +29,29 @@ class SettingsController extends OwnedNotifier {
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
   Future<void> Function()? finishUiPreferenceWrites;
+  Future<bool>? Function()? pendingConsentWrite;
   String? persistenceError;
   final _unsaved = <String>{};
   bool get hasUnsavedSettings => _unsaved.isNotEmpty;
 
   /// Include reversals queued while an earlier write is still in progress.
-  Future<void> finishWrites() async {
+  /// Returns whether the consent gate confirmed any choice in this interval.
+  /// Other failed settings remain retryable through [hasUnsavedSettings].
+  Future<bool> finishWrites() async {
+    var consentSaved = true;
     while (true) {
       final pending = _writes;
+      // The consent gate owns both its receipt and the SDK acknowledgement.
+      // Capture an in-flight choice before yielding to any other queue.
+      final consent = pendingConsentWrite?.call();
+      if (consent != null && !await consent) consentSaved = false;
       await pending;
       if (finishUiPreferenceWrites case final finish?) await finish();
-      if (identical(pending, _writes)) return;
+      final current = pendingConsentWrite?.call();
+      if (identical(pending, _writes) &&
+          (current == null || identical(current, consent))) {
+        return consentSaved;
+      }
     }
   }
 

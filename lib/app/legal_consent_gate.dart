@@ -127,17 +127,27 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     }
   }
 
-  Future<void> _updateAnalytics(bool enabled) async {
+  Future<bool>? _analyticsWrite;
+  Future<bool>? _pendingWrite() => _analyticsWrite;
+
+  void _updateAnalytics(bool enabled) {
     if (_saving || !_analyticsAvailable || enabled == _analyticsEnabled) return;
     setState(() {
       _saving = true;
       _analyticsError = null;
     });
+    _analyticsWrite = _saveAnalyticsChoice(enabled);
+  }
+
+  Future<bool> _saveAnalyticsChoice(bool enabled) async {
     try {
       await _saveConsent(enabled);
+      return _analyticsError == null;
     } catch (_) {
       if (mounted) setState(() => _analyticsError = '未能更新 Firebase 分析，请重试。');
+      return false;
     } finally {
+      _analyticsWrite = null;
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -185,6 +195,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
         available: _analyticsAvailable,
         error: _analyticsError,
         onChanged: _analyticsAvailable && !_saving ? onChanged : null,
+        pendingWrite: _pendingWrite,
         child: child,
       );
 }

@@ -6727,6 +6727,47 @@ void main() {
       });
     }
 
+    test('更新安装前等待隐私选择，确认失败保留重试入口', () async {
+      final app = _Fixture(
+        _CardKind.tu,
+        updateService: UpdateService(
+          currentBuild: 1,
+          manifestUrl: CnbRelease.latest,
+          fetch: (_, _) async => release,
+        ),
+      ).app;
+      addTearDown(app.dispose);
+      await app.init();
+      final first = Completer<bool>();
+      final second = Completer<bool>();
+      Future<bool>? pending = first.future;
+      app.settings.pendingConsentWrite = () => pending;
+      var finished = false;
+      final check = app.appUpdate!.beforeInstall().whenComplete(() {
+        finished = true;
+      });
+      final validation = expectLater(
+        check,
+        throwsA(
+          isA<UpdateFailure>().having(
+            (failure) => failure.message,
+            '指引',
+            contains('Firebase 分析'),
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isFalse);
+      pending = second.future;
+      first.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isFalse);
+      pending = null;
+      second.complete(false);
+      await validation;
+      await expectLater(app.appUpdate!.beforeInstall(), completes);
+    });
+
     test('更新安装前等待最后一次日志开关落盘', () async {
       final store = _PendingSettingsStore({
         SettingsKeys.loggingEnabled: 'true',

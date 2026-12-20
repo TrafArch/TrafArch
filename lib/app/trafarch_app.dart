@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../gallery/gallery_app.dart';
 import '../gallery/gallery_preferences.dart';
 import '../platform/storage/settings_store.dart';
@@ -45,6 +46,9 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
     )..load();
     _app.settings.finishUiPreferenceWrites =
         _preferences.finishPreferenceWrites;
+    _app.settings.pendingConsentWrite = context
+        .getInheritedWidgetOfExactType<AnalyticsPreferenceScope>()
+        ?.pendingWrite;
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());
     if (widget.enableUpdateChecks) {
