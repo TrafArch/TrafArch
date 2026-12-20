@@ -2326,6 +2326,41 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final observed in [true, false]) {
+    testWidgets('澳门通详情区分未能确认履历和已读空记录 observed=$observed', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repo = fixture.app.cardRepository;
+      await tester.runAsync(
+        () => repo.saveIdentity(
+          fingerprint: 'local_card::123456789',
+          identity: const CardArchiveIdentity(
+            cardType: CardTypes.macauPass,
+            officialName: '澳门通',
+          ),
+          sessionDataJson: CardSessionSnapshot(
+            extensions: {
+              'macauPass': {
+                'historyObserved': observed,
+                'records': [],
+                'currencyCode': 'MOP',
+              },
+            },
+          ).encode(),
+        ),
+      );
+      final card = (await tester.runAsync(repo.getAllCards))!.single;
+      await _navigate(tester, 'cards');
+      await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
+      await _settleIo(tester);
+      expect(find.text('暂无交易记录'), observed ? findsOneWidget : findsNothing);
+      expect(
+        find.text('未能确认澳门通交易记录'),
+        observed ? findsNothing : findsOneWidget,
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('澳门通卡面与流水使用同一 MOP 口径及澳门本地日期', (tester) async {
     var selected = false;
     final reader = _Reader(

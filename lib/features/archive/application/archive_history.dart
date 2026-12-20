@@ -202,6 +202,18 @@ class ArchiveHistoryResult {
 
   bool get missing => card == null;
 
+  /// An empty projection is conclusive only when every retained Macau Pass
+  /// capture observed the history file, including initialized legacy slots.
+  bool get hasUnobservedMacauPassHistory {
+    final type =
+        card?.cardType ?? latestCapture?.snapshot?.context.displayCardType;
+    if (type != CardTypes.macauPass) return false;
+    if (batches.isEmpty) return card?.transactionCount != 0;
+    return batches.any(
+      (batch) => !macauPassHistoryObserved(batch.decoded.snapshot),
+    );
+  }
+
   DateTime? get expiryDate {
     // Batches include the saved summary and are ordered newest first.
     final primary =

@@ -114,7 +114,9 @@ String buildArchiveHistoryExport(
         suica.records.isEmpty &&
         localTrips.isEmpty) {
       buffer.writeln(
-        suica.isHistoryUnobserved
+        history.hasUnobservedMacauPassHistory
+            ? '未能确认澳门通交易记录'
+            : suica.isHistoryUnobserved
             ? '尚未读取到 Suica 历史记录'
             : history.hasDiagnostics || suica.issues.isNotEmpty
             ? '行程记录：（无可解码记录，详见批次诊断）'

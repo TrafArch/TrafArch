@@ -206,6 +206,7 @@ extension _GalleryDetail on _GalleryViewState {
 
   String _emptyLedgerLabel(ArchiveHistoryResult? history) {
     if (history != null) {
+      if (history.hasUnobservedMacauPassHistory) return '未能确认澳门通交易记录';
       final suica = projectSuicaArchive(history);
       if (suica.isHistoryUnobserved) return '尚未读取到 Suica 历史记录';
       if (suica.issues.isNotEmpty) return 'Suica 历史记录无法解析';
