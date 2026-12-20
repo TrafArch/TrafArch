@@ -10,9 +10,16 @@ import '../features/reference_data/domain/station_codes.dart';
 enum GalleryKnowledgeKind { city, line, station, code }
 
 class GalleryKnowledgeCity {
-  GalleryKnowledgeCity(this.system, this.name, this.code, this.province);
+  GalleryKnowledgeCity(
+    this.system,
+    this.name,
+    this.code,
+    this.province, {
+    this.packagePath,
+  });
 
   final String system, name, code, province;
+  final String? packagePath;
   final _lines = <String, GalleryKnowledgeLine>{};
   final _aliases = <String>{};
   int _codeCount = 0;
@@ -50,6 +57,7 @@ class GalleryKnowledgeStation {
 /// 都先转换成这个结构再导航，详情页因此不依赖具体数据源。
 class GalleryKnowledgeCityView {
   const GalleryKnowledgeCityView({
+    this.packagePath,
     required this.system,
     required this.name,
     required this.code,
@@ -61,6 +69,7 @@ class GalleryKnowledgeCityView {
   });
 
   final String system, name, code, province;
+  final String? packagePath;
 
   /// 发布包声明的线路数；结构缺失时为 null（界面显示未知）。
   final int? lineCount;
@@ -103,6 +112,7 @@ class GalleryKnowledgeCityView {
         ),
     ];
     return GalleryKnowledgeCityView(
+      packagePath: city.packagePath,
       system: city.system.toUpperCase(),
       name: city.name,
       code: city.code,
@@ -348,6 +358,7 @@ class GalleryKnowledgeIndex {
               _field(row, 'region_name'),
               _field(row, 'region_code'),
               _field(row, 'province'),
+              packagePath: entry.value,
             ),
         };
         final byCode = {for (final city in regions.values) city.code: city};
@@ -355,7 +366,13 @@ class GalleryKnowledgeIndex {
           if (name.trim().isEmpty) return byCode[code];
           return byCode.putIfAbsent(
             code,
-            () => GalleryKnowledgeCity(entry.key, name, code, ''),
+            () => GalleryKnowledgeCity(
+              entry.key,
+              name,
+              code,
+              '',
+              packagePath: entry.value,
+            ),
           );
         }
 

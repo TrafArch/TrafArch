@@ -19,6 +19,7 @@ import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 import 'support/gallery_scroll.dart';
 import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -331,6 +332,60 @@ void main() {
       // 不再进入站点详情页（spec §2.1/§12）。
       expect(find.text('离线试验站'), findsOneWidget);
       expect(find.text('匹配编码 090000001234'), findsOneWidget);
+      final replacement = File('${temp.path}/tu-next.sqlite')
+        ..writeAsBytesSync(
+          stationScenario((data) {
+            data.city('0900', '已更新测试市');
+            data.add('0900', '090000009876', 'M0.n0.a', '测试线路', '新站');
+          }).tu,
+        );
+      final next = KnowledgeBase(
+        cities: empty.cities,
+        issuers: catalog.issuers,
+        terminalRules: catalog.terminalRules,
+        packagePaths: {'TU': replacement.path},
+        packageVersions: const {'TU': 'active-test-v4'},
+      );
+      app.useKnowledge(next);
+      await tester.pump();
+      expect(find.text('离线试验站'), findsNothing);
+      expect(find.text('匹配编码 090000001234'), findsNothing);
+      await _waitFor(tester, find.text('新站'));
+      expect(find.textContaining('090000001234'), findsNothing);
+      expect(find.textContaining('original-field'), findsNothing);
+      app.useKnowledge(empty);
+      await tester.pumpAndSettle();
+      expect(find.text('新站'), findsNothing);
+      expect(find.text('暂无可用资料'), findsOneWidget);
+      expect(find.textContaining('检查交通资料更新'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('knowledge-search-entry')),
+        findsOneWidget,
+      );
+      app.useKnowledge(next);
+      await _waitFor(tester, find.text('新站'));
+      final missing = File('${temp.path}/tu-retry.sqlite');
+      app.useKnowledge(
+        KnowledgeBase(
+          cities: empty.cities,
+          issuers: catalog.issuers,
+          terminalRules: catalog.terminalRules,
+          packagePaths: {'TU': missing.path},
+        ),
+      );
+      await tester.pump();
+      await _waitFor(tester, find.text('本地参考数据暂不可用'));
+      expect(find.text('新站'), findsNothing);
+      missing.writeAsBytesSync(StationFixtureBundle().tu);
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      await _waitFor(tester, find.text('当前资料未收录该城市'));
+      await tester.binding.handlePopRoute();
+      await _waitFor(tester, find.text('没有找到相关内容'));
+      expect(find.text('090000001234'), findsOneWidget);
+      app.useKnowledge(active);
+      await tester.pump();
+      await _waitFor(tester, result);
       expect(previewCalls, 0);
       await _unmount(tester);
     },

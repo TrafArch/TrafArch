@@ -653,6 +653,8 @@ class _GalleryViewState extends State<_GalleryView>
   final _archiveSpending = GalleryArchiveSpendingCache();
   Future<GalleryKnowledgeIndex>? _liveKnowledgeBrowse;
   KnowledgeBase? _browsedKnowledge;
+  (String, String, String)? _replacementCityKey;
+  Future<GalleryKnowledgeCityView?>? _replacementCity;
 
   /// 城市详情页滚动：线路卡按需构建，从搜索定位到指定线路时靠它逐屏
   /// 滚动到目标卡片（滚动位置仍由 PageStorageKey 保存恢复）。
@@ -1155,7 +1157,7 @@ class _GalleryViewState extends State<_GalleryView>
             ? null
             : live.app.knowledgeBase?.packagePaths ?? const {},
       ),
-      GalleryPage.knowledgeCity => _knowledgeCityPage(),
+      GalleryPage.knowledgeCity => _knowledgeCityPage(live?.app),
       GalleryPage.qr => _qr(),
       GalleryPage.feedback => _feedback(),
       GalleryPage.acknowledgements => _acknowledgements(),
