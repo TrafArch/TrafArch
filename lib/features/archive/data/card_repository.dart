@@ -18,8 +18,8 @@ import '../domain/pending_card_save.dart';
 import '../domain/card_types.dart';
 import '../domain/suica_manual_number.dart';
 
-/// A replay can commit without replacing an equivalent, newer capture.
-typedef ArchiveReadWrite = ({SavedCard card, String? reusedBatchId});
+/// The batch that holds the committed read, including an equivalent replay.
+typedef ArchiveReadWrite = ({SavedCard card, String batchId});
 
 /// 卡片档案仓库：写入 / 更新识别结果，维护用户自定义名称。
 ///
@@ -232,18 +232,19 @@ class CardRepository {
       if (identity.cityName != null) 'cityName': at,
       if (hasIdentityObservation) 'identity': at,
     });
-    String? reusedBatchId;
+    final String batchId;
     // 完整备份可能带来内容相同、ID 不同的批次。只更新最新匹配项，
     // 其他批次仍承载各自的原始证据、扩展字段与余额来源引用。
     {
       final matched = await _newestEquivalentBatch(cardId, payload);
+      batchId = matched?.id ?? const Uuid().v4();
       final parser =
           parseVersion ??
           CardSessionSnapshot.decodeResult(payload).snapshot?.parseVersion ??
           1;
       if (matched == null) {
         await _insertBatch(
-          id: const Uuid().v4(),
+          id: batchId,
           cardId: cardId,
           fingerprint: fingerprint,
           readAt: at,
@@ -266,14 +267,12 @@ class CardRepository {
             payloadJson: Value(payload),
           ),
         );
-      } else {
-        reusedBatchId = matched.id;
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
     final document = await ArchiveDocumentStore(db).refresh(cardId);
     if (document == null) throw StateError('无法确认写入的卡片档案');
-    return (card: document.card, reusedBatchId: reusedBatchId);
+    return (card: document.card, batchId: batchId);
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported

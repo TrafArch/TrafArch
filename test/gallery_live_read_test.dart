@@ -1734,7 +1734,7 @@ void main() {
     });
   }
 
-  for (final decision in ['saved', 'skipped', 'discarded']) {
+  for (final decision in ['saved', 'skipped', 'discarded', 'restored-old']) {
     testWidgets('恢复卡的当前流水和卡包详情按实际保存结果展示 $decision', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;
@@ -1744,6 +1744,12 @@ void main() {
       await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
       final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
+      final repo = app.cardRepository;
+      await _settleIo(tester);
+      final older = decision == 'restored-old'
+          ? await tester.runAsync(repo.exportDocuments)
+          : null;
+      final overwrite = decision == 'saved' || older != null;
       final latest = previous.toList()
         ..[1] = 2
         ..setRange(7, 9, [0x13, 0x88])
@@ -1766,16 +1772,14 @@ void main() {
       } else {
         final result = await tester.runAsync(
           () => app.saveRecoveredCapture(
-            conflictPolicy: decision == 'saved'
+            conflictPolicy: overwrite
                 ? ArchiveConflictPolicy.overwrite
                 : ArchiveConflictPolicy.skip,
           ),
         );
         expect(
           result,
-          decision == 'saved'
-              ? ArchiveSaveResult.updated
-              : ArchiveSaveResult.skipped,
+          overwrite ? ArchiveSaveResult.updated : ArchiveSaveResult.skipped,
         );
       }
       app.recoveredCapture = RecoveryCapture.fromJson(
@@ -1790,12 +1794,32 @@ void main() {
             (row['amount'] as String).replaceAll(' ', ''),
       ];
       final completeLedger = ['+¥50.00', '+¥10.00'];
-      if (decision == 'saved') {
+      if (overwrite) {
         await pumpUntilGalleryReady(
           tester,
           () => controller.current.saved && controller.trips.length == 2,
           '恢复现场应收到本次覆盖保存后的两条流水',
         );
+        expect(credits(controller.trips), completeLedger);
+      }
+      if (older != null) {
+        await _settleIo(tester);
+        await tester.runAsync(() => repo.deleteCardWithUndo(saved.id));
+        await pumpUntilGalleryReady(
+          tester,
+          () => !controller.current.saved,
+          '删卡后应回到现场快照',
+        );
+        await _settleIo(tester);
+        await tester.runAsync(() => repo.importDocuments(older));
+        await pumpUntilGalleryReady(
+          tester,
+          () =>
+              controller.trips.length == 1 &&
+              controller.liveLedgers.containsKey(saved.id),
+          '卡包应回到较早备份的单笔流水',
+        );
+        expect(find.text('未保存'), findsOneWidget);
       }
       expect(controller.current.saved, decision == 'saved');
       expect(
@@ -1814,6 +1838,51 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('回拨后确认复用旧批次，重启仍能认出已保存的现场', (tester) async {
+    _size(tester);
+    final memory = _RecoveryMemory();
+    final fixture = _Fixture(_CardKind.tu, memoryPlatform: memory);
+    final app = fixture.app;
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await app.setAutoSaveEnabled(true);
+    await _read(tester, '开始读取');
+    fixture.native.readAt = _readAt.subtract(const Duration(minutes: 2));
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+    await _read(tester, '再次读取');
+    await _settleIo(tester);
+    final documents = (await tester.runAsync(
+      app.cardRepository.exportDocuments,
+    ))!;
+    final batch = documents.single.batches.single;
+    expect(
+      app.archive.committedBatchFor(app.completedCardCapture!.pendingSaveId),
+      batch.id,
+    );
+    expect(await tester.runAsync(() => app.handleMemoryPressure(true)), isTrue);
+    await _unmount(tester);
+
+    final restored = _Fixture(
+      _CardKind.tu,
+      database: app.cardRepository.db,
+      memoryPlatform: memory,
+    ).app;
+    addTearDown(restored.dispose);
+    await tester.runAsync(restored.init);
+    await tester.pumpWidget(GalleryApp(liveApp: restored));
+    await tester.pumpAndSettle();
+    final controller = _liveAdapter(tester).controller;
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.current.saved,
+      '回拨读卡复用的档案批次应在重启后继续生效',
+    );
+    expect(controller.current.id, documents.single.card.id);
+    await _unmount(tester);
+  });
 
   testWidgets('旧现场核实本次读取的批次，放弃的现场不重新显示保存', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);

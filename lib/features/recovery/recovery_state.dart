@@ -18,6 +18,7 @@ class RecoveryCapture {
     this.canSave = false,
     this.interrupted = false,
     this.saveDisposition,
+    this.savedBatchId,
   });
   final DateTime readAt;
   final Map<String, Object?> summary;
@@ -27,6 +28,7 @@ class RecoveryCapture {
   final bool canSave;
   final bool interrupted;
   final CaptureSaveDisposition? saveDisposition;
+  final String? savedBatchId;
 
   List<ApplicationEvidence> applications(CardSessionSnapshot? snapshot) {
     return ApplicationEvidence.parseList(
@@ -34,16 +36,19 @@ class RecoveryCapture {
     );
   }
 
-  RecoveryCapture withoutPendingSave(CaptureSaveDisposition disposition) =>
-      RecoveryCapture(
-        readAt: readAt,
-        summary: summary,
-        frames: frames,
-        pending: pending,
-        snapshotJson: snapshotJson,
-        interrupted: interrupted,
-        saveDisposition: disposition,
-      );
+  RecoveryCapture withoutPendingSave(
+    CaptureSaveDisposition disposition, {
+    String? savedBatchId,
+  }) => RecoveryCapture(
+    readAt: readAt,
+    summary: summary,
+    frames: frames,
+    pending: pending,
+    snapshotJson: snapshotJson,
+    interrupted: interrupted,
+    saveDisposition: disposition,
+    savedBatchId: savedBatchId,
+  );
 
   Map<String, Object?> toJson() => {
     'readAt': readAt.toUtc().toIso8601String(),
@@ -53,6 +58,7 @@ class RecoveryCapture {
     'interrupted': interrupted,
     'canSave': canSave,
     if (saveDisposition != null) 'saveDisposition': saveDisposition!.name,
+    if (savedBatchId != null) 'savedBatchId': savedBatchId,
     if (pending case final item?)
       'pending': {
         'id': item.pendingSaveId,
@@ -133,6 +139,10 @@ class RecoveryCapture {
           json['interrupted'] != true,
       interrupted: json['interrupted'] == true,
       saveDisposition: disposition,
+      savedBatchId: switch (json['savedBatchId']) {
+        final String id when id.isNotEmpty => id,
+        _ => null,
+      },
     );
   }
 }

@@ -61,12 +61,10 @@ class ArchiveController extends OwnedNotifier {
   bool savingCapture(String id) => _writes.containsValue(id);
 
   SavedCard? matchedCard;
-  ({String attemptId, String batchId})? _reusedBatch;
-  String? reusedBatchFor(String? attemptId) {
-    final reused = _reusedBatch;
-    return reused != null && reused.attemptId == attemptId
-        ? reused.batchId
-        : null;
+  ({String attemptId, String batchId})? _committedBatch;
+  String? committedBatchFor(String? attemptId) {
+    final batch = _committedBatch;
+    return batch != null && batch.attemptId == attemptId ? batch.batchId : null;
   }
 
   ArchiveSaveResult? readDecision;
@@ -78,7 +76,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint: fingerprint,
       saveDisposition: saveDisposition,
       matchedCard: matchedCard,
-      reusedBatch: _reusedBatch,
+      committedBatch: _committedBatch,
       readDecision: readDecision,
       autoSaveNotice: autoSaveNotice,
     );
@@ -89,7 +87,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint = previous.fingerprint;
       saveDisposition = previous.saveDisposition;
       matchedCard = previous.matchedCard;
-      _reusedBatch = previous.reusedBatch;
+      _committedBatch = previous.committedBatch;
       readDecision = previous.readDecision;
       autoSaveNotice = previous.autoSaveNotice;
     };
@@ -102,7 +100,7 @@ class ArchiveController extends OwnedNotifier {
     fingerprint = null;
     autoSaveNotice = null;
     matchedCard = null;
-    _reusedBatch = null;
+    _committedBatch = null;
     readDecision = null;
     saveDisposition = null;
     notifyListeners();
@@ -608,8 +606,9 @@ class ArchiveController extends OwnedNotifier {
         // write must not leave an apparent match for a newly created card.
         final commit = written;
         if (commit != null) matchedCard = commit.card;
-        final reused = commit?.reusedBatchId;
-        _reusedBatch = reused == null ? null : (attemptId: id, batchId: reused);
+        _committedBatch = commit == null
+            ? null
+            : (attemptId: id, batchId: commit.batchId);
         saveDisposition = result == ArchiveSaveResult.skipped
             ? CaptureSaveDisposition.skipped
             : automatic

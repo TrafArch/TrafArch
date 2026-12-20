@@ -1036,7 +1036,7 @@ class _GalleryLiveRead extends ChangeNotifier
         '|octopus:${app.currentOctopusResult?.balanceMinor}'
         '|overdraft:${app.includeShanghaiOverdraft}'
         '|pending:$pendingKey'
-        '|reused:${app.archive.reusedBatchFor(app.completedCardCapture?.pendingSaveId)}'
+        '|batch:${app.archive.committedBatchFor(app.completedCardCapture?.pendingSaveId)}'
         '|fingerprint:${app.lastCardFingerprint ?? '-'}',
         _fromCompletedRead,
       );
@@ -1072,7 +1072,9 @@ class _GalleryLiveRead extends ChangeNotifier
         .firstOrNull;
     final pending = app.pendingCardSave;
     final capture = pending ?? app.completedCardCapture;
-    final reusedBatch = app.archive.reusedBatchFor(capture?.pendingSaveId);
+    final committedBatch = app.archive.committedBatchFor(
+      capture?.pendingSaveId,
+    );
     // A skipped save clears the prompt but leaves the new read in memory.
     // An equal or earlier replay can reuse a batch without changing its
     // original attempt id. Only the committed write can confirm that match.
@@ -1082,7 +1084,7 @@ class _GalleryLiveRead extends ChangeNotifier
         (capture == null ||
             saved.history.batches.any(
               (batch) =>
-                  batch.id == reusedBatch ||
+                  batch.id == committedBatch ||
                   batch.decoded.snapshot?.extensions['captureAttemptId'] ==
                       capture.pendingSaveId,
             ));
@@ -1242,24 +1244,23 @@ class _GalleryLiveRead extends ChangeNotifier
             readAt: readAt,
           );
     final attempt = capture.pending?.pendingSaveId;
+    // A restored older backup can have the same fingerprint without this
+    // read. Replays can retain the original attempt ID of the saved batch.
+    final confirmed =
+        capture.saveDisposition == CaptureSaveDisposition.saved ||
+        capture.saveDisposition == CaptureSaveDisposition.autoSaved;
     final sameSavedRead =
         saved != null &&
         !capture.canSave &&
         !capture.interrupted &&
-        switch (capture.saveDisposition) {
-          CaptureSaveDisposition.saved ||
-          CaptureSaveDisposition.autoSaved => true,
-          CaptureSaveDisposition.skipped ||
-          CaptureSaveDisposition.discarded => false,
-          null =>
-            attempt != null &&
-                attempt.isNotEmpty &&
-                saved.history.batches.any(
-                  (batch) =>
-                      batch.decoded.snapshot?.extensions['captureAttemptId'] ==
-                      attempt,
-                ),
-        };
+        (confirmed || capture.saveDisposition == null) &&
+        attempt != null &&
+        attempt.isNotEmpty &&
+        saved.history.batches.any(
+          (batch) =>
+              (confirmed && batch.id == capture.savedBatchId) ||
+              batch.decoded.snapshot?.extensions['captureAttemptId'] == attempt,
+        );
     // Saved trips may supplement the ledger. Read status belongs to this capture.
     final evidence = capture.applications(
       capturedHistory?.latestCapture?.snapshot,

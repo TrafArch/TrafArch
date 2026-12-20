@@ -293,6 +293,7 @@ class AppDependencies extends OwnedNotifier {
             result == ArchiveSaveResult.skipped
                 ? CaptureSaveDisposition.skipped
                 : CaptureSaveDisposition.saved,
+            savedBatchId: archive.committedBatchFor(item.pendingSaveId),
           );
         }
         recoveryNotice = switch (result) {
@@ -503,6 +504,7 @@ class AppDependencies extends OwnedNotifier {
                   saveDisposition: archive.pending == null && !interrupted
                       ? archive.saveDisposition
                       : null,
+                  savedBatchId: archive.committedBatchFor(captureId),
                   interrupted: interrupted,
                 )
               : null);
