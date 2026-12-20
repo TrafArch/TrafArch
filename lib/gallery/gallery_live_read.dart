@@ -3065,13 +3065,22 @@ _clockFor({
     ]) {
       final match = pattern.firstMatch(text);
       if (match == null) continue;
-      date = DateTime(
-        int.parse(match.group(1)!),
-        int.parse(match.group(2)!),
-        int.parse(match.group(3)!),
-        match.groupCount >= 5 ? int.parse(match.group(4)!) : 0,
-        match.groupCount >= 5 ? int.parse(match.group(5)!) : 0,
-      );
+      // Some archive endpoints retain a rejected clock as display text.
+      // Do not let calendar overflow or the device's DST rules move it to
+      // another day. UTC here is only a coordinate for the printed fields.
+      final year = int.parse(match[1]!);
+      final month = int.parse(match[2]!);
+      final day = int.parse(match[3]!);
+      final hour = match.groupCount >= 5 ? int.parse(match[4]!) : 0;
+      final minute = match.groupCount >= 5 ? int.parse(match[5]!) : 0;
+      final parsed = DateTime.utc(year, month, day, hour, minute);
+      if (parsed.year == year &&
+          parsed.month == month &&
+          parsed.day == day &&
+          parsed.hour == hour &&
+          parsed.minute == minute) {
+        date = parsed;
+      }
       break;
     }
   }

@@ -5,7 +5,12 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart'
-    show ApplyInterceptor, DatabaseConnection, QueryExecutor, QueryInterceptor;
+    show
+        ApplyInterceptor,
+        DatabaseConnection,
+        QueryExecutor,
+        QueryInterceptor,
+        Value;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -2568,6 +2573,42 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('卡包不会把档案中的二月三十日和越界时钟自动推到另一天', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final card = _journeyCard('clock-test', 0, numberSuffix: 1, credits: 3);
+    final data = jsonDecode(card.batches.single.payloadJson);
+    final trips = data['trips'] as List;
+    trips[0]['capturedTimes']['time']['civil'] = '2026-02-30T08:30:00';
+    trips[1]['capturedTimes']['time']['civil'] = '2026-04-30T25:00:00';
+    trips[2]['capturedTimes']['time']['civil'] = '2024-02-29T23:59:00';
+    final payload = jsonEncode(data);
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        card.copyWith(
+          card: card.card.copyWith(sessionDataJson: Value(payload)),
+          batches: [card.batches.single.copyWith(payloadJson: payload)],
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(const ValueKey('wallet-card-clock-test')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final ledger = live.ledger(live.selectedCard);
+    expect(ledger.map((row) => row['isoDate']), [
+      '2026-04-30',
+      '2024-02-29',
+      null,
+    ]);
+    expect(ledger.last['date'], '日期未记录');
+    final docs = await tester.runAsync(
+      () => fixture.app.cardRepository.exportDocuments(),
+    );
+    expect(docs!.single.batches.single.payloadJson, payload);
+    await _unmount(tester);
+  });
 
   testWidgets('2.x retains a CU recharge date when the card clock is invalid', (
     tester,
