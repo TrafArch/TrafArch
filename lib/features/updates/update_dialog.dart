@@ -330,7 +330,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       ],
       UpdateStage.downloading || UpdateStage.verifying => [
         TextButton(
-          onPressed: enabled ? c.cancelDownload : null,
+          onPressed: !c.working && c.foreground ? c.cancelDownload : null,
           child: Text('取消下载', style: TextStyle(color: tokens.danger)),
         ),
         FilledButton(onPressed: _close, child: const Text('收起')),

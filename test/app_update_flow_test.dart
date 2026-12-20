@@ -343,6 +343,52 @@ void main() {
     expect(requests, 1);
   });
 
+  for (final cancel in [true, false]) {
+    testWidgets('检查新发布期间仍能查看和取消下载，关闭后迟到的检查不重开弹窗 cancel=$cancel', (
+      tester,
+    ) async {
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下载更新'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      fetch = Completer<void>();
+      await tester.tap(find.text('检查更新'));
+      await tester.pump();
+      expect(requests, 2);
+      expect(controller.checking, isTrue);
+      final progress = find.widgetWithText(TextButton, '查看进度');
+      expect(tester.widget<TextButton>(progress).onPressed, isNotNull);
+      await tester.tap(progress);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final stop = find.widgetWithText(TextButton, '取消下载');
+      expect(tester.widget<TextButton>(stop).onPressed, isNotNull);
+      if (cancel) {
+        await tester.tap(stop);
+        await tester.pump();
+        expect(transfer.done.isCompleted, isTrue);
+        expect(controller.stage, UpdateStage.available);
+        expect(calls, contains('cancelDownload'));
+      }
+      await tester.tap(find.text(cancel ? '暂不更新' : '收起'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(UpdateDialog), findsNothing);
+      fetch.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(transfer.done.isCompleted, cancel);
+      expect(controller.checking, isFalse);
+      if (!cancel) {
+        controller.cancelDownload();
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
   testWidgets('下载校验后优先交给外部安装器，取消后保留安装包且不申请权限', (tester) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();

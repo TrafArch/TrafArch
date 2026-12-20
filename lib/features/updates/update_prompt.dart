@@ -253,6 +253,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     with AutomaticKeepAliveClientMixin<UpdateCheckButton> {
   bool _checking = false;
   bool _offerReleasePage = false;
+  int _taskRevision = 0;
   @override
   bool get wantKeepAlive => true;
   bool get _current =>
@@ -269,11 +270,14 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     try {
       final controller = widget.controller;
       if (controller != null) {
+        final revision = _taskRevision;
         final result = await controller.check();
         if (!_current || !controller.foreground) return;
         setState(() => _checking = false);
         if (result == UpdateCheck.available || result == UpdateCheck.task) {
-          await _openTask(controller);
+          // Progress may already have been opened and dismissed or cancelled
+          // while the release request was in flight.
+          if (revision == _taskRevision) await _openTask(controller);
         } else {
           _feedback(
             result == UpdateCheck.ahead ? '当前版本高于公开发布版本' : latestVersionMessage,
@@ -312,6 +316,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   }
 
   Future<void> _openTask(UpdateController controller) async {
+    _taskRevision++;
     // A manual refresh can invalidate the automatic prompt while its host
     // waits for passive NFC listening to stop. Reuse only a shown route.
     final existing = _activeRelease[controller];
@@ -382,7 +387,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
           ),
           trailing: task
               ? TextButton(
-                  onPressed: _checking ? null : () => _openTask(controller!),
+                  onPressed: _checking && !controller!.transferring
+                      ? null
+                      : () => _openTask(controller!),
                   child: Text(switch (controller!.stage) {
                     UpdateStage.downloading || UpdateStage.verifying => '查看进度',
                     UpdateStage.failed => '重新下载',
