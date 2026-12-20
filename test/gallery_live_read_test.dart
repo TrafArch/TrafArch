@@ -784,6 +784,42 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('设备时钟回拨后重读相同内容，覆盖成功仍使用已有卡片，跳过不误报保存', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final app = fixture.app;
+      final repo = app.cardRepository;
+      final controller = _liveAdapter(tester).controller;
+      await app.setAutoSaveEnabled(true);
+      await _read(tester, '开始读取');
+      final saved = (await tester.runAsync(repo.getAllCards))!.single;
+      await tester.runAsync(() => repo.renameCard(saved.id, '通勤卡'));
+      fixture.native.readAt = _readAt.subtract(const Duration(minutes: 2));
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+      await _read(tester, '再次读取');
+      await _settleIo(tester);
+      expect(app.archive.readDecision, ArchiveSaveResult.updated);
+      final history = (await tester.runAsync(
+        () => ArchiveHistory(repo).load(saved.id),
+      ))!;
+      expect(history.batches, hasLength(1));
+      expect(history.card!.lastReadAt, saved.lastReadAt);
+      expect(controller.current.saved, isTrue);
+      expect(controller.current.id, saved.id);
+      expect(controller.current.name, '通勤卡');
+      fixture.native.readAt = _readAt;
+      await _read(tester, '再次读取');
+      await _settleIo(tester);
+      expect(app.archive.readDecision, ArchiveSaveResult.updated);
+      expect(controller.current.saved, isTrue);
+      expect(controller.current.id, saved.id);
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+      await _read(tester, '再次读取');
+      await _settleIo(tester);
+      expect(app.archive.readDecision, ArchiveSaveResult.skipped);
+      expect(controller.current.saved, isFalse);
+      await _unmount(tester);
+    });
+
     testWidgets('自动保存匹配档案失败时不把卡片当作新卡', (tester) async {
       final gate = _BlockedArchiveRead(fingerprintOnly: true);
       final fixture = await _showGallery(

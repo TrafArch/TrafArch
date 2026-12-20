@@ -61,6 +61,14 @@ class ArchiveController extends OwnedNotifier {
   bool savingCapture(String id) => _writes.containsValue(id);
 
   SavedCard? matchedCard;
+  ({String attemptId, String batchId})? _reusedBatch;
+  String? reusedBatchFor(String? attemptId) {
+    final reused = _reusedBatch;
+    return reused != null && reused.attemptId == attemptId
+        ? reused.batchId
+        : null;
+  }
+
   ArchiveSaveResult? readDecision;
 
   void Function() preserveSession() {
@@ -70,6 +78,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint: fingerprint,
       saveDisposition: saveDisposition,
       matchedCard: matchedCard,
+      reusedBatch: _reusedBatch,
       readDecision: readDecision,
       autoSaveNotice: autoSaveNotice,
     );
@@ -80,6 +89,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint = previous.fingerprint;
       saveDisposition = previous.saveDisposition;
       matchedCard = previous.matchedCard;
+      _reusedBatch = previous.reusedBatch;
       readDecision = previous.readDecision;
       autoSaveNotice = previous.autoSaveNotice;
     };
@@ -92,6 +102,7 @@ class ArchiveController extends OwnedNotifier {
     fingerprint = null;
     autoSaveNotice = null;
     matchedCard = null;
+    _reusedBatch = null;
     readDecision = null;
     saveDisposition = null;
     notifyListeners();
@@ -555,7 +566,7 @@ class ArchiveController extends OwnedNotifier {
     }
     final generation = _generation;
     PendingCardSave? claimed;
-    SavedCard? written;
+    ArchiveReadWrite? written;
     final done = Completer<void>();
     _writes[done.future] = id;
     try {
@@ -595,7 +606,10 @@ class ArchiveController extends OwnedNotifier {
       if (claimed != null && !disposed && generation == _generation) {
         // Publish the transaction's final card only after commit. A failed
         // write must not leave an apparent match for a newly created card.
-        if (written != null) matchedCard = written;
+        final commit = written;
+        if (commit != null) matchedCard = commit.card;
+        final reused = commit?.reusedBatchId;
+        _reusedBatch = reused == null ? null : (attemptId: id, batchId: reused);
         saveDisposition = result == ArchiveSaveResult.skipped
             ? CaptureSaveDisposition.skipped
             : automatic
@@ -642,7 +656,7 @@ class ArchiveController extends OwnedNotifier {
     }
   }
 
-  Future<SavedCard> _save(
+  Future<ArchiveReadWrite> _save(
     PendingCardSave item,
     SavedCard? existing,
     int? parseVersion,

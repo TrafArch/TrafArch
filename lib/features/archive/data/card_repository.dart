@@ -18,6 +18,9 @@ import '../domain/pending_card_save.dart';
 import '../domain/card_types.dart';
 import '../domain/suica_manual_number.dart';
 
+/// A replay can commit without replacing an equivalent, newer capture.
+typedef ArchiveReadWrite = ({SavedCard card, String? reusedBatchId});
+
 /// 卡片档案仓库：写入 / 更新识别结果，维护用户自定义名称。
 ///
 /// 核心业务规则：重复读取与识别规则升级可以更新识别结果（正式卡名 /
@@ -89,7 +92,7 @@ class CardRepository {
 
   /// The caller resolves the fingerprint and any conflict in this same
   /// transaction. The complete JSON is rebuilt after all index changes.
-  Future<SavedCard> writeReadInTransaction(
+  Future<ArchiveReadWrite> writeReadInTransaction(
     PendingCardSave capture, {
     required SavedCard? existing,
     int? parseVersion,
@@ -229,6 +232,7 @@ class CardRepository {
       if (identity.cityName != null) 'cityName': at,
       if (hasIdentityObservation) 'identity': at,
     });
+    String? reusedBatchId;
     // 读取批次按稳定捕获内容去重。重复读取会替换旧的等价批次，
     // 但不同记录、余额、应用或解析上下文仍保留为独立批次。
     {
@@ -266,12 +270,14 @@ class CardRepository {
           parseVersion: parser,
           payload: payload,
         );
+      } else {
+        reusedBatchId = duplicates.first.id;
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
     final document = await ArchiveDocumentStore(db).refresh(cardId);
     if (document == null) throw StateError('无法确认写入的卡片档案');
-    return document.card;
+    return (card: document.card, reusedBatchId: reusedBatchId);
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported

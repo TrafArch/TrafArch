@@ -1027,6 +1027,7 @@ class _GalleryLiveRead extends ChangeNotifier
         '|octopus:${app.currentOctopusResult?.balanceMinor}'
         '|overdraft:${app.includeShanghaiOverdraft}'
         '|pending:$pendingKey'
+        '|reused:${app.archive.reusedBatchFor(app.completedCardCapture?.pendingSaveId)}'
         '|fingerprint:${app.lastCardFingerprint ?? '-'}',
         _fromCompletedRead,
       );
@@ -1062,16 +1063,19 @@ class _GalleryLiveRead extends ChangeNotifier
         .firstOrNull;
     final pending = app.pendingCardSave;
     final capture = pending ?? app.completedCardCapture;
+    final reusedBatch = app.archive.reusedBatchFor(capture?.pendingSaveId);
     // A skipped save clears the prompt but leaves the new read in memory.
-    // Only reuse a saved ledger if it contains this particular read.
+    // An equal or earlier replay can reuse a batch without changing its
+    // original attempt id. Only the committed write can confirm that match.
     final sameSavedRead =
         saved != null &&
         pending == null &&
         (capture == null ||
             saved.history.batches.any(
               (batch) =>
+                  batch.id == reusedBatch ||
                   batch.decoded.snapshot?.extensions['captureAttemptId'] ==
-                  capture.pendingSaveId,
+                      capture.pendingSaveId,
             ));
     final imported = _matchingTuReaderArchive(fingerprint, app.applications);
     final overdraft = app.includeShanghaiOverdraft;
