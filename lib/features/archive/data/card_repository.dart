@@ -285,6 +285,12 @@ class CardRepository {
   Future<SavedCard?> matchRead(PendingCardSave capture) async {
     final direct = await cardByFingerprint(capture.fingerprint);
     if (direct != null) return direct;
+    return matchImportedRead(capture);
+  }
+
+  /// Called only after a direct fingerprint miss. Only one unbound archive
+  /// with matching captured application evidence can stand in for the card.
+  Future<SavedCard?> matchImportedRead(PendingCardSave capture) async {
     final fingerprint = capture.fingerprint;
     if (!fingerprint.startsWith('tunion:') &&
         !fingerprint.startsWith('city_union:') &&

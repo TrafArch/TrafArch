@@ -1049,8 +1049,11 @@ class AppDependencies extends OwnedNotifier {
   Future<void> setReadAnytimeEnabled(bool enabled) =>
       settings.setReadAnytimeEnabled(enabled);
 
-  Future<bool> archiveCardExists(String fingerprint) =>
-      archive.cardExists(fingerprint);
+  /// Keep the ordinary recovery check lightweight. Imported cards may still
+  /// have their original identity until the first confirmed NFC overwrite.
+  Future<bool> hasArchiveSaveTarget(PendingCardSave capture) async =>
+      await archive.cardExists(capture.fingerprint) ||
+      await archive.repository.matchImportedRead(capture) != null;
 
   // A claimed capture temporarily disappears from pending while the write can
   // still fail and restore it. Observe the completed write before deciding.

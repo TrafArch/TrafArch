@@ -461,6 +461,60 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final policy in ArchiveConflictPolicy.values) {
+      testWidgets('恢复现场能认出已导入的行旅录同卡，无需重新命名 ${policy.name}', (tester) async {
+        final fixture = await _showGallery(tester, _CardKind.tu);
+        final app = fixture.app;
+        final repo = app.cardRepository;
+        await _read(tester, '开始读取');
+        final item = app.pendingCardSave!;
+        final imported = _tuReaderArchive();
+        await tester.runAsync(() => repo.importDocuments([imported]));
+        app.archive.clearSession();
+        app.recoveredCapture = RecoveryCapture(
+          readAt: item.readAt!,
+          summary: {'cardName': item.displayName},
+          frames: const [],
+          pending: item,
+          snapshotJson: item.sessionDataJson,
+          canSave: true,
+        );
+        await app.setArchiveConflictPolicy(policy);
+        await _settleIo(tester);
+        await tester.tap(find.text('保存卡片'));
+        await _settleIo(tester);
+        expect(find.byType(TextField), findsNothing);
+        if (policy == ArchiveConflictPolicy.ask) {
+          expect(find.text('记录已存在'), findsOneWidget);
+          expect(app.recoveredCapture!.canSave, isTrue);
+          final unchanged = (await tester.runAsync(repo.getAllCards))!.single;
+          expect(unchanged.cardFingerprint, imported.card.cardFingerprint);
+          await tester.tap(find.text('覆盖'));
+          await _settleIo(tester);
+        }
+        final saved = (await tester.runAsync(repo.getAllCards))!.single;
+        final skipped = policy == ArchiveConflictPolicy.skip;
+        expect(saved.id, imported.card.id);
+        expect(
+          saved.cardFingerprint,
+          skipped ? imported.card.cardFingerprint : item.fingerprint,
+        );
+        expect(saved.lastReadAt == null, skipped);
+        expect(app.recoveredCapture!.canSave, isFalse);
+        if (!skipped) {
+          final controller = _liveAdapter(tester).controller;
+          await pumpUntilGalleryReady(
+            tester,
+            () => controller.current.saved && controller.current.id == saved.id,
+            '首页收到行旅录档案绑定实卡后的结果',
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(find.text(skipped ? '已跳过' : '已保存'), findsOneWidget);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('旧偏好和自动保存不会启动监听，首页手动读取后即释放会话', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final reader = _ForegroundReader();

@@ -406,7 +406,7 @@ extension _GalleryOverlays on _GalleryViewState {
         await live.protect(() => live.saveHomeCard(capture));
         return;
       }
-      final exists = await live.app.archiveCardExists(capture.fingerprint);
+      final exists = await live.app.hasArchiveSaveTarget(capture);
       if (!mounted ||
           c.page != GalleryPage.home ||
           c.overlay != null ||
