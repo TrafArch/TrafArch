@@ -399,12 +399,14 @@ class CardRepository {
     final name = customName?.trim();
 
     await db.transaction(() async {
-      await (db.update(db.savedCards)..where((t) => t.id.equals(id))).write(
+      final update = db.update(db.savedCards)..where((t) => t.id.equals(id));
+      final changed = await update.write(
         SavedCardsCompanion(
           customName: Value(name == null || name.isEmpty ? null : name),
           updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
         ),
       );
+      if (changed == 0) throw StateError('卡片档案已不存在，无法保存名称');
       await ArchiveDocumentStore(db).refresh(id);
     });
   }
