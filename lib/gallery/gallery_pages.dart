@@ -1681,7 +1681,9 @@ extension _GalleryPages on _GalleryViewState {
                 '已存在的记录',
                 () => _selectLiveConflictPolicy(live.app),
                 subtitle:
-                    '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
+                    live.app.settings.configuredArchiveConflictPolicy == null
+                    ? '未能读取原设置，暂时每次询问'
+                    : '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
                 icon: Icons.fact_check_outlined,
               ),
             ],

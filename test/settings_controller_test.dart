@@ -115,6 +115,24 @@ void main() {
       });
     }
 
+    test('策略读取迟到并失败时仍保留初始化期间的明确选择', () async {
+      final store = _DelayedPolicyRead('skip');
+      final controller = SettingsController(
+        store,
+        AppLogger(store: MemoryLogStore()),
+      );
+      addTearDown(controller.dispose);
+      final init = controller.initialize();
+      await store.entered.future;
+      await controller.setArchiveConflictPolicy(
+        ArchiveConflictPolicy.overwrite,
+      );
+      store.release.completeError(StateError('read failed'));
+      await init;
+      expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.overwrite);
+      expect(store.values[SettingsKeys.archiveConflictPolicy], 'overwrite');
+    });
+
     test('未知持久化值回退覆盖', () async {
       final controller = SettingsController(
         MemorySettingsStore({

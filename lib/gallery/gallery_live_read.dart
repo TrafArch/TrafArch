@@ -3884,7 +3884,7 @@ extension _GalleryLivePages on _GalleryViewState {
         title: const Text('已存在的记录'),
         children: [
           RadioGroup<ArchiveConflictPolicy>(
-            groupValue: app.archiveConflictPolicy,
+            groupValue: app.settings.configuredArchiveConflictPolicy,
             onChanged: (value) => Navigator.pop(dialogContext, value),
             child: Column(
               mainAxisSize: MainAxisSize.min,

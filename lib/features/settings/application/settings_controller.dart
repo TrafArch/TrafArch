@@ -20,7 +20,7 @@ class SettingsController extends OwnedNotifier {
   final FeedbackBrowser _browser;
   final Map<String, String> _values = {};
   final Map<String, int> _revisions = {};
-  ArchiveConflictPolicy _archiveConflictPolicy =
+  ArchiveConflictPolicy? _archiveConflictPolicy =
       ArchiveConflictPolicy.overwrite;
   bool _archiveConflictPolicyChosen = false;
   Future<void>? _initialization;
@@ -46,7 +46,12 @@ class SettingsController extends OwnedNotifier {
   ]);
   bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
   bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';
-  ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
+  // A read failure cannot grant permission to replace an existing archive.
+  // Keep it distinct from an explicit "ask" so the user can choose that too.
+  ArchiveConflictPolicy? get configuredArchiveConflictPolicy =>
+      _archiveConflictPolicy;
+  ArchiveConflictPolicy get archiveConflictPolicy =>
+      _archiveConflictPolicy ?? ArchiveConflictPolicy.ask;
   bool get includeShanghaiOverdraft =>
       _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
   bool get includeOctopusOverdraft =>
@@ -121,7 +126,10 @@ class SettingsController extends OwnedNotifier {
         _archiveConflictPolicy = ArchiveConflictPolicy.parse(raw);
       }
     } catch (e) {
-      if (!disposed) persistenceError = '$e';
+      if (!disposed && !_archiveConflictPolicyChosen) {
+        persistenceError = '$e';
+        _archiveConflictPolicy = null;
+      }
     }
     if (disposed) return;
     logger.enabled = loggingEnabled;

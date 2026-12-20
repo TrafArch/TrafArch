@@ -440,6 +440,39 @@ void main() {
       return db;
     }
 
+    testWidgets('旧卡策略读取失败时先询问，不改原卡和偏好，允许明确选择询问', (tester) async {
+      final store = _UnreadablePolicyStore();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        settingsStore: store,
+      );
+      final app = fixture.app;
+      final imported = _tuReaderArchive();
+      final repo = app.cardRepository;
+      await tester.runAsync(() => repo.importDocuments([imported]));
+      await _read(tester, '开始读取');
+      final saved = (await tester.runAsync(repo.getAllCards))!.single;
+      expect(saved.cardFingerprint, imported.card.cardFingerprint);
+      expect(saved.lastReadAt, isNull);
+      expect(store.values[SettingsKeys.archiveConflictPolicy], 'skip');
+      expect(find.text('更新'), findsOneWidget);
+      await tester.tap(find.text('更新'));
+      await _settleIo(tester);
+      final updated = (await tester.runAsync(repo.getAllCards))!.single;
+      expect(updated.id, saved.id);
+      expect(updated.cardFingerprint, app.lastCardFingerprint);
+      await _openSettingsControl(tester, find.text('已存在的记录'));
+      expect(find.textContaining('未能读取原设置'), findsOneWidget);
+      await tester.tap(find.text('已存在的记录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('每次询问'));
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.archiveConflictPolicy], 'ask');
+      expect(find.textContaining('未能读取原设置'), findsNothing);
+      await _unmount(tester);
+    });
+
     testWidgets('已导入的同卡按策略跳过，确认更新前保留导入指纹', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;
@@ -7243,6 +7276,19 @@ class _FailThemeWrite extends MemorySettingsStore {
   Future<void> write(String key, String value) async {
     if (key == SettingsKeys.themeMode && fail) throw StateError('disk full');
     await super.write(key, value);
+  }
+}
+
+class _UnreadablePolicyStore extends MemorySettingsStore {
+  _UnreadablePolicyStore()
+    : super({SettingsKeys.archiveConflictPolicy: 'skip'});
+
+  @override
+  Future<String?> read(String key) async {
+    if (key == SettingsKeys.archiveConflictPolicy) {
+      throw StateError('settings unavailable');
+    }
+    return super.read(key);
   }
 }
 
