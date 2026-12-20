@@ -665,6 +665,9 @@ class CardRepository {
     // snapshot so balance and application rules stay owned by their decoders.
     // Keep an absent serial distinct from an explicitly recorded null. The
     // per-transaction provenance belongs to the complete archive, not a row.
+    // Imported snapshots are appended in import order, not observation order.
+    // Keep the last header for identity, plus only balance evidence from
+    // earlier headers so the detail and wallet use the same ordering rules.
     final summary = await db
         .customSelect(
           r'''
@@ -675,9 +678,30 @@ class CardRepository {
       ), imported AS (
         SELECT json_extract(doc, '$.card.cardFingerprint') AS fingerprint,
           json_extract(doc, '$.card.tuReaderCardInfo') AS info,
-          (SELECT json_group_object(s.key, json_array(json_object(
-             'card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps'
-           ))) FROM json_each(doc, '$.card.tuReaderDatabase') s
+          (SELECT json_group_object(s.key, json_insert(
+             CASE WHEN json_array_length(s.value)>1 THEN (
+               SELECT json_group_array(json_object(
+                 'card', json_object(
+                   'card_id', h.value -> '$.card.card_id',
+                   'card_type', h.value -> '$.card.card_type',
+                   'last_read_at', h.value -> '$.card.last_read_at'),
+                 'apps', json_array(json_object(
+                   'app_id', a.value -> '$.app_id',
+                   'selected_aid', a.value -> '$.selected_aid',
+                   'app_card_number', a.value -> '$.app_card_number',
+                   'read_at', a.value -> '$.read_at',
+                   'balance_fen', a.value -> '$.balance_fen',
+                   'balance_resp', a.value -> '$.balance_resp'))
+               ))
+               FROM json_each(json_remove(s.value,'$[#-1]')) h
+               CROSS JOIN json_each(CASE WHEN h.type='object' THEN h.value END,'$.apps') a
+               WHERE a.type='object' AND json_type(h.value,'$.apps')='array'
+                 AND json_type(h.value,'$.card')='object'
+                 AND (json_type(a.value,'$.balance_fen')='integer'
+                      OR json_type(a.value,'$.balance_resp')='text')
+             ) ELSE '[]' END,
+             '$[#]', json_object('card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps')
+           )) FROM json_each(doc, '$.card.tuReaderDatabase') s
              WHERE s.type='array') AS sources
         FROM document
         WHERE json_extract(doc, '$.format')='trafarch.card' AND json_extract(doc, '$.version')=1

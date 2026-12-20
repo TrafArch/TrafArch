@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
@@ -258,6 +259,54 @@ void main() {
       final full = await repository.getArchiveRows(id);
       expect(full.card!.sessionDataJson, payload);
       expect(full.importedRecords, doc.importedRecords);
+    }
+  });
+
+  test('补导旧行旅录后，卡包摘要与完整详情按同一钱包时间核对余额', () async {
+    Map<String, dynamic> observed(int at, int fen, {int cardAt = 0}) => {
+      'card': {'card_id': 'source', 'last_read_at': cardAt},
+      'apps': [
+        {
+          'app_id': 1,
+          'selected_aid': 'A000000632010105',
+          'read_at': at,
+          'balance_fen': fen,
+        },
+      ],
+      'raw': ['读取原文不进入列表'],
+    };
+    final latest = observed(200, 1200, cardAt: 300);
+    final old = observed(100, 2000, cardAt: 400);
+    final undated = observed(0, 3000, cardAt: 500);
+    final response = observed(300, 0);
+    final apps = response['apps'] as List;
+    apps.single.remove('balance_fen');
+    apps.single['balance_resp'] = '00000708';
+    apps.single['select_resp'] = '不需要的应用原文';
+    for (final (id, history, expected) in [
+      ('older', [latest, old], 1200),
+      ('recent', [old, latest], 1200),
+      ('undated', [latest, undated], 1200),
+      ('zero', [observed(0, 0, cardAt: 600), undated], 0),
+      ('conflict', [latest, observed(200, 2000)], null),
+      ('response', [response, old], 1800),
+    ]) {
+      final source = _document(id, snapshots: history);
+      await repository.importDocuments([source]);
+      expect(tuReaderWalletBalanceFen(source.cardExtensions), expected);
+      read.values.clear();
+      read.selects = 0;
+      final preview = await repository.walletPreview(id);
+      expect(read.selects, 1);
+      expect(
+        tuReaderWalletBalanceFen(preview!.extensions),
+        expected,
+        reason: id,
+      );
+      final transmitted = read.values.whereType<String>().join();
+      expect(transmitted, isNot(contains('不需要的应用原文')));
+      expect(transmitted, isNot(contains('读取原文不进入列表')));
+      expect(transmitted, isNot(contains('private-ledger')));
     }
   });
 
