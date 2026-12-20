@@ -1472,22 +1472,36 @@ extension _GalleryPages on _GalleryViewState {
           controller.navigationStack.lastOrNull?.id == detailRouteId) {
         controller.back();
       }
+      Future<void> undoDeletion() async {
+        try {
+          if (!await repository.undoCardDeletion(deletion)) {
+            feedback('卡片已重新加入，未覆盖现有记录');
+            return;
+          }
+        } catch (_) {
+          feedback(
+            '未能撤回删除“${card.name}”',
+            type: GalleryFeedbackType.error,
+            actionLabel: '重试撤回',
+            prioritizeAction: true,
+            onAction: undoDeletion,
+          );
+          return;
+        }
+        if (deletedFace == null) return;
+        try {
+          if (await preferences.restoreFaceBackup(cardId, deletedFace)) return;
+        } catch (_) {
+          // The archive has already been restored. Do not repeat its insert.
+        }
+        feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
+      }
+
       feedback(
         faceCleared ? '已删除“${card.name}”' : '已删除“${card.name}”，卡面文件未能清理',
         actionLabel: '撤回',
         prioritizeAction: true,
-        onAction: () async {
-          try {
-            if (!await repository.undoCardDeletion(deletion)) {
-              feedback('卡片已重新加入，未覆盖现有记录');
-            } else if (deletedFace != null &&
-                !await preferences.restoreFaceBackup(cardId, deletedFace)) {
-              feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
-            }
-          } catch (_) {
-            feedback('撤回失败', type: GalleryFeedbackType.error);
-          }
-        },
+        onAction: undoDeletion,
       );
     } on ArchiveDeletionChanged {
       feedback('卡片已有更新，未删除。请重新确认。', type: GalleryFeedbackType.error);

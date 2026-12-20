@@ -428,18 +428,18 @@ void main() {
     await loadDownloadedVisualPack();
   });
 
-  group('首页读卡与自动保存', () {
-    AppDatabase interceptedArchive(QueryInterceptor gate) {
-      final db = AppDatabase(
-        DatabaseConnection(
-          NativeDatabase.memory().interceptWith(gate),
-          closeStreamsSynchronously: true,
-        ),
-      );
-      addTearDown(db.close);
-      return db;
-    }
+  AppDatabase interceptedArchive(QueryInterceptor gate) {
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(gate),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    return db;
+  }
 
+  group('首页读卡与自动保存', () {
     testWidgets('旧卡策略读取失败时先询问，不改原卡和偏好，允许明确选择询问', (tester) async {
       final store = _UnreadablePolicyStore();
       final fixture = await _showGallery(
@@ -3915,6 +3915,42 @@ void main() {
     expect(cards.single.balanceFen, pending.balanceFen);
     expect(await store.read(saved.id), same(face));
     expect(find.text('卡片已有更新，未删除。请重新确认。'), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  testWidgets('撤回删除时写入短暂失败，可重试恢复原读数和卡面', (tester) async {
+    final gate = _BlockedCardInsert();
+    final db = interceptedArchive(gate);
+    final fixture = await _showGallery(tester, _CardKind.tu, database: db);
+    await _read(tester, '开始读取', saveNew: true);
+    final repo = fixture.app.cardRepository;
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    final store = fixture.preferences.faceStore as _MemoryFaceStore;
+    const face = GalleryFaceSnapshot.preset('blue');
+    store.values[saved.id] = face;
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    controller.showOverlay(
+      GalleryOverlay.delete,
+      card: controller.savedCards.single,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除卡片'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), isEmpty);
+    gate.armed = true;
+    await tester.tap(find.text('撤回'));
+    await pumpUntilGalleryReady(tester, () => gate.entered.isCompleted, '撤回写入');
+    gate.release.completeError(StateError('temporary storage failure'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), isEmpty);
+    expect(await store.read(saved.id), isNull);
+    expect(find.text('重试撤回'), findsOneWidget);
+    await tester.tap(find.text('重试撤回'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), [saved]);
+    expect(await store.read(saved.id), same(face));
+    expect(find.text('重试撤回'), findsNothing);
     await _unmount(tester);
   });
 
