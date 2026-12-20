@@ -180,6 +180,34 @@ void main() {
     addTearDown(db.close);
   });
 
+  test('确认删除后补入更早批次，摘要日期不变也保留全部读数', () async {
+    Future<void> save(int day) => repository.saveIdentity(
+      fingerprint: _fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      readAt: DateTime(2026, 11, day),
+      balanceFen: day * 100,
+      sessionDataJson: CardSessionSnapshot(extensions: {'sample': day})
+          .encode(),
+    );
+    await save(2);
+    final id = (await repository.getAllCards()).single.id;
+    final target = (await repository.deletionTarget(id))!;
+    await save(1);
+    final changed = (await repository.deletionTarget(id))!;
+    expect(changed.card, target.card);
+    expect(changed.batchCount, 2);
+    await expectLater(
+      repository.deleteCardWithUndo(id, expected: target),
+      throwsA(isA<ArchiveDeletionChanged>()),
+    );
+    expect(await repository.deletionTarget(id), changed);
+    expect(
+      await repository.deleteCardWithUndo(id, expected: changed),
+      isA<ArchiveCardDeletion>(),
+    );
+    expect(await repository.deletionTarget(id), null);
+  });
+
   test('启动预热先匹配卡面文件，再按卡包顺序限量提取轻量字段', () async {
     await repository.importDocuments([
       for (final (id, readAt) in [('b', 5), ('plain', 10), ('a', 5), ('c', 4)])

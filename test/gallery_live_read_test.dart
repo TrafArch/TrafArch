@@ -3867,6 +3867,57 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('删除等待卡面备份期间保存了同卡新读数，保留新档案和卡面', (tester) async {
+    final fixture = await _recoverOverExisting(tester);
+    final app = fixture.app;
+    final repo = app.cardRepository;
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    final pending = app.recoveredCapture!.pending!;
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    controller.showOverlay(
+      GalleryOverlay.delete,
+      card: controller.savedCards.single,
+    );
+    await tester.pumpAndSettle();
+    final store = fixture.preferences.faceStore as _MemoryFaceStore;
+    const face = GalleryFaceSnapshot.preset('blue');
+    store.values[saved.id] = face;
+    final previousReads = store.reads.length;
+    final gate = store.readGate = Completer<void>();
+    try {
+      await tester.tap(find.text('删除卡片'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => store.reads.length > previousReads,
+        '等待本次删除的卡面备份',
+      );
+      store.readGate = null;
+      await _navigate(tester, 'home');
+      await tester.tap(find.text('保存卡片'));
+      await _settleIo(tester);
+      expect(app.recoveredCapture!.canSave, isFalse);
+      expect(
+        (await tester.runAsync(repo.getAllCards))!.single.balanceFen,
+        pending.balanceFen,
+      );
+      expect(find.text('已保存到卡包'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+      await tester.pumpAndSettle();
+    } finally {
+      gate.complete();
+    }
+    await _settleIo(tester);
+    final cards = (await tester.runAsync(repo.getAllCards))!;
+    expect(cards, hasLength(1));
+    expect(cards.single.id, saved.id);
+    expect(cards.single.balanceFen, pending.balanceFen);
+    expect(await store.read(saved.id), same(face));
+    expect(find.text('卡片已有更新，未删除。请重新确认。'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('删除前读取卡面失败时可重试，撤回保留原图', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final store = fixture.preferences.faceStore as _MemoryFaceStore;

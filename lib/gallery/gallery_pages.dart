@@ -1445,6 +1445,11 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
+      final target = await repository.deletionTarget(cardId);
+      if (target == null) {
+        feedback('卡片不存在或已删除');
+        return;
+      }
       final GalleryFaceBackup? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
@@ -1452,7 +1457,10 @@ extension _GalleryPages on _GalleryViewState {
         feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
         return;
       }
-      final deletion = await repository.deleteCardWithUndo(cardId);
+      final deletion = await repository.deleteCardWithUndo(
+        cardId,
+        expected: target,
+      );
       if (deletion == null) {
         feedback('卡片不存在或已删除');
         return;
@@ -1481,6 +1489,8 @@ extension _GalleryPages on _GalleryViewState {
           }
         },
       );
+    } on ArchiveDeletionChanged {
+      feedback('卡片已有更新，未删除。请重新确认。', type: GalleryFeedbackType.error);
     } catch (_) {
       feedback('删除失败，请重试。', type: GalleryFeedbackType.error);
     } finally {

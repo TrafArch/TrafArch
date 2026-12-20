@@ -21,6 +21,12 @@ import '../domain/suica_manual_number.dart';
 /// The batch that holds the committed read, including an equivalent replay.
 typedef ArchiveReadWrite = ({SavedCard card, String batchId});
 
+typedef ArchiveDeletionTarget = ({SavedCard card, int batchCount});
+
+class ArchiveDeletionChanged implements Exception {
+  const ArchiveDeletionChanged();
+}
+
 /// 卡片档案仓库：写入 / 更新识别结果，维护用户自定义名称。
 ///
 /// 核心业务规则：重复读取与识别规则升级可以更新识别结果（正式卡名 /
@@ -483,33 +489,55 @@ class CardRepository {
         0;
   }
 
+  // An older read can add a batch without advancing either timestamp. Check
+  // both, without transferring any session JSON while preparing the artwork.
+  Future<ArchiveDeletionTarget?> deletionTarget(String id) async {
+    final row = await db
+        .customSelect(
+          'SELECT $_walletColumns, balance_fen, currency_code, '
+          '(SELECT COUNT(*) FROM card_read_batches WHERE card_id = s.id) AS batches '
+          'FROM saved_cards s WHERE id = ?',
+          variables: [Variable(id)],
+        )
+        .getSingleOrNull();
+    if (row == null) return null;
+    return (
+      card: db.savedCards.map(row.data),
+      batchCount: row.read<int>('batches'),
+    );
+  }
+
   /// Keeps an in-memory undo token; archive bytes, including any unreadable or
   /// future-version document, are never decoded/re-encoded by deletion.
-  Future<ArchiveCardDeletion?> deleteCardWithUndo(String id) => db.transaction(
-    () async {
-      final card = await (db.select(
-        db.savedCards,
-      )..where((t) => t.id.equals(id))).getSingleOrNull();
-      if (card == null) return null;
-      final batches = await (db.select(
-        db.cardReadBatches,
-      )..where((t) => t.cardId.equals(id))).get();
-      final times = await db
-          .customSelect(
-            'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
-            variables: [Variable<String>(id)],
-          )
-          .get();
-      final document = await db
-          .customSelect(
-            'SELECT payload_json, dirty FROM archive_documents WHERE card_id=?',
-            variables: [Variable<String>(id)],
-          )
-          .getSingleOrNull();
-      if (!await _deleteCardRows(id)) return null;
-      return ArchiveCardDeletion._(card, batches, times, document);
-    },
-  );
+  Future<ArchiveCardDeletion?> deleteCardWithUndo(
+    String id, {
+    ArchiveDeletionTarget? expected,
+  }) => db.transaction(() async {
+    if (expected != null && await deletionTarget(id) != expected) {
+      throw const ArchiveDeletionChanged();
+    }
+    final card = await (db.select(
+      db.savedCards,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    if (card == null) return null;
+    final batches = await (db.select(
+      db.cardReadBatches,
+    )..where((t) => t.cardId.equals(id))).get();
+    final times = await db
+        .customSelect(
+          'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
+          variables: [Variable<String>(id)],
+        )
+        .get();
+    final document = await db
+        .customSelect(
+          'SELECT payload_json, dirty FROM archive_documents WHERE card_id=?',
+          variables: [Variable<String>(id)],
+        )
+        .getSingleOrNull();
+    if (!await _deleteCardRows(id)) return null;
+    return ArchiveCardDeletion._(card, batches, times, document);
+  });
 
   /// Do not overwrite an archive recreated by a read/import during the undo window.
   Future<bool> undoCardDeletion(ArchiveCardDeletion deletion) =>
