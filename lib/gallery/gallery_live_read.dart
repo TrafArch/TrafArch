@@ -1317,7 +1317,7 @@ class _GalleryLiveRead extends ChangeNotifier
         decoded['parserId'] == CardParserIds.localCard &&
         local is Map &&
         local['countWallet'] == true;
-    final capturedBalance = summary['balanceText'] as String?;
+    final capturedBalance = tuReaderText(summary['balanceText']);
     final purse = capturedOctopusPurse(
       capturedHistory?.latestCapture?.snapshot,
     );
@@ -1352,15 +1352,18 @@ class _GalleryLiveRead extends ChangeNotifier
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
-    final balanceFen = summary['balanceFen'] as int?;
+    final balanceFen = switch (summary['balanceFen']) {
+      final int amount => amount,
+      _ => null,
+    };
     final currency = countWallet
         ? null
         : macauPrimary
         ? 'MOP'
         : octopusBalance
         ? 'HKD'
-        : summary['currencyCode'] as String?;
-    final cardNumber = summary['cardNumber'] as String?;
+        : tuReaderText(summary['currencyCode']);
+    final cardNumber = tuReaderText(summary['cardNumber']);
     final product = FelicaCardType.values
         .where((type) => type.name == summary['productType'])
         .firstOrNull;
@@ -1389,10 +1392,10 @@ class _GalleryLiveRead extends ChangeNotifier
       name: sameSavedRead
           ? saved.card.name
           : officialCardDisplayName(
-                  summary['cardType']?.toString() ??
+                  tuReaderText(summary['cardType']) ??
                       capture.pending?.identity.cardType ??
                       '',
-                  summary['cardName']?.toString(),
+                  tuReaderText(summary['cardName']),
                 ) ??
                 saved?.card.name ??
                 '上次读取的交通卡',

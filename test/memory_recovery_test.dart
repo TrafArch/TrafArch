@@ -966,6 +966,34 @@ void main() {
     });
   }
 
+  testWidgets('恢复时异常的可选摘要不阻断首页或丢弃有效待保存快照', (tester) async {
+    final wire = jsonDecode(_state().encode()) as Map;
+    wire['tab'] = 0;
+    final capture = wire['capture'] as Map;
+    capture['summary'] = {
+      'cardName': '独立的读卡结果',
+      'cardNumber': 42,
+      'balanceText': [42],
+      'balanceFen': 'bad',
+      'currencyCode': false,
+    };
+    final memory = _Memory()..text = jsonEncode(wire);
+    final app = appFor(memory);
+    await tester.runAsync(app.init);
+    expect(app.recoveredCapture?.canSave, isTrue, reason: app.recoveryNotice);
+    expect(app.recoveredCapture?.summary, capture['summary']);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('界面加载失败'), findsNothing);
+    expect(find.text('独立的读卡结果'), findsWidgets);
+    expect(find.text('保存卡片'), findsOneWidget);
+    expect(find.textContaining('bad'), findsNothing);
+    expect(app.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+    expect(app.recoveredCapture!.summary, capture['summary']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('legacy recovery retains captured bytes without a JSON viewer', (
     tester,
   ) async {
