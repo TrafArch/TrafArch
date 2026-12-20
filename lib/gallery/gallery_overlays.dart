@@ -198,11 +198,15 @@ extension _GalleryOverlays on _GalleryViewState {
         await _saveLiveCard(live, name);
       },
     ),
+    GalleryOverlay.rename || GalleryOverlay.delete
+        when !c.cards.any((card) => card.id == _entry.cardId) =>
+      _text('未找到这张卡片', color: t.muted),
     GalleryOverlay.rename => _GalleryNameForm(
       key: ValueKey('rename-${_selectedCard.id}-${c.generation}'),
       initialName: _selectedCard.name,
       onCancel: c.back,
       onSubmit: (name) async {
+        if (c.navigationStack.last.id != _entry.id) return;
         final live = _GalleryLiveScope.of(context);
         if (live == null) {
           c.rename(name);

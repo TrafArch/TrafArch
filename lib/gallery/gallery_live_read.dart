@@ -1473,13 +1473,18 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   Future<bool> rename(String name) async {
     final trimmed = name.trim();
-    final card = navigation.selectedCard;
-    if (trimmed.isEmpty || !card.saved) return false;
     final route = navigation.navigationStack.last;
-    await app.cardRepository.renameCard(card.id, trimmed);
-    if (_disposed ||
+    // The selected card may fall back to the last scan when a wallet row
+    // disappears. A pending edit only belongs to the card that opened it.
+    if (trimmed.isEmpty ||
         route.overlay != GalleryOverlay.rename ||
-        navigation.navigationStack.last.id != route.id) {
+        !navigation.cards.any(
+          (card) => card.id == route.cardId && card.saved,
+        )) {
+      return false;
+    }
+    await app.cardRepository.renameCard(route.cardId, trimmed);
+    if (_disposed || navigation.navigationStack.last.id != route.id) {
       return false;
     }
     navigation.back();

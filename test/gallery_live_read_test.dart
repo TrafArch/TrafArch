@@ -4290,6 +4290,52 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('删除另一张卡期间打开的重命名不能写到首页卡片', (tester) async {
+    final store = _MemoryFaceStore();
+    final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);
+    final repo = fixture.app.cardRepository;
+    await _read(tester, '开始读取', saveNew: true);
+    final original = (await tester.runAsync(repo.getAllCards))!.single;
+    await tester.runAsync(() => repo.importDocuments([walletCard('b')]));
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.current.id, original.id);
+    await tester.tap(find.byKey(const ValueKey('wallet-card-b')));
+    await _settleIo(tester);
+    final menu = find.byTooltip('card-b 管理');
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除本卡'));
+    await tester.pumpAndSettle();
+    final gate = store.readGate = Completer<void>();
+    try {
+      await tester.tap(find.text('删除卡片'));
+      await tester.pumpAndSettle();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重命名'));
+      await tester.pumpAndSettle();
+      expect(controller.navigationStack.last.cardId, 'b');
+      expect(find.byType(TextField), findsOneWidget);
+    } finally {
+      gate.complete();
+    }
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.cards.every((card) => card.id != 'b'),
+      '被删除的卡片应从卡包移除',
+    );
+    await tester.pumpAndSettle();
+    // A submit dispatched from the old form must never fall back to A.
+    controller.rename('仅用于第二张卡');
+    await _settleIo(tester);
+    final remaining = (await tester.runAsync(repo.getAllCards))!.single;
+    expect(remaining.id, original.id);
+    expect(remaining.displayName, original.displayName);
+    expect(find.byType(TextField), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x manually saves, shows frozen history, renames and confirms delete',
     (tester) async {
