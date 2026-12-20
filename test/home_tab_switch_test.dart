@@ -10,6 +10,7 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_async.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -40,11 +41,10 @@ void main() {
       TransitCardAnalyzerApp(createDependencies: () => app),
     );
     await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      await app.references.initialize();
-    });
-    await tester.pump();
     expect(find.text('开始读取'), findsOneWidget);
+    // The platform directory can be unavailable in the test host. Drive
+    // the actual startup retry without issuing another initialization.
+    await pumpUntilGalleryReady(tester, () => calls.isNotEmpty, '首页应发起首次检查');
     expect(calls, [ReferenceUpdateStream.tu]);
 
     pending.complete(VisualUpdateResult.upToDate);
