@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -9,9 +10,12 @@ import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/archive_field_round_trip.dart';
 
 void main() {
   test('公交旧下车早于本次上车时卡包保留上车但不计旧票价', () {
@@ -428,7 +432,7 @@ void main() {
     expect(jsonEncode(records.map((record) => record.fields).toList()), before);
   });
 
-  test('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () {
+  test('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () async {
     // The reported metro sides and slots, with synthetic balances and no
     // card identity, transaction counter or issuer-custom bytes.
     const parser = TUnionProcessParser();
@@ -522,6 +526,37 @@ void main() {
         ride.events.expand((event) => event.sourceIds).toSet(),
         hasLength(1),
       );
+    }
+
+    final paired = batch('both').decoded.rawJson;
+    final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
+    final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
+    for (final (reads, total) in [
+      ([paired], 500),
+      ([paired, onlyRail, onlyCycle], 500),
+      ([onlyRail, onlyCycle, paired], 500),
+      ([onlyRail, onlyCycle], 1000),
+    ]) {
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(
+          reads.last,
+          previousSnapshots: reads.take(reads.length - 1).toList(),
+          fields: fields,
+        );
+        if (fields == ArchiveExportOptions.defaultFields) {
+          final exits = imported.importedRecords.where(
+            (row) => row['amount_raw'] == '500',
+          );
+          expect(
+            exits.map((r) => r['source']),
+            unorderedEquals(['TU 0x1A', 'TU 0x1E']),
+          );
+        }
+        expect(projectGalleryArchiveSpending(imported).total, total);
+      }
     }
   });
 

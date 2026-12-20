@@ -158,11 +158,15 @@ List<Map<String, dynamic>> projectArchiveRecords(
       for (final record in history.records)
         if (record.kind == ArchiveRecordKind.transaction)
           record: [
-            for (final batches in _slotBatches(record.sources))
-              _TransactionRow(record, _tuRow(card, record), batches),
+            for (final slot in _slots(record.sources))
+              _TransactionRow(record, _tuRow(card, record), [
+                for (final source in slot) source.batchId,
+              ]),
           ],
     };
     final links = _SavedLinks(transactions.values.expand((rows) => rows));
+    final cycleRows = <(String, String), Map<String, dynamic>>{};
+    final applicationRows = <(String, String), Map<String, dynamic>>{};
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
         for (final transaction in transactions[record]!) {
@@ -174,7 +178,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
       if (record.kind == ArchiveRecordKind.process) {
         final process = _process(record.fields);
         final key = process == null ? null : cycleDisplayKey(process);
-        for (final batches in _slotBatches(record.sources)) {
+        for (final slot in _slots(record.sources)) {
+          final batches = [for (final source in slot) source.batchId];
           final row = _tuRow(card, record);
           final recipients = key == null
               ? null
@@ -193,6 +198,11 @@ List<Map<String, dynamic>> projectArchiveRecords(
               row['amount'] = null;
             }
             witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
+            if (row['amount'] != null) {
+              for (final source in slot) {
+                cycleRows[(source.batchId, source.path)] = row;
+              }
+            }
             result.add(row);
             continue;
           }
@@ -285,18 +295,43 @@ List<Map<String, dynamic>> projectArchiveRecords(
         original['amount'] = null;
         original['amount_raw'] = null;
       }
+      if (original['amount'] != null) {
+        for (final source in record.sources) {
+          applicationRows[(source.batchId, source.path)] = original;
+        }
+      }
       result.add(original);
+    }
+    late final projection = presentArchiveJourneys(
+      history.records,
+      batches: history.batches,
+      cardType: card.cardType,
+    );
+    if (applicationRows.isNotEmpty && cycleRows.isNotEmpty) {
+      // Keep both original rows. Only a fare already verified by the archive
+      // projection can establish that a 1E slot repeats a 1A charge.
+      for (final fares in projection.independentFares(history.records).values) {
+        for (final fare in fares) {
+          if (fare.sources.length < 2) continue;
+          final amount = _decimal(-fare.amount, fare.digits);
+          final keys = fare.sources.map((s) => (s.batchId, s.path));
+          if (!keys.any((key) => applicationRows[key]?['amount'] == amount)) {
+            continue;
+          }
+          for (final key in keys) {
+            final cycle = cycleRows[key];
+            if (cycle != null && cycle['amount'] == amount) {
+              cycle['amount'] = null;
+            }
+          }
+        }
+      }
     }
     // Keep both sets of exported fields when a reread fills in missing
     // details. Only the preferred observation carries the signed amount.
     // Delay this until saved 1A/1E links have used the original amounts.
     if (history.batches.length > 1 &&
         _mayRepeatWalletTransaction(transactions.keys)) {
-      final projection = presentArchiveJourneys(
-        history.records,
-        batches: history.batches,
-        cardType: card.cardType,
-      );
       final repeats = {
         for (final journey in projection.journeys)
           ...projection.repeatedTransactionSources(journey),
@@ -917,13 +952,13 @@ bool _mayRepeatWalletTransaction(Iterable<ArchiveHistoryRecord> records) {
 
 // Each ordinal is one physical occurrence within a read. The same ordinal in
 // another batch is a reread and shares a row, with links scoped to its batches.
-List<List<String>> _slotBatches(List<ArchiveRecordSource> sources) {
-  final slots = <List<String>>[[]];
+List<List<ArchiveRecordSource>> _slots(List<ArchiveRecordSource> sources) {
+  final slots = <List<ArchiveRecordSource>>[[]];
   final counts = <String, int>{};
   for (final source in sources) {
     final index = counts[source.batchId] ?? 0;
     if (index == slots.length) slots.add([]);
-    slots[index].add(source.batchId);
+    slots[index].add(source);
     counts[source.batchId] = index + 1;
   }
   return slots;
