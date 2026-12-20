@@ -214,10 +214,7 @@ Future<AppDependencies> _readCard(
     bundle: MissingTestAssets(),
     channel: reader,
     logger: AppLogger(store: MemoryLogStore()),
-    settingsStore: MemorySettingsStore({
-      SettingsKeys.readAnytimeEnabled: 'false',
-      SettingsKeys.monetEnabled: 'false',
-    }),
+    settingsStore: MemorySettingsStore({SettingsKeys.monetEnabled: 'false'}),
   );
   addTearDown(app.dispose);
   final preferences = GalleryPreferences(faceStore: _NoFaces());

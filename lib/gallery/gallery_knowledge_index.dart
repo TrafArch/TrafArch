@@ -4,7 +4,6 @@ import 'dart:isolate';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../features/reference_data/data/reference_cache.dart';
-import '../features/reference_data/data/reference_package.dart';
 import '../features/reference_data/data/tu_station_repository.dart';
 import '../features/reference_data/domain/station_codes.dart';
 
@@ -328,21 +327,8 @@ class GalleryKnowledgeIndex {
     );
   }
 
-  static Future<GalleryKnowledgeIndex> load() async {
-    final packages = <ReferencePackage>[];
-    try {
-      for (final protocol in ['TU', 'CU']) {
-        packages.add(await ReferencePackage.open(protocol));
-      }
-      return await loadPaths({
-        for (final package in packages) package.protocol: package.path,
-      });
-    } finally {
-      for (final package in packages) {
-        package.close();
-      }
-    }
-  }
+  /// A preview has no installed packages. Live views pass the active paths.
+  static Future<GalleryKnowledgeIndex> load() => loadPaths(const {});
 
   factory GalleryKnowledgeIndex.fromPaths(Map<String, String> paths) {
     final cities = <GalleryKnowledgeCity>[];

@@ -61,11 +61,13 @@ Android 正式入口默认读取此清单。客户端只在 CNB 专用下载器�
 | 在 CNB 直接推送 `main` | 同样属于 `main.push`。镜像和人工推送都会生效，请限制主分支写入权限。 |
 | 只更新其他分支、推送标签或创建 PR | 不触发自动签名发布。发布创建的标签不会循环触发构建。 |
 | 在任意分支点「构建分架构 APK」或「构建 Universal APK」 | 两个按钮共用 `web_trigger_apk`，分别生成三个分架构包或一个通用包。产物上传到对应提交的附件，不会更改 Release 或 Latest。每次执行到版本码分配都会占用一个云端版本码。 |
-| 在 CNB 的 `main` 分支详情页点「更新 transit 知识库」 | `web_trigger_update_transit` 复用自动更新的资料校验、索引范围与排队锁。仅更新知识库，不占用 Android 版本码，不构建 APK 或发布 Release。 |
+| 在 CNB 的 `main` 分支详情页点「更新 transit 知识库」 | `web_trigger_update_transit` 复用自动更新的项目文档校验、索引范围与排队锁。仅更新知识库，不占用 Android 版本码，不构建 APK 或发布 Release。 |
 
 GitHub 的 `CNB_GIT_TOKEN` 只负责镜像同步。CNB 依据收到的分支变动触发，重复同步同一个提交而远端引用未变时，没有新的推送事件。要让新配置生效，需将配置、脚本和生成文档一并合入 GitHub 的 `main`。[CNB 触发规则](https://docs.cnb.cool/zh/build/trigger-rule.html) · [手动触发](https://docs.cnb.cool/zh/build/web-trigger.html)
 
 ## 发布流程
+
+Android 构建无需 TU、CU、视觉和 TU 公交资料或发布清单。应用在运行时下载并校验这些资料。Suica 站名库仍随应用提供。下文的 APK 签名、校验清单和发布元数据用于安装包交付。
 
 1. **共用构建环境。** 自动发布和手动构建复用同一个 [Android 镜像](../.cnb/android.Dockerfile)、[准备脚本](../.cnb/prepare_android.sh)、[Gradle 仓库配置](../.cnb/gradle-repositories.init.gradle)、版本码锁与签名步骤。Pub 先按锁文件离线还原，失败时联网重试一次。两次都使用 `--enforce-lockfile`，还原失败会在分配版本码前中止。
 2. **分配唯一版本码。** [reserve_version.py](../.cnb/reserve_version.py) 在 `trafarch-android-version-code` 锁内取源码待用号与云端上次预留号加一的较大值。计数保存在初始提交 `9a6a6736d74aed6de177e256a933f7e87001dd70` 的 [CNB 元数据](https://docs.cnb.cool/zh/repo/annotations.html) `trafarch-android-last-version-code` 中。同一次发布的四个 APK 共用一个版本码。失败、取消或重新构建可能跳号。
@@ -187,29 +189,24 @@ Flutter 3.47.6 可以并行调度 `build_hooks` 和 `kernel_snapshot_program`。
 
 ## 更新 transit 知识库
 
-在 [CNB 仓库](https://cnb.cool/TrafArch/TrafArch)主页点击 transit 按钮，或在 Issue / PR 中输入 `@TrafArch/TrafArch(transit)`。请用公开原码提问，不要附原始读卡日志、完整卡号或个人行程。
+在 [CNB 仓库](https://cnb.cool/TrafArch/TrafArch)主页点击「为什么不问问神奇的 transit 呢」，或在 Issue / PR 中输入 `@TrafArch/TrafArch(transit)`。提问时可附上版本、设备和复现步骤。涉及实卡的例子请隐去卡号、UID、个人行程和原始响应中的敏感内容。
 
-| 检索样例 | 可核对的结果 |
+| 问题示例 | 主要依据 |
 | --- | --- |
-| 福州滨海中央商务区有几个 TU 站码？ | [6 号线 `39100648` 与滨海快线 `39101543`](transit-data/tu/region-32.md)。 |
-| 南京 S4 线和佛山广佛线各借用哪里的图标？ | [南京](transit-data/lines/3010.md)共用滁州宁滁线，[佛山](transit-data/lines/5880.md)共用广州广佛线。 |
-| 厦门有 9 号线图标就能查到站点吗？ | [厦门](transit-data/lines/3930.md)分别列出参考表和 SVG，不能用素材推断站点或开通状态。 |
-| 深圳终端后缀 `24000002` 能否一直匹配 M292？ | [CU 5180 历史记录](transit-data/cu/bus_routes-5180-05.md)带时间上限、交易类型、站点缺失和查询开关条件。 |
-| 交通联合和八达通卡面标志从哪里来？ | [品牌标志来源](../assets/gallery/BRAND_SOURCES.md)保留来源与处理方式。 |
-| 南京上秦淮西与无锡锡士路的站码是什么？ | [南京 3 号线 `3010000700EF`](transit-data/tu/region-7.md) 与[无锡 4 号线 `302004002C`](transit-data/tu/region-24.md)。 |
-| 重庆璧铜线深色图标的文件名是什么？ | [重庆线路图标](transit-data/lines/6900.md)列出 `6900_Line_72_black.svg` 及对应摘要。 |
+| Flutter、Dart 与 Android Kotlin 如何分工？ | [技术栈与模块入口](TECH_STACK.md) · [项目架构](ARCHITECTURE.md) |
+| 一张卡上有多个钱包，选中一个后还会继续吗？ | [APDU 选卡与逐应用探测](APDU.md) · [CU 文件读取](CU_READING.md) |
+| 为什么取消读卡后要等待上一条连接关闭？ | [原生会话契约](NATIVE_SESSION_CONTRACT.md) |
+| 交易条数为什么与行程数不同？ | [协议机制](ARCHITECTURE.md#协议机制) · [档案与导出](JSON_ARCHIVE_FORMAT.md) |
 
-[生成器](../.cnb/transit_knowledge.py)只读打开 TU、CU 和独立公交资料，核对 TU／CU 发布清单与两处深圳历史映射，并根据线路映射、SVG 和城市标志生成可检索的 Markdown。修改参考包、图标、地铁标志映射、色板或收录的技术版本后，从根目录执行以下命令。
+`transit` 可以讲解选卡、文件读取、记录解析和匹配机制。站点、线路和编码查询请使用应用内「知识库」。项目问答不导出交通数据库，也不索引数据维护手册、交通素材、测试数据或 Issue。
+
+`main` 推送和手动更新共用 [`.cnb.yml`](../.cnb.yml) 中的 `transitKnowledge` 任务。第一步用 Python 标准库检查收录范围、文档和角色配置。可在仓库根目录运行同一项检查。
 
 ```sh
-python -X utf8 .cnb/transit_knowledge.py
-python -X utf8 .cnb/transit_knowledge.py --check
-python -X utf8 -m unittest discover -s .cnb
+python -X utf8 -m unittest discover -s .cnb -p test_transit_knowledge.py
 ```
 
-把生成的 [docs/transit-data](transit-data/README.md) 与来源改动一起提交。只改 SVG 而路径不变时，也要刷新摘要。`--check` 只报告差异，不会更新文件。CNB 在 `main` 校验通过后执行 [knowledge:update](https://docs.cnb.cool/zh/build/internal-steps/knowledge/update.html)，按明确列出的文档范围索引，关闭 Issue 同步。首次新增索引范围会触发全量重建。
-
-索引前的测试会展开 `include` 中的文件模式，核对匹配结果是否恰好覆盖全部生成页面和 12 份指定公开文档。新增同前缀的文档可能使范围检查失败，请先核对实际文件清单。当前筛选条件按逗号连接后为 246 字节，沿用本仓库已成功创建索引的配置长度。
+第二步由 [CNB 的 knowledge:update](https://docs.cnb.cool/zh/build/internal-steps/knowledge/update.html) 索引 `include` 逐项列出的 Markdown。变更收录范围时，同时更新[范围测试](../.cnb/test_transit_knowledge.py)。首次应用新清单时，平台会清除旧索引并全量重建，后续按提交差异更新。手动按钮仅运行这两步。
 
 知识库任务使用独立的 `trafarch-transit-knowledge` 锁排队。若写入前主分支已有更新，[`skipIfModify`](https://docs.cnb.cool/zh/build/grammar.html) 会跳过旧提交的索引步骤。请查看最新提交的任务结果。角色从默认分支的 [NPC 配置](../.cnb/settings.yml) 读取。[角色配置说明](https://docs.cnb.cool/zh/repo/settings-npc.html)
 
@@ -221,6 +218,6 @@ python -X utf8 -m unittest discover -s .cnb
 | 流水线名称、步骤、附件和知识库范围 | [.cnb.yml](../.cnb.yml) |
 | 自动发布摘要、应用更新清单、上传和远端核验 | [prepare_release.py](../.cnb/prepare_release.py)、[prepare_latest.py](../.cnb/prepare_latest.py)、[upload_release.py](../.cnb/upload_release.py) |
 | NPC 名称、提示词、默认角色、入口及工作空间按钮 | [.cnb/settings.yml](../.cnb/settings.yml) |
-| 城市与线路映射规则、补录依据、重绘记录 | [线路与图标说明](LINE_ASSETS.md) |
+| 项目问答中的技术栈、读卡流程和 APDU 示例 | [技术栈](TECH_STACK.md) · [选卡与读卡](APDU.md) |
 
 更改 `web_trigger_apk` 事件名须同步核对密钥仓库授权。更改 NPC 名称时同步更新 `defaultRole` 和提示词中的自称。

@@ -30,20 +30,24 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/tu_scenario.dart';
+
 // Exact transaction/process payloads from the final Beijing read in the
 // 2026-10-27 12:50:19 report. Card identity files are deliberately omitted;
 // the reader receives a synthetic public file instead. Rail station names
-// come from the shipped TU database; bus ordinals use the existing city decoder.
+// come from a minimal synthetic fixture; bus ordinals use the existing city decoder.
 void main() {
   late sqlite.Database referenceDatabase;
   late StationCodeTable stations;
   late KnowledgeBase knowledge;
 
   setUp(() {
-    referenceDatabase = sqlite.sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: sqlite.OpenMode.readOnly,
-    );
+    referenceDatabase = tuScenario((data) {
+      data.add('1000', '10000E0041', 'M0.i0.a', '14号线', '甲站');
+      data.add('1000', '1000100043', 'M0.i0.a', '16号线', '乙站');
+      data.add('1000', '10000F001D', 'M0.i0.a', '15号线', '丙站');
+      data.add('1000', '1000080019', 'M0.i0.a', '8号线', '丁站');
+    });
     stations = StationCodeTable.empty.withLiveSources([
       TuRegionLiveSource(TuStationRepository(referenceDatabase)),
     ]);
@@ -161,7 +165,7 @@ void main() {
     );
   });
 
-  test('北京九龙山到丰台站的1A和1E只展示一段五元行程', () async {
+  test('北京甲站到乙站的1A和1E只展示一段五元行程', () async {
     // Only the reported journey is replayed. Omit the identity and unrelated
     // trips, keeping the original 1E slots and the decoded 1A fields.
     const rail =
@@ -191,10 +195,10 @@ void main() {
     expect(journey.state, JourneyState.completed);
     expect(journey.start?.time, DateTime(2026, 11, 23, 21, 56, 44));
     expect(journey.start?.line, '14号线');
-    expect(journey.start?.station, '九龙山');
+    expect(journey.start?.station, '甲站');
     expect(journey.end?.time, DateTime(2026, 11, 23, 22, 46, 40));
     expect(journey.end?.line, '16号线');
-    expect(journey.end?.station, '丰台站');
+    expect(journey.end?.station, '乙站');
     expect(journey.amountText, '-¥5.00');
     expect(
       journey.events.map((event) => event.payload.rawHex?.replaceAll(' ', '')),
@@ -218,9 +222,9 @@ void main() {
     final journey = related.single;
     expect(journey.state, JourneyState.completed);
     expect(journey.start?.line, '15号线');
-    expect(journey.start?.station, '北沙滩');
+    expect(journey.start?.station, '丙站');
     expect(journey.end?.line, '8号线');
-    expect(journey.end?.station, '奥林匹克公园');
+    expect(journey.end?.station, '丁站');
     expect(journey.duration, const Duration(minutes: 9, seconds: 17));
     expect(journey.amountText, '-¥3.00');
     expect(journey.balanceAfterText, '¥138.50');

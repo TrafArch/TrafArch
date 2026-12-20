@@ -48,17 +48,15 @@ Debug / Profile / Release 的 APK / AAB 统一以 `pubspec.yaml` 中 `version: x
 ## 接手步骤
 
 1. 保存当前开发分支和数据库备份，以交付的基线 / 补丁核对是否已合入部分更改。补丁针对 `8a4818e7d4dc848432a3e39a69195255138a3b95`，不能直接当作任意后续分支的补丁。
-2. 使用源码包中的 `tools/`、`data/`、两个 SQLite 和 `reference_manifest.json`。不要单独替换一个数据库而保留旧清单。
-3. 移除本地 Gradle / 命令行中的 `transitDbMasterDir`。旧的本机路径自动复制会破坏发布包一致性，已停用；检测到该属性时构建配置给出明确迁移提示。
-4. 修改数据时新增冻结来源目录、来源描述和审核决策，再运行 `python -X utf8 -m tools.reference_data build` 与 `validate`。逐字节重建需使用清单中记录的 SQLite 引擎版本。
-5. 开发环境自行恢复 Android SDK、签名及必要的私有服务配置。源码 ZIP 无密钥、设备数据和 Flutter / Gradle 缓存；同目录另交付已校验结构、对齐和数据资产的 arm64 Release / Debug 未签名 APK，需原密钥签名后安装。构建和测试命令见 README，当前交付证据见 UPGRADE_HANDOFF_20261021.md，完整重构历史见 REFACTOR_VALIDATION_20261021.md。
+2. 删除旧版工作区中的交通发布包和生成目录。TU、CU、视觉和 TU 公交资料在应用启动或手动检查时独立下载。Gradle 及 CNB 不再读取本机数据库路径，测试使用临时数据。Suica 站名库仍随包提供。
+3. 异常时按[城市资料更新](CITY_DATABASE_UPDATE.md)排查各类资料的下载与启用状态。已有卡包、用户覆盖、历史记录和旧版迁移源应保留。
+4. 开发环境自行恢复 Android SDK、签名及必要的私有服务配置。源码 ZIP 无密钥、设备数据和 Flutter / Gradle 缓存；同目录另交付已校验结构、对齐和数据资产的 arm64 Release / Debug 未签名 APK，需原密钥签名后安装。构建和测试命令见 README，当前交付证据见 UPGRADE_HANDOFF_20261021.md，完整重构历史见 REFACTOR_VALIDATION_20261021.md。
 
 `lib/core/...`、`lib/state/app_state.dart`、`lib/database/...` 的调用方需按 `REFACTOR_FILE_MAP_20261021.json` 更新。根对象现为 `AppDependencies`；根组件注入点为 `createDependencies`。生成的 Drift `.g.dart` 与主文件同目录，`part` 名称保留。
 
 ## 参考包与用户库
 
-- 发布路径继续使用 `assets/data/TrafArch_Database_TU.sqlite` 和 CU 同名文件，不重命名已约定资产。格式版本 1；内容版本是来源、工具、策略和引擎的哈希。
-- 已安装参考文件位于 application support 目录的 `trafarch_reference/{tu|cu}-{sha256}.sqlite`，只读打开。包升级产生新的内容地址文件，未删除旧参考文件。
+- 站点资料下载后在应用私有目录保存，TU、CU 按内容摘要安装只读副本。冷启动成功后可清理失效的旧副本。当前版本、使用中的读连接和用于修复的下载记录按各自生命周期保留。
 - 用户数据单独位于 application support 目录的 `reference_user.sqlite`，保存 `tu_user_station_overrides`、`tu_unknown_station_reports`、迁移标记和完整原行 JSON。
 - 首次打开 TU 前，读取旧路径 `trafarch_db/trafarch_database_tu.sqlite`。在一个事务中迁移覆盖和报告，成功后写 marker。失败回滚、保留旧文件并在知识库页展示错误，不按空库假装成功。
 - 覆盖按 `(region_code, source_key, source_field)` 关联，新旧更新时间按 DateTime 比较。无法判定时间时保守保留已有值；完整旧行另存供人工恢复。未知站点报告合并首末时间和次数，marker 防止重复累计。

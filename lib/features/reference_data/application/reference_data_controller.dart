@@ -54,10 +54,7 @@ class ReferenceDataController extends OwnedNotifier {
       _kb = loaded;
       if (restored && failed.isEmpty && loaded.loadIssues.isEmpty) {
         try {
-          await ReferenceCache.prune(
-            loaded.packageHashes,
-            bundledFallback: _updates.active.isEmpty ? null : bundle,
-          );
+          await ReferenceCache.prune(loaded.packageHashes);
         } catch (_) {
           // Cache maintenance must not turn a usable knowledge base into a
           // startup error. A later cold start will retry.

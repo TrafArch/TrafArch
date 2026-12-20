@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 import '../../standalone/bus_tu/bus_tu.dart';
+import '../support/online_reference_fixture.dart';
 
 void main() {
   late BusTuDatabase bus;
@@ -34,56 +36,50 @@ void main() {
   );
 
   setUp(() {
-    bus = BusTuDatabase.open('assets/data/TrafArch_Bus_TU.sqlite');
+    final db = sqlite3.openInMemory();
+    populateBusFixture(db);
+    db.execute('PRAGMA query_only=ON');
+    bus = BusTuDatabase.fromReadOnlyDatabase(db);
   });
 
   tearDown(() {
     bus.close();
   });
 
-  test('exact Hefei terminal preserves station and original triplet', () {
-    final result = tu(
-      city: 3610,
-      line: '099900000000',
-      terminal: '0000413106085352',
-    );
-    expect(result?.display, '铜陵新村');
-    expect(result?.staticEntry?.key, '36100000413106085352');
-    expect(result?.staticEntry?.triplet?.station, '铜陵新村');
-    expect(result?.routeName, isNull);
-  });
-
-  test('Shanghai BRT prefix match takes precedence over route formula', () {
-    final result = tu(city: 2900, line: '260101000000', carrier: 13);
-    expect(result?.display, '南桥汽车站');
-    expect(result?.routeName, 'BRT奉浦快线');
-    expect(result?.staticEntry?.key, '2900260101');
-  });
-
   test(
-    'Dalian displays the original third label with separate projections',
+    'exact terminal wins over a bus prefix without mixing key namespaces',
     () {
-      final result = tu(city: 2220, line: '310200000000');
-      expect(result?.display, '金州102');
-      expect(result?.secondaryDisplay, '非空调车');
-      expect(result?.routeName, '金州102');
-      expect(result?.staticEntry?.stopName, isNull);
+      final exact = tu(
+        city: 1000,
+        terminal: '000000000000ABCD',
+        line: '0443000A0001',
+        carrier: 13,
+      );
+      expect(exact?.display, '终端站');
+      expect(exact?.staticEntry?.triplet?.line, '终端线');
+      const field = 'ABCDEF010203';
+      expect(bus.lookupLnt(txCuPos: field)?.display, '地方终端');
+      expect(
+        bus
+            .lookupCu(
+              cuCityCode: 1,
+              tuCityCode: 5810,
+              txCuPos: field,
+              carrier: 1,
+              date: current,
+            )
+            ?.display,
+        'CU终端',
+      );
+      expect(tu(city: 5810, line: field)?.display, 'TU位置');
     },
   );
 
-  test('blank included prefix stays a match and masks shorter paths', () {
+  test('an empty prefix remains a match and masks fallback', () {
     final result = tu(city: 2900, line: '260FFFFFFFFF');
     expect(result?.staticEntry?.key, '2900260');
     expect(result?.staticEntry?.triplet?.station, '');
     expect(result?.display, isNull);
-  });
-
-  test('non-bus Shanghai tram prefix suppresses formula route', () {
-    expect(tu(city: 2900, line: '261101000000'), isNull);
-    expect(
-      tu(city: 3010, line: '001000000000', terminal: '0000000137000003'),
-      isNull,
-    );
   });
 
   test('Shanghai formula uses date, bus carrier classification and display setting', () {
@@ -107,29 +103,9 @@ void main() {
     expect(tu(city: 2900, line: '000100000000', showBusNo: false), isNull);
   });
 
-  test('Shanghai alias reads the database, including historical 3719', () {
-    final boundary = DateTime.utc(2019, 8, 9, 20);
-    expect(
-      tu(
-        city: 2900,
-        line: '371900000000',
-        date: boundary.subtract(const Duration(milliseconds: 1)),
-      )?.display,
-      '隧道九线',
-    );
-    expect(
-      tu(city: 2900, line: '371900000000', date: boundary)?.display,
-      '浦东73',
-    );
-    expect(
-      tu(
-        city: 2900,
-        line: '371900000000',
-        date: DateTime.utc(2018),
-        language: 3,
-      )?.display,
-      'Suidao 9',
-    );
+  test('Shanghai names only come from the installed package', () {
+    expect(tu(city: 2900, line: '311400000000')?.display, '示例支线');
+    expect(tu(city: 2900, line: '311400000000', language: 3)?.display, isNull);
   });
 
   test('ordinary fallback respects rail lookup misses and hits', () {
@@ -203,107 +179,17 @@ void main() {
     expect(result?.secondaryDisplay, '站点10');
   });
 
-  test('TU Shenzhen old terminal wins only when it contains the formula', () {
-    const terminal = '0000000224000002';
-    final old = DateTime.utc(2024, 12, 31, 19, 59, 59);
-    final matched = tu(
-      city: 5840,
-      line: '001500000000',
-      terminal: terminal,
-      date: old,
-    );
-    expect(matched?.display, 'M292');
-    expect(matched?.historicalEntry?.sourceField, 'M0.K.a');
-    expect(matched?.staticEntry?.triplet?.line, '西部公汽');
-    expect(matched?.routeName, 'M292');
-    expect(
-      tu(
-        city: 5840,
-        line: '002000000000',
-        terminal: terminal,
-        date: old,
-      )?.display,
-      '3',
-    );
-    expect(
-      tu(
-        city: 5840,
-        line: '001500000000',
-        terminal: terminal,
-        date: DateTime.utc(2024, 12, 31, 20),
-      )?.display,
-      '2',
-    );
-  });
-
-  test('Shenzhen tram masks the bus operator placeholder', () {
-    const terminal = '0000000236000000';
-    expect(tu(city: 5840, line: '001500000000', terminal: terminal), isNull);
-    expect(
-      bus.lookupCu(
-        cuCityCode: 5180,
-        txCuPos: '000036000000',
-        carrier: 1,
-        date: current,
-        shenzhenCard: true,
-      ),
-      isNull,
-    );
-  });
-
-  test(
-    'Chengdu BRT looks up the terminal suffix without using route bytes',
-    () {
-      final result = tu(
-        city: 6510,
-        line: 'AABBCCDDEEFF',
-        terminal: 'DEAD000100212401',
-        carrier: 13,
-      );
-      expect(result?.display, '府南新区');
-      expect(result?.staticEntry?.key, '000100212401');
-      expect(
-        tu(city: 6510, line: 'AABBCCDDEEFF', terminal: 'DEAD000100212401'),
-        isNull,
-      );
-    },
-  );
-
-  test('CU, LNT and TU line keys stay in their respective namespaces', () {
-    final cu = bus.lookupCu(
-      cuCityCode: 2000,
-      txCuPos: '2000260101A0',
-      carrier: 13,
-      date: current,
-    );
-    expect(cu?.staticEntry?.key, '2000260101');
-    expect(cu?.display, '南桥汽车站');
-    final lnt = bus.lookupLnt(txCuPos: '010000170000');
-    expect(lnt?.staticEntry?.key, '01000017');
-    expect(lnt?.staticEntry?.triplet?.line, '');
-    expect(bus.lookupLnt(txCuPos: '2000260101A0'), isNull);
-    expect(
-      bus.lookupCu(
-        cuCityCode: 2000,
-        txCuPos: '010000170000',
-        carrier: 1,
-        date: current,
-      ),
-      isNull,
-    );
-  });
-
   test(
     'CU Shenzhen old terminal is dated and has no TU arithmetic fallback',
     () {
       BusLookupResult? lookup(DateTime date) => bus.lookupCu(
         cuCityCode: 5180,
-        txCuPos: '000024000002',
+        txCuPos: '000024ABCDEF',
         carrier: 1,
         date: date,
         shenzhenCard: true,
       );
-      expect(lookup(DateTime.utc(2024, 12, 31, 19))?.display, 'M292');
+      expect(lookup(DateTime.utc(2024, 12, 31, 19))?.display, '测试2路');
       expect(lookup(DateTime.utc(2024, 12, 31, 20))?.display, isNull);
     },
   );

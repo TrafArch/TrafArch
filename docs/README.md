@@ -16,11 +16,12 @@
 | 文档 | 内容 |
 | --- | --- |
 | [架构与代码所有权](ARCHITECTURE.md) | 功能入口、依赖方向、业务与平台分工 |
+| [技术栈与项目实现](TECH_STACK.md) · [选卡 APDU 与读卡流程](APDU.md) | 源码入口、逐应用探测、兼容重试与状态字处理 |
 | [Android 原生会话契约](NATIVE_SESSION_CONTRACT.md) | NFC、二维码和文件通道的参数及生命周期 |
 | [CU 读取与显示边界](CU_READING.md) · [Amusement IC 来源](../third_party/amusement_ic/README.md) | 协议专项说明 |
 | [迁移与接手](MIGRATION.md) · [卡片 JSON 格式](JSON_ARCHIVE_FORMAT.md) | 本机档案迁移、完整备份与字段交换 |
-| [参考数据工具](REFERENCE_DATA_TOOLING.md) · [城市库维护](CITY_DATABASE_UPDATE.md) | 离线数据发布、校验与维护 |
-| [交通卡资料目录](transit-data/README.md) · [线路与图标](LINE_ASSETS.md) · [参考数据测试样例](../test/fixtures/reference/README.md) | TU／CU 原码、独立公交资料、线路别名与重绘依据 |
+| [资料来源与测试](REFERENCE_DATA_TOOLING.md) · [城市资料更新](CITY_DATABASE_UPDATE.md) | 应用内下载、校验、离线使用和故障排查 |
+| [线路图标展示](LINE_ASSETS.md) · [视觉包测试](../test/downloaded_visual_pack_test.dart) | 素材选择、主题适配与回归测试 |
 | [CNB 发布与问答](CNB.md) · [项目协作约束](../AGENTS.md) | main 自动发布、手动构建、transit 维护和交付约束 |
 
 ## 历史记录

@@ -31,6 +31,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/tu_scenario.dart';
+
 // Exact successful record bodies from transit_card_log_20261030_192727.txt.
 // SW bytes alone are omitted. Public identity, FCI, and holder information are
 // excluded; the reader receives an explicitly SYNTHETIC serial below instead.
@@ -189,7 +191,12 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(
+      stationScenario((data) {
+        data.add('2210', '2210000A041F', 'M0.i0.a', '10号线', '甲站');
+        data.add('2210', '22100003014D', 'M0.i0.a', '3号线', '乙站');
+      }),
+    );
     await reference.initialize();
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
@@ -416,7 +423,7 @@ void main() {
       final exit = projection.entries.singleWhere(
         (entry) => _clean(entry.info.rawHex) == _completeCycles[7],
       );
-      expect(exit.info.title, contains('长青桥'));
+      expect(exit.info.title, contains('甲站'));
       expect(_clean(exit.info.amountText), '-¥5.40');
       expect(
         exit.info.fields.map((field) => (field.$1, _clean(field.$2))),
@@ -615,9 +622,9 @@ JourneyPresentation<T> _reportedEpJourney<T>(
 void _expectReportedEpJourney<T>(JourneyPresentation<T> journey) {
   expect(journey.state, JourneyState.completed);
   expect(journey.mode, TripModeFilter.rail);
-  expect(journey.start?.station, '工业大学');
+  expect(journey.start?.station, '乙站');
   expect(journey.start?.line, '3号线');
-  expect(journey.end?.station, '长青桥');
+  expect(journey.end?.station, '甲站');
   expect(journey.end?.line, '10号线');
   expect(journey.end?.time?.hour, 13);
   expect(journey.end?.time?.minute, 26);

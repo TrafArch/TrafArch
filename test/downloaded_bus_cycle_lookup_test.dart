@@ -18,6 +18,11 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
+
+import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 
 void main() {
   final brt = _cycle(city: '1000', field: '0443000A000100');
@@ -47,11 +52,11 @@ void main() {
       final result = supplement.locations;
       expect(opens, 1);
       expect(supplement.identity, (revision: 21, sha256: _fixtureHash));
-      expect(result[brt.trip!]!.lineLabel, '快速公交1线');
-      expect(result[brt.trip!]!.stationLabel, '大红门桥');
+      expect(result[brt.trip!]!.lineLabel, '测试快线');
+      expect(result[brt.trip!]!.stationLabel, '测试站');
       expect(result[brt.trip!]!.match.entry!.sourceKey, '10000443000A');
       expect(result[brt.trip!]!.match.entry!.sourceField, 'M0.S.c');
-      expect(result[brtRouteOnly.trip!]!.lineLabel, '快速公交1线');
+      expect(result[brtRouteOnly.trip!]!.lineLabel, '测试快线');
       expect(result[brtRouteOnly.trip!]!.stationLabel, isNull);
 
       final record = brt.trip!;
@@ -83,14 +88,14 @@ void main() {
         busSupplements: result,
         busSupplementIdentity: supplement.identity,
       );
-      expect(live.analysis!.trips.single.stationLabel, '大红门桥');
-      expect(live.analysis!.trips.single.resolvedBusLineLabel, '快速公交1线');
+      expect(live.analysis!.trips.single.stationLabel, '测试站');
+      expect(live.analysis!.trips.single.resolvedBusLineLabel, '测试快线');
       expect(record.lineStationCode, '0443000A000100');
       expect(record.cityCode, '1000');
       expect(captureProcessDisplay(reference, record), isEmpty);
       expect(
         captureProcessDisplay(reference, record, busSupplement: result[record]),
-        {'line': '快速公交1线', 'station': '大红门桥'},
+        {'line': '测试快线', 'station': '测试站'},
       );
       final database = AppDatabase(NativeDatabase.memory());
       addTearDown(database.close);
@@ -113,40 +118,121 @@ void main() {
         }),
       );
       expect(snapshot.recordProvenance['cycle[0]']['capturedDisplay'], {
-        'line': '快速公交1线',
-        'station': '大红门桥',
+        'line': '测试快线',
+        'station': '测试站',
       });
     },
   );
 
   test(
-    'Beijing formula and Shenzhen dated formula do not open supplement',
+    'downloaded names respect time, carrier, city and formula evidence',
     () async {
-      final old = _cycle(
+      TUnionProcessRecord shenzhen(
+        String field, {
+        String time = '20240101120000',
+      }) => _cycle(
         city: '5840',
-        terminal: '0000000224000002',
-        field: '00150000000000',
-        civilTime: '20240101120000',
+        terminal: '0000000224ABCDEF',
+        field: field,
+        civilTime: time,
       );
-      final afterCutoff = _cycle(
-        city: '5840',
-        terminal: '0000000224000002',
-        field: '00150000000000',
-        civilTime: '20260101120000',
-      );
+      final old = shenzhen('00150000000000');
+      final unrelated = shenzhen('00200000000000');
+      final after = shenzhen('00150000000000', time: '20260101120000');
+      final shanghai = _cycle(city: '2900', field: '31140000000000');
       final reference = _reference();
-      expect(_existing(reference, old).lineLabel, 'M292');
-      expect(_existing(reference, afterCutoff).lineLabel, '2');
+      expect(_existing(reference, old).lineLabel, '2');
+      expect(_existing(reference, after).lineLabel, '2');
       expect(_existing(reference, beijingOrdinal).lineLabel, '42');
       expect(_existing(reference, beijingOrdinal).stationLabel, '第10站');
       expect(
         await supplementBusCycles(
           knowledge: reference,
-          records: [old, afterCutoff, beijingOrdinal],
+          records: [after, beijingOrdinal],
           open: unexpectedOpen,
         ),
         isNull,
       );
+      final supplement = (await supplementBusCycles(
+        knowledge: reference,
+        records: [old, unrelated, after, shanghai],
+        open: _openCatalog,
+      ))!;
+      final results = supplement.locations;
+      expect(results[unrelated.trip!], isNull);
+      expect(results[after.trip!], isNull);
+      expect(
+        captureProcessDisplay(
+          reference,
+          old.trip!,
+          busSupplement: results[old.trip!],
+        ),
+        {'line': '测试2路'},
+      );
+      expect(
+        captureProcessDisplay(
+          reference,
+          shanghai.trip!,
+          busSupplement: results[shanghai.trip!],
+        ),
+        {'line': '示例支线'},
+      );
+    },
+  );
+
+  test(
+    'TU names take priority and a bus route cannot replace a station',
+    () async {
+      final db = tuScenario((data) {
+        data.add('2900', '3114', 'M0.I.a', '', '站点库别名', kind: 'bus');
+        data.add(
+          '5840',
+          '518024',
+          'M0.y.b',
+          '测试运营商',
+          '',
+          kind: 'bus',
+          owner: '5180',
+        );
+      });
+      addTearDown(db.close);
+      final stations = StationCodeTable.empty.withLive(
+        TuRegionLiveSource(TuStationRepository(db)),
+      );
+      final reference = _reference(stations);
+      final alias = _cycle(city: '2900', field: '31140000000000');
+      expect(_existing(reference, alias).lineLabel, '站点库别名');
+      expect(
+        await supplementBusCycles(
+          knowledge: reference,
+          records: [alias],
+          open: unexpectedOpen,
+        ),
+        isNull,
+      );
+      final old = _cycle(
+        city: '5840',
+        terminal: '0000000224ABCDEF',
+        field: '00000000000000',
+        civilTime: '20240101120000',
+      );
+      final current = _existing(reference, old);
+      expect(current.pendingRoute?.formula, isNull);
+      expect(current.lineLabel, '测试运营商');
+      final result = await supplementBusCycles(
+        knowledge: reference,
+        records: [old],
+        open: _openCatalog,
+      );
+      final applied = current.withSupplement(result!.locations[old.trip!]);
+      expect(applied.lineLabel, '测试2路');
+      expect(applied.match, same(current.match));
+      expect(applied.stationLabel, isNull);
+      final other = current.withSupplement(
+        const TunionBusLocation(lineLabel: '补充线路', stationLabel: '无关的站名'),
+      );
+      expect(other.stationLabel, isNull);
+      expect(other.match, same(current.match));
     },
   );
 
@@ -170,7 +256,7 @@ void main() {
       final result = supplement?.locations ?? const {};
       expect(result[operator.trip!], isNull);
       expect(result[placeholder.trip!], isNull);
-      expect(result[service.trip!]!.lineLabel, 'BRT01');
+      expect(result[service.trip!]!.lineLabel, '示例BRT');
       expect(result[service.trip!]!.stationLabel, isNull);
     },
   );
@@ -277,17 +363,14 @@ void main() {
   );
 }
 
-const _fixtureHash =
-    '03692987c078f3bf5d28dfc36076087919c4794dfdadd45456f42d80c4691090';
+final _fixtureHash = 'a' * 64;
 
-Future<OpenedBusTuPack?> _openCatalog() async => (
-  database: sqlite3.open(
-    'assets/data/TrafArch_Bus_TU.sqlite',
-    mode: OpenMode.readOnly,
-  ),
-  revision: 21,
-  sha256: _fixtureHash,
-);
+Future<OpenedBusTuPack?> _openCatalog() async {
+  final db = sqlite3.openInMemory();
+  populateBusFixture(db);
+  db.execute('PRAGMA query_only = ON');
+  return (database: db, revision: 21, sha256: _fixtureHash);
+}
 
 KnowledgeBase _reference([StationCodeTable stations = StationCodeTable.empty]) {
   final empty = KnowledgeBase.empty();

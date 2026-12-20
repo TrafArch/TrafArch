@@ -11,7 +11,6 @@
 /// No upstream license grant for the unpacked application has been verified.
 library;
 
-part 'shanghai_bus_routes.dart';
 part 'tunion_city_bus_rules.dart';
 
 /// Additional ORIGINAL m764r arguments. A missing value never means zero, the
@@ -84,6 +83,7 @@ class TunionBusDecodeContext {
 String? decodeTunionCityBusLine({
   required String cityCode,
   required String field,
+  String? Function(int code)? shanghaiRouteName,
   TunionBusDecodeContext context = const TunionBusDecodeContext(),
 }) {
   if (!_busField.hasMatch(field) ||
@@ -103,7 +103,7 @@ String? decodeTunionCityBusLine({
     'timeMs': context.transactionTime?.millisecondsSinceEpoch,
   };
   try {
-    final result = _BusRuleEvaluation(values).read(root);
+    final result = _BusRuleEvaluation(values, shanghaiRouteName).read(root);
     // String.valueOf(toIntOrNull(...)) in two original paths can produce the
     // literal "null". Retain unknown raw data instead of displaying that word.
     return result is String && result.isNotEmpty && result != 'null'
@@ -124,10 +124,20 @@ class _MissingBusContext implements Exception {
 /// Evaluates only the selected path, so an unrelated missing date/amount does
 /// not disable a city's context-free mappings. Node results are per-call cached.
 class _BusRuleEvaluation {
-  _BusRuleEvaluation(this.inputs);
+  _BusRuleEvaluation(this.inputs, this.shanghaiRouteName);
+
+  final String? Function(int code)? shanghaiRouteName;
 
   final Map<String, Object?> inputs;
   final Map<int, Object?> _cache = {};
+
+  // Use the key selected by the rule graph, including date-specific branches.
+  // Only Simplified Chinese is available in the online route catalog.
+  List<String>? _shanghaiNames(int code) {
+    if (inputs['language'] != 1) return null;
+    final label = shanghaiRouteName?.call(code);
+    return label == null ? null : [label];
+  }
 
   Object? read(int id) {
     if (_cache.containsKey(id)) return _cache[id];
@@ -144,7 +154,7 @@ class _BusRuleEvaluation {
         result = inputs[node[1]];
         if (result == null) throw const _MissingBusContext();
       case 'shanghai':
-        result = _shanghaiBusRoutes;
+        result = _shanghaiNames;
       case 'if':
         result = arg(integer(1) != 0 ? 2 : 3);
       case 'switch':
@@ -153,7 +163,11 @@ class _BusRuleEvaluation {
       case 'get':
         final source = arg(1);
         final key = integer(2);
-        result = source is List ? source[key] : (source as Map)[key];
+        result = switch (source) {
+          List entries => entries[key],
+          List<String>? Function(int) lookup => lookup(key),
+          _ => (source as Map)[key],
+        };
       case 'sub':
         result = string(1).substring(integer(2), integer(3));
       case 'take':

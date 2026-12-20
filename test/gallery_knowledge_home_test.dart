@@ -1,18 +1,15 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_knowledge_fixture.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  GalleryRecord fixture() =>
-      jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-          as GalleryRecord;
+  GalleryRecord fixture() => galleryKnowledgeFixture();
 
   Future<GalleryController> open(
     WidgetTester tester, {
@@ -127,7 +124,7 @@ void main() {
       await tester.tap(find.text('数据来源与版本'));
       await tester.pumpAndSettle();
       expect(find.text('源文件'), findsOneWidget);
-      expect(find.text('TrafArch_Database_TU.sqlite'), findsOneWidget);
+      expect(find.text('示例数据'), findsOneWidget);
 
       final list = find.byKey(
         PageStorageKey('gallery-${controller.generation}-knowledge'),
@@ -240,17 +237,6 @@ void main() {
     expect(metric(tester, 'stations'), '未知');
     expect(find.text('线路数量未知'), findsOneWidget);
     expect(find.text('线路与编码简介未知'), findsOneWidget);
-  });
-
-  testWidgets('sample overview numbers are pinned to the published snapshot', (
-    tester,
-  ) async {
-    // 独立常量，不复用页面里的推导公式：fixtures 的 TU 快照为
-    // 41 个城市 / 307 条线路（声明值合计）/ 5,971 个去重站点。
-    await open(tester);
-    expect(metric(tester, 'cities'), '41');
-    expect(metric(tester, 'lines'), '307');
-    expect(metric(tester, 'stations'), '5,971');
   });
 
   testWidgets('city page keeps the search entry and returns to the city', (

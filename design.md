@@ -109,7 +109,7 @@ Android 默认开启莫奈，启动和回到前台时读取系统壁纸配色，
 
 - 专家展示本次或恢复的已完成读取。逐应用选择状态、记录原码入口和 FeliCa 逐系统详情集中在「信息获取」。交通应用信息集中展示钱包和应用字段。过程记录在交易明细前，0x1A 轨道／公交分组，0x1E 循环记录与交易明细各按记录展开。所有字段保持业务层的余额语义和未知状态。
 - 扫码是独立页面，使用者主动选择相机扫描或相册导入后才发起相应操作。切换读取方式前确认上一读取通道关闭。取消保留上次结果，详情按已解码字段、证书和原始数据展示。
-- 知识库入口在设置。顶部搜索胶囊至少高 52dp、圆角 26dp，滚动时移入返回按钮右侧吸顶，回顶恢复。城市与线路构成浏览层级，站点在展开的线路内呈现。概况标注快照来源，实卡浏览和搜索使用已校验的 TU／CU 发布包。
+- 知识库入口在设置。顶部搜索胶囊至少高 52dp、圆角 26dp，滚动时移入返回按钮右侧吸顶，回顶恢复。城市与线路构成浏览层级，站点在展开的线路内呈现。实卡浏览和搜索使用已下载并校验的 TU／CU 资料，内部样例不保留交通知识库快照。
 - 独立搜索页自动聚焦。城市、线路、站点和编码各自分组，编码仅作精确或前缀匹配，保留前导零及字母。索引按需建立，防抖 280ms，输入法搜索键立即提交。失败保留查询并可重试。
 - 结果进入城市详情，展开对应线路、滚动到命中项并高亮站点或编码。返回保留查询与滚动，换主题保留搜索状态。地铁号线在原号线位置按数字排序，同号及分支保持相对顺序，公交和具名线路保留位置。线路标题优先用本地 SVG，素材缺失时显示线路名，读屏始终使用线路名。搜索在本地只读完成，搜索词留在界面会话内。
 
@@ -143,6 +143,6 @@ Android 默认开启莫奈，启动和回到前台时读取系统壁纸配色，
 | 配色与角色 | [gallery_theme.dart](lib/gallery/gallery_theme.dart)、[gallery_color_engine.dart](lib/gallery/gallery_color_engine.dart) |
 | 排版、层级与卡面 | [gallery_design.dart](lib/gallery/gallery_design.dart)、[gallery_components.dart](lib/gallery/gallery_components.dart)、[gallery_detail.dart](lib/gallery/gallery_detail.dart) |
 | 导航、布局与动效 | [gallery_navigation.dart](lib/gallery/gallery_navigation.dart)、[gallery_layout.dart](lib/gallery/gallery_layout.dart)、[gallery_motion.dart](lib/gallery/gallery_motion.dart) |
-| 页面、知识库与线路标识 | [gallery_pages.dart](lib/gallery/gallery_pages.dart)、[gallery_inspection.dart](lib/gallery/gallery_inspection.dart)、[gallery_knowledge_search.dart](lib/gallery/gallery_knowledge_search.dart)、[线路目录](assets/Line_Icon/icons.json) |
+| 页面、知识库与线路标识 | [gallery_pages.dart](lib/gallery/gallery_pages.dart)、[gallery_inspection.dart](lib/gallery/gallery_inspection.dart)、[gallery_knowledge_search.dart](lib/gallery/gallery_knowledge_search.dart)、[线路标识](lib/gallery/gallery_rail_line_catalog.dart) |
 
 设计回归覆盖六套预设与系统莫奈的亮暗模式、320／360／412dp 窗口、1／1.5／2 倍字号、折叠屏、键盘、手势和三键导航。交互检查覆盖快速切页、菜单翻转、弹层与预测性返回取消、减少动态效果、搜索定位及返回恢复。Flutter 回归检查界面与状态，Android 真机验收帧耗时、输入法和系统手势。测试入口与历史记录见 [文档索引](docs/README.md)。

@@ -14,7 +14,7 @@
 
 **上次从哪一站上车，在哪一站下车，扣了多少钱？**
 
-把交通卡贴近 Android 手机，TrafArch 会读取卡片开放的余额和交易记录，再结合内置的离线线路、站点资料，把零散的刷卡记录整理成看得懂的行程。把读到的内容存进卡包，日后就能翻看历史、统计消费，或者导出属于自己的出行数据。
+在首页点「开始读取」，把交通卡贴近 Android 手机。TrafArch 会读取卡片开放的余额和交易记录，再结合已下载到本机的线路、站点资料，把零散的刷卡记录整理成行程。把读到的内容存进卡包，日后就能翻看历史、统计消费，或者导出自己的出行数据。
 
 > [!IMPORTANT]
 > TrafArch 2.x 目前处于 **Beta** 阶段，仍在持续打磨，使用中可能会遇到一些问题，欢迎反馈。
@@ -41,7 +41,7 @@
 | 看行程 | 「行程」按日期整理每一次出行，能相互核实的进出站会合并成一张票据。 |
 | 管卡片 | 「卡包」查看单张卡的花销、行程、卡种等信息。 |
 | 看原始明细 | 「专家」查看卡片应用、交易明细、终端编号及原始响应。 |
-| 查线路站点 | 本机「知识库」支持按城市、线路、站名或完整编码查找。也可以用浏览器查阅[线路与图标目录](docs/transit-data/README.md#线路与图标)，或在 [CNB 仓库](https://cnb.cool/TrafArch/TrafArch)向 `transit` 提问。 |
+| 查线路站点 | 交通资料下载后，可在应用内「知识库」按城市、线路、站名或完整编码查找。 |
 
 ### 支持的卡片
 
@@ -90,16 +90,19 @@
 
 ## 开发与贡献
 
+可从[技术栈与项目实现](docs/TECH_STACK.md)了解各模块，或按[选卡 APDU 与读卡流程](docs/APDU.md)追踪一次读取。在 [CNB 仓库](https://cnb.cool/TrafArch/TrafArch)也可以向项目助手 `transit` 询问实现细节。
+
 应用入口在 [lib/main.dart](lib/main.dart)。界面、协议解析与档案由 Flutter 和 Dart 负责，Android 侧的 NFC 通信等平台能力由 Kotlin 实现。适配新卡种时，请在逐应用探测入口补充回归测试，提供合成或脱敏样例，并注明哪些结论已经过实体卡验证。
 
-当前 [CNB 构建环境](.cnb/android.Dockerfile)使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 17；知识库与发布脚本测试使用 Python 3.12。在仓库根目录运行以下检查，不会生成安装包：
+从干净的检出目录即可构建和测试。TU、CU、视觉资料（线路图标、色号、地铁 Logo）和 TU 公交库由应用自行下载，仓库不存放这四类资料和发布清单。Suica 站名库仍随应用提供。[交通资料更新与离线使用](docs/CITY_DATABASE_UPDATE.md)
+
+当前 [CNB 构建环境](.cnb/android.Dockerfile)使用 Flutter 3.47.6、Dart 3.13.5 和 JDK 17。项目文档与发布脚本的检查使用 Python 3.12。在仓库根目录运行以下检查不会生成安装包。
 
 ```sh
 flutter pub get --enforce-lockfile
 flutter analyze
 flutter test
 python -X utf8 -m unittest discover -s .cnb
-python -X utf8 .cnb/transit_knowledge.py --check
 ```
 
 - [架构与模块](docs/ARCHITECTURE.md) · [NFC 会话契约](docs/NATIVE_SESSION_CONTRACT.md) · [2.x 设计](design.md) · [档案迁移](docs/MIGRATION.md)

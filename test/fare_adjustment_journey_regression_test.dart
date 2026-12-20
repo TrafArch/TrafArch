@@ -23,6 +23,7 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
 import 'support/live_journey_events.dart';
+import 'support/tu_scenario.dart';
 
 // Captured transaction and cycle windows from
 // transit_card_log_20261030_181503.txt; SW bytes are omitted. Public identity,
@@ -86,7 +87,7 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(stationScenario(transferExample));
     await reference.initialize();
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
@@ -203,12 +204,12 @@ void _expectReportedJourney<T>(
   expect(journey.isCrossCity, isTrue);
   expect(journey.cityLabel, isNull);
   expect(journey.start?.line, '4号线');
-  expect(journey.start?.station, '景芳');
+  expect(journey.start?.station, '甲站');
   expect(journey.start?.time?.hour, 14);
   expect(journey.start?.time?.minute, 34);
   expect(journey.start?.time?.second, 50);
   expect(journey.end?.line, '1号线');
-  expect(journey.end?.station, '中国轻纺城');
+  expect(journey.end?.station, '丙站');
   expect(journey.end?.time?.hour, 15);
   expect(journey.end?.time?.minute, 58);
   expect(journey.end?.time?.second, 34);

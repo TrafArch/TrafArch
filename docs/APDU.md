@@ -1,0 +1,40 @@
+# TrafArch 选卡 APDU 与读卡流程
+
+## 从首页到物理会话
+
+1. 在首页点「开始读取」进入等卡状态。一次读取完成后，点「再次读取」发起下一次。离开首页会退出等卡状态。入口见 [Gallery 实卡界面](../lib/gallery/gallery_live_read.dart) 和 [前台监听条件](../lib/gallery/gallery_foreground_read.dart)。
+2. [AppDependencies](../lib/app/app_dependencies.dart) 连接界面和 [ScanController](../lib/features/scan/application/scan_controller.dart)。Dart 通过 `transit_card_analyzer/nfc` 调用 Android，按 `sessionId` 区分物理会话。取消和关闭须等原生层回执，防止旧响应进入新会话。
+3. [CardReadCoordinator](../lib/features/scan/application/card_read_coordinator.dart) 先读取当前连接的接口。ISO-DEP 使用 `transceive` 的 `apdu` 参数，NFC-F 使用 `transceiveFelica` 的 `frame` 参数，由 [FelicaReader](../lib/protocols/felica/felica_reader.dart) 处理。双接口结果合并前还需核对同卡证据。[原生会话契约](NATIVE_SESSION_CONTRACT.md)
+
+## ISO-DEP 如何逐应用探测
+
+[LocalCardReader.scan](../lib/features/scan/application/local_card_reader.dart) 依次探测本地应用并为每项保存选择结果、读取证据和错误。一张卡可以有多个钱包，选中第一个钱包后仍会继续。通信可继续时，最后由 [TuCuWalletScan](../lib/features/scan/application/tu_cu_wallet_scan.dart) 按 CU、交通联合电子现金、交通联合电子钱包的顺序探测。
+
+下表展示各步骤常用的只读命令。字节以十六进制表示，空格仅用于分组。每行是对应步骤的例子，各应用按自身响应决定后续命令。
+
+| 用途 | 命令 APDU | 如何判断 |
+| --- | --- | --- |
+| 选择主文件 MF | `00 A4 00 00 02 3F 00 00` | 按文件标识符选择 `3F00`。CU 收到 MF 拒绝状态后仍可继续按 AID 选应用 |
+| 选择 CU 钱包 | `00 A4 04 00 09 A0 00 00 00 03 86 98 07 01 00` | `09` 是后面 9 字节 AID 的长度。核对选择状态及返回的文件控制信息 FCI |
+| 选择 TU 电子现金 | `00 A4 04 00 08 A0 00 00 06 32 01 01 06 00` | 核对 FCI 中的 AID 和 `9F4D` 声明的消费日志入口 |
+| 获取电子现金日志格式 | `80 CA 9F 4F 00` | 用 `GET DATA` 读取日志字段布局，格式缺失时保留原始证据 |
+| 选择 TU 电子钱包 | `00 A4 04 00 08 A0 00 00 06 32 01 01 05 00` | 电子钱包与电子现金分别确认。FCI 明确指向其他 AID 时不接受该结果 |
+| 读取公共信息 | `00 B0 95 00 1E` | `READ BINARY` 从 SFI `15` 的偏移 0 请求 30 字节 |
+| 查询 TU 电子钱包余额 | `80 5C 00 02 04` | `GET BALANCE` 请求 4 字节余额，另行读取的透支额度有不同含义 |
+| 读取一条交易明细 | `00 B2 01 C4 00` | `READ RECORD` 的 P1 为记录 1，P2 由 SFI `18` 与模式 `04` 组合 |
+
+以 CU 的 `SELECT` 为例，`00 A4 04 00` 是 CLA、INS、P1、P2，随后是长度 Lc、应用标识 AID 和期望响应长度 Le。遇到卡片拒绝时，CU 先在 CLA `00` 下尝试带 Le 和不带 Le 的形式，再按相同顺序尝试 CLA `80`。每种尝试都要检查返回结果。TU 电子钱包有自己的选择逻辑。详见 [CU 选择](../lib/protocols/transit/city_union/city_union_reader.dart)、[TU 钱包](../lib/protocols/transit/tunion/tunion_reader.dart)、[电子现金日志](../lib/protocols/transit/tunion/tunion_cash_log.dart)和[命令构造](../lib/protocols/transit/tunion/tunion_apdu.dart)。
+
+## 如何判断响应与重试
+
+- `9000` 表示当前命令成功。仍需检查应用身份、文件长度和记录结构。一次选择成功不能证明余额和交易均已读到。
+- `61xx` 表示有后续响应，`6Cxx` 提示调整 Le。是否继续、如何处理 `6100`、`6C00` 或 `6700` 由各协议的交换策略决定。无 Le 的 Case 3 命令要保留最后一个数据字节。[APDU 交换引擎](../lib/protocols/iso7816/apdu_exchange_engine.dart)
+- 读记录遇到 `6A83` 时，需结合当前文件和槽位判断是否到达末尾。卡片返回的拒绝状态与标签离场、连接中断等传输错误分开处理。终止性传输错误会停止后续探测，已成功取得的证据仍保留。
+
+## 从交易记录到行程
+
+TU 的 `0x18` 交易明细、`0x1A` 变长过程记录、`0x1E` 循环过程记录分别解析。批量读取可能只返回文件前缀，读卡器会按记录格式核对并补读。CU 按实际文件和槽位保存响应。[CU 文件说明](CU_READING.md) · [协议机制](ARCHITECTURE.md#协议机制)
+
+采集结束后先等待物理连接关闭，再完成资料匹配和结果发布。新卡由「自动保存」决定是否直接入包，旧卡按「已存在的记录」策略处理。历史行程从已保存批次恢复，保留各次读取的来源。[本机档案](JSON_ARCHIVE_FORMAT.md)
+
+排错时可先用[多应用共存测试](../test/multiapp_coexistence_test.dart)、[钱包选择测试](../test/tu_cu_wallet_scan_test.dart)和[等卡异常测试](../test/scan_polling_failure_test.dart)核对行为。回放只能证明给定输入下的处理结果。反馈实卡问题时请提供设备、系统、应用版本和脱敏后的命令及状态字，隐去完整卡号、UID、行程和原始响应中的个人信息。

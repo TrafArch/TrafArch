@@ -140,8 +140,6 @@ void main() {
       ('1730', '00160000000000', '16'),
       ('1810', '01230000000000', '12'),
       ('2900', '00010000000000', '01'),
-      ('2900', '11510000000000', '国际旅游度假区1'),
-      ('2900', '31140000000000', '虹桥枢纽7'),
       ('3670', '01000000000000', '1'),
       ('5840', '00160000000000', '2'),
       ('8810', '04030000000000', 'S403'),
@@ -244,18 +242,19 @@ void main() {
     );
   });
 
-  test('Shanghai preserves all four source languages and SQL omissions', () {
-    const labels = ['虹桥枢纽7', '虹橋樞紐7', 'Hongqiao Hub 7', '虹橋ハブ7'];
-    for (var language = 1; language <= 4; language++) {
-      expect(
-        decodeTunionCityBusLine(
-          cityCode: '2900',
-          field: '31140000000000',
-          context: TunionBusDecodeContext(language: language),
-        ),
-        labels[language - 1],
-      );
-    }
+  test('Shanghai aliases are supplied by a reference source only', () {
+    expect(
+      decodeTunionCityBusLine(cityCode: '2900', field: '31140000000000'),
+      isNull,
+    );
+    expect(
+      decodeTunionCityBusLine(
+        cityCode: '2900',
+        field: '31140000000000',
+        shanghaiRouteName: (key) => key == 3114 ? '示例支线' : null,
+      ),
+      '示例支线',
+    );
     for (final language in [0, 5]) {
       expect(
         decodeTunionCityBusLine(

@@ -4,7 +4,6 @@ import 'tu_region_live_source.dart';
 import '../domain/station_codes.dart';
 import '../domain/taiyuan_bus_decoder.dart';
 import '../domain/tunion_city_bus_decoder.dart';
-import '../domain/tunion_bus_caller.dart';
 
 export '../domain/tunion_city_bus_decoder.dart' show TunionBusDecodeContext;
 
@@ -15,7 +14,12 @@ class TunionBusLocation {
   final String? stationLabel;
   final StationMatch match;
 
+  /// When a formula needs an online route name, the key belongs to this
+  /// record only. It is never used to replace primary station evidence.
+  final ({String key, String? formula})? pendingRoute;
+
   const TunionBusLocation({
+    this.pendingRoute,
     this.lineLabel,
     this.stationLabel,
     this.match = StationMatch.unmatched,
@@ -25,8 +29,18 @@ class TunionBusLocation {
   bool get isExplicitMiss =>
       match.isUnmatched && lineLabel == null && stationLabel == null;
 
-  TunionBusLocation withSupplement(TunionBusLocation? supplement) =>
-      isExplicitMiss && supplement != null ? supplement : this;
+  TunionBusLocation withSupplement(TunionBusLocation? supplement) {
+    if (supplement == null) return this;
+    if (pendingRoute != null) {
+      // A route-name lookup must not replace station or operator evidence.
+      return TunionBusLocation(
+        lineLabel: supplement.lineLabel ?? lineLabel,
+        stationLabel: stationLabel,
+        match: match,
+      );
+    }
+    return isExplicitMiss ? supplement : this;
+  }
 
   static const unknown = TunionBusLocation();
 }
@@ -77,27 +91,59 @@ TunionBusLocation resolveTunionBusLocation({
   final decoded = fallbackAllowed
       ? decodeBeijingBus(cityCode: cityCode, field: field)
       : null;
+  ({String key, String? formula})? pendingRoute;
+  StationMatch? aliasIssue;
+  String? shanghaiName(int code) {
+    final key = '$code';
+    final alias = stations.matchTuBusKey(
+      cityCode: '2900',
+      key: key,
+      sourceField: 'M0.I.a',
+    );
+    if (alias.isUnmatched) {
+      if (match.isUnmatched) pendingRoute = (key: key, formula: null);
+      return null;
+    }
+    if (alias.confidence != StationMatchConfidence.exact ||
+        (alias.stationName ?? '').trim().isEmpty) {
+      aliasIssue = alias;
+      return null;
+    }
+    // M0.I.a stores the route label in the station field of the TU triplet.
+    return alias.stationName;
+  }
+
   final cityLine = fallbackAllowed
       ? decodeTunionCityBusLine(
           cityCode: cityCode,
           field: field,
           context: context,
+          shanghaiRouteName: shanghaiName,
         )
       : null;
-  final line = fallbackAllowed
-      ? TunionBusCaller.historicalShenzhenLine(
-          city: cityCode,
-          terminal: context.terminalId,
-          carrier: context.carrierCode,
-          transactionTime: context.transactionTime,
-          currentLine: context.language == 1
-              ? decoded?.lineLabel ??
-                    decodeTaiyuanBusLine(cityCode: cityCode, field: field) ??
-                    cityLine
-              : cityLine,
-        )
-      : null;
+  if (aliasIssue != null && match.isUnmatched) {
+    return TunionBusLocation(match: aliasIssue!);
+  }
+  final line = context.language == 1
+      ? decoded?.lineLabel ??
+            (fallbackAllowed
+                ? decodeTaiyuanBusLine(cityCode: cityCode, field: field)
+                : null) ??
+            cityLine
+      : cityLine;
+  final terminal = context.terminalId;
+  if (fallbackAllowed &&
+      (match.isUnmatched || compatibility != null) &&
+      cityCode == '5840' &&
+      context.carrierCode == 1 &&
+      terminal != null &&
+      RegExp(r'^00000002[0-9a-fA-F]{8}$').hasMatch(terminal) &&
+      context.transactionTime != null &&
+      context.transactionTime!.millisecondsSinceEpoch < 1735675200000) {
+    pendingRoute = (key: terminal.toUpperCase(), formula: line);
+  }
   return TunionBusLocation(
+    pendingRoute: pendingRoute,
     lineLabel: compatibility != null
         ? line ?? match.lineName
         : match.lineName ?? line,

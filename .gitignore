@@ -16,6 +16,17 @@
 /scripts/
 migrate_working_dir/
 
+# Online-only reference packages, visual resources and retired data exports
+/assets/data/*.sqlite*
+/assets/data/reference_manifest.json
+/assets/Line_Icon/
+/assets/metro/
+/third_party/railmapgen_palette/tu_colors.json
+/dev/gallery/metro_logo_seed.json
+/test/fixtures/developer_tu_city_rows.json
+/test/fixtures/reference/
+/docs/transit-data/
+
 # IntelliJ related
 *.iml
 *.ipr

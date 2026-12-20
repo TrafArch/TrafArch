@@ -1,9 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
-import 'package:sqlite3/sqlite3.dart';
-import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
-import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_bus_location.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
@@ -70,30 +67,16 @@ void main() {
       expect(exit.fields.where((f) => f.$1.contains('余额')), isEmpty);
     }
   });
-  late Database db;
-  late StationCodeTable stations;
-  late KnowledgeBase knowledge;
-  setUp(() {
-    db = sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: OpenMode.readOnly,
-    );
-    stations = StationCodeTable.empty.withLiveSources([
-      TuRegionLiveSource(TuStationRepository(db)),
-    ]);
-    String document(String name) =>
-        db.select('SELECT json FROM reference_documents WHERE name = ?', [
-              name,
-            ]).single['json']
-            as String;
-    knowledge = KnowledgeBase.fromJsonStrings(
-      stationCodes: stations,
-      cardPrefixes: document('card_prefixes'),
-      issuerFingerprints: document('issuers'),
-      terminalRules: document('terminal_rules'),
-    );
-  });
-  tearDown(() => db.close());
+  const stations = StationCodeTable.empty;
+  final knowledge = KnowledgeBase(
+    cities: CityTable.fromInfos(const [
+      CityInfo(code: '1610', name: '太原'),
+      CityInfo(code: '3910', name: '异地发卡'),
+    ]),
+    issuers: IssuerTable.fromJson(const {}),
+    terminalRules: TerminalRuleSet.fromJson(const {}),
+    stationCodes: stations,
+  );
 
   test(
     'reported HEX preserves 1E bus fields without BCD or offset corruption',
@@ -122,8 +105,6 @@ void main() {
     final record = const TUnionProcessParser().parseCycleTrip(
       _bytes(_reportedHex),
     )!;
-    // These are terminal-keyed M0.n0.a records, not the m764r bus route table.
-    expect(TuStationRepository(db).findByKey('1610', '413180000756'), isEmpty);
     final location = resolveTunionBusLocation(
       stations: stations,
       cityCode: record.cityCode,
@@ -132,14 +113,6 @@ void main() {
     expect(location.lineLabel, '864');
     expect(location.stationLabel, isNull);
     expect(location.match.confidence, StationMatchConfidence.unmatched);
-    final formulaOnly = resolveTunionBusLocation(
-      stations: StationCodeTable.empty,
-      cityCode: record.cityCode,
-      field: record.lineStationCode,
-    );
-    expect(formulaOnly.lineLabel, '864');
-    expect(formulaOnly.stationLabel, isNull);
-    expect(formulaOnly.match.confidence, StationMatchConfidence.unmatched);
   });
 
   test('paired out-of-city trip displays 864 and keeps original evidence', () {
@@ -219,13 +192,6 @@ void main() {
       );
       expect(location.lineLabel, example.value);
       expect(location.stationLabel, isNull);
-      final formulaOnly = resolveTunionBusLocation(
-        stations: StationCodeTable.empty,
-        cityCode: '1610',
-        field: '${example.key}000000D500',
-      );
-      expect(formulaOnly.lineLabel, example.value);
-      expect(formulaOnly.stationLabel, isNull);
     });
   }
 

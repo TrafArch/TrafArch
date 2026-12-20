@@ -46,19 +46,12 @@ FelicaReadOutcome _read({
   ),
 );
 
-AppDependencies _app(
-  AppDatabase db, {
-  _Memory? memory,
-  bool readAnytime = false,
-}) {
+AppDependencies _app(AppDatabase db, {_Memory? memory}) {
   final app = AppDependencies(
-    readAnytimeAvailable: true,
     database: db,
     memoryPlatform: memory ?? _Memory(),
     bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore({
-      SettingsKeys.readAnytimeEnabled: '$readAnytime',
-    }),
+    settingsStore: MemorySettingsStore(),
     logger: AppLogger(store: MemoryLogStore()),
   );
   addTearDown(() {
@@ -168,7 +161,7 @@ void main() {
   );
 
   test('AIC automatic saving respects stable code instead of RF IDm', () async {
-    final app = _app(testDatabase(), readAnytime: true);
+    final app = _app(testDatabase());
     await app.init();
     await _complete(app, _read(idm: null), 'auto-first');
     expect(await app.cardRepository.getAllCards(), isEmpty);
@@ -207,7 +200,7 @@ void main() {
     await _complete(app, _read(), 'recover');
     expect(await app.handleMemoryPressure(true), isTrue);
     app.dispose();
-    final restored = _app(db, memory: memory, readAnytime: true);
+    final restored = _app(db, memory: memory);
     await restored.init();
     expect(await restored.cardRepository.getAllCards(), isEmpty);
     expect(restored.recoveredCapture?.canSave, isTrue);
@@ -225,7 +218,7 @@ void main() {
   test(
     'unidentified AIC or incomplete code and brand cannot create archive',
     () async {
-      final app = _app(testDatabase(), readAnytime: true);
+      final app = _app(testDatabase());
       await app.init();
       for (final read in [
         _read(type: FelicaCardType.unknown),

@@ -38,11 +38,6 @@ void main() {
       c.data.json['qrValid']['generation'],
       GalleryController.clock.millisecondsSinceEpoch ~/ 1000,
     );
-    final systems = c.data.knowledge['systems'] as Map;
-    expect(systems['tu']['regions'].length, 41);
-    expect(systems['tu']['entries'], 7658);
-    expect(systems['cu']['regions'].length, 7);
-    expect(systems['cu']['entries'], 1732);
   });
 
   test(
@@ -161,10 +156,8 @@ void main() {
   });
 
   testWidgets(
-    'reading anytime does not save a new card or change source values',
+    'manual reading keeps a new card unsaved and preserves source values',
     (tester) async {
-      c.setReadAnytime(false);
-      c.setReadAnytime(true);
       c.read();
       await tester.pump(const Duration(milliseconds: 1600));
       expect(c.current.saved, isFalse);

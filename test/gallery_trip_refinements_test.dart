@@ -29,10 +29,10 @@ class _ObservedTrip extends MapView<String, dynamic> {
 }
 
 void main() {
-  late GalleryRailLineCatalog bundledRailLineCatalog;
+  late GalleryRailLineCatalog railCatalog;
   late GalleryController controller;
   setUpAll(() async {
-    bundledRailLineCatalog = await loadRailVisualFixture();
+    railCatalog = await loadRailVisualFixture();
   });
   setUp(() {
     controller = GalleryController(
@@ -259,373 +259,50 @@ void main() {
   });
 
   testWidgets(
-    'rail endpoints use local SVG art and fall back to the pinned line colour',
+    'downloaded line art, palette and system aliases work in both themes',
     (tester) async {
       final base = controller.trips.first;
-      controller.trips
-        ..clear()
-        ..add({
+      controller.trips = [
+        {
           ...base,
           'kind': 'rail',
-          'city': '福州',
+          'city': '下载城市',
           'isCrossCity': false,
-          'entryLine': '4号线',
-          'exitLine': '滨海快线',
-          'entryLineCity': {'system': 'tu', 'code': '3910', 'name': '福州'},
-          'exitLineCity': {'system': 'tu', 'code': '3910', 'name': '福州'},
-        });
-      await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-      for (final (key, asset) in [
-        ('trip-entry-line-badge', 'assets/Line_Icon/3910/3910_Line_04.svg'),
-        ('trip-exit-line-badge', 'assets/Line_Icon/3910/3910_Line_F1.svg'),
-      ]) {
-        final badge = find.byKey(ValueKey(key));
+          'entryLine': '1号线',
+          'exitLine': '2号线',
+          'entryLineCity': {'system': 'tu', 'code': '0100', 'name': '下载城市'},
+          'exitLineCity': {'system': 'cu', 'code': '9900', 'name': '下载城市'},
+        },
+      ];
+      await mount(tester, railLineCatalog: railCatalog);
+      for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+        controller.update(() => controller.themeMode = mode);
+        await tester.pumpAndSettle();
         final picture = find.descendant(
-          of: badge,
+          of: find.byKey(const ValueKey('trip-entry-line-badge')),
           matching: find.byType(SvgPicture),
         );
-        for (
-          var attempt = 0;
-          attempt < 20 && picture.evaluate().isEmpty;
-          attempt++
-        ) {
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-        expect(picture, findsOneWidget);
         expect(
-          (tester.widget<SvgPicture>(picture).bytesLoader as SvgAssetLoader)
-              .assetName,
-          asset,
+          tester.widget<SvgPicture>(picture).bytesLoader,
+          isA<SvgBytesLoader>(),
         );
-        final size = tester.getSize(picture);
-        expect(size.height, closeTo(24, .1));
-        expect(size.width / size.height, closeTo(157.6 / 94.2, .01));
-      }
-
-      controller.update(
-        () => controller.trips[0] = {
-          ...controller.trips[0],
-          'city': '上海',
-          'entryLine': '19号线',
-          'exitLine': '19号线',
-          'entryLineCity': {'system': 'tu', 'code': '2900', 'name': '上海'},
-          'exitLineCity': {'system': 'tu', 'code': '2900', 'name': '上海'},
-        },
-      );
-      await tester.pumpAndSettle();
-      for (final key in ['trip-entry-line-badge', 'trip-exit-line-badge']) {
+        expect(tester.getSize(picture).aspectRatio, closeTo(2, .01));
         final background = find.descendant(
-          of: find.byKey(ValueKey(key)),
+          of: find.byKey(const ValueKey('trip-exit-line-badge')),
           matching: find.byType(DecoratedBox),
         );
         expect(
           tester.widget<DecoratedBox>(background).decoration,
           isA<BoxDecoration>().having(
-            (decoration) => decoration.color,
+            (d) => d.color,
             'color',
-            const Color(0xfff5ab78),
+            const Color(0xff010203),
           ),
         );
+        expect(tester.takeException(), isNull);
       }
-      for (final text in tester.widgetList<Text>(find.text('19号线'))) {
-        expect(text.style!.color, Colors.black);
-      }
-
-      controller.update(
-        () => controller.trips[0] = {
-          ...controller.trips[0],
-          'city': '福州',
-          'entryLine': '4号线',
-          'exitLine': '滨海快线',
-          'entryLineCity': {'system': 'tu', 'code': '3910', 'name': '福州'},
-          'exitLineCity': {'system': 'tu', 'code': '3910', 'name': '福州'},
-        },
-      );
-      tester.view.physicalSize = const Size(240, 1000);
-      tester.platformDispatcher.textScaleFactorTestValue = 2;
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('trip-entry-line-badge')),
-          matching: find.byType(SvgPicture),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('trip-exit-line-badge')),
-          matching: find.byType(SvgPicture),
-        ),
-        findsOneWidget,
-      );
-
-      tester.view.physicalSize = const Size(412, 892);
-      tester.platformDispatcher.textScaleFactorTestValue = 1;
-      controller.update(
-        () => controller.trips[0] = {
-          ...controller.trips[0],
-          'city': '北京',
-          'entryLine': '18号线',
-          'exitLine': '大兴机场线',
-          'entryLineCity': {'system': 'tu', 'code': '1000', 'name': '北京'},
-          'exitLineCity': {'system': 'tu', 'code': '1000', 'name': '北京'},
-        },
-      );
-      await tester.pumpAndSettle();
-      for (final (key, asset) in [
-        ('trip-entry-line-badge', 'assets/Line_Icon/1000/1000_Line_12.svg'),
-        ('trip-exit-line-badge', 'assets/Line_Icon/1000/1000_Line_58.svg'),
-      ]) {
-        final picture = find.descendant(
-          of: find.byKey(ValueKey(key)),
-          matching: find.byType(SvgPicture),
-        );
-        expect(picture, findsOneWidget);
-        expect(
-          (tester.widget<SvgPicture>(picture).bytesLoader as SvgAssetLoader)
-              .assetName,
-          asset,
-        );
-      }
-
-      controller.update(
-        () => controller.trips[0] = {
-          ...controller.trips[0],
-          'city': '厦门',
-          'entryLine': '1号线',
-          'exitLine': '3号线',
-          'entryLineCity': {'system': 'tu', 'code': '3930', 'name': '厦门'},
-          'exitLineCity': {'system': 'tu', 'code': '3930', 'name': '厦门'},
-        },
-      );
-      await tester.pumpAndSettle();
-      final xiamenOne = find.descendant(
-        of: find.byKey(const ValueKey('trip-entry-line-badge')),
-        matching: find.byType(SvgPicture),
-      );
-      final xiamenThree = find.descendant(
-        of: find.byKey(const ValueKey('trip-exit-line-badge')),
-        matching: find.byType(SvgPicture),
-      );
-      expect(xiamenOne, findsOneWidget);
-      expect(xiamenThree, findsOneWidget);
-      final oneSize = tester.getSize(xiamenOne);
-      final threeSize = tester.getSize(xiamenThree);
-      expect(oneSize.height, closeTo(24, .1));
-      expect(threeSize.height, closeTo(24, .1));
-      expect(oneSize.width / threeSize.width, greaterThan(.97));
     },
   );
-
-  testWidgets('Shanghai TU and CU endpoints use bundled SVGs in dark mode', (
-    tester,
-  ) async {
-    controller.themeMode = ThemeMode.dark;
-    final base = controller.trips.first;
-    controller.trips
-      ..clear()
-      ..add({
-        ...base,
-        'city': '上海',
-        'entryLine': '1 号线',
-        'exitLine': '机场联络线',
-        'entryLineCity': {'system': 'tu', 'code': '2900'},
-        'exitLineCity': {'system': 'cu', 'code': '2000'},
-      });
-    await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-    for (final (endpoint, suffix, aspectRatio) in [
-      ('entry', '01_black', 132.4 / 59.6),
-      ('exit', '51', 43.32 / 18.19),
-    ]) {
-      final picture = find.descendant(
-        of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
-        matching: find.byType(SvgPicture),
-      );
-      expect(picture, findsOneWidget);
-      final svg = tester.widget<SvgPicture>(picture);
-      expect(
-        (svg.bytesLoader as SvgAssetLoader).assetName,
-        'assets/Line_Icon/2900/2900_Line_$suffix.svg',
-      );
-      expect(svg.colorFilter, isNull);
-      final size = tester.getSize(picture);
-      expect(size.height, closeTo(24, .1));
-      expect(size.width, closeTo(24 * aspectRatio, .1));
-    }
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('Tianjin numbered and named line badges render in both themes', (
-    tester,
-  ) async {
-    final base = controller.trips.first;
-    controller.trips
-      ..clear()
-      ..add({
-        ...base,
-        'city': '天津',
-        'entryLine': '7号线',
-        'exitLine': '津静线',
-        'entryLineCity': {'system': 'tu', 'code': '1121'},
-        'exitLineCity': {'system': 'tu', 'code': '1121'},
-      });
-    await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
-      controller.update(() => controller.themeMode = theme);
-      await tester.pumpAndSettle();
-      for (final (endpoint, suffix, width) in [
-        ('entry', '07', 27.33),
-        ('exit', '21', 41.97),
-      ]) {
-        final picture = find.descendant(
-          of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
-          matching: find.byType(SvgPicture),
-        );
-        expect(picture, findsOneWidget);
-        final svg = tester.widget<SvgPicture>(picture);
-        expect(
-          (svg.bytesLoader as SvgAssetLoader).assetName,
-          'assets/Line_Icon/1121/1121_Line_$suffix.svg',
-        );
-        expect(svg.colorFilter, isNull);
-        final size = tester.getSize(picture);
-        expect(size.height, closeTo(24, .1));
-        expect(size.width, closeTo(24 * width / 27.31, .1));
-      }
-      expect(tester.takeException(), isNull);
-    }
-  });
-
-  testWidgets('Guangdong intercity trip badges fit in both themes', (
-    tester,
-  ) async {
-    final base = controller.trips.first;
-    controller.trips
-      ..clear()
-      ..add({
-        ...base,
-        'city': '广州',
-        'entryLine': '广州东环城际',
-        'exitLine': '新白广城际',
-        'entryLineCity': {'system': 'tu', 'code': '5810'},
-        'exitLineCity': {'system': 'tu', 'code': '5810'},
-      });
-    await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
-      controller.update(() => controller.themeMode = theme);
-      await tester.pumpAndSettle();
-      for (final (endpoint, suffix) in [
-        ('entry', '71_75_76'),
-        ('exit', '77_78'),
-      ]) {
-        final picture = find.descendant(
-          of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
-          matching: find.byType(SvgPicture),
-        );
-        expect(picture, findsOneWidget);
-        final loader =
-            tester.widget<SvgPicture>(picture).bytesLoader as SvgAssetLoader;
-        expect(loader.assetName, 'assets/Line_Icon/5810/5810_Line_$suffix.svg');
-        expect(tester.getSize(picture).width, closeTo(60, .1));
-        expect(tester.getSize(picture).height, closeTo(60 * 64.3 / 180, .1));
-      }
-      expect(tester.takeException(), isNull);
-    }
-  });
-
-  testWidgets('Shenzhen TU and CU badges match their lines in both themes', (
-    tester,
-  ) async {
-    final base = controller.trips.first;
-    controller.trips
-      ..clear()
-      ..add({
-        ...base,
-        'city': '深圳',
-        'entryLine': '1号线',
-        'exitLine': '8号线',
-        'entryLineCity': {'system': 'tu', 'code': '5840'},
-        'exitLineCity': {'system': 'cu', 'code': '5180'},
-      });
-    await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-    for (final theme in [ThemeMode.light, ThemeMode.dark]) {
-      controller.update(() => controller.themeMode = theme);
-      await tester.pumpAndSettle();
-      for (final (endpoint, suffix) in [('entry', '68'), ('exit', '66')]) {
-        final picture = find.descendant(
-          of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
-          matching: find.byType(SvgPicture),
-        );
-        expect(picture, findsOneWidget);
-        final loader =
-            tester.widget<SvgPicture>(picture).bytesLoader as SvgAssetLoader;
-        expect(loader.assetName, 'assets/Line_Icon/5840/5840_Line_$suffix.svg');
-        final size = tester.getSize(picture);
-        expect(size.height, closeTo(24, .1));
-        expect(size.width, closeTo(24 * 44.19 / 25.13, .1));
-      }
-      expect(tester.takeException(), isNull);
-    }
-  });
-
-  testWidgets('rail line SVG variants follow the active app brightness', (
-    tester,
-  ) async {
-    final base = controller.trips.first;
-    controller.trips
-      ..clear()
-      ..add({
-        ...base,
-        'city': '苏州 / 上海',
-        'isCrossCity': true,
-        'entryLine': '11号线',
-        'exitLine': '11号线',
-        'entryLineCity': {'system': 'tu', 'code': '3050'},
-        'exitLineCity': {'system': 'tu', 'code': '2900'},
-      });
-    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
-    await mount(tester, railLineCatalog: bundledRailLineCatalog);
-
-    for (final (mode, systemBrightness, suffix) in [
-      (ThemeMode.light, Brightness.dark, ''),
-      (ThemeMode.dark, Brightness.light, '_black'),
-      (ThemeMode.system, Brightness.dark, '_black'),
-      (ThemeMode.system, Brightness.light, ''),
-    ]) {
-      tester.platformDispatcher.platformBrightnessTestValue = systemBrightness;
-      if (controller.themeMode != mode) {
-        controller.update(() => controller.themeMode = mode);
-      }
-      await tester.pumpAndSettle();
-
-      for (final (endpoint, file, aspectRatio) in [
-        ('entry', '3050/3050_Line_11$suffix.svg', 263.58 / 115),
-        ('exit', '2900/2900_Line_11$suffix.svg', 140.8 / 59.6),
-      ]) {
-        final picture = find.descendant(
-          of: find.byKey(ValueKey('trip-$endpoint-line-badge')),
-          matching: find.byType(SvgPicture),
-        );
-        expect(picture, findsOneWidget);
-        final svg = tester.widget<SvgPicture>(picture);
-        expect(
-          (svg.bytesLoader as SvgAssetLoader).assetName,
-          'assets/Line_Icon/$file',
-        );
-        expect(svg.colorFilter, isNull);
-        final size = tester.getSize(picture);
-        expect(size.height, closeTo(24, .1));
-        expect(size.width, closeTo(24 * aspectRatio, .1));
-      }
-      expect(tester.takeException(), isNull);
-    }
-  });
 
   testWidgets(
     'unknown, multi-city and cross-city rail keep the themed fallback and bus stays unchanged',

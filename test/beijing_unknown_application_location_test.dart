@@ -28,6 +28,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
 import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
 
 // Exact 1E slots 17/18 in transit_card_log_20261027_165021.txt, excluding
 // status words and all card identity files. Expected labels were independently
@@ -50,7 +51,11 @@ void main() {
     directory = Directory.systemTemp.createTempSync('trafarch-beijing-app00-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(
+      stationScenario(
+        (data) => data.add('1000', '1000040041', 'M0.i0.a', '4号线', '测试站'),
+      ),
+    );
     await reference.initialize();
     knowledge = reference.knowledge!;
     expect(knowledge.loadIssues, isEmpty);
@@ -76,7 +81,7 @@ void main() {
       );
       expect(match.confidence, StationMatchConfidence.exact);
       expect(match.lineName, '4号线');
-      expect(match.stationName, '角门西');
+      expect(match.stationName, '测试站');
       expect(match.entry?.sourceField, 'M0.i0.a');
       expect(match.entry?.sourceKey, '1000040041');
     },
@@ -87,7 +92,7 @@ void main() {
     final entry = ProcessTripEntry(record);
     final display = _display(reference);
     final info = describeTripEntry(entry, display, remote: false);
-    expect(info.title, '单次消费 · 角门西');
+    expect(info.title, '单次消费 · 测试站');
     expect(info.line, '4号线');
     expect(info.amountText, '-¥20.00');
     expect(info.category, isNull);
@@ -95,7 +100,7 @@ void main() {
     expect(info.fields, contains(('应用分类', '未知(0x00)')));
     expect(info.fields, contains(('过程类型', 'EP 单次消费')));
     final event = describeJourneyEvent(entry, display, info);
-    expect(event.endpoint.station, '角门西');
+    expect(event.endpoint.station, '测试站');
     expect(event.mode, TripModeFilter.other);
     expect(event.role, JourneyEventRole.unknown);
     expect(event.balanceAfterText, isNull);
@@ -124,7 +129,7 @@ void main() {
         .single;
     expect(trip.matchedProcessTrip?.rawHex, record.rawHex);
     expect(trip.lineLabel, '4号线');
-    expect(trip.stationLabel, '角门西');
+    expect(trip.stationLabel, '测试站');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
     expect(trip.stationType, isNull);
     expect(trip.appTypeName, isNull);
@@ -136,7 +141,7 @@ void main() {
     final event = describeJourneyEvent(entry, display, info);
     expect(event.mode, TripModeFilter.other);
     expect(event.role, JourneyEventRole.unknown);
-    expect(event.endpoint.station, '角门西');
+    expect(event.endpoint.station, '测试站');
     expect(trip.matchedProcessTrip?.appTypeCode, 0);
   });
 
@@ -152,7 +157,7 @@ void main() {
           .single;
       expect(trip.matchedProcessTrip?.cityCode, isNull);
       expect(trip.lineLabel, isNot('4号线'));
-      expect(trip.stationLabel, isNot('角门西'));
+      expect(trip.stationLabel, isNot('测试站'));
     },
   );
 
@@ -179,7 +184,7 @@ void main() {
       final json =
           jsonDecode(archive.pending!.sessionDataJson!) as Map<String, dynamic>;
       final cycle = (json['cycle'] as List).first as Map<String, dynamic>;
-      expect(cycle['capturedDisplay'], containsPair('station', '角门西'));
+      expect(cycle['capturedDisplay'], containsPair('station', '测试站'));
       expect(cycle['capturedDisplay'], containsPair('line', '4号线'));
       expect(cycle['appTypeCode'], 0);
       expect(cycle['typeCode'], 6);
@@ -196,7 +201,7 @@ void main() {
       final saved = presentArchiveTrips([
         _history(fields),
       ], onDiagnostics: (_) {}).entries.single;
-      expect(saved.info.title, '单次消费 · 角门西');
+      expect(saved.info.title, '单次消费 · 测试站');
       expect(saved.info.line, '4号线');
       expect(saved.info.fields, contains(('应用分类', '未知(0x00)')));
       expect(saved.mode, TripModeFilter.other);
@@ -213,7 +218,7 @@ void main() {
       final debit = persisted.entries.singleWhere(
         (entry) => entry.info.rawHex == _debitHex,
       );
-      expect(debit.info.title, '单次消费 · 角门西');
+      expect(debit.info.title, '单次消费 · 测试站');
       expect(debit.info.line, '4号线');
       expect(debit.mode, TripModeFilter.other);
       expect(debit.journeyEvent!.role, JourneyEventRole.unknown);

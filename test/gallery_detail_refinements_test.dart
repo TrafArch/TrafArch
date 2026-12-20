@@ -275,66 +275,63 @@ void main() {
   );
 
   for (final reduceMotion in [false, true]) {
-    for (final readAnytime in [false, true]) {
-      testWidgets(
-        'read smoothly reveals a compact identified card, reduce=$reduceMotion readAnytime=$readAnytime',
-        (tester) async {
-          c.readAnytime = readAnytime;
-          await mount(tester, reduceMotion: reduceMotion);
-          final layout = find.byKey(const ValueKey('home-read-layout'));
-          var before = tester.getSize(layout).height;
-          double? partial;
-          await tester.tap(find.text('开始读取'));
-          await tester.pump();
-          // Sample real frame intervals so exit completion, layout and entry
-          // each receive frames rather than advancing past a pending tick.
-          for (var frame = 0; frame < 150; frame++) {
-            await tester.pump(const Duration(milliseconds: 16));
-            if (!c.hasRead) before = tester.getSize(layout).height;
-            final fade = tester.widget<FadeTransition>(
-              find.byKey(const ValueKey('home-read-stage')),
-            );
-            if (c.hasRead &&
-                find
-                    .byKey(const ValueKey('card-face-shanghai'))
-                    .evaluate()
-                    .isNotEmpty &&
-                fade.opacity.value > .4 &&
-                fade.opacity.value < .8) {
-              partial ??= tester.getSize(layout).height;
-            }
-          }
-          expect(c.hasRead, isTrue);
-          await tester.pumpAndSettle();
-          final after = tester.getSize(layout).height;
-          final face = tester.getSize(
-            find.byKey(const ValueKey('card-face-shanghai')),
+    testWidgets(
+      'read smoothly reveals a compact identified card, reduce=$reduceMotion',
+      (tester) async {
+        await mount(tester, reduceMotion: reduceMotion);
+        final layout = find.byKey(const ValueKey('home-read-layout'));
+        var before = tester.getSize(layout).height;
+        double? partial;
+        await tester.tap(find.text('开始读取'));
+        await tester.pump();
+        // Sample real frame intervals so exit completion, layout and entry
+        // each receive frames rather than advancing past a pending tick.
+        for (var frame = 0; frame < 150; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (!c.hasRead) before = tester.getSize(layout).height;
+          final fade = tester.widget<FadeTransition>(
+            find.byKey(const ValueKey('home-read-stage')),
           );
-          expect(face.width, 328);
-          expect(face.height, lessThan(240));
-          if (reduceMotion) {
-            expect(
-              tester
-                  .widget<FadeTransition>(
-                    find.byKey(const ValueKey('home-read-stage')),
-                  )
-                  .opacity
-                  .value,
-              1,
-            );
-          } else {
-            expect(partial, isNotNull);
-            expect(
-              partial!,
-              inExclusiveRange(
-                before < after ? before : after,
-                before > after ? before : after,
-              ),
-            );
+          if (c.hasRead &&
+              find
+                  .byKey(const ValueKey('card-face-shanghai'))
+                  .evaluate()
+                  .isNotEmpty &&
+              fade.opacity.value > .4 &&
+              fade.opacity.value < .8) {
+            partial ??= tester.getSize(layout).height;
           }
-          expect(tester.takeException(), isNull);
-        },
-      );
-    }
+        }
+        expect(c.hasRead, isTrue);
+        await tester.pumpAndSettle();
+        final after = tester.getSize(layout).height;
+        final face = tester.getSize(
+          find.byKey(const ValueKey('card-face-shanghai')),
+        );
+        expect(face.width, 328);
+        expect(face.height, lessThan(240));
+        if (reduceMotion) {
+          expect(
+            tester
+                .widget<FadeTransition>(
+                  find.byKey(const ValueKey('home-read-stage')),
+                )
+                .opacity
+                .value,
+            1,
+          );
+        } else {
+          expect(partial, isNotNull);
+          expect(
+            partial!,
+            inExclusiveRange(
+              before < after ? before : after,
+              before > after ? before : after,
+            ),
+          );
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }

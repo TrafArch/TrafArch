@@ -6,14 +6,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
 
+import 'support/online_reference_fixture.dart';
+
 void main() {
   late Directory work;
   late DownloadedBusTuStore store;
   late Uint8List original;
   late String digest;
 
-  setUpAll(() async {
-    original = await File('assets/data/TrafArch_Bus_TU.sqlite').readAsBytes();
+  setUpAll(() {
+    original = busFixture();
     digest = _digest(original);
   });
 
@@ -78,7 +80,12 @@ void main() {
       try {
         expect(db.select('PRAGMA trusted_schema').single.values.single, 0);
         expect(db.select('PRAGMA query_only').single.values.single, 1);
-        expect(db.select('SELECT count(*) AS n FROM regions').single['n'], 17);
+        expect(
+          db
+              .select('SELECT tu_city_code FROM regions')
+              .map((row) => row['tu_city_code']),
+          containsAll(['1000', '2900', '5810', '5840', '6900']),
+        );
       } finally {
         db.close();
       }
@@ -99,7 +106,7 @@ void main() {
       "UPDATE regions SET entry_count=0 WHERE tu_city_code='1000'",
       'UPDATE TU_1000 SET value_json=\'non-JSON\'',
       // Valid SQLite and an intact city row count, but incompatible lookup schema.
-      'DROP VIEW reference_entries; DROP VIEW bus_classification; DROP VIEW bus_entries; '
+      'DROP VIEW bus_entries; '
           'ALTER TABLE TU_1000 RENAME COLUMN lookup_code TO terminal_code',
     ]) {
       await expectLater(

@@ -6,9 +6,9 @@
 
 2.x 的主题、四项导航和读取交互位于 `lib/gallery/`。`_GalleryLiveRead` 连接实卡界面与 `AppDependencies`。首页首次启动时按需订阅档案。读卡或恢复现场后，`watchArchiveRowsForRead` 仅向界面返回当前指纹和行旅录应用证据匹配的档案。卡包通过 `watchWalletIndex` 读取排序和标识字段，已挂载的列表行另外读取展示所需的摘要和卡面。查看某张卡的详情时，`watchArchiveRowsForDetail` 加载所选卡及其配对档案。首页、行程和专家记录展示当前 `CardSessionSnapshot` 的投影。保存、改名、删除、冲突策略、导入导出、诊断和设置仍交给既有业务层。专家的「交通数据解析」直接消费业务层解析结果：余额、币种、卡种与机构字段并入固定展开的「交通应用信息」；0x1A 轨道／公交保留各自原有展开卡，全部 0x1E 记录合并到一张卡并按记录分组，交易明细也合并到一张卡并按交易分组，两类记录整体保持过程记录在前。CU 文件字段继续按 2.x 展开卡片展示。未知值不补猜。失败重读可在首页保留上次摘要，但本次行程和专家不展示旧证据；关闭失败、取消和迟到响应仍由现有会话屏障隔离。
 
-行程卡片的两端线路标识由 `gallery_rail_line_badge.dart` 统一显示。实时读取时，`gallery_live_read.dart` 把已确认的端点城市系统、城市代码和名称写入展示记录；历史快照仍从已保存的端点证据恢复，不在查看时重查数据库。线路外观优先读取 `assets/Line_Icon/icons.json` 指向的本地 SVG，支持线路别名、跨城共用与 `_black.svg` 深色版。CU 到 TU 的转换只用于定位展示素材。具体城市、线路与来源见[线路与图标索引](transit-data/README.md#线路与图标)和[识别规则](LINE_ASSETS.md)。索引宽高必须与 SVG `viewBox` 一致，由资源回归逐个校验。行程的 SVG 回退顺序为配置色号、上海 1 号线专用色、离线 RMG Palette 色号和通用徽章。应用内知识库则回退为线路文字。
+行程卡片的两端线路标识由 `gallery_rail_line_badge.dart` 统一显示。实时读取时，`gallery_live_read.dart` 把已确认的端点城市系统、城市代码和名称写入展示记录；历史快照仍从已保存的端点证据恢复，不在查看时重查数据库。[线路目录](../lib/gallery/gallery_rail_line_catalog.dart)从已下载的视觉资料读取图标索引、SVG 和备用色板，支持线路别名、跨城共用与 `_black.svg` 深色版。CU 到 TU 的转换只用于定位展示素材。[线路图标展示](LINE_ASSETS.md)说明素材选择与降级方式。缺少 SVG 时，行程依次使用视觉包中的指定色、色板或通用徽章。应用内知识库保留线路文字。
 
-离线色板为 `third_party/railmapgen_palette/tu_colors.json`。该文件包含固定版本的 RMG 中国大陆线路色，并通过 TU 城市编码映射供行程使用；当前没有 TU 编码映射的城市和线路仍按 RMG 城市 ID 与线路 ID 保留。Flutter 的 SVG 解析器不应用素材内部通过 `<style>` 类选择器声明的填充色，新增 SVG 必须先用 `dev/gallery/normalize_rail_line_svgs.py` 把简单 CSS 颜色转为内联属性，并以 `--check` 确认不存在 CSS 类着色。`dev/gallery/build_rail_line_palette.py` 只以固定版本 RMG 源目录和 TU/CU 包的只读连接生成色板，不修改发布数据库或 manifest；线路名会去除括号别名，同名线路通过明确 RMG 身份消歧，每个城市保留源色板 SHA256。RMG 数据及其 GPL v3 许可作为独立资源随应用许可列表登记。
+线路图标、线路色号和城市地铁 Logo 由同一个视觉包提供。应用从已校验的本机副本读取 SVG 和配色，未下载时使用通用图标。RMG Palette 的[来源与许可](../third_party/railmapgen_palette/README.md)单独保留。
 
 实卡卡包与详情沿用原预览的卡面、列表、统计和冻结交易组件，档案来源是 `SavedCard` 与 `ArchiveHistory` 投影。删除走现有确认流程，导出按当前卡或完整档案写入用户选择的 SAF 位置。消费统计按整数最小单位汇总明确的同币种扣款，同一份历史在详情内复用扣款投影。CU 复用冻结金额与镜像过滤，未知时间、币种和 Suica 余额差保留原义。行程按日期分组，同一组内的票据随滚动构建。业务设置使用 `SettingsController`。自定义卡面和裁切参数保存在应用私有目录，已持久化的卡面缓存最多保留 64 项、合计 16 MiB。手动排序在本次会话生效。
 
@@ -49,7 +49,7 @@ Gallery 运行时样式由 GalleryPalette／GalleryTokens、GalleryTypography �
 
 可见底栏目的地由 `GalleryController.visibleMainPages` 明确列出首页、行程、专家、卡包四项，不依赖枚举数量计算。足迹前端、主页面分类和冻结场景保留供内部预览，用户场景列表通过 `visibleScenes` 隐藏足迹，不提供设置开关。下沉选中指示器固定使用当前主题色，仅对 alpha 动画，避免透明黑颜色插值造成灰黑中间帧。
 
-`assets/gallery/fixtures.json` 保存 Demo 2.4.0 的 52 个场景、合成卡片／二维码、固定演示时钟及 2026-10-30 知识库快照。专用快照与发布参考数据库分离，由 `dev/gallery/extract_demo.cjs` 离线提取，保留来源哈希，不修改 SQLite 资产或 manifest。相册使用内置样例，导出显示预览；模拟操作和样例设置只存在于内存；“预测性返回手势”是独立的持久化界面偏好，不随恢复样例重置。将来由正式装配层提供展示模型与动作适配器接入业务。
+`assets/gallery/fixtures.json` 保存内部样例场景、合成卡片、二维码和固定演示时钟。`dev/gallery/extract_demo.cjs` 提取时会丢弃设计稿中的交通知识库快照。样例不含地区、线路或站点目录。正式界面使用本机已启用的资料，界面回归测试用临时生成的示例数据。
 
 Gallery 预测性返回使用 Flutter 公开的手势生命周期与自定义 PageRoute／PopupRoute：子页面水平跟手，抽屉向下跟手，取消恢复当前路由，提交从当前进度完成并仅返回一次。手势取消不取消二维码获取，真正返回时才取消；获取在手势中完成或场景重置时使旧手势失效。系统减少动画、关闭选项或不支持时保留普通返回，根主页面退出仍由系统处理。
 
@@ -214,7 +214,7 @@ TU 1E 金额与记录余额默认按大端解析。v12 起，`TUnionProcessParse
 
 `reference_data/domain/tu_cycle_station_resolver.dart` 统一当前展示、交易分析与新快照捕获的 TU 轨道查询。原始最长前缀结果若只有线路而无站名，仅可使用既有严格片段匹配补全同一原始来源和前缀内的站点；输入还须逐字符符合原线路字节与原站点字节各自后补 `00` 的格式，不丢弃未知站码或非零低字节，不转换原码进制。完整匹配、歧义和查询错误保持优先，未知站点不填默认值。SQLite 和 manifest 不因此改写，补全结果保留线路前缀与站点原始键的证据。历史档案仍按捕获值展示。
 
-北京 TU `appTypeCode=00` 另有只用于地点查询的来源例外：城市必须为 `1000`，合法 16 位 HEX 终端须以 `0000` 开头，且 TripReader `m750d` 的原终端前缀分类明确为轨道。仅查询原始 `city + pos` 来源键，不启用片段兜底；例如终端分类键 `1000300` 与地点键 `1000040041` 使真实 `040041002C0000` 记录显示“4号线 / 角门西”。分类码、资金类型和原始记录不变，关联交易不因该地点赋予轨道 `stationType`，独立事件仍是 `other/unknown`，不将 `type06` 解释为退资。解析口径 v10 捕获新地点；归档普通卡和行程适配均消费 `capturedDisplay`，旧档案不重新查询参考库。
+北京 TU `appTypeCode=00` 另有只用于地点查询的来源例外：城市必须为 `1000`，合法 16 位 HEX 终端须以 `0000` 开头，且 TripReader `m750d` 的原终端前缀分类明确为轨道。仅查询原始 `city + pos` 来源键，不启用片段兜底。分类码、资金类型和原始记录不变，关联交易不因该地点赋予轨道 `stationType`，独立事件仍是 `other/unknown`，不将 `type06` 解释为退资。解析口径 v10 捕获新地点；归档普通卡和行程适配均消费 `capturedDisplay`，旧档案不重新查询参考库。
 
 独立 1A 按两侧各自的城市、线路、站点和时间保存 `capturedDisplay`；独立 1E 保存本条记录的显示结果。归档消费捕获值，不用当前参考库重算。交易的 `resolvedBusLineLabel` 只来自公交解码／匹配结果，随 `capturedDisplay.line` 保存；票卡只为这种已解码数字线路添加“路”，原始线路码及前导零保持原样。历史身份比较忽略新增的 `capturedDisplay` 显示元数据，原字段与全部来源批次仍完整保留；其他未知原字段继续参与精确比较。
 
@@ -315,7 +315,7 @@ flowchart TD
 
 ## 采集和取消
 
-Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。协议确认、偏好和现场恢复就绪后，首页自动等卡。正式版不提供非首页持续等卡；旧 `read_anytime_enabled` 仅作为兼容数据保留，不参与运行。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。普通模式的首页按钮只提前显示等卡引导。
+Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。首页点按读取入口后进入等卡状态，离开首页或取消时退出。正式版已停用非首页持续等卡，旧偏好不参与运行。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。完成后下一次读取需再次点按。[前台监听条件](../lib/gallery/gallery_foreground_read.dart) · [应用选择与 APDU](APDU.md)
 
 Android 通过独立的 `transit_card_analyzer/nfc_status` 事件通道发布 NFC 适配器状态。`AppDependencies` 持有订阅，两套首页共享同一状态。关闭 NFC 会取消正在等待或读取的会话；重新开启后发起的新读取仍等待旧会话释放。
 
@@ -351,9 +351,9 @@ CU 从同一会话收集到零金额与正金额的消费时，可核对 19 文�
 
 逐应用证据通过 `ApplicationEvidence.toJson`／`tryParse` 序列化，读取快照保存 `applicationEvidence` 扩展。只有专家页展示各应用的探测状态和记录原码入口，以及 FeliCa 逐系统详情。恢复现场遵循同一规则。卡片信息继续展示主卡资料，文本导出与诊断 `card_info` 事件保留逐应用清单。旧档案没有该扩展时沿用原展示。档案详情按批次展示解码状态与记录来源，恢复页使用快照中的结构化字段。逐帧 JSON 由诊断日志导出，原始快照随完整备份保存。
 
-物理连接关闭并成功解析后，`ArchiveController.autoSave` 在同一事务中通过 `CardRepository.matchRead` 查找同指纹档案或可唯一归属的行旅录导入档案，并按策略处理。首页直接贴卡和点按读取共用 `AppDependencies._scanOnce` 中的保存判断。`auto_save_enabled` 为 `true` 时按默认卡名新建档案。其他情况使用 `existingOnly`，新卡留待首页点按保存。
+物理连接关闭并成功解析后，`ArchiveController.autoSave` 在同一事务中通过 `CardRepository.matchRead` 查找同指纹档案或可唯一归属的行旅录导入档案，并按策略处理。首页读取由 `AppDependencies._scanOnce` 判断保存方式。`auto_save_enabled` 为 `true` 时按默认卡名新建档案。其他情况使用 `existingOnly`，新卡留待首页点按保存。
 
-首页自动保存成功后在卡面显示「已自动保存」。非首页原位更新悬浮提示并继续等卡，上一张卡的卡面或行程刷新不打断下一次非首页等卡。新卡写入失败时保留待保存项，首页通过保存按钮重试，非首页通过命名弹窗重试。档案匹配出错时只提示失败，不判为新卡。非首页放弃新卡或读取失败时，恢复先前展示的解析结果、帧证据和待保存状态。确认操作绑定采集 ID，旧卡询问还会复核目标档案 ID。
+首页自动保存成功后在卡面显示「已自动保存」。新卡写入失败时保留待保存项，可以通过保存按钮重试。档案匹配出错时只提示失败，不判为新卡。确认操作绑定采集 ID，旧卡询问还会复核目标档案 ID。
 
 `archive_conflict_policy` 缺省采用 `overwrite`，按观察时间更新摘要并去重等价批次，保留自定义名称和不同批次的历史。`skip` 保留原档案，`ask` 通过右上角悬浮条确认，点击「更新」执行覆盖，关闭或超时执行跳过。导入卡的实卡指纹只在实际写入时关联。恢复现场仍须显式确认保存。
 
@@ -364,13 +364,13 @@ CU 从同一会话收集到零金额与正金额的消费时，可核对 19 文�
 
 行旅录导入经系统文档选择器读取 SQLite 备份。SQLite 输入以只读方式打开临时副本，按 `cards.card_id → card_app.app_id → raw_records / transactions_archive` 归档。卡号、钱包余额和读取时间保留在原应用行，`read_at=0` 表示无读取时间，`resolved_date` 仅提供归档日期。选择弹窗为当前备份建立来源归属与目标名称索引，来源与目标列表各自按视口构建。未更改选择时沿用首次匹配结果。确认时批量复核所选档案，原资料保存在档案文档中，经同一事务提交。地点匹配复用当前 TU/CU 参考数据，保留匹配依据、原值及参考包版本。卡包可重新解析行旅录档案。导入和重解析沿应用行及其公共信息、管理信息和余额响应重建卡片资料，再用 TA 卡种目录与发卡机构数据识别。应用资料的派生结果随档案文档保存，保留行旅录原值和既有本机读卡摘要。
 
-发布包在构建时完成来源合并，运行时校验 manifest、大小、SHA256、元数据和必需列，并按内容哈希文件名安装、以只读模式打开。TU / CU 分别加载，任一失败不会阻断另一包。TU 与 CU 的城市命名空间独立，CU 受约束规则必须有对应上下文。歧义、未知、不可用分别表达。
+应用仓库、Gradle 和 CNB 构建都不需要 TU、CU、视觉或 TU 公交资料及其发布清单。应用在下载后校验元数据与必需列，再以只读模式打开资料。TU 与 CU 的城市命名空间独立，受约束的查询必须有对应上下文。歧义、未知和不可用分别表达。Suica 独立使用随包提供的站名库和清单。
 
 启动或手动检查时，应用从固定 HTTPS 源匿名 GET `/reference/v1/{stream}/manifest.json`，依次检查 TU、CU、视觉库、TU 公交库（`bus-tu`，清单 `kind` 为 `trafarch.bus-tu`），无选装，不发送设备身份、Bearer 或下载授权。四库共用同一更新客户端与校验流程：先用内置固定公钥验证 Ed25519 签名、校验清单并拒绝回滚；只有新版或当前版本的原包需要修复时才 GET `/reference/v1/{stream}/blobs/{sha256}.sqlite.gz`。启用前限制压缩包及解压后的 SQLite 大小并校验各自 SHA-256；每库独立切换，不等待其他库。
 
 TU 公交库不打包进 APK，不写入既有 TU/CU 库；只读检查独立 SQLite schema 和完整性后，将内容与发布身份保存在应用支持目录 `bus-tu-packs-v1`，以原子替换激活记录切换。缓存包缺失或损坏时保留已接受的发布身份，允许同序号、同摘要修复，不能降级。已有校验通过的私有目录资料可离线使用；缺库时只降级对应参考匹配或视觉展示，不影响原始读卡和档案。
 
-公交补查在本次读卡结束后进行，只处理原始字段完整、载体明确、原有匹配和线路规则都未给出结果的 TU `0x1E` 公交或 BRT 记录。已有匹配、歧义或原库不可用时不补查。整次读取只借用一个公交库只读连接，与独立查询入口共用规则；不反查或改写历史档案，不把运营方、占位项或规则推导的站序当作站名证据。确有补查结果时，新采集的既有 `referencePackages.BUS_TU` 元数据记录该连接所用包的内容版本（SHA-256）与发布序号。
+公交补查仅处理本次读取中原始字段完整、载体明确的 TU `0x1E` 公交或 BRT 记录。优先使用 TU 库和线路解析规则。明确未命中时可用 TU 公交库补查。上海线路别名先查 TU，缺少时可查公交库。深圳历史线路名按终端、载体、交易时间和当前线路号核对。这两种名称补充均保留已有站点与运营方证据。主库缺失、查询异常或歧义时不补查。一次读取共用一个只读连接，采集时记录实际用到的 `referencePackages.BUS_TU` 发布序号和 SHA-256。查看档案时不重新匹配。
 
 档案有自己的数据库与生命周期。采集时上下文、余额观察、原始帧、解析版本、参考包版本和逐记录来源一起存入快照；展示层的记录抑制不决定归档。`ArchiveHistory` 同时服务详情与导出，不读取当前贴卡对象来补旧档案。时间 / 币种未知显式保留，详见 `MIGRATION.md`。
 
@@ -386,9 +386,9 @@ CU 在 v3 快照扩展 `cuProjection` 中保存独立记录与捕获时的匹配
 
 显式传空 `--dart-define=UPDATE_MANIFEST_URL=` 禁用检查。显式自定义 CDN 继续使用旧 v1 字段 `format_version`、`app.build`、`app.version`、`app.notes`、`app.download_url` 和外部浏览器。旧下载器与 TU/CU 参考库请求只接受无凭据、无片段、无重定向的 HTTPS。连接超时 10 秒，总下载超时 30 秒，清单上限 256 KiB，单库上限 128 MiB。可选的 `references` 以 TU / CU 为键，每项为 `{url, package}`，其中 package 来自离线发布的 reference_manifest.json。应用更新不触发参考库安装。
 
-显式调用 `references.installUpdate('TU' 或 'CU', manifest.references[protocol]!)` 才下载并安装单库，可注入 fetch。复用 ReferencePackage 完整校验，并检查 KnowledgeBase.load 的 loadIssues 后才激活。并发安装拒绝；成功包和每协议独立的 JSON 激活记录存入应用支持目录 trafarch_reference_updates，临时激活记录写完后 rename 替换。启动独立验证激活包，坏包回退内置；失败不切换当前 KnowledgeBase。旧 KnowledgeBase 保留至控制器 dispose，供 ScanPresentation 继续查询。
+旧版自定义清单可通过 `references.installUpdate` 显式安装单库。正式应用的交通资料由 [ReferenceUpdateCoordinator.production](../lib/features/reference_data/application/reference_update_coordinator.dart) 独立调度。TU 和 CU 通过 `activateVisualReference` 切换，视觉和公交资料分别由 `installDownloadedVisualPack` 和 `installDownloadedBusTu` 启用。候选参考包校验失败时保留当前 `KnowledgeBase`。旧实例保留至控制器释放，供已有结果继续查询。冷启动时某个已激活的站点包不可用，只影响该包的匹配，等后续检查修复。
 
-冷启动时，控制器成功恢复激活记录并完整载入知识库后，清理 `trafarch_reference` 和 `trafarch_suica_reference` 目录中按协议与 SHA256 命名的历史运行副本。当前包、内置回退包及正在安装或查询的副本均予保留。恢复或加载异常时推迟清理。下载原件、用户站点、旧迁移源和卡片档案各自在独立目录或文件中保存。
+冷启动时，控制器成功恢复激活记录并完整载入知识库后，清理 `trafarch_reference` 和 `trafarch_suica_reference` 目录中按协议与 SHA256 命名的历史运行副本。当前包及正在安装或查询的副本均予保留。恢复或加载异常时推迟清理。下载原件、用户站点、旧迁移源和卡片档案各自在独立目录或文件中保存。
 
 ## 所有权与失败
 

@@ -1,5 +1,4 @@
 // Lookup rules from Trip Reader 1.7.17-cn, L0.a0.r. The city numbers are TU codes.
-part 'shanghai_bus_names.dart';
 
 /// Resolves a bus route from the hexadecimal TU transaction line field.
 ///
@@ -20,9 +19,6 @@ String? decodeBusRoute({
   String? Function(int code, int language)? shanghaiRouteName,
 }) {
   if (txLine.length < 12 || language < 1 || language > 4) return null;
-  String? resolveShanghaiName(int code, int language) =>
-      shanghaiRouteName?.call(code, language) ??
-      _originalShanghaiBusName(code, language);
   try {
     switch (cityCode) {
       case -2:
@@ -115,7 +111,7 @@ String? decodeBusRoute({
       case 2690:
         return _route2690(txLine, language);
       case 2900:
-        return _route2900(txLine, language, date, resolveShanghaiName);
+        return _route2900(txLine, language, date, shanghaiRouteName);
       case 3010:
         return _route3010(txLine, language);
       case 3020:
@@ -2309,14 +2305,14 @@ String? _route2900(
   String txLine,
   int language,
   DateTime date,
-  String? Function(int, int) shanghaiRouteName,
+  String? Function(int, int)? shanghaiRouteName,
 ) {
   late final decimalFirstFour = _tryParseRouteInteger(
     txLine.substring(0, 4),
     10,
   );
   late final routeNumber = decimalFirstFour!;
-  late final mappedName = shanghaiRouteName(routeNumber, language);
+  late final mappedName = shanghaiRouteName?.call(routeNumber, language);
   late final routeName = mappedName!;
   if ((decimalFirstFour == null) || (routeNumber == 0)) {
     return null;

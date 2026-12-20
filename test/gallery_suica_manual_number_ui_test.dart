@@ -246,12 +246,9 @@ Future<AppDependencies> _mount(
 ) async {
   final nfc = _SuicaReader();
   final app = AppDependencies(
-    readAnytimeAvailable: true,
     database: database,
     bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore({
-      SettingsKeys.readAnytimeEnabled: 'true',
-    }),
+    settingsStore: MemorySettingsStore(),
     logger: AppLogger(store: MemoryLogStore()),
     channel: nfc,
     felicaChannel: nfc,
@@ -265,7 +262,6 @@ Future<AppDependencies> _mount(
     await app.init();
     return app;
   });
-  expect(app.readAnytimeEnabled, isTrue);
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
   await pumpUntilGalleryReady(
     tester,

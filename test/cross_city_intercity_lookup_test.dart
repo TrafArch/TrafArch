@@ -6,28 +6,51 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_station_re
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 
+import 'support/tu_scenario.dart';
+
 void main() {
   late Database database;
   late TuLookupService lookup;
 
   setUpAll(() {
-    database = sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: OpenMode.readOnly,
-    );
+    database = tuScenario((data) {
+      intercityExample(data);
+      data.add(
+        '3350',
+        '335000990002',
+        'M0.W.a',
+        '丙城际',
+        '丙站',
+        prefix: '33500099',
+      );
+      data.add(
+        '5810',
+        '581000700001',
+        'M0.a0.a',
+        '丁城际',
+        '丁站',
+        prefix: '58100070',
+      );
+      data.add(
+        '5810',
+        '581000710003',
+        'M0.a0.a',
+        '戊城际',
+        '戊站',
+        prefix: '58100071',
+      );
+    });
     lookup = TuLookupService(TuStationRepository(database));
   });
   tearDownAll(() => database.close());
 
-  // Literal source keys and names are independently checked against original
-  // TU city tables and the native intercity line-prefix document. The longer
-  // fixtures exercise complete four-byte keys, not the observed two-byte code.
+  // Both short and long source keys must retain their original namespace.
   for (final (city, field, key, line, station) in [
-    ('3370', '11351501000000', '33201135', '宁波城际', '宁波'),
-    ('3320', '01211A04000000', '33700121', '绍兴城际', '钱清'),
-    ('3310', '00990002000000', '335000990002', '杭海城际', '许村'),
-    ('5810', '00700001000000', '581000700001', '广清城际', '清城'),
-    ('5880', '00710003000000', '581000710003', '广州东环城际', '白云机场北'),
+    ('3370', '11351501000000', '33201135', '乙城际', '终点站'),
+    ('3320', '01211A04000000', '33700121', '甲城际', '起点站'),
+    ('3310', '00990002000000', '335000990002', '丙城际', '丙站'),
+    ('5810', '00700001000000', '581000700001', '丁城际', '丁站'),
+    ('5880', '00710003000000', '581000710003', '戊城际', '戊站'),
   ]) {
     test('intercity location uses the complete native key $city/$key', () {
       final match = lookup.resolveCycle(
@@ -67,7 +90,7 @@ void main() {
           field: field,
           appType: appType,
         );
-        expect(match.stationName, isNot('宁波'));
+        expect(match.stationName, isNot('终点站'));
         expect(match.stationName, isNot('蓝色硅谷'));
       },
     );
@@ -88,7 +111,7 @@ void main() {
         );
 
     test('two city mappings with identical labels remain ambiguous', () {
-      _addCollision(memory, station: '宁波');
+      _addCollision(memory, station: '终点站');
       final match = resolve();
       expect(match.confidence, StationMatchConfidence.ambiguous);
       expect(match.stationName, isNull);
@@ -182,15 +205,15 @@ void main() {
                 {r'$date_literal': '2020-01-01T00:00:00Z'},
                 '*',
                 '*',
-                '旧宁波',
+                '旧终点站',
               ],
             ],
           },
         ],
       );
-      expect(resolve(time: DateTime.utc(2019)).stationName, '旧宁波');
-      expect(resolve(time: DateTime.utc(2026)).stationName, '宁波');
-      expect(resolve().stationName, '宁波');
+      expect(resolve(time: DateTime.utc(2019)).stationName, '旧终点站');
+      expect(resolve(time: DateTime.utc(2026)).stationName, '终点站');
+      expect(resolve().stationName, '终点站');
     });
   });
 }
@@ -217,7 +240,7 @@ Database _sourceDatabase() {
     'CREATE TABLE record_provenance(table_name TEXT,station_id INTEGER,native_namespace TEXT,copy_role TEXT,record_kind TEXT,lookup_key_namespace TEXT)',
   );
   db.execute(
-    "INSERT INTO city3320 VALUES(1,'metro','宁波城际','宁波','M0.W.a','33201135','3320')",
+    "INSERT INTO city3320 VALUES(1,'metro','乙城际','终点站','M0.W.a','33201135','3320')",
   );
   db.execute(
     "INSERT INTO record_provenance VALUES('city3320',1,'TU','native','station_mapping','TU')",
@@ -228,7 +251,7 @@ Database _sourceDatabase() {
 
 void _document(
   Database db, {
-  String line = '宁波城际',
+  String line = '乙城际',
   String namespace = 'TU',
   List<Object> history = const [],
   List<Object> additional = const [],
@@ -257,7 +280,7 @@ void _addCollision(Database db, {required String station}) {
   db.execute('INSERT INTO city3370 VALUES(?,?,?,?,?,?,?)', [
     2,
     'metro',
-    '宁波城际',
+    '乙城际',
     station,
     'M0.W.a',
     '33701135',
@@ -272,7 +295,7 @@ void _addCollision(Database db, {required String station}) {
       {
         'source_field': 'M0.W.a',
         'source_key': '337011',
-        'raw_value': ['', '宁波城际', ''],
+        'raw_value': ['', '乙城际', ''],
       },
     ],
   );

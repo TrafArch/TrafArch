@@ -17,10 +17,12 @@ import 'package:transit_card_analyzer/features/trips/trip_presentation_context.d
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/tu_scenario.dart';
+
 // Complete 1E bodies at slots 1/2 in transit_card_log_20261104_174831.txt.
 // Both raw acceptance cities are 3370. Independently checked native TU rows:
-// Shaoxing M0.W.a 33700121 = ["", "绍兴城际", "钱清"], and
-// Ningbo M0.W.a 33201135 = ["", "宁波城际", "宁波"]. A card's acceptance
+// Shaoxing M0.W.a 33700121 = ["", "甲城际", "起点站"], and
+// Ningbo M0.W.a 33201135 = ["", "乙城际", "终点站"]. A card's acceptance
 // city must not hide a station in another city's table or rewrite raw cities.
 const _reportedHex = {
   1:
@@ -41,7 +43,7 @@ void main() {
     directory = Directory.systemTemp.createTempSync('trafarch-intercity-log-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(stationScenario(intercityExample));
     await reference.initialize();
     expect(reference.knowledge!.loadIssues, isEmpty);
   });
@@ -98,10 +100,10 @@ void _expectReportedJourney<T>(JourneyPresentation<T> journey) {
   expect(journey.mode, TripModeFilter.rail);
   expect(journey.state, JourneyState.completed);
   expect(journey.events, hasLength(2));
-  expect(journey.start?.station, '钱清');
-  expect(journey.start?.line, '绍兴城际');
-  expect(journey.end?.station, '宁波');
-  expect(journey.end?.line, '宁波城际');
+  expect(journey.start?.station, '起点站');
+  expect(journey.start?.line, '甲城际');
+  expect(journey.end?.station, '终点站');
+  expect(journey.end?.line, '乙城际');
   expect(_civilParts(journey.start?.time), [2026, 11, 4, 7, 49, 47]);
   expect(_civilParts(journey.end?.time), [2026, 11, 4, 9, 41, 23]);
   expect(journey.duration, const Duration(seconds: 6696));

@@ -8,7 +8,6 @@ class GalleryRailLineCatalog {
     Map<String, dynamic> palette, [
     this._darkAssets = const {},
     this._downloaded,
-    this.fixtureBundle,
   ]) : _cities = _jsonObject(palette['cities']),
        _cuToTu = _jsonObject(palette['cuToTu']),
        _rmgCities = _jsonObject(palette['rmgCities']) {
@@ -25,15 +24,6 @@ class GalleryRailLineCatalog {
   factory GalleryRailLineCatalog.empty() =>
       GalleryRailLineCatalog._(const {}, const {});
 
-  factory GalleryRailLineCatalog.fromJson(
-    Map<String, dynamic> local,
-    Map<String, dynamic> palette, {
-    Set<String> darkAssets = const {},
-    AssetBundle? fixtureBundle,
-  }) =>
-      GalleryRailLineCatalog._(local, palette, darkAssets, null, fixtureBundle);
-
-  static const _assetDirectory = 'assets/Line_Icon';
   static const _darkSuffix = '_black.svg';
   static final _svgExtension = RegExp(r'\.svg$');
   static final _numberedLine = RegExp(r'^([0-9]{1,3})\s*[号號]\s*[线線]$');
@@ -44,7 +34,6 @@ class GalleryRailLineCatalog {
   final Map<String, dynamic> _rmgCities;
   final Set<String> _darkAssets;
   final DownloadedVisualPack? _downloaded;
-  final AssetBundle? fixtureBundle;
   final _names = <String, String?>{};
 
   static Future<GalleryRailLineCatalog> load() async {
@@ -59,7 +48,7 @@ class GalleryRailLineCatalog {
   ) => GalleryRailLineCatalog._(
     downloaded.lineCities,
     downloaded.fallbackPalette,
-    downloaded.linePaths.map((path) => '$_assetDirectory/$path').toSet(),
+    downloaded.linePaths.toSet(),
     downloaded,
   );
 
@@ -83,7 +72,7 @@ class GalleryRailLineCatalog {
     return alias is String ? alias : text;
   }
 
-  ({String path, String? darkPath, double aspectRatio, bool downloaded})? icon(
+  ({String path, String? darkPath, double aspectRatio})? icon(
     String code,
     String line,
   ) {
@@ -97,20 +86,18 @@ class GalleryRailLineCatalog {
     }
     if (config case [final String file, final num width, final num height]
         when width > 0 && height > 0) {
-      final path = '$_assetDirectory/$assetCity/$file';
+      final path = '$assetCity/$file';
       final darkPath = path.replaceFirst(_svgExtension, _darkSuffix);
       return (
         path: path,
         darkPath: _darkAssets.contains(darkPath) ? darkPath : null,
         aspectRatio: width / height,
-        downloaded: _downloaded != null,
       );
     }
     return null;
   }
 
-  Uint8List? downloadedLineSvg(String path) =>
-      _downloaded?.lineSvg(path.substring(_assetDirectory.length + 1));
+  Uint8List? downloadedLineSvg(String path) => _downloaded?.lineSvg(path);
 
   Color? approvedColor(String code, String line) =>
       _color(_jsonObject(_local[code]), line);

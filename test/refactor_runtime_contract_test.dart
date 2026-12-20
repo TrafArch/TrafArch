@@ -17,6 +17,7 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/published_reference_fixture.dart';
+import 'support/online_reference_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -33,124 +34,29 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  test('actual published packages load independently with separate city namespaces', () async {
-    final kb = await KnowledgeBase.load(rootBundle);
-    try {
-      expect(kb.loadIssues, isEmpty);
-      expect(kb.packageHashes.keys, containsAll(['TU', 'CU']));
-      expect(kb.cities.lookup('1210')!.name, contains('石家庄'));
-      expect(kb.cuCities!.lookup('1210')!.name, contains('锦州'));
-      expect(kb.cuRepository!.busRouteCount, 13852);
-      expect(kb.tuStations!.stationCount, 8174);
-      expect(kb.cities.lookup('5210')!.name, '武汉');
-      expect(kb.cities.lookup('5840')!.name, '深圳');
-      final package = await ReferencePackage.open('CU', bundle: rootBundle);
+  test(
+    'CU tables can be read without a TU payload and are read-only',
+    () async {
+      final bundle = StationFixtureBundle();
+      bundle.files.remove('assets/data/TU-test.sqlite');
+      final cu = await ReferencePackage.open('CU', bundle: bundle);
       try {
-        final document = package.document('card_catalog') as Map;
-        final names = document['issuerNames'] as List;
-        expect(names, hasLength(36));
-        final overrides = document['nameOverrides'] as List;
-        expect(overrides, hasLength(1));
-        for (final row in [...names, ...overrides].cast<Map>()) {
-          expect(row['name_zh_cn'], isNotEmpty);
-          for (final removed in ['name_zh_tw', 'name_en', 'name_ja']) {
-            expect(row.containsKey(removed), isFalse);
-          }
-        }
-        for (final table in ['cu_card_names', 'cu_name_overrides']) {
-          final columns = package.db
-              .select('PRAGMA table_info($table)')
-              .map((row) => row['name'])
-              .toList();
-          expect(columns, contains('name_zh_cn'));
-          for (final removed in ['name_zh_tw', 'name_en', 'name_ja']) {
-            expect(columns, isNot(contains(removed)));
-          }
-        }
+        expect(cu.protocol, 'CU');
+        expect(cu.document('card_catalog'), isA<Map>());
         expect(
-          package.db
-              .select(
-                "SELECT value FROM cu_name_metadata WHERE key='language_order'",
-              )
-              .single['value'],
-          'zh-CN (source language index 1)',
-        );
-        for (final row in names.cast<Map>()) {
-          expect(
-            kb.cityUnionCards
-                .resolveCard(rawHex: '${row['issuer_code']}${'00' * 26}')
-                ?.cardName,
-            row['name_zh_cn'],
-            reason: '发行标识 ${row['issuer_code']} 必须经 KnowledgeBase.load 消费',
-          );
-        }
-        expect(
-          kb.cityUnionCards
-              .resolveCard(cityCode: '2000', rawHex: '86982000${'00' * 26}')!
-              .cardName,
-          '上海公共交通卡',
-        );
-        expect(
-          kb.cityUnionCards
-              .resolveCard(
-                cityCode: '2000',
-                rawHex: '86982000${'00' * 24}4F00',
-              )!
-              .cardName,
-          '上海都市旅游卡',
-        );
-        expect(
-          kb.cityUnionCards
-              .resolveCard(cityCode: '2000', rawHex: '12342000${'00' * 26}')!
-              .cardName,
-          isNull,
+          () => cu.db.execute('CREATE TABLE forbidden(id INTEGER)'),
+          throwsA(anything),
         );
       } finally {
-        package.close();
+        cu.close();
       }
-    } finally {
-      kb.close();
-    }
-    final cu = await ReferencePackage.open('CU', bundle: _CuOnlyAssets());
-    try {
-      expect(cu.protocol, 'CU');
-      expect(cu.document('card_catalog'), isA<Map>());
-      expect(
-        () => cu.db.execute('CREATE TABLE forbidden(id INTEGER)'),
-        throwsA(anything),
-      );
-    } finally {
-      cu.close();
-    }
-  });
-
-  test('published CU preserves encoded line and station identifiers', () async {
-    final package = await ReferencePackage.open('CU');
-    try {
-      final rows = package.db.select(
-        "SELECT line_code,station_code,source_key,source_field FROM station_lookup "
-        "WHERE line_code='0089' AND station_code='0007'",
-      );
-      expect(rows, isNotEmpty);
-      expect(
-        rows.every(
-          (r) => r['line_code'] == '0089' && r['station_code'] == '0007',
-        ),
-        isTrue,
-      );
-      expect(
-        rows.every((r) => r['source_key'] != null && r['source_field'] != null),
-        isTrue,
-      );
-    } finally {
-      package.close();
-    }
-  });
+    },
+  );
 
   test(
     'CU historical bus fallback requires every documented context condition',
     () async {
-      final kb = await KnowledgeBase.load(rootBundle);
+      final kb = await KnowledgeBase.load(StationFixtureBundle());
       try {
         final repository = kb.cuRepository!;
         final before = DateTime.fromMillisecondsSinceEpoch(1735675199999);
@@ -161,7 +67,7 @@ void main() {
           bool enabled = true,
         }) => repository
             .resolveTerminal(
-              'FFFFFFFF20000001',
+              'FFFFFFFF20ABCDEF',
               CuLookupContext(
                 regionCode: region,
                 decodedCarrierType: carrier,
@@ -171,7 +77,7 @@ void main() {
             )
             .status;
         final hit = repository.resolveTerminal(
-          'FFFFFFFF20000001',
+          'FFFFFFFF20ABCDEF',
           CuLookupContext(
             regionCode: '5180',
             decodedCarrierType: 1,
@@ -180,8 +86,8 @@ void main() {
           ),
         );
         expect(hit.status, ReferenceMatchStatus.matched);
-        expect(hit.value!.line, '963');
-        expect(hit.value!.sourceKey, '20000001');
+        expect(hit.value!.line, '测试快线');
+        expect(hit.value!.sourceKey, '20ABCDEF');
         expect(query(carrier: null, at: before), ReferenceMatchStatus.unknown);
         expect(query(carrier: 6, at: before), ReferenceMatchStatus.unknown);
         expect(query(carrier: 9, at: before), ReferenceMatchStatus.unknown);
@@ -205,18 +111,10 @@ void main() {
       cache.createSync();
       final stale = File('${cache.path}/tu-${'0' * 64}.sqlite');
       stale.writeAsStringSync('old package');
-      final package = await ReferencePackage.open('TU');
+      final source = StationFixtureBundle();
+      final package = await ReferencePackage.open('TU', bundle: source);
       try {
-        expect(
-          package.hash,
-          'bd89f513f11bc3038e7884f60cd39628aee5f844a06a02355167bca9b83ca5f2',
-        );
-        expect(
-          package.db
-              .select('SELECT COUNT(*) AS c FROM all_records')
-              .single['c'],
-          8174,
-        );
+        expect(package.hash, sha256.convert(source.tu).toString());
         expect(
           File('${cache.path}/tu-${package.hash}.sqlite').existsSync(),
           isTrue,
@@ -229,8 +127,10 @@ void main() {
   );
 
   test('corrupted asset digest is rejected before installation', () async {
+    final source = StationFixtureBundle();
+    source.tu[0] ^= 1;
     await expectLater(
-      ReferencePackage.open('TU', bundle: _TamperedAssets()),
+      ReferencePackage.open('TU', bundle: source),
       throwsFormatException,
     );
     expect(
@@ -513,27 +413,6 @@ class _Coordinator extends CardReadCoordinator {
   }) async {
     reads++;
     return const UnsupportedReadOutcome();
-  }
-}
-
-class _CuOnlyAssets extends CachingAssetBundle {
-  @override
-  Future<ByteData> load(String key) {
-    if (key.contains('_TU.sqlite')) throw StateError('CU attempted to load TU');
-    return rootBundle.load(key);
-  }
-}
-
-class _TamperedAssets extends CachingAssetBundle {
-  @override
-  Future<ByteData> load(String key) async {
-    final bytes = await rootBundle.load(key);
-    if (!key.endsWith('_TU.sqlite')) return bytes;
-    final corrupt = Uint8List.fromList(
-      bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
-    );
-    corrupt[0] ^= 1;
-    return ByteData.sublistView(corrupt);
   }
 }
 

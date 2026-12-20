@@ -78,17 +78,12 @@ void main() {
     });
 
     test(
-      'uses Shanghai static names, numeric fallback, and dated override',
+      'uses only supplied Shanghai names, numeric fallback and dated overrides',
       () {
-        const resortNames = [
-          '国际旅游度假区1',
-          '國際旅遊度假區1',
-          'International Tourism and Resorts Zone 1',
-          '国際観光リゾートエリア1',
-        ];
+        const names = ['测试线路', '測試線路', 'Example route', 'テスト路線'];
         String? localName(int code, int language) => switch (code) {
-          1151 => resortNames[language - 1],
-          3719 => '隧道九线',
+          1151 => names[language - 1],
+          3719 => '旧线路名',
           _ => null,
         };
         final cutoff = DateTime.fromMillisecondsSinceEpoch(
@@ -97,7 +92,7 @@ void main() {
         );
         final before = cutoff.subtract(const Duration(milliseconds: 1));
 
-        for (var language = 1; language <= resortNames.length; language++) {
+        for (var language = 1; language <= names.length; language++) {
           expect(
             decode(
               2900,
@@ -105,19 +100,20 @@ void main() {
               language: language,
               shanghaiName: localName,
             ),
-            resortNames[language - 1],
+            names[language - 1],
           );
         }
         expect(decode(2900, '014000000000', shanghaiName: localName), '140');
         expect(
           decode(2900, '371900000000', date: before, shanghaiName: localName),
-          '隧道九线',
+          '旧线路名',
         );
         expect(
           decode(2900, '371900000000', date: cutoff, shanghaiName: localName),
           '浦东73',
         );
-        expect(decode(2900, '371900000000', date: before), '隧道九线');
+        expect(decode(2900, '371900000000', date: before), isNull);
+        expect(decode(2900, '115100000000'), '1151');
       },
     );
 

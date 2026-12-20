@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -16,6 +15,7 @@ import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 import 'support/gallery_back_gesture.dart';
 import 'support/gallery_scroll.dart';
+import 'support/gallery_knowledge_fixture.dart';
 
 class _EmptyGalleryFaceStore implements GalleryFaceStore {
   @override
@@ -32,12 +32,7 @@ void main() {
   late GalleryController c;
   late GalleryPreferences preferences;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = GalleryController(GalleryData(galleryKnowledgeFixture()));
     preferences = GalleryPreferences(faceStore: _EmptyGalleryFaceStore());
   });
   tearDown(() {

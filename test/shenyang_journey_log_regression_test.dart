@@ -27,6 +27,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/tu_scenario.dart';
+
 // Exact successful 0x18 bodies and the six nonblank 1E bodies in
 // transit_card_log_20261103_202948.txt (Build 2103). Only SW bytes are omitted.
 // Public identity is synthetic. The 1A file is an explicit synthetic fixture
@@ -67,7 +69,12 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(
+      stationScenario((data) {
+        data.add('2210', '22100001009F', 'M0.i0.a', '1号线', '甲站');
+        data.add('2210', '2210000200D7', 'M0.i0.a', '2号线', '乙站');
+      }),
+    );
     await reference.initialize();
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
@@ -247,8 +254,8 @@ void _expectReportedJourneys<T>(Iterable<JourneyPresentation<T>> journeys) {
   final mixed = startingAt(DateTime(2026, 9, 30, 17, 19, 30));
   expect(mixed.state, JourneyState.completed);
   expect(mixed.mode, TripModeFilter.rail);
-  expect(mixed.start?.station, '东中街');
-  expect(mixed.end?.station, '沈阳北站');
+  expect(mixed.start?.station, '甲站');
+  expect(mixed.end?.station, '乙站');
   expect(_civil(mixed.end?.time), _civil(DateTime(2026, 9, 30, 17, 56, 17)));
   expect(mixed.duration, const Duration(minutes: 36, seconds: 47));
   expect(_compact(mixed.amountText), '-¥2.70');

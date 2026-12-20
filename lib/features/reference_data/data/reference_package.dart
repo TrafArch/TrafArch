@@ -58,9 +58,12 @@ class ReferencePackage {
 
   static const manifestAsset = 'assets/data/reference_manifest.json';
 
-  /// APKs without built-in station resources have no manifest. Online packages
-  /// provide the same format as an in-memory overlay of installed specs.
+  /// Only a verified update overlay provides station resources. Avoid asking
+  /// Flutter to load (and cache a failed future for) a non-existent APK asset.
   static Future<Map<String, dynamic>> readManifest(AssetBundle assets) async {
+    if (identical(assets, rootBundle)) {
+      return {'format_version': 1, 'packages': <String, dynamic>{}};
+    }
     final String contents;
     try {
       contents = await assets.loadString(manifestAsset);

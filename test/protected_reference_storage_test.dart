@@ -8,7 +8,7 @@ import 'package:transit_card_analyzer/features/reference_data/application/refere
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 
-import 'flutter_test_config.dart';
+import 'support/online_reference_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -19,9 +19,10 @@ void main() {
   late Uint8List tu;
   late Uint8List cu;
 
-  setUpAll(() async {
-    tu = await File('assets/data/TrafArch_Database_TU.sqlite').readAsBytes();
-    cu = await File('assets/data/TrafArch_Database_CU.sqlite').readAsBytes();
+  setUpAll(() {
+    final fixture = StationFixtureBundle();
+    tu = fixture.tu;
+    cu = fixture.cu;
   });
 
   setUp(() async {
@@ -52,60 +53,58 @@ void main() {
   );
 
   test('a fresh production-style bundle activates and restores each station stream without embedded assets', () async {
-    await withoutStationFixtures(() async {
-      final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
-      for (final name in [
-        'assets/data/reference_manifest.json',
-        'assets/data/TrafArch_Database_TU.sqlite',
-        'assets/data/TrafArch_Database_CU.sqlite',
-      ]) {
-        expect(assets.listAssets(), isNot(contains(name)));
-          await expectLater(() => rootBundle.load(name), throwsFlutterError);
-      }
-      final first = ReferenceDataController(rootBundle);
-      try {
-        await first.initialize();
-        expect(first.error, isNull);
-        expect(first.knowledge!.loadIssues, isEmpty);
-        expect(first.knowledge!.packagePaths, isEmpty);
-        expect(first.knowledge!.suicaStations, isNotNull);
-        expect(
-          first.resolveStationMatch('1000', '0001').confidence,
-          StationMatchConfidence.unavailable,
-        );
-        expect(await first.cachedStationReference('TU'), (
-          revision: 0,
-          sha256: null,
-          available: false,
-        ));
+    final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
+    for (final name in [
+      'assets/data/reference_manifest.json',
+      'assets/data/TrafArch_Database_TU.sqlite',
+      'assets/data/TrafArch_Database_CU.sqlite',
+    ]) {
+      expect(assets.listAssets(), isNot(contains(name)));
+      await expectLater(() => rootBundle.load(name), throwsFlutterError);
+    }
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await first.initialize();
+      expect(first.error, isNull);
+      expect(first.knowledge!.loadIssues, isEmpty);
+      expect(first.knowledge!.packagePaths, isEmpty);
+      expect(first.knowledge!.suicaStations, isNotNull);
+      expect(
+        first.resolveStationMatch('1000', '0001').confidence,
+        StationMatchConfidence.unavailable,
+      );
+      expect(await first.cachedStationReference('TU'), (
+        revision: 0,
+        sha256: null,
+        available: false,
+      ));
 
-        await install(first, 'CU', 3, cu);
-        expect(first.knowledge!.packagePaths.keys, ['CU']);
-        expect(await first.cachedStationReference('CU'), (
-          revision: 3,
-          sha256: digest(cu),
-          available: true,
-        ));
-        await expectLater(install(first, 'TU', 1, cu), throwsFormatException);
-        expect(first.knowledge!.packagePaths.keys, ['CU']);
-      } finally {
-        first.dispose();
-      }
+      await install(first, 'CU', 3, cu);
+      expect(first.knowledge!.packagePaths.keys, ['CU']);
+      expect(await first.cachedStationReference('CU'), (
+        revision: 3,
+        sha256: digest(cu),
+        available: true,
+      ));
+      await expectLater(install(first, 'TU', 1, cu), throwsFormatException);
+      expect(first.knowledge!.packagePaths.keys, ['CU']);
+    } finally {
+      first.dispose();
+    }
 
-      final restart = ReferenceDataController(rootBundle);
-      try {
-        await restart.initialize();
-        expect(restart.knowledge!.packagePaths.keys, ['CU']);
-        expect(restart.knowledge!.loadIssues, isEmpty);
-        await install(restart, 'TU', 1, tu);
-        expect(
-          restart.knowledge!.packagePaths.keys,
-          unorderedEquals(['TU', 'CU']),
-        );
-      } finally {
-        restart.dispose();
-      }
-    });
+    final restart = ReferenceDataController(rootBundle);
+    try {
+      await restart.initialize();
+      expect(restart.knowledge!.packagePaths.keys, ['CU']);
+      expect(restart.knowledge!.loadIssues, isEmpty);
+      await install(restart, 'TU', 1, tu);
+      expect(
+        restart.knowledge!.packagePaths.keys,
+        unorderedEquals(['TU', 'CU']),
+      );
+    } finally {
+      restart.dispose();
+    }
   });
 
   test(
@@ -114,7 +113,7 @@ void main() {
       final first = ReferenceDataController(rootBundle);
       addTearDown(first.dispose);
       final initial = await first.activeVisualReference('TU');
-      expect(initial, (revision: 0, sha256: digest(tu)));
+      expect(initial, (revision: 0, sha256: null));
       final original = first.knowledge;
       final candidateFile = await File('${support.path}/fixture.sqlite')
           .writeAsBytes(tu);
@@ -129,13 +128,13 @@ void main() {
       }
       final candidate = await candidateFile.readAsBytes();
       final updatedHash = digest(candidate);
-      expect(updatedHash, isNot(initial.sha256));
+      expect(updatedHash, isNot(digest(tu)));
       await install(first, 'TU', 7, candidate);
       expect(first.knowledge, isNot(same(original)));
       expect(first.knowledge!.packageHashes['TU'], updatedHash);
       expect(await first.activeVisualReference('CU'), (
         revision: 0,
-        sha256: digest(cu),
+        sha256: null,
       ));
       await install(first, 'CU', 3, cu);
       expect(await installed('TU.json').exists(), isTrue);

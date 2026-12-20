@@ -17,6 +17,8 @@ import 'package:transit_card_analyzer/features/trips/trip_presentation_context.d
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/tu_scenario.dart';
+
 // Exact 1E slots 15/16 from transit_card_log_20261027_230916.txt, without
 // public identity files or status words. Each endpoint retains its own city.
 const _reportedHex = {
@@ -38,7 +40,7 @@ void main() {
     directory = Directory.systemTemp.createTempSync('trafarch-cross-city-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(stationScenario(transferExample));
     await reference.initialize();
     expect(reference.knowledge!.loadIssues, isEmpty);
   });
@@ -89,9 +91,9 @@ void main() {
       expect(journeys, hasLength(1));
       final journey = journeys.single;
       expect(journey.state, JourneyState.completed);
-      expect(journey.start?.station, '景芳');
+      expect(journey.start?.station, '甲站');
       expect(journey.start?.line, '4号线');
-      expect(journey.end?.station, '中国轻纺城');
+      expect(journey.end?.station, '丙站');
       expect(journey.end?.line, '1号线');
       expect(journey.isCrossCity, isTrue);
       expect(journey.duration, isNull);
@@ -347,9 +349,9 @@ void _expectReportedJourney<T>(JourneyPresentation<T> journey) {
   expect(journey.isCrossCity, isTrue);
   expect(journey.cityLabel, isNull);
   expect(journey.mode, TripModeFilter.rail);
-  expect(journey.start?.station, '中国轻纺城');
+  expect(journey.start?.station, '丙站');
   expect(journey.start?.line, '1号线');
-  expect(journey.end?.station, '善贤');
+  expect(journey.end?.station, '乙站');
   expect(journey.end?.line, '3号线');
   expect(journey.duration, const Duration(hours: 1, minutes: 31, seconds: 23));
   expect(journey.events.map((event) => event.cityCode).toSet(), {

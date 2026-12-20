@@ -11,16 +11,30 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/tu_scenario.dart';
+
 void main() {
   late Database db;
   late TuStationRepository repository;
   late KnowledgeBase knowledge;
 
   setUpAll(() {
-    db = sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: OpenMode.readOnly,
-    );
+    db = tuScenario((data) {
+      data.add('6510', '65101021', 'M0.e0.a', '10号线', '甲站');
+      data.add('3910', '39100111', 'M0.W.a', '1号线', '乙站');
+      data.add('4520', '45201121', 'M0.a0.a', '甲线', '丙站');
+      data.add('4520', '45201121', 'M0.a0.a', '乙线', '丙站');
+      data.add('1610', '413180000003', 'M0.n0.a', '2', '丁站', kind: 'bus');
+      data.add(
+        '5840',
+        '518024',
+        'M0.y.b',
+        '运营商',
+        '',
+        owner: '5180',
+        kind: 'bus',
+      );
+    });
     repository = TuStationRepository(db);
     knowledge = KnowledgeBase(
       cities: CityTable.fromInfos(const [
@@ -43,30 +57,6 @@ void main() {
 
   tearDownAll(() => db.close());
 
-  test('Shenzhen compatibility POS resolves without rewriting its key', () {
-    final trip = _analyze(
-      knowledge,
-      cityCode: '5840',
-      terminalId: '0000000262016000',
-      field: '00000000000000',
-    );
-    expect(trip.lineLabel, '4号线');
-    expect(trip.stationLabel, '深圳北站');
-    expect(trip.stationConfidence, StationMatchConfidence.exact);
-    final match = knowledge.tuLookup!.resolveShenzhenTerminal(
-      city: '5840',
-      terminal: '0000000262016000',
-    );
-    expect(match.entry!.sourceKey, '518062016');
-    expect(match.entry!.sourceField, 'M0.y.b');
-    final provenance = db.select(
-      "SELECT copy_role FROM all_records WHERE region_code='5840' "
-      "AND source_key='518062016'",
-    );
-    expect(provenance, hasLength(1));
-    expect(provenance.single['copy_role'], isNot('native'));
-  });
-
   test('Shenzhen operator prefixes preserve dated bus route decoding', () {
     final hit = resolveTunionBusLocation(
       stations: knowledge.stationCodes,
@@ -78,11 +68,12 @@ void main() {
         transactionTime: DateTime.fromMillisecondsSinceEpoch(1735675199999),
       ),
     );
-    expect(hit.lineLabel, 'M292');
+    expect(hit.pendingRoute?.key, '0000000224000002');
+    expect(hit.lineLabel, '2');
     expect(hit.match.entry!.sourceKey, '518024');
   });
 
-  test('packaged Chengdu terminal layout is used by the trip engine', () {
+  test('Chengdu terminal layout is used by the trip engine', () {
     final trip = _analyze(
       knowledge,
       cityCode: '6510',
@@ -90,11 +81,11 @@ void main() {
       field: '00001021000000',
     );
     expect(trip.lineLabel, '10号线');
-    expect(trip.stationLabel, '太平园');
+    expect(trip.stationLabel, '甲站');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   });
 
-  test('packaged Fuzhou process layout is used by the trip engine', () {
+  test('Fuzhou process layout is used by the trip engine', () {
     final trip = _analyze(
       knowledge,
       cityCode: '3910',
@@ -102,10 +93,10 @@ void main() {
       field: '00010011000000',
     );
     expect(trip.lineLabel, '1号线');
-    expect(trip.stationLabel, '象峰');
+    expect(trip.stationLabel, '乙站');
   });
 
-  test('packaged Qingdao conflicting line labels stay ambiguous in the trip engine', () {
+  test('Qingdao conflicting line labels stay ambiguous in the trip engine', () {
     final trip = _analyze(
       knowledge,
       cityCode: '4520',
@@ -114,11 +105,11 @@ void main() {
     );
     expect(trip.stationConfidence, StationMatchConfidence.ambiguous);
     expect(trip.lineLabel, isNull);
-    expect(trip.stationLabel, isNot('苗岭路'));
+    expect(trip.stationLabel, isNot('丙站'));
     expect(trip.matchedProcessTrip!.terminalId, '4520000011210000');
   });
 
-  test('packaged Hefei process terminal hits M0.S.a exactly', () {
+  test('Hefei process terminal hits M0.S.a exactly', () {
     final trip = _analyze(
       knowledge,
       cityCode: '3610',
@@ -129,7 +120,7 @@ void main() {
     expect(trip.stationConfidence, StationMatchConfidence.exact);
   }, skip: '收到针对合肥铜陵新村站名的 bug 反馈并要求修复时恢复');
 
-  test('packaged Taiyuan basic terminal resolves the rail station', () {
+  test('Taiyuan basic terminal resolves the rail station', () {
     final time = DateTime(2026, 10, 20, 12);
     final trip = AnalysisEngine(knowledge)
         .analyze(
@@ -152,34 +143,8 @@ void main() {
         .trips
         .single;
     expect(trip.lineLabel, '2号线');
-    expect(trip.stationLabel, '龙兴街');
+    expect(trip.stationLabel, '丁站');
     expect(trip.stationConfidence, StationMatchConfidence.exact);
-  });
-
-  test('packaged Hangzhou terminal alias resolves through M0.s.a', () {
-    final time = DateTime(2026, 10, 20, 12);
-    final trip = AnalysisEngine(knowledge)
-        .analyze(
-          ParsedCard(
-            parserName: 'tu runtime wiring',
-            selectedAidHex: 'A000000632010105',
-            info: const TUnionCardInfo(cityCode: '3310'),
-            transactions: [
-              TUnionTransaction(
-                sequence: 1,
-                overdraftLimitFen: 0,
-                amountFen: 100,
-                rawType: 9,
-                terminalId: '413101784816',
-                time: time,
-              ),
-            ],
-          ),
-        )
-        .trips
-        .single;
-    expect(trip.lineLabel, '4号线');
-    expect(trip.stationLabel, '市民中心');
   });
 }
 

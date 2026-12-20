@@ -15,8 +15,16 @@ class DemoDate extends Date { static now() { return Date.parse('2026-10-27T09:41
 const context = vm.createContext({Date:DemoDate,URLSearchParams,location:{search:'?read=1'},matchMedia:()=>({matches:false,addEventListener(){}}),document:{querySelectorAll:()=>[el]},setTimeout:()=>0,clearTimeout(){},Blob,URL,console});
 vm.runInContext(script, context);
 const run = code => vm.runInContext(code, context);
-const data = JSON.parse(run('JSON.stringify({cards:CARDS,trips:DATA.trips,ledgers:CARD_LEDGER,raw:CARD_RAW,rawFields:RAW_FIELDS,footprints:FOOTPRINTS,palettes:PALETTES,sources:SOURCES,modes:MODES,expertTabs:TABS,knowledge:KNOWLEDGE,qrValid:qrFixture(false),qrExpired:qrFixture(true)})'));
+const data = JSON.parse(run('JSON.stringify({cards:CARDS,trips:DATA.trips,ledgers:CARD_LEDGER,raw:CARD_RAW,rawFields:RAW_FIELDS,footprints:FOOTPRINTS,palettes:PALETTES,sources:SOURCES,modes:MODES,expertTabs:TABS,qrValid:qrFixture(false),qrExpired:qrFixture(true)})'));
 run(`globalThis.sections=[]; expertSection=(title,rows,open=true,extra='')=>{sections.push({title,rows,open,extra});return '';};`);
+// The source mockup can embed complete production reference snapshots.
+const emptySystem = name => ({
+  name, formatVersion: 1, version: '不可用', source: '本地参考数据',
+  sha256: '', regions: [], entries: 0,
+});
+data.knowledge = {captured: '', systems: {
+  tu: emptySystem('交通联合'), cu: emptySystem('城市一卡通'),
+}};
 data.expert = {};
 for (const kind of ['card','bank','felica']) {
   run(`sections=[];expertInformation({expertKind:'${kind}'});`);
@@ -27,7 +35,7 @@ data.expert.transit = JSON.parse(run('JSON.stringify(sections)'));
 const definitionsSource = fs.readFileSync(path.join(sourceRoot,'figma-import/source/capture.cjs'),'utf8');
 const definitions = definitionsSource.slice(definitionsSource.indexOf('const definitions='), definitionsSource.indexOf('const assets='));
 data.scenes = vm.runInNewContext(definitions+'\ndefinitions');
-data.provenance = {designVersion:'2.4.0',source:'2.4.0-single-Trafarch.html',sha256:crypto.createHash('sha256').update(source).digest('hex'),clock:'2026-10-27T09:41:00+08:00',knowledgeCaptured:data.knowledge.captured};
+data.provenance = {designVersion:'2.4.0',source:'2.4.0-single-Trafarch.html',sha256:crypto.createHash('sha256').update(source).digest('hex'),clock:'2026-10-27T09:41:00+08:00'};
 const output=path.join(root,'assets/gallery');
 fs.mkdirSync(output,{recursive:true});
 fs.writeFileSync(path.join(output,'fixtures.json'),JSON.stringify(data,null,2)+'\n');
@@ -35,4 +43,4 @@ fs.copyFileSync(path.join(sourceRoot,'design-demos/assets/tunion-logo.svg'),path
 // The schematic is an existing design asset, not a geographic basemap.
 const schematic=source.match(/<svg class="city-map"[\s\S]*?<\/svg>/)[0];
 fs.writeFileSync(path.join(output,'footprints-map.svg'),schematic.replace('class="city-map"','xmlns="http://www.w3.org/2000/svg"').replace(/var\(--[^)]+\)/g,'#61738A').replace('<path class="water"','<path fill="#263B50"').replace('<path class="block"','<path fill="#1B2634"').replace('<path class="minor"','<path fill="none" stroke="#334255" stroke-width="1"').replace('<path class="major"','<path fill="none" stroke="#50677D" stroke-width="2"').replace('<text ','<text fill="#93A0B4" font-size="12" '));
-console.log(JSON.stringify({scenes:data.scenes.length,cards:data.cards.length,qrBytes:data.qrValid.raw.length,knowledge:data.knowledge.captured,output}));
+console.log(JSON.stringify({scenes:data.scenes.length,cards:data.cards.length,qrBytes:data.qrValid.raw.length,output}));
