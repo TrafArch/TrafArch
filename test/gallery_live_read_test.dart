@@ -2133,6 +2133,53 @@ void main() {
     });
   }
 
+  Future<AppDependencies> recoverWallet(
+    WidgetTester tester,
+    _Reader reader,
+    String expected,
+  ) async {
+    _size(tester);
+    final memory = _RecoveryMemory();
+    Future<AppDependencies> launch(_Reader? channel) async {
+      final app = _Fixture(
+        reader.kind,
+        reader: channel,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      return app;
+    }
+
+    final original = await launch(reader);
+    await _read(tester, '开始读取');
+    expect(find.text(expected), findsOneWidget);
+    expect(
+      await tester.runAsync(() => original.handleMemoryPressure(true)),
+      isTrue,
+    );
+    await _unmount(tester);
+    final restored = await launch(null);
+    expect(restored.recoveredCapture, isNotNull);
+    expect(find.text(expected), findsOneWidget);
+    return restored;
+  }
+
+  testWidgets('上海交通卡恢复后按当次透支选项显示余额，切换时不累计扣除', (tester) async {
+    final app = await recoverWallet(tester, _ShanghaiWalletReader(), '74.00');
+    final capture = app.recoveredCapture!;
+    expect(capture.pending?.balanceFen, 8200);
+    for (final include in [true, false]) {
+      await app.setIncludeShanghaiOverdraft(include);
+      await tester.pumpAndSettle();
+      expect(find.text(include ? '82.00' : '74.00'), findsOneWidget);
+      expect(capture.pending?.balanceFen, 8200);
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('行程来源和方式筛选随真实读取现场恢复', (tester) async {
     _size(tester);
     final memory = _RecoveryMemory();

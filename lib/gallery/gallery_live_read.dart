@@ -1435,6 +1435,24 @@ class _GalleryLiveRead extends ChangeNotifier
     final identity = capture.pending?.identity;
     final capturedType =
         identity?.cardType ?? tuReaderText(summary['cardType']);
+    // Apply the current display option to the captured TU wallet, never to
+    // the CU companion, a separate observation or a previously adjusted text.
+    final context = capturedHistory?.latestCapture?.snapshot?.context;
+    final display = ShanghaiBalanceDisplay.forCard(
+      includeShanghaiOverdraft: app.includeShanghaiOverdraft,
+      parserId: context?.systemId,
+      applicationId: context?.applicationId,
+      cardType: context?.displayCardType ?? capturedType,
+      currencyCode: currency,
+    );
+    final adjustedBalance =
+        display.offsetFen != 0 &&
+            context != null &&
+            context.currencyCode == 'CNY' &&
+            context.minorUnitDigits == 2 &&
+            !context.extensions.containsKey('balanceInterpretation')
+        ? display.formatBalance(balanceFen)
+        : null;
     final card = _liveCard(
       id: sameSavedRead
           ? saved.card.id
@@ -1453,6 +1471,7 @@ class _GalleryLiveRead extends ChangeNotifier
       cardNumber: cardNumber,
       applicationNumbers: _observedApplicationNumbers(evidence),
       balance:
+          adjustedBalance ??
           rawBalance ??
           (balanceFen == null
               ? '余额未知'

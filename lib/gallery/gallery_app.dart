@@ -68,6 +68,7 @@ import '../features/scan/application/scan_controller.dart';
 import '../features/settings/presentation/diagnostic_export_dialog.dart';
 import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
+import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
 import '../features/trips/journey_transport_icon.dart';
 import '../features/trips/cu_trip_presenter.dart';
