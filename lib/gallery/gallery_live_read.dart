@@ -775,7 +775,7 @@ class _GalleryLiveRead extends ChangeNotifier
       ScanPhase.waiting => _ReadPromptStage.waiting,
       ScanPhase.reading => _ReadPromptStage.reading,
       ScanPhase.processing => _ReadPromptStage.processing,
-      _ when _hasCompletedCurrentRead => _ReadPromptStage.processing,
+      _ when _hasCompletedCurrentRead => _ReadPromptStage.waiting,
       _ => promptStage,
     };
     final live = _buildCurrent();

@@ -73,7 +73,10 @@ extension _GalleryPages on _GalleryViewState {
               ? _GalleryReadPrompt(
                   reading: reading,
                   ready:
-                      continuous && !failed && !reading && nfcMessage == null,
+                      !failed &&
+                      !reading &&
+                      nfcMessage == null &&
+                      (continuous || live?.promptStage == _ReadPromptStage.waiting),
                   failed: failed && nfcMessage == null,
                   compact: _compactHeight,
                   nfcMessage: nfcMessage,

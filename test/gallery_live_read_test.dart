@@ -6687,8 +6687,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
     expect(successes, isEmpty);
     expect(controller.readState, GalleryReadState.reading);
-    expect(find.text('正在整理读卡结果'), findsOneWidget);
-    expect(find.text('已读完卡片，可以移开'), findsOneWidget);
+    expect(find.text('把交通卡贴近手机背面'), findsOneWidget);
+    expect(find.text('正在等待 NFC 卡片'), findsOneWidget);
     expect(find.textContaining('读取完成'), findsNothing);
     if (boundary != null) {
       await captureGalleryFrame(
