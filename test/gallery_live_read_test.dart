@@ -6021,6 +6021,8 @@ void main() {
     expect(debugPreparedWalletDetails(controller), 0);
     response.complete(null);
     await _settleIo(tester);
+    await tester.pump(const Duration(seconds: 2));
+    expect(reader.discoveries, 1);
     await pumpUntilGalleryReady(
       tester,
       () => debugPreparedWalletDetails(controller) == 2,
