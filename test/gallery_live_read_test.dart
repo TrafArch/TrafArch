@@ -595,7 +595,7 @@ void main() {
 
     testWidgets('等卡时切到后台关闭失败，回到首页能重试并完成逐应用读取', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      final reader = _RetryForegroundReader();
+      final reader = _ForegroundReader();
       final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
       final controller = _liveAdapter(tester).controller;
       await tester.tap(find.text('开始读取'));
@@ -628,6 +628,48 @@ void main() {
       await tester.pumpAndSettle();
       expect(fixture.app.pendingCardSave, isNotNull);
       expect(reader.armed, isFalse);
+      await _unmount(tester);
+    });
+
+    testWidgets('等卡关闭失败后重试，未贴新卡就切页仍能保存上一张卡', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      final controller = _liveAdapter(tester).controller;
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '首次等卡');
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.readState == GalleryReadState.success,
+        '首次读卡成功',
+      );
+      await tester.pumpAndSettle();
+      final pending = fixture.app.pendingCardSave!;
+      final frames = fixture.app.scan.frames;
+      expect(frames, isNotEmpty);
+      await tester.tap(find.text('再次读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '再次等卡');
+      final interrupted = reader.current;
+      reader.closeFails = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pumpUntilGalleryReady(
+        tester,
+        () => fixture.app.nfcReleaseFailed,
+        '后台关闭失败',
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      reader.closeFails = false;
+      await tester.tap(find.text('重新读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '重试等卡');
+      expect(reader.closeRequests.last, interrupted);
+      await _navigate(tester, 'trips');
+      await _navigate(tester, 'home');
+      expect(reader.armed, isFalse);
+      expect(fixture.app.pendingCardSave, same(pending));
+      expect(fixture.app.scan.frames, frames);
+      expect(find.text('保存到卡包'), findsOneWidget);
       await _unmount(tester);
     });
 
@@ -8438,12 +8480,6 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
     waiting = null;
     await stopScan();
   }
-}
-
-// A manual retry after a failed close uses ordinary discovery.
-class _RetryForegroundReader extends _ForegroundReader {
-  @override
-  Future<NfcScanResult?> scanSession(String sessionId) => waitForTag(sessionId);
 }
 
 class _GatedProgressReader extends _Reader {

@@ -1663,7 +1663,22 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.page != GalleryPage.home) {
       return;
     }
-    if (app.foregroundSupported && !app.nfcReleaseFailed) {
+    if (app.foregroundSupported) {
+      if (app.nfcReleaseFailed) {
+        // Retry the same retirement first. A fresh passive wait must not
+        // consume the previous card's evidence before a tag is promoted.
+        await cancel();
+        if (_disposed ||
+            app.nfcReleaseFailed ||
+            app.nfcUnavailableMessage != null ||
+            !_foreground ||
+            !_hostVisible ||
+            _sensitive ||
+            _presentingUpdate ||
+            navigation.page != GalleryPage.home) {
+          return;
+        }
+      }
       _guiding = true;
       promptStage = _ReadPromptStage.waiting;
       // Waiting can end without a tap. Only _readCard starts a new attempt
