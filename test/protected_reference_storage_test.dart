@@ -250,6 +250,42 @@ void main() {
     });
   }
 
+  for (final missing in [true, false]) {
+    test('TU 原件异常时 CU 可独立更新，优先保留已核验的 TU 资料 missing=$missing', () async {
+      final first = ReferenceDataController(rootBundle);
+      addTearDown(first.dispose);
+      await install(first, 'TU', 9, tu);
+      final record = await installed('TU.json').readAsString();
+      final original = installed('${digest(tu)}.sqlite');
+      final retained = first.knowledge!.packagePaths['TU']!;
+      if (missing) {
+        await original.delete();
+      } else {
+        final corrupt = Uint8List.fromList(tu);
+        corrupt[0] ^= 1;
+        await original.writeAsBytes(corrupt, flush: true);
+      }
+      await install(first, 'CU', 3, cu);
+      expect(first.knowledge!.loadIssues, isEmpty);
+      expect(first.knowledge!.packagePaths['TU'], retained);
+      expect(first.knowledge!.packageHashes['TU'], digest(tu));
+      expect(first.knowledge!.packageHashes['CU'], digest(cu));
+      expect(await installed('TU.json').readAsString(), record);
+      expect((await first.cachedStationReference('TU')).available, isFalse);
+      await install(first, 'TU', 9, tu);
+      final restart = ReferenceDataController(rootBundle);
+      addTearDown(restart.dispose);
+      expect(await restart.activeVisualReference('TU'), (
+        revision: 9,
+        sha256: digest(tu),
+      ));
+      expect(await restart.activeVisualReference('CU'), (
+        revision: 3,
+        sha256: digest(cu),
+      ));
+    });
+  }
+
   test('corrupt active bytes retain the revision high-water mark', () async {
     final first = ReferenceDataController(rootBundle);
     addTearDown(first.dispose);

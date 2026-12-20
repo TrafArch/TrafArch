@@ -32,8 +32,9 @@ class ReferenceUpdates {
   }
 
   Future<AssetBundle> bundleFor(
-    Map<String, Map<String, dynamic>> updates,
-  ) async {
+    Map<String, Map<String, dynamic>> updates, {
+    String? installing,
+  }) async {
     final directory = await _directory();
     final manifest = await ReferencePackage.readManifest(builtin);
     final files = <String, Uint8List>{};
@@ -42,7 +43,17 @@ class ReferenceUpdates {
       // Unique virtual names avoid TU/CU filename collisions.
       spec['file'] = '${entry.key}-${spec['sha256']}.sqlite';
       (manifest['packages'] as Map)[entry.key] = spec;
-      final file = File('${directory.path}/${spec['sha256']}.sqlite');
+      final digest = spec['sha256'] as String;
+      // Only reuse the installed copy of an unchanged, active peer. The
+      // candidate still validates these bytes against that peer's full spec.
+      final useInstalled =
+          installing != null &&
+          installing != entry.key &&
+          active[entry.key]?['sha256'] == digest &&
+          !await _payloadAvailable(directory, entry.key, digest, spec['bytes']);
+      final file = useInstalled
+          ? await ReferencePackage.installedFile(entry.key, digest)
+          : File('${directory.path}/$digest.sqlite');
       if (await file.length() > ReferenceUpdate.maxPackageBytes) {
         throw const FormatException('Stored package too large');
       }
@@ -189,7 +200,7 @@ class ReferenceUpdates {
         await scratch.delete(recursive: true);
       }
     }
-    return bundleFor({...active, protocol: spec});
+    return bundleFor({...active, protocol: spec}, installing: protocol);
   }
 
   Future<void> activate(String protocol, ReferenceUpdate update) =>

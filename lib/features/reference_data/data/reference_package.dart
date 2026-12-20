@@ -105,14 +105,18 @@ class ReferencePackage {
         sha256.convert(bytes).toString() != hash) {
       throw FormatException('$protocol asset digest mismatch');
     }
-    final support = await getApplicationSupportDirectory();
-    final installed = File(
-      '${support.path}/${ReferenceCache.packagesDirectory}/'
-      '${protocol.toLowerCase()}-$hash.sqlite',
-    );
+    final installed = await installedFile(protocol, hash);
     return ReferenceCache.open(
       installed,
       () => _install(protocol, spec, hash, bytes, installed),
+    );
+  }
+
+  static Future<File> installedFile(String protocol, String hash) async {
+    final support = await getApplicationSupportDirectory();
+    return File(
+      '${support.path}/${ReferenceCache.packagesDirectory}/'
+      '${protocol.toLowerCase()}-$hash.sqlite',
     );
   }
 
