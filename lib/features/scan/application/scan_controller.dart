@@ -459,6 +459,17 @@ class ScanController extends OwnedNotifier {
     try {
       next = await native.probeSession(physicalId, radio);
     } on PlatformException catch (failure) {
+      if (_adapterError(failure.code) &&
+          failure.details == null &&
+          _probeSessions[id] == physicalId) {
+        // The preceding radio has already acknowledged its close and the
+        // replacement never registered. There is no remaining physical ID.
+        _probeSessions.remove(id);
+        recording?.closing();
+        recording?.closed();
+        if (_current(id)) _released = id;
+        _clearUnregisteredClose(id);
+      }
       checkCurrent();
       if (failure.code == 'NFC_SCAN_FAILED' ||
           failure.code == 'NFC_DISCOVERY_TIMEOUT') {
