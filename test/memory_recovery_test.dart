@@ -994,6 +994,76 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final (origin, currency, summary) in const [
+    ('缺失', null, <String, Object?>{}),
+    ('摘要', 'JPY', {'currencyCode': 'JPY'}),
+    (
+      'FeliCa 单钱包',
+      'HKD',
+      {
+        'decoded': {
+          'wallets': [
+            {'currency': 'HKD'},
+          ],
+        },
+      },
+    ),
+    (
+      'FeliCa 多钱包',
+      null,
+      {
+        'decoded': {
+          'wallets': [
+            {'currency': 'HKD'},
+            {'currency': 'JPY'},
+          ],
+        },
+      },
+    ),
+    (
+      '地方卡钱包',
+      'MOP',
+      {
+        'decoded': {
+          'parserId': CardParserIds.localCard,
+          'localCard': {'currencyCode': 'MOP'},
+        },
+      },
+    ),
+  ]) {
+    testWidgets('恢复专家页只显示有依据的币种 $origin', (tester) async {
+      final app = appFor(_Memory());
+      app.recoveredCapture = RecoveryCapture(
+        readAt: DateTime(2026, 11, 24),
+        summary: {'cardName': '旧卡', ...summary},
+        frames: const [],
+      );
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('nav-expert')));
+      await tester.pumpAndSettle();
+      expect(find.text('货币'), findsOneWidget);
+      expect(find.text('CNY'), findsNothing);
+      if (currency != null) {
+        expect(find.text(currency), findsOneWidget);
+      } else {
+        expect(find.text('JPY'), findsNothing);
+        expect(find.text('HKD'), findsNothing);
+      }
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text('币种'), findsOneWidget);
+      expect(find.text('CNY'), findsNothing);
+      if (currency != null) {
+        expect(find.text(currency), findsOneWidget);
+      } else {
+        expect(find.text('JPY'), findsNothing);
+        expect(find.text('HKD'), findsNothing);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('恢复计次票时专家沿用次数，不补人民币', (tester) async {
     final now = DateTime.now();
     final capture = RecoveryCapture(

@@ -1360,13 +1360,23 @@ class _GalleryLiveRead extends ChangeNotifier
       final int amount => amount,
       _ => null,
     };
+    final decodedCurrency = switch (decoded) {
+      {'wallets': [{'currency': final String code}]} => tuReaderText(code),
+      {'parserId': final String id, 'localCard': final Map wallet}
+          when CardParserIds.isLocalWalletPrimary(id) =>
+        tuReaderText(wallet['currencyCode']),
+      _ => null,
+    };
     final currency = countWallet != null
         ? null
         : macauPrimary
         ? 'MOP'
         : octopusBalance
         ? 'HKD'
-        : tuReaderText(summary['currencyCode']);
+        : tuReaderText(summary['currencyCode']) ??
+              tuReaderText(capture.pending?.currencyCode) ??
+              decodedCurrency ??
+              capturedHistory?.latestCapture?.snapshot?.context.currencyCode;
     final cardNumber = tuReaderText(summary['cardNumber']);
     final product = FelicaCardType.values
         .where((type) => type.name == summary['productType'])
@@ -1414,7 +1424,7 @@ class _GalleryLiveRead extends ChangeNotifier
                     : '${currency ?? ''} ${(balanceFen / 100).toStringAsFixed(2)}')),
       currencyCode: countWallet != null
           ? null
-          : currency ?? saved?.card.currencyCode,
+          : currency ?? (sameSavedRead ? saved.card.currencyCode : null),
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
           switch (summary['octopusInclusiveBalanceMinor']) {
@@ -3356,6 +3366,10 @@ extension _GalleryLivePages on _GalleryViewState {
     ),
   );
 
+  String _expertCurrency(AppDependencies app) =>
+      c.current.currencyCode ??
+      (app.recoveredCapture == null ? app.accountCurrency.code : '未知');
+
   List<GalleryRecord> _liveExpertSections(
     _GalleryLiveRead live,
     ExpertReadTab tab,
@@ -3383,7 +3397,7 @@ extension _GalleryLivePages on _GalleryViewState {
             ['识别城市', identified?.identity.cityName ?? c.current.city],
             ['卡种', identified?.identity.cardType ?? c.current.type],
             if (local?.info.isCika != true && live.recoveredCountWallet == null)
-              ['货币', c.current.currencyCode ?? app.accountCurrency.code],
+              ['货币', _expertCurrency(app)],
             ['读取时间', c.current.when],
           ],
         },
@@ -3498,8 +3512,7 @@ extension _GalleryLivePages on _GalleryViewState {
         'fixedOpen': true,
         'rows': <List<String>>[
           [isCountWallet ? '剩余次数' : '余额', c.balanceFor(c.current)],
-          if (!isCountWallet)
-            ['币种', c.current.currencyCode ?? app.accountCurrency.code],
+          if (!isCountWallet) ['币种', _expertCurrency(app)],
           if (octopusPurse case final purse?) ...[
             ['八达通卡类', purse.issueType.label],
             [
