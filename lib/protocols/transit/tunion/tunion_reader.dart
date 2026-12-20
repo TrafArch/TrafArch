@@ -226,9 +226,16 @@ class CommonUnitTu {
   }
 
   Future<TUnionCardInfo?> _readCardInfo() async {
-    List<int>? public, holder, management;
+    final prefix = <int>[];
+    List<int>? holder, management;
     try {
-      public = await _readTransparentFile(_publicFileSfi, _publicFileSize);
+      await _readTransparentBytes(_publicFileSfi, _publicFileSize, prefix);
+      holder = await _readTransparentFile(_holderFileSfi, _holderFileSize);
+      management = await _readManagementFile();
+    } finally {
+      // A failed first read may still have a usable SELECT response. A failed
+      // continuation may already have delivered the complete serial number.
+      var public = _fileContents(prefix, _publicFileSize);
       final selected = _publicInfoFromFci();
       if (public == null ||
           (selected != null &&
@@ -236,11 +243,6 @@ class CommonUnitTu {
               _matchesFromStart(selected, public))) {
         public = selected;
       }
-      holder = await _readTransparentFile(_holderFileSfi, _holderFileSize);
-      management = await _readManagementFile();
-    } finally {
-      // Keep completed identity files even when the next exchange fails.
-      // Decoding this prefix never performs another NFC exchange.
       _lastCardInfo = public == null && holder == null && management == null
           ? null
           : decodeCardInfo(public, holder, management);
@@ -620,7 +622,11 @@ class CommonUnitTu {
 
   Future<List<int>?> _readTransparentFile(int sfi, int length) async {
     final out = <int>[];
+    await _readTransparentBytes(sfi, length, out);
+    return _fileContents(out, length);
+  }
 
+  Future<void> _readTransparentBytes(int sfi, int length, List<int> out) async {
     try {
       final whole = await _exchange(
         TUnionApdu.readBinary(sfi, offset: 0, le: 0x00),
@@ -649,6 +655,9 @@ class CommonUnitTu {
             TUnionCodec.hexBytes(out)!;
       }
     }
+  }
+
+  static List<int>? _fileContents(List<int> out, int length) {
     if (out.isEmpty) return null;
     final data = out.length > length ? out.sublist(0, length) : out;
     if (data.every((b) => b == 0x00 || b == 0xFF)) return null;

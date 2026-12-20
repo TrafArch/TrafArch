@@ -10,6 +10,49 @@ import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
+  for (final (prefix, fci, command, accepted) in [
+    (_ChipLink._tuPublic.substring(0, 40), false, '00B095140A', true),
+    ('', true, '00B0950000', true),
+    (_ChipLink._tuPublic.substring(0, 24), true, '00B0950C12', true),
+    ('FF${_ChipLink._tuPublic.substring(2, 24)}', true, '00B0950C12', false),
+    (_ChipLink._tuPublic.substring(0, 24), false, '00B0950C12', false),
+  ]) {
+    test('TU 读取公共文件断场：$command FCI=$fci 完整身份=$accepted', () async {
+      final link = _ChipLink(tuPublic: prefix);
+      final scan = await LocalCardReader((apdu) async {
+        final result = await link.call(apdu);
+        final hex = _hex(apdu);
+        if (fci && hex.contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok(
+            '6F2B8408${_ChipLink._tuAid}9F0C1E${_ChipLink._tuPublic}',
+          );
+        }
+        if (link.selected == 'tu' && hex == command) {
+          throw const TransportFailure(
+            kind: TransportFailureKind.tagLost,
+            message: 'fixture lost tag',
+          );
+        }
+        return result;
+      }).scan();
+      final tu = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(link.commands.last, command);
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(tu.observations['SFI 0x15'], prefix.isEmpty ? null : prefix);
+      expect(tu.balanceFen, isNull);
+      if (accepted) {
+        expect(
+          scan.result?.parsedCard.info.applicationSerial,
+          _ChipLink._serial,
+        );
+        expect(tu.state, ApplicationProbeState.partial);
+      } else {
+        expect(tu.cardNumber, isNull);
+        expect(scan.result?.parsedCard.info.applicationSerial, isNull);
+      }
+    });
+  }
+
   test('TU wallet completes a short public file only from consistent SELECT data', () async {
     const full = _ChipLink._tuPublic;
     final prefix = full.substring(0, 24);
