@@ -168,7 +168,7 @@ String buildArchiveHistoryExport(
         final count = trip.tripDelta;
         final change = count == null
             ? presentation.info.amountText ?? '金额未知'
-            : '次数变化 ${count > 0 ? '+' : ''}$count 次';
+            : '次数变化 ${local_presenter.localTripCountText(count)}';
         buffer
           ..writeln('  · ${presentation.info.title}')
           ..writeln(

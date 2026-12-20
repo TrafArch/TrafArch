@@ -108,6 +108,8 @@ bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   });
 }
 
+String localTripCountText(int count) => '${count > 0 ? '+' : ''}$count 次';
+
 /// 地方交通卡行程按钮展示文案：消费（balanceDelta<0）/ 充值（>0）/
 /// 未知金额变化（0）——不按卡型猜测类型名。
 String localTripKindLabel(
@@ -197,9 +199,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       : record.balanceDelta;
   final symbol = macau ? Currency.mop.symbol : currencySymbol;
   final tripDelta = record.tripDelta;
-  final countText = tripDelta == null
-      ? null
-      : '${tripDelta > 0 ? '+' : ''}$tripDelta 次';
+  final countText = tripDelta == null ? null : localTripCountText(tripDelta);
   final amountText =
       tripDelta != null || amountFen == null || (!macau && amountFen == 0)
       ? null

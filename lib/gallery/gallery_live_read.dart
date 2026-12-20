@@ -2610,7 +2610,7 @@ List<GalleryRecord> _galleryRecords(
       if (tft && trip.terminalCarrier != null && trip.cityCode == 6100)
         'city': '成都',
       if (trip.tripDelta case final int count) ...{
-        'amount': '${count > 0 ? '+' : ''}$count 次',
+        'amount': localTripCountText(count),
         if (profile == LocalTripProfile.cika) ...{
           'title': localTripKindLabel(trip, profile: profile),
           'sub': '${entry.info.sourceLabel} · 序号 ${trip.recordNumber}',
@@ -2667,6 +2667,9 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
   final source = text('source');
   final amount = text('amount');
   final currency = text('currency');
+  final count = amount == null && currency == null && text('amount_unit') == '次'
+      ? int.tryParse(text('amount_raw') ?? '', radix: 10)
+      : null;
   final entry = [?text('entry_line'), ?text('entry_station')].join(' · ');
   final exit = [?text('exit_line'), ?text('exit_station')].join(' · ');
   final location = [
@@ -2679,7 +2682,9 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
     'kind': text('record_type') == '充值' ? 'recharge' : 'other',
     'title': text('record_type') ?? '导入记录',
     'sub': location.isNotEmpty ? location : source ?? '',
-    'amount': amount != null && currency != null && !amount.contains(currency)
+    'amount': count != null
+        ? localTripCountText(count)
+        : amount != null && currency != null && !amount.contains(currency)
         ? '$amount $currency'
         : amount ?? '未知',
     if (day != null) 'isoDate': datePrefix,

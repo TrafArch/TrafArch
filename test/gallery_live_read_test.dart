@@ -22,6 +22,7 @@ import 'package:transit_card_analyzer/features/archive/application/tu_reader_imp
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
@@ -3851,9 +3852,8 @@ void main() {
       () => ArchiveHistory(repo).load(card.id),
     ))!;
     expect(counted.map((r) => r['title']), unorderedEquals(['扣次', '充次']));
-    final rows = projectArchiveRecords([
-      history,
-    ]).where((r) => r['amount_unit'] == '次');
+    final rows = projectArchiveRecords([history])
+        .where((r) => r['amount_unit'] == '次');
     expect(rows.map((r) => r['record_type']), unorderedEquals(['扣次', '充次']));
     expect(
       rows.every((r) => r['amount'] == null && r['currency'] == null),
@@ -4605,6 +4605,51 @@ void main() {
     },
   );
 
+  testWidgets('默认字段 JSON 导出再导入后保留扣次和充次的显示', (tester) async {
+    final reader = _SuzhouHomeReader()
+      ..withCika = true
+      ..cikaCount = 1
+      ..walletLog = [(7, 0x09), (6, 0x12)];
+    final document = await tester.runAsync(() async {
+      final db = AppDatabase(NativeDatabase.memory());
+      final source = _Fixture(_CardKind.tu, reader: reader, database: db);
+      final app = source.app;
+      try {
+        await app.init();
+        await app.setAutoSaveEnabled(true);
+        await app.scanOnceForGallery();
+        await app.archiveTransfer.export(options: ArchiveExportOptions());
+        return source.documents.file!;
+      } finally {
+        app.dispose();
+        await db.close();
+      }
+    });
+    final target = await _showGallery(tester, _CardKind.tu);
+    target.documents.file = document;
+    final app = target.app;
+    final id = await tester.runAsync(() async {
+      final preview = (await app.archiveTransfer.pickImport())!;
+      expect(preview.recordCount, 4);
+      await app.archiveTransfer.confirmImport(preview);
+      return (await app.cardRepository.getAllCards()).single.id;
+    });
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final counts = live
+        .ledger(live.selectedCard)
+        .where((r) => r['source'] == '苏州计次卡流水');
+    expect(counts.map((r) => r['amount']), unorderedEquals(['-1 次', '+1 次']));
+    expect(
+      counts.map((r) => r['fieldJson']['amount_raw']),
+      unorderedEquals(['-1', '1']),
+    );
+    await _unmount(tester);
+  });
+
   testWidgets('字段 JSON 导入后卡包逐条展示记录并可查看原始字段', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final rows = [
@@ -4617,7 +4662,7 @@ void main() {
       },
       {'amount': '-1.75'},
       {'amount': '-1.75'},
-      {'source': '另一来源'},
+      {'source': '另一来源', 'amount_raw': '0xFF', 'amount_unit': '次'},
       {'amount': '-2.75', 'currency': 'HKD'},
     ];
     fixture.documents.file = PickedArchiveDocument(
@@ -4657,7 +4702,10 @@ void main() {
     expect(ledger.first['isoDate'], '2026-01-15');
     expect(ledger.skip(1).every((row) => row['isoDate'] == null), isTrue);
     expect(ledger.first['amount'], '未知');
-    expect(ledger.where((row) => row['source'] == '另一来源'), hasLength(1));
+    expect(
+      ledger.singleWhere((row) => row['source'] == '另一来源')['amount'],
+      '未知',
+    );
     expect(find.text('暂无交易记录'), findsNothing);
     final station = find.textContaining('出口甲');
     await tester.scrollUntilVisible(
