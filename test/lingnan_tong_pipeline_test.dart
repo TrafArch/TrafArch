@@ -186,6 +186,52 @@ void _expectLnt(ReadResult local) {
 }
 
 void main() {
+  test('CU 已读出独立公共信息时继续优先采用 CU', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+      _Step(_cuSelect),
+      _Step(
+        '00B095001E',
+        '869820000126000001022000112233445566778820240101203012310000',
+      ),
+      _Step.lost('805C000204'),
+    ]);
+    final scan = await LocalCardReader(replay.call).scan();
+    replay.verify();
+    expect(scan.result?.parsedCard.parserId, CardParserIds.cityUnion);
+    expect(scan.result?.parsedCard.info.balanceFen, isNull);
+    final local = scan.applications.singleWhere((a) => a.appId == 'lingnan');
+    expect(local.balanceFen, 3840);
+  });
+
+  test('CU 只返回公共文件碎片时保留已读出的地方卡和断场证据', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+      _Step(_cuSelect),
+      _Step('00B095001E', '8698'),
+      _Step.lost('805C000204'),
+    ]);
+    final scan = await LocalCardReader(replay.call).scan();
+    replay.verify();
+    final result = scan.result!;
+    final card = result.parsedCard;
+    expect(card.parserId, CardParserIds.lingnanTong);
+    expect(card.info.applicationSerial, '9534635882');
+    expect(card.info.balanceFen, 3840);
+    _expectLnt(result.readResult);
+    expect(result.readResult.transportFailure, same(_tagLost));
+    final identified = CardIdentificationService(KnowledgeBase.empty())
+        .identify(card);
+    expect(identified?.cardNumber, '9534635882');
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    expect(cu.state, ApplicationProbeState.partial);
+    expect(cu.transportFailure, same(_tagLost));
+    final evidence = cu.payload! as ParsedCard;
+    expect(evidence.cityUnionFiles.single.rawHex.replaceAll(' ', ''), '8698');
+  });
+
   test('交通联合主应用缺少有效期时不采用岭南通副钱包日期', () async {
     final replay = _Replay([
       ..._lnt(),
