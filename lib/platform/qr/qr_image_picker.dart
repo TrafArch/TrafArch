@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -18,12 +19,20 @@ const MethodChannel qrImagePickerChannel = MethodChannel(
 /// 等待 5 分钟未收到结果（如 Activity 被系统回收导致回调丢失）时抛出
 /// TimeoutException，调用方可据此恢复界面状态。
 Future<String?> pickQrImageFromGallery({int? maxBytes}) {
-  return qrImagePickerChannel
-      .invokeMethod<String>(
-        'pickImage',
-        maxBytes == null ? null : {'maxBytes': maxBytes},
-      )
-      .timeout(const Duration(minutes: 5));
+  const limit = Duration(minutes: 5);
+  final pending = qrImagePickerChannel.invokeMethod<String>(
+    'pickImage',
+    maxBytes == null ? null : {'maxBytes': maxBytes},
+  );
+  return pending.timeout(
+    limit,
+    onTimeout: () {
+      // Neither caller will receive a path after the timeout. A late native
+      // success still owns one private copy, and a late error owns nothing.
+      unawaited(pending.then<void>(releasePickedImage, onError: (Object _) {}));
+      throw TimeoutException('相册选择超时', limit);
+    },
+  );
 }
 
 /// Only the single private copy created by Android's QrImageHandler is ours.

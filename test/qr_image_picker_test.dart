@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -73,6 +74,53 @@ void main() {
       expect(original.readAsBytesSync(), [7, 8, 9]);
     });
   }
+
+  Future<String?> timedOutPick() => runZoned(
+    () => pickQrImageFromGallery(),
+    zoneSpecification: ZoneSpecification(
+      createTimer: (_, parent, zone, duration, callback) => parent.createTimer(
+        zone,
+        duration == const Duration(minutes: 5) ? Duration.zero : duration,
+        callback,
+      ),
+    ),
+  );
+
+  test('相册已超时，迟到的图片只清除本次私有副本', () async {
+    final cache = pickedImageCache();
+    final lateImage = File.fromUri(cache.uri.resolve('picked_7.img'));
+    final other = File.fromUri(cache.uri.resolve('picked_8.img'))
+      ..writeAsBytesSync([4, 5, 6]);
+    final original = File.fromUri(cache.parent.uri.resolve('picked_7.img'))
+      ..writeAsBytesSync([7, 8, 9]);
+    final result = Completer<String?>();
+    messenger.setMockMethodCallHandler(
+      qrImagePickerChannel,
+      (_) => result.future,
+    );
+    await expectLater(timedOutPick(), throwsA(isA<TimeoutException>()));
+
+    await lateImage.writeAsBytes([1, 2, 3]);
+    result.complete(lateImage.path);
+    for (var i = 0; i < 100 && await lateImage.exists(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(await lateImage.exists(), isFalse);
+    expect(await other.readAsBytes(), [4, 5, 6]);
+    expect(await original.readAsBytes(), [7, 8, 9]);
+  });
+
+  test('相册超时后迟到的原生失败不会中断下一次选图', () async {
+    final result = Completer<String?>();
+    messenger.setMockMethodCallHandler(
+      qrImagePickerChannel,
+      (_) => result.future,
+    );
+    await expectLater(timedOutPick(), throwsA(isA<TimeoutException>()));
+    result.completeError(PlatformException(code: 'PICK_CANCELLED'));
+    messenger.setMockMethodCallHandler(qrImagePickerChannel, (_) async => null);
+    expect(await pickQrImageFromGallery(), isNull);
+  });
 
   test('成功选择：返回原生回传的图片绝对路径', () async {
     messenger.setMockMethodCallHandler(qrImagePickerChannel, (call) async {
