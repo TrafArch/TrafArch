@@ -1099,6 +1099,92 @@ void main() {
     expect(state.route, isNull);
   });
 
+  for (final received in [0, 1]) {
+    testWidgets('逐应用探测取消后再回收，重启提示中断并保留已收到的 $received 帧', (tester) async {
+      _size(tester);
+      final memory = _RecoveryMemory();
+      final tag = _Reader(_CardKind.tu);
+      late final Completer<void> started;
+      late final Completer<void> release;
+      var sent = 0;
+      final reader = _Reader(
+        _CardKind.tu,
+        replayApdu: (frame) async {
+          if (sent++ == received) {
+            started.complete();
+            await release.future;
+          }
+          return tag.transceive(frame);
+        },
+      );
+      final app = _Fixture(
+        _CardKind.tu,
+        reader: reader,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await tester.runAsync(() async {
+        started = Completer<void>();
+        release = Completer<void>();
+        await app.init();
+        final scan = app.scanOnceForGallery();
+        try {
+          await started.future.timeout(const Duration(seconds: 3));
+          await app.stop();
+        } finally {
+          release.complete();
+          await scan;
+        }
+      });
+      expect(app.hasCompletedRead, isFalse);
+      expect(sent, received + 1);
+      expect(
+        await tester.runAsync(() => app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      final checkpoint = RecoveryState.decode(memory.checkpoint!).capture!;
+      expect(checkpoint.frames, hasLength(received));
+      expect(checkpoint.canSave, isFalse);
+      expect(checkpoint.interrupted, isTrue);
+      final restarted = _Fixture(
+        _CardKind.tu,
+        database: app.cardRepository.db,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(restarted.dispose);
+      await tester.runAsync(restarted.init);
+      await tester.pumpWidget(GalleryApp(liveApp: restarted));
+      await tester.pumpAndSettle();
+      expect(find.text('重新读取'), findsOneWidget);
+      expect(find.textContaining('上次读取已中断'), findsOneWidget);
+      expect(
+        find.textContaining('原始证据已保留'),
+        received == 0 ? findsNothing : findsOneWidget,
+      );
+      expect(find.textContaining('读取完成'), findsNothing);
+      expect(find.text('保存卡片'), findsNothing);
+      expect(
+        await tester.runAsync(restarted.cardRepository.getAllCards),
+        isEmpty,
+      );
+      await _unmount(tester);
+    });
+  }
+
+  test('完成读取后停止监听不把待保存现场标为中断', () async {
+    final memory = _RecoveryMemory();
+    final app = _Fixture(_CardKind.tu, memoryPlatform: memory).app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.scanOnceForGallery();
+    expect(app.hasCompletedRead, isTrue);
+    await app.stop();
+    expect(await app.handleMemoryPressure(true), isTrue);
+    final capture = RecoveryState.decode(memory.checkpoint!).capture!;
+    expect(capture.interrupted, isFalse);
+    expect(capture.canSave, isTrue);
+  });
+
   test('ISO-DEP 首次档案匹配准备与逐应用 APDU 同时进行', () async {
     final gate = _BlockedArchiveRead();
     final db = AppDatabase(NativeDatabase.memory().interceptWith(gate));

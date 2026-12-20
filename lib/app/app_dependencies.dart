@@ -403,8 +403,11 @@ class AppDependencies extends OwnedNotifier {
         recoveryFilters.addAll(state.filters);
       }
       scan.autoScanConsumed = true;
-      recoveryNotice = state.capture?.interrupted == true
-          ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
+      final capture = state.capture;
+      recoveryNotice = capture != null && capture.interrupted
+          ? capture.frames.isEmpty
+                ? '上次读取已中断，请重新贴卡读取。'
+                : '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
           : _startupNavigationClaimed
           ? null
           : '已恢复上次页面与读取结果。';
@@ -449,8 +452,11 @@ class AppDependencies extends OwnedNotifier {
       if (_recoveredSave case final save?) {
         await save.future.timeout(budget);
       }
-      final interrupted =
+      final active =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
+      // A stopped session keeps its tag and received frames. Only a read
+      // accepted after the close barrier can be restored as a result.
+      final interrupted = active || (!hasCompletedRead && scan.tag != null);
       // Only a completed capture can regain a save action. An active radio
       // session must stop immediately even while an older archive write settles.
       final captureId = _completedCapture?.pendingSaveId;
@@ -510,7 +516,7 @@ class AppDependencies extends OwnedNotifier {
               : null);
       // Synchronous invalidation prevents any late result from publishing or
       // issuing another APDU. Do not await the native ten-second close barrier.
-      if (interrupted || _unifiedScanRequest != null) {
+      if (active || _unifiedScanRequest != null) {
         unawaited(stop());
       }
       final state = RecoveryState(

@@ -90,6 +90,7 @@ Android 主 Activity 显式声明 `resizeableActivity=true`，沿用 Flutter emb
 独立通道 `transit_card_analyzer/memory` 的原生→Dart `onMemoryPressure({'kill': bool, 'expiresAtMillis': int})` 返回 bool；原生 UI 队列与 Dart 消息队列均拒绝已过期通知。Dart→原生 `readRecovery`／`writeRecovery({'content': String})`／`clearRecovery` 只操作 `noBackupFilesDir/memory_recovery.json`。Android `AtomicFile` 发布完整文件，限制 UTF-8 8 MiB，不进入系统备份；有效期 24 小时，读取成功后消费，损坏／过期文件清理，新读取和确认操作作废旧现场。没有新增 SQLite 文件、表、迁移或后台服务。
 
 `AppDependencies` 将 TRIM 与 `WidgetsBindingObserver.didHaveMemoryPressure` 统一为可重建缓存清理；不销毁借给当前展示的参考库连接，不删除原始帧／日志／未保存结果。KILL 同步失效当前读卡代次，发起但不等待物理 NFC 关闭；现场写入、诊断、已接受的设置及档案操作共用 1.8 秒等待预算。超时或仍有设置未保存时返回失败。恢复启动就绪前不自动扫描。恢复主 Tab 和设置／二维码／档案详情入口；临时弹窗返回父页面，不恢复相机或 NFC 句柄。交通卡沿用捕获快照的历史展示器，FeliCa 保留已读字段与物理证据，不重跑协议、匹配或自动归档。恢复文件保留快照原文；待保存内容由恢复面板显式确认，沿用原读取时间和捕获解析版本，新档案继续执行既有保存观察元数据策略。
+NFC 已发现标签但尚未在会话关闭后确认完成时，即使先取消再触发 KILL 也只恢复为中断。保留当时已接收的原始帧，不接纳取消后的迟到响应，也不产生新的保存入口。完成读取后单独停止监听不影响本次结果。
 
 设置控制器关闭后拒绝新输入，已接受的写入依次完成，同一设置仍以最后一次选择为准。关闭存储与更新安装前的检查也等待这些写入，已释放的界面不再接收通知。
 冷启动读取或清理恢复文件遇到原生 `RECOVERY_IO_FAILED` 时各重试一次。读到的有效内容仍可恢复，清理失败不影响展示。文件无法读取时保留原件，后续内存回收仍等待其他写入，但不写空现场且返回失败。仅开始等待或取消等卡不丢弃未读文件，发现新标签后再由新读取接管。
