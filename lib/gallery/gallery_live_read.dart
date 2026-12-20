@@ -280,11 +280,13 @@ class _GalleryLiveRead extends ChangeNotifier
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
       _guiding = false;
     }
-    if (!app.foregroundSupported &&
+    if (!_away &&
+        !continuous &&
         _attempt != null &&
         app.nfcUnavailableMessage != null &&
         !_hasCompletedCurrentRead) {
-      // The adapter switch ends this attempt even if discovery replies later.
+      // Manual reads share the same interruption state, whether the adapter
+      // goes away during discovery or an exchange with a foreground tag.
       _attempt = null;
       _error = _adapterInterruption;
     }

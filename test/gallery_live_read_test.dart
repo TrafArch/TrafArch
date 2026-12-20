@@ -526,6 +526,65 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('前台重读中关闭 NFC 仅保留上次摘要，重新开启后可以再读', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = StreamController<NfcAdapterState>.broadcast(sync: true);
+      addTearDown(states.close);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        nfcAdapterStates: states.stream,
+      );
+      final controller = _liveAdapter(tester).controller;
+      Future<void> tapCard(String button) async {
+        await tester.tap(find.text(button));
+        await pumpUntilGalleryReady(tester, () => reader.armed, '手动等卡');
+        expect(reader.tap(), isTrue);
+        await tester.pump();
+      }
+
+      await tapCard('开始读取');
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.readState == GalleryReadState.success,
+        '首次读取成功',
+      );
+      await tester.pumpAndSettle();
+      final first = controller.current;
+      expect(fixture.app.pendingCardSave, isNotNull);
+      reader.commands.clear();
+      reader.block = Completer<void>();
+      await tapCard('再次读取');
+      await pumpUntilGalleryReady(
+        tester,
+        () => reader.commands.isNotEmpty,
+        '逐应用探测',
+      );
+      states.add(NfcAdapterState.disabled);
+      await tester.pump();
+      reader.block!.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('请先打开系统 NFC'), findsOneWidget);
+      states.add(NfcAdapterState.enabled);
+      await tester.pumpAndSettle();
+      expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+      expect(controller.current.id, first.id);
+      expect(fixture.app.pendingCardSave, isNull);
+      expect(find.text('保存卡片'), findsNothing);
+      expect(controller.trips, isEmpty);
+      expect(reader.armed, isFalse);
+      await tapCard('重新读取');
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.readState == GalleryReadState.success,
+        '重试读取成功',
+      );
+      expect(fixture.app.pendingCardSave, isNotNull);
+      await _unmount(tester);
+    });
+
     testWidgets('手动点按开始读取也使用全局自动保存，关闭后新卡仍能手动保存', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;
