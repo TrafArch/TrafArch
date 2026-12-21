@@ -6462,6 +6462,43 @@ void main() {
     },
   );
 
+  testWidgets('实读只检测到交通联合时专家页不会展示其他批次的 FeliCa 应用', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取', saveNew: true);
+    final app = fixture.app;
+    final controller = _liveAdapter(tester).controller;
+    final current = controller.current;
+    final first = app.completedCardCapture!;
+    expect(app.felicaResult, isNull);
+    final later = jsonDecode(first.sessionDataJson!) as Map<String, dynamic>;
+    later['felicaSystems'] = {
+      '8008': {'displayName': '其他批次的钱包', 'idm': '0101030405060708'},
+    };
+    later['captureAttemptId'] = 'another-attempt';
+    await tester.runAsync(
+      () => app.cardRepository.saveIdentity(
+        fingerprint: first.fingerprint,
+        identity: first.identity,
+        balanceFen: 8000,
+        currencyCode: 'CNY',
+        sessionDataJson: jsonEncode(later),
+        readAt: first.readAt!.add(const Duration(days: 1)),
+      ),
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () =>
+          !identical(current, controller.current) &&
+          controller.savedCards.single.rawBalance.contains('80.00'),
+      '卡包已使用较新批次，本次实读信息仍应独立',
+    );
+    await _navigate(tester, 'expert');
+    expect(find.textContaining('其他批次的钱包'), findsNothing);
+    expect(find.textContaining('FeliCa 8008'), findsNothing);
+    expect(controller.current.rawBalance, current.rawBalance);
+    await _unmount(tester);
+  });
+
   testWidgets('同一卡导入较新完整备份后卡包采用更新的余额和日期，首页保留本次读卡', (tester) async {
     final document = await tester.runAsync(() async {
       final db = AppDatabase(NativeDatabase.memory());

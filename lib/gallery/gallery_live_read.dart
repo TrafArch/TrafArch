@@ -231,7 +231,9 @@ class _GalleryLiveRead extends ChangeNotifier
       return null;
     }
     if (app.felicaResult case final card?) return captureFelicaSystems(card);
-    return currentHistory?.latestCapture?.snapshot?.extensions['felicaSystems'];
+    // Matching the card in the wallet does not mean this read reached
+    // the same radio interfaces as another batch.
+    return null;
   }
 
   ArchiveHistoryResult? historyFor(String id) =>
