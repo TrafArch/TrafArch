@@ -377,6 +377,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
   final captures = <ArchiveJourney>[];
   final fareEvidence = <ArchiveJourneyEntry, _FareEvidence>{};
   final walletFareSources = <(String, String)>{};
+  final clockVariants = archiveApplicationClockVariants(records);
   // A single-batch event keeps its own identity and fare evidence. Only its
   // endpoint display labels may draw on identical bus records from other reads.
   final busLabelsBySource = <(String, String), Map<(String, String), String>>{};
@@ -415,17 +416,22 @@ ArchiveJourneyProjection presentArchiveJourneys(
         if (entry.source == ArchiveRecordKind.transaction) {
           transactions[entry] = sources.first.record;
         }
-        keys[entry] = {
-          for (final (index, source) in sources.indexed)
-            if (source.record.kind != ArchiveRecordKind.transaction)
-              ?archiveJourneyOperationKey(
-                source.record,
-                side: source.side,
-                event: index == 0
-                    ? entry.journeyEvent!
-                    : source.journeyEvent(source.info),
-              ),
-        };
+        final operations = keys[entry] = <String>{};
+        for (final (index, source) in sources.indexed) {
+          if (source.record.kind == ArchiveRecordKind.transaction) continue;
+          final key = archiveJourneyOperationKey(
+            source.record,
+            side: source.side,
+            event: index == 0
+                ? entry.journeyEvent!
+                : source.journeyEvent(source.info),
+            deviceClockAliases:
+                clockVariants.contains(source.record.fields['rawHex'])
+                ? operations
+                : null,
+          );
+          if (key != null) operations.add(key);
+        }
       },
     );
     captures.addAll(projection.journeys);

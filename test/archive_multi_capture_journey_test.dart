@@ -483,6 +483,119 @@ void main() {
     }
   });
 
+  for (final kind in ['cycle', 'rails', 'buses', 'facility']) {
+    final section = kind == 'facility' ? 'buses' : kind;
+    test('跨时区重读同一条 $kind 独立扣款只计一次，原记录和时区证据保留', () async {
+      BusTransitRecord busRide() {
+        final facility = facilityRides().$1;
+        if (kind == 'facility') return facility;
+        final raw = _hexBytes(facility.rawHex!);
+        for (final index in [0x01, 0x2C]) {
+          _putHex(raw, index, '1000');
+        }
+        return const TUnionProcessParser().parseBusTransit(2, raw)!;
+      }
+
+      String capture(
+        int offset, {
+        int drift = 0,
+        bool fixed = false,
+        bool duplicate = false,
+        String? aid,
+        bool differentClock = false,
+        bool wrongBytes = false,
+      }) {
+        final payload = section == 'buses'
+            ? CardSessionSnapshot(
+                context: _context,
+                buses: [busRide()],
+              ).encode()
+            : _snapshot(
+                marker: 'device-$offset',
+                rails: [if (section == 'rails') _rail()],
+                processes: [if (section == 'cycle') _cycle(entry: false)],
+              );
+        final data = jsonDecode(payload) as Map;
+        final context = data['context'] as Map;
+        if (!fixed) context.remove('timeZoneOffsetMinutes');
+        if (aid != null) context['applicationId'] = aid;
+        if (differentClock) context['clockBasis'] = 'different-captured-clock';
+        final rows = data[section] as List;
+        final row = rows.single as Map;
+        if (wrongBytes) {
+          row['rawHex'] = (row['rawHex'] as String)
+              .replaceFirst('20261031143029', '20261031143030')
+              .replaceFirst('20250712100800', '20250712100801');
+        }
+        final times = row['capturedTimes'] as Map;
+        for (final key in times.keys) {
+          final clock = times[key] as Map;
+          final civil = (clock['civil'] as String).replaceFirst('Z', '');
+          clock['civil'] = civil;
+          clock['basis'] = 'parser-local-unverified';
+          clock['conversionOffsetMinutes'] = offset;
+          row[key] =
+              DateTime.parse('${civil}Z').millisecondsSinceEpoch -
+              offset * Duration.millisecondsPerMinute +
+              drift;
+        }
+        if (duplicate) rows.add(row);
+        return jsonEncode(data);
+      }
+
+      final first = capture(480);
+      final next = capture(540);
+      final fare = section == 'buses' ? 200 : 300;
+      for (final pair in [
+        [first, next],
+        [next, first],
+      ]) {
+        final history = _history(pair);
+        final stats = projectGalleryArchiveSpending(history);
+        expect(stats.total, fare);
+        expect(stats.rideCount, 1);
+        final journeys = _journeys(history);
+        expect(journeys, hasLength(kind == 'facility' ? 2 : 1));
+        for (final journey in journeys) {
+          expect(journey.events.expand((e) => e.sourceIds).toSet(), {
+            'read-0',
+            'read-1',
+          });
+        }
+        expect(
+          history.batches.map((b) => b.decoded.rawJson),
+          unorderedEquals(pair),
+        );
+        final restored = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+        );
+        expect(restored.importedRecords.map((r) => r['amount_raw']), [
+          '$fare',
+          '$fare',
+        ]);
+        expect(projectGalleryArchiveSpending(restored).total, fare);
+      }
+      // Even two identical raw bodies cannot explain conflicting clocks.
+      final mismatch = _history([
+        capture(480, wrongBytes: true),
+        capture(540, wrongBytes: true),
+      ]);
+      expect(projectGalleryArchiveSpending(mismatch).total, fare * 2);
+      for (final (other, count) in [
+        (capture(540, drift: 1), 2),
+        (capture(540, fixed: true), 2),
+        (capture(540, aid: 'other'), 2),
+        (capture(540, differentClock: true), 2),
+        (capture(1441), 2),
+        (capture(540, duplicate: true), 3),
+      ]) {
+        final history = _history([first, other]);
+        expect(projectGalleryArchiveSpending(history).total, fare * count);
+      }
+    });
+  }
+
   test('八次相同完整读取只显示一段行程并保留全部原批次及十六侧详情', () {
     final payloads = [
       for (var i = 0; i < 8; i++)
