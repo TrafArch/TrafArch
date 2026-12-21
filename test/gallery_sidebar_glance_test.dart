@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/internal_preview_app.dart';
@@ -39,6 +41,42 @@ void main() {
     );
     return (widget.decoration as BoxDecoration).color;
   }
+
+  testWidgets('速览保存期间返回再打开其他弹窗，迟到的写入不关闭新窗口', (tester) async {
+    final store = _DelayedGlanceStore();
+    await start(tester, store, const Size(1200, 900));
+    await tester.tap(count);
+    await tester.pumpAndSettle();
+    await tester.tap(customize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('移除最近使用'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pump();
+    expect(store.started.isCompleted, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 25));
+    unawaited(
+      showDialog<void>(
+        context: tester.element(rail),
+        builder: (_) => const AlertDialog(title: Text('另一个弹窗')),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('另一个弹窗'), findsOneWidget);
+    store.release.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('另一个弹窗'), findsOneWidget);
+    expect(editor, findsNothing);
+    final saved = GalleryGlanceConfig.decode(
+      store.values[SettingsKeys.gallerySidebarGlance],
+    );
+    expect(saved.types, isNot(contains(GalleryGlanceType.recentCard)));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(rail, findsOneWidget);
+    expect(recent, findsNothing);
+  });
 
   testWidgets('compact glance expands and customization survives restart', (
     tester,
@@ -153,4 +191,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+}
+
+class _DelayedGlanceStore extends MemorySettingsStore {
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == SettingsKeys.gallerySidebarGlance) {
+      started.complete();
+      await release.future;
+    }
+    await super.write(key, value);
+  }
 }

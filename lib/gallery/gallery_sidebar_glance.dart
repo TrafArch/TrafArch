@@ -564,13 +564,14 @@ class _GlanceEditorState extends State<_GlanceEditor> {
   });
 
   Future<void> _save() async {
+    final route = ModalRoute.of(context);
     setState(() => _saving = true);
     final preferences = widget.preferences;
     await preferences.setGlance(
       GalleryGlanceConfig(types: _types, hideAmounts: _hideAmounts),
     );
-    if (!mounted) return;
-    if (preferences.glanceError == null) {
+    if (!mounted || route == null || !route.isActive) return;
+    if (route.isCurrent && preferences.glanceError == null) {
       Navigator.pop(context);
     } else {
       setState(() => _saving = false);
