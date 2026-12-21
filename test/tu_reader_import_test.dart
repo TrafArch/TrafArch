@@ -573,6 +573,55 @@ void main() {
     },
   );
 
+  Future<CardArchiveDocument> seedExtended() async {
+    picker.file = _createFixture(temp.createTempSync(), cardInfo: true);
+    final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;
+    final original = documents.singleWhere((d) => d.importedRecords.isEmpty);
+    final app = tuReaderMatchedApplications(original.cardExtensions).single;
+    final extended = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderCardInfo': [
+          {
+            ...app,
+            'unknown': {'note': '春游'},
+          },
+        ],
+      },
+    );
+    await repository.importDocuments([extended]);
+    return (await repository.exportDocuments()).single;
+  }
+
+  test('来源和应用相同但实卡序列号不同，跳过冲突卡并保留其他卡片', () async {
+    final stored = await seedExtended();
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      appReadAt: 3,
+      publicHex: '020029000000000001010310477001234567890220240828203111160000',
+    );
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.summary, contains('跳过 1 张'));
+    expect(preview.result.insertedCards, 1);
+    expect(preview.result.mergedCards, 0);
+    await transfer.confirmImport(preview);
+    final documents = await repository.exportDocuments();
+    expect(documents, hasLength(2));
+    final unchanged = documents.singleWhere((d) => d.card.id == stored.card.id);
+    expect(unchanged.toJson(), stored.toJson());
+
+    await transfer.pickImport();
+    await expectLater(
+      transfer.previewTuReader(excluded: {'card-fixture'}),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, '原因', contains('序列号')),
+      ),
+    );
+    expect(transfer.hasPendingImport, isFalse);
+  });
+
   test('重新解析卡片资料保留应用扩展，仍可从原备份恢复其他卡', () async {
     picker.file = _createFixture(temp, cardInfo: true);
     final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;

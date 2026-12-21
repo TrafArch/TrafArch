@@ -2358,7 +2358,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
   BuildContext context,
   TuReaderImport selection,
 ) {
-  final excluded = <String>{};
+  final excluded = selection.blockedReasons.keys.toSet();
   final targets = <String, String>{};
   late final destinations = selection.cardNames.entries.toList(growable: false);
 
@@ -2392,20 +2392,23 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
         content: _importChoiceList(selection.cards.length, (_, index) {
           final card = selection.cards[index];
           final included = !excluded.contains(card.id);
+          final reason = selection.blockedReasons[card.id];
           return Column(
             children: [
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(card.name),
-                subtitle: Text('${card.records.length} 条交易'),
+                subtitle: Text(reason ?? '${card.records.length} 条交易'),
                 value: included,
-                onChanged: (enabled) => update(() {
-                  if (enabled == true) {
-                    excluded.remove(card.id);
-                  } else {
-                    excluded.add(card.id);
-                  }
-                }),
+                onChanged: reason != null
+                    ? null
+                    : (enabled) => update(() {
+                        if (enabled == true) {
+                          excluded.remove(card.id);
+                        } else {
+                          excluded.add(card.id);
+                        }
+                      }),
               ),
               if (included &&
                   selection.cardNames.isNotEmpty &&

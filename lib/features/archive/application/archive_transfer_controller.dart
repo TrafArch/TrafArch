@@ -42,6 +42,7 @@ class ArchiveImportPreview {
   String get summary => switch (tuReaderPlan) {
     final plan? =>
       '$cardCount 张卡片 · $recordCount 条交易 · ${plan.rawCount} 条源数据库原始记录\n'
+          '${plan.blockedCards == 0 ? '' : '已跳过 ${plan.blockedCards} 张与本机资料冲突的卡片\n'}'
           '已识别 ${plan.matchedApplications} 个卡片应用\n'
           '交易新增 ${result.addedRecords} 条，匹配已有交易 ${result.skippedRecords} 条'
           '，补充资料 ${plan.enriched} 条\n'

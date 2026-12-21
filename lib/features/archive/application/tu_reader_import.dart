@@ -19,6 +19,7 @@ class TuReaderImportPlan {
     this.locations, {
     this.rawCount = 0,
     this.enriched = 0,
+    this.blockedCards = 0,
   });
   final List<CardArchiveDocument> documents;
   final Map<String, String?> expected;
@@ -26,6 +27,7 @@ class TuReaderImportPlan {
   final Map<String, int> locations;
   final int rawCount;
   final int enriched;
+  final int blockedCards;
   int get matchedApplications => documents.fold(
     0,
     (count, document) =>
@@ -55,6 +57,14 @@ class TuReaderImport {
       }
     }
     cardNames = Map.unmodifiable(names);
+    final blocked = <String, String>{};
+    for (final card in cards) {
+      final owner = _existing[_owners[card.id]];
+      if (owner != null && tuReaderSerialConflict(card, owner.cardExtensions)) {
+        blocked[card.id] = '应用序列号与已有档案不符，已跳过此卡';
+      }
+    }
+    blockedReasons = Map.unmodifiable(blocked);
   }
 
   final List<TuReaderCard> cards;
@@ -63,6 +73,7 @@ class TuReaderImport {
   final _owners = <String, String>{};
   final _ambiguous = <String>{};
   late final Map<String, String> cardNames;
+  late final Map<String, String> blockedReasons;
 
   String? existingTarget(String sourceId) {
     if (_ambiguous.contains(sourceId)) {
@@ -86,7 +97,9 @@ class TuReaderImport {
     var skipped = 0;
     var enriched = 0;
     for (final card in cards) {
-      if (excluded.contains(card.id)) continue;
+      if (excluded.contains(card.id) || blockedReasons.containsKey(card.id)) {
+        continue;
+      }
       final existingId = existingTarget(card.id);
       final target = targets[card.id];
       if (existingId == null &&
@@ -220,7 +233,9 @@ class TuReaderImport {
         ),
       );
     }
-    if (output.isEmpty) throw const FormatException('请选择要导入的卡片');
+    if (output.isEmpty) {
+      throw FormatException(blockedReasons.values.firstOrNull ?? '请选择要导入的卡片');
+    }
     return TuReaderImportPlan(
       output,
       expected,
@@ -233,6 +248,7 @@ class TuReaderImport {
       locations,
       rawCount: rawCount,
       enriched: enriched,
+      blockedCards: blockedReasons.length,
     );
   }
 }

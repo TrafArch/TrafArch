@@ -282,6 +282,49 @@ Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
   return files;
 }
 
+// Database IDs can be reused by a different installation. Check the
+// application's own serial, even if an intervening export lacked that file.
+bool tuReaderSerialConflict(TuReaderCard card, TuReaderFields extensions) {
+  final incoming = _applicationSerials(card.evidence);
+  if (incoming.isEmpty) return false;
+  final history = extensions['tuReaderDatabase'];
+  if (history is! Map || history[card.id] is! List) return false;
+  for (final snapshot
+      in (history[card.id] as List).whereType<TuReaderFields>()) {
+    for (final entry in _applicationSerials(snapshot).entries) {
+      final serial = incoming[entry.key];
+      if (serial != null && serial != entry.value) return true;
+    }
+  }
+  return false;
+}
+
+Map<(int, String), String> _applicationSerials(TuReaderFields snapshot) {
+  final apps = snapshot['apps'];
+  if (apps is! List) return const {};
+  final files = _binaryFiles(snapshot['raw']);
+  final result = <(int, String), String>{};
+  for (final app in apps.whereType<TuReaderFields>()) {
+    final id = app['app_id'];
+    final aid = tuReaderHex(app['selected_aid']);
+    if (id is! int || aid == null) continue;
+    final protocol = tuReaderProtocolForAid(aid);
+    final body = _fileBody(
+      files[(id, 0x15)]?.singleOrNull,
+      length: 30,
+      allowLonger: protocol == 'CU',
+    );
+    if (body == null) continue;
+    final serial = switch (protocol) {
+      'TU' => CommonUnitTu.decodeCardInfo(body, null, null).applicationSerial,
+      'CU' => CjT331PublicInfoParser.parse(body).applicationSerialNumberRawHex,
+      _ => null,
+    };
+    if (_validIdentifier(serial)) result[(id, aid)] = serial!;
+  }
+  return result;
+}
+
 CardArchiveDocument matchTuReaderCardInfo(
   CardArchiveDocument document,
   KnowledgeBase? knowledge,
