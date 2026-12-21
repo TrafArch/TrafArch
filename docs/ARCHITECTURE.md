@@ -213,6 +213,8 @@ UI → `AppDependencies.archiveTransfer` → `ArchiveTransferController` → `Ca
 
 Android SAF 导出只向已确认空白的文件描述符写入。写入失败或取消后，若同一描述符支持定位且文件末尾仍与本次写入位置一致，则尝试截回空文件。无法核实或不支持截断时保留原错误，不按 URI 重开或删除文件。
 
+删除确认只在当前进程内有效。各仓库共用所属 AppDatabase 的按卡变更标记，档案写入或删除会使该卡的旧确认失效。卡面备份结束后在删除事务内复核标记、摘要和批次数，准备阶段无需读取整份 JSON。
+
 Android 系统文件选择器返回的显示名只用于提示。读写完成后按列名查询 `DISPLAY_NAME`，缺失、空白或查询异常时说明系统未提供文件名，仍按文件内容识别导入格式。
 
 完整备份以 `trafarch.archive` 封装完整卡片文档；字段导出使用独立 `trafarch.records` 平铺投影，不调用快照原文的 encode 来裁剪。TU/CU 各用冻结数据生成记录，只有已保存的确定关联才合并。字段文件导入在独立身份命名空间保存，不推断 NFC 身份、币种或缺失的字段。格式、字段和示例见 [JSON_ARCHIVE_FORMAT.md](JSON_ARCHIVE_FORMAT.md)。

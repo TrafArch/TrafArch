@@ -158,12 +158,14 @@ class ArchiveDocumentStore {
         : storedCuFingerprints(document.card.sessionDataJson),
   );
 
-  Future<void> put(CardArchiveDocument document) {
+  Future<void> put(CardArchiveDocument document) async {
     final keys = _identityKeys(document);
     if (keys.imports.isEmpty && keys.captures.isEmpty) {
-      return db.customStatement(_upsert, [document.card.id, document.encode()]);
+      await db.customStatement(_upsert, [document.card.id, document.encode()]);
+    } else {
+      await db.batch((batch) => _enqueueDocument(batch, document, keys));
     }
-    return db.batch((batch) => _enqueueDocument(batch, document, keys));
+    db.invalidateDeletion(document.card.id);
   }
 
   void _enqueueDocument(
@@ -241,6 +243,9 @@ class ArchiveDocumentStore {
           _enqueueDocument(writes, document, _identityKeys(document));
         }
       });
+    }
+    for (final document in documents) {
+      db.invalidateDeletion(document.card.id);
     }
   }
 

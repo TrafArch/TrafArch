@@ -170,6 +170,48 @@ void main() {
     return (await repository.exportDocuments()).single;
   }
 
+  test('确认删除后同一张卡补导交易，摘要和批次数不变也不能按旧确认删除', () async {
+    final original = await linkPhysicalCard();
+    final id = original.card.id;
+    final target = (await repository.deletionTarget(id))!;
+    picker.file = _createFixture(temp.createTempSync(), zeroFare: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final changed = (await repository.deletionTarget(id))!;
+    expect(changed.card, target.card);
+    expect(changed.batchCount, target.batchCount);
+    expect(original.importedRecords, hasLength(3));
+    await expectLater(
+      repository.deleteCardWithUndo(id, expected: target),
+      throwsA(isA<ArchiveDeletionChanged>()),
+    );
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.importedRecords, hasLength(4));
+    expect(
+      await repository.deleteCardWithUndo(id, expected: changed),
+      isA<ArchiveCardDeletion>(),
+    );
+  });
+
+  test('删除确认后仅预览同卡和导入别的卡片，不拦截原卡删除', () async {
+    final original = await linkPhysicalCard();
+    final id = original.card.id;
+    final target = (await repository.deletionTarget(id))!;
+    picker.file = _createFixture(temp.createTempSync(), zeroFare: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'card-fixture'}),
+    );
+    expect(await repository.deletionTarget(id), target);
+    expect(
+      await repository.deleteCardWithUndo(id, expected: target),
+      isA<ArchiveCardDeletion>(),
+    );
+    expect((await repository.exportDocuments()).single.card.id, isNot(id));
+  });
+
   for (final manual in [false, true]) {
     test('预览期间撤回已关联卡片，确认补导不能在另一档案重复入账 manual=$manual', () async {
       final original = await linkPhysicalCard();

@@ -21,6 +21,17 @@ class AppDatabase extends _$AppDatabase {
   /// `AppDatabase(DatabaseConnection(NativeDatabase.memory()))`。
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
+  // Keep a marker only for cards being deleted. Repositories sharing this
+  // database must notice a document replacement even with unchanged indexes.
+  final _deletionChecks = <String, Object>{};
+
+  Object deletionRevision(String id) =>
+      _deletionChecks.putIfAbsent(id, Object.new);
+
+  void invalidateDeletion(String id) {
+    _deletionChecks.remove(id);
+  }
+
   @override
   int get schemaVersion => 8;
 

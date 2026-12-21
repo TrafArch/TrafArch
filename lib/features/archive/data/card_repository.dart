@@ -21,7 +21,11 @@ import '../domain/suica_manual_number.dart';
 /// The batch that holds the committed read, including an equivalent replay.
 typedef ArchiveReadWrite = ({SavedCard card, String batchId});
 
-typedef ArchiveDeletionTarget = ({SavedCard card, int batchCount});
+typedef ArchiveDeletionTarget = ({
+  SavedCard card,
+  int batchCount,
+  Object documentRevision,
+});
 
 class ArchiveDeletionChanged implements Exception {
   const ArchiveDeletionChanged();
@@ -488,15 +492,18 @@ class CardRepository {
     await (db.delete(
       db.cardReadBatches,
     )..where((t) => t.cardId.equals(id))).go();
-    return await (db.delete(
-          db.savedCards,
-        )..where((t) => t.id.equals(id))).go() >
-        0;
+    final count = await (db.delete(
+      db.savedCards,
+    )..where((t) => t.id.equals(id))).go();
+    db.invalidateDeletion(id);
+    return count > 0;
   }
 
-  // An older read can add a batch without advancing either timestamp. Check
-  // both, without transferring any session JSON while preparing the artwork.
+  // A backdated batch need not advance either timestamp. An import may
+  // replace just the document, without even changing the batch count.
+  // Track both without transferring session JSON to prepare the artwork.
   Future<ArchiveDeletionTarget?> deletionTarget(String id) async {
+    final revision = db.deletionRevision(id);
     final row = await db
         .customSelect(
           'SELECT $_walletColumns, balance_fen, currency_code, '
@@ -505,10 +512,14 @@ class CardRepository {
           variables: [Variable(id)],
         )
         .getSingleOrNull();
-    if (row == null) return null;
+    if (row == null) {
+      db.invalidateDeletion(id);
+      return null;
+    }
     return (
       card: db.savedCards.map(row.data),
       batchCount: row.read<int>('batches'),
+      documentRevision: revision,
     );
   }
 
