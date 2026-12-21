@@ -74,6 +74,15 @@ int? archiveRecordEpoch(Map<String, dynamic> fields, String key) {
       : null;
 }
 
+/// After boarding, an application can still contain the last ride's exit.
+/// Compare only confirmed, representable instants, including across midnight.
+bool archiveExitPredatesEntry(int? entry, int? exit) =>
+    entry != null &&
+    exit != null &&
+    entry <= 8640000000000000 &&
+    exit >= -8640000000000000 &&
+    exit < entry;
+
 String archiveCivilText(DateTime value) =>
     '${value.year.toString().padLeft(4, '0')}-${_two(value.month)}-${_two(value.day)}T${_two(value.hour)}:${_two(value.minute)}:${_two(value.second)}';
 String _two(int value) => value.toString().padLeft(2, '0');

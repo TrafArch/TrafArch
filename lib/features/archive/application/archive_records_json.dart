@@ -768,12 +768,18 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
-  final staleRailExit =
-      record.kind == ArchiveRecordKind.rail && fields['status'] == 1;
+  final staleExit =
+      (record.kind == ArchiveRecordKind.rail && fields['status'] == 1) ||
+      ((record.kind == ArchiveRecordKind.rail ||
+              record.kind == ArchiveRecordKind.bus) &&
+          archiveExitPredatesEntry(
+            archiveRecordEpoch(fields, 'entryTime'),
+            archiveRecordEpoch(fields, 'exitTime'),
+          ));
   var entryTime = isRecharge
       ? null
       : _time(fields, 'entryTime', record.context);
-  var exitTime = isRecharge || staleRailExit
+  var exitTime = isRecharge || staleExit
       ? null
       : _time(fields, 'exitTime', record.context);
   if ((record.kind == ArchiveRecordKind.bus ||
@@ -846,7 +852,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
-      for (final side in ['entry', if (!staleRailExit) 'exit']) ...{
+      for (final side in ['entry', if (!staleExit) 'exit']) ...{
         '${side}_station':
             record.capturedDisplay('station', side: side) ??
             _text(fields['${side}StationName']),
@@ -883,7 +889,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'city': _text(fields['cityName']) ?? _text(fields['cityCode']),
     'terminal': _text(fields['terminalId']),
   };
-  if (knownSide != null && !(knownSide == 'exit' && staleRailExit)) {
+  if (knownSide != null && !(knownSide == 'exit' && staleExit)) {
     row['${knownSide}_time'] ??= time?.text;
     row['${knownSide}_station'] ??= row['station'];
     row['${knownSide}_station_code'] ??= row['station_code'];

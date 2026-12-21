@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_calendar.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/archive_field_round_trip.dart';
@@ -76,9 +77,21 @@ void main() {
           statusCode: 0,
           entryTime: DateTime.utc(2026, 10, 2, 10),
           exitTime: DateTime.utc(2026, 10, 1, 18),
+          entryStationCode: '11',
+          exitStationCode: '22',
+          entryLineCode: '0010',
+          exitLineCode: '0020',
           transactionAmountFen: 560,
         ),
       ],
+      recordProvenance: {
+        'buses[0]': {
+          'capturedDisplay': {
+            'entry': {'station': '本次上车', 'line': '10路'},
+            'exit': {'station': '上趟下车', 'line': '20路'},
+          },
+        },
+      },
     ).encode();
     for (final omitted in [
       <ArchiveExportField>{},
@@ -88,11 +101,30 @@ void main() {
     ]) {
       final imported = await reimportArchiveFields(
         snapshot,
-        fields: ArchiveExportOptions.defaultFields.difference(omitted),
+        fields: ArchiveExportField.values.toSet().difference(omitted),
       );
       final row = imported.importedRecords.single;
       expect(row['amount_raw'], '560');
       expect(row['amount'], isNull);
+      expect(row['entry_station'], '本次上车');
+      expect(row['entry_line'], '10路');
+      expect(row['entry_station_code'], '11');
+      expect(row['entry_line_code'], '0010');
+      expect(
+        galleryFieldRecordTime(row),
+        omitted.contains(ArchiveExportField.entryTime)
+            ? isNull
+            : startsWith('2026-10-02'),
+      );
+      for (final field in [
+        'time',
+        'station',
+        'station_code',
+        'line',
+        'line_code',
+      ]) {
+        expect(row['exit_$field'], isNull);
+      }
       expect(projectGalleryArchiveSpending(imported).total, 0);
     }
   });
@@ -239,6 +271,8 @@ void main() {
             statusCode: 2,
             entryTime: start,
             exitTime: end,
+            entryStationName: '本次进站',
+            exitStationName: '旧出站',
             exitAmountFen: 300,
           ),
         ],
@@ -255,6 +289,12 @@ void main() {
         expect(projectGalleryArchiveSpending(imported).total, 0);
         if (row.containsKey('amount_raw')) expect(row['amount_raw'], '300');
         expect(row['amount'], isNull);
+        if (end != null && fields.contains(ArchiveExportField.entryTime)) {
+          expect(galleryFieldRecordTime(row), startsWith('2026-10-02'));
+          expect(row['entry_station'], '本次进站');
+          expect(row['exit_station'], isNull);
+          expect(row['exit_time'], isNull);
+        }
       }
     }
   });

@@ -864,9 +864,7 @@ List<String> _archiveApplicationSides(ArchiveHistoryRecord record) {
   // A bus can retain the previous ride's exit and fare after the next boarding.
   final staleExit =
       record.kind == ArchiveRecordKind.bus &&
-      entry != null &&
-      exit != null &&
-      exit < entry;
+      archiveExitPredatesEntry(entry, exit);
   return [if (entry != null) 'entry', if (exit != null && !staleExit) 'exit'];
 }
 
@@ -1193,8 +1191,7 @@ class _ArchiveEvent {
     if (!rail || side != 'exit') return false;
     if (fields['status'] == 1) return true;
     final start = archiveRecordEpoch(fields, 'entryTime');
-    final end = epoch;
-    return start != null && end != null && end < start;
+    return archiveExitPredatesEntry(start, epoch);
   }
 
   String? text(String key) {
