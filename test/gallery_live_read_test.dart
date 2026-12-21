@@ -4421,6 +4421,15 @@ void main() {
     expect(await tester.runAsync(repo.getAllCards), isEmpty);
     expect(await store.read(saved.id), isNull);
     expect(find.text('重试撤回'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 12));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('重试撤回'), findsOneWidget);
     await tester.tap(find.text('重试撤回'));
     await _settleIo(tester);
     expect(await tester.runAsync(repo.getAllCards), [saved]);
@@ -6192,6 +6201,49 @@ void main() {
       },
     );
   }
+
+  testWidgets('后台整理完旧卡后回到前台仍可选择更新', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final app = fixture.app;
+    await _read(tester, '开始读取', saveNew: true);
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.ask);
+    fixture.native.balanceFen = 8000;
+    fixture.native.readAt = _readAt.add(const Duration(minutes: 1));
+    final processing = Completer<void>();
+    final entered = Completer<void>();
+    final complete = app.scan.onCompleted!;
+    app.scan.onCompleted = (result, id, time, current) async {
+      entered.complete();
+      await processing.future;
+      await complete(result, id, time, current);
+    };
+    await tester.tap(find.widgetWithText(TextButton, '再次读取'));
+    await pumpUntilGalleryReady(tester, () => entered.isCompleted, '进入本地整理');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    processing.complete();
+    try {
+      await pumpUntilGalleryReady(
+        tester,
+        () => !app.scanning && app.archive.matchedCard != null,
+        '识别已有卡片',
+      );
+      await tester.pump(const Duration(seconds: 12));
+    } finally {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('更新'), findsOneWidget);
+    await tester.tap(find.text('更新'));
+    await _settleIo(tester);
+    final cards = await tester.runAsync(app.cardRepository.getAllCards);
+    expect(cards!.single.balanceFen, 8000);
+    await _unmount(tester);
+  });
 
   for (final pause in [true, false]) {
     testWidgets('已读完卡片的本地整理遇到${pause ? "切后台" : "关闭 NFC"}仍保留结果', (tester) async {

@@ -463,6 +463,51 @@ void main() {
     },
   );
 
+  for (final createdInBackground in [false, true]) {
+    testWidgets('可操作反馈返回前台后仍可处理，前台超时仍关闭 background=$createdInBackground', (
+      tester,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await mount(tester);
+      var skipped = 0;
+      var updates = 0;
+      void ask() => GalleryFeedbackHost.readStatus(
+        pageContext,
+        Object(),
+        '已有通勤卡',
+        actionLabel: '更新',
+        onAction: () => updates++,
+        onClosed: () => skipped++,
+      );
+      if (!createdInBackground) {
+        ask();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 4));
+      }
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      if (createdInBackground) ask();
+      await tester.pump(const Duration(seconds: 12));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(skipped, 0);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.text('更新'));
+      await tester.pumpAndSettle();
+      expect(updates, 1);
+      expect(skipped, 0);
+      ask();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(skipped, 1);
+      expect(find.text('更新'), findsNothing);
+    });
+  }
+
   testWidgets('warning slides a short vertical distance and can be dismissed', (
     tester,
   ) async {

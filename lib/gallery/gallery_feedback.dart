@@ -165,7 +165,7 @@ typedef _Message = ({
 });
 
 class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final _animation = AnimationController(
     vsync: this,
     duration: GalleryMotion.feedbackIn,
@@ -185,6 +185,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   final _pending = <_Message>[];
   _Message? _current;
   Timer? _timer;
+  Duration? _actionTimeout;
   bool _dismissing = false;
   double _exitProgress = 1;
   double _exitOffset = 0;
@@ -197,6 +198,24 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       : GalleryMotion.distance * (1 - _curve.value);
 
   bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final timeout = _actionTimeout;
+    if (timeout == null) return;
+    // Give the user a full opportunity to act after unlocking or switching
+    // back. An ordinary status message keeps its original expiry time.
+    _timer?.cancel();
+    if (state == AppLifecycleState.resumed) {
+      _timer = Timer(timeout, _dismiss);
+    }
+  }
 
   void _show(_Message message) {
     if (message.message.trim().isEmpty || _pending.contains(message)) return;
@@ -251,6 +270,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
 
   void _present(_Message message, {required bool entering}) {
     _timer?.cancel();
+    _actionTimeout = null;
     _remaining.stop();
     _dismissing = false;
     setState(() => _current = message);
@@ -311,13 +331,15 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
             textLength * 100,
           );
     // 展示时长按文案长度计算，属消息调度；只有进入/退出动效取 Token。
-    _timer = Timer(
-      (message.lifetime ?? Duration(milliseconds: duration)) +
-          (_reduceMotion || !entering
-              ? Duration.zero
-              : GalleryMotion.feedbackIn),
-      _dismiss,
-    );
+    final timeout =
+        (message.lifetime ?? Duration(milliseconds: duration)) +
+        (_reduceMotion || !entering ? Duration.zero : GalleryMotion.feedbackIn);
+    if (message.onAction != null) {
+      _actionTimeout = timeout;
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (state != null && state != AppLifecycleState.resumed) return;
+    }
+    _timer = Timer(timeout, _dismiss);
   }
 
   void _dismiss({bool action = false}) {
@@ -325,6 +347,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _exitOffset = _offset;
     _exitProgress = _curve.value;
     _dismissing = true;
+    _actionTimeout = null;
     final outgoing = _current;
     if (!action) outgoing?.onClosed?.call();
     _timer?.cancel();
@@ -350,6 +373,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     if (!_dismissing) _current?.onClosed?.call();
     for (final item in _pending) {
