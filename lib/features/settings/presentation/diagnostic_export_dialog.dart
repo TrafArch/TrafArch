@@ -63,8 +63,8 @@ class _DiagnosticExportDialog extends StatefulWidget {
 class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   late List<DiagnosticSession> sessions = widget.sessions;
   late final Set<String> selected = {
-    ?(sessions.where((s) => s.isScan).firstOrNull ??
-            sessions.where((s) => !s.readFailed).firstOrNull)
+    ?(sessions.where((s) => s.hasExportContent && s.isScan).firstOrNull ??
+            sessions.where((s) => s.hasExportContent).firstOrNull)
         ?.id,
   };
   bool busy = false;
@@ -262,7 +262,11 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       for (final s in sessions)
         if (s.readFailed) s.id,
     };
-    final canExport = selected.isNotEmpty && !selected.any(unreadable.contains);
+    final canExport =
+        selected.isNotEmpty &&
+        sessions
+            .where((s) => selected.contains(s.id))
+            .every((s) => s.hasExportContent);
     final canDelete =
         selected.isNotEmpty &&
         sessions.where((s) => selected.contains(s.id)).every((s) => !s.running);

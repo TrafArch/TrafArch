@@ -122,6 +122,8 @@ class DiagnosticSession {
   final bool storageIncomplete;
   final bool readFailed;
   final DateTime? modifiedAt;
+  bool get hasExportContent =>
+      !readFailed && (raw.isNotEmpty || events.isNotEmpty);
   DiagnosticEvent? get first => events.isEmpty ? null : events.first;
   DiagnosticEvent? get last => events.isEmpty ? null : events.last;
   DateTime? get startedAt => first?.at;
@@ -173,6 +175,7 @@ class DiagnosticSession {
 
   String get statusText {
     if (readFailed) return '文件暂时无法读取，请重试或取消勾选后再导出';
+    if (!hasExportContent) return running ? '记录中，暂未保存内容' : '日志未保存，没有可导出的内容';
     if (legacy) return '旧版文本；无法核实会话完整性';
     if (incomplete) return running ? '记录中，部分日志未完整保存' : '日志未完整记录';
     if (running) return '记录中，尚未结束';

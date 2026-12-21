@@ -297,6 +297,22 @@ void main() {
     expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
   });
 
+  testWidgets('空日志不自动勾选，手动勾选可清理且不能导出', (tester) async {
+    final store = MemoryLogStore()..sessions['empty'] = '';
+    await _showManagerButton(tester, AppLogger(store: store));
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    final tile = find.byType(CheckboxListTile);
+    expect(tester.widget<CheckboxListTile>(tile).value, isFalse);
+    expect(find.textContaining('没有可导出的内容'), findsOneWidget);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    final export = find.widgetWithText(FilledButton, '导出');
+    final clear = find.widgetWithText(TextButton, '清理所选');
+    expect(tester.widget<FilledButton>(export).onPressed, isNull);
+    expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);

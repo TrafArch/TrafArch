@@ -227,6 +227,22 @@ void main() {
     expect((await reopened.readSessions()).single.incomplete, isTrue);
   });
 
+  test('整次会话都未能写入时仍可清理且不会导出空白会话', () async {
+    final logger = AppLogger(store: _FailingStore())..enabled = true;
+    addTearDown(logger.close);
+    logger.startSession('disk').end(DiagnosticOutcome.failed);
+    await logger.flush();
+    final exporter = _Exporter();
+    final controller = DiagnosticsController(logger, exporter);
+    addTearDown(controller.dispose);
+    expect((await controller.sessions()).single.incomplete, isTrue);
+    await controller.exportLog(sessionIds: {'disk'});
+    expect(controller.logExportFailed, isTrue);
+    expect(exporter.content, isNull);
+    await controller.deleteSessions({'disk'});
+    expect(await controller.sessions(), isEmpty);
+  });
+
   test('读取失败明确抛出，不能导出为暂无日志或报告成功', () async {
     final logger = AppLogger(store: _FailingStore()..readFails = true);
     addTearDown(logger.close);

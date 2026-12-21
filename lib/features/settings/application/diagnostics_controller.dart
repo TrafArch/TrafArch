@@ -48,6 +48,11 @@ class DiagnosticsController extends OwnedNotifier {
       if (requestedIds != null && selected.length != requestedIds.length) {
         throw StateError('所选日志已被清理，请重新选择');
       }
+      if (selected.any((session) => !session.hasExportContent)) {
+        _logExportFailed = true;
+        _logExportMessage = '所选日志中有未保存内容的会话，请取消勾选后重试。';
+        return;
+      }
       final bytes = selected.fold<int>(
         0,
         (size, session) => size + session.bytes,
