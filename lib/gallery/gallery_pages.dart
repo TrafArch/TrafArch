@@ -2166,14 +2166,17 @@ extension _GalleryPages on _GalleryViewState {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('导入'),
+              child: Text(ready.importLabel),
             ),
           ],
         ),
       );
       if (!mounted || confirmed != true) return;
       submitting = true;
-      final result = await transfer.confirmImport(ready);
+      final result = await transfer.confirmImport(
+        ready,
+        keepBothSources: ready.hasSourceConflicts,
+      );
       if (!mounted) return;
       _toast('导入完成：新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张');
     } catch (error) {

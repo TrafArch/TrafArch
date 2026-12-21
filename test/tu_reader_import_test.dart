@@ -170,6 +170,113 @@ void main() {
     return (await repository.exportDocuments()).single;
   }
 
+  PickedArchiveFile fullBackup(List<CardArchiveDocument> cards) =>
+      PickedArchiveFile(
+        'backup.json',
+        Uint8List.fromList(
+          utf8.encode(
+            CardArchiveBundle(
+              cards: cards,
+              exportedAt: DateTime.utc(2026),
+            ).encode(),
+          ),
+        ),
+      );
+
+  test('完整备份恢复时不能静默给同一行旅录来源新建第二份档案', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final local = (await repository.exportDocuments()).single;
+    picker.file = fullBackup([original]);
+    final preview = (await transfer.pickImport())!;
+    expect(preview.summary, contains('行旅录'));
+    await expectLater(transfer.confirmImport(preview), throwsStateError);
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      local.toJson(),
+    );
+    await expectLater(repository.importDocuments([original]), throwsStateError);
+    await transfer.confirmImport(preview, keepBothSources: true);
+    final both = await repository.exportDocuments();
+    expect(both, hasLength(2));
+    for (final doc in [local, original]) {
+      expect(
+        both.singleWhere((d) => d.card.id == doc.card.id).toJson(),
+        doc.toJson(),
+      );
+    }
+    final again = (await transfer.pickImport())!;
+    expect(again.hasSourceConflicts, isFalse);
+    expect((await transfer.confirmImport(again)).addedRecords, 0);
+    for (final card in both) {
+      await repository.deleteCard(card.card.id);
+    }
+    picker.file = fullBackup(both);
+    final restore = (await transfer.pickImport())!;
+    expect(restore.hasSourceConflicts, isFalse);
+    expect((await transfer.confirmImport(restore)).insertedCards, 2);
+  });
+
+  test('完整备份预览后行旅录来源被别的卡占用，重新确认前不写入任何卡', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    final other = original.copyWith(
+      card: original.card.copyWith(id: 'plain', cardFingerprint: 'plain'),
+      cardExtensions: const {},
+      batches: const [],
+      importedRecords: const [],
+    );
+    final sqlite = picker.file;
+    picker.file = fullBackup([other, original]);
+    final preview = (await transfer.pickImport())!;
+    final another = ArchiveTransferController(
+      repository,
+      _Picker()..file = sqlite,
+    );
+    addTearDown(another.dispose);
+    await another.pickImport();
+    await another.confirmImport(
+      await another.previewTuReader(excluded: {'unselected'}),
+    );
+    await expectLater(transfer.confirmImport(preview), throwsStateError);
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.card.id, isNot(original.card.id));
+    expect(stored.importedRecords, hasLength(3));
+  });
+
+  test('保留两份只对预览过的行旅录关联生效，条数相同也要重新核对归属', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final local = (await repository.exportDocuments()).single;
+    picker.file = fullBackup([original]);
+    final preview = (await transfer.pickImport())!;
+    expect(preview.hasSourceConflicts, isTrue);
+    await repository.deleteCard(local.card.id);
+    final replacement = local.copyWith(
+      card: local.card.copyWith(id: 'other', cardFingerprint: 'other'),
+    );
+    await repository.importDocuments([replacement]);
+    await expectLater(
+      transfer.confirmImport(preview, keepBothSources: true),
+      throwsStateError,
+    );
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      replacement.toJson(),
+    );
+    final refreshed = (await transfer.pickImport())!;
+    await transfer.confirmImport(refreshed, keepBothSources: true);
+    expect(await repository.exportDocuments(), hasLength(2));
+  });
+
   test('确认删除后同一张卡补导交易，摘要和批次数不变也不能按旧确认删除', () async {
     final original = await linkPhysicalCard();
     final id = original.card.id;

@@ -190,11 +190,70 @@ class ArchiveDocumentStore {
     ArchiveIdentityIndex.addKeys(batch, 'capture', id, keys.captures);
   }
 
+  /// Resolve source IDs independently of the archive ID and fingerprint.
+  /// Never deserialize the stored journeys during this ownership check.
+  Future<Map<String, Set<String>>> tuReaderOwners(
+    Set<String> sources, {
+    bool firstOnly = false,
+  }) async {
+    if (sources.isEmpty) return const {};
+    final rows = await db
+        .customSelect(
+          r'''
+      SELECT s.key AS source, d.card_id FROM archive_documents d
+      CROSS JOIN json_each(
+        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
+          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
+        END, '$.card.tuReaderDatabase'
+      ) s
+      WHERE s.key IN (SELECT value FROM json_each(?))
+      LIMIT ?
+      ''',
+          variables: [
+            Variable(jsonEncode(sources.toList())),
+            Variable(firstOnly ? 1 : -1),
+          ],
+        )
+        .get();
+    final owners = <String, Set<String>>{};
+    for (final row in rows) {
+      (owners[row.read<String>('source')] ??= {}).add(
+        row.read<String>('card_id'),
+      );
+    }
+    return owners;
+  }
+
+  Future<Set<ArchiveSourceOwner>> _sourceConflicts(
+    Map<String, Set<String>> additions,
+  ) async {
+    if (additions.isEmpty) return const {};
+    final owners = await tuReaderOwners(additions.keys.toSet());
+    // Restoring an intact multi-owner backup to an empty wallet preserves
+    // the original structure. Only new links to existing sources need consent.
+    return Set.unmodifiable({
+      for (final entry in owners.entries) ...[
+        for (final id in entry.value)
+          (source: entry.key, cardId: id, added: false),
+        for (final id in additions[entry.key]!)
+          (source: entry.key, cardId: id, added: true),
+      ],
+    });
+  }
+
   Future<ArchiveImportResult> preview(List<CardArchiveDocument> input) async =>
       (await _plan(input)).result;
 
-  Future<ArchiveImportResult> import(List<CardArchiveDocument> input) async {
+  Future<ArchiveImportResult> import(
+    List<CardArchiveDocument> input, {
+    Set<ArchiveSourceOwner> confirmedSources = const {},
+  }) async {
     final plan = await _plan(input);
+    final conflicts = plan.result.sourceConflicts;
+    if (conflicts.length != confirmedSources.length ||
+        !conflicts.containsAll(confirmedSources)) {
+      throw StateError('行旅录记录已关联其他卡片或关联已变化，请重新预览后确认');
+    }
     await _writeImportBatches(plan.documents, (writes, document) {
       // This is the complete merged summary, so null means unknown rather than
       // an absent update. Keep the SQL index identical to the canonical JSON.
@@ -304,6 +363,7 @@ class ArchiveDocumentStore {
       }
     }
     final planned = <CardArchiveDocument>[];
+    final additions = <String, Set<String>>{};
     final targetIds = <String>{};
     var inserted = 0;
     var merged = 0;
@@ -457,11 +517,20 @@ class ArchiveDocumentStore {
           batchExtensions: batchExtras,
         );
       }
+      final sources = source.cardExtensions['tuReaderDatabase'];
+      if (sources is Map) {
+        final prior = existing?.cardExtensions['tuReaderDatabase'];
+        for (final key in sources.keys.whereType<String>()) {
+          if (prior is Map && prior.containsKey(key)) continue;
+          (additions[key] ??= {}).add(targetId);
+        }
+      }
       planned.add(document);
     }
     return _ImportPlan(
       planned,
       ArchiveImportResult(
+        sourceConflicts: await _sourceConflicts(additions),
         insertedCards: inserted,
         mergedCards: merged,
         addedBatches: addedBatches,

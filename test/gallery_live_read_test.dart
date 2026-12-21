@@ -7293,6 +7293,45 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复完整备份遇到已有行旅录来源，取消或明确保留两份', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repository = fixture.app.cardRepository;
+    final local = _tuReaderArchive();
+    await tester.runAsync(() => repository.importDocuments([local]));
+    final other = local.copyWith(
+      card: local.card.copyWith(id: 'other', cardFingerprint: 'another-card'),
+    );
+    fixture.documents.file = PickedArchiveDocument(
+      name: 'backup.json',
+      content: CardArchiveBundle(
+        cards: [other],
+        exportedAt: DateTime.utc(2026),
+      ).encode(),
+    );
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    final row = find.text('导入卡片记录');
+    await tester.scrollUntilVisible(
+      row,
+      220,
+      scrollable: galleryVerticalScroll(),
+    );
+    for (final cancel in [true, false]) {
+      await tester.tap(row);
+      await _settleIo(tester);
+      expect(find.textContaining('行旅录记录已关联其他卡片'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '导入'), findsNothing);
+      await tester.tap(find.text(cancel ? '取消' : '保留两份并导入'));
+      await _settleIo(tester);
+      final cards = (await tester.runAsync(repository.exportDocuments))!;
+      expect(cards, hasLength(cancel ? 1 : 2));
+      for (final card in cards) {
+        expect(card.importedRecords, local.importedRecords);
+      }
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('2.x local backup supports export and import cancel/confirm', (
     tester,
   ) async {

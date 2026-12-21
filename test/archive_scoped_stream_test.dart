@@ -290,6 +290,15 @@ void main() {
     }
   });
 
+  // These fixtures deliberately give several cards the same source ID.
+  Future<void> importSeparateOwners(List<CardArchiveDocument> cards) async {
+    final preview = await repository.previewImportDocuments(cards);
+    await repository.importDocuments(
+      cards,
+      confirmedSources: preview.sourceConflicts,
+    );
+  }
+
   test('补导旧行旅录后，卡包摘要与完整详情按同一钱包时间核对余额', () async {
     Map<String, dynamic> observed(int at, int fen, {int cardAt = 0}) => {
       'card': {'card_id': 'source', 'last_read_at': cardAt},
@@ -320,7 +329,7 @@ void main() {
       ('response', [response, old], 1800),
     ]) {
       final source = _document(id, snapshots: history);
-      await repository.importDocuments([source]);
+      await importSeparateOwners([source]);
       expect(tuReaderWalletBalanceFen(source.cardExtensions), expected);
       read.values.clear();
       read.selects = 0;
@@ -479,7 +488,7 @@ void main() {
     final first = await open();
     expect(first.first, same(prefetched));
     expect(first.map((row) => row.card!.id), unorderedEquals(['saved', 'one']));
-    await repository.importDocuments([
+    await importSeparateOwners([
       _document(
         'two',
         snapshots: [

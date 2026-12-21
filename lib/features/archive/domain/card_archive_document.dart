@@ -237,7 +237,12 @@ class CardArchiveBundle {
   }
 }
 
+/// All current and proposed owners of a contested TU-Reader source, used
+/// only to bind confirmation to the associations seen in a local preview.
+typedef ArchiveSourceOwner = ({String source, String cardId, bool added});
+
 class ArchiveImportResult {
+  final Set<ArchiveSourceOwner> sourceConflicts;
   final int insertedCards;
   final int mergedCards;
   final int addedBatches;
@@ -245,6 +250,7 @@ class ArchiveImportResult {
   final int skippedBatches;
   final int skippedRecords;
   const ArchiveImportResult({
+    this.sourceConflicts = const {},
     this.insertedCards = 0,
     this.mergedCards = 0,
     this.addedBatches = 0,

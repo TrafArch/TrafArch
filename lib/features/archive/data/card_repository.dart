@@ -1214,8 +1214,13 @@ class CardRepository {
   ) => db.transaction(() => ArchiveDocumentStore(db).preview(documents));
 
   Future<ArchiveImportResult> importDocuments(
-    List<CardArchiveDocument> documents,
-  ) => db.transaction(() => ArchiveDocumentStore(db).import(documents));
+    List<CardArchiveDocument> documents, {
+    Set<ArchiveSourceOwner> confirmedSources = const {},
+  }) => db.transaction(
+    () =>
+        ArchiveDocumentStore(db)
+            .import(documents, confirmedSources: confirmedSources),
+  );
 
   Future<bool> _hasUndoSourceConflict(ArchiveCardDeletion deletion) async {
     final payload = deletion._document?.read<String>('payload_json');
@@ -1240,25 +1245,10 @@ class CardRepository {
 
   /// Check the source keys only. The owning archive may be a physical card
   /// whose ID and fingerprint have no relation to the proposed new owner.
-  Future<bool> _hasTuReaderOwner(Set<String> sources) async {
-    if (sources.isEmpty) return false;
-    final owner = await db
-        .customSelect(
-          r'''
-      SELECT 1 FROM archive_documents d
-      CROSS JOIN json_each(
-        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
-          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
-        END, '$.card.tuReaderDatabase'
-      ) s
-      WHERE s.key IN (SELECT value FROM json_each(?))
-      LIMIT 1
-      ''',
-          variables: [Variable(jsonEncode(sources.toList()))],
-        )
-        .getSingleOrNull();
-    return owner != null;
-  }
+  Future<bool> _hasTuReaderOwner(Set<String> sources) async =>
+      (await ArchiveDocumentStore(
+        db,
+      ).tuReaderOwners(sources, firstOnly: true)).isNotEmpty;
 
   /// Apply only the documents verified in the user's import or rematch preview.
   Future<void> applyImportedRecordPreview(

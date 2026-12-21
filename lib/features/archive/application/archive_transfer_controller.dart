@@ -39,6 +39,12 @@ class ArchiveImportPreview {
   int get cardCount => _documents.length;
   int get batchCount =>
       _documents.fold(0, (count, card) => count + card.batches.length);
+  bool get hasSourceConflicts => result.sourceConflicts.isNotEmpty;
+  String get importLabel => !hasSourceConflicts
+      ? '导入'
+      : result.sourceConflicts.length == 2
+      ? '保留两份并导入'
+      : '保留多份并导入';
   String get summary => switch (tuReaderPlan) {
     final plan? =>
       '$cardCount 张卡片 · $recordCount 条交易 · ${plan.rawCount} 条源数据库原始记录\n'
@@ -50,7 +56,8 @@ class ArchiveImportPreview {
     null =>
       '$cardCount 张卡片 · $batchCount 个读取批次 · $recordCount 条记录\n'
           '新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张。'
-          '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}',
+          '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}'
+          '${hasSourceConflicts ? '\n行旅录记录已关联其他卡片。导入后会分别保留，后续从行旅录补导时将跳过这些来源。' : ''}',
   };
 }
 
@@ -235,30 +242,37 @@ class ArchiveTransferController extends OwnedNotifier {
         );
       });
 
-  Future<ArchiveImportResult> confirmImport(ArchiveImportPreview preview) =>
-      _run(() async {
-        if (!identical(preview, _pending)) {
-          throw StateError('导入预览已失效，请重新选择文件');
-        }
-        _pending = null;
-        try {
-          // Rechecks conflicts in the same transaction as the write. The live
-          // archive may have changed since the user read the preview.
-          if (preview.tuReaderPlan case final plan?) {
-            await repository.applyImportedRecordPreview(
-              plan.documents,
-              plan.expected,
-              unassignedSources: plan.unassignedSources,
-            );
-            _clearImport();
-            return plan.result;
-          }
-          return await repository.importDocuments(preview._documents);
-        } catch (_) {
-          if (!disposed) _pending = preview;
-          rethrow;
-        }
-      });
+  Future<ArchiveImportResult> confirmImport(
+    ArchiveImportPreview preview, {
+    bool keepBothSources = false,
+  }) => _run(() async {
+    if (!identical(preview, _pending)) {
+      throw StateError('导入预览已失效，请重新选择文件');
+    }
+    _pending = null;
+    try {
+      // Rechecks conflicts in the same transaction as the write. The live
+      // archive may have changed since the user read the preview.
+      if (preview.tuReaderPlan case final plan?) {
+        await repository.applyImportedRecordPreview(
+          plan.documents,
+          plan.expected,
+          unassignedSources: plan.unassignedSources,
+        );
+        _clearImport();
+        return plan.result;
+      }
+      return await repository.importDocuments(
+        preview._documents,
+        confirmedSources: keepBothSources
+            ? preview.result.sourceConflicts
+            : const {},
+      );
+    } catch (_) {
+      if (!disposed) _pending = preview;
+      rethrow;
+    }
+  });
 
   Future<String?> export({
     required ArchiveExportOptions options,
