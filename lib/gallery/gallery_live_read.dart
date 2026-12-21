@@ -3929,6 +3929,8 @@ extension _GalleryLivePages on _GalleryViewState {
   ) {
     if (transit != null) {
       return [
+        if (record != null && record.recordNumber == 0)
+          ['记录来源', record.recordName],
         ['交易状态', codeName(transit.statusCode, transit.statusName)],
         ['进闸城市代码', values.cityCell(transit.entryCityCode)],
         ['出闸城市代码', values.cityCell(transit.exitCityCode)],

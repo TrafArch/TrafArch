@@ -92,6 +92,29 @@ void main() {
     }
   });
 
+  test('恢复过程记录中整份文件不可借用编号记录的轨道解码', () {
+    final original = jsonDecode(capture([]).encode()) as Map;
+    original['rails'] = [
+      {'status': 2, 'rawHex': 'CAFE'},
+    ];
+    for (final number in [null, 1, 0]) {
+      original['recordProvenance'] = {
+        if (number != null)
+          'rails[0]': {'sfi': 0x1A, 'recordNumber': number, 'rawHex': 'CAFE'},
+      };
+      final snapshot = CardSessionSnapshot.decode(jsonEncode(original))!;
+      final evidence = recoveredProcessEvidence(snapshot, {
+        'processRecords': [
+          {'sfi': 0x1A, 'recordNumber': 0, 'rawHex': 'CA FE'},
+        ],
+      }, includeShanghaiOverdraft: false);
+      expect(
+        evidence.records.single.railTransit,
+        number == 0 ? same(snapshot.rails.single) : isNull,
+      );
+    }
+  });
+
   test('恢复过程记录不拼接冲突字段、未匹配字节或其他文件，保留原始顺序', () {
     final evidence = recoveredProcessEvidence(
       capture([

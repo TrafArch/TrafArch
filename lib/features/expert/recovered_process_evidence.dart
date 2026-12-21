@@ -40,6 +40,13 @@ RecoveredProcessEvidence recoveredProcessEvidence(
     snapshot?.rails ?? const <TransitRecord>[],
     (r) => r.rawHex,
   );
+  final railSources = _index(
+    (snapshot?.recordProvenance.entries ?? const <MapEntry<String, dynamic>>[])
+        .where((entry) => RegExp(r'^rails\[\d+\]$').hasMatch(entry.key))
+        .map((entry) => entry.value)
+        .whereType<Map>(),
+    (source) => source['rawHex'],
+  );
   final buses = _index(
     snapshot?.buses ?? const <BusTransitRecord>[],
     (r) => r.rawHex,
@@ -73,7 +80,7 @@ RecoveredProcessEvidence recoveredProcessEvidence(
         int.parse(hex.substring(i, i + 2), radix: 16),
     ];
     final group = switch ((row.sfi, row.number)) {
-      (0x1A, 1) => 'rails',
+      (0x1A, 0 || 1) => 'rails',
       (0x1A, 2) => 'buses',
       (0x1E, > 0) => 'cycle',
       _ => null,
@@ -83,7 +90,15 @@ RecoveredProcessEvidence recoveredProcessEvidence(
       bus: group == 'buses',
     );
     final key = _key(hexBytes(payload));
-    final rail = group == 'rails' ? rails[key] : null;
+    // A whole-file fallback can carry a rail prefix. Only the original
+    // capture can confirm that interpretation, never infer a bus boundary.
+    final source = railSources[key];
+    final matchesRail = railSources.containsKey(key)
+        ? source != null &&
+              source['sfi'] == row.sfi &&
+              source['recordNumber'] == row.number
+        : row.number == 1;
+    final rail = group == 'rails' && matchesRail ? rails[key] : null;
     final bus = group == 'buses' ? buses[key] : null;
     final trip = group == 'cycle' ? cycles[key] : null;
     final record = trip ?? rail ?? bus;

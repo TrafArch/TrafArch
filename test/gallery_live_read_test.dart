@@ -6279,8 +6279,18 @@ void main() {
     }
   });
 
-  _Reader processReader({bool withApplications = false}) {
+  _Reader processReader({
+    bool withApplications = false,
+    bool wholeRail = false,
+  }) {
     final tag = _Reader(_CardKind.tu);
+    const rail =
+        '0239103501'
+        '00000000000000100000000000000008'
+        '08001900300001230800190030000456'
+        '000000000000000A000000000000000B'
+        '2026080809060220260808091231'
+        '0000012C020200000000000009C40000012C';
     return _Reader(
       _CardKind.tu,
       replayApdu: (command) async {
@@ -6289,14 +6299,7 @@ void main() {
             command[1] == 0xB2 &&
             command[3] == 0xD4) {
           return switch (command[2]) {
-            1 => LocalHex.hexToBytes(
-              '70550239103501'
-              '00000000000000100000000000000008'
-              '08001900300001230800190030000456'
-              '000000000000000A000000000000000B'
-              '2026080809060220260808091231'
-              '0000012C020200000000000009C40000012C9000',
-            ),
+            1 => LocalHex.hexToBytes('7055${rail}9000'),
             2 => LocalHex.hexToBytes(
               '27027D0000000000000000000000'
               '02391000000000000000100001000802'
@@ -6316,7 +6319,11 @@ void main() {
           return [0x13, 0x57, 0x90, 0];
         }
         if (tag._selected && command[1] == 0xB2 && command[2] == 1) {
-          if (command[3] == 0xD5) return [0x12, 0x34, 0x90, 0];
+          if (command[3] == 0xD5) {
+            return wholeRail
+                ? LocalHex.hexToBytes('${rail}9000')
+                : [0x12, 0x34, 0x90, 0];
+          }
           if (command[3] == 0xF4) {
             return LocalHex.hexToBytes(
               '0400000010090015480201590005000100000000C800003746'
@@ -6328,6 +6335,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('专家恢复整份读取的 0x1A 轨道字段，不虚构物理记录号或公交解码', (tester) async {
+    final app = await recoverWallet(
+      tester,
+      processReader(wholeRail: true),
+      '100.00',
+    );
+    final snapshot = CardSessionSnapshot.decode(
+      app.recoveredCapture!.snapshotJson!,
+    )!;
+    expect(snapshot.rails.single.entryBalanceFen, 2500);
+    expect(snapshot.recordProvenance['rails[0]']['recordNumber'], 0);
+    expect(snapshot.buses, isEmpty);
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    await expandExpert(tester, '0x1A · 城市轨道应用信息记录');
+    expect(find.text('2026/08/08 09:06:02'), findsOneWidget);
+    expect(find.text('(000009c4)25.0元'), findsOneWidget);
+    expect(find.text('整体数据（未能按记录序号切分）'), findsOneWidget);
+    expect(find.text('乘车里程'), findsNothing);
+    expect(find.textContaining('记录 1）'), findsNothing);
+    await _unmount(tester);
+  });
 
   testWidgets('专家交通数据恢复当次轨道、公交与循环过程记录，保留未解码记录', (tester) async {
     final app = await recoverWallet(
