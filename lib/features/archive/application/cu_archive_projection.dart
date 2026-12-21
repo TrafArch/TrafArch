@@ -422,6 +422,19 @@ Map<String, dynamic> _captureStation(StationCodeEntry entry) => {
   'overrideUpdatedAt': entry.overrideUpdatedAt,
 };
 
+/// The expert view only needs the station already associated with this
+/// captured file. It must not rematch a terminal against today's database.
+String? capturedCuStationLabel(Object? location) {
+  if (location case {'status': 'matched', 'candidates': [final candidate]}) {
+    try {
+      return _restoreStation(candidate).displayLabel;
+    } on FormatException {
+      return null;
+    }
+  }
+  return null;
+}
+
 StationCodeEntry _restoreStation(Object? value) {
   final data = _map(value);
   final override = data['userOverride'];

@@ -2517,6 +2517,62 @@ void main() {
     await _unmount(tester);
   });
 
+  Future<void> expandExpert(WidgetTester tester, String title) async {
+    final header = find.text(title);
+    expect(header, findsOneWidget);
+    await tester.ensureVisible(header);
+    await tester.pumpAndSettle();
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+  }
+
+  for (final restore in [false, true]) {
+    testWidgets('专家核对当次 CU 公共文件、交易和异常原文，重启恢复=$restore', (tester) async {
+      final reader = _Reader(_CardKind.cu)
+        ..cuRecharge = (_Reader._transaction.toList()..[9] = 0x02)
+        ..transactions = [
+          _Reader._transaction,
+          [0x13, 0x57],
+        ];
+      final AppDependencies app;
+      final List<Map> files;
+      if (restore) {
+        app = await recoverWallet(tester, reader, '100.00');
+        final decoded = app.recoveredCapture!.summary['decoded'] as Map;
+        files = (decoded['cityUnionFiles'] as List).cast<Map>();
+        expect(app.cityUnionFiles, isEmpty);
+      } else {
+        app = (await _showGallery(tester, _CardKind.cu, reader: reader)).app;
+        await _read(tester, '开始读取');
+        files = [for (final file in app.cityUnionFiles) file.toJson()];
+      }
+      final capture = app.recoveredCapture;
+      expect(files.map((f) => f['sfi']), ['0x15', '0x18', '0x18', '0x10']);
+      await _navigate(tester, 'expert');
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+
+      await expandExpert(tester, '城市一卡通应用');
+      expect(find.text('4 项'), findsOneWidget);
+      await expandExpert(tester, '0x15 · 公共应用基本信息文件');
+      expect(find.text(files.first['rawHex'] as String), findsOneWidget);
+      expect(
+        find.text((files.first['fields'] as List).first['name'] as String),
+        findsOneWidget,
+      );
+      await expandExpert(tester, '电子钱包本地消费交易明细 · 0x18 · 记录 1');
+      expect(find.text(files[1]['rawHex'] as String), findsOneWidget);
+      await expandExpert(tester, '电子钱包充值交易明细 · 0x10 · 记录 1');
+      expect(find.text(files.last['rawHex'] as String), findsOneWidget);
+      await expandExpert(tester, '未解析记录 · 0x18 · 记录 2');
+      expect(find.text('13 57'), findsOneWidget);
+      expect(find.textContaining('记录长度或交易类型与钱包布局不符'), findsOneWidget);
+      expect(app.recoveredCapture, same(capture));
+      expect(app.cityUnionFiles.length, restore ? 0 : 4);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('专家页按 CU 主应用的闰日有效期显示天数并跨日刷新', (tester) async {
     final reader = _Reader(_CardKind.cu)
       ..cuPublic = (_Reader._cuPublic.toList()
@@ -6277,22 +6333,13 @@ void main() {
     await tester.tap(find.text('交通数据解析'));
     await tester.pumpAndSettle();
 
-    Future<void> expand(String title) async {
-      final header = find.text(title);
-      expect(header, findsOneWidget);
-      await tester.ensureVisible(header);
-      await tester.pumpAndSettle();
-      await tester.tap(header);
-      await tester.pumpAndSettle();
-    }
-
-    await expand('0x1A · 城市轨道应用信息记录');
+    await expandExpert(tester, '0x1A · 城市轨道应用信息记录');
     expect(find.text('2026/08/08 09:06:02'), findsOneWidget);
     expect(find.text('(000009c4)25.0元'), findsOneWidget);
-    await expand('0x1A · 公共汽电车应用信息记录');
+    await expandExpert(tester, '0x1A · 公共汽电车应用信息记录');
     expect(find.text('2026/08/08 10:12:31'), findsOneWidget);
     expect(find.text('(0005)5'), findsOneWidget);
-    await expand('0x1E · 循环记录（2 条）');
+    await expandExpert(tester, '0x1E · 循环记录（2 条）');
     expect(find.text('循环记录 1 · 20261018102352 · 2.00 元'), findsOneWidget);
     expect(find.text('20261018102352'), findsOneWidget);
     expect(find.text('(000000c8)2.0元'), findsOneWidget);

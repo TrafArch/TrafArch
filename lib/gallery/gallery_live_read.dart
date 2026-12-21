@@ -3771,8 +3771,22 @@ extension _GalleryLivePages on _GalleryViewState {
         sections.add(_liveTransactionsSection(transactions));
       }
     }
-    if (app.cityUnionFiles.isNotEmpty) {
-      sections.addAll(_liveCityUnionSections(app, parsed?.cityUnionBalanceFen));
+    if (app.recoveredCapture != null) {
+      final cu = recoveredCityUnionEvidence(
+        live.recoveredSnapshot,
+        live.recoveredDecoded,
+      );
+      if (cu.files.isNotEmpty) {
+        sections.addAll(_liveCityUnionSections(cu.files, cu.balanceFen));
+      }
+    } else if (app.cityUnionFiles.isNotEmpty) {
+      final files = [
+        for (final file in app.cityUnionFiles)
+          ExpertCuFile.live(file, _liveCuStationName(app, file)),
+      ];
+      sections.addAll(
+        _liveCityUnionSections(files, parsed?.cityUnionBalanceFen),
+      );
     }
     return sections;
   }
@@ -4009,19 +4023,16 @@ extension _GalleryLivePages on _GalleryViewState {
   ];
 
   List<GalleryRecord> _liveCityUnionSections(
-    AppDependencies app,
+    List<ExpertCuFile> files,
     int? walletFen,
   ) {
-    final files = app.cityUnionFiles;
-    final public = files.where((file) => file.sfi == 0x15).toList();
-    final local = files.whereType<CjT331WalletLocalConsumption>().toList();
-    final recharge = files.whereType<CjT331WalletRecharge>().toList();
-    final foreign = files.whereType<CjT331WalletOfflineTransaction>().toList();
-    final unparsed = files
-        .whereType<CityUnionRawFileView>()
-        .where((file) => file.sfi != 0x15)
-        .toList();
-    final cityCode = public.whereType<CjT331PublicInfo>().firstOrNull?.cityCode;
+    final public = files.where((file) => file.sfi == 0x15);
+    List<ExpertCuFile> recordsOf(CityUnionTransactionKind? kind) =>
+        files.where((file) => file.sfi != 0x15 && file.kind == kind).toList();
+    final local = recordsOf(CityUnionTransactionKind.consumption);
+    final recharge = recordsOf(CityUnionTransactionKind.recharge);
+    final foreign = recordsOf(CityUnionTransactionKind.foreignConsumption);
+    final unparsed = recordsOf(null);
     final sections = <GalleryRecord>[
       {
         'title': '城市一卡通应用',
@@ -4041,18 +4052,11 @@ extension _GalleryLivePages on _GalleryViewState {
           ? <List<String>>[
               ['说明', '未读取到公共应用基本信息文件（文件不存在或读取被拒）'],
             ]
-          : <List<String>>[
-              if (publicView.fields.isEmpty)
-                ['说明', '未按标准解析（保留原始数据）']
-              else
-                for (final field in publicView.fields)
-                  [field.name, cuFieldValue(field)],
-              if (publicView.rawHex.isNotEmpty) ['原始数据', publicView.rawHex],
-            ],
+          : publicView.rows,
     });
     void addRecords(
       String title,
-      List<CityUnionFileView> records, {
+      List<ExpertCuFile> records, {
       String? emptyHint,
     }) {
       if (records.isEmpty) {
@@ -4069,19 +4073,10 @@ extension _GalleryLivePages on _GalleryViewState {
       }
       for (var index = 0; index < records.length; index++) {
         final record = records[index];
-        final station = _liveCuStationName(app, record, cityCode);
         sections.add({
-          'title': '$title · ${cuRecordSource(record, index + 1)}',
+          'title': '$title · ${record.source(index + 1)}',
           'open': false,
-          'rows': <List<String>>[
-            if (record.fields.isEmpty)
-              ['说明', record.errors.join('；')]
-            else
-              for (final field in record.fields)
-                [field.name, cuFieldValue(field)],
-            if (station != null) ['站点（终端解析）', station],
-            if (record.rawHex.isNotEmpty) ['原始数据', record.rawHex],
-          ],
+          'rows': record.rows,
         });
       }
     }
@@ -4093,11 +4088,7 @@ extension _GalleryLivePages on _GalleryViewState {
     return sections;
   }
 
-  String? _liveCuStationName(
-    AppDependencies app,
-    CityUnionFileView record,
-    String? cityCode,
-  ) {
+  String? _liveCuStationName(AppDependencies app, CityUnionFileView record) {
     if (record is! CityUnionWalletTransaction ||
         record.kind == CityUnionTransactionKind.recharge) {
       return null;

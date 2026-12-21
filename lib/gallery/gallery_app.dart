@@ -52,6 +52,7 @@ import '../protocols/transit/local/cards/macau_pass_card.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/archive/presentation/archive_transfer_dialogs.dart';
+import '../features/expert/expert_city_union.dart';
 import '../features/expert/expert_formatters.dart';
 import '../features/expert/expert_transactions.dart';
 import '../features/expert/recovered_process_evidence.dart';

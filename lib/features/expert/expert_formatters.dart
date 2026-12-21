@@ -1,8 +1,6 @@
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../transit_analysis/shanghai_balance_display.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
-import '../../protocols/transit/city_union/city_union_codec.dart';
-import '../../protocols/transit/city_union/city_union_models.dart';
 
 String expertValue(String? v) => v ?? '未知';
 
@@ -19,26 +17,6 @@ String expertTime(DateTime? t) {
   final m = t.minute.toString().padLeft(2, '0');
   final s = t.second.toString().padLeft(2, '0');
   return '${expertDate(t)} $h:$m:$s';
-}
-
-String cuRecordSource(CityUnionFileView record, int ordinal) {
-  final slot = switch (record) {
-    CityUnionWalletTransaction r => r.recordNumber,
-    CityUnionRawFileView r => r.recordNumber,
-    _ => null,
-  };
-  return '${CityUnionCodec.sfiLabel(record.sfi)} · 记录 ${slot ?? ordinal}';
-}
-
-/// City Union 字段展示值：标准解码值优先（缺失回退原始 HEX），
-/// 附标准说明与字段级异常；原始字节始终保留在原始数据区。
-String cuFieldValue(CjField f) {
-  final base = f.decoded ?? f.rawHex;
-  final notes = <String>[
-    if (f.note != null) f.note!,
-    if (f.error != null) f.error!,
-  ];
-  return notes.isEmpty ? base : '$base（${notes.join('；')}）';
 }
 
 String hexByte(int v) => v.toRadixString(16).padLeft(2, '0').toLowerCase();
