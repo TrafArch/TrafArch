@@ -262,6 +262,91 @@ void main() {
     expect(history.skip(1).map((s) => s['raw'][0]['hex']), blanks);
   });
 
+  test('相同公共信息有无成功状态字不影响补导后首次贴卡，原文各自保留', () async {
+    const body = '020029000000000001010310477001234567890120240828203111160000';
+    final variants = [body, '${body}9000', '00' * 30];
+    for (final (index, raw) in variants.indexed) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicHex: raw,
+        appReadAt: 3 - index,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+    }
+    final original = (await repository.exportDocuments()).single;
+    final snapshots = tuReaderStoredCards(
+      original.cardExtensions,
+      includeHistory: true,
+    );
+    expect(snapshots.map((s) => s['raw'][0]['hex']), variants);
+    final known = tuReaderSnapshotFingerprints([snapshots.first]).single;
+    expect(tuReaderCardFingerprints(original.cardExtensions), {known});
+    await repository.saveIdentity(
+      fingerprint: known,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 350,
+    );
+    final updated = (await repository.exportDocuments()).single;
+    expect(updated.card.id, original.card.id);
+  });
+
+  test('单次行旅录内同一公共文件有无状态字可并存，正文中的 9000 仍属数据', () {
+    const body = '020029000000000001010310477001234567890120240828203111169000';
+    TuReaderFields snapshot(String aid, int at, List<String> files) => {
+      'card': {'card_id': 't'},
+      'apps': [
+        {'app_id': 2, 'selected_aid': aid, 'read_at': at},
+      ],
+      'raw': [
+        for (final file in files)
+          {'app_id': 2, 'rec_no': 0, 'sfi': '0x15', 'hex': file},
+      ],
+    };
+    const aid = 'A000000632010105';
+    final one = snapshot(aid, 3, [body]);
+    final both = snapshot(aid, 2, [body, '${body}9000']);
+    final known = tuReaderSnapshotFingerprints([one]).single;
+    expect(tuReaderSnapshotFingerprints([both]), {known});
+    for (final (application, hex) in [
+      ('A00000000386980701', body),
+      ('5041592E41505059', '${'01' * 68}9000'),
+    ]) {
+      final latest = snapshot(application, 3, [hex]);
+      final other = snapshot(application, 2, ['${hex}9000']);
+      final blank = snapshot(application, 1, []);
+      expect(tuReaderPublicInfoBody(application, hex), hex);
+      expect(tuReaderCurrentSnapshot([latest, other, blank]), same(other));
+    }
+    for (final other in [
+      body.substring(0, 56),
+      '${body}6A82',
+      '${body}009000',
+    ]) {
+      final blank = snapshot(aid, 1, []);
+      expect(
+        tuReaderCurrentSnapshot([
+          one,
+          snapshot(aid, 2, [other]),
+          blank,
+        ]),
+        same(blank),
+      );
+    }
+    final unknown = snapshot('0102', 1, []);
+    expect(
+      tuReaderCurrentSnapshot([
+        snapshot('0102', 3, [body]),
+        snapshot('0102', 2, ['${body}9000']),
+        unknown,
+      ]),
+      same(unknown),
+    );
+  });
+
   test('补导非空公共信息或更新的空白记录时不沿用旧身份', () {
     Map<String, dynamic> snapshot(int at, String? hex) => {
       'card': {'card_id': 'card'},

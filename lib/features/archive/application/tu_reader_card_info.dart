@@ -16,7 +16,6 @@ import '../domain/card_archive_identity.dart';
 import '../domain/card_fingerprint.dart';
 import '../domain/card_types.dart';
 import 'card_identification_service.dart';
-import 'tu_reader_location.dart';
 
 const _projection = 'tuReaderCardInfo';
 // Rebuild only the fields owned by this decoder. Other app-specific fields
@@ -47,7 +46,6 @@ const tuReaderReferenceFields = {
   'referenceVersion',
   'referenceHash',
 };
-const _appyAid = '5041592E41505059';
 const _ticlAid = '5041592E5449434C';
 const _cashAid = 'A000000632010106';
 const _sztAid = '5041592E535A54'; // PAY.SZT
@@ -95,7 +93,7 @@ Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
 };
 
 String? _applicationBrand(String? aid) => switch (aid) {
-  _appyAid || _ticlAid => 'lingnan',
+  tuReaderAppyAid || _ticlAid => 'lingnan',
   _sztAid => 'shenzhen',
   _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
 };
@@ -210,8 +208,8 @@ Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
       if (appId is! int) continue;
       final protocol = tuReaderProtocolForAid(aid);
       final body = _fileBody(
-        files[(appId, 0x15)]?.singleOrNull,
-        length: aid == _appyAid ? 70 : 30,
+        _publicInfo(aid, files[(appId, 0x15)]),
+        length: aid == tuReaderAppyAid ? 70 : 30,
         allowLonger: protocol == 'CU',
       );
       if (body == null) continue;
@@ -225,7 +223,7 @@ Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
       final (system, issuer, number) = switch (protocol) {
         'TU' => _tuIdentity(CommonUnitTu.decodeCardInfo(body, null, null)),
         'CU' => _cuIdentity(cuPublic!),
-        _ when aid == _appyAid => _lingnanIdentity(
+        _ when aid == tuReaderAppyAid => _lingnanIdentity(
           LingnanTong.decodeAppyInfo(body),
         ),
         _ => (null, null, null),
@@ -295,6 +293,11 @@ String? _cuRawFingerprint(CjT331PublicInfo public) {
   info,
 ) => (CardParserIds.lingnanTong, info.issuerCode, info.cardNumber);
 
+String? _publicInfo(String? aid, Set<String>? observations) => observations
+    ?.map((hex) => tuReaderPublicInfoBody(aid, hex))
+    .toSet()
+    .singleOrNull;
+
 Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
   final files = <(int, int), Set<String>>{};
   if (raw is! List) return files;
@@ -340,7 +343,7 @@ Map<(int, String), String> _applicationSerials(TuReaderFields snapshot) {
     if (id is! int || aid == null) continue;
     final protocol = tuReaderProtocolForAid(aid);
     final body = _fileBody(
-      files[(id, 0x15)]?.singleOrNull,
+      _publicInfo(aid, files[(id, 0x15)]),
       length: 30,
       allowLonger: protocol == 'CU',
     );
@@ -379,7 +382,7 @@ CardArchiveDocument matchTuReaderCardInfo(
       final decoded = _decodeApplication(
         aid,
         protocol,
-        files[(id, 0x15)]?.singleOrNull,
+        _publicInfo(aid, files[(id, 0x15)]),
         files[(id, 0x17)]?.singleOrNull,
         knowledge,
       );
@@ -494,13 +497,15 @@ TuReaderFields _decodeApplication(
       };
   }
 
-  if (aid == _appyAid || aid == _ticlAid) {
-    final body = aid == _appyAid ? _fileBody(publicHex, length: 70) : null;
+  if (aid == tuReaderAppyAid || aid == _ticlAid) {
+    final body = aid == tuReaderAppyAid
+        ? _fileBody(publicHex, length: 70)
+        : null;
     final info = body == null ? null : LingnanTong.decodeAppyInfo(body);
     return {
       'protocol': '岭南通',
       'cardType': CardTypes.lingnanTong,
-      'applicationName': aid == _appyAid ? 'PAY.APPY' : 'PAY.TICL',
+      'applicationName': aid == tuReaderAppyAid ? 'PAY.APPY' : 'PAY.TICL',
       if (_validIdentifier(info?.cardNumber)) 'cardNumber': info?.cardNumber,
       if (_validIdentifier(info?.issuerCode)) 'issuerCode': info?.issuerCode,
       'effectiveDate': ?_date(info?.issueDate),

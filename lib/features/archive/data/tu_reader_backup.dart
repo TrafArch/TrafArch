@@ -6,6 +6,10 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../../../protocols/transit/city_union/city_union_reader.dart';
+import '../../../protocols/transit/tunion/tunion_codec.dart';
+import '../../../protocols/transit/tunion/tunion_reader.dart';
+
 typedef TuReaderFields = Map<String, dynamic>;
 
 class TuReaderCard {
@@ -26,6 +30,28 @@ String? tuReaderHex(Object? value) {
   return hex != null && RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(hex)
       ? hex
       : null;
+}
+
+final _tuWallet = tuReaderHex(TUnionCodec.hexBytes(CommonUnitTu.walletAid));
+final _cuWallet = tuReaderHex(TUnionCodec.hexBytes(CommonUnitCu.walletAid));
+const tuReaderAppyAid = '5041592E41505059';
+
+String? tuReaderProtocolForAid(String? aid) {
+  if (aid == null) return null;
+  if (aid == _tuWallet) return 'TU';
+  if (aid == _cuWallet) return 'CU';
+  return null;
+}
+
+// Normalize only when comparing recognized 0x15 observations. Some exports
+// keep SW1/SW2. A body that itself ends in 9000 must stay intact.
+String tuReaderPublicInfoBody(String? aid, String hex) {
+  if (!hex.endsWith('9000')) return hex;
+  if (hex.length == 64 && tuReaderProtocolForAid(aid) != null) {
+    return hex.substring(0, 60);
+  }
+  if (hex.length == 144 && aid == tuReaderAppyAid) return hex.substring(0, 140);
+  return hex;
 }
 
 int? tuReaderSfi(Object? value) => switch (value) {
@@ -97,12 +123,13 @@ TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
       continue;
     }
     final public = <(int, String)>{};
+    final aids = {for (final (id, aid, _) in times.keys) id: aid};
     for (final file in files.where(_hasPublicInfoEvidence)) {
       if ((file['app_id'], tuReaderHex(file['hex'])) case (
         final int id,
         final String hex,
       )) {
-        public.add((id, hex));
+        public.add((id, tuReaderPublicInfoBody(aids[id], hex)));
       } else {
         return last;
       }

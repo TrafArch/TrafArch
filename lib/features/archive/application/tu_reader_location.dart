@@ -2,8 +2,6 @@ import 'dart:convert';
 
 import '../../../protocols/transit/city_union/city_union_file_parser.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
-import '../../../protocols/transit/city_union/city_union_reader.dart';
-import '../../../protocols/transit/tunion/tunion_codec.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../reference_data/data/city_union_lookup_rules.dart';
@@ -12,6 +10,8 @@ import '../../reference_data/domain/reference_match.dart';
 import '../../reference_data/domain/station_codes.dart';
 import '../../reference_data/domain/tu_cycle_station_resolver.dart';
 import '../data/tu_reader_backup.dart';
+
+export '../data/tu_reader_backup.dart' show tuReaderProtocolForAid;
 
 const tuReaderLabel = 'TU-Reader 行旅录';
 
@@ -98,18 +98,6 @@ Map<int, T> pairTuReaderWalletRows<T extends Object>(
 
 String? tuReaderDay(Object? time) =>
     time is String && time.length >= 10 ? time.substring(0, 10) : null;
-
-String? tuReaderProtocolForAid(String? aid) {
-  if (aid != null &&
-      aid == tuReaderHex(TUnionCodec.hexBytes(CommonUnitTu.walletAid))) {
-    return 'TU';
-  }
-  if (aid != null &&
-      aid == tuReaderHex(TUnionCodec.hexBytes(CommonUnitCu.walletAid))) {
-    return 'CU';
-  }
-  return null;
-}
 
 String _clock(DateTime time) => time.toIso8601String().substring(0, 19);
 String _money(int fen) =>
