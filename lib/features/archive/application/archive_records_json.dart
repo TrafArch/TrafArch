@@ -14,6 +14,7 @@ import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
 import '../presentation/archive_trip_presenter.dart';
 import '../presentation/shanghai_archive_mirrored_records.dart';
+import '../../reference_data/domain/tu_transit_facility.dart';
 import '../../transit_analysis/tunion_record_context.dart'
     show facilityForBusCycle;
 import '../../trips/local_card_trip_presenter.dart';
@@ -60,6 +61,7 @@ const archiveFacilityDebitType = '一票制设施 · 消费';
       (source == 'TU 0x1A' || source == null) &&
       (type == '轨道进出站' ||
           type == '公交上下车' ||
+          (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
           (type == null && source != null)) &&
       // A field export can omit either clock. If the exit column was
       // selected, only an actual, consistent exit supports a completed fare.
@@ -831,6 +833,11 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     ArchiveRecordKind.transaction => archiveTransactionFacility(record),
     ArchiveRecordKind.process when debit == true && process != null =>
       facilityForBusCycle(process),
+    ArchiveRecordKind.bus when debit == true && amount != null && amount < 0 =>
+      TuTransitFacility.fromBusLine(
+        _text(fields['exitCityCode']),
+        _text(fields['exitLineCode']),
+      ),
     _ => null,
   };
   // Preserve an explicitly labelled wallet entry for inspection. If only

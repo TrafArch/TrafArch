@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -156,6 +157,36 @@ void main() {
     ];
     return (bus, cycles);
   }
+
+  test('一票制设施的应用扣款导回后保留分类，不能按普通公交汇总', () async {
+    final (bus, cycles) = facilityRides();
+    for (final withCycle in [false, true]) {
+      final snapshot = CardSessionSnapshot(
+        context: _context,
+        buses: [bus],
+        processTrips: [if (withCycle) cycles.last],
+      ).encode();
+      final source = projectGalleryArchiveSpending(_history([snapshot]));
+      expect(source.total, 200);
+      expect(source.rideCount, 1);
+      expect(source.categories, {'其他': 200});
+      final imported = await reimportArchiveFields(snapshot);
+      final restored = projectGalleryArchiveSpending(imported);
+      expect(restored.total, source.total);
+      expect(restored.rideCount, source.rideCount);
+      expect(restored.categories, source.categories);
+      final row = imported.importedRecords.singleWhere(
+        (r) => r['source'] == 'TU 0x1A',
+      );
+      expect(row['record_type'], '一票制设施 · 消费');
+      expect(row['amount'], '-2.00');
+      expect(archiveFieldDebit({...row, 'exit_time': null}), isNull);
+      expect(
+        archiveFieldDebit({...row, 'exit_time': '2025-07-10T01:00:00'}),
+        isNull,
+      );
+    }
+  });
 
   test('一票制设施钱包只关联一次乘坐时，导回不重复计费也不合并另一趟', () async {
     final (bus, cycles) = facilityRides();
