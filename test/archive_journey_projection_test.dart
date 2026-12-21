@@ -446,7 +446,7 @@ void main() {
     expect(jsonEncode(records.map((record) => record.fields).toList()), before);
   });
 
-  test('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () async {
+  group('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () {
     // The reported metro sides and slots, with synthetic balances and no
     // card identity, transaction counter or issuer-custom bytes.
     const parser = TUnionProcessParser();
@@ -476,6 +476,8 @@ void main() {
       bool paid = false,
       bool linkRail = true,
       bool linkCycle = true,
+      bool unknownType = false,
+      bool unknownCurrency = false,
     }) {
       final snapshot = CardSessionSnapshot(
         parseVersion: 9,
@@ -487,8 +489,11 @@ void main() {
               time: cycles.first.time,
               amountFen: 500,
               overdraftLimitFen: 0,
-              isConsume: true,
-              typeName: '消费',
+              isConsume: !unknownType,
+              typeName: unknownType ? '未知' : '消费',
+              currency: unknownCurrency
+                  ? const Currency(code: 'XXX', symbol: '', unit: '')
+                  : Currency.cny,
               rideStatusName: '出站',
               terminalId: '000102030405',
               cityCode: cycles.first.cityCode,
@@ -539,130 +544,187 @@ void main() {
           batches: batches,
         );
 
-    final together = project([batch('together')]);
-    expect(together.journeys, hasLength(1));
-    final ride = together.journeys.single;
-    expect(ride.state, JourneyState.completed);
-    expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
-    expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
-    expect(ride.duration, const Duration(minutes: 49, seconds: 56));
-    expect(ride.amountText, '-¥ 5.00');
-    expect(
-      ride.events.map((event) => event.payload.source),
-      unorderedEquals([
-        ArchiveRecordKind.rail,
-        ArchiveRecordKind.rail,
-        ArchiveRecordKind.process,
-        ArchiveRecordKind.process,
-      ]),
-    );
-
-    final apart = project([
-      batch('rail', hasCycles: false),
-      batch('cycle', hasRail: false),
-    ]);
-    expect(apart.journeys, hasLength(2));
-    for (final ride in apart.journeys) {
+    test('一批里的四侧组成一趟，分批缺少依据时保持分开', () {
+      final together = project([batch('together')]);
+      expect(together.journeys, hasLength(1));
+      final ride = together.journeys.single;
+      expect(ride.state, JourneyState.completed);
+      expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
+      expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
+      expect(ride.duration, const Duration(minutes: 49, seconds: 56));
+      expect(ride.amountText, '-¥ 5.00');
       expect(
-        ride.events.expand((event) => event.sourceIds).toSet(),
-        hasLength(1),
+        ride.events.map((event) => event.payload.source),
+        unorderedEquals([
+          ArchiveRecordKind.rail,
+          ArchiveRecordKind.rail,
+          ArchiveRecordKind.process,
+          ArchiveRecordKind.process,
+        ]),
       );
-    }
 
-    final paired = batch('both').decoded.rawJson;
-    final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
-    final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
-    for (final railLink in [true, false]) {
-      final partial = batch(
-        'partial',
-        paid: true,
-        linkRail: railLink,
-        linkCycle: !railLink,
-      );
-      final projected = project([partial]);
-      expect(
-        projected.independentFares(ArchiveHistory.projectRecords([partial])),
-        isEmpty,
-        reason: 'linkRail=$railLink',
-      );
-      for (final fields in [
-        ArchiveExportOptions.defaultFields,
-        {ArchiveExportField.amount, ArchiveExportField.currency},
-      ]) {
-        final imported = await reimportArchiveFields(
-          partial.decoded.rawJson,
-          fields: fields,
-        );
+      final apart = project([
+        batch('rail', hasCycles: false),
+        batch('cycle', hasRail: false),
+      ]);
+      expect(apart.journeys, hasLength(2));
+      for (final ride in apart.journeys) {
         expect(
-          projectGalleryArchiveSpending(imported).total,
-          500,
-          reason: 'linkRail=$railLink',
+          ride.events.expand((event) => event.sourceIds).toSet(),
+          hasLength(1),
         );
       }
-    }
-    for (final railLink in [false, true]) {
-      final paid = batch(
-        'paid',
-        hasRail: railLink,
-        hasCycles: !railLink,
-        paid: true,
-      );
-      final other = batch('unpaid');
-      final captures = [paid, other];
-      final original = project(captures)
-          .independentFares(ArchiveHistory.projectRecords(captures));
-      expect(original, isEmpty);
-      for (final (first, second) in [(paid, other), (other, paid)]) {
+    });
+
+    test('钱包证据缺失时只计一次同趟出站费用', () async {
+      for (final missingType in [true, false]) {
+        final fallback = batch(
+          'fallback',
+          paid: true,
+          unknownType: missingType,
+          unknownCurrency: !missingType,
+        );
+        final railOnly = batch('again', hasCycles: false);
+        for (final captures in [
+          [fallback],
+          [fallback, railOnly],
+          [railOnly, fallback],
+        ]) {
+          final original = project(captures)
+              .independentFares(ArchiveHistory.projectRecords(captures));
+          expect(original.values.expand((v) => v).map((f) => f.amount), [500]);
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              captures.last.decoded.rawJson,
+              previousSnapshots: captures
+                  .take(captures.length - 1)
+                  .map((read) => read.decoded.rawJson)
+                  .toList(),
+              fields: fields,
+            );
+            expect(
+              projectGalleryArchiveSpending(imported).total,
+              500,
+              reason: 'unknownType=$missingType',
+            );
+            if (fields == ArchiveExportOptions.defaultFields) {
+              expect(
+                imported.importedRecords.singleWhere(
+                  (row) => row['source'] == 'TU 0x18',
+                )['amount'],
+                isNull,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('钱包只关联出站的一个来源时金额跟随钱包', () async {
+      for (final railLink in [true, false]) {
+        final partial = batch(
+          'partial',
+          paid: true,
+          linkRail: railLink,
+          linkCycle: !railLink,
+        );
+        final projected = project([partial]);
+        expect(
+          projected.independentFares(ArchiveHistory.projectRecords([partial])),
+          isEmpty,
+          reason: 'linkRail=$railLink',
+        );
         for (final fields in [
           ArchiveExportOptions.defaultFields,
           {ArchiveExportField.amount, ArchiveExportField.currency},
         ]) {
           final imported = await reimportArchiveFields(
-            second.decoded.rawJson,
-            previousSnapshots: [first.decoded.rawJson],
+            partial.decoded.rawJson,
             fields: fields,
           );
-          expect(projectGalleryArchiveSpending(imported).total, 500);
+          expect(
+            projectGalleryArchiveSpending(imported).total,
+            500,
+            reason: 'linkRail=$railLink',
+          );
+        }
+      }
+    });
+
+    test('钱包跨批次滚出后导回金额跟随已核实的扣费', () async {
+      for (final railLink in [false, true]) {
+        final paid = batch(
+          'paid',
+          hasRail: railLink,
+          hasCycles: !railLink,
+          paid: true,
+        );
+        final other = batch('unpaid');
+        final captures = [paid, other];
+        final original = project(captures)
+            .independentFares(ArchiveHistory.projectRecords(captures));
+        expect(original, isEmpty);
+        for (final (first, second) in [(paid, other), (other, paid)]) {
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              second.decoded.rawJson,
+              previousSnapshots: [first.decoded.rawJson],
+              fields: fields,
+            );
+            expect(projectGalleryArchiveSpending(imported).total, 500);
+            if (fields == ArchiveExportOptions.defaultFields) {
+              final exits = imported.importedRecords.where(
+                (row) => row['amount_raw'] == '500',
+              );
+              expect(exits, hasLength(3));
+              expect(
+                exits.singleWhere((row) => row['amount'] != null)['source'],
+                'TU 0x18',
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('无钱包时导回只合并原批次可核对的扣费', () async {
+      final paired = batch('both').decoded.rawJson;
+      final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
+      final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
+      for (final (reads, total) in [
+        ([paired], 500),
+        ([paired, onlyRail, onlyCycle], 500),
+        ([onlyRail, onlyCycle, paired], 500),
+        ([onlyRail, onlyCycle], 1000),
+      ]) {
+        for (final fields in [
+          ArchiveExportOptions.defaultFields,
+          {ArchiveExportField.amount, ArchiveExportField.currency},
+        ]) {
+          final imported = await reimportArchiveFields(
+            reads.last,
+            previousSnapshots: reads.take(reads.length - 1).toList(),
+            fields: fields,
+          );
           if (fields == ArchiveExportOptions.defaultFields) {
             final exits = imported.importedRecords.where(
               (row) => row['amount_raw'] == '500',
             );
-            expect(exits, hasLength(3));
             expect(
-              exits.singleWhere((row) => row['amount'] != null)['source'],
-              'TU 0x18',
+              exits.map((r) => r['source']),
+              unorderedEquals(['TU 0x1A', 'TU 0x1E']),
             );
           }
+          expect(projectGalleryArchiveSpending(imported).total, total);
         }
       }
-    }
-    for (final (reads, total) in [
-      ([paired], 500),
-      ([paired, onlyRail, onlyCycle], 500),
-      ([onlyRail, onlyCycle, paired], 500),
-      ([onlyRail, onlyCycle], 1000),
-    ]) {
-      for (final fields in [
-        ArchiveExportOptions.defaultFields,
-        {ArchiveExportField.amount, ArchiveExportField.currency},
-      ]) {
-        final imported = await reimportArchiveFields(
-          reads.last,
-          previousSnapshots: reads.take(reads.length - 1).toList(),
-          fields: fields,
-        );
-        if (fields == ArchiveExportOptions.defaultFields) {
-          final exits = imported.importedRecords.where(
-            (row) => row['amount_raw'] == '500',
-          );
-          expect(
-            exits.map((r) => r['source']),
-            unorderedEquals(['TU 0x1A', 'TU 0x1E']),
-          );
-        }
-        expect(projectGalleryArchiveSpending(imported).total, total);
-      }
-    }
+    });
   });
 
   test('归档独立1E公交以两端余额差校验下车后余额', () {

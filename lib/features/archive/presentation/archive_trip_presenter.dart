@@ -481,6 +481,7 @@ ArchiveTripProjection _presentArchiveRecords(
   // 保存时生成的关联按来源批次消费；不跨批次重新按 POS 配对。
   final links = <String, List<(String, int?, ArchiveHistoryRecord)>>{};
   final fallbackCycles = <ArchiveHistoryRecord, _ArchiveEvent>{};
+  final unpricedExits = <ArchiveHistoryRecord, ArchiveHistoryRecord>{};
   for (final record in records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
     if (record.fields['displayProcessKey'] == null &&
@@ -542,6 +543,13 @@ ArchiveTripProjection _presentArchiveRecords(
       final wallet = keys.removeAt(keys.indexWhere(matches)).$3;
       if (fareSide && archiveCycleSuppliesFare(wallet, record)) {
         fallbackCycles[wallet] = eventFor(record);
+      } else if (fareTime != null &&
+          (wallet.fields['consume'] != true ||
+              wallet.context.currencyCode == null ||
+              wallet.context.currencyCode == 'XXX')) {
+        // A display link can hide an application exit even though its
+        // wallet has no usable debit. Do not mark a reread as wallet-paid.
+        unpricedExits[wallet] = record;
       } else if (fareSide) {
         onWalletFare?.call(record);
       }
@@ -639,12 +647,26 @@ ArchiveTripProjection _presentArchiveRecords(
         .toSet()
         .singleOrNull;
     final exits = intercityExits[walletCycle ?? record];
+    // The independent cycle can verify a hidden 1A side even if its wallet
+    // lacks a type or currency. Use the cycle's own one-to-one match.
+    final application = unpricedExits[event.record];
+    final sameExit =
+        fallback != null &&
+        application != null &&
+        application.fields['exitTime'] == record.fields['time'] &&
+        applicationLinks[record] == _archiveApplicationId(application);
     fareEvidence[entry] = (
       record,
       fallback == null
           ? entry.journeyEvent!
           : fallback.journeyEvent(fallback.info),
-      exits == null ? record.sources : [...record.sources, ...exits],
+      exits == null && !sameExit
+          ? record.sources
+          : [
+              ...record.sources,
+              ...?exits,
+              if (sameExit) ...application.sources,
+            ],
     );
     if (onEvent != null) {
       final witnesses = <_ArchiveEvent>[event];
