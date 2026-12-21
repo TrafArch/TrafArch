@@ -469,6 +469,58 @@ void main() {
     },
   );
 
+  test('重新解析卡片资料保留应用扩展，仍可从原备份恢复其他卡', () async {
+    picker.file = _createFixture(temp, cardInfo: true);
+    final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;
+    final original = documents.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = documents.singleWhere((d) => d.card.id != original.card.id);
+    final app = tuReaderMatchedApplications(original.cardExtensions).single;
+    final extended = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderCardInfo': [
+          {
+            ...app,
+            'unknown': {
+              'note': '春游',
+              'future': [2, null],
+            },
+          },
+        ],
+      },
+    );
+    final backup = [extended, other];
+    await repository.importDocuments(backup);
+    knowledge = await KnowledgeBase.load(
+      stationScenario((data) => data.city('2900', '示例城市')),
+    );
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(extended.card.id),
+    );
+    await repository.deleteCard(other.card.id);
+    final matched = (await repository.exportDocuments()).single;
+    final info = tuReaderMatchedApplications(matched.cardExtensions).single;
+    expect(info['cityName'], '示例城市');
+    expect(info['unknown'], {
+      'note': '春游',
+      'future': [2, null],
+    });
+    expect(
+      matched.cardExtensions['tuReaderDatabase'],
+      original.cardExtensions['tuReaderDatabase'],
+    );
+    await expectLater(
+      repository.importDocuments([other, original]),
+      throwsFormatException,
+    );
+    final restored = await repository.importDocuments(backup);
+    expect(restored.insertedCards, 1);
+    final again = (await repository.exportDocuments()).singleWhere(
+      (d) => d.card.id == original.card.id,
+    );
+    expect(again.cardExtensions, matched.cardExtensions);
+  });
+
   test('restores other cards across a card information rematch', () async {
     picker.file = _createFixture(temp, cardInfo: true);
     await transfer.confirmImport((await transfer.pickImport())!);

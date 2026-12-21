@@ -19,6 +19,26 @@ import 'card_identification_service.dart';
 import 'tu_reader_location.dart';
 
 const _projection = 'tuReaderCardInfo';
+// Rebuild only the fields owned by this decoder. Other app-specific fields
+// can come from newer backup versions and must survive a reference refresh.
+const _applicationFields = {
+  'sourceCardId',
+  'appId',
+  'aid',
+  'protocol',
+  'cardType',
+  'applicationName',
+  'cardNumber',
+  'serial',
+  'issuerCode',
+  'cityCode',
+  'effectiveDate',
+  'expiryDate',
+  'applicationVersion',
+  'interop',
+  'balanceFen',
+  ...tuReaderReferenceFields,
+};
 const tuReaderReferenceFields = {
   'officialName',
   'cityName',
@@ -306,6 +326,9 @@ CardArchiveDocument matchTuReaderCardInfo(
             if (previous.containsKey(key)) key: previous[key],
         'referenceVersion': ?reference,
         'referenceHash': ?knowledge?.packageHashes[protocol],
+        if (previous != null)
+          for (final entry in previous.entries)
+            if (!_applicationFields.contains(entry.key)) entry.key: entry.value,
       });
     }
   }
