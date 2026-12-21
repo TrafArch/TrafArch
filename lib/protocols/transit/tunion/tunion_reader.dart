@@ -386,16 +386,28 @@ class CommonUnitTu {
       if (info == null) break;
       final (headerLen, contentLen) = info;
       if (contentLen < 0x10) break;
-      final end = pos + headerLen + contentLen;
-      if (end > blob.length) break;
       final start = pos + headerLen;
+      if (start >= blob.length) break;
+      final end = start + contentLen;
       final slot = firstSlot + out.length;
       final numbered = blob[start] == 0x27;
+      final nested = blob[start] == 0x70 && depth < 2;
+      if (end > blob.length) {
+        // The transport can cut a combined response at 256 bytes. Only
+        // independently framed children prove where a complete record ends.
+        if (numbered || nested) {
+          final prefix = _splitVarProcessBlob(
+            blob.sublist(start),
+            depth: depth + 1,
+            firstSlot: slot,
+          );
+          if (prefix != null) out.addAll(prefix);
+        }
+        break;
+      }
       // A template can contain one numbered application, multiple complete
       // applications, or another template. Match the parser's three layers.
-      final inner =
-          (numbered && blob[start + 2] + 3 < contentLen) ||
-              (blob[start] == 0x70 && depth < 2)
+      final inner = (numbered && blob[start + 2] + 3 < contentLen) || nested
           ? _splitVarProcessBlob(
               blob.sublist(start, end),
               depth: depth + 1,

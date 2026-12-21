@@ -528,6 +528,37 @@ void main() {
     return '27027D${'00' * 11}${_hex(raw)}';
   }
 
+  test('TU 0x1A 合装模板外层截断时只解码边界完整的内层记录', () async {
+    final rail = railApplication();
+    final bus = busApplication();
+    final wrappedRail = '708180$rail';
+    for (final (prefix, first) in [
+      ('70820100$rail$bus', rail),
+      ('70820106${wrappedRail}708180$bus', wrappedRail),
+      ('7082010470820100$rail$bus', rail),
+    ]) {
+      final raw = prefix.substring(0, 256 * 2);
+      final card = await probeWholeApplications(raw);
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1A);
+      expect(records.map((r) => r.recordNumber), [1, 0]);
+      expect(records.first.railTransit!.exitAmountFen, 300);
+      expect(_hex(records.first.raw), first);
+      expect(records.last.isDecoded, isFalse);
+      expect(_hex(records.last.raw), raw);
+    }
+    for (final partial in [
+      '70820100${rail.substring(0, 242)}',
+      '70820100${rail.substring(28)}',
+      '70820100',
+    ]) {
+      final card = await probeWholeApplications(partial);
+      final raw = card.transitProcessRecords.singleWhere((r) => r.sfi == 0x1A);
+      expect(raw.isDecoded, isFalse);
+      expect(raw.recordNumber, 0);
+      expect(_hex(raw.raw), partial);
+    }
+  });
+
   test('TU 0x1A 未知记录号不能按排列位置解码成公交，后续有效公交仍能读取', () async {
     for (final number in [0, 19, 255]) {
       final invalid = '27${_hex([number])}7D${'00' * 125}';
