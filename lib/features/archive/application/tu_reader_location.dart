@@ -34,6 +34,33 @@ const _locationFields = {
 /// Restore the pre-lookup representation for backup comparisons only.
 /// The complete source string, amounts and unknown fields remain in the key.
 TuReaderFields tuReaderRecordEvidence(TuReaderFields row) {
+  // An undecodable transaction has no protocol or reference version. Loading
+  // a package can still change 'unavailable' to 'unknown' and add null keys.
+  // Ignore only this empty lookup result. Keep the exact source JSON.
+  if (row['source'] == tuReaderLabel &&
+      !row.containsKey('tu_reader_protocol') &&
+      row['tu_reader_status'] == 'unknown' &&
+      row.containsKey('tu_reader_rule') &&
+      row.containsKey('tu_reader_reference') &&
+      _locationFields.every((key) => row[key] == null)) {
+    final originals = tuReaderOriginals(row);
+    if (originals.isNotEmpty &&
+        jsonEncode(originals) == row['tu_reader_originals'] &&
+        originals.every((source) {
+          final data = source['data'] as Map;
+          return tuReaderText(source['cardId']) != null &&
+              data['row_id'] is int &&
+              data['app_id'] is int &&
+              tuReaderHex(source['selectedAid']) != null &&
+              tuReaderSfi(source['sfi']) != null &&
+              data['sfi'] == source['sfi'] &&
+              tuReaderText(source['hex']) != null &&
+              data['hex'] == source['hex'];
+        })) {
+      return _beforeLookup(row);
+    }
+    return row;
+  }
   if (row['source'] != tuReaderLabel ||
       !const {'TU', 'CU'}.contains(row['tu_reader_protocol']) ||
       !const {
@@ -58,10 +85,12 @@ TuReaderFields tuReaderRecordEvidence(TuReaderFields row) {
       )) {
     return row;
   }
-  return Map.of(row)
-    ..removeWhere((key, _) => _locationFields.contains(key))
-    ..['tu_reader_status'] = 'unavailable';
+  return _beforeLookup(row);
 }
+
+TuReaderFields _beforeLookup(TuReaderFields row) => Map.of(row)
+  ..removeWhere((key, _) => _locationFields.contains(key))
+  ..['tu_reader_status'] = 'unavailable';
 
 typedef TuReaderWalletKey = (String, int, String);
 

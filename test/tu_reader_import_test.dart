@@ -888,6 +888,43 @@ void main() {
     );
   });
 
+  test('行旅录截断交易重新匹配后恢复前后备份，原文只保留一份', () async {
+    picker.file = _createFixture(temp, truncatedFirst: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final before = (await repository.exportDocuments()).single;
+    final id = before.card.id;
+    final raw = before.importedRecords.first;
+    expect(raw['tu_reader_status'], 'unavailable');
+    expect(raw['tu_reader_amount_fen'], isNull);
+    knowledge = await KnowledgeBase.load(StationFixtureBundle());
+    await transfer.confirmImport(await transfer.previewTuReaderRematch(id));
+    final after = (await repository.exportDocuments()).single;
+    final unmatched = after.importedRecords.first;
+    expect(unmatched['tu_reader_status'], 'unknown');
+    expect(unmatched['tu_reader_originals'], raw['tu_reader_originals']);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      expect(preview.addedRecords, 0);
+      expect(preview.skippedRecords, 3);
+      expect((await repository.importDocuments([backup])).addedRecords, 0);
+      final stored = (await repository.exportDocuments()).single;
+      expect(stored.importedRecords, after.importedRecords);
+      await repository.deleteCard(id);
+      await repository.importDocuments([before]);
+    }
+    final different = after.copyWith(
+      importedRecords: [
+        {...unmatched, 'station': '独立站点'},
+        {...unmatched, 'extra': '保留扩展'},
+        {...unmatched, 'tu_reader_amount_fen': -210},
+      ],
+    );
+    expect((await repository.importDocuments([different])).addedRecords, 3);
+  });
+
   test(
     'full backups across a location rematch count each payment once',
     () async {
@@ -1413,6 +1450,7 @@ PickedArchiveFile _createFixture(
   String? publicHex,
   int appReadAt = 2,
   int firstLastSeen = 2,
+  bool truncatedFirst = false,
   bool secondTransaction = false,
   bool zeroFare = false,
   String? applicationNumber = '00001',
@@ -1426,7 +1464,7 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO transactions_archive VALUES
-        (1,1,'0x18','$_debit','20240828','test-hash',1,$firstLastSeen),
+        (1,1,'0x18','${truncatedFirst ? "01" : _debit}','20240828','test-hash',1,$firstLastSeen),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
