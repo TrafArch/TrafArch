@@ -742,6 +742,12 @@ class ArchiveHistory {
             continue;
           }
           projected.add(id);
+          // DF 1001 is shared by BMAC and the Beijing transit wallet.
+          // Only the captured wallet layout identifies the latter.
+          final profile = switch ((id, payload['profiles'])) {
+            ('df1001', ['beijing']) => 'beijing',
+            _ => id,
+          };
           for (final row in (payload['records'] as List).whereType<Map>()) {
             if (id == 'macau') {
               if (row['label'] == '澳门通交易记录') {
@@ -754,7 +760,7 @@ class ArchiveHistory {
             } else if (row['type'] == 2) {
               add(
                 'localCardTrips',
-                {...Map<String, dynamic>.from(row), 'profile': id},
+                {...Map<String, dynamic>.from(row), 'profile': profile},
                 walletNumber: payload['cardNumber'] ?? app['cardNumber'],
                 walletCurrency: payload['currencyCode'],
               );
@@ -795,6 +801,8 @@ class ArchiveHistory {
                 fields['profile'] = 'shenzhen';
               case '武汉通':
                 fields['profile'] = 'wuhan';
+              case '北京互通卡':
+                fields['profile'] = 'beijing';
               case '天府通':
                 fields['profile'] = 'tft';
             }

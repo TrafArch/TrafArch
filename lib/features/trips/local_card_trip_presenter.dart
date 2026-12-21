@@ -32,6 +32,7 @@ enum LocalTripSourceFilter {
 /// rail travel; only the local parser's explicit mode flag can do that.
 enum LocalTripProfile {
   general,
+  beijing,
   wuhan,
   lingnan,
   shenzhen,
@@ -107,6 +108,11 @@ bool hasLocalWalletAmount(
   final negative = record.balanceDelta < 0;
   return switch (profile) {
     LocalTripProfile.cika => false,
+    LocalTripProfile.beijing =>
+      record.fileSelector == 0xc4 &&
+          (negative
+              ? record.posType == 0x06 || record.posType == 0x09
+              : record.posType == 0x02 || record.posType == 0x12),
     LocalTripProfile.suxin =>
       walletCurrency == 'CNY' &&
           record.directory == 'SUXIN.DDF01' &&
@@ -419,6 +425,7 @@ LocalTripProfile localTripProfileOf(
   Map<String, dynamic> fields, {
   String? cardType,
 }) => switch (fields['profile'] ?? cardType) {
+  'beijing' => LocalTripProfile.beijing,
   'wuhan' => LocalTripProfile.wuhan,
   'lingnan' || 'lingnanTong' => LocalTripProfile.lingnan,
   'shenzhen' || 'shenzhenTong' => LocalTripProfile.shenzhen,
