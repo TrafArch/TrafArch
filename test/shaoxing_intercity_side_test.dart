@@ -3,6 +3,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
@@ -30,9 +31,11 @@ void main() {
   test('合成收费城际出站仅在机构和位置都核实后导出一次扣款', () async {
     // The original fixture is free. Exercise a nonzero fare with its layout.
     final cycle = _cycle(entry: false, amount: 500);
-    for (final (agency, expected) in [
-      ('03493370FFFFFFFF', 500),
-      ('03493371FFFFFFFF', 1000),
+    for (final (agency, paid, expected) in [
+      ('03493370FFFFFFFF', false, 500),
+      ('03493371FFFFFFFF', false, 1000),
+      ('03493370FFFFFFFF', true, 500),
+      ('03493371FFFFFFFF', true, 1000),
     ]) {
       final snapshot = CardSessionSnapshot(
         context: const ArchiveContext(
@@ -42,6 +45,21 @@ void main() {
           currencyCode: 'CNY',
           minorUnitDigits: 2,
         ),
+        trips: [
+          if (paid)
+            TransitTrip(
+              sequence: 11,
+              time: cycle.time,
+              amountFen: 500,
+              overdraftLimitFen: 0,
+              isConsume: true,
+              typeName: '消费',
+              rideStatusName: '出站',
+              cityCode: '3370',
+              terminalId: '000102030405',
+              matchedProcessTrip: cycle,
+            ),
+        ],
         rails: [
           TransitRecord(
             statusCode: 2,
@@ -71,7 +89,10 @@ void main() {
         records,
         batches: [batch],
       ).independentFares(records).values.expand((fares) => fares);
-      expect(fares.map((f) => f.amount).reduce((a, b) => a + b), expected);
+      expect(
+        fares.fold<int>(paid ? 500 : 0, (sum, f) => sum + f.amount),
+        expected,
+      );
       for (final fields in [
         ArchiveExportOptions.defaultFields,
         {ArchiveExportField.amount, ArchiveExportField.currency},

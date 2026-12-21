@@ -282,9 +282,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
         if (record.kind == ArchiveRecordKind.transaction)
           record: [
             for (final slot in _slots(record.sources))
-              _TransactionRow(record, _tuRow(card, record), [
-                for (final source in slot) source.batchId,
-              ]),
+              _TransactionRow(record, _tuRow(card, record), slot),
           ],
     };
     final links = _SavedLinks(transactions.values.expand((rows) => rows));
@@ -432,6 +430,21 @@ List<Map<String, dynamic>> projectArchiveRecords(
         }
       }
       result.add(original);
+    }
+    if (applicationRows.isNotEmpty || cycleRows.isNotEmpty) {
+      for (final rows in transactions.values) {
+        for (final wallet in rows) {
+          final amount = wallet.row['amount'];
+          if (wallet.linked.isEmpty ||
+              amount is! String ||
+              !amount.startsWith('-')) {
+            continue;
+          }
+          for (final source in wallet.sources) {
+            paid[(source.batchId, source.path)] = amount;
+          }
+        }
+      }
     }
     late final projection = presentArchiveJourneys(
       history.records,
@@ -1108,8 +1121,8 @@ List<List<ArchiveRecordSource>> _slots(List<ArchiveRecordSource> sources) {
 }
 
 class _TransactionRow {
-  _TransactionRow(this.record, this.row, this.batches);
-  final List<String> batches;
+  _TransactionRow(this.record, this.row, this.sources);
+  final List<ArchiveRecordSource> sources;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
   bool matchesFare(int epoch, Map<String, dynamic> fare) =>
@@ -1141,7 +1154,8 @@ class _SavedLinks {
       if (fields['displayProcessKey'] == null && matched != null) {
         keys.add(cycleDisplayKey(matched));
       }
-      for (final batch in transaction.batches) {
+      for (final source in transaction.sources) {
+        final batch = source.batchId;
         final applicationKey = fields['displayApplicationKey'];
         if (!isRecharge && applicationKey is String) {
           _uniqueApplicationLinks.update(

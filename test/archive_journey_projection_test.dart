@@ -474,6 +474,8 @@ void main() {
       bool hasRail = true,
       bool hasCycles = true,
       bool paid = false,
+      bool linkRail = true,
+      bool linkCycle = true,
     }) {
       final snapshot = CardSessionSnapshot(
         parseVersion: 9,
@@ -489,8 +491,10 @@ void main() {
               typeName: '消费',
               rideStatusName: '出站',
               terminalId: '000102030405',
-              matchedProcessTrip: hasCycles ? cycles.first : null,
-              displayApplicationKey: !hasRail
+              cityCode: cycles.first.cityCode,
+              appTypeName: '城市轨道交通',
+              matchedProcessTrip: hasCycles && linkCycle ? cycles.first : null,
+              displayApplicationKey: !hasRail || !linkRail
                   ? null
                   : tunionDisplayKey(
                       '1A-rail-false',
@@ -568,6 +572,34 @@ void main() {
     final paired = batch('both').decoded.rawJson;
     final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
     final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
+    for (final railLink in [true, false]) {
+      final partial = batch(
+        'partial',
+        paid: true,
+        linkRail: railLink,
+        linkCycle: !railLink,
+      );
+      final projected = project([partial]);
+      expect(
+        projected.independentFares(ArchiveHistory.projectRecords([partial])),
+        isEmpty,
+        reason: 'linkRail=$railLink',
+      );
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(
+          partial.decoded.rawJson,
+          fields: fields,
+        );
+        expect(
+          projectGalleryArchiveSpending(imported).total,
+          500,
+          reason: 'linkRail=$railLink',
+        );
+      }
+    }
     for (final railLink in [false, true]) {
       final paid = batch(
         'paid',

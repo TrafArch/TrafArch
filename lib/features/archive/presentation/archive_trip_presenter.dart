@@ -198,12 +198,13 @@ class ArchiveJourneyProjection {
     for (final role in evidence.map((item) => item.$2.role).toSet()) {
       if (role == JourneyEventRole.entry) continue;
       final operation = evidence.where((item) => item.$2.role == role);
-      if (operation.any(
-        (item) => item.$1.kind == ArchiveRecordKind.transaction,
-      )) {
+      if (covered != null &&
+          operation.any(
+            (item) => item.$1.kind == ArchiveRecordKind.transaction,
+          )) {
         for (final (record, _, sources) in operation) {
           if (record.kind != ArchiveRecordKind.transaction) {
-            covered?.addAll(sources.map((s) => (s.batchId, s.path)));
+            covered.addAll(sources.map((s) => (s.batchId, s.path)));
           }
         }
         continue;
@@ -215,6 +216,13 @@ class ArchiveJourneyProjection {
         if (!event.payload.isConsume) continue;
         final fields = record.fields;
         final amount = switch (record.kind) {
+          // Field exports also need the source of a proven wallet exit.
+          // independentFares has already excluded wallet operations above.
+          ArchiveRecordKind.transaction
+              when role == JourneyEventRole.exit &&
+                  fields['isEntry'] != true &&
+                  !record.isTunionRecharge =>
+            fields['amountFen'],
           ArchiveRecordKind.process =>
             verifiedArchivedCycleMoney(fields, record.context)?.amountFen ??
                 fields['amountFen'],
@@ -625,7 +633,12 @@ ArchiveTripProjection _presentArchiveRecords(
     entries.add(entry);
     final fallback = fallbackCycles[event.record];
     final record = fallback?.record ?? event.record;
-    final exits = intercityExits[record];
+    // A unique 0x18 → 0x1E match may hide the cycle itself. Keep the
+    // receiver-verified intercity exit aliases on that same operation.
+    final walletCycle = transactionProcesses[record]?.values
+        .toSet()
+        .singleOrNull;
+    final exits = intercityExits[walletCycle ?? record];
     fareEvidence[entry] = (
       record,
       fallback == null
