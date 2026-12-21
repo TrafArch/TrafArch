@@ -59,6 +59,7 @@ class ReleaseTest(unittest.TestCase):
         notes = self.notes.read_text("utf-8")
         for value in (COMMIT, self.checksum.name, "com.kajolno.TrafArch"):
             self.assertIn(value, notes)
+        self.assertIn(f"[源码许可 MPL-2.0](https://cnb.cool/TrafArch/TrafArch/-/blob/{COMMIT}/LICENSE)", notes)
         for variant, apk in self.apks.items():
             self.assertEqual(apk.name, f"{Path(outputs['prefix']).name}-{variant}.apk")
             self.assertIn(apk.name, notes)
