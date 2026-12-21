@@ -3109,6 +3109,7 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
           .map((item) => item.payload.journeyEvent?.cityLabel)
           .nonNulls
           .firstOrNull ??
+      event?.cityLabel ??
       '';
   final oneWay = start == null || end == null;
   final firstEndpoint = start ?? end ?? observed;

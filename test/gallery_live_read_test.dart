@@ -3297,6 +3297,43 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('城市一卡通单笔消费在行程和卡包详情保留受理地区', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.cu);
+    fixture.native.transactions = [
+      _Reader._transaction.toList()
+        ..setRange(10, 16, [0x51, 0x80, 0x20, 0, 0, 1]),
+    ];
+    await _read(tester, '开始读取', saveNew: true);
+    await _navigate(tester, 'trips');
+    final controller = _liveAdapter(tester).controller;
+    final card = (await tester.runAsync(
+      fixture.app.cardRepository.getAllCards,
+    ))!.single;
+    for (final fromArchive in [false, true]) {
+      if (fromArchive) {
+        await _navigate(tester, 'cards');
+        await tester.tap(find.byKey(ValueKey('wallet-card-${card.id}')));
+        await _settleIo(tester);
+      }
+      final row = fromArchive
+          ? controller.ledger(controller.selectedCard).single
+          : controller.trips.single;
+      expect(row['city'], '地区 5180');
+      controller.showOverlay(GalleryOverlay.trip, trip: row);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('trip-detail-field-受理城市')),
+          matching: find.text('地区 5180'),
+        ),
+        findsOneWidget,
+      );
+      controller.back();
+      await tester.pumpAndSettle();
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('城市一卡通旧流水缺少金额精度，卡包不按人民币分推算票价', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.cu);
     fixture.native.cuRecharge = _Reader._transaction.toList()..[9] = 0x02;
