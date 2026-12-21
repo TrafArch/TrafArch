@@ -6,21 +6,6 @@ extension _GalleryInformation on _GalleryViewState {
     c.navigate(page);
   }
 
-  Future<void> _copyContact(String value, String label) async {
-    final revision = widget.navigationRevision();
-    try {
-      await Clipboard.setData(ClipboardData(text: value));
-    } catch (_) {
-      if (_ownsPageAction(revision)) {
-        _toast('$label复制失败，请重试。', type: GalleryFeedbackType.error);
-      }
-      return;
-    }
-    if (_ownsPageAction(revision)) {
-      _toast('$label已复制到剪贴板', title: '操作成功');
-    }
-  }
-
   Widget _informationHero(Widget icon, String title, String subtitle) =>
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
@@ -73,7 +58,7 @@ extension _GalleryInformation on _GalleryViewState {
         : IconButton(
             tooltip: '复制$copyLabel',
             icon: const Icon(Icons.copy_outlined, size: 19),
-            onPressed: () => _copyContact(link ?? value, copyLabel),
+            onPressed: () => _copyText(link ?? value, copyLabel),
           ),
     onTap: _openingLink == null
         ? () => _openContact(link ?? value, email: email)

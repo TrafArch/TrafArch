@@ -809,6 +809,21 @@ class _GalleryViewState extends State<_GalleryView>
       c.navigationStack.last.id == _entry.id &&
       widget.navigationRevision() == revision;
 
+  Future<void> _copyText(String value, String label) async {
+    final revision = widget.navigationRevision();
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+    } catch (_) {
+      if (_ownsPageAction(revision)) {
+        _toast('$label复制失败，请重试。', type: GalleryFeedbackType.error);
+      }
+      return;
+    }
+    if (_ownsPageAction(revision)) {
+      _toast('$label已复制到剪贴板', title: '操作成功');
+    }
+  }
+
   /// 样例模式只预览文件名和卡片数量。
   Future<void> _importCardRecords() async {
     if (_importingRecords) return;

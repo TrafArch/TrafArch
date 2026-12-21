@@ -374,18 +374,34 @@ extension _GalleryDetail on _GalleryViewState {
                         role: GalleryTypography.caption,
                         color: t.muted,
                       )
-                    : _button(
-                        number == null ? '填写卡面编号' : '修改卡面编号',
-                        () => showGalleryDialog<void>(
-                          context: context,
-                          barrierDismissible: false,
-                          builder: (_) => _GallerySuicaManualNumberDialog(
-                            number: number,
-                            onSave: (value) =>
-                                live.setSuicaManualNumber(archive.saved, value),
+                    : Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (number != null)
+                            IconButton(
+                              tooltip: '复制卡面编号',
+                              icon: const Icon(Icons.copy_outlined, size: 19),
+                              onPressed: () => _copyText(number.value, '卡面编号'),
+                            ),
+                          _button(
+                            number == null ? '填写卡面编号' : '修改卡面编号',
+                            () => showGalleryDialog<void>(
+                              context: context,
+                              barrierDismissible: false,
+                              builder: (_) => _GallerySuicaManualNumberDialog(
+                                number: number,
+                                onSave: (value) => live.setSuicaManualNumber(
+                                  archive.saved,
+                                  value,
+                                ),
+                              ),
+                            ),
+                            icon: Icons.edit_outlined,
                           ),
-                        ),
-                        icon: Icons.edit_outlined,
+                        ],
                       ),
               ),
             ),

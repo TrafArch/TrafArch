@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -198,6 +199,53 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('手工卡面编号分组显示，主动复制保留连续编号，清除后撤下入口', (tester) async {
+    _size(tester);
+    final db = testDatabase();
+    final repository = CardRepository(db);
+    final card = await _runIo(tester, 'seed printed number', () async {
+      final card = await _seed(
+        repository,
+        fingerprint: _fingerprint,
+        name: 'Suica',
+        capturedIdm: _idm,
+      );
+      await repository.setSuicaManualNumber(card.id, ' je000 1234 5678 9012 ');
+      return card;
+    });
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copies = <String>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copies.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await _mount(tester, db);
+    await _navigateWallet(tester, [card]);
+    await _openInformation(tester, card);
+    expect(find.text('JE000 1234 5678 9012'), findsOneWidget);
+    expect(copies, isEmpty);
+    final button = find.byTooltip('复制卡面编号');
+    expect(button, findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(copies, ['JE000123456789012']);
+    expect(find.textContaining('卡面编号已复制'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    await _openEditor(tester, _editNumber);
+    await tester.enterText(find.byType(TextFormField), '');
+    await _saveNumber(tester, '未填写');
+    expect(button, findsNothing);
+    expect(copies, ['JE000123456789012']);
+    await _unmount(tester);
+  });
+
   testWidgets('only Suica archives with a confirmed identity offer editing', (
     tester,
   ) async {
@@ -234,6 +282,7 @@ void main() {
       await _openInformation(tester, card);
       expect(find.text(_fillNumber), findsNothing);
       expect(find.text(_editNumber), findsNothing);
+      expect(find.byTooltip('复制卡面编号'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
       expect(
         find.text(_manualField),
