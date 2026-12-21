@@ -114,25 +114,33 @@ class ArchiveJourneyProjection {
   final Map<ArchiveJourneyEntry, _FareEvidence> _fareEvidence;
   final Set<(String, String)> _walletFareSources;
 
-  /// Original charge evidence before the wallet and reread exclusions.
-  /// A field export needs the aliases even when an earlier wallet already
-  /// accounts for this fare and it contributes nothing to [independentFares].
-  Iterable<ArchiveJourneyFare> get observedFares sync* {
-    for (final journey in journeys) {
-      yield* _journeyFares(journey, null);
-    }
-  }
+  /// Include wallet evidence so a field export can retain a single signed
+  /// amount across all the observations of each fare.
+  Iterable<ArchiveJourneyFare> observedFares(
+    List<ArchiveHistoryRecord> records,
+  ) => _groupedFares(records, null).map((item) => item.$2);
 
   Map<ArchiveJourney, List<ArchiveJourneyFare>> independentFares(
     List<ArchiveHistoryRecord> records,
   ) {
-    final covered = {..._walletFareSources};
+    final result = <ArchiveJourney, List<ArchiveJourneyFare>>{};
+    for (final (journey, fare) in _groupedFares(records, {
+      ..._walletFareSources,
+    })) {
+      (result[journey] ??= []).add(fare);
+    }
+    return result;
+  }
+
+  Iterable<(ArchiveJourney, ArchiveJourneyFare)> _groupedFares(
+    List<ArchiveHistoryRecord> records,
+    Set<(String, String)>? covered,
+  ) sync* {
     final candidates = [
       for (final journey in journeys)
         for (final fare in _journeyFares(journey, covered)) (journey, fare),
     ];
-    final result = <ArchiveJourney, List<ArchiveJourneyFare>>{};
-    if (candidates.isEmpty) return result;
+    if (candidates.isEmpty) return;
     // The archive already groups exact repeated records. Preserve two identical
     // slots in one capture by aligning each occurrence separately across reads.
     final occurrence = <(String, String), (ArchiveHistoryRecord, int)>{};
@@ -164,7 +172,10 @@ class ArchiveJourneyProjection {
         (byOccurrence[fact] ??= []).add(i);
       }
     }
-    final paid = {for (final source in covered) ?occurrence[source]};
+    final paid = {
+      if (covered != null)
+        for (final source in covered) ?occurrence[source],
+    };
     final visited = <int>{};
     for (final (i, (journey, fare)) in candidates.indexed) {
       if (!visited.add(i)) continue;
@@ -179,9 +190,15 @@ class ArchiveJourneyProjection {
           );
         }
       }
-      if (!wallet) (result[journey] ??= []).add(fare);
+      if (wallet) continue;
+      if (covered == null) {
+        // _journeyFares builds a fresh source list for each observation.
+        for (final index in group.skip(1)) {
+          fare.sources.addAll(candidates[index].$2.sources);
+        }
+      }
+      yield (journey, fare);
     }
-    return result;
   }
 
   /// A merged operation can retain its wallet, cycle and application

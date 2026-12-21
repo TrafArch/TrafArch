@@ -469,27 +469,24 @@ List<Map<String, dynamic>> projectArchiveRecords(
     );
     if ((applicationRows.isNotEmpty && cycleRows.isNotEmpty) ||
         (paid.isNotEmpty &&
-            (applicationRows.isNotEmpty || cycleRows.isNotEmpty))) {
-      // A reread can retain the paid slot next to another verified source.
-      // Prefer a proven wallet debit, then the application, then the cycle.
-      for (final fare in projection.observedFares) {
+            (applicationRows.isNotEmpty || cycleRows.isNotEmpty)) ||
+        (history.batches.length > 1 &&
+            (applicationRows.length > 1 || cycleRows.length > 1))) {
+      // Preserve each field row, but sign only one observation of the same
+      // verified fare. Prefer a wallet debit, then the application, then 1E.
+      for (final fare in projection.observedFares(history.records)) {
         if (fare.sources.length < 2) continue;
         final amount = _decimal(-fare.amount, fare.digits);
         final keys = fare.sources.map((s) => (s.batchId, s.path));
         final inWallet = keys.any((key) => paid[key] == amount);
-        if (!inWallet &&
-            !keys.any((key) => applicationRows[key]?['amount'] == amount)) {
-          continue;
-        }
-        for (final key in keys) {
-          final cycle = cycleRows[key];
-          if (cycle != null && cycle['amount'] == amount) {
-            cycle['amount'] = null;
-          }
-          final app = applicationRows[key];
-          if (inWallet && app != null && app['amount'] == amount) {
-            app['amount'] = null;
-          }
+        final rows = {
+          for (final bySource in [applicationRows, cycleRows])
+            for (final key in keys)
+              if (bySource[key] case final row? when row['amount'] == amount)
+                row,
+        };
+        for (final row in rows.skip(inWallet ? 0 : 1)) {
+          row['amount'] = null;
         }
       }
     }

@@ -430,6 +430,59 @@ void main() {
     _expectUnchanged(history, payloads, before);
   });
 
+  test('重读补齐站名时同一笔1A扣款导回一次，保留各批原始金额', () async {
+    final raw = _snapshot(rails: [_rail()], marker: 'old');
+    final updated = jsonDecode(_snapshot(rails: [_rail()], marker: 'named'));
+    updated['rails'].single['exitStationName'] = '新站名';
+    final named = jsonEncode(updated);
+    for (final captures in [
+      [raw, named],
+      [named, raw],
+      [raw, raw, named],
+    ]) {
+      final history = _history(captures);
+      expect(history.records, hasLength(2));
+      expect(_journeys(history), hasLength(1));
+      expect(projectGalleryArchiveSpending(history).total, 300);
+      final restored = await reimportArchiveFields(
+        captures.last,
+        previousSnapshots: captures.sublist(0, captures.length - 1),
+      );
+      final stats = projectGalleryArchiveSpending(restored);
+      expect(stats.total, 300);
+      expect(stats.rideCount, 1);
+      expect(restored.importedRecords.map((r) => r['amount_raw']), [
+        '300',
+        '300',
+      ]);
+      expect(
+        restored.importedRecords.map((r) => r['amount']),
+        unorderedEquals(['-3.00', null]),
+      );
+    }
+  });
+
+  test('同一时间同额的不同1A出站不能因导出合并扣款而漏算', () async {
+    final first = _snapshot(rails: [_rail(destination: 2)], marker: 'two');
+    final next = _snapshot(rails: [_rail(destination: 3)], marker: 'three');
+    expect(projectGalleryArchiveSpending(_history([first, next])).total, 600);
+    for (final fields in [
+      ArchiveExportOptions.defaultFields,
+      {ArchiveExportField.amount, ArchiveExportField.currency},
+    ]) {
+      final history = await reimportArchiveFields(
+        next,
+        previousSnapshots: [first],
+        fields: fields,
+      );
+      expect(history.importedRecords.map((r) => r['amount']), [
+        '-3.00',
+        '-3.00',
+      ]);
+      expect(projectGalleryArchiveSpending(history).total, 600);
+    }
+  });
+
   test('八次相同完整读取只显示一段行程并保留全部原批次及十六侧详情', () {
     final payloads = [
       for (var i = 0; i < 8; i++)
