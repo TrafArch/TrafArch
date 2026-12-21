@@ -283,11 +283,13 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
             controller.readState == GalleryReadState.failed) {
           return _GlanceValue.error;
         }
-        if (!controller.hasRead) return _GlanceValue.empty;
+        if (!_hasTripResult) return _GlanceValue.empty;
         final trips = _live?.trips ?? controller.trips;
         return amount ? _spendingValue(type, trips) : _rideValue(trips);
     }
   }
+
+  bool get _hasTripResult => _live?.hasTripResult ?? widget.controller.hasRead;
 
   void _activate(GalleryGlanceType type, _GlanceValue value) {
     if (widget.progress < 1) {
@@ -311,7 +313,7 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
         controller.navigate(GalleryPage.trips);
       case GalleryGlanceType.todaySpending:
       case GalleryGlanceType.monthSpending:
-        if (!controller.hasRead) {
+        if (!_hasTripResult) {
           controller.navigate(GalleryPage.trips);
           return;
         }

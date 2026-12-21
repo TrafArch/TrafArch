@@ -4728,6 +4728,30 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('重读中断后侧栏花销不打开已失效的临时卡档案', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    await _read(tester, '开始读取');
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.current.saved, isFalse);
+    expect(fixture.app.pendingCardSave, isNotNull);
+    fixture.native.noTag = true;
+    await _read(tester, '再次读取');
+    expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+    expect(fixture.app.pendingCardSave, isNull);
+    tester.view.physicalSize = const Size(1200, 900);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('gallery-rail-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('gallery-glance-todaySpending')),
+    );
+    await _settleIo(tester);
+    expect(controller.page, GalleryPage.trips);
+    expect(find.text('未找到这张卡片'), findsNothing);
+    expect(find.text('暂无本次读取结果'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   for (final item in ['recentCard', 'todaySpending']) {
     testWidgets('卡片详情点侧栏 $item 切换到另一张卡的详情和账本', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
