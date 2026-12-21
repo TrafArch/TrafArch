@@ -3881,22 +3881,23 @@ extension _GalleryLivePages on _GalleryViewState {
     }
     final railView = railRecord ?? wholeVarBlob;
     final railFallback = railRecord == null ? fallback : null;
+    final rail = railView?.railTransit ?? railFallback;
+    final unsplit = rail == null && railView?.recordNumber == 0;
     final cycleRecords = process.where((record) => record.sfi == 0x1E).toList();
     final sections = <GalleryRecord>[
       {
-        'title': '0x1A · 城市轨道应用信息记录',
+        'title': unsplit
+            ? '0x1A · ${railView!.recordName}'
+            : '0x1A · 城市轨道应用信息记录',
         'open': false,
-        'rows': _liveRailRows(
-          railView,
-          railView?.railTransit ?? railFallback,
-          values,
-        ),
+        'rows': _liveRailRows(railView, rail, values),
       },
-      {
-        'title': '0x1A · 公共汽电车应用信息记录',
-        'open': false,
-        'rows': _liveBusRows(busRecord, busRecord?.busTransit, values),
-      },
+      if (wholeVarBlob == null || busRecord != null)
+        {
+          'title': '0x1A · 公共汽电车应用信息记录',
+          'open': false,
+          'rows': _liveBusRows(busRecord, busRecord?.busTransit, values),
+        },
     ];
     if (cycleRecords.isNotEmpty) {
       sections.add({
@@ -3976,7 +3977,7 @@ extension _GalleryLivePages on _GalleryViewState {
       ];
     }
     return [
-      ['说明', '卡片未写入该记录（0x1A 记录 1）'],
+      ['说明', '本次未读取到该记录（0x1A 记录 1）'],
     ];
   }
 
@@ -4036,7 +4037,7 @@ extension _GalleryLivePages on _GalleryViewState {
       ];
     }
     return [
-      ['说明', '卡片未写入该记录（0x1A 记录 2）'],
+      ['说明', '本次未读取到该记录（0x1A 记录 2）'],
     ];
   }
 

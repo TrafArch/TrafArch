@@ -6282,6 +6282,7 @@ void main() {
   _Reader processReader({
     bool withApplications = false,
     bool wholeRail = false,
+    bool denied = false,
   }) {
     final tag = _Reader(_CardKind.tu);
     const rail =
@@ -6320,6 +6321,7 @@ void main() {
         }
         if (tag._selected && command[1] == 0xB2 && command[2] == 1) {
           if (command[3] == 0xD5) {
+            if (denied) return [0x69, 0x82];
             return wholeRail
                 ? LocalHex.hexToBytes('${rail}9000')
                 : [0x12, 0x34, 0x90, 0];
@@ -6335,6 +6337,44 @@ void main() {
       },
     );
   }
+
+  for (final restore in [false, true]) {
+    testWidgets('专家未拆分的 0x1A 原文不归为轨道或声称公交未写入，重启恢复=$restore', (tester) async {
+      if (restore) {
+        await recoverWallet(tester, processReader(), '100.00');
+      } else {
+        await _showGallery(tester, _CardKind.tu, reader: processReader());
+        await _read(tester, '开始读取');
+      }
+      await _navigate(tester, 'expert');
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      await expandExpert(tester, '0x1A · 整体数据（未能按记录序号切分）');
+      expect(find.text('12 34'), findsOneWidget);
+      expect(find.text('0x1A · 城市轨道应用信息记录'), findsNothing);
+      expect(find.text('0x1A · 公共汽电车应用信息记录'), findsNothing);
+      expect(find.textContaining('卡片未写入该记录'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('专家仅取得 0x1E 时不把 0x1A 读取被拒说成未写入', (tester) async {
+    await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: processReader(denied: true),
+    );
+    await _read(tester, '开始读取');
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    await expandExpert(tester, '0x1A · 城市轨道应用信息记录');
+    expect(find.text('本次未读取到该记录（0x1A 记录 1）'), findsOneWidget);
+    await expandExpert(tester, '0x1A · 公共汽电车应用信息记录');
+    expect(find.text('本次未读取到该记录（0x1A 记录 2）'), findsOneWidget);
+    expect(find.textContaining('卡片未写入该记录'), findsNothing);
+    await _unmount(tester);
+  });
 
   testWidgets('专家恢复整份读取的 0x1A 轨道字段，不虚构物理记录号或公交解码', (tester) async {
     final app = await recoverWallet(
