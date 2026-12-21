@@ -523,6 +523,7 @@ ArchiveTripProjection _presentArchiveRecords(
     ArchiveHistoryRecord record,
     String key, {
     bool fareSide = false,
+    TUnionTripRecord? cycle,
     ({int time, int amount})? exitFare,
   }) {
     final batches = record.sources.map((s) => s.batchId).toSet();
@@ -544,6 +545,12 @@ ArchiveTripProjection _presentArchiveRecords(
     bool matches((String, int?, ArchiveHistoryRecord) link) =>
         link.$1 == key &&
         link.$3.isTunionRecharge == record.isTunionRecharge &&
+        (cycle == null ||
+            canRepresentCycleDebit(
+              cycle,
+              archiveTransactionCivilTime(link.$3),
+              archiveTransactionCivilTime(record),
+            )) &&
         (exitFare == null || link.$3.fields['time'] == exitFare.time) &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||
@@ -588,7 +595,12 @@ ArchiveTripProjection _presentArchiveRecords(
     if (record.kind == ArchiveRecordKind.process) {
       final process = _processFromFields(record.fields);
       if (process != null &&
-          consume(record, cycleDisplayKey(process), fareSide: true)) {
+          consume(
+            record,
+            cycleDisplayKey(process),
+            fareSide: true,
+            cycle: process,
+          )) {
         mergedRecordCount++;
         continue;
       }

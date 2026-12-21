@@ -316,7 +316,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
           final row = _tuRow(card, record);
           final recipients = key == null
               ? null
-              : links.consume(record, key, slotBatches: batches);
+              : links.consume(
+                  record,
+                  key,
+                  slotBatches: batches,
+                  cycle: process,
+                );
           // An incomplete wallet can identify the cycle without supplying
           // the fare. Keep that debit on the verified cycle, never on 0x18.
           if (recipients == null ||
@@ -1289,6 +1294,7 @@ class _SavedLinks {
     ArchiveHistoryRecord record,
     String key, {
     List<String>? slotBatches,
+    TUnionTripRecord? cycle,
     Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
@@ -1299,12 +1305,18 @@ class _SavedLinks {
     for (final batch in batches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
-      final index = exitFare == null
-          ? 0
-          : queue.indexWhere(
-              (row) =>
-                  row.matchesFare(record.fields['exitTime'] as int, exitFare),
-            );
+      final index = queue.indexWhere((row) {
+        if (cycle != null &&
+            !canRepresentCycleDebit(
+              cycle,
+              archiveTransactionCivilTime(row.record),
+              archiveTransactionCivilTime(record),
+            )) {
+          return false;
+        }
+        return exitFare == null ||
+            row.matchesFare(record.fields['exitTime'] as int, exitFare);
+      });
       if (index < 0) return null;
       matches.add((queue, index));
     }

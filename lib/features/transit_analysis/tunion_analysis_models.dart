@@ -492,25 +492,28 @@ List<TripEntry> buildTripStream({
   final applicationKeys = [
     for (final t in trips)
       if (!t.isRecharge && t.displayApplicationKey != null)
-        (t.displayApplicationKey!, t.appTypeCode, false),
+        (t.displayApplicationKey!, t),
   ];
   final processKeys = [
     for (final t in trips)
-      if (t.displayProcessKey != null)
-        (t.displayProcessKey!, t.appTypeCode, t.isRecharge),
+      if (t.displayProcessKey != null) (t.displayProcessKey!, t),
   ];
   bool consume(
-    List<(String, int?, bool)> keys,
+    List<(String, TransitTrip)> keys,
     String key,
     int? appTypeCode, {
-    bool recharge = false,
+    TUnionTripRecord? cycle,
   }) {
-    final index = keys.indexWhere(
-      (link) =>
-          link.$1 == key &&
-          link.$3 == recharge &&
-          (link.$2 == null || appTypeCode == null || link.$2 == appTypeCode),
-    );
+    final index = keys.indexWhere((link) {
+      final (id, trip) = link;
+      return id == key &&
+          trip.isRecharge == (cycle?.isRecharge ?? false) &&
+          (trip.appTypeCode == null ||
+              appTypeCode == null ||
+              trip.appTypeCode == appTypeCode) &&
+          (cycle == null ||
+              canRepresentCycleDebit(cycle, trip.time, cycle.time));
+    });
     if (index < 0) return false;
     keys.removeAt(index);
     return true;
@@ -532,7 +535,7 @@ List<TripEntry> buildTripStream({
   processKeys.addAll([
     for (final t in trips)
       if (t.displayProcessKey == null && t.matchedProcessTrip != null)
-        (cycleDisplayKey(t.matchedProcessTrip!), t.appTypeCode, t.isRecharge),
+        (cycleDisplayKey(t.matchedProcessTrip!), t),
   ]);
   return <TripEntry>[
     for (final t in trips) TransactionTripEntry(t),
@@ -549,12 +552,7 @@ List<TripEntry> buildTripStream({
       if ((p.appTypeCode == 0x0A &&
               !p.isRecharge &&
               !_intercityTransactionRepresents(p, trips, processTrips)) ||
-          !consume(
-            processKeys,
-            cycleDisplayKey(p),
-            p.appTypeCode,
-            recharge: p.isRecharge,
-          ))
+          !consume(processKeys, cycleDisplayKey(p), p.appTypeCode, cycle: p))
         ProcessTripEntry(p),
   ]..sort((a, b) => b.time.compareTo(a.time));
 }
