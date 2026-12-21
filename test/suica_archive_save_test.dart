@@ -105,6 +105,43 @@ Future<void> _complete(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('晚保存的同内容重读按余额观察时间更新日元来源，较早一笔不会回退', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    Future<void> read(int ms, {bool partial = false}) async {
+      await _complete(
+        app,
+        partial ? _read(balance: null) : _read(),
+        'read-$ms',
+        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      );
+      expect(await app.acceptPendingSave('read-$ms'), isTrue);
+    }
+
+    await read(100);
+    final repo = app.cardRepository;
+    final original = (await repo.exportDocuments()).single;
+    await read(300, partial: true);
+    for (final at in [200, 150]) {
+      await read(at);
+      final doc = (await repo.exportDocuments()).single;
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      expect(doc.card.lastReadAt, 300);
+      expect(history.latestObservedFields['balanceFen'], isFalse);
+      expect(doc.card.balanceText, 'JP￥900');
+      expect(history.balanceText, doc.card.balanceText);
+      expect(history.balanceSource!.observedAt, 200);
+      expect(history.balanceSource!.batchId, original.batches.single.id);
+      expect(
+        history.balanceSnapshot!.extensions['captureAttemptId'],
+        'read-200',
+      );
+      final full = doc.batches.where((b) => b.readAt < 300).single;
+      expect(full.readAt, 100);
+      expect(full.payloadJson, history.balanceSource!.payloadJson);
+    }
+  });
+
   for (final partial in [false, true]) {
     test('同一备份重读后双向合并保留整日元，重读后再部分读取=$partial', () async {
       final a = _app(testDatabase());

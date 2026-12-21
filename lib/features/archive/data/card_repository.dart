@@ -143,8 +143,10 @@ class CardRepository {
         : trimmedName;
 
     final String cardId;
+    final bool refreshReplay;
     if (existing == null) {
       cardId = const Uuid().v4();
+      refreshReplay = true;
       await db
           .into(db.savedCards)
           .insert(
@@ -201,6 +203,9 @@ class CardRepository {
           value != null && newer(key) ? Value(value) : const Value.absent();
       final latest = existing.lastReadAt == null || at >= existing.lastReadAt!;
       final updateBalance = balanceFen != null && newer('balanceFen');
+      // A delayed capture can own the newest balance even when the latest
+      // read is partial. Its attempt ID must remain available for the link.
+      refreshReplay = latest || updateBalance;
       await (db.update(db.savedCards)..where((t) => t.id.equals(cardId))).write(
         SavedCardsCompanion(
           cardFingerprint: existing.cardFingerprint == fingerprint
@@ -265,13 +270,11 @@ class CardRepository {
           parseVersion: parser,
           payload: payload,
         );
-      } else if (at > matched.readAt &&
-          (existing?.lastReadAt == null || at >= existing!.lastReadAt!)) {
+      } else if (at > matched.readAt && refreshReplay) {
         // Keep the newest existing ID and its original capture time so
         // retained balance sources and JSON batch extensions continue to
-        // point at the replaced capture. SavedCards.lastReadAt carries the
-        // newer observation time; the immutable batch chronology does not
-        // get relabelled by a replay.
+        // point at the replaced capture. The card and field timestamps carry
+        // the newer observations without relabelling the batch chronology.
         await (db.update(
           db.cardReadBatches,
         )..where((t) => t.id.equals(matched.id))).write(
