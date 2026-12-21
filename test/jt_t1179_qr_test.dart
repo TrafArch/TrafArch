@@ -382,6 +382,32 @@ void main() {
       });
     }
 
+    for (final fail in [true, false]) {
+      test('清除乘车码时保存现场必须等待清除或回滚完成 fail=$fail', () async {
+        final memory = _QrMemory()..release.complete();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        final time = DateTime.utc(2026, 12, 11, 12, 34, 56);
+        expect(app.parseQrBytes(sampleQr(), capturedAt: time), isTrue);
+        expect(await app.handleMemoryPressure(true), isTrue);
+        memory.failNextRead = fail;
+
+        final clear = app.clearQr();
+        final checkpoint = app.handleMemoryPressure(true);
+        expect(await clear, !fail);
+        expect(await checkpoint, isTrue);
+        final expected = fail ? sampleQr() : null;
+        expect(app.qrRaw, expected);
+        expect(RecoveryState.decode(memory.text!).qrBytes, expected);
+        final restarted = _newApp(memory: memory);
+        await restarted.init();
+        expect(restarted.qrRaw, expected);
+        expect(restarted.qr.capturedAt, fail ? time : null);
+        expect(restarted.recoveryRoute, '/qr');
+      });
+    }
+
     test('现场写入失败时保留乘车码以便重试，重试只清除二维码', () async {
       final memory = _QrMemory()..release.complete();
       final app = _newApp(memory: memory);
@@ -431,9 +457,16 @@ class _QrMemory extends NoopMemoryPlatform {
   String? text;
   bool failWrite = false;
   bool failReplacement = false;
+  bool failNextRead = false;
 
   @override
-  Future<String?> readRecovery() async => text;
+  Future<String?> readRecovery() async {
+    if (failNextRead) {
+      failNextRead = false;
+      throw StateError('recovery read failed');
+    }
+    return text;
+  }
 
   @override
   Future<void> clearRecovery() async => text = null;

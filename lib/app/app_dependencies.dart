@@ -216,6 +216,7 @@ class AppDependencies extends OwnedNotifier {
   int _qrAcquisitionRevision = 0;
   int _qrContentRevision = 0;
   Future<bool> _qrCheckpointSaved = Future.value(true);
+  Future<bool>? _pendingQrClear;
   Future<bool> get qrCheckpointSaved => _qrCheckpointSaved;
   String? _deferredCaptureId;
   Future<void>? _ordinaryStop;
@@ -521,6 +522,11 @@ class AppDependencies extends OwnedNotifier {
       // issuing another APDU. Do not await the native ten-second close barrier.
       if (active || _unifiedScanRequest != null) {
         unawaited(stop());
+      }
+      // The UI hides the code immediately. A failed clear can still roll it
+      // back, so never persist that transient empty state as a full checkpoint.
+      while (_pendingQrClear != null) {
+        await _pendingQrClear!.timeout(budget - elapsed.elapsed);
       }
       var savedQrRevision = _qrContentRevision;
       final state = RecoveryState(
@@ -945,9 +951,11 @@ class AppDependencies extends OwnedNotifier {
     final capturedAt = qr.capturedAt;
     _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
-    qr.clearQr();
     final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
+    _pendingQrClear = write;
+    qr.clearQr();
     final saved = await write;
+    if (identical(_pendingQrClear, write)) _pendingQrClear = null;
     if (!saved &&
         !disposed &&
         revision == _qrContentRevision &&
