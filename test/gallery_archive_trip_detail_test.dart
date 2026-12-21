@@ -23,11 +23,12 @@ TransitTrip _rail(
   int minute, {
   required int amount,
   required String? station,
+  DateTime? time,
   String cityCode = '3100',
   String cityName = '上海市',
   String line = '2号线',
 }) => TransitTrip(
-  time: DateTime(2026, 10, 27, 8, minute),
+  time: time ?? DateTime(2026, 10, 27, 8, minute),
   amountFen: amount,
   overdraftLimitFen: 0,
   isConsume: true,
@@ -51,6 +52,7 @@ Future<AppDependencies> _openArchive(
   WidgetTester tester,
   List<TransitTrip> trips, {
   List<TransitRecord> rails = const [],
+  DateTime Function() now = DateTime.now,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(412, 892);
@@ -87,7 +89,7 @@ Future<AppDependencies> _openArchive(
       readAt: DateTime(2026, 10, 28),
     );
   });
-  await tester.pumpWidget(GalleryApp(liveApp: app));
+  await tester.pumpWidget(GalleryApp(liveApp: app, now: now));
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(const ValueKey('nav-cards')));
   await pumpUntilGalleryReady(
@@ -313,6 +315,47 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('跨午夜行程说明起止日期，仍按到达日排列', (tester) async {
+    await _openArchive(tester, [
+      _rail(
+        '出站',
+        11,
+        10,
+        amount: 300,
+        station: '夜班终点',
+        time: DateTime(2026, 10, 27, 0, 10),
+      ),
+      _rail(
+        '进站',
+        10,
+        50,
+        amount: 0,
+        station: '夜班起点',
+        time: DateTime(2026, 10, 26, 23, 50),
+      ),
+    ], now: () => DateTime(2026, 10, 27, 2));
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.text('今天'), findsOneWidget);
+    expect(find.text('昨天'), findsNothing);
+    expect(find.text('跨日'), findsOneWidget);
+    expect(find.text('23:50'), findsOneWidget);
+    expect(find.text('00:10'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('2026-10-26 至 2026-10-27')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('夜班起点'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: _field('起止日期'),
+        matching: find.text('2026-10-26 至 2026-10-27'),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('进出站完整的轨道行程仍展示出站金额和余额', (tester) async {
     await _openArchive(tester, [
       _rail('出站', 11, 30, amount: 300, station: '终点站'),
@@ -324,6 +367,7 @@ void main() {
     );
     expect(icon.isCrossCity, isFalse);
     expect(icon.cityLabel, '上海');
+    expect(find.text('跨日'), findsNothing);
     expect(find.textContaining('3.00'), findsOneWidget);
     await tester.tap(find.text('起点站'));
     await tester.pumpAndSettle();

@@ -3065,6 +3065,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
         };
   final ride = kind == 'rail' || kind == 'bus';
   final completed = journey?.state == JourneyState.completed;
+  final startDay = completed && start?.time != null
+      ? _tripIsoDay(start!.time!)
+      : null;
+  final endDay = end?.time == null ? null : clock.isoDate;
   final adjustment =
       journey?.startsWithFareAdjustment == true ||
       (!completed &&
@@ -3145,6 +3149,8 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
     'facility': ?facility,
     'date': clock.date,
     'isoDate': ?clock.isoDate,
+    if (startDay != null && endDay != null && startDay != endDay)
+      'dateRange': '$startDay 至 $endDay',
     'time': clock.exitTime ?? clock.entryTime ?? info.timeText ?? '未记录',
     if (ride) ...{
       'entryTime': ?clock.entryTime,
@@ -3337,13 +3343,14 @@ _clockFor({
       end?.timeText ?? (end?.time == null ? null : _hhmm(end!.time!));
   return (
     date: date == null ? '日期未记录' : _dateLabel(date),
-    isoDate: date == null
-        ? null
-        : '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
+    isoDate: date == null ? null : _tripIsoDay(date),
     entryTime: entryText ?? (text != null && _looksTime(text) ? text : null),
     exitTime: exitText ?? (end == null ? null : parsedClock),
   );
 }
+
+String _tripIsoDay(DateTime date) =>
+    '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
 bool _looksTime(String text) => RegExp(r'\d{2}:\d{2}').hasMatch(text);
 

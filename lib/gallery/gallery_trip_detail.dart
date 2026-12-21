@@ -37,7 +37,10 @@ extension _GalleryTripDetail on _GalleryViewState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _tripDetailFields([
-          ('日期', _recordedTripValue(trip['isoDate'] ?? trip['date'])),
+          if (trip['dateRange'] case final String range)
+            ('起止日期', range)
+          else
+            ('日期', _recordedTripValue(trip['isoDate'] ?? trip['date'])),
           (
             '记录来源',
             _recordedTripValue(sources?.join(' / ')) ??

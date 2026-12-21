@@ -648,6 +648,8 @@ extension _GalleryPages on _GalleryViewState {
         ? galleryDisplayAmount(trip['fareAdjustmentAmount'] as String? ?? '—')
         : null;
     final summary = entryOnly ? (rail ? '进站记录' : '上车记录') : amount;
+    final dateRange = trip['dateRange'] as String?;
+    final days = dateRange == null ? '' : '，$dateRange';
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
     String stationFallback(String label) {
@@ -892,6 +894,12 @@ extension _GalleryPages on _GalleryViewState {
                         ],
                         if (trip['foreign'] == true)
                           _chip('异地用卡', weight: FontWeight.w400),
+                        if (dateRange != null)
+                          _text(
+                            '跨日',
+                            role: GalleryTypography.caption,
+                            color: t.muted,
+                          ),
                       ],
                     ),
                     if (entryOnly)
@@ -929,11 +937,11 @@ extension _GalleryPages on _GalleryViewState {
       label: facility != null
           ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
           : pairedAdjustment
-          ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount'
+          ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount$days'
           : adjustment
           ? '$entry 补票 $amount'
           : bus || rail
-          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary'
+          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
           : '${trip['title']}，${trip['sub']}，$summary',
       child: InkWell(
         onTap: () => c.showOverlay(
