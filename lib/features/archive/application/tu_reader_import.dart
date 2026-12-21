@@ -20,6 +20,7 @@ class TuReaderImportPlan {
     this.rawCount = 0,
     this.enriched = 0,
     this.blockedCards = 0,
+    this.unassignedSources = const {},
   });
   final List<CardArchiveDocument> documents;
   final Map<String, String?> expected;
@@ -28,6 +29,10 @@ class TuReaderImportPlan {
   final int rawCount;
   final int enriched;
   final int blockedCards;
+
+  /// A source about to be linked for the first time must still be unassigned
+  /// at confirmation, even when the target is a manually selected local card.
+  final Set<String> unassignedSources;
   int get matchedApplications => documents.fold(
     0,
     (count, document) =>
@@ -89,6 +94,7 @@ class TuReaderImport {
   }) {
     final output = <CardArchiveDocument>[];
     final expected = <String, String?>{};
+    final unassignedSources = <String>{};
     final locations = <String, int>{};
     var rawCount = 0;
     var inserted = 0;
@@ -101,6 +107,7 @@ class TuReaderImport {
         continue;
       }
       final existingId = existingTarget(card.id);
+      if (existingId == null) unassignedSources.add(card.id);
       final target = targets[card.id];
       if (existingId == null &&
           target != null &&
@@ -252,6 +259,7 @@ class TuReaderImport {
       rawCount: rawCount,
       enriched: enriched,
       blockedCards: blockedReasons.length,
+      unassignedSources: Set.unmodifiable(unassignedSources),
     );
   }
 }

@@ -152,6 +152,70 @@ void main() {
     });
   }
 
+  Future<CardArchiveDocument> linkPhysicalCard() async {
+    await repository.saveIdentity(
+      fingerprint: 'physical-fixture',
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 810,
+    );
+    final physical = (await repository.getAllCards()).single;
+    picker.file = _createFixture(temp);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(
+        excluded: {'unselected'},
+        targets: {'card-fixture': physical.id},
+      ),
+    );
+    return (await repository.exportDocuments()).single;
+  }
+
+  for (final manual in [false, true]) {
+    test('预览期间撤回已关联卡片，确认补导不能在另一档案重复入账 manual=$manual', () async {
+      final original = await linkPhysicalCard();
+      expect(original.importedRecords, hasLength(3));
+      final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+      if (manual) {
+        await repository.saveIdentity(
+          fingerprint: 'another-physical-card',
+          identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+          balanceFen: 100,
+        );
+      }
+      final initial = (await transfer.pickImport())!;
+      final preview = manual
+          ? await transfer.previewTuReader(
+              targets: {
+                'card-fixture': (await repository.getAllCards()).single.id,
+              },
+            )
+          : initial;
+      expect(preview.cardCount, 2);
+      expect(preview.result.addedRecords, 3);
+      expect(await repository.undoCardDeletion(deletion), isTrue);
+      await expectLater(
+        transfer.confirmImport(preview),
+        throwsA(
+          isA<StateError>().having((e) => e.message, '原因', contains('重新预览')),
+        ),
+      );
+      final remaining = await repository.exportDocuments();
+      expect(remaining, hasLength(manual ? 2 : 1));
+      expect(
+        remaining.singleWhere((d) => d.card.id == original.card.id).toJson(),
+        original.toJson(),
+      );
+      expect(remaining.expand((d) => d.importedRecords), hasLength(3));
+      final updated = (await transfer.pickImport())!;
+      expect(updated.result.skippedRecords, 3);
+      await transfer.confirmImport(updated);
+      expect(
+        (await repository.exportDocuments()).expand((d) => d.importedRecords),
+        hasLength(3),
+      );
+    });
+  }
+
   test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
     const sourceId = ' card-fixture ';
     for (final number in [null, '00001', '00001']) {

@@ -248,6 +248,7 @@ class ArchiveTransferController extends OwnedNotifier {
             await repository.applyImportedRecordPreview(
               plan.documents,
               plan.expected,
+              unassignedSources: plan.unassignedSources,
             );
             _clearImport();
             return plan.result;

@@ -1201,11 +1201,37 @@ class CardRepository {
     List<CardArchiveDocument> documents,
   ) => db.transaction(() => ArchiveDocumentStore(db).import(documents));
 
+  /// Check the source keys only. The owning archive may be a physical card
+  /// whose ID and fingerprint have no relation to the proposed new owner.
+  Future<bool> _hasTuReaderOwner(Set<String> sources) async {
+    if (sources.isEmpty) return false;
+    final owner = await db
+        .customSelect(
+          r'''
+      SELECT 1 FROM archive_documents d
+      CROSS JOIN json_each(
+        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
+          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
+        END, '$.card.tuReaderDatabase'
+      ) s
+      WHERE s.key IN (SELECT value FROM json_each(?))
+      LIMIT 1
+      ''',
+          variables: [Variable(jsonEncode(sources.toList()))],
+        )
+        .getSingleOrNull();
+    return owner != null;
+  }
+
   /// Apply only the documents verified in the user's import or rematch preview.
   Future<void> applyImportedRecordPreview(
     List<CardArchiveDocument> documents,
-    Map<String, String?> expected,
-  ) => db.transaction(() async {
+    Map<String, String?> expected, {
+    Set<String> unassignedSources = const {},
+  }) => db.transaction(() async {
+    if (await _hasTuReaderOwner(unassignedSources)) {
+      throw StateError('行旅录卡片已关联其他档案，请重新预览');
+    }
     final store = ArchiveDocumentStore(db);
     final originals = await store.readJsons(
       cardIds: {for (final doc in documents) doc.card.id},
