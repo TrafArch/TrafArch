@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
@@ -472,10 +473,33 @@ void main() {
       String id, {
       bool hasRail = true,
       bool hasCycles = true,
+      bool paid = false,
     }) {
       final snapshot = CardSessionSnapshot(
         parseVersion: 9,
         context: _context(),
+        trips: [
+          if (paid)
+            TransitTrip(
+              sequence: 11,
+              time: cycles.first.time,
+              amountFen: 500,
+              overdraftLimitFen: 0,
+              isConsume: true,
+              typeName: '消费',
+              rideStatusName: '出站',
+              terminalId: '000102030405',
+              matchedProcessTrip: hasCycles ? cycles.first : null,
+              displayApplicationKey: !hasRail
+                  ? null
+                  : tunionDisplayKey(
+                      '1A-rail-false',
+                      rail.exitTime!,
+                      rail.exitTerminalId,
+                      rail.rawHex,
+                    ),
+            ),
+        ],
         rails: [if (hasRail) rail],
         processTrips: hasCycles ? cycles : const [],
         recordProvenance: {
@@ -544,6 +568,42 @@ void main() {
     final paired = batch('both').decoded.rawJson;
     final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
     final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
+    for (final railLink in [false, true]) {
+      final paid = batch(
+        'paid',
+        hasRail: railLink,
+        hasCycles: !railLink,
+        paid: true,
+      );
+      final other = batch('unpaid');
+      final captures = [paid, other];
+      final original = project(captures)
+          .independentFares(ArchiveHistory.projectRecords(captures));
+      expect(original, isEmpty);
+      for (final (first, second) in [(paid, other), (other, paid)]) {
+        for (final fields in [
+          ArchiveExportOptions.defaultFields,
+          {ArchiveExportField.amount, ArchiveExportField.currency},
+        ]) {
+          final imported = await reimportArchiveFields(
+            second.decoded.rawJson,
+            previousSnapshots: [first.decoded.rawJson],
+            fields: fields,
+          );
+          expect(projectGalleryArchiveSpending(imported).total, 500);
+          if (fields == ArchiveExportOptions.defaultFields) {
+            final exits = imported.importedRecords.where(
+              (row) => row['amount_raw'] == '500',
+            );
+            expect(exits, hasLength(3));
+            expect(
+              exits.singleWhere((row) => row['amount'] != null)['source'],
+              'TU 0x18',
+            );
+          }
+        }
+      }
+    }
     for (final (reads, total) in [
       ([paired], 500),
       ([paired, onlyRail, onlyCycle], 500),

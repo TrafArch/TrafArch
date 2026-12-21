@@ -290,6 +290,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
     final links = _SavedLinks(transactions.values.expand((rows) => rows));
     final cycleRows = <(String, String), Map<String, dynamic>>{};
     final applicationRows = <(String, String), Map<String, dynamic>>{};
+    final paid = <(String, String), String>{};
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
         for (final transaction in transactions[record]!) {
@@ -318,6 +319,9 @@ List<Map<String, dynamic>> projectArchiveRecords(
                 links.consumeRepeatedCycleFare(record, key, batches, row)) {
               // A later read can retain the same cycle after the wallet
               // entry rolls out. Keep its fields, but never sign it twice.
+              for (final source in slot) {
+                paid[(source.batchId, source.path)] = row['amount'] as String;
+              }
               row['amount'] = null;
             }
             witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
@@ -384,6 +388,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
               links.coversRepeatedExit(record, key, original)) {
             // A partial reread keeps its independent display evidence. The same
             // charge already has a wallet row in the original linked capture.
+            for (final source in record.sources) {
+              paid[(source.batchId, source.path)] =
+                  original['amount'] as String;
+            }
             original['amount'] = null;
           }
           continue;
@@ -430,22 +438,28 @@ List<Map<String, dynamic>> projectArchiveRecords(
       batches: history.batches,
       cardType: card.cardType,
     );
-    if (applicationRows.isNotEmpty && cycleRows.isNotEmpty) {
-      // Keep both original rows. Only a fare already verified by the archive
-      // projection can establish that a 1E slot repeats a 1A charge.
-      for (final fares in projection.independentFares(history.records).values) {
-        for (final fare in fares) {
-          if (fare.sources.length < 2) continue;
-          final amount = _decimal(-fare.amount, fare.digits);
-          final keys = fare.sources.map((s) => (s.batchId, s.path));
-          if (!keys.any((key) => applicationRows[key]?['amount'] == amount)) {
-            continue;
+    if ((applicationRows.isNotEmpty && cycleRows.isNotEmpty) ||
+        (paid.isNotEmpty &&
+            (applicationRows.isNotEmpty || cycleRows.isNotEmpty))) {
+      // A reread can retain the paid slot next to another verified source.
+      // Prefer a proven wallet debit, then the application, then the cycle.
+      for (final fare in projection.observedFares) {
+        if (fare.sources.length < 2) continue;
+        final amount = _decimal(-fare.amount, fare.digits);
+        final keys = fare.sources.map((s) => (s.batchId, s.path));
+        final inWallet = keys.any((key) => paid[key] == amount);
+        if (!inWallet &&
+            !keys.any((key) => applicationRows[key]?['amount'] == amount)) {
+          continue;
+        }
+        for (final key in keys) {
+          final cycle = cycleRows[key];
+          if (cycle != null && cycle['amount'] == amount) {
+            cycle['amount'] = null;
           }
-          for (final key in keys) {
-            final cycle = cycleRows[key];
-            if (cycle != null && cycle['amount'] == amount) {
-              cycle['amount'] = null;
-            }
+          final app = applicationRows[key];
+          if (inWallet && app != null && app['amount'] == amount) {
+            app['amount'] = null;
           }
         }
       }

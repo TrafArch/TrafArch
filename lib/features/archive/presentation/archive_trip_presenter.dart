@@ -114,6 +114,15 @@ class ArchiveJourneyProjection {
   final Map<ArchiveJourneyEntry, _FareEvidence> _fareEvidence;
   final Set<(String, String)> _walletFareSources;
 
+  /// Original charge evidence before the wallet and reread exclusions.
+  /// A field export needs the aliases even when an earlier wallet already
+  /// accounts for this fare and it contributes nothing to [independentFares].
+  Iterable<ArchiveJourneyFare> get observedFares sync* {
+    for (final journey in journeys) {
+      yield* _journeyFares(journey, null);
+    }
+  }
+
   Map<ArchiveJourney, List<ArchiveJourneyFare>> independentFares(
     List<ArchiveHistoryRecord> records,
   ) {
@@ -180,7 +189,7 @@ class ArchiveJourneyProjection {
   /// ledger. For other operations, use the captured monetary fields once.
   List<ArchiveJourneyFare> _journeyFares(
     ArchiveJourney journey,
-    Set<(String, String)> covered,
+    Set<(String, String)>? covered,
   ) {
     final fares = <ArchiveJourneyFare>[];
     final evidence = [
@@ -194,7 +203,7 @@ class ArchiveJourneyProjection {
       )) {
         for (final (record, _, sources) in operation) {
           if (record.kind != ArchiveRecordKind.transaction) {
-            covered.addAll(sources.map((s) => (s.batchId, s.path)));
+            covered?.addAll(sources.map((s) => (s.batchId, s.path)));
           }
         }
         continue;
