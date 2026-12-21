@@ -139,7 +139,11 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       error = null;
     });
     await _reload(ids);
-    if (mounted) setState(() => busy = false);
+    if (!mounted) return;
+    setState(() => busy = false);
+    // The retry snapshot can still contain an active session whose end
+    // notification was coalesced while that file was already refreshing.
+    _refreshEndedSessions();
   }
 
   Future<void> _export() async {

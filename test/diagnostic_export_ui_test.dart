@@ -275,6 +275,28 @@ void main() {
     expect(find.text('暂无日志记录'), findsOneWidget);
   });
 
+  testWidgets('不可读的活动会话在重试读盘期间结束时自动刷新并可清理', (tester) async {
+    final store = _UnreadableLog(false);
+    final logger = AppLogger(store: store)..enabled = true;
+    final sink = logger.startSession('blocked');
+    await _showManagerButton(tester, logger);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    store.blocked = false;
+    store.retry = Completer<void>();
+    await tester.tap(find.text('重试读取'));
+    await tester.pump();
+    expect(store.retryStarted, isTrue);
+    sink.end(DiagnosticOutcome.success);
+    store.retry!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('读取完成'), findsOneWidget);
+    final clear = find.widgetWithText(TextButton, '清理所选');
+    expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -358,10 +380,16 @@ class _UnreadableLog extends MemoryLogStore {
   _UnreadableLog(this.legacyBlocked);
   final bool legacyBlocked;
   bool blocked = true;
+  Completer<void>? retry;
+  bool retryStarted = false;
 
   @override
   Future<String> read(String id) async {
     if (blocked && id == 'blocked') throw StateError('busy');
+    if (retry != null) {
+      retryStarted = true;
+      await retry!.future;
+    }
     return super.read(id);
   }
 
