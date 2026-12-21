@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_contr
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -16,6 +17,7 @@ import 'package:transit_card_analyzer/features/transit_analysis/balance_interpre
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
@@ -23,6 +25,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_pa
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
+import 'support/archive_field_round_trip.dart';
 import 'support/test_database.dart';
 
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
@@ -122,7 +125,7 @@ void main() {
     expect(fields.map((map) => map.reads), everyElement(greaterThan(0)));
   });
 
-  test('重庆设施的1A两侧分别计次，同一乘坐的1E和重复读取不增加次数', () {
+  (BusTransitRecord, List<TUnionTripRecord>) facilityRides() {
     // Synthetic direction-tagged evidence for two rides eight minutes apart.
     final raw = List.filled(88, 0);
     raw[0] = 2;
@@ -151,6 +154,61 @@ void main() {
           balanceFen: entry ? 9000 : 8800,
         ),
     ];
+    return (bus, cycles);
+  }
+
+  test('一票制设施钱包只关联一次乘坐时，导回不重复计费也不合并另一趟', () async {
+    final (bus, cycles) = facilityRides();
+    for (final first in [false, true]) {
+      final paid = first ? cycles.first : cycles.last;
+      final expected = first ? 400 : 200;
+      final snapshot = CardSessionSnapshot(
+        context: _context,
+        buses: [bus],
+        processTrips: [paid],
+        trips: [
+          TransitTrip(
+            time: paid.time,
+            amountFen: 200,
+            isConsume: true,
+            typeName: '消费',
+            overdraftLimitFen: 0,
+            sequence: 12,
+            terminalId: first ? '000000000011' : '000000000012',
+            cityCode: '6900',
+            appTypeName: '公共汽电车',
+            lineLabel: '704',
+            matchedProcessTrip: paid,
+          ),
+        ],
+      ).encode();
+      final source = projectGalleryArchiveSpending(_history([snapshot]));
+      expect(source.total, expected);
+      expect(source.rideCount, first ? 2 : 1);
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(snapshot, fields: fields);
+        expect(projectGalleryArchiveSpending(imported).total, expected);
+        if (fields == ArchiveExportOptions.defaultFields) {
+          expect(
+            projectGalleryArchiveSpending(imported).rideCount,
+            source.rideCount,
+          );
+          expect(
+            imported.importedRecords
+                .where((row) => row['amount'] != null)
+                .map((row) => row['source']),
+            unorderedEquals(['TU 0x18 + 0x1E', if (first) 'TU 0x1A']),
+          );
+        }
+      }
+    }
+  });
+
+  test('重庆设施的1A两侧分别计次，同一乘坐的1E和重复读取不增加次数', () {
+    final (bus, cycles) = facilityRides();
     final history = _history([
       for (final withCycles in [true, false])
         CardSessionSnapshot(

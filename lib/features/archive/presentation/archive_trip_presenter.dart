@@ -216,12 +216,15 @@ class ArchiveJourneyProjection {
         if (!event.payload.isConsume) continue;
         final fields = record.fields;
         final amount = switch (record.kind) {
-          // Field exports also need the source of a proven wallet exit.
+          // Field exports also need the source of a proven wallet exit
+          // or a single flat-fare facility purchase.
           // independentFares has already excluded wallet operations above.
           ArchiveRecordKind.transaction
-              when role == JourneyEventRole.exit &&
-                  fields['isEntry'] != true &&
-                  !record.isTunionRecharge =>
+              when !record.isTunionRecharge &&
+                  ((role == JourneyEventRole.exit &&
+                          fields['isEntry'] != true) ||
+                      (role == JourneyEventRole.single &&
+                          event.payload.facility != null)) =>
             fields['amountFen'],
           ArchiveRecordKind.process =>
             verifiedArchivedCycleMoney(fields, record.context)?.amountFen ??
