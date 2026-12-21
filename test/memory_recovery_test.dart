@@ -685,6 +685,28 @@ void main() {
     expect(memory.text, isNot(contains('captured-attempt')));
   });
 
+  for (final save in [true, false]) {
+    test('恢复后${save ? '保存' : '放弃'}卡片遇到短暂清理失败，重启不再提示待保存', () async {
+      final memory = _Memory()..text = _state().encode();
+      final app = appFor(memory);
+      await app.init();
+      expect(await app.handleMemoryPressure(true), isTrue);
+      expect(RecoveryState.decode(memory.text!).capture!.canSave, isTrue);
+      memory.failedClears = 1;
+      if (save) {
+        expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      } else {
+        app.declineRecoveredCapture();
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(app.recoveredCapture!.canSave, isFalse);
+      expect(memory.text, isNull);
+      final restarted = appFor(memory);
+      await restarted.init();
+      expect(restarted.recoveredCapture, isNull);
+    });
+  }
+
   test('连续清理失败仍展示有效现场，明确放弃后可以清除旧文件', () async {
     final previous = _state();
     final memory = _Memory()

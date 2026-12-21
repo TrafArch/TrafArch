@@ -258,7 +258,8 @@ class AppDependencies extends OwnedNotifier {
   void _discardRecoveryFile() {
     _unreadRecovery = false;
     unawaited(
-      _withRecoveryStore(_memory.clearRecovery).catchError((Object _) {}),
+      _withRecoveryStore(() => _retryRecoveryIo(_memory.clearRecovery))
+          .catchError((Object _) {}),
     );
   }
 
