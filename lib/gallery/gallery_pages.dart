@@ -2453,7 +2453,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: excluded.length == selection.cards.length
+            onPressed: excluded.length == selection.sourceCount
                 ? null
                 : () => Navigator.pop(context, (
                     excluded: excluded,

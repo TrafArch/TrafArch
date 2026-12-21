@@ -304,6 +304,36 @@ void main() {
     });
   }
 
+  for (final paddedFirst in [true, false]) {
+    test('行旅录两份文件的不同来源原文不能按去空格后的标识混入同一卡 paddedFirst=$paddedFirst', () async {
+      String source(bool padded) => padded ? ' card-fixture ' : 'card-fixture';
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: source(paddedFirst),
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final old = (await repository.exportDocuments()).single;
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: source(!paddedFirst),
+      );
+      final preview = (await transfer.pickImport())!;
+      expect(preview.cardCount, 1);
+      expect(preview.summary, contains('跳过 1 张'));
+      expect(preview.result.addedRecords, 0);
+      await transfer.confirmImport(preview);
+      final documents = await repository.exportDocuments();
+      expect(documents, hasLength(2));
+      expect(
+        documents.singleWhere((d) => d.card.id == old.card.id).toJson(),
+        old.toJson(),
+      );
+    });
+  }
+
   test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
     const sourceId = ' card-fixture ';
     for (final number in [null, '00001', '00001']) {

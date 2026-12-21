@@ -115,6 +115,51 @@ void main() {
     expect(result!.excluded, {'known'});
   });
 
+  testWidgets('同一文件中的来源去掉空格后重名时隔离两张卡，其他卡可选择或取消', (tester) async {
+    TuReaderCard card(String raw) =>
+        TuReaderCard(raw.trim(), '来源 $raw', const [], {
+          'card': {'card_id': raw},
+          'apps': [],
+          'raw': [],
+        });
+    final selection = TuReaderImport([
+      card('same'),
+      card(' same '),
+      card('ok'),
+    ], const []);
+    final plan = selection.plan(null);
+    expect(plan.blockedCards, 2);
+    expect(plan.documents, hasLength(1));
+    expect(plan.unassignedSources, {'ok'});
+    TuReaderCardChoices? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                result = await showTuReaderCardSelection(context, selection);
+              },
+              child: const Text('选择备份'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('选择备份'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('来源标识冲突'), findsNWidgets(2));
+    await tester.tap(find.text('来源 ok'));
+    await tester.pumpAndSettle();
+    final submit = find.widgetWithText(FilledButton, '匹配并预览');
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.tap(find.text('来源 ok'));
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(result!.excluded, {'same'});
+  });
+
   testWidgets('千张来源卡和千个导入目标随滚动构建，取消选择保留原目标', (tester) async {
     final selection = TuReaderImport(
       [

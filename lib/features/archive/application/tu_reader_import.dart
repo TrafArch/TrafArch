@@ -64,16 +64,34 @@ class TuReaderImport {
     }
     cardNames = Map.unmodifiable(names);
     final blocked = <String, String>{};
+    final sources = <String>{};
     for (final card in cards) {
+      if (!sources.add(card.id)) {
+        blocked[card.id] = '文件内来源标识冲突，已跳过此卡';
+        continue;
+      }
       if (_ambiguous.contains(card.id)) {
         blocked[card.id] = '已关联多个档案，无法确定补导目标，已跳过此卡';
         continue;
       }
       final owner = _existing[_owners[card.id]];
-      if (owner != null && tuReaderSerialConflict(card, owner.cardExtensions)) {
+      if (owner == null) continue;
+      final extensions = owner.cardExtensions;
+      final history = extensions['tuReaderDatabase'];
+      final snapshots = history is Map ? history[card.id] : null;
+      if (snapshots is List &&
+          snapshots.any(
+            (snapshot) => switch (snapshot) {
+              {'card': {'card_id': final String raw}} => raw != card.sourceId,
+              _ => false,
+            },
+          )) {
+        blocked[card.id] = '来源标识与已有档案的原文不符，已跳过此卡';
+      } else if (tuReaderSerialConflict(card, extensions)) {
         blocked[card.id] = '应用序列号与已有档案不符，已跳过此卡';
       }
     }
+    sourceCount = sources.length;
     blockedReasons = Map.unmodifiable(blocked);
   }
 
@@ -85,6 +103,7 @@ class TuReaderImport {
   final _ambiguous = <String>{};
   late final Map<String, String> cardNames;
   late final Map<String, String> blockedReasons;
+  late final int sourceCount;
 
   String? existingTarget(String sourceId) {
     if (_ambiguous.contains(sourceId)) {
@@ -273,7 +292,8 @@ class TuReaderImport {
       locations,
       rawCount: rawCount,
       enriched: enriched,
-      blockedCards: blockedReasons.length,
+      // Every duplicate selection key is blocked, including its first card.
+      blockedCards: blockedReasons.length + (cards.length - sourceCount),
       unassignedSources: Set.unmodifiable(unassignedSources),
     );
   }
