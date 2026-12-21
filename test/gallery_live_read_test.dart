@@ -4343,6 +4343,56 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('同源行旅录已导入新卡时撤回先提示，明确保留两张后原卡资料仍能恢复', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    final imported = _tuReaderArchive();
+    final saved = _journeyCard('original', 1, numberSuffix: 1).copyWith(
+      cardExtensions: imported.cardExtensions,
+      importedRecords: imported.importedRecords,
+    );
+    await tester.runAsync(() => repo.importDocuments([saved]));
+    final fixture = await _showGallery(tester, _CardKind.tu, database: db);
+    expect(saved.batches, isNotEmpty);
+    expect(saved.card.id, isNot(imported.card.id));
+    final store = fixture.preferences.faceStore as _MemoryFaceStore;
+    const face = GalleryFaceSnapshot.preset('blue');
+    store.values[saved.card.id] = face;
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    controller.showOverlay(
+      GalleryOverlay.delete,
+      card: controller.savedCards.single,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除卡片'));
+    await _settleIo(tester);
+    expect(await tester.runAsync(repo.getAllCards), isEmpty);
+    await tester.runAsync(() => repo.importDocuments([imported]));
+    await _settleIo(tester);
+    await tester.tap(find.text('撤回'));
+    await _settleIo(tester);
+    expect((await tester.runAsync(repo.getAllCards))!.map((card) => card.id), [
+      imported.card.id,
+    ]);
+    expect(await store.read(saved.card.id), isNull);
+    expect(find.textContaining('行旅录记录已关联其他卡片'), findsOneWidget);
+    await tester.tap(find.text('仍要恢复'));
+    await _settleIo(tester);
+    final restored = (await tester.runAsync(repo.exportDocuments))!;
+    expect(restored, hasLength(2));
+    expect(
+      restored.singleWhere((d) => d.card.id == saved.card.id).toJson(),
+      saved.toJson(),
+    );
+    expect(
+      restored.singleWhere((d) => d.card.id == imported.card.id).toJson(),
+      imported.toJson(),
+    );
+    expect(await store.read(saved.card.id), same(face));
+    await _unmount(tester);
+  });
+
   testWidgets('撤回删除时写入短暂失败，可重试恢复原读数和卡面', (tester) async {
     final gate = _BlockedCardInsert();
     final db = interceptedArchive(gate);

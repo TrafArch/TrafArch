@@ -1487,12 +1487,24 @@ extension _GalleryPages on _GalleryViewState {
           controller.navigationStack.lastOrNull?.id == detailRouteId) {
         controller.back();
       }
-      Future<void> undoDeletion() async {
+      Future<void> undoDeletion({bool keepBothSources = false}) async {
         try {
-          if (!await repository.undoCardDeletion(deletion)) {
+          if (!await repository.undoCardDeletion(
+            deletion,
+            keepBothSources: keepBothSources,
+          )) {
             feedback('卡片已重新加入，未覆盖现有记录');
             return;
           }
+        } on ArchiveUndoSourceConflict {
+          feedback(
+            '行旅录记录已关联其他卡片，恢复原卡会保留两份记录。',
+            type: GalleryFeedbackType.error,
+            actionLabel: '仍要恢复',
+            prioritizeAction: true,
+            onAction: () => undoDeletion(keepBothSources: true),
+          );
+          return;
         } catch (_) {
           feedback(
             '未能撤回删除“${card.name}”',

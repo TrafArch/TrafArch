@@ -27,6 +27,10 @@ class ArchiveDeletionChanged implements Exception {
   const ArchiveDeletionChanged();
 }
 
+class ArchiveUndoSourceConflict implements Exception {
+  const ArchiveUndoSourceConflict();
+}
+
 /// 卡片档案仓库：写入 / 更新识别结果，维护用户自定义名称。
 ///
 /// 核心业务规则：重复读取与识别规则升级可以更新识别结果（正式卡名 /
@@ -541,39 +545,40 @@ class CardRepository {
   });
 
   /// Do not overwrite an archive recreated by a read/import during the undo window.
-  Future<bool> undoCardDeletion(ArchiveCardDeletion deletion) =>
-      db.transaction(() async {
-        final card = deletion._card;
-        final existing =
-            await (db.select(db.savedCards)..where(
-                  (t) =>
-                      t.id.equals(card.id) |
-                      t.cardFingerprint.equals(card.cardFingerprint),
-                ))
-                .get();
-        if (existing.isNotEmpty) return false;
-        await db.into(db.savedCards).insert(card);
-        await db.batch(
-          (batch) => batch.insertAll(db.cardReadBatches, deletion._batches),
-        );
-        for (final row in deletion._times) {
-          await db.customStatement(
-            'INSERT INTO archive_field_observation_times(card_id,field_name,observed_at) VALUES(?,?,?)',
-            [
-              card.id,
-              row.read<String>('field_name'),
-              row.read<int>('observed_at'),
-            ],
-          );
-        }
-        if (deletion._document case final row?) {
-          await db.customStatement(
-            'INSERT INTO archive_documents(card_id,payload_json,dirty) VALUES(?,?,?)',
-            [card.id, row.read<String>('payload_json'), row.read<int>('dirty')],
-          );
-        }
-        return true;
-      });
+  Future<bool> undoCardDeletion(
+    ArchiveCardDeletion deletion, {
+    bool keepBothSources = false,
+  }) => db.transaction(() async {
+    final card = deletion._card;
+    final existing =
+        await (db.select(db.savedCards)..where(
+              (t) =>
+                  t.id.equals(card.id) |
+                  t.cardFingerprint.equals(card.cardFingerprint),
+            ))
+            .get();
+    if (existing.isNotEmpty) return false;
+    if (!keepBothSources && await _hasUndoSourceConflict(deletion)) {
+      throw const ArchiveUndoSourceConflict();
+    }
+    await db.into(db.savedCards).insert(card);
+    await db.batch(
+      (batch) => batch.insertAll(db.cardReadBatches, deletion._batches),
+    );
+    for (final row in deletion._times) {
+      await db.customStatement(
+        'INSERT INTO archive_field_observation_times(card_id,field_name,observed_at) VALUES(?,?,?)',
+        [card.id, row.read<String>('field_name'), row.read<int>('observed_at')],
+      );
+    }
+    if (deletion._document case final row?) {
+      await db.customStatement(
+        'INSERT INTO archive_documents(card_id,payload_json,dirty) VALUES(?,?,?)',
+        [card.id, row.read<String>('payload_json'), row.read<int>('dirty')],
+      );
+    }
+    return true;
+  });
 
   /// 卡片档案列表（最近读取优先，其次最近更新）。
   Stream<List<SavedCard>> watchCards() {
@@ -1200,6 +1205,27 @@ class CardRepository {
   Future<ArchiveImportResult> importDocuments(
     List<CardArchiveDocument> documents,
   ) => db.transaction(() => ArchiveDocumentStore(db).import(documents));
+
+  Future<bool> _hasUndoSourceConflict(ArchiveCardDeletion deletion) async {
+    final payload = deletion._document?.read<String>('payload_json');
+    if (payload == null ||
+        (!payload.contains('"tuReaderDatabase"') && !payload.contains(r'\u'))) {
+      return false;
+    }
+    // Read just the source keys. Preserve the complete deletion payload,
+    // even when it is from an unknown format or cannot be decoded.
+    final rows = await db
+        .customSelect(
+          r'''
+      SELECT key FROM json_each(
+        CASE WHEN json_valid(?1) THEN ?1 END, '$.card.tuReaderDatabase'
+      ) WHERE typeof(key)='text'
+      ''',
+          variables: [Variable(payload)],
+        )
+        .get();
+    return _hasTuReaderOwner({for (final row in rows) row.read<String>('key')});
+  }
 
   /// Check the source keys only. The owning archive may be a physical card
   /// whose ID and fingerprint have no relation to the proposed new owner.
