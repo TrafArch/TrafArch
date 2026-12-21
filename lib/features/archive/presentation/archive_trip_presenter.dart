@@ -442,6 +442,12 @@ ArchiveTripProjection _presentArchiveRecords(
   void Function(ArchiveHistoryRecord)? onWalletFare,
 }) {
   final transactionProcesses = _archiveTransactionProcessLinks(records);
+  final verifiedExits = <ArchiveHistoryRecord>{};
+  final applicationLinks = _archiveApplicationLinks(
+    records,
+    transactionProcesses,
+    verifiedExits,
+  );
   _ArchiveEvent eventFor(ArchiveHistoryRecord record, {String? side}) {
     final display = record.context.minorUnitDigits != 2
         ? const ShanghaiBalanceDisplay()
@@ -453,7 +459,9 @@ ArchiveTripProjection _presentArchiveRecords(
             currencyCode: record.context.currencyCode,
           );
     final links = transactionProcesses[record];
-    JourneyEventRole? verifiedRole;
+    JourneyEventRole? verifiedRole = verifiedExits.contains(record)
+        ? JourneyEventRole.exit
+        : null;
     if (links != null &&
         record.sources.isNotEmpty &&
         record.sources.every((source) => links.containsKey(source.batchId))) {
@@ -619,10 +627,6 @@ ArchiveTripProjection _presentArchiveRecords(
       );
       return time != 0 ? time : a.$1.compareTo(b.$1);
     });
-  final applicationLinks = _archiveApplicationLinks(
-    records,
-    transactionProcesses,
-  );
   final processPositions = _archiveProcessPositions(records);
   for (final transaction in transactionProcesses.entries) {
     processPositions[transaction.key] = Map.unmodifiable({
@@ -1015,6 +1019,7 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
   List<ArchiveHistoryRecord> records,
   Map<ArchiveHistoryRecord, Map<String, ArchiveHistoryRecord>>
   transactionProcesses,
+  Set<ArchiveHistoryRecord> verifiedExits,
 ) {
   final candidates =
       <String, List<(_ArchiveEvent, JourneyEvent<TripEntryInfo>)>>{};
@@ -1055,8 +1060,30 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
         ? candidates[_text(record.fields['displayApplicationKey'])]
         : byEpoch[record.fields['time']];
     if (choices == null) continue;
-    final source = _ArchiveEvent(record);
-    final event = source.journeyEvent(source.info);
+    var source = _ArchiveEvent(record);
+    var event = source.journeyEvent(source.info);
+    // A legacy wallet can retain the exact 1A exit key without a status
+    // label. Propose that role only for a full, unique, charged rail exit.
+    // Scope, city, clock, amount and one-to-one use are checked below.
+    if (transaction &&
+        event.role == JourneyEventRole.unknown &&
+        record.fields['rideStatusName'] == null &&
+        record.fields['consume'] == true &&
+        !record.isTunionRecharge &&
+        transactionProcesses[record]?.isNotEmpty != true &&
+        choices.length == 1) {
+      final (exit, side) = choices.single;
+      final amount = exit.fields['exitAmountFen'];
+      if (exit.rail &&
+          side.role == JourneyEventRole.exit &&
+          exit.fields['status'] == 2 &&
+          _text(exit.fields['rawHex']) != null &&
+          amount is int &&
+          amount > 0) {
+        source = _ArchiveEvent(record, verifiedRole: JourneyEventRole.exit);
+        event = source.journeyEvent(source.info);
+      }
+    }
     final compatible = choices.where((candidate) {
       final (application, side) = candidate;
       if (!_sameArchiveOperation(source, event, application, side)) {
@@ -1095,6 +1122,7 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
     if (compatible.length != 1) continue;
     final match = compatible.single;
     matches[record] = match;
+    if (source.verifiedRole == JourneyEventRole.exit) verifiedExits.add(record);
     for (final batch in event.sourceIds.intersection(match.$2.sourceIds)) {
       final identity = (match.$1.record, match.$1.side!, record.kind, batch);
       useCounts[identity] = (useCounts[identity] ?? 0) + 1;
@@ -1114,6 +1142,23 @@ Map<ArchiveHistoryRecord, String> _archiveApplicationLinks(
             1)
           source.batchId,
     };
+    if (verifiedExits.contains(match.key) &&
+        !match.key.sources.every(
+          (source) =>
+              batches.contains(source.batchId) &&
+              useCounts[(
+                    match.value.$1.record,
+                    'exit',
+                    ArchiveRecordKind.process,
+                    source.batchId,
+                  )] ==
+                  1,
+        )) {
+      // Never promote a saved display key on its own. Each capture must
+      // also have a unique 1E exit independently verified against this 1A.
+      verifiedExits.remove(match.key);
+      continue;
+    }
     if (batches.isEmpty) continue;
     result[match.key] = match.value.$2.applicationRecordId!;
     proofBatches[match.key] = batches;

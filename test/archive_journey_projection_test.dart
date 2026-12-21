@@ -478,6 +478,9 @@ void main() {
       bool linkCycle = true,
       bool unknownType = false,
       bool unknownCurrency = false,
+      bool omitStatus = false,
+      String? walletCity,
+      int walletAmount = 500,
     }) {
       final snapshot = CardSessionSnapshot(
         parseVersion: 9,
@@ -487,16 +490,16 @@ void main() {
             TransitTrip(
               sequence: 11,
               time: cycles.first.time,
-              amountFen: 500,
+              amountFen: walletAmount,
               overdraftLimitFen: 0,
               isConsume: !unknownType,
               typeName: unknownType ? '未知' : '消费',
               currency: unknownCurrency
                   ? const Currency(code: 'XXX', symbol: '', unit: '')
                   : Currency.cny,
-              rideStatusName: '出站',
+              rideStatusName: omitStatus ? null : '出站',
               terminalId: '000102030405',
-              cityCode: cycles.first.cityCode,
+              cityCode: walletCity ?? cycles.first.cityCode,
               appTypeName: '城市轨道交通',
               matchedProcessTrip: hasCycles && linkCycle ? cycles.first : null,
               displayApplicationKey: !hasRail || !linkRail
@@ -643,6 +646,68 @@ void main() {
             }
           }
         }
+      }
+    });
+
+    test('旧钱包只存唯一的应用出站关联且缺少文字方向时仍只计一笔', () async {
+      final paid = batch(
+        'paid',
+        paid: true,
+        linkCycle: false,
+        omitStatus: true,
+      );
+      final captures = [paid];
+      final summary = project(captures);
+      expect(
+        summary.independentFares(ArchiveHistory.projectRecords(captures)),
+        isEmpty,
+      );
+      expect(summary.journeys, hasLength(1));
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(
+          paid.decoded.rawJson,
+          fields: fields,
+        );
+        expect(projectGalleryArchiveSpending(imported).total, 500);
+      }
+    });
+
+    test('缺少独立的过程佐证时不根据钱包的应用展示关联补方向', () {
+      final linked = batch(
+        'partial',
+        paid: true,
+        hasCycles: false,
+        omitStatus: true,
+      );
+      final other = batch('unrelated', hasRail: false);
+      for (final captures in [
+        [linked],
+        [linked, other],
+      ]) {
+        final wallet = project(captures).entries
+            .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
+        expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
+        expect(wallet.journeyEvent!.applicationRecordId, isNull);
+      }
+    });
+
+    test('应用和过程是同笔出站，钱包的城市或金额冲突时不为钱包补方向', () {
+      for (final (city, amount) in [('3100', 500), ('1000', 400)]) {
+        final conflicting = batch(
+          'conflict',
+          paid: true,
+          linkCycle: false,
+          omitStatus: true,
+          walletCity: city,
+          walletAmount: amount,
+        );
+        final wallet = project([conflicting]).entries
+            .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
+        expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
+        expect(wallet.journeyEvent!.applicationRecordId, isNull);
       }
     });
 
