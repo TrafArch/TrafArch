@@ -16,6 +16,9 @@ internal class ArchiveDocumentTooLarge : IOException("文件合计不得大于 3
 internal object ArchiveDocumentIo {
     const val MAX_BYTES = 32 * 1024 * 1024
 
+    fun displayName(query: () -> String?): String =
+        runCatching(query).getOrNull()?.takeIf(String::isNotBlank) ?: "所选文件（系统未提供文件名）"
+
     fun validateFileName(name: String): String {
         require(name.isNotBlank() && name.length <= 240 && name.endsWith(".json", ignoreCase = true) &&
             name.none { it.code < 32 || it in "\\/:*?\"<>|" }) { "需要有效的 JSON 文件名" }

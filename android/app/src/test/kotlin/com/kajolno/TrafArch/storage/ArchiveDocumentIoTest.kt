@@ -13,6 +13,16 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ArchiveDocumentIoTest {
+    @Test fun usesActualDocumentNameAndNeverGuessesTheExtensionIfUnavailable() {
+        for (name in listOf("备份 (1).json", "行旅录.db", "  备份  ")) {
+            assertEquals(name, ArchiveDocumentIo.displayName { name })
+        }
+        val unknown = "所选文件（系统未提供文件名）"
+        assertEquals(unknown, ArchiveDocumentIo.displayName { null })
+        assertEquals(unknown, ArchiveDocumentIo.displayName { " \t " })
+        assertEquals(unknown, ArchiveDocumentIo.displayName { throw IOException("unavailable") })
+    }
+
     @Test fun readsUtf8WithoutChangingLeadingZerosOrChinese() {
         val content = "{\"卡号\":\"00123\"}"
         assertEquals(content, ArchiveDocumentIo.readUtf8(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8))))

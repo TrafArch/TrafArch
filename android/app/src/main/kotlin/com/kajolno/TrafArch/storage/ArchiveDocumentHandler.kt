@@ -126,11 +126,12 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
         }
     }
 
-    private fun displayName(uri: Uri): String = runCatching {
+    private fun displayName(uri: Uri): String = ArchiveDocumentIo.displayName {
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0)?.takeIf(String::isNotBlank) else null
+            val column = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (column >= 0 && it.moveToFirst()) it.getString(column) else null
         }
-    }.getOrNull() ?: "卡片数据.json"
+    }
 
     private fun finish(request: Request) {
         if (pending === request) {
