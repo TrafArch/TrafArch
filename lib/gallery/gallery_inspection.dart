@@ -1089,9 +1089,13 @@ extension _GalleryInspection on _GalleryViewState {
           app.qrAcquiring
               ? null
               : () async {
-                  if (!await app.clearQr() && mounted) {
-                    _toast('清除乘车码失败，请重试。', type: GalleryFeedbackType.error);
-                  }
+                  final feedback = GalleryFeedbackHost.messengerOf(context);
+                  await app.clearQr(
+                    onFailure: () => feedback(
+                      '清除乘车码失败，请重试。',
+                      type: GalleryFeedbackType.error,
+                    ),
+                  );
                 },
           icon: Icons.delete_outline_rounded,
         ),

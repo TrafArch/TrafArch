@@ -233,10 +233,15 @@ class _BlockedCardInsert extends QueryInterceptor {
 class _RecoveryMemory extends NoopMemoryPlatform {
   String? checkpoint;
   Completer<void>? delayRead;
+  int failedReads = 0;
 
   @override
   Future<String?> readRecovery() async {
     await delayRead?.future;
+    if (failedReads > 0) {
+      failedReads--;
+      throw StateError('read failed');
+    }
     return checkpoint;
   }
 
@@ -1175,6 +1180,63 @@ void main() {
       await _unmount(tester);
     });
   });
+
+  for (final replace in [false, true]) {
+    testWidgets('清除乘车码后离开页面，失败时${replace ? '保留新码且不误报' : '恢复原码并提示重试'}', (
+      tester,
+    ) async {
+      final memory = _RecoveryMemory();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        memoryPlatform: memory,
+      );
+      final app = fixture.app;
+      final captured = DateTime.utc(2025);
+      final bytes = sampleQr(generated: captured);
+      expect(app.qr.restoreQrBytes(bytes, captured), isTrue);
+      final c = _liveAdapter(tester).controller;
+      c.navigate(GalleryPage.qr);
+      await tester.pumpAndSettle();
+      final clear = find.text('清除解析结果');
+      await tester.scrollUntilVisible(
+        clear,
+        240,
+        scrollable: galleryVerticalScroll(),
+      );
+      await tester.ensureVisible(clear);
+      await tester.pumpAndSettle();
+      memory
+        ..checkpoint = jsonEncode({
+          'qrBytes': bytes,
+          'qrCapturedAt': captured.toIso8601String(),
+        })
+        ..delayRead = Completer<void>()
+        ..failedReads = 1;
+      await tester.tap(clear);
+      await tester.pump();
+      expect(app.qrRaw, isNull);
+      c.back();
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+      final expectedTime = replace ? DateTime.utc(2026) : captured;
+      final expected = sampleQr(generated: expectedTime);
+      if (replace) {
+        expect(app.parseQrBytes(expected, capturedAt: expectedTime), isTrue);
+      }
+      memory.delayRead!.complete();
+      await _settleIo(tester);
+      await tester.pumpAndSettle();
+      expect(app.qrRaw, expected);
+      expect(app.qr.capturedAt, expectedTime);
+      expect(jsonDecode(memory.checkpoint!)['qrBytes'], expected);
+      expect(
+        find.text('清除乘车码失败，请重试。'),
+        replace ? findsNothing : findsOneWidget,
+      );
+      await _unmount(tester);
+    });
+  }
 
   testWidgets('恢复现场后获取时的判断与当前过期状态分别显示', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
@@ -9805,10 +9867,12 @@ Future<_Fixture> _showGallery(
   GalleryRailLineCatalog? railLineCatalog,
   GlobalKey? captureBoundary,
   GalleryFaceStore? faceStore,
+  MemoryPlatform? memoryPlatform,
 }) async {
   _size(tester);
   final fixture = _Fixture(
     kind,
+    memoryPlatform: memoryPlatform,
     reader: reader,
     shenzhen: shenzhen,
     tuWallet: tuWallet,

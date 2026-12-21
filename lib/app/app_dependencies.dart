@@ -962,7 +962,7 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  Future<bool> clearQr() async {
+  Future<bool> clearQr({void Function()? onFailure}) async {
     final previous = qr.qrRaw;
     final capturedAt = qr.capturedAt;
     _qrAcquisitionRevision++;
@@ -972,12 +972,11 @@ class AppDependencies extends OwnedNotifier {
     qr.clearQr();
     final saved = await write;
     if (identical(_pendingQrClear, write)) _pendingQrClear = null;
-    if (!saved &&
-        !disposed &&
-        revision == _qrContentRevision &&
-        previous != null &&
-        qr.qrRaw == null) {
-      qr.restoreQrBytes(previous, capturedAt);
+    if (!saved && !disposed && revision == _qrContentRevision) {
+      if (previous != null && qr.qrRaw == null) {
+        qr.restoreQrBytes(previous, capturedAt);
+      }
+      onFailure?.call();
     }
     return saved;
   }
