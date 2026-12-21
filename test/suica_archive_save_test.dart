@@ -4,8 +4,10 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/suica_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
@@ -103,6 +105,71 @@ Future<void> _complete(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final partial in [false, true]) {
+    test('同一备份重读后双向合并保留整日元，重读后再部分读取=$partial', () async {
+      final a = _app(testDatabase());
+      final b = _app(testDatabase());
+      await a.init();
+      await b.init();
+      Future<void> read(
+        AppDependencies app,
+        int ms, {
+        bool partial = false,
+      }) async {
+        final attempt = 'suica-$ms';
+        await _complete(
+          app,
+          partial ? _read(balance: null) : _read(),
+          attempt,
+          DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+        );
+        expect(await app.acceptPendingSave(attempt), isTrue);
+      }
+
+      await read(a, 100);
+      final original = (await a.cardRepository.exportDocuments()).single;
+      await b.cardRepository.importDocuments([original]);
+      await read(b, 200);
+      if (partial) await read(b, 250, partial: true);
+      await read(a, 300, partial: true);
+      final local = (await a.cardRepository.exportDocuments()).single;
+      final remote = (await b.cardRepository.exportDocuments()).single;
+      final replay = remote.batches.singleWhere((b) => b.readAt == 100);
+      expect(replay.id, original.batches.single.id);
+      expect(replay.readAt, 100);
+      expect(replay.payloadJson, isNot(original.batches.single.payloadJson));
+      for (final (app, other) in [(a, remote), (b, local)]) {
+        final repo = app.cardRepository;
+        await repo.importDocuments([other]);
+        final doc = (await repo.exportDocuments()).single;
+        final history = await ArchiveHistory(repo).load(doc.card.id);
+        expect(history.balanceText, 'JP￥900');
+        expect(doc.card.balanceText, history.balanceText);
+        expect(history.balanceSource!.observedAt, 200);
+        expect(history.balanceSource!.payloadJson, replay.payloadJson);
+        expect(history.balanceSource!.batchId, replay.id);
+        expect(doc.card.lastReadAt, 300);
+        expect(history.latestObservedFields['balanceFen'], isFalse);
+        expect(doc.batches, hasLength(partial ? 3 : 2));
+        expect(projectSuicaArchive(history).records, hasLength(1));
+        expect(
+          doc.batches,
+          contains(local.batches.singleWhere((b) => b.readAt == 300)),
+        );
+        expect(
+          doc.batchExtensions[replay.id]?.values,
+          contains(original.batches.single.payloadJson),
+        );
+        await repo.importDocuments([other]);
+        expect((await repo.exportDocuments()).single.toJson(), doc.toJson());
+        await read(app, 400, partial: true);
+        final after = await ArchiveHistory(repo).load(doc.card.id);
+        expect(after.balanceText, 'JP￥900');
+        expect(after.balanceSource!.observedAt, 200);
+      }
+    });
+  }
+
   test('Suica saves integer yen, frozen journeys and explicit identity across reopen and backup', () async {
     final directory = await Directory.systemTemp.createTemp(
       'trafarch-suica-archive-',

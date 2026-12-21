@@ -10,6 +10,7 @@ import '../application/tu_reader_location.dart';
 import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
 import 'tu_reader_backup.dart';
+import '../domain/archive_balance.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
@@ -323,6 +324,9 @@ class ArchiveDocumentStore {
               !_isFirstTuReaderCapturePair(existing, source)) {
         throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
       }
+      final mergedSummary = existing == null
+          ? null
+          : _mergeCard(existing, source);
       final combinedBatches = <String, CardReadBatch>{
         for (final batch in existing?.batches ?? const <CardReadBatch>[])
           batch.id: batch,
@@ -350,12 +354,14 @@ class ArchiveDocumentStore {
                     CardSessionSnapshot.contentIdentity(incoming.payloadJson)) {
               throw FormatException('批次 ${incoming.id} 的内容冲突，未导入任何数据');
             }
-            // A replay keeps the batch ID and original readAt. Prefer the
-            // version accompanying the newer archive; keep the other exact
-            // frame envelope even if neither is the current card summary.
-            final newer =
-                (source.card.lastReadAt ?? -8640000000000000) >
-                (existing?.card.lastReadAt ?? -8640000000000000);
+            // A later partial read can have an older balance. Keep the
+            // verified replay for the selected balance and preserve the
+            // displaced envelope, including its original frame metadata.
+            final replay = mergedSummary?.replay;
+            final newer = replay?.batchId == incoming.id
+                ? replay!.payloadJson == incoming.payloadJson
+                : (source.card.lastReadAt ?? -8640000000000000) >
+                      (existing?.card.lastReadAt ?? -8640000000000000);
             final retained = newer ? stored.payloadJson : incoming.payloadJson;
             combinedBatches[incoming.id] = newer ? incoming : stored;
             // _mergeSummaries already preserves both scalar envelopes.
@@ -427,7 +433,7 @@ class ArchiveDocumentStore {
         );
       } else {
         merged++;
-        final summary = _mergeCard(existing, source);
+        final summary = mergedSummary!;
         document = existing.copyWith(
           card: changedFingerprint && source.card.lastReadAt != null
               ? summary.card.copyWith(
@@ -625,9 +631,10 @@ class _ImportPlan {
 }
 
 class _SummaryMerge {
-  const _SummaryMerge(this.card, this.times);
+  const _SummaryMerge(this.card, this.times, this.replay);
   final SavedCard card;
   final Map<String, int> times;
+  final ArchiveBalanceSource? replay;
 }
 
 _SummaryMerge _mergeCard(
@@ -690,8 +697,10 @@ _SummaryMerge _mergeCard(
       remember(name);
     }
   }
-  if (source.balanceFen != null &&
-      (existing.balanceFen == null || newer('balanceFen'))) {
+  final takeBalance =
+      source.balanceFen != null &&
+      (existing.balanceFen == null || newer('balanceFen'));
+  if (takeBalance) {
     fields['balanceFen'] = source.balanceFen;
     fields['currencyCode'] = source.currencyCode;
     remember('balanceFen');
@@ -730,7 +739,64 @@ _SummaryMerge _mergeCard(
   fields['updatedAt'] = source.updatedAt > existing.updatedAt
       ? source.updatedAt
       : existing.updatedAt;
-  return _SummaryMerge(SavedCard.fromJson(fields), times);
+  final merged = SavedCard.fromJson(fields);
+  final replay = _balanceReplay(
+    takeBalance ? incoming : previous,
+    times['balanceFen'],
+    merged,
+  );
+  final payload = merged.sessionDataJson;
+  if (replay == null || payload == null) {
+    return _SummaryMerge(merged, times, null);
+  }
+  return _SummaryMerge(
+    merged.copyWith(
+      sessionDataJson: Value(withRetainedBalanceSource(payload, replay)),
+    ),
+    times,
+    replay,
+  );
+}
+
+// The field clock can be later than the original batch timestamp. Require
+// the winning document to identify one exact batch, never just an equal sum.
+ArchiveBalanceSource? _balanceReplay(
+  CardArchiveDocument owner,
+  int? observedAt,
+  SavedCard merged,
+) {
+  final at = owner.card.lastReadAt;
+  if (observedAt == null ||
+      at == null ||
+      observedAt > at ||
+      observedAt >= (merged.lastReadAt ?? observedAt) ||
+      merged.balanceFen == null) {
+    return null;
+  }
+  final latest = owner.card.sessionDataJson;
+  if (latest == null) return null;
+  final snapshot = CardSessionSnapshot.decode(latest);
+  final source = snapshotObservesBalance(snapshot)
+      ? ArchiveBalanceSource(payloadJson: latest, observedAt: at)
+      : ArchiveBalanceSource.fromJson(
+          snapshot?.extensions['retainedBalanceSource'],
+        );
+  if (source == null ||
+      source.observedAt != observedAt ||
+      !snapshotBalanceMatches(merged, source.snapshot)) {
+    return null;
+  }
+  final matches = owner.batches.where(
+    (batch) =>
+        (source.batchId == null || source.batchId == batch.id) &&
+        source.payloadJson == batch.payloadJson,
+  );
+  if (matches.length != 1 || matches.single.readAt >= observedAt) return null;
+  return ArchiveBalanceSource(
+    payloadJson: source.payloadJson,
+    observedAt: observedAt,
+    batchId: matches.single.id,
+  );
 }
 
 // The database extension is still merged strictly. Only a new reference pack
