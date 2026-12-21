@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart' show Variable;
 
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
+import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
 import '../../../protocols/transit/tunion/tunion_models.dart'
@@ -605,6 +606,11 @@ class ArchiveHistory {
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
+        if (lingnanLog &&
+            hasFullLog &&
+            LingnanTong.isBlankFare(raw.cast<int>())) {
+          return;
+        }
         final directory = fields['directory'];
         final String key;
         if (section == 'macauPass') {

@@ -407,6 +407,27 @@ void main() {
     },
   );
 
+  test('岭南通跳过全 FF 和全零空槽，原槽位的零额进站和真实扣款仍保留', () async {
+    final replay = _Replay([
+      ..._lnt(fare: 'FF' * 23).take(6),
+      _Step('00B202C417', realFares.first),
+      _Step('00B203C417', '00' * 23),
+      _Step('00B204C417', realFares[5]),
+      _Step.reject('00B205C417'),
+      ..._beforeTuWallet(),
+      ..._tu(),
+    ]);
+    final result = (await LocalCardReader(replay.call).read())!;
+    _expectTu(result, _serial);
+    final wallet = result.parsedCard.localCard!;
+    final trips = _trips(wallet);
+    expect(trips.map((r) => r.balanceDelta), [-100, 0]);
+    expect(trips.map((r) => r.recordNumber), [2, 4]);
+    expect(trips.last.rawBody, _bytes(realFares[5]));
+    expect(wallet.extras.slots['lnt.transactions'], hasLength(2));
+    replay.verify();
+  });
+
   test('stateful card locks APPY/TICL after MF or TU selection; early LNT survives', () async {
     final replay = _Replay([..._lnt(), ..._beforeTuWallet(), ..._tu()]);
     var locked = false;

@@ -423,6 +423,41 @@ void main() {
     expect(projectGalleryArchiveSpending(history).total, 150);
   });
 
+  test('旧岭南通全 FF 填充不进入消费和字段导出，批次原文不变', () {
+    final card = _fieldHistory([]).card!;
+    final batch = CardReadBatch(
+      id: 'old',
+      cardId: card.id,
+      cardFingerprint: card.cardFingerprint,
+      readAt: 1,
+      parseVersion: 1,
+      payloadJson: CardSessionSnapshot(
+        extensions: {
+          'lingnanTong': {
+            'records': [
+              {
+                'recordNumber': 1,
+                'type': 2,
+                'subtype': 255,
+                'amountDelta': -0xFFFFFF,
+                'timestamp': 0,
+                'rawBody': List.filled(23, 255),
+              },
+            ],
+          },
+        },
+      ).encode(),
+    );
+    final history = ArchiveHistory.project(
+      ArchiveRows(card: card, batches: [batch]),
+    );
+    expect(projectGalleryArchiveSpending(history).total, 0);
+    expect(history.localCardRecords, isEmpty);
+    expect(projectArchiveRecords([history]), isEmpty);
+    final raw = history.batches.single.decoded.snapshot!.extensions['lingnanTong'] as Map;
+    expect((raw['records'] as List).single['rawBody'], List.filled(23, 255));
+  });
+
   test('岭南通环形流水换槽后只计一次，同批独立流水保留', () {
     final card = _fieldHistory([]).card!;
     const fare = '000B000000000000640601003006868700641027211308';
