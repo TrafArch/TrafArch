@@ -5457,6 +5457,56 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final systemBack in [false, true]) {
+    testWidgets('裁切中目标卡已移除，确认失效且一次关闭可返回 systemBack=$systemBack', (
+      tester,
+    ) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repo = fixture.app.cardRepository;
+      await tester.runAsync(() => repo.importDocuments([walletCard('b')]));
+      await _navigate(tester, 'cards');
+      final controller = _liveAdapter(tester).controller;
+      controller.showOverlay(
+        GalleryOverlay.face,
+        card: controller.cards.singleWhere((card) => card.id == 'b'),
+      );
+      await _settleIo(tester);
+      controller.beginFaceCrop(
+        'b',
+        customFace().image!,
+        const Size.square(512),
+      );
+      controller.updateFaceCrop(detail: const GalleryFaceCrop(scale: 2));
+      final draft = controller.faceCrop!;
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重置全部'));
+      await tester.pumpAndSettle();
+      final action = find.byKey(const ValueKey('gallery-feedback-action'));
+      final reset = tester.widget<TextButton>(action).onPressed!;
+      await tester.runAsync(() => repo.deleteCardWithUndo('b'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('未找到这张卡片').evaluate().isNotEmpty,
+        '删除已完成，裁切器应退出',
+      );
+      await tester.pumpAndSettle();
+      expect(controller.faceCrop, isNull);
+      expect(action, findsNothing);
+      reset();
+      expect(draft.detail.scale, 2);
+      if (systemBack) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tap(find.byTooltip('关闭').last);
+      }
+      await _settleIo(tester);
+      expect(controller.overlay, isNull);
+      expect(controller.page, GalleryPage.cards);
+      expect(find.text('未找到这张卡片'), findsNothing);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('删除另一张卡期间打开的卡面预设和裁切不能写到首页卡片', (tester) async {
     final store = _MemoryFaceStore();
     final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);

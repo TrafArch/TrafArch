@@ -513,9 +513,9 @@ class _GalleryLiveRead extends ChangeNotifier
   // The wallet's index and the selected card have independent subscriptions.
   void _watchArchives() {
     _watchWallet(navigation.mainPage == GalleryPage.cards);
-    final selected =
-        navigation.page == GalleryPage.detail ||
-            navigation.overlay == GalleryOverlay.face
+    final selected = navigation.overlay == GalleryOverlay.face
+        ? navigation.navigationStack.last.cardId
+        : navigation.page == GalleryPage.detail
         ? navigation.selectedCardId
         : null;
     _watchDetail(
@@ -739,6 +739,11 @@ class _GalleryLiveRead extends ChangeNotifier
             _detailLoading = false;
             _detailIssue = null;
             _detail = {for (final item in archive) item.card.id: item};
+            // Only a completed query establishes that the target disappeared.
+            // A refresh or transient load error must not discard edits.
+            if (navigation.faceCrop?.cardId == id && !_detail.containsKey(id)) {
+              navigation.faceCrop = null;
+            }
             _syncController(publish: true);
             notifyListeners();
           },
