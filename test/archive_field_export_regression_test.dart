@@ -588,6 +588,40 @@ void main() {
     expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
   });
 
+  test('独立过程扣款保留一票制设施乘行，其他城市同号公交仍是普通消费', () async {
+    for (final (city, line, rides) in [
+      ('6900', '0703', 1),
+      ('6900', '0704', 1),
+      ('6900', '0702', 0),
+      ('3100', '0703', 0),
+    ]) {
+      final snapshot = CardSessionSnapshot(
+        context: _wallet,
+        cardCityCode: '4401',
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 2,
+            cityCode: city,
+            terminalId: '0000000000000073',
+            lineStationCode: '${line}0000000000',
+            time: DateTime(2025, 7, 12, 10, 34),
+            amountFen: 100,
+            balanceFen: 5000,
+          ),
+        ],
+      ).encode();
+      final imported = await reimportArchiveFields(snapshot);
+      final summary = projectGalleryArchiveSpending(imported);
+      expect(summary.total, 100);
+      expect(summary.rideCount, rides, reason: '$city $line');
+      expect(
+        imported.importedRecords.single['record_type'],
+        rides == 1 ? '一票制设施 · 消费' : '单次消费',
+      );
+    }
+  });
+
   test('未另标上车的一票制设施在字段导回后仍按实际乘行计数', () async {
     final snapshot = CardSessionSnapshot(
       context: _wallet,

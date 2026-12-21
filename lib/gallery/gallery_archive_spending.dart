@@ -1,6 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
-    show archiveFieldDebit;
+    show archiveFacilityDebitType, archiveFieldDebit;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
@@ -374,7 +374,7 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   // Only the TU bus application emits the 1E label "下车". A generic
   // single debit or "出站" carries no equivalent mode guarantee.
   final kind = switch (type) {
-    '一票制设施 · 消费' => 'facility',
+    archiveFacilityDebitType => 'facility',
     '下车' when source == 'TU 0x1E' => 'bus',
     _ => _spendingKind(_retainedDebitMode(type)),
   };

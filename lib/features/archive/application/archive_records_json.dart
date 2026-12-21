@@ -14,6 +14,8 @@ import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
 import '../presentation/archive_trip_presenter.dart';
 import '../presentation/shanghai_archive_mirrored_records.dart';
+import '../../transit_analysis/tunion_record_context.dart'
+    show facilityForBusCycle;
 import '../../trips/local_card_trip_presenter.dart';
 import '../../trips/suica_trip_presenter.dart' show suicaHistorySourceLabel;
 import 'archive_history.dart';
@@ -41,6 +43,7 @@ class ArchiveRecordsDocument {
 }
 
 const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
+const archiveFacilityDebitType = '一票制设施 · 消费';
 
 /// A field export's signed amount retains its meaning when source and type
 /// columns are omitted. Explicit process, balance and count evidence still
@@ -67,7 +70,13 @@ const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
   final processFare =
       source == 'TU 0x1E' &&
       (!row.containsKey('record_type') ||
-          const {'出站', '下车', '单次消费', '补票'}.contains(type));
+          const {
+            '出站',
+            '下车',
+            '单次消费',
+            '补票',
+            archiveFacilityDebitType,
+          }.contains(type));
   final wallet =
       source is String &&
       RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
@@ -818,22 +827,28 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
   final knownSide = isRecharge ? null : _knownSide(record, process);
   final entry = knownSide == 'entry' || fields['isEntry'] == true;
   // A flat-fare facility may report a single purchase with no boarding flag.
-  final facility = archiveTransactionFacility(record) != null;
+  final facility = switch (record.kind) {
+    ArchiveRecordKind.transaction => archiveTransactionFacility(record),
+    ArchiveRecordKind.process when debit == true && process != null =>
+      facilityForBusCycle(process),
+    _ => null,
+  };
   // Preserve an explicitly labelled wallet entry for inspection. If only
   // the snapshot knows this is an entry, a signed amount would look paid.
   final labelledEntry =
       record.kind == ArchiveRecordKind.transaction &&
       process?.isEntry != true &&
       archiveEntryTypes.contains(fields['rideStatusName']);
-  final includeAmount = isRecharge || !entry || facility || labelledEntry;
+  final includeAmount =
+      isRecharge || !entry || facility != null || labelledEntry;
   final time = _time(fields, 'time', record.context);
   final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
     'record_type': isRecharge
         ? '充值'
-        : facility
-        ? '一票制设施 · 消费'
+        : facility != null
+        ? archiveFacilityDebitType
         : _text(fields['rideStatusName']) ??
               _text(fields['typeName']) ??
               process?.statusShortName ??
