@@ -2350,6 +2350,34 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('交通联合重启后专家页仍可核对本次交易、卡内时间和终端原文', (tester) async {
+    final app = await recoverWallet(tester, _Reader(_CardKind.tu), '100.00');
+    final capture = app.recoveredCapture!;
+    final trip = CardSessionSnapshot.decode(capture.snapshotJson!)!
+        .trips
+        .single;
+    expect(app.analysis, isNull);
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    final transactions = find.text('交易明细');
+    expect(transactions, findsOneWidget);
+    await tester.ensureVisible(transactions);
+    await tester.pumpAndSettle();
+    await tester.tap(transactions);
+    await tester.pumpAndSettle();
+    expect(find.text('交易 1 · 2024-05-01 08:30:00'), findsOneWidget);
+    expect(find.text(trip.amountText), findsOneWidget);
+    expect(find.text(trip.typeName), findsOneWidget);
+    expect(find.text('交易序号'), findsOneWidget);
+    expect(find.text(trip.terminalId), findsOneWidget);
+    expect(find.text('终端解码'), findsOneWidget);
+    expect(find.text(trip.rawHex!), findsOneWidget);
+    expect(app.recoveredCapture, same(capture));
+    expect(app.analysis, isNull);
+    await _unmount(tester);
+  });
+
   testWidgets('行程来源和方式筛选随真实读取现场恢复', (tester) async {
     _size(tester);
     final memory = _RecoveryMemory();

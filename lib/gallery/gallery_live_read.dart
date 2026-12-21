@@ -3673,7 +3673,9 @@ extension _GalleryLivePages on _GalleryViewState {
     final parserId =
         parsed?.parserId ??
         tuReaderText(live.recoveredDecoded?['parserId']) ??
-        tuReaderText(app.recoveredCapture?.summary['parserId']);
+        tuReaderText(app.recoveredCapture?.summary['parserId']) ??
+        tuReaderText(live.recoveredSnapshot?.recordProvenance['parserId']) ??
+        live.recoveredSnapshot?.context.systemId;
     final analysis = app.analysis;
     final daysRemaining = cardExpiryDaysRemaining(
       live._current?.expiryDate,
@@ -3740,10 +3742,18 @@ extension _GalleryLivePages on _GalleryViewState {
         ],
       },
     ];
-    if (CardParserIds.isTUnionFamily(parsed?.parserId)) {
-      sections.addAll(_liveProcessSections(app, process, values));
-      if (trips.isNotEmpty) {
-        sections.add(_liveTransactionsSection(trips));
+    if (CardParserIds.isTUnionFamily(parserId)) {
+      if (parsed != null) {
+        sections.addAll(_liveProcessSections(app, process, values));
+      }
+      final transactions = app.recoveredCapture == null
+          ? [for (final trip in trips) expertTransaction(trip)]
+          : recoveredExpertTransactions(
+              live.recoveredSnapshot,
+              live.recoveredDecoded,
+            );
+      if (transactions.isNotEmpty) {
+        sections.add(_liveTransactionsSection(transactions));
       }
     }
     if (app.cityUnionFiles.isNotEmpty) {
@@ -3752,26 +3762,26 @@ extension _GalleryLivePages on _GalleryViewState {
     return sections;
   }
 
-  GalleryRecord _liveTransactionsSection(List<TransitTrip> trips) => {
+  GalleryRecord _liveTransactionsSection(List<ExpertTransaction> trips) => {
     'title': '交易明细',
     'open': false,
     'groups': <GalleryRecord>[
       for (var index = 0; index < trips.length; index++)
         {
-          'title': '交易 ${index + 1} · ${expertTime(trips[index].time)}',
+          'title': '交易 ${index + 1} · ${trips[index].time}',
           'rows': _liveTransactionRows(trips[index]),
         },
     ],
   };
 
-  List<List<String>> _liveTransactionRows(TransitTrip trip) => [
-    ['时间', expertTime(trip.time)],
-    ['交易金额', trip.amountText],
-    ['交易类型', trip.typeName],
-    ['交易序号', '${trip.sequence}'],
-    ['终端编号', trip.terminalId],
-    ['终端解码', terminalDecodeText(trip)],
-    if (trip.rawHex case final raw? when raw.isNotEmpty) ['原始数据', raw],
+  List<List<String>> _liveTransactionRows(ExpertTransaction trip) => [
+    ['时间', trip.time],
+    ['交易金额', trip.amount],
+    ['交易类型', trip.type],
+    ['交易序号', trip.sequence],
+    ['终端编号', trip.terminal],
+    ['终端解码', trip.location],
+    if (trip.raw case final raw? when raw.isNotEmpty) ['原始数据', raw],
   ];
 
   List<GalleryRecord> _liveProcessSections(
