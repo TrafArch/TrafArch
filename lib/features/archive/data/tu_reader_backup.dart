@@ -18,6 +18,12 @@ class TuReaderCard {
   final String name;
   final List<TuReaderFields> records;
   final TuReaderFields evidence;
+
+  // Selection keys are trimmed, but SQLite row ownership uses the exact ID.
+  String get sourceId => switch (evidence['card']) {
+    {'card_id': final String source} when tuReaderText(source) == id => source,
+    _ => id,
+  };
 }
 
 String? tuReaderText(Object? value) =>

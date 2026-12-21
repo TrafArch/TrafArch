@@ -133,9 +133,12 @@ class TuReaderImport {
       final existing = <Object, List<int>>{};
       final bySource = <Object, Map<String?, int?>>{};
       final knownNumbers = <int, String>{};
+      final sourceId = card.sourceId;
       for (final (index, row) in rows.indexed) {
         final originals = tuReaderOriginals(row);
-        if (originals.isEmpty || originals.first['cardId'] != card.id) continue;
+        if (originals.isEmpty || originals.first['cardId'] != sourceId) {
+          continue;
+        }
         final numbers = {
           for (final source in originals)
             ?tuReaderText(source['applicationNumber']),

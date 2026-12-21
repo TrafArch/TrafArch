@@ -152,6 +152,29 @@ void main() {
     });
   }
 
+  test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
+    const sourceId = ' card-fixture ';
+    for (final number in [null, '00001', '00001']) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: sourceId,
+        applicationNumber: number,
+      );
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.addedRecords, number == null ? 3 : 0);
+      await transfer.confirmImport(preview);
+    }
+    final document = (await repository.exportDocuments()).single;
+    expect(document.importedRecords, hasLength(3));
+    final originals = document.importedRecords.expand(tuReaderOriginals);
+    expect(originals.map((row) => row['cardId']), everyElement(sourceId));
+    expect(originals.map((row) => row['data']['row_id']), [1, 1, 2, 2, 3, 3]);
+    final evidence = document.cardExtensions['tuReaderDatabase'] as Map;
+    final snapshots = evidence.values.single as List;
+    expect(snapshots.map((s) => s['card']['card_id']), everyElement(sourceId));
+  });
+
   test('两次导入的已知应用卡号冲突时不按行号或相同字节强行合并', () async {
     const numbers = [null, '00001', '00002'];
     for (final (i, number) in [...numbers, ...numbers].indexed) {
@@ -985,6 +1008,7 @@ const _credit = '0002000000000003E80220001102340020240828130000';
 
 PickedArchiveFile _createFixture(
   Directory directory, {
+  String sourceId = 'card-fixture',
   bool cardInfo = false,
   bool publicFile = true,
   String? publicHex,
@@ -1001,7 +1025,6 @@ PickedArchiveFile _createFixture(
       CREATE TABLE card_app (app_id INTEGER PRIMARY KEY, card_id TEXT, selected_aid TEXT, app_card_number TEXT, select_resp TEXT, balance_fen INTEGER, balance_resp TEXT, read_at INTEGER);
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
-      INSERT INTO cards VALUES ('card-fixture','测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0);
       INSERT INTO transactions_archive VALUES
         (1,1,'0x18','$_debit','20240828','test-hash',1,2),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
@@ -1009,8 +1032,12 @@ PickedArchiveFile _createFixture(
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
     source.execute(
-      "INSERT INTO card_app VALUES (1,'card-fixture','A00000000386980701',?,NULL,0,NULL,0)",
-      [applicationNumber],
+      "INSERT INTO cards VALUES (?,'测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
+      [sourceId],
+    );
+    source.execute(
+      "INSERT INTO card_app VALUES (1,?,'A00000000386980701',?,NULL,0,NULL,0)",
+      [sourceId, applicationNumber],
     );
     if (zeroFare) {
       source.execute(
