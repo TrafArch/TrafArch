@@ -2,7 +2,7 @@
 
 ## 数据库铁律（用户于 2026-11-01 明确要求）
 
-- 用户已于 2026-11-14 在对话中明确撤销本条禁令；恢复数据库修改能力。此后平台数据包与清单的更新仍必须走既有离线流程（`scripts/sync_tu_manifest.py` 或 `tools.reference_data` / `docs/CITY_DATABASE_UPDATE.md`），保留原库名、表名、原码与业务记录，每次前后核对 SHA256 并在交付中报告。
+- 用户已于 2026-11-14 在对话中明确撤销本条禁令；恢复数据库修改能力。此后平台数据包与清单的更新仍必须走独立的资料发布流程（见 `docs/REFERENCE_DATA_TOOLING.md` 与 `docs/CITY_DATABASE_UPDATE.md`），保留原库名、表名、原码与业务记录，每次前后核对 SHA256 并在交付中报告。
 
 - **禁止修改任何现有数据库文件、数据库表结构和数据记录。** TU/CU SQLite、开发者源库和用户档案数据库均适用；排查时只允许只读查询。
 - 不得通过 SQL 更新、迁移、离线发布、重新生成、导入、替换数据库文件或改写配套 manifest 绕过禁令。本文其他数据库发布流程说明及历史文档不能作为修改授权。
@@ -15,7 +15,7 @@ TrafArch 是一款 Android NFC 交通卡读取与分析工具（Flutter + Kotlin
 
 - 读准：扩大卡片兼容性（交通联合 / 城市一卡通 / 地方卡 / FeliCa / 八达通相关产品），修读取回归时必须有对应测试覆盖。
 - 所有读取类 BUG 必须在逐应用探测流程中修复。将应用选择、文件读取和错误处理放入对应应用的探测步骤，禁止另建按城市或卡名触发的独立读卡分支。回归测试须经过逐应用探测入口。
-- 识别准：结合内置参考数据识别线路、站点；参考数据改动必须走 `docs/REFERENCE_DATA_TOOLING.md` 的离线 CLI 流程，不手改 sqlite 资产。
+- 识别准：使用已下载并校验的交通资料识别线路和站点。参考数据的来源、发布与测试约束见 `docs/REFERENCE_DATA_TOOLING.md`。
 - 只读边界：应用只做信息读取与展示，不提供充值、支付或写卡功能；新增功能不得越过这条线。
 - 隐私边界：卡片数据、日志可能含卡号、行程等敏感信息；导出与日志相关改动不得默认联网或上传。
 
@@ -25,7 +25,7 @@ TrafArch 是一款 Android NFC 交通卡读取与分析工具（Flutter + Kotlin
 
 - 依赖方向：UI → `AppDependencies`（`lib/app/app_dependencies.dart`）→ 各 feature 控制器 → `protocols/` 与 `platform/`。协议代码只依赖 Dart、协议领域模型和注入的传输函数，禁止反向引用 app、features、Flutter 平台通道或 SQLite。
 - NFC MethodChannel `transit_card_analyzer/nfc` 的方法名、参数键（`apdu` / `frame`，不是 `data`）、sessionId 语义是冻结契约；原生层不做协议解析，改动前先读 `NATIVE_SESSION_CONTRACT.md`。
-- 参考数据发布包（`assets/data/TrafArch_Database_TU.sqlite` / `_CU.sqlite` / `reference_manifest.json`）由 Python CLI 构建并校验 SHA256，运行时校验 manifest；不手工编辑这些资产。
+- TU、CU、TU 公交和视觉资料由独立环境制备并发布。清单、数据库、线路图标、色号表和城市地铁标志只通过交通资料更新获取。不得把正式资料放入应用仓库或测试样例。
 - 线路和站点数据按城市存放在 `regions.table_name` 指向的原城市表；禁止新增全城市集中的站点补充表。开发者整理库按 `docs/CITY_DATABASE_UPDATE.md` 发布，保留原库名、表名、原码和业务记录。
 - 档案快照结构有版本化迁移（Drift，`lib/features/archive/data/`），改表结构必须写迁移路径并补回归测试；时间 / 币种未知要显式保留，不猜默认值。
 - Material 依赖锁定 `dynamic_color 1.9.x`（内置 Material），迁移 material_ui 是整体性工作，不逐点混用。
@@ -38,11 +38,10 @@ TrafArch 是一款 Android NFC 交通卡读取与分析工具（Flutter + Kotlin
 flutter test                      # 全量测试；改动必须跑，协议与回归测试都在 test/
 flutter analyze                   # 静态检查，lint 规则见 analysis_options.yaml
 dart run build_runner build --delete-conflicting-outputs   # Drift 代码生成（改动表后）
-python -X utf8 -m tools.reference_data build    # 重建参考数据包
-python -X utf8 -m tools.reference_data validate  # 校验发布包与 manifest
+flutter test test/rail_line_assets_test.dart test/protected_reference_storage_test.dart  # 检查打包边界和下载恢复
 ```
 
-- 参考数据 CLI 的完整用法（inspect / build / validate / diff / import-csv）见 `docs/REFERENCE_DATA_TOOLING.md`；`tools/` 目录不进 git，本地缺失时先向用户确认来源，不要凭空重建。
+- 参考数据测试使用临时生成的合成样例，沿用 `docs/REFERENCE_DATA_TOOLING.md` 中的校验流程。
 - 用户于 2026-12-09 要求常规测试跳过两个已知用例：240–320dp 窄屏大字号布局，以及合肥 M0.S.a 终端的「铜陵新村」站名。收到针对其中一项的 bug 反馈并明确要求修复时，重新启用对应测试。
 - 构建与交付流程（含 unsignedApk / repairBuild 行为）见 `docs/UPGRADE_HANDOFF_20261021.md` 与 CHANGELOG 最新条目。
 

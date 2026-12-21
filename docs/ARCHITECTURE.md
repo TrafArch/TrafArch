@@ -442,6 +442,8 @@ CU 从同一会话收集到零金额与正金额的消费时，可核对 19 文�
 
 应用仓库、Gradle 和 CNB 构建都不需要 TU、CU、视觉或 TU 公交资料及其发布清单。应用在下载后校验元数据与必需列，再以只读模式打开资料。TU 与 CU 的城市命名空间独立，受约束的查询必须有对应上下文。歧义、未知和不可用分别表达。Suica 独立使用随包提供的站名库和清单。
 
+TU、CU 更新和重启恢复共用 `StationPackageBundle`。按协议直接传递各自的元数据和 SQLite 字节，校验后打开。普通 Flutter 资源只提供独立的 Suica 站名资料和发行方登记表。未启用的协议返回资料不可用。用户站名覆盖和未知站点报告仍按 [迁移说明](MIGRATION.md) 单独迁移。
+
 启动或手动检查时，应用从固定 HTTPS 源匿名 GET `/reference/v1/{stream}/manifest.json`，依次检查 TU、CU、视觉库、TU 公交库（`bus-tu`，清单 `kind` 为 `trafarch.bus-tu`），无选装，不发送设备身份、Bearer 或下载授权。四库共用同一更新客户端与校验流程：先用内置固定公钥验证 Ed25519 签名、校验清单并拒绝回滚；只有新版或当前版本的原包需要修复时才 GET `/reference/v1/{stream}/blobs/{sha256}.sqlite.gz`。启用前限制压缩包及解压后的 SQLite 大小并校验各自 SHA-256；每库独立切换，不等待其他库。
 
 TU 和 CU 检查更新时核实下载原件是否仍可用。文件长度、修改时间、状态变更时间和摘要标识未变化时复用恢复阶段的核验，变化后在独立 isolate 读取并校验摘要。原件丢失或损坏时，保留已接受的修订号和摘要，同版修复仍需两者完全匹配。
@@ -481,7 +483,7 @@ CU 在 v3 快照扩展 `cuProjection` 中保存独立记录与捕获时的匹配
 
 `CnbRelease` 验证完整 v1 元数据并按系统 ABI 顺序推荐安装包。`CnbTransport` 仅对 CNB 官方源及资产域逐跳验证 HTTPS。用户确认后由 `BackgroundApkDownload` 在独立 isolate 内下载锁定标签的单个文件并流式计算摘要。Android 通道复核私有缓存、签名和身份，通过 `FileProvider` 和隐式 `ACTION_VIEW` 把单个 APK 交给系统选择的安装器。只有外部安装器无法打开或明确失败且用户选择备用安装时，才检查来源授权并通过 `PackageInstaller` 提交可恢复的会话。下载进度只通知弹窗和相关设置行。弹窗让读卡、扫码、恢复与导入导出优先，安装前等待已接手的写入并核对待保存记录。详细边界与验收见 [Android 应用内更新](ANDROID_UPDATES.md)。
 
-显式传空 `--dart-define=UPDATE_MANIFEST_URL=` 禁用检查。显式自定义 CDN 继续使用旧 v1 字段 `format_version`、`app.build`、`app.version`、`app.notes`、`app.download_url` 和外部浏览器。旧下载器与 TU/CU 参考库请求只接受无凭据、无片段、无重定向的 HTTPS。连接超时 10 秒，总下载超时 30 秒，清单上限 256 KiB，单库上限 128 MiB。可选的 `references` 以 TU / CU 为键，每项为 `{url, package}`，其中 package 来自离线发布的 reference_manifest.json。应用更新不触发参考库安装。
+显式传空 `--dart-define=UPDATE_MANIFEST_URL=` 禁用检查。显式自定义 CDN 继续使用旧 v1 字段 `format_version`、`app.build`、`app.version`、`app.notes`、`app.download_url` 和外部浏览器。旧下载器与 TU/CU 参考库请求只接受无凭据、无片段、无重定向的 HTTPS。连接超时 10 秒，总下载超时 30 秒，清单上限 256 KiB，单库上限 128 MiB。可选的 `references` 以 TU / CU 为键，每项为 `{url, package}`，其中 `package` 是该协议的下载元数据。应用更新不触发参考库安装。
 
 旧版自定义清单可通过 `references.installUpdate` 显式安装单库。正式应用的交通资料由 [ReferenceUpdateCoordinator.production](../lib/features/reference_data/application/reference_update_coordinator.dart) 独立调度。TU 和 CU 通过 `activateVisualReference` 切换，视觉和公交资料分别由 `installDownloadedVisualPack` 和 `installDownloadedBusTu` 启用。候选参考包校验失败时保留当前 `KnowledgeBase`。旧实例保留至控制器释放，供已有结果继续查询。冷启动时某个已激活的站点包不可用，只影响该包的匹配，等后续检查修复。
 

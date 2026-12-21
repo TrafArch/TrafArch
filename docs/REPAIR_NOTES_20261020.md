@@ -61,8 +61,8 @@ TU、CU SQLite 资产未被修改，均与用户提供 APK 内相应文件逐字
 
 | 文件 | 字节数 | user_version | SHA-256 |
 |---|---:|---:|---|
-| TrafArch_Database_CU.sqlite | 5001216 | 2 | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
-| TrafArch_Database_TU.sqlite | 5394432 | 4 | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
+| CU 站点库 | 5001216 | 2 | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
+| TU 站点库 | 5394432 | 4 | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
 
 原 APK SHA-256：`d6788c2b8bed1099f15e0dc5bd221e4d6c53c7dafd784a39ce98967665fbe773`。Manifest 显示 `1.0.1-alpha`、versionCode `4059`。Flutter ARM64 分包版本码增加 2000，因此它对应基础构建号 2059；仓库发布成功后会将 `pubspec.yaml` 自动递增为下一号 2060。不能仅凭 4059/2060 的差异断言 APK 与源码不一致，也没有反向证明两者所有实现完全相同。
 

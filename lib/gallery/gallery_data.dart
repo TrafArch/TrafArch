@@ -72,7 +72,7 @@ class GalleryData {
                 'name': system == 'tu' ? '交通联合' : '城市一卡通',
                 'formatVersion': 1,
                 'version': '不可用',
-                'source': '本地参考数据',
+                'source': '未启用',
                 'sha256': '',
                 'regions': <GalleryRecord>[],
                 'entries': 0,

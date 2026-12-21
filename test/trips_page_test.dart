@@ -1,3 +1,5 @@
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+
 import 'support/published_reference_fixture.dart';
 
 import 'package:transit_card_analyzer/features/reference_data/data/tu_database.dart';
@@ -11,7 +13,6 @@ import 'dart:io';
 import 'package:drift/drift.dart' show DatabaseConnection, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
@@ -548,7 +549,7 @@ void main() {
         assets: {
           ..._octopusAssets,
           // 此处描述港币账户，不能替代 TU 文件自身的金额语义。
-          'assets/data/tunion_card_meta.json': jsonEncode({
+          'tunion_card_meta': jsonEncode({
             'currencyByPrefix': {'31048500': 'HKD'},
           }),
         },
@@ -624,7 +625,7 @@ AppDatabase _memoryDatabase() => AppDatabase(
 /// 最小知识库资产：卡前缀库条目（发卡机构代码 01283910 后 4 位即城市
 /// 代码 3910 → 福州市）+ 指纹与终端规则。
 final Map<String, String> _assets = {
-  'assets/data/tunion_issuer_fingerprints.json': jsonEncode({
+  'tunion_issuer_fingerprints': jsonEncode({
     'entries': [
       {
         'issuerId': '1122334455667788',
@@ -635,7 +636,7 @@ final Map<String, String> _assets = {
       },
     ],
   }),
-  'assets/data/tunion_terminal_rules.json': jsonEncode({
+  'tunion_terminal_rules': jsonEncode({
     'rules': [
       {
         'id': 'test-fuzhou',
@@ -648,7 +649,7 @@ final Map<String, String> _assets = {
       },
     ],
   }),
-  'assets/data/tunion_card_prefixes.json': jsonEncode({
+  'tunion_card_prefixes': jsonEncode({
     'entries': [
       {
         'prefix': '31050600',
@@ -663,7 +664,7 @@ final Map<String, String> _assets = {
 /// 八达通-全国通卡资产：不声明货币（屏蔽金额单独适配，按人民币缺省口径）。
 final Map<String, String> _octopusAssets = {
   ..._assets,
-  'assets/data/tunion_card_prefixes.json': jsonEncode({
+  'tunion_card_prefixes': jsonEncode({
     'entries': [
       {'prefix': '31048500', 'cardName': '八达通-全国通卡', 'city': '香港'},
     ],
@@ -812,22 +813,11 @@ INSERT INTO region_fuzhou VALUES(
   return file.readAsBytesSync();
 }
 
-/// 内存资产包：按 Key 返回预置 JSON 或最小站点数据库。
-class _FakeBundle extends CachingAssetBundle {
-  final Map<String, String> _texts;
-  _FakeBundle(this._texts);
-  late final _published = publishTuFixture(_stationDatabaseBytes, _texts);
-
-  @override
-  Future<ByteData> load(String key) async {
-    final published = _published[key];
-    if (published != null) {
-      return ByteData.sublistView(published);
-    }
-    final text = _texts[key];
-    if (text == null) throw FlutterError('资产不存在：$key');
-    return ByteData.view(Uint8List.fromList(utf8.encode(text)).buffer);
-  }
+class _FakeBundle extends StationPackageBundle {
+  _FakeBundle(Map<String, String> documents)
+    : super(rootBundle, {
+        'TU': publishTuFixture(_stationDatabaseBytes, documents),
+      });
 }
 
 List<int> _sw9000(List<int> data) => [...data, 0x90, 0x00];

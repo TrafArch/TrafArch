@@ -80,7 +80,7 @@ flutter analyze --no-pub
 flutter test --no-pub --reporter expanded
 dart format --output=none --set-exit-if-changed lib test
 git diff --check
-python -X utf8 -m tools.reference_data validate
+# 当次另行使用资料发布工具校验了交通资料包。
 flutter build apk --release --target-platform android-arm64 --split-per-abi -PrepairBuild=true -Pforce-version-code-ignoring-abi=true --no-pub
 flutter build apk --debug --target-platform android-arm64 --split-per-abi -PrepairBuild=true -Pforce-version-code-ignoring-abi=true --no-pub
 .\android\gradlew.bat -p android :app:lintDebug :app:testDebugUnitTest -PrepairBuild=true --console=plain

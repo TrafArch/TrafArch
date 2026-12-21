@@ -26,13 +26,6 @@ Map<String, dynamic> appManifest(int build) => {
   },
 };
 
-class FixtureBundle extends CachingAssetBundle {
-  FixtureBundle(this.files);
-  final Map<String, Uint8List> files;
-  @override
-  Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -104,12 +97,7 @@ void main() {
       try {
         // Isolate naming validation from digest verification.
         final source = StationFixtureBundle();
-        final manifest = jsonDecode(
-          await source.loadString(StationFixtureBundle.manifestPath),
-        ) as Map<String, dynamic>;
-        final builtinSpec = Map<String, dynamic>.from(
-          (manifest['packages'] as Map)['CU'] as Map,
-        );
+        final originalSpec = source.packages['CU']!.spec;
         final candidate = File('${directory.path}/candidate.sqlite');
         await candidate.writeAsBytes(source.cu);
         final db = sqlite3.open(candidate.path);
@@ -154,16 +142,12 @@ void main() {
         }
         final bytes = await candidate.readAsBytes();
         final spec = {
-          ...builtinSpec,
+          ...originalSpec,
           'bytes': bytes.length,
           'sha256': sha256.convert(bytes).toString(),
         };
-        (manifest['packages'] as Map)['CU'] = spec;
-        final bundle = FixtureBundle({
-          'assets/data/reference_manifest.json': Uint8List.fromList(
-            utf8.encode(jsonEncode(manifest)),
-          ),
-          'assets/data/${spec['file']}': bytes,
+        final bundle = StationPackageBundle(rootBundle, {
+          'CU': (spec: spec, bytes: bytes),
         });
         final valid = variant == 'empty nameOverrides';
         if (valid) {
@@ -223,22 +207,25 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
     final bundle = StationFixtureBundle();
-    final files = bundle.files;
-    final manifest = jsonDecode(
-      utf8.decode(files['assets/data/reference_manifest.json']!),
-    ) as Map;
-    final spec = Map<String, dynamic>.from(
-      (manifest['packages'] as Map)['CU'] as Map,
-    );
+    final spec = bundle.packages['CU']!.spec;
     final update = ReferenceUpdate.fromJson({
       'url': 'https://example.com/CU.sqlite',
       'package': spec,
     });
-    final controller = ReferenceDataController(bundle);
-    final restart = ReferenceDataController(bundle);
+    final controller = ReferenceDataController(rootBundle);
+    final restart = ReferenceDataController(rootBundle);
     try {
       await controller.initialize();
+      await controller.installUpdate(
+        'TU',
+        ReferenceUpdate.fromJson({
+          'url': 'https://example.com/TU.sqlite',
+          'package': bundle.packages['TU']!.spec,
+        }),
+        fetch: (_, _) async => bundle.tu,
+      );
       final tuHash = controller.knowledge!.packageHashes['TU'];
+      expect(tuHash, bundle.packages['TU']!.spec['sha256']);
       final suicaHash = controller.knowledge!.packageHashes['SUICA'];
       expect(
         suicaHash,
@@ -247,7 +234,7 @@ void main() {
       await controller.installUpdate(
         'CU',
         update,
-        fetch: (_, _) async => files['assets/data/${spec['file']}']!,
+        fetch: (_, _) async => bundle.cu,
       );
       expect(controller.knowledge!.loadIssues, isEmpty);
       expect(controller.knowledge!.packageHashes['TU'], tuHash);
@@ -354,32 +341,36 @@ void main() {
     },
   );
 
-  test('TU independent install persists; digest/schema failure retains old snapshot; corrupt restart falls back', () async {
+  test('TU install and restart retain validated data, corrupt storage leaves TU unavailable', () async {
     final directory = await Directory.systemTemp.createTemp('updates-test-');
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    final builtin = FixtureBundle(publishTuFixture(null, {}));
+    final previous = publishTuFixture(null, {});
     final updated = publishTuFixture(null, {
-      'assets/data/tunion_card_prefixes.json':
+      'tunion_card_prefixes':
           '{"entries":[{"prefix":"12345678","issuer":"1234","city":"新城市"}]}',
     });
-    final manifest = jsonDecode(
-      utf8.decode(updated['assets/data/reference_manifest.json']!),
-    ) as Map;
-    final spec = Map<String, dynamic>.from(
-      (manifest['packages'] as Map)['TU'] as Map,
-    );
+    final spec = updated.spec;
     final update = ReferenceUpdate.fromJson({
       'url': 'https://example.com/TU.sqlite',
       'package': spec,
     });
-    final bytes = updated['assets/data/${spec['file']}']!;
-    final controller = ReferenceDataController(builtin);
+    final bytes = updated.bytes;
+    final controller = ReferenceDataController(rootBundle);
     ReferenceDataController? restarted;
     try {
       await controller.initialize();
+      await controller.installUpdate(
+        'TU',
+        ReferenceUpdate.fromJson({
+          'url': 'https://example.com/TU.sqlite',
+          'package': previous.spec,
+        }),
+        fetch: (_, _) async => previous.bytes,
+      );
       final old = controller.knowledge!;
+      expect(old.packageHashes['TU'], previous.spec['sha256']);
       await controller.installUpdate(
         'TU',
         update,
@@ -414,7 +405,7 @@ void main() {
         throwsA(anything),
       );
       expect(controller.knowledge, same(current));
-      restarted = ReferenceDataController(builtin);
+      restarted = ReferenceDataController(rootBundle);
       await restarted.initialize();
       expect(restarted.knowledge!.packageHashes['TU'], spec['sha256']);
       restarted.dispose();
@@ -422,9 +413,10 @@ void main() {
       await File(
         '${directory.path}/trafarch_reference_updates/${spec['sha256']}.sqlite',
       ).writeAsBytes([0]);
-      restarted = ReferenceDataController(builtin);
+      restarted = ReferenceDataController(rootBundle);
       await restarted.initialize();
-      expect(restarted.knowledge!.packageHashes['TU'], old.packageHashes['TU']);
+      expect(restarted.knowledge!.packageHashes['TU'], isNull);
+      expect(restarted.knowledge!.packagePaths['TU'], isNull);
     } finally {
       restarted?.dispose();
       controller.dispose();

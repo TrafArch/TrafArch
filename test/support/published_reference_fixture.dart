@@ -4,10 +4,10 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 
-/// Adapts existing fixture inputs to the published package contract. This is
-/// test-only construction; production has no legacy JSON/CSV merge path.
-Map<String, Uint8List> publishTuFixture(
+/// Construct a minimal package with the same metadata as a station download.
+StationPackageData publishTuFixture(
   Uint8List? original,
   Map<String, String> texts,
 ) {
@@ -92,8 +92,7 @@ Map<String, Uint8List> publishTuFixture(
         item.value,
       ]);
     }
-    Object? source(String name) =>
-        jsonDecode(texts['assets/data/$name.json'] ?? '{}');
+    Object? source(String name) => jsonDecode(texts[name] ?? '{}');
     final prefixes = source('tunion_card_prefixes');
     final meta = source('tunion_card_meta');
     // The production builder folds reviewed metadata into the published
@@ -157,24 +156,14 @@ Map<String, Uint8List> publishTuFixture(
   }
   final bytes = file.readAsBytesSync();
   directory.deleteSync(recursive: true);
-  final manifest = jsonEncode({
-    'format_version': 1,
-    'tool_version': 'fixture-v1',
-    'sources': [],
-    'packages': {
-      'TU': {
-        'file': 'TrafArch_Database_TU.sqlite',
-        'sha256': sha256.convert(bytes).toString(),
-        'bytes': bytes.length,
-        'content_version': 'fixture-v1',
-        'tables': counts,
-      },
+  return (
+    bytes: bytes,
+    spec: {
+      'file': 'TU-test.sqlite',
+      'sha256': sha256.convert(bytes).toString(),
+      'bytes': bytes.length,
+      'content_version': 'fixture-v1',
+      'tables': counts,
     },
-  });
-  return {
-    'assets/data/TrafArch_Database_TU.sqlite': bytes,
-    'assets/data/reference_manifest.json': Uint8List.fromList(
-      utf8.encode(manifest),
-    ),
-  };
+  );
 }

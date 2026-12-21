@@ -13,8 +13,8 @@ import 'reference_package.dart';
 
 /// Only published reference files live here; never user overrides or archives.
 class ReferenceUpdates {
-  ReferenceUpdates(this.builtin);
-  final AssetBundle builtin;
+  ReferenceUpdates(this.assets);
+  final AssetBundle assets;
   final Map<String, Map<String, dynamic>> active = {};
   final _verifiedFiles = <String, (String, int, DateTime, DateTime)>{};
   static final _commits = <String, Future<void>>{};
@@ -36,13 +36,9 @@ class ReferenceUpdates {
     String? installing,
   }) async {
     final directory = await _directory();
-    final manifest = await ReferencePackage.readManifest(builtin);
-    final files = <String, Uint8List>{};
+    final packages = <String, StationPackageData>{};
     for (final entry in updates.entries) {
-      final spec = Map<String, dynamic>.from(entry.value);
-      // Unique virtual names avoid TU/CU filename collisions.
-      spec['file'] = '${entry.key}-${spec['sha256']}.sqlite';
-      (manifest['packages'] as Map)[entry.key] = spec;
+      final spec = entry.value;
       final digest = spec['sha256'] as String;
       // Only reuse the installed copy of an unchanged, active peer. The
       // candidate still validates these bytes against that peer's full spec.
@@ -57,12 +53,9 @@ class ReferenceUpdates {
       if (await file.length() > ReferenceUpdate.maxPackageBytes) {
         throw const FormatException('Stored package too large');
       }
-      files['assets/data/${spec['file']}'] = await file.readAsBytes();
+      packages[entry.key] = (spec: spec, bytes: await file.readAsBytes());
     }
-    files[ReferencePackage.manifestAsset] = Uint8List.fromList(
-      utf8.encode(jsonEncode(manifest)),
-    );
-    return _OverlayBundle(builtin, files);
+    return StationPackageBundle(assets, packages);
   }
 
   /// False when a stored activation could not be verified. Keep its identity
@@ -175,13 +168,8 @@ class ReferenceUpdates {
       throw const FormatException('Reference download size mismatch');
     }
     // Validate before persisting any candidate bytes using the same package path.
-    final manifest = await ReferencePackage.readManifest(builtin);
-    (manifest['packages'] as Map)[protocol] = spec;
-    final overlay = _OverlayBundle(builtin, {
-      ReferencePackage.manifestAsset: Uint8List.fromList(
-        utf8.encode(jsonEncode(manifest)),
-      ),
-      'assets/data/${spec['file']}': bytes,
+    final overlay = StationPackageBundle(assets, {
+      protocol: (spec: spec, bytes: bytes),
     });
     final package = await ReferencePackage.open(protocol, bundle: overlay);
     package.close();
@@ -218,8 +206,8 @@ class ReferenceUpdates {
     return _activate(protocol, spec, revision: revision, repair: repair);
   }
 
-  /// Read the persisted high-water mark even when its package is corrupt and
-  /// the runtime independently fell back to the built-in package.
+  /// Keep the persisted high-water mark even when a corrupt package could
+  /// not be restored. A later repair must still respect that revision.
   Future<({int revision, String? sha256})> protectedState(
     String protocol,
     String? loadedHash,
@@ -371,16 +359,5 @@ class ReferenceUpdates {
         _commits.remove(target);
       }
     }
-  }
-}
-
-class _OverlayBundle extends CachingAssetBundle {
-  _OverlayBundle(this.base, this.files);
-  final AssetBundle base;
-  final Map<String, Uint8List> files;
-  @override
-  Future<ByteData> load(String key) async {
-    final bytes = files[key];
-    return bytes == null ? base.load(key) : ByteData.sublistView(bytes);
   }
 }

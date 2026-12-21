@@ -85,8 +85,8 @@ CU 解析测试均为 39 个 test、231 个 expect；上海合并测试均为 8 
 
 | 文件 | SHA-256 |
 |---|---|
-| `assets/data/TrafArch_Database_CU.sqlite` | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
-| `assets/data/TrafArch_Database_TU.sqlite` | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
+| CU 站点库 | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
+| TU 站点库 | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
 
 保持用户“取消测试”的要求：未执行单元测试、APK 构建、模拟器或实体卡测试。
 执行的检查限于源码对比、Dart 静态分析、补丁重建和归档文件一致性核对。

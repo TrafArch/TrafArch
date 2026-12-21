@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_cache.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 
 import 'support/published_reference_fixture.dart';
@@ -68,7 +70,15 @@ void main() {
     await legacy.parent.create(recursive: true);
     final legacyDb = sqlite3.open(legacy.path);
     try {
-      legacyDb.execute('CREATE TABLE legacy_marker(id INTEGER)');
+      TuStationRepository.ensureAppTables(legacyDb);
+      legacyDb.execute('''
+        INSERT INTO tu_user_station_overrides
+          (region_code, source_key, station_name, updated_at)
+        VALUES ('1000', '0001', '用户站名', '2025-01-01');
+        INSERT INTO tu_unknown_station_reports
+          (region_code, source_key, first_seen_at, last_seen_at, hit_count)
+        VALUES ('1000', '0002', '2025-01-01', '2025-01-02', 3);
+      ''');
     } finally {
       legacyDb.close();
     }
@@ -91,12 +101,9 @@ void main() {
       expect(first.knowledge!.loadIssues, isEmpty);
       builtin = first.knowledge!.packageHashes;
       final fixture = publishTuFixture(null, const {
-        'assets/data/tunion_card_prefixes.json': '{"entries":[]}',
+        'tunion_card_prefixes': '{"entries":[]}',
       });
-      final manifest = jsonDecode(
-        utf8.decode(fixture['assets/data/reference_manifest.json']!),
-      ) as Map;
-      final spec = (manifest['packages'] as Map)['TU'] as Map;
+      final spec = fixture.spec;
       activeTu = spec['sha256'] as String;
       expect(activeTu, isNot(builtin['TU']));
       await writeMarkers(obsolete);
@@ -106,7 +113,7 @@ void main() {
           'url': 'https://example.com/TU.sqlite',
           'package': spec,
         }),
-        fetch: (_, _) async => fixture['assets/data/${spec['file']}']!,
+        fetch: (_, _) async => fixture.bytes,
       );
       for (final path in obsolete) {
         expect(await file(path).exists(), isTrue, reason: 'hot install: $path');
@@ -154,6 +161,23 @@ void main() {
           mode: OpenMode.readOnly,
         );
         try {
+          // A download followed by multiple restarts must not re-import edits.
+          expect(
+            userDb
+                .select('SELECT station_name FROM tu_user_station_overrides')
+                .single['station_name'],
+            '用户站名',
+          );
+          expect(
+            userDb
+                .select('SELECT hit_count FROM tu_unknown_station_reports')
+                .single['hit_count'],
+            3,
+          );
+          expect(
+            userDb.select('SELECT * FROM reference_legacy_rows'),
+            hasLength(2),
+          );
           expect(
             userDb.select('SELECT note FROM user_marker').single['note'],
             'my station edit',
@@ -187,24 +211,14 @@ void main() {
   test(
     'another controller can reopen its old TU package until disposed',
     () async {
-      const manifestKey = 'assets/data/reference_manifest.json';
       final fixture = publishTuFixture(null, const {
-        'assets/data/tunion_card_prefixes.json': '{"entries":[]}',
+        'tunion_card_prefixes': '{"entries":[]}',
       });
-      final oldSpec =
-          (jsonDecode(utf8.decode(fixture[manifestKey]!))
-                  as Map)['packages']['TU']
-              as Map;
-      final manifest = jsonDecode(await source.loadString(manifestKey)) as Map;
-      final currentHash = manifest['packages']['TU']['sha256'];
+      final oldSpec = fixture.spec;
+      final currentHash = source.packages['TU']!.spec['sha256'];
       expect(oldSpec['sha256'], isNot(currentHash));
-      manifest['packages']['TU'] = oldSpec;
       final old = ReferenceDataController(
-        _AssetOverrides({
-          ...source.files,
-          ...fixture,
-          manifestKey: utf8.encode(jsonEncode(manifest)),
-        }),
+        StationPackageBundle(rootBundle, {...source.packages, 'TU': fixture}),
       );
       final current = ReferenceDataController(source);
       late File oldFile;
@@ -276,15 +290,12 @@ void main() {
     'background reader protects both paths and releases them on error',
     () async {
       // Model two generations of validated packages during an update.
-      const manifestKey = 'assets/data/reference_manifest.json';
-      final manifest = jsonDecode(await source.loadString(manifestKey)) as Map;
-      final assets = <String, Uint8List>{};
+      final packages = <String, StationPackageData>{};
       for (final protocol in ['TU', 'CU']) {
-        final spec = manifest['packages'][protocol] as Map;
-        final key = 'assets/data/${spec['file']}';
-        final original = await source.load(key);
+        final original = source.packages[protocol]!;
+        final spec = Map.of(original.spec);
         final copy = file('$protocol-fixture.sqlite');
-        await copy.writeAsBytes(Uint8List.sublistView(original));
+        await copy.writeAsBytes(original.bytes);
         final database = sqlite3.open(copy.path);
         try {
           database.execute('PRAGMA user_version = 42');
@@ -296,10 +307,9 @@ void main() {
         expect(updatedHash, isNot(spec['sha256']));
         spec['sha256'] = updatedHash;
         spec['bytes'] = updated.length;
-        assets[key] = updated;
+        packages[protocol] = (spec: spec, bytes: updated);
       }
-      assets[manifestKey] = utf8.encode(jsonEncode(manifest));
-      final nextBundle = _AssetOverrides(assets);
+      final nextBundle = StationPackageBundle(rootBundle, packages);
       Future<void> coldStart() async {
         final next = ReferenceDataController(nextBundle);
         try {

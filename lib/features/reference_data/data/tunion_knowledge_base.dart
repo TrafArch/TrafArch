@@ -18,8 +18,8 @@ import '../domain/tu_lookup_service.dart';
 export '../domain/card_catalog.dart';
 
 /// Independently loaded TU/CU reference catalogs and owned query resources.
-/// Source normalization occurs only in tools/reference_data. Runtime consumes
-/// published domain documents and original SQLite fields.
+/// The publisher normalizes source data. Runtime consumes verified documents
+/// and original SQLite fields.
 class KnowledgeBase {
   final CityTable cities;
   final CityTable? cuCities;

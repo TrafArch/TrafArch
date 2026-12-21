@@ -2,12 +2,27 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show FlutterError;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'reference_cache.dart';
+
+/// Station data is addressed by protocol, independently of Flutter asset names.
+typedef StationPackageData = ({Map<String, dynamic> spec, Uint8List bytes});
+
+/// The asset delegate serves unrelated resources (Suica and card providers).
+/// Station bytes never go through load(), even when a package is missing.
+class StationPackageBundle extends CachingAssetBundle {
+  StationPackageBundle(this._assets, Map<String, StationPackageData> packages)
+    : packages = Map.unmodifiable(packages);
+
+  final AssetBundle _assets;
+  final Map<String, StationPackageData> packages;
+
+  @override
+  Future<ByteData> load(String key) => _assets.load(key);
+}
 
 /// The absence of an optional, not yet installed station package is normal.
 class ReferencePackageMissing implements Exception {
@@ -56,54 +71,26 @@ class ReferencePackage {
     ReferenceCache.release(path);
   }
 
-  static const manifestAsset = 'assets/data/reference_manifest.json';
-
-  /// Only a verified update overlay provides station resources. Avoid asking
-  /// Flutter to load (and cache a failed future for) a non-existent APK asset.
-  static Future<Map<String, dynamic>> readManifest(AssetBundle assets) async {
-    if (identical(assets, rootBundle)) {
-      return {'format_version': 1, 'packages': <String, dynamic>{}};
-    }
-    final String contents;
-    try {
-      contents = await assets.loadString(manifestAsset);
-    } on FlutterError {
-      return {'format_version': 1, 'packages': <String, dynamic>{}};
-    }
-    final manifest = jsonDecode(contents);
-    if (manifest is! Map<String, dynamic> ||
-        manifest['format_version'] != 1 ||
-        manifest['packages'] is! Map<String, dynamic>) {
-      throw const FormatException('Unsupported reference manifest');
-    }
-    return manifest;
-  }
-
   static Future<ReferencePackage> open(
     String protocol, {
     AssetBundle? bundle,
   }) async {
-    final assets = bundle ?? rootBundle;
-    final manifest = await readManifest(assets);
-    final packages = manifest['packages'] as Map<String, dynamic>;
-    if (!packages.containsKey(protocol)) {
-      throw ReferencePackageMissing(protocol);
-    }
-    final spec = packages[protocol] as Map;
-    final name = spec['file'] as String;
-    final hash = spec['sha256'] as String;
-    if (!RegExp(r'^[A-Za-z0-9_.-]+\.sqlite$').hasMatch(name) ||
+    final data = bundle is StationPackageBundle
+        ? bundle.packages[protocol]
+        : null;
+    if (data == null) throw ReferencePackageMissing(protocol);
+    final (:spec, :bytes) = data;
+    // Restored packages are located by digest. Display filenames are
+    // optional and never used to resolve a path on the device.
+    final hash = spec['sha256'];
+    if ((protocol != 'TU' && protocol != 'CU') ||
+        hash is! String ||
         !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
-      throw const FormatException('Invalid reference package path or digest');
+      throw const FormatException('Invalid reference protocol or digest');
     }
-    final data = await assets.load('assets/data/$name');
-    final bytes = data.buffer.asUint8List(
-      data.offsetInBytes,
-      data.lengthInBytes,
-    );
     if (bytes.length != spec['bytes'] ||
         sha256.convert(bytes).toString() != hash) {
-      throw FormatException('$protocol asset digest mismatch');
+      throw FormatException('$protocol package digest mismatch');
     }
     final installed = await installedFile(protocol, hash);
     return ReferenceCache.open(

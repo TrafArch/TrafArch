@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -37,8 +36,9 @@ void main() {
   test(
     'CU tables can be read without a TU payload and are read-only',
     () async {
-      final bundle = StationFixtureBundle();
-      bundle.files.remove('assets/data/TU-test.sqlite');
+      final bundle = StationPackageBundle(rootBundle, {
+        'CU': StationFixtureBundle().packages['CU']!,
+      });
       final cu = await ReferencePackage.open('CU', bundle: bundle);
       try {
         expect(cu.protocol, 'CU');
@@ -140,23 +140,14 @@ void main() {
   });
 
   test('TU table count mismatch rejects a correctly hashed asset', () async {
-    final files = publishTuFixture(null, {});
-    final manifest = jsonDecode(
-      utf8.decode(files['assets/data/reference_manifest.json']!),
-    ) as Map<String, dynamic>;
-    final spec = (manifest['packages'] as Map)['TU'] as Map;
-    (spec['tables'] as Map)['regions'] = 1;
-    files['assets/data/reference_manifest.json'] = Uint8List.fromList(
-      utf8.encode(jsonEncode(manifest)),
-    );
-    expect(
-      sha256
-          .convert(files['assets/data/TrafArch_Database_TU.sqlite']!)
-          .toString(),
-      spec['sha256'],
-    );
+    final fixture = publishTuFixture(null, {});
+    (fixture.spec['tables'] as Map)['regions'] = 1;
+    expect(sha256.convert(fixture.bytes).toString(), fixture.spec['sha256']);
     await expectLater(
-      ReferencePackage.open('TU', bundle: _FixtureAssets(files)),
+      ReferencePackage.open(
+        'TU',
+        bundle: StationPackageBundle(rootBundle, {'TU': fixture}),
+      ),
       throwsA(
         isA<FormatException>().having(
           (error) => error.message,
@@ -544,12 +535,4 @@ class _Coordinator extends CardReadCoordinator {
     reads++;
     return const UnsupportedReadOutcome();
   }
-}
-
-class _FixtureAssets extends CachingAssetBundle {
-  _FixtureAssets(this.files);
-  final Map<String, Uint8List> files;
-
-  @override
-  Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
 }

@@ -82,9 +82,7 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
       'unavailable': !available,
       if (available) 'formatVersion': 1,
       'version': active?.packageVersions[system] ?? '不可用',
-      'source': system == 'TU'
-          ? 'TrafArch_Database_TU.sqlite'
-          : 'TrafArch_Database_CU.sqlite',
+      'source': available ? '$system 在线更新' : '未启用',
       'sha256': active?.packageHashes[system] ?? '未提供',
       'regions': regions,
       'entries':

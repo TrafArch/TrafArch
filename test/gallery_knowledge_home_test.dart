@@ -120,10 +120,10 @@ void main() {
         findsOneWidget,
       );
 
-      expect(find.text('源文件'), findsNothing);
+      expect(find.text('资料来源'), findsNothing);
       await tester.tap(find.text('数据来源与版本'));
       await tester.pumpAndSettle();
-      expect(find.text('源文件'), findsOneWidget);
+      expect(find.text('资料来源'), findsOneWidget);
       expect(find.text('示例数据'), findsOneWidget);
 
       final list = find.byKey(

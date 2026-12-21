@@ -25,7 +25,7 @@ flutter test test/tu_lookup_service_test.dart test/downloaded_bus_cycle_lookup_t
 Suica 独立使用 `assets/suica/suica_stationcode.db` 与 `manifest.json`。它不是
 TU/CU 城市扩充表，不经过 TU/CU schema 或 `regions` 查询。发布命令仅从本次
 用户提供的 Suica Reader APK 中提取原库，不执行 APK 代码、不联网、不改写
-SQLite；不依赖或替代当前本地缺失的旧 `tools.reference_data`。
+SQLite。
 
 ```powershell
 python -X utf8 dev/suica/publish_suica.py --source-apk C:\path\suicareader.apk

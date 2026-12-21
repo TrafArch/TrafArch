@@ -37,9 +37,9 @@ Windows 全量测试沿用项目现有的启动器，只关闭已记录问题中
 
 | 资产 | SHA256 |
 | --- | --- |
-| TrafArch_Database_TU.sqlite | `FA585D815B8F29EC52183E71F783FFA3ACD7EACF1CA74907C44F5150E7529DEB` |
-| TrafArch_Database_CU.sqlite | `77BA3AD4310782F7625F7B1B1F87A7BC99FEE2420CF9060477B614F1580C6ED3` |
-| reference_manifest.json | `EE63A70E93C92812F889FF5DAD150582F3CD9DBEBFA0CBD59353ED62CE153379` |
+| TU 站点库 | `FA585D815B8F29EC52183E71F783FFA3ACD7EACF1CA74907C44F5150E7529DEB` |
+| CU 站点库 | `77BA3AD4310782F7625F7B1B1F87A7BC99FEE2420CF9060477B614F1580C6ED3` |
+| 交通资料清单 | `EE63A70E93C92812F889FF5DAD150582F3CD9DBEBFA0CBD59353ED62CE153379` |
 
 数据库文件、结构、记录、manifest 和冻结 Gallery fixtures 均未改写。没有运行参考包构建、导入、发布或数据库生成。
 
@@ -84,7 +84,7 @@ Windows 全量测试沿用项目现有的启动器，只关闭已记录问题中
 
 全量 2325 项测试通过，1 项可选截图测试在普通全量运行中跳过；静态检查 No issues found。截图入口单独运行通过，生成 28 张 360dp 亮暗截图，已检查详情、知识库及亮暗保存弹窗。动画中间帧、快速反向、内容过渡、滚动位置与启用／禁用按钮圆角均有回归覆盖。日志与截图位于 build/ui_switch_motion/；截图来自 Windows Flutter 测试渲染，未进行 Android 真机流畅度验收。
 
-TU／CU 数据库与 reference_manifest.json 的 SHA256 前后完全一致，核对记录为 build/ui_switch_motion/database-before.json 和 database-after.json。本轮未生成 APK／AAB，pubspec 仍为 1.0.3-beta.1+2135，未消耗构建号；此前交付的 4134 安装包不包含本轮修改。
+TU／CU 数据库与交通资料清单的 SHA256 前后完全一致，核对记录为 build/ui_switch_motion/database-before.json 和 database-after.json。本轮未生成 APK／AAB，pubspec 仍为 1.0.3-beta.1+2135，未消耗构建号；此前交付的 4134 安装包不包含本轮修改。
 
 ## 底栏与卡包调整追加验收
 
@@ -100,7 +100,7 @@ TU／CU 数据库与 reference_manifest.json 的 SHA256 前后完全一致，核
 - 生成 **36 张**亮暗截图，已核对卡包、深圳通／Suica 大卡面、首页已保存卡、下沉底栏、320dp 两倍字号及长金额。截图来自 Windows Flutter 测试渲染与本地字体，未进行 Android 真机视觉或帧耗时验收。
 - 日志与截图位于 `build/ui_wallet_nav_refinement/`，包括 `flutter-test.log`、`flutter-analyze.log`、`screenshots.log` 和 `screenshots/`。
 
-TU／CU 数据库与 reference_manifest.json 的 SHA256 前后完全一致，与本文先前记录相同；核对文件为 `build/ui_wallet_nav_refinement/database-before.json` 和 `database-after.json`。数据库、结构、记录、历史快照、manifest 与冻结 Gallery fixtures 未修改。未生成 APK／AAB，pubspec 保持 1.0.3-beta.1+2135，未消耗构建号。
+TU／CU 数据库与交通资料清单的 SHA256 前后完全一致，与本文先前记录相同；核对文件为 `build/ui_wallet_nav_refinement/database-before.json` 和 `database-after.json`。数据库、结构、记录、历史快照、manifest 与冻结 Gallery fixtures 未修改。未生成 APK／AAB，pubspec 保持 1.0.3-beta.1+2135，未消耗构建号。
 
 ### 底栏与卡包版追加构建
 
@@ -130,9 +130,9 @@ TU、CU 和 manifest 完工 SHA256 与开工记录完全相同，核对证据为
 
 | 资产 | SHA256 |
 | --- | --- |
-| TrafArch_Database_TU.sqlite | `FA585D815B8F29EC52183E71F783FFA3ACD7EACF1CA74907C44F5150E7529DEB` |
-| TrafArch_Database_CU.sqlite | `77BA3AD4310782F7625F7B1B1F87A7BC99FEE2420CF9060477B614F1580C6ED3` |
-| reference_manifest.json | `EE63A70E93C92812F889FF5DAD150582F3CD9DBEBFA0CBD59353ED62CE153379` |
+| TU 站点库 | `FA585D815B8F29EC52183E71F783FFA3ACD7EACF1CA74907C44F5150E7529DEB` |
+| CU 站点库 | `77BA3AD4310782F7625F7B1B1F87A7BC99FEE2420CF9060477B614F1580C6ED3` |
+| 交通资料清单 | `EE63A70E93C92812F889FF5DAD150582F3CD9DBEBFA0CBD59353ED62CE153379` |
 
 数据库、结构、记录、原始日志、保存快照和 manifest 均未修改。保留开工前 AppInfo／pubspec 的未提交版本改动，未生成 APK／AAB，未递增构建号。没有修改原生 NFC／相机契约、增加厂商通道或引入依赖。
 

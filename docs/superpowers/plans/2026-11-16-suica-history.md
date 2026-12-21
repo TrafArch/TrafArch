@@ -98,7 +98,7 @@ Files: `lib/features/trips/suica_trip_*.dart`, `trips_page.dart`,
 |---|---|
 | TU | `517c59f3596c06a6ccff40752e7cf39db1bc2b2a76bd74d13d2381ab7ada6c53`（相同） |
 | CU | `77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3`（相同） |
-| 原 reference_manifest.json | `37cfdbdcdc7d619237f2decc2094367e41e68d853463c6336d3f8cdcc04f23c0`（相同） |
+| 原 交通资料清单 | `37cfdbdcdc7d619237f2decc2094367e41e68d853463c6336d3f8cdcc04f23c0`（相同） |
 | Suica 原库 / 新资产 | `57d4fe1af5154e9adab0a4a38619fe8095c7f509ac28c743bf554ba199a43abd`（相同） |
 | 新 Suica manifest | `1abde5038c9a5f60ff0b4c7c4006d8bf215e20351bf1d3880afc3f361985864f` |
 
