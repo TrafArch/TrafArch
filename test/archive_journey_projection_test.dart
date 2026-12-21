@@ -576,6 +576,29 @@ void main() {
       }
     });
 
+    test('只有应用出站有金额证据时，钱包展示关联不让已知车费消失', () async {
+      for (final missingType in [false, true]) {
+        final partial = batch(
+          'partial',
+          paid: true,
+          hasCycles: false,
+          unknownType: missingType,
+          unknownCurrency: !missingType,
+        );
+        final captures = [partial];
+        final fares = project(captures)
+            .independentFares(ArchiveHistory.projectRecords(captures));
+        final debit = fares.values.expand((v) => v).toList();
+        expect(debit.map((f) => f.amount), [
+          500,
+        ], reason: '缺少交易类型=$missingType');
+        expect(debit.single.currency, 'CNY');
+        expect(debit.single.sources.single.path, 'rails[0]');
+        final imported = await reimportArchiveFields(partial.decoded.rawJson);
+        expect(projectGalleryArchiveSpending(imported).total, 500);
+      }
+    });
+
     test('钱包证据缺失时只计一次同趟出站费用', () async {
       for (final missingType in [true, false]) {
         final fallback = batch(

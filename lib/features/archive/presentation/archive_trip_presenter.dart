@@ -639,7 +639,13 @@ ArchiveTripProjection _presentArchiveRecords(
       processPositions: processPositions[event.record] ?? const {},
     );
     entries.add(entry);
-    final fallback = fallbackCycles[event.record];
+    final cycleFare = fallbackCycles[event.record];
+    final application = unpricedExits[event.record];
+    // A charged 1A exit is still independent evidence when the linked
+    // wallet has no debit and the corresponding cycle has rolled out.
+    final fallback =
+        cycleFare ??
+        (application == null ? null : eventFor(application, side: 'exit'));
     final record = fallback?.record ?? event.record;
     // A unique 0x18 → 0x1E match may hide the cycle itself. Keep the
     // receiver-verified intercity exit aliases on that same operation.
@@ -649,9 +655,8 @@ ArchiveTripProjection _presentArchiveRecords(
     final exits = intercityExits[walletCycle ?? record];
     // The independent cycle can verify a hidden 1A side even if its wallet
     // lacks a type or currency. Use the cycle's own one-to-one match.
-    final application = unpricedExits[event.record];
     final sameExit =
-        fallback != null &&
+        cycleFare != null &&
         application != null &&
         application.fields['exitTime'] == record.fields['time'] &&
         applicationLinks[record] == _archiveApplicationId(application);
