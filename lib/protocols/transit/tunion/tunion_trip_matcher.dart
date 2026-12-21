@@ -137,9 +137,12 @@ bool canRepresentCycleDebit(
     cycle.amountFen <= 0 ||
     walletTime == null ||
     cycleTime == null ||
-    (walletTime.year == cycleTime.year &&
-        walletTime.month == cycleTime.month &&
-        walletTime.day == cycleTime.day);
+    sameTunionDate(walletTime, cycleTime);
+
+bool sameTunionDate(DateTime first, DateTime second) =>
+    first.year == second.year &&
+    first.month == second.month &&
+    first.day == second.day;
 
 /// 同一来源先分配全部秒级对应，再按 POS 补缺；同强度候选保持原顺序。
 /// 来源之间独立占用，终端复用不能抢占另一事件已知的精确时间对应。

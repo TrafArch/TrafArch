@@ -4,8 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
@@ -84,6 +87,113 @@ void main() {
       }
     }
   });
+  for (final bus in [false, true]) {
+    test('异日同终端的进站不能覆盖同秒同额的出站扣款 公交=$bus', () async {
+      const pos = '0000300089000340';
+      final entry = moment.subtract(const Duration(hours: 1));
+      final cycle = TUnionTripRecord(
+        typeCode: 3,
+        terminalId: pos,
+        appTypeCode: bus ? 2 : 1,
+        lineStationCode: '90020031000000',
+        amountFen: 0,
+        balanceFen: 5340,
+        time: moment.subtract(const Duration(days: 1)),
+        cityCode: '3910',
+      );
+      final railExit = TransitRecord(
+        statusCode: 2,
+        entryTime: entry,
+        exitTime: moment,
+        exitCityCode: '3910',
+        exitTerminalId: pos,
+        exitAmountFen: 300,
+        rawHex: applicationRaw,
+      );
+      final busExit = BusTransitRecord(
+        statusCode: 2,
+        entryTime: entry,
+        exitTime: moment,
+        exitCityCode: '3910',
+        exitTerminalId: pos,
+        transactionAmountFen: 300,
+        rawHex: applicationRaw,
+      );
+      final parsed = ParsedCard(
+        parserName: 'TU',
+        info: const TUnionCardInfo(),
+        transactions: [
+          TUnionTransaction(
+            sequence: 1,
+            rawType: 9,
+            time: moment,
+            terminalId: '300089000340',
+            amountFen: 300,
+            overdraftLimitFen: 0,
+          ),
+        ],
+        transitProcessRecords: [
+          TUnionProcessRecord(
+            sfi: 0x1E,
+            recordNumber: 1,
+            recordName: '循环记录',
+            raw: const [],
+            trip: cycle,
+          ),
+          TUnionProcessRecord(
+            sfi: 0x1A,
+            recordNumber: bus ? 2 : 1,
+            recordName: '应用记录',
+            raw: const [],
+            railTransit: bus ? null : railExit,
+            busTransit: bus ? busExit : null,
+          ),
+        ],
+        selectedAidHex: 'A000000632010105',
+      );
+      final trip = AnalysisEngine(KnowledgeBase.empty())
+          .analyze(parsed)
+          .trips
+          .single;
+      final capture = CardSessionSnapshot(
+        context: const ArchiveContext(
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+          systemId: 'tunion',
+          applicationId: 'A000000632010105',
+        ),
+        trips: [trip],
+        processTrips: [cycle],
+        rails: [if (!bus) railExit],
+        buses: [if (bus) busExit],
+      ).encode();
+      final batches = [
+        ArchiveBatchEvidence(
+          id: 'test',
+          readAt: 1,
+          storedParseVersion: 1,
+          origin: 'test',
+          timeSource: 'captured',
+          decoded: CardSessionSnapshot.decodeResult(capture),
+          issues: const [],
+        ),
+      ];
+      final original = ArchiveHistoryResult(
+        card: null,
+        batches: batches,
+        records: ArchiveHistory.projectRecords(batches),
+      );
+      expect(projectGalleryArchiveSpending(original).total, 300);
+      expect(trip.isEntry, isFalse);
+      expect(trip.rideStatusName, bus ? '下车' : '出站');
+      expect(trip.matchedProcessTrip, isNull);
+      expect(trip.displayProcessKey, isNull);
+      expect(trip.displayApplicationKey, isNotNull);
+      final restored = await reimportArchiveFields(capture);
+      expect(projectGalleryArchiveSpending(restored).total, 300);
+    });
+  }
+
   for (final price in [200, 300]) {
     test('同终端跨日的 1E 独立扣款不被钱包展示关联吞掉，钱包 $price 分', () async {
       final cycle = TUnionTripRecord(
