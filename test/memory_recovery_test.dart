@@ -53,6 +53,39 @@ void main() {
     return app;
   }
 
+  for (final saved in ['true', 'false', 'unreadable']) {
+    test('冷启动日志偏好已读取后扫码不等待其他设置，未确认时不补记 $saved', () async {
+      final settings = _DelayedLogSettings();
+      final app = appFor(_Memory(), settings: settings);
+      final init = app.init();
+      await settings.readingLog.future;
+      Future<void> scan() async {
+        final accepted = await app.runQrAcquisition((isCurrent) async {
+          expect(isCurrent(), isTrue);
+          expect(app.parseQrBytes(sampleQr()), isTrue);
+        });
+        expect(accepted, isTrue);
+      }
+
+      await scan();
+      expect(await app.diagnostics.sessions(), isEmpty);
+      if (saved == 'unreadable') {
+        settings.logValue.completeError(StateError('read failed'));
+      } else {
+        settings.logValue.complete(saved);
+      }
+      await settings.readingAutoSave.future;
+      expect(app.loggingEnabled, saved == 'true');
+      await scan();
+      final duringStartup = await app.diagnostics.sessions();
+      settings.resume.complete();
+      await init;
+      expect(duringStartup, hasLength(saved == 'true' ? 1 : 0));
+      if (saved == 'true') expect(duringStartup.single.isQr, isTrue);
+      expect(await app.diagnostics.sessions(), hasLength(duringStartup.length));
+    });
+  }
+
   test('冷启动被原生 NFC 拒绝后仍可保存旧卡', () async {
     final previous = _state();
     final memory = _Memory()
@@ -1515,6 +1548,26 @@ class _PendingSettings extends MemorySettingsStore {
     await release.future;
     if (fail) throw StateError('test storage unavailable');
     return super.write(key, value);
+  }
+}
+
+class _DelayedLogSettings extends MemorySettingsStore {
+  final readingLog = Completer<void>();
+  final logValue = Completer<String?>();
+  final readingAutoSave = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<String?> read(String key) async {
+    if (key == SettingsKeys.loggingEnabled) {
+      readingLog.complete();
+      return logValue.future;
+    }
+    if (key == SettingsKeys.autoSaveEnabled) {
+      readingAutoSave.complete();
+      await resume.future;
+    }
+    return super.read(key);
   }
 }
 

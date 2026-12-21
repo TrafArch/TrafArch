@@ -137,6 +137,11 @@ class SettingsController extends OwnedNotifier {
     } catch (e) {
       if (!disposed) persistenceError = '$e';
     }
+    // A scan can start while unrelated settings are still loading. Use
+    // the effective value, including a newer choice made during the read.
+    if (key == SettingsKeys.loggingEnabled && !disposed) {
+      logger.enabled = loggingEnabled;
+    }
   }
 
   Future<void> initialize() => _initialization ??= () async {
@@ -165,7 +170,6 @@ class SettingsController extends OwnedNotifier {
       }
     }
     if (disposed) return;
-    logger.enabled = loggingEnabled;
     _initialized = true;
     notifyListeners();
   }();
