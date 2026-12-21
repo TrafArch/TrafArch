@@ -352,6 +352,7 @@ flowchart TD
 主程序与预览入口均先挂载 `LegalConsentGate`。它只从本机 `SettingsStore` 检查 EULA 与隐私政策的共同同意记录，未确认时不挂载业务界面，也不启动更新检查、读卡或档案恢复。查看协议不写入同意记录；显式确认且持久化成功才放行。
 
 同意记录同时保存可选 Firebase 分析的选择（`v3:analytics-on` / `v3:analytics-off`）。旧的 `true` 和 `v2` 记录都需要重新确认。Android 清单将 `firebase_analytics_collection_enabled` 默认设为 `false`，宿主通过独立的 `transit_card_analyzer/analytics` 通道查询可用性并调用 `setAnalyticsCollectionEnabled`。运行时开关与是否打包 SDK 是两回事；未配置或离线构建不采集。设置页通过同一个宿主更新选择，不发送读卡或行程参数。
+当前构建缺少分析服务或无法查询平台状态时，已保存的开启选择仍允许在本地撤回。成功写入关闭选择后禁用开关，直到服务可用。无可用服务时不能新授权。
 
 用户主动同意后以本机写入结果为准。分析开启失败时分别尝试回写关闭偏好与停用 SDK，其中一步失败仍执行另一步。设置页显示最后一次写入的偏好，并说明是否仍需关闭或重试。
 

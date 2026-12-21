@@ -45,7 +45,9 @@ class FirebaseAnalyticsTile extends StatelessWidget {
       subtitle: Text(
         preference?.error ??
             (preference?.available != true
-                ? '此版本未启用 Firebase 分析。'
+                ? preference?.enabled == true
+                      ? '此版本未启用 Firebase 分析。关闭开关可撤回已保存的授权。'
+                      : '此版本未启用 Firebase 分析。'
                 : compact
                 ? '同意后向 Google Firebase 发送应用使用统计。关闭也可继续使用。'
                 : '向 Google Firebase 发送应用使用统计。关闭不影响读卡。'),

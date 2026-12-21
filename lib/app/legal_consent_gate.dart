@@ -53,21 +53,26 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     }
     if (!mounted) return;
     final accepted = receipt == _withAnalytics || receipt == _withoutAnalytics;
+    // The stored choice must remain revocable even without the SDK.
+    _analyticsEnabled = receipt == _withAnalytics;
     // Only the local receipt decides whether the prompt is required.
     // An optional SDK failure cannot invalidate a saved decision.
     try {
       _analyticsAvailable = await FirebaseCollection.available();
       if (!mounted) return;
-      _analyticsEnabled =
-          _analyticsAvailable &&
-          _error == null &&
-          receipt != _withoutAnalytics &&
-          receipt != 'v2:analytics-off';
+      if (!accepted) {
+        _analyticsEnabled =
+            _analyticsAvailable &&
+            _error == null &&
+            receipt != 'v2:analytics-off';
+      }
       if (_analyticsAvailable) {
         await FirebaseCollection.setEnabled(accepted && _analyticsEnabled);
       }
     } catch (_) {
-      _analyticsError = '暂时无法确认 Firebase 分析状态，请重启后重试。';
+      _analyticsError = !_analyticsAvailable && _analyticsEnabled
+          ? '暂时无法确认 Firebase 分析状态，仍可撤回已保存的授权。'
+          : '暂时无法确认 Firebase 分析状态，请重启后重试。';
       if (!accepted) {
         _analyticsAvailable = false;
         _analyticsEnabled = false;
@@ -101,7 +106,10 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       SettingsKeys.legalConsent,
       _receipt(_analyticsAvailable && enabled),
     );
-    if (!_analyticsAvailable) return;
+    if (!_analyticsAvailable) {
+      _analyticsEnabled = false;
+      return;
+    }
     // The local consent record has committed. Keep the switch in sync with
     // that record even if the optional SDK or the compensating write fails.
     _analyticsEnabled = enabled;
@@ -133,7 +141,11 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   int _failureRevision() => _failedChoices;
 
   void _updateAnalytics(bool enabled) {
-    if (_saving || !_analyticsAvailable || enabled == _analyticsEnabled) return;
+    if (_saving ||
+        (!_analyticsAvailable && enabled) ||
+        enabled == _analyticsEnabled) {
+      return;
+    }
     setState(() {
       _saving = true;
       _analyticsError = null;
@@ -199,7 +211,9 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
         enabled: _analyticsEnabled,
         available: _analyticsAvailable,
         error: _analyticsError,
-        onChanged: _analyticsAvailable && !_saving ? onChanged : null,
+        onChanged: !_saving && (_analyticsAvailable || _analyticsEnabled)
+            ? onChanged
+            : null,
         pendingWrite: _pendingWrite,
         failureRevision: _failureRevision,
         child: child,

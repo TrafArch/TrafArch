@@ -20,6 +20,7 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   final changes = <bool>[];
   var available = true;
+  var failQuery = false;
   var failEnabling = false;
   var failDisabling = false;
   final tile = find.widgetWithText(SwitchListTile, 'Firebase 分析');
@@ -28,10 +29,14 @@ void main() {
     mockUnavailableGalleryWallpaper();
     changes.clear();
     available = true;
+    failQuery = false;
     failEnabling = false;
     failDisabling = false;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'isAvailable') return available;
+      if (call.method == 'isAvailable') {
+        if (failQuery) throw PlatformException(code: 'UNAVAILABLE');
+        return available;
+      }
       expect(call.method, 'setCollectionEnabled');
       final enabled = call.arguments as bool;
       if (enabled && failEnabling) throw PlatformException(code: 'UNAVAILABLE');
@@ -199,6 +204,42 @@ void main() {
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(find.textContaining('未能保存关闭选择'), findsNothing);
   });
+
+  for (final queryError in [false, true]) {
+    testWidgets('分析不可用时可撤回原有授权，恢复通道后仍为关闭 queryError=$queryError', (
+      tester,
+    ) async {
+      available = false;
+      failQuery = queryError;
+      final store = _RollbackFailingStore();
+      store.values[SettingsKeys.legalConsent] = 'v3:analytics-on';
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+      expect(find.textContaining('撤回'), findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      expect(find.textContaining('请重试'), findsOneWidget);
+      store.canDisable = true;
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
+      expect(changes, isNot(contains(true)));
+      await tester.pumpWidget(const SizedBox());
+      available = true;
+      failQuery = false;
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(changes.last, isFalse);
+      expect(changes, isNot(contains(true)));
+    });
+  }
 
   testWidgets('未配置 Firebase 的构建显示不可用，不尝试采集也不阻塞使用', (tester) async {
     available = false;
