@@ -592,11 +592,48 @@ class ArchiveHistory {
     return number;
   }
 
+  // DF 1001 is also used by BMAC. A directory alone is not a wallet.
+  static bool _beijingWallet(Object? id, Object? payload) =>
+      switch ((id, payload)) {
+        ('beijing', _) || ('df1001', {'profiles': ['beijing']}) => true,
+        _ => false,
+      };
+
+  // Old primary sections have no number. Only bridge them to a single
+  // unambiguous wallet when the complete record also matches.
+  static String? _uniqueBeijingWallet(Iterable<ArchiveBatchEvidence> batches) {
+    final numbers = <String>{};
+    for (final batch in batches) {
+      final data = batch.decoded.snapshot?.extensions;
+      final primary = data?['localCardTrips'];
+      if (primary is Map && primary['cardKindLabel'] == '北京互通卡') {
+        if (primary['cardNumber'] case final String n when n.isNotEmpty) {
+          numbers.add(n);
+        }
+      }
+      final apps = data?['applicationEvidence'];
+      if (apps is! List) continue;
+      for (final app in apps.whereType<Map>()) {
+        final payload = app['payload'];
+        if (app['confirmed'] != true ||
+            payload is! Map ||
+            !_beijingWallet(app['appId'], payload)) {
+          continue;
+        }
+        for (final n in [payload['cardNumber'], app['cardNumber']]) {
+          if (n is String && n.isNotEmpty) numbers.add(n);
+        }
+      }
+    }
+    return numbers.singleOrNull;
+  }
+
   static List<LocalCardHistoryRecord> projectLocalCardRecords(
     Iterable<ArchiveBatchEvidence> batches,
   ) {
     final unique = <String, LocalCardHistoryRecord>{};
     late final shenzhenWallet = _uniqueShenzhenWallet(batches);
+    late final beijingWallet = _uniqueBeijingWallet(batches);
     final walletCurrencies = <String, Set<String>>{};
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
@@ -631,7 +668,9 @@ class ArchiveHistory {
             (fields['profile'] == 'suzhou_suxin' ||
                 fields['profile'] == 'suzhou_cika') &&
             fields['fileSelector'] == 0xC4;
-        final rotates = lingnanLog || shenzhenLog || suzhouLog;
+        final beijingLog =
+            fields['profile'] == 'beijing' && fields['fileSelector'] == 0xC4;
+        final rotates = lingnanLog || shenzhenLog || suzhouLog || beijingLog;
         final hasFullLog =
             (tft || wuhanLog || rotates) &&
             raw is List &&
@@ -652,13 +691,18 @@ class ArchiveHistory {
               (walletNumber == null || walletNumber == '')) {
             walletNumber = shenzhenWallet ?? walletNumber;
           }
+          if (beijingLog && (walletNumber == null || walletNumber == '')) {
+            walletNumber = beijingWallet;
+          }
           // Slots rotate on reread. Keep the maximum multiplicity witnessed
           // in one scan if several physical slots contain identical bytes.
           final identity = jsonEncode([
             if (suzhouLog) ...[
               fields['profile'],
               directory,
-            ] else
+            ] else if (beijingLog)
+              'beijing'
+            else
               lingnanLog ? 'lingnan' : 'shenzhen',
             walletNumber,
             raw,
@@ -716,6 +760,7 @@ class ArchiveHistory {
       final evidence = snapshot.extensions['applicationEvidence'];
       final projected = <String>{};
       final legacyPrimary = snapshot.extensions['localCardTrips'];
+      Object? beijingNumber;
       final primaryLabel = legacyPrimary is Map
           ? currentLocalCardLabel(legacyPrimary['cardKindLabel'])
           : null;
@@ -723,6 +768,13 @@ class ArchiveHistory {
         for (final app in evidence.whereType<Map>()) {
           final id = app['appId'];
           if (app['confirmed'] != true || id is! String) continue;
+          final payload = app['payload'];
+          final profile = _beijingWallet(id, payload) ? 'beijing' : id;
+          if (profile == 'beijing' && payload is Map) {
+            // The primary section holds the trips. Its application holds
+            // the wallet ID, shared with secondary captures of this purse.
+            beijingNumber = payload['cardNumber'] ?? app['cardNumber'];
+          }
           // Prefer historical, application-specific projections when present.
           if (switch (id) {
             'lingnan' => snapshot.extensions['lingnanTong'] is Map,
@@ -735,19 +787,12 @@ class ArchiveHistory {
           }) {
             continue;
           }
-          final payload = app['payload'];
           if (payload is! Map ||
               payload['kind'] != 'read_result' ||
               payload['records'] is! List) {
             continue;
           }
           projected.add(id);
-          // DF 1001 is shared by BMAC and the Beijing transit wallet.
-          // Only the captured wallet layout identifies the latter.
-          final profile = switch ((id, payload['profiles'])) {
-            ('df1001', ['beijing']) => 'beijing',
-            _ => id,
-          };
           for (final row in (payload['records'] as List).whereType<Map>()) {
             if (id == 'macau') {
               if (row['label'] == '澳门通交易记录') {
@@ -817,7 +862,9 @@ class ArchiveHistory {
           add(
             section,
             fields,
-            walletNumber: payload['cardNumber'],
+            walletNumber:
+                payload['cardNumber'] ??
+                (fields['profile'] == 'beijing' ? beijingNumber : null),
             walletCurrency: primaryTft ? snapshot.context.currencyCode : null,
           );
         }

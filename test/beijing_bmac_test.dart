@@ -254,6 +254,56 @@ void main() {
     );
   });
 
+  test('北京互通卡重读换槽后按流水原文保留三笔，字段回导不重复', () async {
+    final first = await _beijing([(19, 6), (18, 6)]);
+    final second = await _beijing([(20, 6), (19, 6), (18, 6)]);
+    for (final primary in [true, false]) {
+      final before = _capture(first, primary: primary);
+      final after = _capture(second, primary: !primary);
+      final history = _history([
+        _batch('later', after),
+        _batch('first', before),
+      ]);
+      expect(projectGalleryArchiveSpending(history).total, 300);
+      expect(
+        history.localCardRecords.map((r) => r.fields['statusCode']),
+        unorderedEquals([18, 19, 20]),
+      );
+      final fields = await reimportArchiveFields(
+        after.encode(),
+        previousSnapshots: [before.encode()],
+      );
+      expect(projectGalleryArchiveSpending(fields).total, 300);
+    }
+  });
+
+  test('仅有主钱包的旧快照与后来补齐应用号的流水按完整原文核对', () async {
+    final first = _capture(await _beijing([(19, 6)]), primary: true);
+    final old = CardSessionSnapshot(
+      extensions: {'localCardTrips': first.extensions['localCardTrips']},
+    );
+    final after = _capture(await _beijing([(20, 6), (19, 6)]));
+    final history = _history([_batch('old', old), _batch('new', after)]);
+    expect(projectGalleryArchiveSpending(history).total, 200);
+  });
+
+  test('两个北京互通钱包的相同流水不互相抵消', () async {
+    final app = await _beijing([(19, 6)]);
+    final other = _capture({
+      ...app,
+      'cardNumber': '10000000000000000002',
+      'payload': {
+        ...app['payload'] as Map,
+        'cardNumber': '10000000000000000002',
+      },
+    });
+    final history = _history([
+      _batch('first', _capture(app)),
+      _batch('second', other),
+    ]);
+    expect(projectGalleryArchiveSpending(history).total, 200);
+  });
+
   test('共享 DF 1001 的目录、BMAC 和未知交易类型不能当成北京互通卡扣款', () async {
     final app = await _beijing([(19, 6)]);
     for (final profiles in [
