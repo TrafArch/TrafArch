@@ -444,7 +444,8 @@ class AppDependencies extends OwnedNotifier {
     if (!recoveryReady) return false;
     _preparingRecovery = true;
     if (scan.listening) unawaited(stopListening());
-    _qrAcquisitionRevision++;
+    // A checkpoint request does not dismiss an open scanner or picker. If
+    // the process survives, an active route may still publish its result.
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
     final logIssueBeforeRecovery = _logger.issueRevision;
@@ -521,6 +522,7 @@ class AppDependencies extends OwnedNotifier {
       if (active || _unifiedScanRequest != null) {
         unawaited(stop());
       }
+      var savedQrRevision = _qrContentRevision;
       final state = RecoveryState(
         savedAt: DateTime.now(),
         tab: recoveryTab,
@@ -541,6 +543,14 @@ class AppDependencies extends OwnedNotifier {
             ],
           )
           .timeout(budget - elapsed.elapsed);
+      // Changes accepted during the initial write are serialized behind it.
+      // Never acknowledge an obsolete checkpoint as the final result.
+      while (savedQrRevision != _qrContentRevision) {
+        savedQrRevision = _qrContentRevision;
+        if (!await _qrCheckpointSaved.timeout(budget - elapsed.elapsed)) {
+          return false;
+        }
+      }
       return !_unreadRecovery &&
           consentSaved &&
           !settings.hasUnsavedSettings &&
@@ -861,6 +871,7 @@ class AppDependencies extends OwnedNotifier {
     notifyListeners();
     try {
       await stop();
+      if (_killPreparation case final preparing?) await preparing;
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
       if (isCurrent() && contentBeforeAcquisition != _qrContentRevision) {

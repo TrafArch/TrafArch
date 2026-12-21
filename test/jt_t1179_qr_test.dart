@@ -233,6 +233,69 @@ void main() {
       });
     }
 
+    for (final action in ['during', 'after', 'clear']) {
+      test('保存现场后应用继续运行，正在采集的乘车码尊重最终选择 $action', () async {
+        final memory = _QrMemory();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        expect(app.parseQrBytes(sampleQr()), isTrue);
+        final opened = Completer<void>();
+        final camera = Completer<List<int>>();
+        final handled = Completer<void>();
+        final next = sampleQr()..[120] = 0x42;
+        final acquisition = app.runQrAcquisition((isCurrent) async {
+          final result = await const QrAcquisition().scan(
+            openCamera: () {
+              opened.complete();
+              return camera.future;
+            },
+          );
+          if (isCurrent() && result is AcquiredQrPayload) {
+            app.parseQrBytes(result.bytes);
+          }
+          handled.complete();
+        });
+        await opened.future;
+        final checkpoint = app.handleMemoryPressure(true);
+        await memory.entered.future;
+        if (action != 'during') {
+          memory.release.complete();
+          expect(await checkpoint, isTrue);
+        }
+        if (action == 'clear') expect(await app.clearQr(), isTrue);
+        camera.complete(next);
+        await handled.future;
+        if (action == 'during') memory.release.complete();
+        expect(await checkpoint, isTrue);
+        await acquisition;
+        final expected = action == 'clear' ? null : next;
+        expect(app.qrRaw, expected);
+        expect(app.qrAcquiring, isFalse);
+        final restored = _newApp(memory: memory);
+        await restored.init();
+        expect(restored.qrRaw, expected);
+        expect(restored.recoveryRoute, '/qr');
+      });
+    }
+
+    test('保存现场期间新码写入失败，保留当前结果且不确认旧现场已同步', () async {
+      final memory = _QrMemory()..failReplacement = true;
+      final app = _newApp(memory: memory);
+      await app.init();
+      final old = sampleQr();
+      final next = sampleQr()..[120] = 0x42;
+      expect(app.parseQrBytes(old), isTrue);
+      final checkpoint = app.handleMemoryPressure(true);
+      await memory.entered.future;
+      expect(app.parseQrBytes(next), isTrue);
+      memory.release.complete();
+      expect(await checkpoint, isFalse);
+      expect(await app.qrCheckpointSaved, isFalse);
+      expect(app.qrRaw, next);
+      expect(RecoveryState.decode(memory.text!).qrBytes, old);
+    });
+
     for (final asText in [false, true]) {
       test('更换乘车码后冷启动恢复新码并保留其他现场字段 asText=$asText', () async {
         final memory = _QrMemory()..release.complete();
@@ -367,6 +430,7 @@ class _QrMemory extends NoopMemoryPlatform {
   final release = Completer<void>();
   String? text;
   bool failWrite = false;
+  bool failReplacement = false;
 
   @override
   Future<String?> readRecovery() async => text;
@@ -379,6 +443,7 @@ class _QrMemory extends NoopMemoryPlatform {
     if (!entered.isCompleted) entered.complete();
     await release.future;
     if (failWrite) throw StateError('recovery write failed');
+    if (failReplacement && text != null) throw StateError('replace failed');
     text = content;
   }
 }
