@@ -809,6 +809,85 @@ void main() {
     });
   }
 
+  test('行旅录补导只增加观察后，双向恢复备份均保留每笔交易且不重复入账', () async {
+    Future<CardArchiveDocument> collect(int seen) async {
+      picker.file = _createFixture(temp.createTempSync(), firstLastSeen: seen);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    final before = await collect(2);
+    final after = await collect(3);
+    final id = before.card.id;
+    expect(before.importedRecords, hasLength(3));
+    expect(after.importedRecords, hasLength(3));
+    final extended = after.importedRecords.first;
+    expect(tuReaderOriginals(extended).map((s) => s['data']['last_seen_at']), [
+      2,
+      3,
+    ]);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      final result = await repository.importDocuments([backup]);
+      final history = await ArchiveHistory(repository).load(id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(preview.skippedRecords, 3);
+      expect(preview.addedRecords, 0);
+      expect(result.addedRecords, 0);
+      final merged = (await repository.exportDocuments()).single;
+      expect(merged.importedRecords, after.importedRecords);
+      await repository.deleteCard(id);
+      await repository.importDocuments([before]);
+    }
+
+    final observed = tuReaderOriginals(before.importedRecords.first).single;
+    final later = tuReaderOriginals(extended).last;
+    for (final other in [
+      {...later, 'cardId': 'unrelated'},
+      {...later, 'applicationNumber': 'different'},
+      {...later, 'hex': _credit},
+      tuReaderOriginals(before.importedRecords[1]).single,
+      observed,
+      null,
+    ]) {
+      final uncertain = before.copyWith(
+        importedRecords: [
+          {
+            ...extended,
+            'tu_reader_originals': jsonEncode([observed, other]),
+          },
+        ],
+      );
+      final preview = await repository.previewImportDocuments([uncertain]);
+      expect(preview.addedRecords, 1, reason: other.toString());
+    }
+    final ambiguous = before.copyWith(importedRecords: [extended, extended]);
+    expect(
+      (await repository.previewImportDocuments([ambiguous])).addedRecords,
+      2,
+    );
+
+    // Reserve exact matches even when a superset appears first.
+    final first = before.importedRecords.first;
+    final extra = before.copyWith(
+      importedRecords: [
+        extended,
+        first,
+        {...extended, 'unknown': 'future'},
+        {...extended, 'tu_reader_amount_fen': -211},
+      ],
+    );
+    expect((await repository.importDocuments([extra])).addedRecords, 3);
+    expect((await repository.importDocuments([extra])).addedRecords, 0);
+    expect(
+      (await repository.exportDocuments()).single.importedRecords,
+      hasLength(6),
+    );
+  });
+
   test(
     'full backups across a location rematch count each payment once',
     () async {
@@ -1333,6 +1412,7 @@ PickedArchiveFile _createFixture(
   String publicAid = 'A000000632010105',
   String? publicHex,
   int appReadAt = 2,
+  int firstLastSeen = 2,
   bool secondTransaction = false,
   bool zeroFare = false,
   String? applicationNumber = '00001',
@@ -1346,7 +1426,7 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO transactions_archive VALUES
-        (1,1,'0x18','$_debit','20240828','test-hash',1,2),
+        (1,1,'0x18','$_debit','20240828','test-hash',1,$firstLastSeen),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);

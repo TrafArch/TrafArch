@@ -387,20 +387,36 @@ class ArchiveDocumentStore {
         final key = _canonical(tuReaderRecordEvidence(row));
         (available[key] ??= []).add(index);
       }
-      for (final row in source.importedRecords) {
-        final key = _canonical(tuReaderRecordEvidence(row));
-        final matches = available[key];
+      final imported = source.importedRecords;
+      final exact = List<int?>.filled(imported.length, null);
+      for (final (i, row) in imported.indexed) {
+        final matches = available[_canonical(tuReaderRecordEvidence(row))];
         if (matches != null && matches.isNotEmpty) {
-          final index = matches.removeLast();
-          if (rows[index]['tu_reader_status'] == 'unavailable' &&
-              row['tu_reader_status'] != 'unavailable') {
-            rows[index] = row;
-          }
-          skippedRecords++;
-        } else {
+          exact[i] = matches.removeLast();
+        }
+      }
+      final covered = _pairTuReaderObservations(
+        rows,
+        available.values.expand((indexes) => indexes),
+        imported,
+        exact,
+      );
+      for (final (i, row) in imported.indexed) {
+        final pair = covered[i];
+        final index = exact[i] ?? pair?.$1;
+        if (index == null) {
           rows.add(row);
           addedRecords++;
+          continue;
         }
+        if (rows[index]['tu_reader_status'] == 'unavailable' &&
+            row['tu_reader_status'] != 'unavailable') {
+          rows[index] = row;
+        }
+        if (pair != null) {
+          rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
+        }
+        skippedRecords++;
       }
       final CardArchiveDocument document;
       if (existing == null) {
@@ -511,6 +527,95 @@ List<Map<String, dynamic>> _mergeSummaries(
     }
   }
   return summaries.values.toList();
+}
+
+// Re-importing a database can add observations to an existing payment. A
+// backup with fewer observations is still that payment only if all its raw
+// witnesses are present, and both rows have a single possible counterpart.
+Map<int, (int, String)> _pairTuReaderObservations(
+  List<TuReaderFields> stored,
+  Iterable<int> remaining,
+  List<TuReaderFields> incoming,
+  List<int?> exact,
+) {
+  if (remaining.isEmpty || !exact.contains(null)) return const {};
+  final observations = <int, Set<String>>{};
+  final owners = <String, int?>{};
+  for (final index in remaining) {
+    final sources = _backupObservations(stored[index]);
+    if (sources == null) continue;
+    observations[index] = sources;
+    for (final raw in sources) {
+      owners[raw] = owners.containsKey(raw) ? null : index;
+    }
+  }
+  if (owners.isEmpty) return const {};
+
+  String otherFields(TuReaderFields row) => _canonical(
+    Map.of(tuReaderRecordEvidence(row))..remove('tu_reader_originals'),
+  );
+  final matches = <int, (int, String)>{};
+  final claimed = <int, int>{};
+  for (final (i, row) in incoming.indexed) {
+    if (exact[i] != null) continue;
+    final sources = _backupObservations(row);
+    if (sources == null) continue;
+    final index = sources
+        .where(owners.containsKey)
+        .map((raw) => owners[raw])
+        .toSet()
+        .singleOrNull;
+    if (index == null) continue;
+    final previous = observations[index]!;
+    if (!previous.containsAll(sources) && !sources.containsAll(previous)) {
+      continue;
+    }
+    if (otherFields(stored[index]) != otherFields(row)) continue;
+    if (claimed[index] case final earlier?) {
+      matches.remove(earlier);
+      continue;
+    }
+    claimed[index] = i;
+    final richer = sources.length > previous.length ? row : stored[index];
+    matches[i] = (index, richer['tu_reader_originals'] as String);
+  }
+  return matches;
+}
+
+Set<String>? _backupObservations(TuReaderFields row) {
+  if (row['source'] != tuReaderLabel) return null;
+  final sources = tuReaderOriginals(row);
+  // tuReaderOriginals tolerates malformed entries for display. Never merge
+  // when this would leave an invalid or repeated observation unaccounted for.
+  if (sources.isEmpty || jsonEncode(sources) != row['tu_reader_originals']) {
+    return null;
+  }
+  final raw = <String>{};
+  final identities = <Object>{};
+  final numbers = <String>{};
+  for (final source in sources) {
+    final data = source['data'] as Map;
+    final aid = tuReaderHex(source['selectedAid']);
+    final sfi = tuReaderSfi(source['sfi']);
+    final hex = tuReaderHex(source['hex']);
+    if (tuReaderText(source['cardId']) == null ||
+        data['row_id'] is! int ||
+        data['app_id'] is! int ||
+        aid == null ||
+        sfi == null ||
+        sfi != tuReaderSfi(data['sfi']) ||
+        hex == null ||
+        hex != tuReaderHex(data['hex']) ||
+        !raw.add(jsonEncode(source))) {
+      return null;
+    }
+    identities.add((source['cardId'], aid, sfi, hex, data['resolved_date']));
+    if (tuReaderText(source['applicationNumber']) case final number?) {
+      numbers.add(number);
+    }
+    if (identities.length > 1 || numbers.length > 1) return null;
+  }
+  return raw;
 }
 
 class _ImportPlan {
