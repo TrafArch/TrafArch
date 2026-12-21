@@ -3093,7 +3093,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
             exitStation ??
             info.subText ??
             title;
-  final amount = journey?.amountText ?? info.amountText ?? '—';
+  // The first event of a completed ride is the entry or fare adjustment.
+  // Its amount cannot fill in a missing exit fare.
+  final amount =
+      journey?.amountText ?? (completed ? null : info.amountText) ?? '—';
   final balanceAfter = journey?.balanceAfterText ?? event?.balanceAfterText;
   final city =
       journey?.cityLabel ??

@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/gallery_async.dart';
 import 'support/test_database.dart';
@@ -48,8 +49,9 @@ Finder _field(String name) => find.byKey(ValueKey('trip-detail-field-$name'));
 
 Future<AppDependencies> _openArchive(
   WidgetTester tester,
-  List<TransitTrip> trips,
-) async {
+  List<TransitTrip> trips, {
+  List<TransitRecord> rails = const [],
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(412, 892);
   addTearDown(tester.view.reset);
@@ -80,6 +82,7 @@ Future<AppDependencies> _openArchive(
         ),
         cardCityCode: '3100',
         trips: trips,
+        rails: rails,
       ).encode(),
       readAt: DateTime(2026, 10, 28),
     );
@@ -277,6 +280,36 @@ void main() {
     expect(_field('记录来源'), findsOneWidget);
     expect(_field('交易金额'), findsNothing);
     expect(_field('交易后余额'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('已到站但未读到出站金额时不拿进站金额填补票价', (tester) async {
+    await _openArchive(
+      tester,
+      const [],
+      rails: [
+        TransitRecord(
+          statusCode: 2,
+          entryTime: DateTime(2026, 10, 27, 8),
+          exitTime: DateTime(2026, 10, 27, 8, 30),
+          entryCityCode: '3100',
+          exitCityCode: '3100',
+          entryStationName: '人民广场',
+          exitStationName: '世纪大道',
+          entryAmountFen: 500,
+          entryLineCode: 1,
+          exitLineCode: 2,
+        ),
+      ],
+    );
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.textContaining('5.00'), findsNothing);
+    await tester.tap(find.text('人民广场'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: _field('交易金额'), matching: find.text('未知')),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
