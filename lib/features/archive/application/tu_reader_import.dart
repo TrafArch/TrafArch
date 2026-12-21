@@ -51,6 +51,7 @@ class TuReaderImport {
     final names = <String, String>{};
     for (final document in _existing.values) {
       final id = document.card.id;
+      _fingerprints.add(document.card.cardFingerprint);
       final evidence = document.cardExtensions['tuReaderDatabase'];
       if (evidence == null) {
         names[id] = document.card.displayName;
@@ -80,6 +81,7 @@ class TuReaderImport {
   final Map<String, CardArchiveDocument> _existing;
 
   final _owners = <String, String>{};
+  final _fingerprints = <String>{};
   final _ambiguous = <String>{};
   late final Map<String, String> cardNames;
   late final Map<String, String> blockedReasons;
@@ -89,6 +91,18 @@ class TuReaderImport {
       throw const FormatException('行旅录卡片已关联多个档案');
     }
     return _owners[sourceId];
+  }
+
+  // A generated ID alone is not evidence of a previous source association.
+  // Both ID and fingerprint must be free for a new independent archive.
+  String _newId(String source) {
+    final base = 'tu-reader-${sha256.convert(utf8.encode(source))}';
+    var id = base;
+    var suffix = 2;
+    while (_existing.containsKey(id) || _fingerprints.contains(id)) {
+      id = '$base-${suffix++}';
+    }
+    return id;
   }
 
   TuReaderImportPlan plan(
@@ -118,10 +132,7 @@ class TuReaderImport {
           !cardNames.containsKey(target)) {
         throw const FormatException('所选 TrafArch 档案已关联其他行旅录卡片');
       }
-      final id =
-          existingId ??
-          target ??
-          'tu-reader-${sha256.convert(utf8.encode(card.id))}';
+      final id = existingId ?? target ?? _newId(card.id);
       if (expected.containsKey(id)) {
         throw const FormatException('请选择不同的目标档案');
       }

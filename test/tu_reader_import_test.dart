@@ -256,6 +256,54 @@ void main() {
     );
   });
 
+  for (final conflict in ['id', 'fingerprint']) {
+    test('行旅录新建档案的默认 $conflict 已占用时不能误合并未关联旧卡', () async {
+      picker.file = _createFixture(temp);
+      final initial = (await transfer.pickImport())!;
+      final proposal = initial.tuReaderPlan!.documents.singleWhere(
+        (d) => d.importedRecords.isNotEmpty,
+      );
+      final reserved = proposal.card.id;
+      final other = CardArchiveDocument(
+        card: SavedCard(
+          id: conflict == 'id' ? reserved : 'another',
+          cardFingerprint: conflict == 'fingerprint' ? reserved : 'real-card',
+          cardType: CardTypes.chinaTunion,
+          officialName: '另一张实卡',
+          identificationSource: 'catalog',
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+        fieldObservationTimes: const {},
+        batches: const [],
+      );
+      await repository.importDocuments([other]);
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.insertedCards, 1);
+      expect(preview.result.mergedCards, 0);
+      final created = preview.tuReaderPlan!.documents.single;
+      expect(created.card.id, isNot(reserved));
+      expect(created.card.cardFingerprint, isNot(reserved));
+      await transfer.confirmImport(preview);
+      await transfer.pickImport();
+      final again = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(again.tuReaderPlan!.documents.single.card.id, created.card.id);
+      expect(again.result.skippedRecords, 3);
+      await transfer.confirmImport(again);
+      final stored = await repository.exportDocuments();
+      expect(stored, hasLength(2));
+      expect(
+        stored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+        other.toJson(),
+      );
+      expect(
+        stored.singleWhere((d) => d.card.id == created.card.id).importedRecords,
+        hasLength(3),
+      );
+    });
+  }
+
   test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
     const sourceId = ' card-fixture ';
     for (final number in [null, '00001', '00001']) {
