@@ -140,7 +140,7 @@ class UpdateController extends OwnedNotifier {
       throw const UpdateFailure('检查更新失败，请稍后重试');
     }
     if (hasSession || _installing) return UpdateCheck.task;
-    // A cancelled download awaiting removal must not become installable
+    // A package awaiting removal must not become installable
     // again just because the user re-opened the task via Check for updates.
     if (transferring || stage == UpdateStage.cleanupFailed) {
       final release = found.release!;
@@ -344,18 +344,18 @@ class UpdateController extends OwnedNotifier {
         target == null) {
       return;
     }
+    final previousFailure = stage == UpdateStage.cleanupFailed ? message : null;
     _installing = true;
+    notifyListeners();
     try {
       await platform.discard(target!.toMap());
       _switchToNewer();
       received = 0;
       resumedPermission = false;
       _set(UpdateStage.available);
-    } catch (error) {
-      _set(
-        stage,
-        stage == UpdateStage.cleanupFailed ? _removalError : _error(error),
-      );
+    } catch (_) {
+      resumedPermission = false;
+      _set(UpdateStage.cleanupFailed, previousFailure ?? '未能删除安装包。请重试删除。');
     } finally {
       _installing = false;
       notifyListeners();
