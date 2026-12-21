@@ -1,12 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
+import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
+import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
+
+import 'support/test_database.dart';
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
@@ -384,6 +392,85 @@ void main() {
       ]);
       expect(card.transactionFileObserved, single == firstSlot);
     }
+  });
+
+  Future<ParsedCard> probeWholeApplications(String hex) async {
+    final link = _ChipLink();
+    var files = 0;
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu' && _hex(command) == '00B201D500') {
+        files++;
+        return _ChipLink._ok(hex);
+      }
+      return link.call(command);
+    }).read())!;
+    expect(files, 1);
+    expect(
+      result.applications.where((app) => app.confirmed).map((a) => a.appId),
+      contains('tu'),
+    );
+    return result.parsedCard;
+  }
+
+  String railApplication({bool envelope = true}) {
+    final raw = List<int>.filled(85, 0)
+      ..[0] = 2
+      ..setRange(0x3C, 0x43, _bytes('20261031143029'))
+      ..[0x53] = 1
+      ..[0x54] = 0x2C;
+    return envelope
+        ? '27017D${'00' * 11}${_hex(raw)}${'00' * 29}'
+        : '7055${_hex(raw)}';
+  }
+
+  for (final envelope in [true, false]) {
+    test('TU 0x1A 整体文件截断时保留完整前缀和未切分原文 envelope=$envelope', () async {
+      final first = railApplication(envelope: envelope);
+      final partial = envelope ? '27027D01ABCDEF' : '705802ABCDEF';
+      final raw = '$first$partial';
+      final card = await probeWholeApplications(raw);
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1A);
+      expect(records.where((r) => r.isDecoded), hasLength(1));
+      expect(records.first.railTransit!.exitAmountFen, 300);
+      expect(_hex(records.first.raw), first);
+      expect(records.map((r) => r.recordNumber), [1, 0]);
+      expect(_hex(records.last.raw), raw);
+      expect(records.last.isDecoded, isFalse);
+      final complete = await probeWholeApplications(first);
+      expect(
+        complete.transitProcessRecords.where((r) => r.sfi == 0x1A),
+        hasLength(1),
+      );
+    });
+  }
+
+  test('TU 0x1A 截断尾部不能将空白轨道前缀归档成一次行程', () async {
+    final raw = '27017D${'00' * 125}27027D1234';
+    final card = await probeWholeApplications(raw);
+    final view = ScanPresentation(
+      TransitReadOutcome(card),
+      KnowledgeBase.empty(),
+    );
+    expect(view.railTransitRecord, isNull);
+    final controller = ArchiveController(
+      CardRepository(testDatabase()),
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(controller.dispose);
+    controller.stage(view, 'partial', DateTime(2026, 12, 21), const []);
+    final saved = CardSessionSnapshot.decode(
+      controller.pending!.sessionDataJson!,
+    )!;
+    expect(saved.rails, isEmpty);
+    expect(saved.buses, isEmpty);
+    expect(
+      saved.rawEvidence
+          .where((e) => e['sfi'] == 0x1A && e['recordNumber'] == 0)
+          .single['rawHex']
+          .replaceAll(' ', ''),
+      raw,
+    );
   });
 
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {

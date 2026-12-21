@@ -346,7 +346,12 @@ class CommonUnitTu {
     if (out.isEmpty) {
       final blob = await _readWholeRecordFile(_processVarFileSfi);
       if (blob != null) {
-        out.addAll(_splitVarProcessBlob(blob.raw) ?? [blob]);
+        // A truncated next record does not invalidate a complete prefix.
+        // Keep the original response as evidence, without inventing a slot
+        // or decoding the suffix as an independent application record.
+        out.addAll(_splitVarProcessBlob(blob.raw) ?? const []);
+        final covered = out.fold<int>(0, (n, record) => n + record.raw.length);
+        if (covered < blob.raw.length) out.add(blob);
       }
     }
   }

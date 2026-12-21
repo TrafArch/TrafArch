@@ -209,8 +209,11 @@ class ArchiveController extends OwnedNotifier {
       final rails = <TransitRecord>[];
       final busSources = <TUnionProcessRecord>[];
       final buses = <BusTransitRecord>[];
+      var hasRailSlot = false;
       for (final record in parsed.transitProcessRecords) {
-        if (record.sfi != 0x1A || record.isBlank) continue;
+        if (record.sfi != 0x1A) continue;
+        if (record.recordNumber == 1) hasRailSlot = true;
+        if (record.isBlank) continue;
         final rail = record.railTransit;
         final bus = record.busTransit;
         if (rail != null) {
@@ -222,7 +225,9 @@ class ArchiveController extends OwnedNotifier {
           busSources.add(record);
         }
       }
-      if (rails.isEmpty) {
+      // An explicit slot (even a blank one) takes precedence over the
+      // original bulk response retained for an incomplete suffix.
+      if (rails.isEmpty && !hasRailSlot) {
         for (final record in parsed.transitProcessRecords) {
           if (record.sfi != 0x1A ||
               record.recordNumber != 0 ||
