@@ -989,7 +989,7 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> openFeedbackEmail(String address) =>
       settings.openFeedbackEmail(address);
   Future<void> openWebLink(Uri url) => settings.openWebLink(url);
-  Future<void> exportLog({Set<String>? sessionIds}) =>
+  Future<LogExportResult?> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<void> scanOnce() => _scanOnce();
   Future<void> scanOnceForGallery({NfcScanResult? discovered}) =>

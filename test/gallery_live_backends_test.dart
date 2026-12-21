@@ -565,6 +565,7 @@ void main() {
         (jsonDecode(exporter.content!)['sessions'] as List).single['sessionId'],
         'local-test',
       );
+      expect(find.text('已导出到下载目录：Download/log (1).json'), findsOneWidget);
       expect(links, isEmpty);
       final feedback = find.text('问题反馈');
       await tester.scrollUntilVisible(
@@ -730,6 +731,6 @@ class _Exports implements LogExporter {
   Future<String> saveToDownloads(String fileName, String content) async {
     writes++;
     this.content = content;
-    return 'Download/$fileName';
+    return 'Download/log (1).json';
   }
 }

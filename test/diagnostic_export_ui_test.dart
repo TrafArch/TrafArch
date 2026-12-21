@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/settings/presentation/diagnostic_export_dialog.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
+import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
@@ -313,6 +315,87 @@ void main() {
     expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
   });
 
+  for (final path in ['Download/TrafArch/log (1).json', 'Download/']) {
+    testWidgets('日志导出关闭后显示系统返回的位置，重新打开后取消不重复提示 $path', (tester) async {
+      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+      logger.startSession('finished').end(DiagnosticOutcome.success);
+      final exporter = _Exporter()..path = path;
+      await _showManagerButton(tester, logger, exporter: exporter);
+      await tester.tap(find.text('打开日志'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '导出'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      final message = find.text('已导出到下载目录：$path');
+      expect(message, findsOneWidget);
+      await tester.pump(const Duration(seconds: 12));
+      await tester.pumpAndSettle();
+      expect(message, findsNothing);
+      await tester.tap(find.text('打开日志'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(message, findsNothing);
+    });
+  }
+
+  testWidgets('日志保存失败留在管理器，不显示成功，重试后才报告本次位置', (tester) async {
+    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+    logger.startSession('finished').end(DiagnosticOutcome.success);
+    final exporter = _Exporter()..fail = true;
+    await _showManagerButton(tester, logger, exporter: exporter);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    final export = find.widgetWithText(FilledButton, '导出');
+    await tester.tap(export);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('导出失败'), findsOneWidget);
+    expect(find.textContaining('已导出到下载目录'), findsNothing);
+    expect(export, findsOneWidget);
+    exporter
+      ..fail = false
+      ..path = 'Download/second.json';
+    await tester.tap(export);
+    await tester.pumpAndSettle();
+    expect(find.text('已导出到下载目录：Download/second.json'), findsOneWidget);
+  });
+
+  testWidgets('日志保存完成只关闭原管理器，保留后来打开的窗口', (tester) async {
+    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+    logger.startSession('finished').end(DiagnosticOutcome.success);
+    final pending = Completer<String>();
+    final exporter = _Exporter()..pending = pending;
+    await _showManagerButton(tester, logger, exporter: exporter);
+    await tester.tap(find.text('打开日志'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '导出'));
+    await tester.pumpAndSettle();
+    expect(exporter.content, isNotNull);
+    final context = tester.element(find.byType(AlertDialog));
+    final next = showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('后来的窗口'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'closed'),
+            child: const Text('我知道了'),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    pending.complete('Download/later.json');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 12));
+    expect(find.text('后来的窗口'), findsOneWidget);
+    await tester.tap(find.text('我知道了'));
+    await tester.pumpAndSettle();
+    expect(await next, 'closed');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('已导出到下载目录：Download/later.json'), findsOneWidget);
+  });
+
   testWidgets('日志管理器全选后导出所有读卡会话', (tester) async {
     final logger = AppLogger(store: MemoryLogStore())..enabled = true;
     logger.startSession('first').end(DiagnosticOutcome.success);
@@ -355,13 +438,18 @@ void main() {
 }
 
 class _Exporter implements LogExporter {
+  String? path;
+  bool fail = false;
+  Completer<String>? pending;
   String? name;
   String? content;
   @override
   Future<String> saveToDownloads(String fileName, String content) async {
     name = fileName;
     this.content = content;
-    return 'Download/$fileName';
+    if (pending != null) return pending!.future;
+    if (fail) throw StateError('无可用空间');
+    return path ?? 'Download/$fileName';
   }
 }
 
@@ -380,6 +468,10 @@ Future<void> _showManagerButton(
   addTearDown(app.dispose);
   await tester.pumpWidget(
     MaterialApp(
+      theme: GalleryTokens(scheme: ColorScheme.fromSeed(seedColor: Colors.blue))
+          .theme(),
+      builder: (context, child) =>
+          GalleryFeedbackHost(mainPage: true, docked: false, child: child!),
       home: Builder(
         builder: (context) => Scaffold(
           body: TextButton(

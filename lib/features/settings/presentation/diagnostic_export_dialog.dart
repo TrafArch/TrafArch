@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../gallery/gallery_feedback.dart';
 import '../../../gallery/gallery_popup.dart';
 
 import '../../../app/app_dependencies.dart';
@@ -28,11 +29,28 @@ Future<void> showDiagnosticExportDialog(
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
     presenting = true;
-    await showGalleryDialog<void>(
+    final saved = await showGalleryDialog<String>(
       context: context,
       builder: (_) =>
           _DiagnosticExportDialog(app: app, sessions: sessions, pruned: pruned),
     );
+    // Opening this dialog changes the navigation revision in canPresent.
+    // After it closes, check that the originating page is still current.
+    if (saved == null ||
+        !context.mounted ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    if (context.findAncestorWidgetOfExactType<GalleryFeedbackHost>() != null) {
+      GalleryFeedbackHost.show(
+        context,
+        saved,
+        type: GalleryFeedbackType.success,
+      );
+    } else {
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(saved)));
+    }
   } catch (_) {
     if (context.mounted && canPresent?.call() != false) {
       ScaffoldMessenger.of(context)
@@ -69,6 +87,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   };
   bool busy = false;
   String? error;
+  String? _saved;
 
   final _refreshing = <String>{};
 
@@ -151,15 +170,15 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       busy = true;
       error = null;
     });
-    await widget.app.exportLog(sessionIds: Set.of(selected));
+    final result = await widget.app.exportLog(sessionIds: Set.of(selected));
     if (!mounted) return;
-    if (widget.app.logExportFailed) {
+    if (result == null || result.failed) {
       setState(() {
         busy = false;
-        error = widget.app.logExportMessage;
+        error = result?.message ?? '当前无法导出，请稍后重试。';
       });
     } else {
-      Navigator.of(context).pop();
+      setState(() => _saved = result.message);
     }
   }
 
@@ -258,6 +277,20 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // A newer modal may cover us while the system is writing the file.
+    // Deliver the path only when this manager can close its own route.
+    if (_saved != null && ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _saved == null ||
+            ModalRoute.isCurrentOf(context) != true) {
+          return;
+        }
+        final message = _saved;
+        _saved = null;
+        Navigator.of(context).pop(message);
+      });
+    }
     final unreadable = {
       for (final s in sessions)
         if (s.readFailed) s.id,
