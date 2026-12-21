@@ -27,6 +27,7 @@ import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 import 'support/gallery_async.dart';
 import 'support/gallery_scroll.dart';
+import 'support/jt_t1179_sample.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -131,14 +132,19 @@ void main() {
     expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
   });
 
-  for (final (fail, lateChoice, settlesFirst) in [
-    (false, false, false),
-    (true, false, false),
-    (false, true, false),
-    (true, true, false),
-    (true, true, true),
+  for (final (fail, timing) in [
+    (false, '提前'),
+    (true, '提前'),
+    (false, '稍后'),
+    (true, '稍后'),
+    (true, '写现场期间完成'),
+    (false, '补写二维码'),
+    (true, '补写二维码'),
+    (true, '清码期间完成'),
   ]) {
-    final timing = settlesFirst ? '写现场期间完成' : (lateChoice ? '稍后' : '提前');
+    final lateChoice = timing != '提前';
+    final settlesFirst = timing.endsWith('完成');
+    final clearing = timing == '清码期间完成';
     testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail，时序=$timing', (tester) async {
       const channel = MethodChannel('transit_card_analyzer/analytics');
       final sdk = Completer<void>();
@@ -167,7 +173,10 @@ void main() {
       final context = tester.element(find.byType(TransitCardAnalyzerApp));
       final scope = AnalyticsPreferenceScope.maybeOf(context)!;
       expect(scope.enabled, isTrue);
-      if (lateChoice) {
+      if (clearing) {
+        memory.blockRead = Completer<void>();
+        unawaited(app.clearQr());
+      } else if (lateChoice) {
         memory.blockWrite = Completer<void>();
       } else {
         scope.onChanged!(false);
@@ -178,25 +187,43 @@ void main() {
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
       }
-      expect(memory.writes, 1);
+      expect(memory.writes, clearing ? 0 : 1);
+      if (timing == '补写二维码') {
+        expect(app.parseQrBytes(sampleQr()), isTrue);
+        final first = memory.blockWrite!;
+        memory.blockWrite = Completer<void>();
+        first.complete();
+        await tester.pumpAndSettle();
+        expect(memory.writes, 2);
+        expect(result, isNull);
+      }
       if (lateChoice) {
         scope.onChanged!(false);
         if (!settlesFirst) memory.blockWrite!.complete();
         await tester.pump();
       }
       expect(store.started.isCompleted, isTrue);
-      expect(result, isNull);
+      final beforeReceipt = result;
       store.release.complete();
       await tester.pump();
-      if (!fail) expect(result, isNull);
+      final beforeHost = result;
       sdk.complete();
       await tester.pumpAndSettle();
       if (settlesFirst) {
         expect(AnalyticsPreferenceScope.maybeOf(context)!.error, isNotNull);
         expect(result, isNull);
-        memory.blockWrite!.complete();
+        if (clearing) {
+          memory.blockRead!.complete();
+        } else {
+          memory.blockWrite!.complete();
+        }
         await tester.pumpAndSettle();
       }
+      if (clearing) {
+        await pumpUntilGalleryReady(tester, () => result != null, '等待清码后的现场写入');
+      }
+      expect(beforeReceipt, isNull);
+      if (!fail) expect(beforeHost, isNull);
       expect(await preparing, !fail);
       expect(
         store.values[SettingsKeys.legalConsent],

@@ -450,6 +450,8 @@ class AppDependencies extends OwnedNotifier {
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
     final logIssueBeforeRecovery = _logger.issueRevision;
+    // A choice can already fail while waiting for a save or a QR clear.
+    final consentFailures = settings.consentFailureRevision?.call();
     try {
       // The save may clear the old checkpoint when it claims the pending read.
       // Only encode the retry flag once the transaction has settled.
@@ -538,7 +540,7 @@ class AppDependencies extends OwnedNotifier {
         qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
-      final consentSaved = await settings
+      var consentSaved = await settings
           .finishWrites(
             waitingFor: [
               if (!_unreadRecovery)
@@ -553,12 +555,19 @@ class AppDependencies extends OwnedNotifier {
       // Never acknowledge an obsolete checkpoint as the final result.
       while (savedQrRevision != _qrContentRevision) {
         savedQrRevision = _qrContentRevision;
-        if (!await _qrCheckpointSaved.timeout(budget - elapsed.elapsed)) {
-          return false;
-        }
+        final replacement = _qrCheckpointSaved;
+        // The user can change a preference during this extra write as well.
+        // Include the replacement in the settings queue's final recheck.
+        final (replaced, preferencesSaved) = await (
+          replacement,
+          settings.finishWrites(waitingFor: [replacement]),
+        ).wait.timeout(budget - elapsed.elapsed);
+        if (!replaced) return false;
+        if (!preferencesSaved) consentSaved = false;
       }
       return !_unreadRecovery &&
           consentSaved &&
+          consentFailures == settings.consentFailureRevision?.call() &&
           !settings.hasUnsavedSettings &&
           _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
