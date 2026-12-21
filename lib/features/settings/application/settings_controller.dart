@@ -30,6 +30,7 @@ class SettingsController extends OwnedNotifier {
   Future<void> _writes = Future.value();
   Future<void> Function()? finishUiPreferenceWrites;
   Future<bool>? Function()? pendingConsentWrite;
+  int Function()? consentFailureRevision;
   String? persistenceError;
   final _unsaved = <String>{};
   bool get hasUnsavedSettings => _unsaved.isNotEmpty;
@@ -38,6 +39,9 @@ class SettingsController extends OwnedNotifier {
   /// Returns whether the consent gate confirmed any choice in this interval.
   /// Other failed settings remain retryable through [hasUnsavedSettings].
   Future<bool> finishWrites({List<Future<void>> waitingFor = const []}) async {
+    // A choice can start and fail entirely while another file is being
+    // written. A previous checkpoint's failure must not block a fresh retry.
+    final failures = consentFailureRevision?.call();
     var consentSaved = true;
     Future<void>? finished;
     while (true) {
@@ -61,7 +65,7 @@ class SettingsController extends OwnedNotifier {
       final current = pendingConsentWrite?.call();
       if (identical(pending, _writes) &&
           (current == null || identical(current, consent))) {
-        return consentSaved;
+        return consentSaved && failures == consentFailureRevision?.call();
       }
     }
   }

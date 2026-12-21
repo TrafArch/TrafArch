@@ -129,6 +129,8 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
 
   Future<bool>? _analyticsWrite;
   Future<bool>? _pendingWrite() => _analyticsWrite;
+  int _failedChoices = 0;
+  int _failureRevision() => _failedChoices;
 
   void _updateAnalytics(bool enabled) {
     if (_saving || !_analyticsAvailable || enabled == _analyticsEnabled) return;
@@ -140,13 +142,16 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   }
 
   Future<bool> _saveAnalyticsChoice(bool enabled) async {
+    var saved = false;
     try {
       await _saveConsent(enabled);
-      return _analyticsError == null;
+      saved = _analyticsError == null;
+      return saved;
     } catch (_) {
       if (mounted) setState(() => _analyticsError = '未能更新 Firebase 分析，请重试。');
       return false;
     } finally {
+      if (!saved) _failedChoices++;
       _analyticsWrite = null;
       if (mounted) setState(() => _saving = false);
     }
@@ -196,6 +201,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
         error: _analyticsError,
         onChanged: _analyticsAvailable && !_saving ? onChanged : null,
         pendingWrite: _pendingWrite,
+        failureRevision: _failureRevision,
         child: child,
       );
 }

@@ -131,15 +131,15 @@ void main() {
     expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
   });
 
-  for (final (fail, lateChoice) in [
-    (false, false),
-    (true, false),
-    (false, true),
-    (true, true),
+  for (final (fail, lateChoice, settlesFirst) in [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (true, true, false),
+    (true, true, true),
   ]) {
-    testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail，稍后更改=$lateChoice', (
-      tester,
-    ) async {
+    final timing = settlesFirst ? '写现场期间完成' : (lateChoice ? '稍后' : '提前');
+    testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail，时序=$timing', (tester) async {
       const channel = MethodChannel('transit_card_analyzer/analytics');
       final sdk = Completer<void>();
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -181,7 +181,7 @@ void main() {
       expect(memory.writes, 1);
       if (lateChoice) {
         scope.onChanged!(false);
-        memory.blockWrite!.complete();
+        if (!settlesFirst) memory.blockWrite!.complete();
         await tester.pump();
       }
       expect(store.started.isCompleted, isTrue);
@@ -191,11 +191,24 @@ void main() {
       if (!fail) expect(result, isNull);
       sdk.complete();
       await tester.pumpAndSettle();
+      if (settlesFirst) {
+        expect(AnalyticsPreferenceScope.maybeOf(context)!.error, isNotNull);
+        expect(result, isNull);
+        memory.blockWrite!.complete();
+        await tester.pumpAndSettle();
+      }
       expect(await preparing, !fail);
       expect(
         store.values[SettingsKeys.legalConsent],
         fail ? 'v3:analytics-on' : 'v3:analytics-off',
       );
+      if (settlesFirst) {
+        // A finished failure belongs only to the affected checkpoint.
+        bool? retried;
+        final retry = app.handleMemoryPressure(true).then((v) => retried = v);
+        await pumpUntilGalleryReady(tester, () => retried != null, '等待重新保存现场');
+        expect(await retry, isTrue);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

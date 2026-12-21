@@ -46,9 +46,10 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
     )..load();
     _app.settings.finishUiPreferenceWrites =
         _preferences.finishPreferenceWrites;
-    _app.settings.pendingConsentWrite = context
-        .getInheritedWidgetOfExactType<AnalyticsPreferenceScope>()
-        ?.pendingWrite;
+    final consent = context
+        .getInheritedWidgetOfExactType<AnalyticsPreferenceScope>();
+    _app.settings.pendingConsentWrite = consent?.pendingWrite;
+    _app.settings.consentFailureRevision = consent?.failureRevision;
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());
     if (widget.enableUpdateChecks) {
