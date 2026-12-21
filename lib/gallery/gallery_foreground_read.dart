@@ -82,6 +82,7 @@ extension _ForegroundReading on _GalleryLiveRead {
 
   Future<void> _waitForCard() async {
     _waiting = true;
+    final guide = _guideRevision;
     var promoted = false;
     try {
       final tag = await app.waitForTag();
@@ -96,7 +97,11 @@ extension _ForegroundReading on _GalleryLiveRead {
       _waiting = false;
       await _readCard(discovered: tag);
     } catch (_) {
-      if (_disposed) return;
+      // A failed wait can be reported only after its native close returns.
+      // The user may already be elsewhere or have requested a new wait.
+      if (_disposed || (!promoted && (guide != _guideRevision || !_eligible))) {
+        return;
+      }
       _readError(Object(), '读取中断，请重新贴卡');
       _retry = Timer(const Duration(seconds: 1), () {
         _retry = null;

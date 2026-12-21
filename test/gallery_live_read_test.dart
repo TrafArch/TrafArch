@@ -637,6 +637,70 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final action in ['切页', '重开', '留在原页']) {
+      testWidgets('等卡失败的关闭回执迟到，只给仍在等卡的页面提示 $action', (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final reader = _ForegroundReader();
+        final fixture = await _showGallery(
+          tester,
+          _CardKind.tu,
+          reader: reader,
+        );
+        await tester.tap(find.text('开始读取'));
+        await pumpUntilGalleryReady(tester, () => reader.armed, '首次等卡');
+        final old = reader.current!;
+        final closing = reader.close = Completer<void>();
+        final waiting = reader.waiting!;
+        reader.waiting = null;
+        waiting.completeError(
+          PlatformException(
+            code: 'NFC_SCAN_FAILED',
+            details: {'sessionId': old},
+          ),
+        );
+        await tester.pump();
+        expect(fixture.app.scan.releasing, isTrue);
+        if (action != '留在原页') {
+          await _navigate(tester, 'cards');
+          expect(_liveAdapter(tester).controller.page, GalleryPage.cards);
+          if (action == '重开') {
+            await _navigate(tester, 'home');
+            await tester.tap(find.text('开始读取'));
+            await tester.pump();
+            expect(reader.armed, isFalse);
+          }
+        }
+        closing.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+        final message = find.text('读取中断，请重新贴卡');
+        if (action != '留在原页') {
+          expect(message, findsNothing);
+          if (action == '切页') {
+            await _navigate(tester, 'home');
+            await tester.tap(find.text('开始读取'));
+            await tester.pump();
+          }
+        } else {
+          expect(message, findsOneWidget);
+          expect(reader.armed, isFalse);
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(reader.armed, isTrue);
+        expect(reader.current, isNot(old));
+        expect(reader.tap(), isTrue);
+        await pumpUntilGalleryReady(
+          tester,
+          () => fixture.app.hasCompletedRead,
+          '新等卡会话可完成逐应用读取',
+        );
+        expect(reader.commands, isNotEmpty);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('等卡时切到后台关闭失败，回到首页能重试并完成逐应用读取', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final reader = _ForegroundReader();

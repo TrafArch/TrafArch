@@ -126,6 +126,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _scheduled = false;
   bool _waiting = false;
   bool _guiding = false;
+  int _guideRevision = 0;
   bool _away = false;
   bool _deciding = false;
   int _holds = 0;
@@ -1742,6 +1743,11 @@ class _GalleryLiveRead extends ChangeNotifier
             navigation.page != GalleryPage.home) {
           return;
         }
+      }
+      _guideRevision++;
+      if (!continuous) {
+        _retry?.cancel();
+        _retry = null;
       }
       _guiding = true;
       promptStage = _ReadPromptStage.waiting;
