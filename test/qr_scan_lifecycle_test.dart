@@ -145,6 +145,49 @@ void main() {
     expect(camera.stops, 2);
   });
 
+  for (final sameFrame in [false, true]) {
+    testWidgets('快速回前台只接收新一轮扫码结果，同帧切换=$sameFrame', (tester) async {
+      final previous = MobileScannerPlatform.instance;
+      final camera = _Camera()..starting.complete(_Camera.attributes);
+      MobileScannerPlatform.instance = camera;
+      addTearDown(() => MobileScannerPlatform.instance = previous);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      var detections = 0;
+      final result = navigator.push<List<int>>(
+        MaterialPageRoute(
+          builder: (_) => QrScanPage(onDetected: () => detections++),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void detect(String value) {
+        final scanner = tester.widget<MobileScanner>(
+          find.byType(MobileScanner),
+        );
+        scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+      }
+
+      final stop = camera.stopping = Completer<void>();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      if (!sameFrame) await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      detect('late');
+      await tester.pump();
+      final beforeRelease = detections;
+      stop.complete();
+      await tester.pumpAndSettle();
+      expect(beforeRelease, 0);
+      expect(camera.starts, 2);
+      expect(find.byType(QrScanPage), findsOneWidget);
+      detect('fresh');
+      await tester.pumpAndSettle();
+      expect(await result, 'fresh'.codeUnits);
+      expect(detections, 1);
+      expect(camera.stops, 2);
+    });
+  }
+
   testWidgets('扫码前后台快速切换和权限启动中暂停均恢复相机', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera();
