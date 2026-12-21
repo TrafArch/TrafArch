@@ -126,7 +126,9 @@ bool _hasPublicInfoEvidence(Object? row) {
   }
   // A filler body or just the success status contains no identity. Keep
   // nonblank, even malformed, input as a barrier to automatic association.
-  final hex = tuReaderHex(row['hex']);
+  final value = row['hex'];
+  if (value == null || (value is String && value.trim().isEmpty)) return false;
+  final hex = tuReaderHex(value);
   return hex == null || !_blankPublicInfo.hasMatch(hex);
 }
 

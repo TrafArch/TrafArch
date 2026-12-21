@@ -236,7 +236,7 @@ void main() {
     final before = (await repository.exportDocuments()).single;
     final fingerprint = tuReaderCardFingerprints(before.cardExtensions).single;
     await repository.renameCard(before.card.id, '我的卡');
-    final blanks = ['00' * 30, '${'FF' * 30}9000', '9000'];
+    final blanks = ['00' * 30, '${'FF' * 30}9000', '9000', '', '  '];
     for (final raw in blanks) {
       await add(publicHex: raw, readAt: 1);
       final stored = (await repository.exportDocuments()).single;
@@ -263,7 +263,7 @@ void main() {
   });
 
   test('补导非空公共信息或更新的空白记录时不沿用旧身份', () {
-    Map<String, dynamic> snapshot(int at, String hex) => {
+    Map<String, dynamic> snapshot(int at, String? hex) => {
       'card': {'card_id': 'card'},
       'apps': [
         {'app_id': 2, 'selected_aid': 'A000000632010105', 'read_at': at},
@@ -273,8 +273,14 @@ void main() {
       ],
     };
     final current = snapshot(2, '01' * 30);
+    expect(
+      tuReaderCurrentSnapshot([current, snapshot(1, null)]),
+      same(current),
+    );
     for (final next in [
       snapshot(1, '02' * 30),
+      snapshot(1, 'not hex'),
+      snapshot(1, '-'),
       snapshot(2, '00' * 30),
       snapshot(3, 'FF' * 30),
     ]) {
