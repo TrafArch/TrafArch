@@ -6209,9 +6209,9 @@ void main() {
     }
   });
 
-  testWidgets('专家原始页沿用逐应用探测的实际记录号，整体读取的文件不编号', (tester) async {
+  _Reader processReader() {
     final tag = _Reader(_CardKind.tu);
-    final reader = _Reader(
+    return _Reader(
       _CardKind.tu,
       replayApdu: (command) async {
         if (tag._selected &&
@@ -6232,6 +6232,28 @@ void main() {
         return tag.transceive(command);
       },
     );
+  }
+
+  testWidgets('专家交通数据解析与原始页区分循环记录号和展示序号', (tester) async {
+    await _showGallery(tester, _CardKind.tu, reader: processReader());
+    await _read(tester, '开始读取');
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    final group = find.text('0x1E · 循环记录（2 条）');
+    expect(group, findsOneWidget);
+    await tester.ensureVisible(group);
+    await tester.pumpAndSettle();
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('循环记录 1 ·'), findsOneWidget);
+    expect(find.textContaining('展示序号 2（原记录号未核实）'), findsOneWidget);
+    expect(find.textContaining('循环记录 2 ·'), findsNothing);
+    await _unmount(tester);
+  });
+
+  testWidgets('专家原始页沿用逐应用探测的实际记录号，整体读取的文件不编号', (tester) async {
+    final reader = processReader();
     final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
     await _read(tester, '开始读取');
     final records = fixture.app.transitProcessRecords;

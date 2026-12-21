@@ -3844,7 +3844,7 @@ extension _GalleryLivePages on _GalleryViewState {
           for (final record in cycleRecords)
             {
               'title':
-                  '${record.recordNumber > 0 ? '循环记录 ${record.recordNumber}' : record.recordName}'
+                  '${expertCycleLabel(record)}'
                   ' · ${values.processRecordSubtitle(record)}',
               'rows': record.trip == null
                   ? <List<String>>[
