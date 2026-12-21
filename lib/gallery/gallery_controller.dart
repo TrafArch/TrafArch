@@ -224,7 +224,16 @@ class GalleryController extends ChangeNotifier {
       Map.identity();
   String exportText = '';
   String exportTitle = '导出预览';
-  GalleryFaceCropSession? faceCrop;
+  int _faceEditRevision = 0;
+  int get faceEditRevision => _faceEditRevision;
+  GalleryFaceCropSession? _faceCrop;
+  GalleryFaceCropSession? get faceCrop => _faceCrop;
+  set faceCrop(GalleryFaceCropSession? value) {
+    // Selecting a preset supersedes an open picker even without a draft.
+    _faceEditRevision++;
+    _faceCrop = value;
+  }
+
   String? sceneId;
   int generation = 0;
   Timer? _readTimer;
@@ -371,7 +380,7 @@ class GalleryController extends ChangeNotifier {
     if (_disposed) return;
     // The crop session belongs to the face overlay alone; leaving the overlay
     // by any path cancels the uncommitted edit.
-    if (overlay != GalleryOverlay.face) faceCrop = null;
+    if (overlay != GalleryOverlay.face && faceCrop != null) faceCrop = null;
     _syncNavigation();
     super.notifyListeners();
   }
@@ -391,6 +400,7 @@ class GalleryController extends ChangeNotifier {
     if (session == null) return;
     if (detail != null) session.detail = detail;
     if (list != null) session.list = list;
+    _faceEditRevision++;
     notifyListeners();
   }
 
@@ -398,6 +408,7 @@ class GalleryController extends ChangeNotifier {
     final session = faceCrop;
     if (session == null || !session.editing) return;
     session.editing = false;
+    _faceEditRevision++;
     notifyListeners();
   }
 
@@ -405,6 +416,7 @@ class GalleryController extends ChangeNotifier {
     final session = faceCrop;
     if (session == null || session.editing) return;
     session.editing = true;
+    _faceEditRevision++;
     notifyListeners();
   }
 

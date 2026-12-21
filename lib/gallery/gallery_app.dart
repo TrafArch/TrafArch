@@ -700,23 +700,15 @@ class _GalleryViewState extends State<_GalleryView>
     final card = _activeFaceTarget;
     if (card == null) return;
     final generation = c.generation;
-    final replacement = c.faceCrop;
-    final replacingInEditor = replacement?.editing == true;
-    var leftEditor = false;
-    void observeEditor() {
-      // The editor and chooser share a route. Exiting and reentering the
-      // editor must not let a previous picker result replace this draft.
-      if (!identical(c.faceCrop, replacement) || replacement?.editing != true) {
-        leftEditor = true;
-      }
-    }
+    // The editor, preset list and picker share a route. Keep the user's
+    // latest choice even if copying or decoding a previous image finishes late.
+    final edit = c.faceEditRevision;
 
     bool active() =>
         mounted &&
-        !leftEditor &&
+        c.faceEditRevision == edit &&
         c.generation == generation &&
         _activeFaceTarget?.id == card.id;
-    if (replacingInEditor) c.addListener(observeEditor);
     setState(() {
       _pickingFaceImage = true;
       _faceImageError = null;
@@ -734,6 +726,7 @@ class _GalleryViewState extends State<_GalleryView>
         }
         return;
       }
+      if (!active()) return;
       final frame = await _decodeFaceImage(file);
       try {
         final data = await frame.image.toByteData(format: ImageByteFormat.png);
@@ -759,7 +752,6 @@ class _GalleryViewState extends State<_GalleryView>
         );
       }
     } finally {
-      if (replacingInEditor) c.removeListener(observeEditor);
       await releasePickedImage(path);
       if (mounted) setState(() => _pickingFaceImage = false);
     }

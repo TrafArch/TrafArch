@@ -409,6 +409,44 @@ void main() {
     expect(store.values, isEmpty);
   });
 
+  for (final action in ['调整图片', '暖铜']) {
+    testWidgets('外层选图迟到不覆盖随后选择的$action', (tester) async {
+      await mountFace(tester);
+      if (action == '调整图片') {
+        mockPicker(() async => imagePath);
+        await pickAndFinish(tester);
+        await tester.tap(find.byTooltip('返回更换卡面'));
+        await tester.pumpAndSettle();
+      }
+      final original = c.faceCrop;
+      final pick = Completer<String?>();
+      mockPicker(() => pick.future);
+      final choose = find.text('从相册选择图片');
+      await tester.ensureVisible(choose);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(choose);
+        await tester.pumpAndSettle();
+        expect(find.text(picking), findsOneWidget);
+        final next = find.text(action);
+        await tester.ensureVisible(next);
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        if (action == '调整图片') {
+          expect(original!.editing, isTrue);
+        } else {
+          expect(c.current.face, 'amber');
+        }
+        pick.complete(otherImagePath);
+        await waitForPicker(tester);
+      });
+      await tester.pumpAndSettle();
+      expect(c.faceCrop, same(original));
+      expect(c.current.image, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('leaving and reopening the editor ignores a late replacement', (
     tester,
   ) async {
