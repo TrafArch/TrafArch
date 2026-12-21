@@ -233,6 +233,41 @@ void main() {
       });
     }
 
+    for (final cancel in [false, true]) {
+      test('保存现场时点击获取乘车码，等待写入后仅执行仍有效的那次请求 cancel=$cancel', () async {
+        final memory = _QrMemory();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        expect(app.parseQrBytes(sampleQr()), isTrue);
+        final saving = app.handleMemoryPressure(true);
+        await memory.entered.future;
+        var calls = 0;
+        final next = sampleQr()..[120] = 0x42;
+        final acquisition = app.runQrAcquisition((active) async {
+          expect(active(), isTrue);
+          calls++;
+          app.parseQrBytes(next);
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, 0);
+        expect(app.qrAcquiring, isTrue);
+        expect(await app.runQrAcquisition((_) async => fail('重复启动')), isFalse);
+        final clear = cancel ? app.clearQr() : null;
+        memory.release.complete();
+        expect(await saving, isTrue);
+        if (clear != null) expect(await clear, isTrue);
+        expect(await acquisition, !cancel);
+        expect(calls, cancel ? 0 : 1);
+        expect(app.qrAcquiring, isFalse);
+        expect(app.qrRaw, cancel ? null : next);
+        expect(
+          RecoveryState.decode(memory.text!).qrBytes,
+          cancel ? null : next,
+        );
+      });
+    }
+
     for (final action in ['during', 'after', 'clear']) {
       test('保存现场后应用继续运行，正在采集的乘车码尊重最终选择 $action', () async {
         final memory = _QrMemory();

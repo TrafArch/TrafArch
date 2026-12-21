@@ -869,7 +869,9 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> runQrAcquisition(
     Future<void> Function(bool Function()) acquire,
   ) async {
-    if (disposed || _qrAcquiring || _preparingRecovery) return false;
+    // Reserve the user's tap while a checkpoint is in flight. The wait
+    // below still precedes opening the camera or picker and is cancellable.
+    if (disposed || _qrAcquiring) return false;
     _qrAcquiring = true;
     final revision = ++_qrAcquisitionRevision;
     final contentBeforeAcquisition = _qrContentRevision;
