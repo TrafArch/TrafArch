@@ -7,6 +7,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 
 class PickedImageCacheTest {
     @get:Rule val folder = TemporaryFolder()
@@ -79,6 +80,44 @@ class PickedImageCacheTest {
             assertEquals(989, input.available())
             assertFalse(file.exists())
         }
+    }
+
+    @Test fun cancelledCopyStopsBetweenChunksAndDiscardsItsOwnFile() {
+        for (limit in listOf(null, 100_000L)) {
+            val file = folder.newFile()
+            var reads = 0
+            val source = object : ByteArrayInputStream(ByteArray(20_000)) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    reads++
+                    Thread.currentThread().interrupt()
+                    return super.read(b, off, len)
+                }
+            }
+            try {
+                assertThrows(InterruptedIOException::class.java) {
+                    PickedImageCache.write(file, source, -1L, limit)
+                }
+            } finally {
+                Thread.interrupted()
+            }
+            assertEquals(1, reads)
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test fun providerThatClearsTheInterruptStillCannotPublishACancelledCopy() {
+        val file = folder.newFile()
+        var cancelled = false
+        val source = object : ByteArrayInputStream(ByteArray(100)) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                cancelled = true
+                return super.read(b, off, len)
+            }
+        }
+        assertThrows(InterruptedIOException::class.java) {
+            PickedImageCache.write(file, source, -1L, null) { cancelled }
+        }
+        assertFalse(file.exists())
     }
 
     @Test fun acceptsExactLimitAndUnrestrictedQrSelection() {

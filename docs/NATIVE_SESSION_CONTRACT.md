@@ -368,6 +368,11 @@ Exports whose file name ends in `.json` use the `application/json` MIME type;
 other text exports retain `text/plain`. The method name and argument keys are unchanged.
 After the Dart picker times out, a late success is used only to release that
 request's private cached copy. A late failure cannot alter a later selection.
+After five minutes, a retry can retire a copy whose picker result has already
+arrived. The worker checks cancellation between blocks. A second worker lets
+one retry proceed if a provider is still blocked. Further work fails promptly
+if both are blocked. A system chooser still awaiting its result keeps code
+1002 until that result arrives, and an expired result starts no copy.
 If Android disposes the handler before a worker can return its copy, the
 worker's completion discards that file without sending another channel reply.
 The picker closes the input stream and its descriptor before returning a path.
@@ -395,7 +400,7 @@ keeps the camera screen open for retry. On Android the retry uses the installed
 controller and the plugin cache can already report stopped after a failed
 call. No TrafArch NFC or file method names or arguments change.
 Cancellation/failure codes/messages at these boundaries are:
-`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `PICK_CANCELLED`,
+`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `PICK_CANCELLED`, `PICK_TIMEOUT`,
 `BAD_ARGUMENT`, `PERMISSION_DENIED`, `EXPORT_FAILED`, `EXPORT_CANCELLED`.
 
 `EXPORT_IN_PROGRESS` / `导出正在等待存储权限` is additive: a second permission-waiting

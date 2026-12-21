@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.kajolno.TrafArch.platform.OnceResult
@@ -11,14 +12,13 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 internal class QrImageHandler(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "transit_card_analyzer/qr_image")
-    private val io = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-QR-image") }
-    private var pending: OnceResult? = null
-    private var byteLimit: Long? = null
-    private var copying = false
+    private val requests = ImagePickRequests<OnceResult>(SystemClock::elapsedRealtime) {
+        it.error("PICK_TIMEOUT", "相册选择超时，请重试", null)
+    }
     private var disposed = false
 
     init {
@@ -36,12 +36,11 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             result.error("PICK_CANCELLED", "页面已关闭，相册选择已取消", null)
             return
         }
-        if (pending != null) {
+        val request = requests.begin(result, limit)
+        if (request == null) {
             result.error("PICK_IN_PROGRESS", "相册选择已在进行中", null)
             return
         }
-        byteLimit = limit
-        pending = result
         try {
             try {
                 activity.startActivityForResult(
@@ -57,40 +56,42 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
                 )
             }
         } catch (error: Exception) {
-            pending = null
+            requests.finish(request)
             result.error("PICKER_UNAVAILABLE", "未找到可用的相册/文件选择器", null)
         }
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode != REQUEST_PICK_QR_IMAGE || copying) return
-        val result = pending ?: return
+        if (requestCode != REQUEST_PICK_QR_IMAGE) return
+        val request = requests.selection() ?: return
         val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
         if (uri == null) {
-            pending = null
-            result.success(null)
+            requests.finish(request)
+            request.reply.success(null)
             return
         }
-        // Keep the captured reply registered until the copy completes or disposal cancels it.
-        val limit = byteLimit
-        copying = true
-        io.execute {
-            try {
-                val file = cachePickedImage(uri, limit)
-                activity.runOnUiThread {
-                    PickedImageCache.deliver(file, current = pending === result) { path ->
-                        pending = null
-                        copying = false
-                        result.success(path)
-                    }
+        try {
+            requests.copy(request) { copySelectedImage(uri, request) }
+        } catch (_: RejectedExecutionException) {
+            requests.finish(request)
+            request.reply.error("IMAGE_READ_FAILED", "图片读取繁忙，请稍后重试", null)
+        }
+    }
+
+    private fun copySelectedImage(uri: Uri, request: ImagePickRequests.Request<OnceResult>) {
+        try {
+            val file = cachePickedImage(uri, request)
+            activity.runOnUiThread {
+                PickedImageCache.deliver(file, current = requests.finish(request)) { path ->
+                    request.reply.success(path)
                 }
-            } catch (error: Exception) {
+            }
+        } catch (error: Exception) {
+            activity.runOnUiThread {
+                if (!requests.finish(request)) return@runOnUiThread
                 Log.w("QRImage", "Failed to cache picked image: ${error.message}")
-                activity.runOnUiThread {
-                    if (pending === result) { pending = null; copying = false }
-                    val code = if (error is PickedImageCache.TooLarge) "IMAGE_TOO_LARGE" else "IMAGE_READ_FAILED"
-                    result.error(code, error.message ?: "读取所选图片失败", null)
-                }
+                val code = if (error is PickedImageCache.TooLarge) "IMAGE_TOO_LARGE" else "IMAGE_READ_FAILED"
+                request.reply.error(code, error.message ?: "读取所选图片失败", null)
             }
         }
     }
@@ -99,22 +100,21 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
         if (disposed) return
         disposed = true
         channel.setMethodCallHandler(null)
-        pending?.error("PICK_CANCELLED", "页面已关闭，相册选择已取消", null)
-        pending = null
-        copying = false
-        io.shutdownNow()
+        requests.dispose()?.error("PICK_CANCELLED", "页面已关闭，相册选择已取消", null)
     }
 
     companion object { private const val REQUEST_PICK_QR_IMAGE = 1002 }
 
     /** 每次选择独占一份私有副本，交付成功后由对应的 Dart 调用方释放。 */
-    private fun cachePickedImage(uri: Uri, limit: Long?): File {
+    private fun cachePickedImage(uri: Uri, request: ImagePickRequests.Request<OnceResult>): File {
         val dir = File(activity.cacheDir, "qr_picked")
         val file = PickedImageCache.reserve(dir)
         return PickedImageCache.createCopy(file) {
             activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
                 descriptor.createInputStream().use { input ->
-                    PickedImageCache.write(file, input, descriptor.length, limit)
+                    PickedImageCache.write(file, input, descriptor.length, request.limit) {
+                        request.cancelled
+                    }
                 }
             } ?: throw IOException("无法打开所选图片")
         }
