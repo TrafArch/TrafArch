@@ -149,6 +149,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool get hasTripResult => _syncedFresh && navigation.hasRead;
   List<GalleryRecord> get trips => hasTripResult ? navigation.trips : const [];
   ArchiveHistoryResult? get currentHistory => _current?.history;
+  CardSessionSnapshot? get recoveredSnapshot => _current?.recoveredSnapshot;
   String? get archiveIssue => _detailIssue ?? _archiveIssue;
   _LiveArchiveCard? _savedArchive(String id) => _detail[id] ?? _archiveById[id];
   SavedCard? savedCardFor(String id) => _savedArchive(id)?.saved;
@@ -211,8 +212,7 @@ class _GalleryLiveRead extends ChangeNotifier
 
   Object? get currentFelicaSystems {
     if (app.recoveredCapture case final capture?) {
-      final systems =
-          currentHistory?.latestCapture?.snapshot?.extensions['felicaSystems'];
+      final systems = recoveredSnapshot?.extensions['felicaSystems'];
       if (systems != null) return systems;
       final decoded = capture.summary['decoded'];
       if (decoded is! Map) return null;
@@ -1533,6 +1533,7 @@ class _GalleryLiveRead extends ChangeNotifier
       history: history,
       records: records,
       applications: evidence,
+      recoveredSnapshot: capturedHistory?.latestCapture?.snapshot,
       newerArchiveCard: sameSavedRead ? saved.newerHeader(readAt) : null,
       relatedArchiveId: imported?.saved.lastReadAt == null
           ? imported?.saved.id
@@ -2064,6 +2065,7 @@ class _LiveReadCard {
     required this.history,
     required this.records,
     required this.applications,
+    this.recoveredSnapshot,
     this.newerArchiveCard,
     this.relatedArchiveId,
   });
@@ -2074,6 +2076,9 @@ class _LiveReadCard {
   final DateTime? expiryDate;
   final String? relatedArchiveId;
   final ArchiveHistoryResult? history;
+  // The ledger may include a newer saved read of this card. Expert fields
+  // still belong to the exact checkpoint that was restored.
+  final CardSessionSnapshot? recoveredSnapshot;
   final List<GalleryRecord> records;
   final List<ApplicationEvidence> applications;
 }
@@ -3453,9 +3458,7 @@ extension _GalleryLivePages on _GalleryViewState {
                   live.app.recoveredCapture == null
                       ? live.app.currentOctopusResult?.idmHex
                       : switch (live
-                            .currentHistory
-                            ?.latestCapture
-                            ?.snapshot
+                            .recoveredSnapshot
                             ?.extensions['octopusPurse']) {
                           {'idm': final String idm} => idm,
                           _ => null,
@@ -3662,7 +3665,7 @@ extension _GalleryLivePages on _GalleryViewState {
     final app = live.app;
     final octopusPurse = app.recoveredCapture == null
         ? app.currentOctopusResult?.purseValue
-        : capturedOctopusPurse(live.currentHistory?.latestCapture?.snapshot);
+        : capturedOctopusPurse(live.recoveredSnapshot);
     final parsed = app.parsedCard;
     final info = parsed?.info ?? live.recoveredApplicationInfo;
     final parserId =

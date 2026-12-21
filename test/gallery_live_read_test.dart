@@ -2389,6 +2389,79 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('恢复八达通专家信息只取本次现场，不能借用档案较新批次', (tester) async {
+    _size(tester);
+    final memory = _RecoveryMemory();
+    final database = testDatabase();
+    Future<AppDependencies> launch() async {
+      final app = _Fixture(
+        _CardKind.octopus,
+        database: database,
+        memoryPlatform: memory,
+      ).app;
+      addTearDown(app.dispose);
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      return app;
+    }
+
+    final original = await launch();
+    await original.setAutoSaveEnabled(true);
+    await _read(tester, '开始读取');
+    expect(
+      await tester.runAsync(() => original.handleMemoryPressure(true)),
+      isTrue,
+    );
+    final capture = RecoveryState.decode(memory.checkpoint!).capture!;
+    final first = capture.pending!;
+    await _unmount(tester);
+    final later = jsonDecode(capture.snapshotJson!) as Map<String, dynamic>;
+    expect(later['octopusPurse']['issueType'], 'sold');
+    later['octopusPurse'] = {
+      ...later['octopusPurse'] as Map,
+      'issueType': 'unknown',
+      'amountMinor': null,
+      'reserveMinor': null,
+    };
+    later['felicaSystems'] = {
+      '8008': {'displayName': '较晚批次', 'idm': later['octopusPurse']['idm']},
+    };
+    later['captureAttemptId'] = 'later-capture';
+    await tester.runAsync(
+      () => original.cardRepository.saveIdentity(
+        fingerprint: first.fingerprint,
+        identity: first.identity,
+        currencyCode: 'HKD',
+        sessionDataJson: jsonEncode(later),
+        readAt: capture.readAt.add(const Duration(days: 1)),
+      ),
+    );
+    final saved = (await tester.runAsync(
+      original.cardRepository.exportDocuments,
+    ))!.single;
+    expect(saved.batches, hasLength(2));
+
+    final restored = await launch();
+    final controller = _liveAdapter(tester).controller;
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.current.saved,
+      '现场仍能认出原批次',
+    );
+    expect(controller.current.id, saved.card.id);
+    expect(restored.recoveredCapture!.snapshotJson, capture.snapshotJson);
+    await _navigate(tester, 'expert');
+    expect(find.textContaining('较晚批次'), findsNothing);
+    expect(find.textContaining('FeliCa 8008'), findsOneWidget);
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('销售版'), findsOneWidget);
+    expect(find.text(r'HK$35.00（按卡类）'), findsOneWidget);
+    expect(find.text('卡类未确认'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('恢复 FeliCa 现场按已识别的产品展示应用', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     for (final (product, type, expected) in [
