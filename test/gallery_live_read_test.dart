@@ -5267,6 +5267,79 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('删除另一张卡期间打开的卡面预设和裁切不能写到首页卡片', (tester) async {
+    final store = _MemoryFaceStore();
+    final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);
+    final repo = fixture.app.cardRepository;
+    await _read(tester, '开始读取', saveNew: true);
+    final original = (await tester.runAsync(repo.getAllCards))!.single;
+    await tester.runAsync(() => repo.importDocuments([walletCard('b')]));
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.current.id, original.id);
+    final face = controller.current.face;
+    final snapshot = store.values[original.id];
+    controller.showOverlay(
+      GalleryOverlay.delete,
+      card: controller.cards.singleWhere((card) => card.id == 'b'),
+    );
+    await tester.pumpAndSettle();
+    final gate = store.readGate = Completer<void>();
+    late final VoidCallback preset;
+    late final VoidCallback commit;
+    try {
+      final reads = store.reads.length;
+      await tester.tap(find.text('删除卡片'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => store.reads.length > reads,
+        '等待删除前的卡面备份',
+      );
+      store.readGate = null;
+      await tester.pumpAndSettle();
+      final row = tester.getRect(find.byKey(const ValueKey('wallet-card-b')));
+      await tester.dragFrom(
+        Offset(row.center.dx, row.top + 24),
+        const Offset(-280, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('wallet-face-b')));
+      await _settleIo(tester);
+      expect(controller.navigationStack.last.cardId, 'b');
+      controller.beginFaceCrop(
+        'b',
+        customFace().image!,
+        const Size.square(512),
+      );
+      controller.exitFaceCrop();
+      await tester.pumpAndSettle();
+      VoidCallback action(String label) => tester
+          .widget<TextButton>(find.widgetWithText(TextButton, label))
+          .onPressed!;
+      preset = action('暖铜');
+      commit = action('完成');
+    } finally {
+      gate.complete();
+    }
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.cards.every((card) => card.id != 'b'),
+      '被删除的卡片应从卡包移除',
+    );
+    await tester.pumpAndSettle();
+    // Even a callback queued by the previous frame must still target B.
+    commit();
+    preset();
+    await _settleIo(tester);
+    expect(store.values[original.id], same(snapshot));
+    expect(controller.current.face, face);
+    expect(controller.current.image, isNull);
+    expect(store.values.containsKey('b'), isFalse);
+    expect(find.text('未找到这张卡片'), findsOneWidget);
+    expect(find.text('从相册选择图片'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets('删除另一张卡期间打开的重命名不能写到首页卡片', (tester) async {
     final store = _MemoryFaceStore();
     final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);

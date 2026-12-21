@@ -245,14 +245,34 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
 }
 
 extension _GalleryFaceCropper on _GalleryViewState {
+  // The underlying selection may move to the live card after a deletion.
+  // The sheet and any pending picker result still belong to its original ID.
+  GalleryCard? get _faceTarget =>
+      c.cards.where((card) => card.id == _entry.cardId).firstOrNull;
+
+  GalleryCard? get _activeFaceTarget {
+    if (!mounted || c.navigationStack.last.id != _entry.id) return null;
+    final live = _GalleryLiveScope.of(context);
+    if (live != null &&
+        live._detailId == _entry.cardId &&
+        !live._detail.containsKey(_entry.cardId)) {
+      return null;
+    }
+    return _faceTarget;
+  }
+
   /// The face overlay hosts both the change-face sheet and the cropper as
   /// internal states of one route (spec 2.4 §3.2); no second sheet is pushed.
   Widget _faceOverlay() {
     final live = _GalleryLiveScope.of(context);
     final archived = live != null && live._detailId == _entry.cardId;
     final loading = archived && live._detailLoading;
-    final unavailable = archived && !live._detail.containsKey(_entry.cardId);
+    final card = _faceTarget;
     final session = c.faceCrop;
+    final unavailable =
+        card == null ||
+        (archived && !live._detail.containsKey(_entry.cardId)) ||
+        (session != null && session.cardId != _entry.cardId);
     final cropping = !unavailable && (session?.editing ?? false);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -288,7 +308,11 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 child: CircularProgressIndicator(semanticsLabel: '正在加载卡片档案'),
               )
             else if (unavailable)
-              _text(live._detailIssue == null ? '未找到这张卡片' : '卡片档案加载失败，请重新打开。')
+              _text(
+                archived && live._detailIssue != null
+                    ? '卡片档案加载失败，请重新打开。'
+                    : '未找到这张卡片',
+              )
             else
               _faceSheet(),
           ],
@@ -307,7 +331,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
             animation: animation,
             builder: (context, _) {
               final value = animation.value;
-              if (value >= 1) return _faceCropper(session);
+              if (value >= 1) return _faceCropper(session, card);
               // Predictive back crossfades the cropper back into the sheet
               // without moving or flickering the route itself.
               return Stack(
@@ -316,7 +340,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                     opacity: 1 - value,
                     child: IgnorePointer(child: sheetBody()),
                   ),
-                  Opacity(opacity: value, child: _faceCropper(session)),
+                  Opacity(opacity: value, child: _faceCropper(session, card)),
                 ],
               );
             },
@@ -407,11 +431,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
     );
   }
 
-  Widget _faceCropper(GalleryFaceCropSession session) {
-    final card = c.cards.firstWhere(
-      (card) => card.id == session.cardId,
-      orElse: () => c.current,
-    );
+  Widget _faceCropper(GalleryFaceCropSession session, GalleryCard card) {
     final preview = GalleryCard.preview(
       card,
       image: session.image,
@@ -564,12 +584,11 @@ extension _GalleryFaceCropper on _GalleryViewState {
   /// The outer sheet's 完成 is the only place that commits the image and both
   /// crop parameter sets onto the card (spec 2.4 §8.2).
   void _commitFaceSheet(GalleryFaceCropSession? session) {
+    final card = _activeFaceTarget;
+    if (card == null || !identical(c.faceCrop, session)) return;
     if (session != null) {
+      if (session.cardId != card.id || session.editing) return;
       final feedback = GalleryFeedbackHost.messengerOf(context);
-      final card = c.cards.firstWhere(
-        (card) => card.id == session.cardId,
-        orElse: () => c.current,
-      );
       c.update(() {
         card.image = session.image;
         card.imageSize = session.sourceSize;

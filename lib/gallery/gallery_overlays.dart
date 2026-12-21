@@ -578,7 +578,8 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _selectFacePreset(String preset) async {
-    final card = _selectedCard;
+    final card = _activeFaceTarget;
+    if (card == null) return;
     final feedback = GalleryFeedbackHost.messengerOf(context);
     c.update(() {
       card.face = preset;
@@ -599,7 +600,10 @@ extension _GalleryOverlays on _GalleryViewState {
 
   Widget _faceSheet() {
     final session = c.faceCrop;
-    final card = _selectedCard;
+    final card = _faceTarget;
+    if (card == null || (session != null && session.cardId != card.id)) {
+      return _text('未找到这张卡片');
+    }
     final preview = session == null
         ? card
         : GalleryCard.preview(
@@ -640,8 +644,8 @@ extension _GalleryOverlays on _GalleryViewState {
                               borderRadius: BorderRadius.circular(12),
                               side: BorderSide(
                                 color:
-                                    _selectedCard.face == pair.$1 &&
-                                        _selectedCard.image == null &&
+                                    card.face == pair.$1 &&
+                                        card.image == null &&
                                         session == null
                                     ? t.onTone
                                     : Colors.transparent,

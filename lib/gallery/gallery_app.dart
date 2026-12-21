@@ -697,7 +697,8 @@ class _GalleryViewState extends State<_GalleryView>
 
   Future<void> _pickFaceImage() async {
     if (_pickingFaceImage) return;
-    final card = _selectedCard;
+    final card = _activeFaceTarget;
+    if (card == null) return;
     final generation = c.generation;
     final replacement = c.faceCrop;
     final replacingInEditor = replacement?.editing == true;
@@ -714,7 +715,7 @@ class _GalleryViewState extends State<_GalleryView>
         mounted &&
         !leftEditor &&
         c.generation == generation &&
-        c.navigationStack.last.id == _entry.id;
+        _activeFaceTarget?.id == card.id;
     if (replacingInEditor) c.addListener(observeEditor);
     setState(() {
       _pickingFaceImage = true;
