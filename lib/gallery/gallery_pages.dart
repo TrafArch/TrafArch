@@ -292,6 +292,7 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
+    final hasResult = live?.hasTripResult ?? c.hasRead;
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
     return LayoutBuilder(
@@ -330,7 +331,7 @@ extension _GalleryPages on _GalleryViewState {
         return CustomScrollView(
           key: PageStorageKey('gallery-${c.generation}-trips-${_entry.qrView}'),
           slivers: [
-            if (c.hasRead)
+            if (hasResult)
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverPersistentHeader(
@@ -363,7 +364,8 @@ extension _GalleryPages on _GalleryViewState {
                     ],
                   ),
                   if (live != null &&
-                      live.currentCard.applications.contains('suica')) ...[
+                      hasResult &&
+                      c.current.applications.contains('suica')) ...[
                     _gap(12),
                     _text(
                       'Suica 履历仅含日期时不会补造进出站时刻。',
@@ -384,12 +386,16 @@ extension _GalleryPages on _GalleryViewState {
                     )
                   else if (trips.isEmpty)
                     _empty(
-                      live != null && !live.hasFreshCurrent
+                      !hasResult
                           ? '暂无本次读取结果'
                           : c.trips.isEmpty
                           ? '暂无行程记录'
                           : '当前筛选下没有记录',
-                      c.trips.isEmpty ? '卡内记录可能不完整' : '试试其他来源或交通方式',
+                      !hasResult
+                          ? '请在首页重新读取卡片'
+                          : c.trips.isEmpty
+                          ? '卡内记录可能不完整'
+                          : '试试其他来源或交通方式',
                       icon: Icons.route_outlined,
                     ),
                 ],

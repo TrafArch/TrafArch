@@ -143,7 +143,10 @@ class _GalleryLiveRead extends ChangeNotifier
 
   GalleryCard get currentCard => _current?.card ?? _placeholderCard;
   List<GalleryCard> get savedCards => [for (final item in _archive) item.card];
-  List<GalleryRecord> get trips => _current?.records ?? const [];
+  // The Home summary may outlive the current read. Filters and shortcuts
+  // must use the ledger actually published to the Trips page.
+  bool get hasTripResult => _syncedFresh && navigation.hasRead;
+  List<GalleryRecord> get trips => hasTripResult ? navigation.trips : const [];
   ArchiveHistoryResult? get currentHistory => _current?.history;
   String? get archiveIssue => _detailIssue ?? _archiveIssue;
   _LiveArchiveCard? _savedArchive(String id) => _detail[id] ?? _archiveById[id];

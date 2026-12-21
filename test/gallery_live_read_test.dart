@@ -6020,6 +6020,24 @@ void main() {
       expect(fixture.app.pendingCardSave, isNull);
       await _navigate(tester, 'trips');
       expect(find.text('暂无本次读取结果'), findsOneWidget);
+      expect(find.byKey(const ValueKey('trips-summary')), findsNothing);
+      expect(find.text('1,000'), findsNothing);
+      expect(find.textContaining('Suica 履历仅含日期'), findsNothing);
+      for (final label in ['全部来源', '全部方式']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        final options = find.byWidgetPredicate(
+          (w) =>
+              w.key is ValueKey<String> &&
+              (w.key! as ValueKey<String>).value.startsWith('menu-option-'),
+        );
+        expect(options, findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('menu-option-$label')));
+        await tester.pumpAndSettle();
+      }
+      await _navigate(tester, 'home');
+      expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+      expect(find.text('1,000'), findsOneWidget);
       await _unmount(tester);
     },
   );
