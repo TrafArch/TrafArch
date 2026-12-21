@@ -1,8 +1,9 @@
 package com.kajolno.TrafArch.memory
 
 import android.util.AtomicFile
-import java.io.File
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 
 /** Separate from every SQLite file and manifest. noBackupFilesDir is supplied by Application. */
 internal class RecoveryFile(directory: File) {
@@ -38,7 +39,18 @@ internal class RecoveryFile(directory: File) {
         }
     }
 
-    fun clear() = file.delete()
+    fun clear() = clearRecoveryFiles(file.baseFile, file::delete)
 
     companion object { const val MAX_BYTES = 8 * 1024 * 1024 }
 }
+
+internal fun clearRecoveryFiles(base: File, delete: () -> Unit) {
+    delete()
+    // AtomicFile.delete() discards the result of each underlying deletion.
+    if (base.exists() || hasRecoverySidecar(base)) {
+        throw IOException("Recovery file cleanup incomplete")
+    }
+}
+
+private fun hasRecoverySidecar(base: File): Boolean =
+    File(base.path + ".bak").exists() || File(base.path + ".new").exists()
