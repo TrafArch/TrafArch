@@ -43,7 +43,7 @@ internal object PickedImageCache {
         }
     }
 
-    private fun discard(file: File) {
+    fun discard(file: File) {
         try {
             file.delete()
         } catch (_: SecurityException) {
@@ -75,6 +75,7 @@ internal object PickedImageCache {
         }
         var completed = false
         try {
+            checkActive()
             file.outputStream().use { output ->
                 val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                 var remaining = limit ?: Long.MAX_VALUE

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
@@ -19,6 +20,8 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     private val requests = ImagePickRequests<OnceResult>(SystemClock::elapsedRealtime) {
         it.error("PICK_TIMEOUT", "相册选择超时，请重试", null)
     }
+    private val main = Handler(activity.mainLooper)
+    private val expireCopy = Runnable { requests.expireCopy() }
     private var disposed = false
 
     init {
@@ -72,6 +75,8 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
         }
         try {
             requests.copy(request) { copySelectedImage(uri, request) }
+            main.removeCallbacks(expireCopy)
+            main.postDelayed(expireCopy, requests.remainingMillis(request))
         } catch (_: RejectedExecutionException) {
             requests.finish(request)
             request.reply.error("IMAGE_READ_BUSY", "图片读取繁忙，请稍后重试", null)
@@ -82,13 +87,16 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
         try {
             val file = cachePickedImage(uri, request)
             activity.runOnUiThread {
-                PickedImageCache.deliver(file, current = requests.finish(request)) { path ->
+                val current = requests.finish(request)
+                if (current) main.removeCallbacks(expireCopy)
+                PickedImageCache.deliver(file, current = current) { path ->
                     request.reply.success(path)
                 }
             }
         } catch (error: Exception) {
             activity.runOnUiThread {
                 if (!requests.finish(request)) return@runOnUiThread
+                main.removeCallbacks(expireCopy)
                 Log.w("QRImage", "Failed to cache picked image: ${error.javaClass.simpleName}")
                 if (error is PickedImageCache.TooLarge) {
                     request.reply.error("IMAGE_TOO_LARGE", "所选图片超过大小限制", null)
@@ -102,6 +110,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     fun dispose() {
         if (disposed) return
         disposed = true
+        main.removeCallbacks(expireCopy)
         channel.setMethodCallHandler(null)
         requests.dispose()?.error("PICK_CANCELLED", "页面已关闭，相册选择已取消", null)
     }
@@ -111,7 +120,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
     /** 每次选择独占一份私有副本，交付成功后由对应的 Dart 调用方释放。 */
     private fun cachePickedImage(uri: Uri, request: ImagePickRequests.Request<OnceResult>): File {
         val dir = File(activity.cacheDir, "qr_picked")
-        val file = PickedImageCache.reserve(dir)
+        val file = request.reserve(dir)
         return PickedImageCache.createCopy(file) {
             activity.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
                 descriptor.createInputStream().use { input ->

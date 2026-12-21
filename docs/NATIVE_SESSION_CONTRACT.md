@@ -368,8 +368,11 @@ Exports whose file name ends in `.json` use the `application/json` MIME type;
 other text exports retain `text/plain`. The method name and argument keys are unchanged.
 After the Dart picker times out, a late success is used only to release that
 request's private cached copy. A late failure cannot alter a later selection.
-After five minutes, a retry can retire a copy whose picker result has already
-arrived. The worker checks cancellation between blocks. A second worker lets
+Once the picker result arrives, an unfinished copy is retired at the original
+five-minute deadline, on a retry after that deadline, or on handler disposal.
+The worker registers its own path before opening the provider. Cancellation
+also removes that undelivered path off the UI thread without waiting for the
+provider to close. The worker checks cancellation between blocks. A second worker lets
 one retry proceed if a provider is still blocked. Further work fails promptly
 if both are blocked. A system chooser still awaiting its result keeps code
 1002 until that result arrives, and an expired result starts no copy.

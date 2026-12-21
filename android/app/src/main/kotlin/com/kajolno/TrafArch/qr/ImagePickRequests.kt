@@ -1,5 +1,8 @@
 package com.kajolno.TrafArch.qr
 
+import java.io.File
+import java.io.InterruptedIOException
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Future
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -13,6 +16,29 @@ internal class ImagePickRequests<T : Any>(
     class Request<T>(val reply: T, val limit: Long?, val started: Long) {
         var task: Future<*>? = null
         @Volatile var cancelled = false
+            private set
+        @Volatile private var reserved: File? = null
+
+        fun reserve(dir: File): File {
+            val path = PickedImageCache.reserve(dir)
+            reserved = path
+            // Cancellation may have already run before the worker got here.
+            if (cancelled) {
+                PickedImageCache.discard(path)
+                throw InterruptedIOException("图片复制已取消")
+            }
+            return path
+        }
+
+        fun cancel() {
+            cancelled = true
+            task?.cancel(true)
+            // Neither the UI nor a pool blocked inside provider code should
+            // perform this cleanup. Each request owns a unique private path.
+            reserved?.let { file ->
+                CompletableFuture.runAsync { PickedImageCache.discard(file) }
+            }
+        }
     }
 
     private var pending: Request<T>? = null
@@ -24,8 +50,15 @@ internal class ImagePickRequests<T : Any>(
     )
 
     // Match the Dart picker deadline, using a monotonic clock throughout.
-    private fun expired(request: Request<T>) =
-        now() - request.started >= TimeUnit.MINUTES.toMillis(5)
+    fun remainingMillis(request: Request<T>) =
+        (TimeUnit.MINUTES.toMillis(5) - (now() - request.started)).coerceAtLeast(0)
+
+    private fun expired(request: Request<T>) = remainingMillis(request) == 0L
+
+    fun expireCopy() {
+        val current = pending ?: return
+        if (current.task != null && expired(current)) cancel()?.let(onTimeout)
+    }
 
     fun begin(reply: T, limit: Long?): Request<T>? {
         pending?.let { previous ->
@@ -61,8 +94,7 @@ internal class ImagePickRequests<T : Any>(
     private fun cancel(): T? {
         val current = pending ?: return null
         pending = null
-        current.cancelled = true
-        current.task?.cancel(true)
+        current.cancel()
         return current.reply
     }
 
