@@ -474,14 +474,16 @@ class CommonUnitTu {
     if (blob != null) {
       final split = _splitCycleRecords(blob.raw);
       if (split == null) {
-        // Retry the original physical slots as before. A failed retry must
-        // not erase a complete record ahead of a truncated suffix.
+        // Retry the original physical slots as before. Preserve independently
+        // valid records after a bad first slot or before a truncated suffix.
         unconfirmed.addAll(
           _splitCycleRecords(blob.raw, keepPrefix: true) ?? const [],
         );
         if (unconfirmed.isNotEmpty) {
           out.addAll(unconfirmed);
-          out.add(blob);
+          if (unconfirmed.length * _cycleRecordSize < blob.raw.length) {
+            out.add(blob);
+          }
         }
       } else {
         out.addAll(split);
@@ -644,7 +646,9 @@ class CommonUnitTu {
       final data = blob.sublist(offset, offset + _cycleRecordSize);
       if (_isBlankRecord(data)) continue;
       final trip = _processParser.parseCycleTrip(data);
-      if (depth == 0 && out.isEmpty && trip == null) return null;
+      if (depth == 0 && !keepPrefix && out.isEmpty && trip == null) {
+        return null;
+      }
       out.add(
         TUnionProcessRecord(
           sfi: _processCycleFileSfi,
@@ -655,6 +659,9 @@ class CommonUnitTu {
           trip: trip,
         ),
       );
+    }
+    if (depth == 0 && keepPrefix && out.every((r) => r.trip == null)) {
+      return null;
     }
     return out;
   }

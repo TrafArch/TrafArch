@@ -394,13 +394,23 @@ void main() {
     }
   });
 
-  Future<ParsedCard> probeCycleFile(String hex) async {
+  Future<ParsedCard> probeCycleFile(
+    String hex, {
+    List<String> slots = const [],
+  }) async {
     final link = _ChipLink();
     var files = 0;
     final result = (await LocalCardReader((command) async {
       if (link.selected == 'tu' && _hex(command) == '00B201F500') {
         files++;
         return _ChipLink._ok(hex);
+      }
+      if (link.selected == 'tu') {
+        for (final (i, slot) in slots.indexed) {
+          if (_hex(command) == '00B2${_hex([i + 1])}F400') {
+            return _ChipLink._ok(slot);
+          }
+        }
       }
       return link.call(command);
     }).read())!;
@@ -431,6 +441,30 @@ void main() {
       expect(trips.map((r) => r.trip!.amountFen), [500, 500]);
     });
   }
+
+  test('TU 0x1E 定长文件首槽坏时间保留后续扣款，逐槽回退不重复', () async {
+    final bad = cycleRecord('99');
+    final good = cycleRecord('41');
+    for (final retry in [false, true]) {
+      final card = await probeCycleFile(
+        '$bad$good',
+        slots: retry ? [bad, good] : [],
+      );
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final trip = records.singleWhere((r) => r.trip != null);
+      expect(records, hasLength(2));
+      expect(trip.trip!.time.second, 41);
+      expect(trip.trip!.amountFen, 500);
+      expect(trip.recordNumberIsReliable, retry);
+      expect(trip.recordNumber, 2);
+      expect(_hex(records.first.raw), bad);
+      expect(records.first.trip, isNull);
+    }
+    final card = await probeCycleFile('$bad$bad');
+    final record = card.transitProcessRecords.singleWhere((r) => r.sfi == 0x1E);
+    expect(record.recordNumber, 0);
+    expect(_hex(record.raw), '$bad$bad');
+  });
 
   test('TU 0x1E 合装模板截断时保留每条完整扣款和整个响应', () async {
     final records = [for (var i = 40; i < 46; i++) cycleRecord('$i')];
