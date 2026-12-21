@@ -122,6 +122,30 @@ String? _civil(Object? value) {
   return parsed != null && _clock(parsed) == time ? time : null;
 }
 
+const _transactionFields = {
+  'source',
+  'tu_reader_originals',
+  'time',
+  'time_basis',
+  'record_type',
+  'currency',
+  'amount_raw',
+  'amount_unit',
+  'amount',
+  'terminal',
+  'seq',
+  'tu_reader_status',
+  'tu_reader_protocol',
+  'tu_reader_recharge',
+  'tu_reader_terminal_hex',
+  'tu_reader_wallet_transaction',
+  'tu_reader_amount_fen',
+  'tu_reader_app_type',
+  'tu_reader_city_code',
+  'tu_reader_location_code',
+  ..._locationFields,
+};
+
 TuReaderFields _describe(TuReaderFields row) {
   final decoded = _forSources(row);
   final amount = decoded['tu_reader_amount_fen'];
@@ -139,6 +163,10 @@ TuReaderFields _describe(TuReaderFields row) {
           ? '乘车'
           : _money(amount),
     },
+    // Preserve extensions on this occurrence, even when two rows have
+    // identical source bytes. Known, now absent fields must not linger.
+    for (final entry in row.entries)
+      if (!_transactionFields.contains(entry.key)) entry.key: entry.value,
   };
 }
 

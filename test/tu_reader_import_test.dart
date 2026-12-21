@@ -367,6 +367,46 @@ void main() {
     );
   });
 
+  for (final rematch in [true, false]) {
+    final action = rematch ? '重新匹配' : '补导原文件';
+    test('行旅录$action保留逐笔扩展，恢复旧备份不重复记账', () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      final original = preview.tuReaderPlan!.documents.single;
+      final first = original.importedRecords.first;
+      final backup = original.copyWith(
+        importedRecords: [
+          {...first, 'unknown': 'future', 'note': '去程'},
+          ...original.importedRecords.skip(1),
+        ],
+      );
+      await repository.importDocuments([backup]);
+      knowledge = await KnowledgeBase.load(StationFixtureBundle());
+      if (rematch) {
+        await transfer.confirmImport(
+          await transfer.previewTuReaderRematch(backup.card.id),
+        );
+      } else {
+        await transfer.pickImport();
+        await transfer.confirmImport(
+          await transfer.previewTuReader(excluded: {'unselected'}),
+        );
+      }
+      final after = (await repository.exportDocuments()).single;
+      final row = after.importedRecords.first;
+      expect(row['station'], '测试站');
+      expect(row['tu_reader_originals'], first['tu_reader_originals']);
+      expect(row['unknown'], 'future');
+      expect(row['note'], '去程');
+      expect((await repository.importDocuments([backup])).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments()).single.importedRecords,
+        after.importedRecords,
+      );
+    });
+  }
+
   test(
     'full backups across a location rematch count each payment once',
     () async {

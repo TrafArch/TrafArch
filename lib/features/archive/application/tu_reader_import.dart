@@ -185,6 +185,7 @@ class TuReaderImport {
               jsonEncode(source): source,
           };
           final matched = matchTuReaderLocation({
+            ...?old,
             'tu_reader_originals': jsonEncode(originals.values.toList()),
           }, knowledge);
           final next =
