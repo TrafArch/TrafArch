@@ -16,14 +16,21 @@
 /scripts/
 migrate_working_dir/
 
-# Online-only reference packages, visual resources and retired data exports
-/assets/data/*.sqlite*
-/assets/data/reference_manifest.json
-/assets/Line_Icon/
-/assets/metro/
-/third_party/railmapgen_palette/tu_colors.json
-/dev/gallery/metro_logo_seed.json
-/test/fixtures/developer_tu_city_rows.json
+# App assets are limited to the published UI, provider registry and Suica.
+# Station, bus and visual packages are distributed separately.
+/assets/*/
+!/assets/contributors/
+!/assets/data/
+!/assets/gallery/
+!/assets/icon/
+!/assets/suica/
+/assets/data/*
+!/assets/data/card_provider_registry.json
+/third_party/railmapgen_palette/*
+!/third_party/railmapgen_palette/README.md
+!/third_party/railmapgen_palette/GPL-3.0.txt
+/dev/gallery/*_seed.json
+/test/fixtures/*_city_rows.json
 /test/fixtures/reference/
 /docs/transit-data/
 

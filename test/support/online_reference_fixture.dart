@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 
 import 'published_reference_fixture.dart';
 
@@ -27,44 +28,26 @@ Uint8List sqliteFixture(void Function(Database) populate) {
   }
 }
 
-class StationFixtureBundle extends CachingAssetBundle {
-  StationFixtureBundle({Uint8List? tu, Uint8List? cu}) {
-    final packages = <String, Object>{};
-    void add(String protocol, Uint8List bytes, Map<String, int> tables) {
-      final file = '$protocol-test.sqlite';
-      files['assets/data/$file'] = bytes;
-      packages[protocol] = {
-        'file': file,
-        'sha256': sha256.convert(bytes).toString(),
-        'bytes': bytes.length,
-        'content_version': 'fixture-v1',
-        'tables': tables,
-      };
-    }
+class StationFixtureBundle extends StationPackageBundle {
+  StationFixtureBundle({Uint8List? tu, Uint8List? cu})
+    : super(rootBundle, {
+        'TU': publishTuFixture(tu, {}),
+        'CU': _cuPackage(cu ?? cuFixture()),
+      });
 
-    final published = publishTuFixture(tu, {});
-    final manifest = jsonDecode(utf8.decode(published[manifestPath]!)) as Map;
-    add(
-      'TU',
-      published['assets/data/TrafArch_Database_TU.sqlite']!,
-      Map<String, int>.from(manifest['packages']['TU']['tables'] as Map),
-    );
-    add('CU', cu ?? cuFixture(), const {});
-    files[manifestPath] = Uint8List.fromList(
-      utf8.encode(jsonEncode({'format_version': 1, 'packages': packages})),
-    );
-  }
+  static StationPackageData _cuPackage(Uint8List bytes) => (
+    bytes: bytes,
+    spec: {
+      'file': 'CU-test.sqlite',
+      'sha256': sha256.convert(bytes).toString(),
+      'bytes': bytes.length,
+      'content_version': 'fixture-v1',
+      'tables': <String, int>{},
+    },
+  );
 
-  static const manifestPath = 'assets/data/reference_manifest.json';
-  final files = <String, Uint8List>{};
-  Uint8List get tu => files['assets/data/TU-test.sqlite']!;
-  Uint8List get cu => files['assets/data/CU-test.sqlite']!;
-
-  @override
-  Future<ByteData> load(String key) async {
-    final data = files[key];
-    return data == null ? rootBundle.load(key) : ByteData.sublistView(data);
-  }
+  Uint8List get tu => packages['TU']!.bytes;
+  Uint8List get cu => packages['CU']!.bytes;
 }
 
 enum CuView { codes, labels }

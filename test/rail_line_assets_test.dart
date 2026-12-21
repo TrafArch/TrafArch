@@ -11,26 +11,24 @@ void main() {
     () async {
       final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
       final assets = manifest.listAssets();
-      expect(assets, isNot(contains('assets/data/reference_manifest.json')));
-      expect(
-        assets,
-        isNot(contains('assets/data/TrafArch_Database_TU.sqlite')),
-      );
-      expect(
-        assets,
-        isNot(contains('assets/data/TrafArch_Database_CU.sqlite')),
-      );
-      expect(assets, isNot(contains('assets/data/TrafArch_Bus_TU.sqlite')));
-      expect(assets, isNot(contains('dev/gallery/metro_logo_seed.json')));
-      expect(
-        assets.where(
-          (path) =>
-              path.startsWith('assets/Line_Icon/') ||
-              path.startsWith('assets/metro/') ||
-              path == 'third_party/railmapgen_palette/tu_colors.json',
-        ),
-        isEmpty,
-      );
+      // New asset names must not silently reintroduce a station database,
+      // palette or city-specific image set under a different directory.
+      final unexpected = assets.where((path) {
+        if (path.startsWith('packages/')) return false;
+        if (path == 'assets/data/card_provider_registry.json' ||
+            path == 'third_party/railmapgen_palette/README.md' ||
+            path == 'third_party/railmapgen_palette/GPL-3.0.txt') {
+          return false;
+        }
+        return !const [
+          'assets/suica/',
+          'assets/icon/',
+          'assets/contributors/',
+          'assets/gallery/',
+          'third_party/amusement_ic/',
+        ].any(path.startsWith);
+      });
+      expect(unexpected, isEmpty);
       expect(assets, contains('assets/icon/app_icon.png'));
       expect(assets, contains('assets/suica/manifest.json'));
       expect(assets, contains('third_party/railmapgen_palette/GPL-3.0.txt'));

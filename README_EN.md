@@ -4,6 +4,7 @@
 
 [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=2563EB)](https://github.com/TrafArch/TrafArch/commits/main)
 [![Tech Stack Flutter](https://img.shields.io/badge/Tech%20Stack-Flutter-027DFD?style=for-the-badge&labelColor=1E293B&logo=flutter&logoColor=white)](https://flutter.dev)
+[![Source code license MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE)
 [![Download for Android](https://img.shields.io/badge/Download-Android-15803D?style=for-the-badge&labelColor=1E293B&logo=android&logoColor=white)](https://cnb.cool/TrafArch/TrafArch/-/releases/latest)
 [![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-181717?style=for-the-badge&labelColor=57606A&logo=github&logoColor=white)](https://github.com/TrafArch/TrafArch/releases)
 [![Supported Cards](https://img.shields.io/badge/Supported-Cards-3D5A80?style=for-the-badge&labelColor=1E293B)](SUPPORTEDCARDS.md)
@@ -102,6 +103,12 @@ python -X utf8 -m unittest discover -s .cnb
 - [Transit data updates](docs/CITY_DATABASE_UPDATE.md) · [Line icons and sources](docs/LINE_ASSETS.md) · [CNB releases and transit maintenance](docs/CNB.md) · [Project collaboration guidelines](AGENTS.md)
 
 Most design and maintenance documentation is currently written in Chinese.
+
+## License
+
+Unless otherwise noted, TrafArch's own source code, tests, and build scripts are licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). To find the source for a specific APK, select its version on the [CNB releases page](https://cnb.cool/TrafArch/TrafArch/-/releases) and follow the commit link labeled “源码提交”.
+
+This license grant excludes project documentation, transit databases, logos, avatars, and other media assets. For third-party code and data, see the [credits](#credits) and the notices that accompany each item.
 
 ## Contributors
 

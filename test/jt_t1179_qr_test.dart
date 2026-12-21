@@ -7,9 +7,10 @@ import 'dart:convert';
 
 import 'dart:io';
 
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+
 import 'support/published_reference_fixture.dart';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
@@ -575,7 +576,9 @@ AppDependencies _newApp({NfcChannel? channel, MemoryPlatform? memory}) {
     channel: channel ?? _NoopNfcChannel(),
     memoryPlatform: memory,
     logger: AppLogger(store: MemoryLogStore()),
-    bundle: _FakeBundle(_assets),
+    bundle: StationPackageBundle(rootBundle, {
+      'TU': publishTuFixture(null, _assets),
+    }),
     settingsStore: MemorySettingsStore(),
   );
   addTearDown(app.dispose);
@@ -587,7 +590,7 @@ String _hexOf(List<int> bytes) =>
 
 /// 最小知识库资产：卡前缀库条目（issuer 01283910 → 福路通·榕城通 / 福州市）。
 final Map<String, String> _assets = {
-  'assets/data/tunion_issuer_fingerprints.json': jsonEncode({
+  'tunion_issuer_fingerprints': jsonEncode({
     'entries': [
       {
         'issuerId': '1122334455667788',
@@ -598,8 +601,8 @@ final Map<String, String> _assets = {
       },
     ],
   }),
-  'assets/data/tunion_terminal_rules.json': jsonEncode({'rules': []}),
-  'assets/data/tunion_card_prefixes.json': jsonEncode({
+  'tunion_terminal_rules': jsonEncode({'rules': []}),
+  'tunion_card_prefixes': jsonEncode({
     'entries': [
       {
         'prefix': '31050600',
@@ -610,22 +613,6 @@ final Map<String, String> _assets = {
     ],
   }),
 };
-
-/// 假资产包：按 Key 返回预置 JSON 字符串。
-class _FakeBundle extends CachingAssetBundle {
-  final Map<String, String> _texts;
-  _FakeBundle(this._texts);
-  late final _published = publishTuFixture(null, _texts);
-
-  @override
-  Future<ByteData> load(String key) async {
-    final published = _published[key];
-    if (published != null) return ByteData.sublistView(published);
-    final text = _texts[key];
-    if (text == null) throw FlutterError('资产不存在：$key');
-    return ByteData.view(Uint8List.fromList(utf8.encode(text)).buffer);
-  }
-}
 
 /// 空操作 NFC 通道：仅承载 AppDependencies 构造，测试中不触发扫描。
 class _NoopNfcChannel implements NfcChannel {

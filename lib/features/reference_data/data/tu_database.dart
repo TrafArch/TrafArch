@@ -15,7 +15,7 @@ class TuDatabase {
   static Future<TuDatabase> open({AssetBundle? bundle}) async {
     ReferenceUserStore? users;
     String? error;
-    // Extract legacy edits before installing a new asset. Failed migration
+    // Extract legacy edits before opening a downloaded package. Failed migration
     // leaves its source untouched and stays visible to the application.
     try {
       users = await ReferenceUserStore.open();

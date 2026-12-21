@@ -14,6 +14,16 @@ import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 import 'support/online_reference_fixture.dart';
 import 'support/tu_scenario.dart';
 
+class _ObservedAssets extends CachingAssetBundle {
+  final keys = <String>{};
+
+  @override
+  Future<ByteData> load(String key) {
+    keys.add(key);
+    return rootBundle.load(key);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const paths = MethodChannel('plugins.flutter.io/path_provider');
@@ -56,17 +66,9 @@ void main() {
     sqliteBytes: bytes,
   );
 
-  test('a fresh production-style bundle activates and restores each station stream without embedded assets', () async {
-    final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
-    for (final name in [
-      'assets/data/reference_manifest.json',
-      'assets/data/TrafArch_Database_TU.sqlite',
-      'assets/data/TrafArch_Database_CU.sqlite',
-    ]) {
-      expect(assets.listAssets(), isNot(contains(name)));
-      await expectLater(() => rootBundle.load(name), throwsFlutterError);
-    }
-    final first = ReferenceDataController(rootBundle);
+  test('全新安装和更新只从应用资源读取发行方与 Suica，重启可还原两个站点包', () async {
+    final assets = _ObservedAssets();
+    final first = ReferenceDataController(assets);
     try {
       await first.initialize();
       expect(first.error, isNull);
@@ -85,6 +87,14 @@ void main() {
 
       await install(first, 'CU', 3, cu);
       expect(first.knowledge!.packagePaths.keys, ['CU']);
+      expect(
+        assets.keys,
+        unorderedEquals([
+          'assets/data/card_provider_registry.json',
+          'assets/suica/manifest.json',
+          'assets/suica/suica_stationcode.db',
+        ]),
+      );
       expect(await first.cachedStationReference('CU'), (
         revision: 3,
         sha256: digest(cu),
@@ -427,6 +437,23 @@ void main() {
     expect(await restart.activeVisualReference('TU'), (
       revision: 10,
       sha256: digest(tu),
+    ));
+  });
+
+  test('离线恢复按协议和摘要查找旧下载包，不依赖文件名字段', () async {
+    final store = ReferenceUpdates(rootBundle);
+    final staged = await store.stageProtected('TU', digest(tu), tu);
+    final metadata = Map.of(staged.spec)..remove('file');
+    await store.activateProtected('TU', metadata, 10);
+
+    final restart = ReferenceDataController(rootBundle);
+    addTearDown(restart.dispose);
+    await restart.initialize();
+    expect(restart.knowledge!.packageHashes['TU'], digest(tu));
+    expect(await restart.cachedStationReference('TU'), (
+      revision: 10,
+      sha256: digest(tu),
+      available: true,
     ));
   });
 

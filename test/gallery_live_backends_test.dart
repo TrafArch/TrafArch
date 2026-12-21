@@ -231,6 +231,7 @@ void main() {
     await _waitFor(tester, find.text('暂无可用资料'));
     await tester.tap(find.text('数据来源与版本'));
     await tester.pumpAndSettle();
+    expect(_metadataValue('资料来源', '未启用'), findsOneWidget);
     expect(find.text('机构指纹'), findsNothing);
     expect(find.text('终端规则'), findsNothing);
     await tester.tap(find.text('城市一卡通 CU'));
@@ -240,6 +241,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('cu-fixture'), findsOneWidget);
+    expect(_metadataValue('资料来源', 'CU 在线更新'), findsOneWidget);
     expect(_metadataValue('城市码表', '1'), findsOneWidget);
     expect(_metadataValue('卡片目录', '2'), findsOneWidget);
     expect(find.text('机构指纹'), findsNothing);

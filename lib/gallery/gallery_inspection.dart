@@ -330,7 +330,7 @@ extension _GalleryInspection on _GalleryViewState {
       ),
       _gap(6),
       _expand('knowledge:meta', '数据来源与版本', [
-        _kv('源文件', data['source'] as String?),
+        _kv('资料来源', data['source'] as String?),
         _kv('数据库版本', data['version']?.toString()),
         _kv('数据包版本', data['formatVersion']?.toString()),
         _kv('来源 SHA256', data['sha256'] as String?),

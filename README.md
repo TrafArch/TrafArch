@@ -4,6 +4,7 @@
 
 [![Last Commit](https://img.shields.io/github/last-commit/TrafArch/TrafArch?style=for-the-badge&label=Last%20Commit&logo=git&logoColor=white&labelColor=1E293B&color=2563EB)](https://github.com/TrafArch/TrafArch/commits/main)
 [![Tech Stack Flutter](https://img.shields.io/badge/Tech%20Stack-Flutter-027DFD?style=for-the-badge&labelColor=1E293B&logo=flutter&logoColor=white)](https://flutter.dev)
+[![源码许可 MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-3D5A80?style=for-the-badge&labelColor=1E293B)](LICENSE)
 [![从CNB下载](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Android%20%E7%89%88-15803D?style=for-the-badge&labelColor=1E293B&logo=android&logoColor=white)](https://cnb.cool/TrafArch/TrafArch/-/releases/latest)
 [![GitHub Releases](https://img.shields.io/badge/GitHub-Releases-181717?style=for-the-badge&labelColor=57606A&logo=github&logoColor=white)](https://github.com/TrafArch/TrafArch/releases)
 [![卡片支持范围](https://img.shields.io/badge/%E5%8D%A1%E7%89%87%E6%94%AF%E6%8C%81%E8%8C%83%E5%9B%B4-3D5A80?style=for-the-badge)](SUPPORTEDCARDS.md)
@@ -107,6 +108,12 @@ python -X utf8 -m unittest discover -s .cnb
 
 - [架构与模块](docs/ARCHITECTURE.md) · [NFC 会话契约](docs/NATIVE_SESSION_CONTRACT.md) · [2.x 设计](design.md) · [档案迁移](docs/MIGRATION.md)
 - [城市资料更新](docs/CITY_DATABASE_UPDATE.md) · [线路图标与来源](docs/LINE_ASSETS.md) · [CNB 发布与 transit 维护](docs/CNB.md) · [项目协作约束](AGENTS.md)
+
+## 许可证
+
+除另有说明外，TrafArch 的自有源代码、测试和构建脚本采用 [Mozilla Public License 2.0（MPL-2.0）](LICENSE)。在 [CNB 发布页](https://cnb.cool/TrafArch/TrafArch/-/releases)选择版本，点击「源码提交」即可查看对应安装包的源码。
+
+本授权不涵盖项目文档、交通数据库、品牌标志、头像等资料和素材。第三方代码与资料的许可和来源见[致谢](#致谢)及各自的声明。
 
 ## 贡献者
 

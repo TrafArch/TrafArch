@@ -401,11 +401,11 @@ void main() {
       c.navigate(GalleryPage.settings);
       c.navigate(GalleryPage.knowledge);
       await mount(tester);
-      expect(find.text('源文件'), findsNothing);
+      expect(find.text('资料来源'), findsNothing);
       await tester.tap(find.text('数据来源与版本'));
       await tester.pump();
       final clipped = find
-          .ancestor(of: find.text('源文件'), matching: find.byType(ClipRect))
+          .ancestor(of: find.text('资料来源'), matching: find.byType(ClipRect))
           .first;
       await tester.pump(const Duration(milliseconds: 45));
       final growing = tester.getSize(clipped).height;
@@ -416,9 +416,9 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 45));
       expect(tester.getSize(clipped).height, inExclusiveRange(0, full));
-      expect(find.text('源文件').hitTestable(), findsNothing);
+      expect(find.text('资料来源').hitTestable(), findsNothing);
       await tester.pumpAndSettle();
-      expect(find.text('源文件'), findsNothing);
+      expect(find.text('资料来源'), findsNothing);
     },
   );
 

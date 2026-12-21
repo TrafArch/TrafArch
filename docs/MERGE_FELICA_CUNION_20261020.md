@@ -49,8 +49,8 @@ TU / CU 数据库在两份来源中完全一致，合并不改写其内容；CU 
 
 | 文件 | SHA-256 |
 |---|---|
-| `assets/data/TrafArch_Database_CU.sqlite` | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
-| `assets/data/TrafArch_Database_TU.sqlite` | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
+| CU 站点库 | `66579e2c1aa4a96105ed92679d22d3517f3583eafa1dfac1f646309291ef468d` |
+| TU 站点库 | `e2251edfa140dc05e8268f99408101d07c1658bbe38e8d54805fa56c93a1cbe9` |
 
 ## 验证范围
 

@@ -43,6 +43,6 @@
 
 | 文件 | 修改前及修改后 SHA256 |
 | --- | --- |
-| `assets/data/TrafArch_Database_TU.sqlite` | `517c59f3596c06a6ccff40752e7cf39db1bc2b2a76bd74d13d2381ab7ada6c53` |
-| `assets/data/TrafArch_Database_CU.sqlite` | `77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3` |
-| `assets/data/reference_manifest.json` | `37cfdbdcdc7d619237f2decc2094367e41e68d853463c6336d3f8cdcc04f23c0` |
+| TU 站点库 | `517c59f3596c06a6ccff40752e7cf39db1bc2b2a76bd74d13d2381ab7ada6c53` |
+| CU 站点库 | `77ba3ad4310782f7625f7b1b1f87a7bc99fee2420cf9060477b614f1580c6ed3` |
+| 交通资料清单 | `37cfdbdcdc7d619237f2decc2094367e41e68d853463c6336d3f8cdcc04f23c0` |

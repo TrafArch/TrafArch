@@ -92,6 +92,7 @@ def prepare(commit):
         f"- Android 包名 `com.kajolno.TrafArch`，版本 `{version}`，versionCode `{code}`\n"
         f"- 共用校验清单 `{sums.name}`，请按下载的文件名核对 SHA256。\n"
         f"- 源码提交 [`{commit}`]({REPOSITORY}/-/commit/{commit})"
+        f" · [源码许可 MPL-2.0]({REPOSITORY}/-/blob/{commit}/LICENSE)"
         f" · [更新记录]({REPOSITORY}/-/blob/{commit}/CHANGELOG.md)\n\n"
         f"### SHA256\n\n```text\n{checksums}```\n",
         encoding="utf-8",

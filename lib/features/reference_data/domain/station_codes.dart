@@ -840,7 +840,7 @@ class StationCodeTable {
         (entry) => isTuBusKeyEntry(entry, key, sourceField),
       ),
     );
-    // Preserve bundled precedence: full keys prefer the TU database, while
+    // Full keys prefer the TU database, while
     // the source-specific longest prefix path prefers in-memory entries.
     if (sourceField != null && !local.isUnmatched) return local;
     final liveMatch = diskMatch();
