@@ -21,7 +21,7 @@ extension UpdatePresentation on UpdateController {
     UpdateStage.fallback => '备用安装',
     UpdateStage.permission => '需要安装权限',
     UpdateStage.preparing => '正在准备安装',
-    UpdateStage.waiting => '等待系统安装',
+    UpdateStage.waiting => submissionUncertain ? '待核对安装状态' : '等待系统安装',
     UpdateStage.confirm => '请确认安装',
     UpdateStage.lost => '系统安装需要处理',
     UpdateStage.failed => '更新未完成',
@@ -302,6 +302,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
       case UpdateStage.permission:
         return const [Text('备用安装需要允许 TrafArch 安装应用。授权后返回这里，点击「继续安装」。')];
       case UpdateStage.waiting:
+        if (c.submissionUncertain) {
+          return const [Text('尚未确认系统是否收到安装请求。请查看状态，避免重复提交。')];
+        }
         return const [Text('已交给 Android 处理。请按系统提示完成安装，或稍后回来查看状态。')];
       case UpdateStage.confirm:
         return const [Text('安装包已交给 Android。点击「继续安装」打开系统确认窗口。')];

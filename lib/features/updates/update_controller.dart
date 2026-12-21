@@ -66,6 +66,7 @@ class UpdateController extends OwnedNotifier {
   bool _installing = false;
   bool _launchOnReceipt = false;
   bool _refreshAgain = false;
+  String? _pendingSubmitFailure;
   int? _sessionId;
   ApkDownload? _transfer;
   Future<UpdateCheck>? _checking;
@@ -77,6 +78,7 @@ class UpdateController extends OwnedNotifier {
   bool get checking => _checking != null;
   bool get foreground => _foreground;
   bool get working => _installing || _cancelled;
+  bool get submissionUncertain => _pendingSubmitFailure != null;
   bool get transferring =>
       stage == UpdateStage.downloading || stage == UpdateStage.verifying;
   bool get _hasVerifiedPackage =>
@@ -444,6 +446,7 @@ class UpdateController extends OwnedNotifier {
     bool interrupted() =>
         !_foreground || !_visible || disposed || visibility != _interruptions;
     int? prepared;
+    var submitting = false;
     _set(UpdateStage.preparing);
     try {
       await beforeInstall();
@@ -484,6 +487,7 @@ class UpdateController extends OwnedNotifier {
       _launchOnReceipt = true;
       sessionBuild = apk.build;
       _pollStep = 0;
+      submitting = true;
       _sessionId = await platform.submit(prepared);
       prepared = null;
       _set(UpdateStage.waiting);
@@ -504,6 +508,12 @@ class UpdateController extends OwnedNotifier {
       } else if (fallback && code == 'permission') {
         resumedPermission = false;
         _set(UpdateStage.permission);
+      } else if (submitting) {
+        // Binder can lose the reply after Android has sealed the session.
+        // Offer a retry only when status confirms no session remains.
+        _pendingSubmitFailure = _error(error);
+        canAbandon = false;
+        _set(UpdateStage.waiting);
       } else {
         _set(
           fallback ? UpdateStage.fallback : UpdateStage.ready,
@@ -591,8 +601,12 @@ class UpdateController extends OwnedNotifier {
       try {
         final result = await platform.status();
         if (disposed) return;
+        final submitFailure = _pendingSubmitFailure;
+        _pendingSubmitFailure = null;
         if (result.state == 'idle') {
-          if (hasSession) {
+          if (submitFailure != null) {
+            _set(UpdateStage.fallback, submitFailure);
+          } else if (hasSession) {
             _set(
               target == null ? UpdateStage.idle : UpdateStage.ready,
               '未检测到待安装任务，请重新确认',
@@ -642,7 +656,9 @@ class UpdateController extends OwnedNotifier {
             }
         }
       } catch (error) {
-        if (hasSession) _set(stage, '暂时无法查询系统安装状态，请稍后重试');
+        if (!disposed && hasSession) {
+          _set(stage, '暂时无法查询系统安装状态，请稍后重试');
+        }
       }
     } while (_refreshAgain && !disposed);
   }

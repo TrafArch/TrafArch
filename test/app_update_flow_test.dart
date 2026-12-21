@@ -55,6 +55,8 @@ void main() {
   Completer<String>? installer;
   String? installerError;
   String? confirmationError;
+  String? stateAfterSubmitError;
+  bool statusUnavailable = false;
   String? verificationError;
   String? cacheError;
   bool discardFails = false;
@@ -67,6 +69,8 @@ void main() {
     installer = null;
     installerError = null;
     confirmationError = null;
+    stateAfterSubmitError = null;
+    statusUnavailable = false;
     verificationError = null;
     cacheError = null;
     discardFails = false;
@@ -155,6 +159,10 @@ void main() {
           return null;
         case 'submit':
           expect(call.arguments, 40);
+          if (stateAfterSubmitError case final recorded?) {
+            state = recorded;
+            throw PlatformException(code: 'failed');
+          }
           state = 'confirm';
           return 40;
         case 'confirm':
@@ -168,6 +176,7 @@ void main() {
           state = 'idle';
           return null;
         case 'status':
+          if (statusUnavailable) throw PlatformException(code: 'busy');
           return {
             'state': state,
             'build': 2338,
@@ -579,6 +588,64 @@ void main() {
       expect(calls, isNot(contains('submit')));
       expect(calls, isNot(contains('discard')));
       expect(controller.stage, UpdateStage.ready);
+    });
+  }
+
+  test('提交回执和状态查询同时失败时，只允许重新核对，不重发安装请求', () async {
+    cached = true;
+    allowed = true;
+    installerError = 'installer_unavailable';
+    stateAfterSubmitError = 'confirm';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    statusUnavailable = true;
+    await controller.installFallback();
+    expect(controller.taskLabel, '待核对安装状态');
+    expect(controller.message, contains('暂时无法查询'));
+    await controller.installFallback();
+    await controller.install();
+    await controller.discard();
+    expect(calls.where((call) => call == 'submit'), hasLength(1));
+    expect(calls, isNot(contains('discard')));
+    statusUnavailable = false;
+    await controller.refreshInstall();
+    expect(controller.stage, UpdateStage.confirm);
+    expect(controller.submissionUncertain, isFalse);
+    expect(calls, isNot(contains('confirm')));
+  });
+
+  for (final (recorded, expected) in [
+    ('confirm', UpdateStage.confirm),
+    ('waiting', UpdateStage.waiting),
+    ('lost', UpdateStage.lost),
+    ('idle', UpdateStage.fallback),
+  ]) {
+    test('备用安装提交回执丢失后核对系统状态 $recorded，不自动确认', () async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      stateAfterSubmitError = recorded;
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      calls.clear();
+      await controller.installFallback();
+      expect(calls, containsAllInOrder(['submit', 'cancelInstall', 'status']));
+      expect(controller.stage, expected);
+      expect(calls, isNot(contains('confirm')));
+      expect(calls, isNot(contains('discard')));
+      if (recorded == 'idle') {
+        expect(controller.message, isNotEmpty);
+        stateAfterSubmitError = null;
+        await controller.installFallback();
+        expect(calls.where((call) => call == 'submit'), hasLength(2));
+      } else {
+        await controller.installFallback();
+        await controller.refreshInstall();
+        expect(calls.where((call) => call == 'submit'), hasLength(1));
+        expect(calls, isNot(contains('confirm')));
+      }
     });
   }
 
