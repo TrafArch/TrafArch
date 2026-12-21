@@ -344,13 +344,16 @@ Map<(int, String), String> _applicationSerials(TuReaderFields snapshot) {
     final protocol = tuReaderProtocolForAid(aid);
     final body = _fileBody(
       _publicInfo(aid, files[(id, 0x15)]),
-      length: 30,
+      length: aid == tuReaderAppyAid ? 70 : 30,
       allowLonger: protocol == 'CU',
     );
     if (body == null) continue;
     final serial = switch (protocol) {
       'TU' => CommonUnitTu.decodeCardInfo(body, null, null).applicationSerial,
       'CU' => CjT331PublicInfoParser.parse(body).applicationSerialNumberRawHex,
+      _ when aid == tuReaderAppyAid => LingnanTong.decodeAppyInfo(
+        body,
+      ).cardNumber,
       _ => null,
     };
     if (_validIdentifier(serial)) result[(id, aid)] = serial!;

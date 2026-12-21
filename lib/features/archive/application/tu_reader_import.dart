@@ -88,7 +88,7 @@ class TuReaderImport {
           )) {
         blocked[card.id] = '来源标识与已有档案的原文不符，已跳过此卡';
       } else if (tuReaderSerialConflict(card, extensions)) {
-        blocked[card.id] = '应用序列号与已有档案不符，已跳过此卡';
+        blocked[card.id] = '应用序列号或卡号与已有档案不符，已跳过此卡';
       }
     }
     sourceCount = sources.length;

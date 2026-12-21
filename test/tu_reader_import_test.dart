@@ -869,8 +869,16 @@ void main() {
     },
   );
 
-  Future<CardArchiveDocument> seedExtended() async {
-    picker.file = _createFixture(temp.createTempSync(), cardInfo: true);
+  Future<CardArchiveDocument> seedExtended({
+    String publicAid = 'A000000632010105',
+    String? publicHex,
+  }) async {
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicAid: publicAid,
+      publicHex: publicHex,
+    );
     final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;
     final original = documents.singleWhere((d) => d.importedRecords.isEmpty);
     final app = tuReaderMatchedApplications(original.cardExtensions).single;
@@ -888,6 +896,55 @@ void main() {
     await repository.importDocuments([extended]);
     return (await repository.exportDocuments()).single;
   }
+
+  const appyInfo =
+      'FFFFFFFFFFFFFFFF5100009534635882030002FFFFFFFF202406212034123120240621438188010100000000052B000101015100009534635882030000000000FF8000FFFFFF';
+  test('岭南通补导同来源不同卡号，仅跳过卡号冲突的 PAY.APPY', () async {
+    final stored = await seedExtended(
+      publicAid: tuReaderAppyAid,
+      publicHex: appyInfo,
+    );
+    expect(tuReaderCardFingerprints(stored.cardExtensions), hasLength(1));
+    final other = appyInfo.replaceAll('9534635882', '9534635883');
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicAid: tuReaderAppyAid,
+      publicHex: '${other}9000',
+      appReadAt: 3,
+    );
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.result.insertedCards, 1);
+    expect(preview.result.mergedCards, 0);
+    expect(preview.summary, contains('跳过 1 张'));
+    await transfer.confirmImport(preview);
+    final documents = await repository.exportDocuments();
+    expect(documents, hasLength(2));
+    final unchanged = documents.singleWhere((d) => d.card.id == stored.card.id);
+    expect(unchanged.toJson(), stored.toJson());
+  });
+
+  test('岭南通补导同一卡号或卡号不可用时不误报冲突', () async {
+    await seedExtended(publicAid: tuReaderAppyAid, publicHex: appyInfo);
+    for (final info in [
+      '${appyInfo}9000',
+      appyInfo.replaceAll('9534635882', '0000000000'),
+      appyInfo.replaceAll('9534635882', 'FFFFFFFFFF'),
+      appyInfo.substring(0, 60),
+    ]) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicAid: tuReaderAppyAid,
+        publicHex: info,
+        appReadAt: 3,
+      );
+      final preview = (await transfer.pickImport())!;
+      expect(preview.cardCount, 2);
+      expect(preview.result.mergedCards, 1);
+    }
+  });
 
   test('来源和应用相同但实卡序列号不同，跳过冲突卡并保留其他卡片', () async {
     final stored = await seedExtended();
@@ -1193,6 +1250,7 @@ PickedArchiveFile _createFixture(
   String sourceId = 'card-fixture',
   bool cardInfo = false,
   bool publicFile = true,
+  String publicAid = 'A000000632010105',
   String? publicHex,
   int appReadAt = 2,
   bool secondTransaction = false,
@@ -1237,8 +1295,8 @@ PickedArchiveFile _createFixture(
       const public =
           '020029000000000001010310477001234567890120240828203111160000';
       source.execute(
-        "INSERT INTO card_app VALUES (2,'unselected','A000000632010105','00002','9000',321,'0000012C',?)",
-        [appReadAt],
+        "INSERT INTO card_app VALUES (2,'unselected',?,'00002','9000',321,'0000012C',?)",
+        [publicAid, appReadAt],
       );
       if (publicFile) {
         source.execute(
