@@ -315,28 +315,40 @@ Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
   return files;
 }
 
-// Database IDs can be reused by a different installation. Check the
-// application's own serial, even if an intervening export lacked that file.
-bool tuReaderSerialConflict(TuReaderCard card, TuReaderFields extensions) {
-  final incoming = _applicationSerials(card.evidence);
-  if (incoming.isEmpty) return false;
+// A database ID can be reused by another installation. A serial is local
+// to its issuer. Check older observations too when a later file is missing.
+String? tuReaderIdentityConflict(TuReaderCard card, TuReaderFields extensions) {
+  final incoming = _applicationIdentities(card.evidence);
+  if (incoming.isEmpty) return null;
   final history = extensions['tuReaderDatabase'];
-  if (history is! Map || history[card.id] is! List) return false;
+  if (history is! Map || history[card.id] is! List) return null;
   for (final snapshot
       in (history[card.id] as List).whereType<TuReaderFields>()) {
-    for (final entry in _applicationSerials(snapshot).entries) {
-      final serial = incoming[entry.key];
-      if (serial != null && serial != entry.value) return true;
+    for (final entry in _applicationIdentities(snapshot).entries) {
+      final next = incoming[entry.key];
+      if (next == null) continue;
+      if (next.serial != entry.value.serial) {
+        return entry.key.$2 == tuReaderAppyAid ? '应用卡号' : '应用序列号';
+      }
+      if (next.issuer != null &&
+          entry.value.issuer != null &&
+          next.issuer != entry.value.issuer) {
+        return '发卡方';
+      }
     }
   }
-  return false;
+  return null;
 }
 
-Map<(int, String), String> _applicationSerials(TuReaderFields snapshot) {
+typedef _ApplicationIdentity = ({String serial, String? issuer});
+
+Map<(int, String), _ApplicationIdentity> _applicationIdentities(
+  TuReaderFields snapshot,
+) {
   final apps = snapshot['apps'];
   if (apps is! List) return const {};
   final files = _binaryFiles(snapshot['raw']);
-  final result = <(int, String), String>{};
+  final result = <(int, String), _ApplicationIdentity>{};
   for (final app in apps.whereType<TuReaderFields>()) {
     final id = app['app_id'];
     final aid = tuReaderHex(app['selected_aid']);
@@ -348,15 +360,31 @@ Map<(int, String), String> _applicationSerials(TuReaderFields snapshot) {
       allowLonger: protocol == 'CU',
     );
     if (body == null) continue;
-    final serial = switch (protocol) {
-      'TU' => CommonUnitTu.decodeCardInfo(body, null, null).applicationSerial,
-      'CU' => CjT331PublicInfoParser.parse(body).applicationSerialNumberRawHex,
-      _ when aid == tuReaderAppyAid => LingnanTong.decodeAppyInfo(
-        body,
-      ).cardNumber,
-      _ => null,
-    };
-    if (_validIdentifier(serial)) result[(id, aid)] = serial!;
+    final String? serial;
+    final String? issuer;
+    switch (protocol) {
+      case 'TU':
+        final info = CommonUnitTu.decodeCardInfo(body, null, null);
+        serial = info.applicationSerial;
+        issuer = info.issuerId;
+      case 'CU':
+        final info = CjT331PublicInfoParser.parse(body);
+        serial = info.applicationSerialNumberRawHex;
+        // The first two bytes can be non-BCD. The next two are the city.
+        issuer = tuReaderHex(info.rawHex)?.substring(0, 4);
+      case _ when aid == tuReaderAppyAid:
+        final info = LingnanTong.decodeAppyInfo(body);
+        serial = info.cardNumber;
+        issuer = info.issuerCode;
+      default:
+        continue;
+    }
+    if (_validIdentifier(serial)) {
+      result[(id, aid)] = (
+        serial: serial!,
+        issuer: _validIdentifier(issuer) ? issuer : null,
+      );
+    }
   }
   return result;
 }

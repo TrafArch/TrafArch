@@ -946,6 +946,44 @@ void main() {
     }
   });
 
+  const publicInfo =
+      '020029000000000001010310477001234567890120240828203111160000';
+  for (final (aid, body, start, length, issuer) in [
+    ('A000000632010105', publicInfo, 0, 16, '0200300000000000'),
+    ('A00000000386980701', publicInfo, 0, 4, '0400'),
+    (tuReaderAppyAid, appyInfo, 96, 8, '02005200'),
+  ]) {
+    test('补导同号应用发卡方明确不同时不能覆盖原卡 $aid', () async {
+      final stored = await seedExtended(publicAid: aid, publicHex: body);
+      Future<ArchiveImportPreview> withIssuer(String value) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          cardInfo: true,
+          publicAid: aid,
+          publicHex: body.replaceRange(start, start + length, value),
+          appReadAt: 3,
+        );
+        return (await transfer.pickImport())!;
+      }
+
+      for (final fill in ['0', 'F']) {
+        final incomplete = await withIssuer(fill * length);
+        expect(incomplete.result.mergedCards, 1);
+        expect(incomplete.cardCount, 2);
+      }
+      final conflict = await withIssuer(issuer);
+      expect(conflict.result.mergedCards, 0);
+      expect(conflict.result.insertedCards, 1);
+      expect(conflict.summary, contains('跳过 1 张'));
+      await transfer.confirmImport(conflict);
+      final documents = await repository.exportDocuments();
+      final original = documents.singleWhere(
+        (d) => d.card.id == stored.card.id,
+      );
+      expect(original.toJson(), stored.toJson());
+    });
+  }
+
   test('来源和应用相同但实卡序列号不同，跳过冲突卡并保留其他卡片', () async {
     final stored = await seedExtended();
     picker.file = _createFixture(
