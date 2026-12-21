@@ -432,6 +432,38 @@ void main() {
     });
   }
 
+  test('TU 0x1E 合装模板截断时保留每条完整扣款和整个响应', () async {
+    final records = [for (var i = 40; i < 46; i++) cycleRecord('$i')];
+    for (final (packet, prefix) in [
+      ('70820120${records.join()}', ''),
+      ('7082012C${records.map((r) => '7030$r').join()}', '7030'),
+      ('7082012470820120${records.join()}', ''),
+    ]) {
+      final raw = packet.substring(0, 256 * 2);
+      final card = await probeCycleFile(raw);
+      final rows = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      final trips = rows.where((r) => r.trip != null);
+      expect(trips.map((r) => r.trip!.time.second), [40, 41, 42, 43, 44]);
+      expect(
+        trips.map((r) => _hex(r.raw)),
+        records.take(5).map((r) => '$prefix$r'),
+      );
+      expect(trips.where((r) => r.recordNumberIsReliable), isEmpty);
+      expect(rows.last.recordNumber, 0);
+      expect(_hex(rows.last.raw), raw);
+    }
+    for (final raw in [
+      '7031${records.first}',
+      '70820120${records.first.substring(0, 94)}',
+      '70820120${cycleRecord('99')}',
+    ]) {
+      final card = await probeCycleFile(raw);
+      final row = card.transitProcessRecords.singleWhere((r) => r.sfi == 0x1E);
+      expect(row.trip, isNull);
+      expect(_hex(row.raw), raw);
+    }
+  });
+
   test('TU 0x1E 连续模板时钟全部无效时保留整份原文', () async {
     final raw = '7030${cycleRecord('99')}7030${cycleRecord('97')}';
     final card = await probeCycleFile(raw);

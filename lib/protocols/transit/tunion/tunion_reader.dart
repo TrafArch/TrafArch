@@ -476,7 +476,9 @@ class CommonUnitTu {
       if (split == null) {
         // Retry the original physical slots as before. A failed retry must
         // not erase a complete record ahead of a truncated suffix.
-        unconfirmed.addAll(_cyclePrefixBeforeTruncation(blob.raw));
+        unconfirmed.addAll(
+          _splitCycleRecords(blob.raw, keepPrefix: true) ?? const [],
+        );
         if (unconfirmed.isNotEmpty) {
           out.addAll(unconfirmed);
           out.add(blob);
@@ -567,37 +569,11 @@ class CommonUnitTu {
     return null;
   }
 
-  List<TUnionProcessRecord> _cyclePrefixBeforeTruncation(List<int> raw) {
-    var end = 0;
-    if (raw.first == 0x70) {
-      while (end < raw.length && raw[end] == 0x70) {
-        final info = _templateLengthInfo(raw, end);
-        if (info == null || end + info.$1 + info.$2 > raw.length) break;
-        end += info.$1 + info.$2;
-      }
-    } else {
-      end = raw.length - raw.length % _cycleRecordSize;
-    }
-    if (end == 0 || end == raw.length) return const [];
-    final prefix = _splitCycleRecords(raw.sublist(0, end));
-    if (prefix == null) return const [];
-    return [
-      for (final record in prefix)
-        TUnionProcessRecord(
-          sfi: record.sfi,
-          recordNumber: record.recordNumber,
-          recordNumberIsReliable: false,
-          recordName: record.recordName,
-          raw: record.raw,
-          trip: record.trip,
-        ),
-    ];
-  }
-
   List<TUnionProcessRecord>? _splitCycleRecords(
-    List<int> blob, [
+    List<int> blob, {
     int depth = 0,
-  ]) {
+    bool keepPrefix = false,
+  }) {
     if (depth > 3 || blob.length < _cycleRecordSize) return null;
     // Some cards wrap each record, others wrap the complete cyclic file.
     // Respect TLV boundaries before applying the 48-byte record stride.
@@ -606,13 +582,33 @@ class CommonUnitTu {
       var pos = 0;
       while (pos < blob.length) {
         final info = _templateLengthInfo(blob, pos);
-        if (info == null) return null;
+        if (info == null) {
+          if (keepPrefix) break;
+          return null;
+        }
         final (header, length) = info;
-        final end = pos + header + length;
-        if (end > blob.length) return null;
-        final body = blob.sublist(pos + header, end);
-        final records = _splitCycleRecords(body, depth + 1);
-        if (records == null) return null;
+        final start = pos + header;
+        final end = start + length;
+        final truncated = end > blob.length;
+        if (truncated) {
+          if (!keepPrefix) return null;
+          // A clipped outer template can still contain complete templates
+          // or a declared whole number of fixed-size records. Never round
+          // down an incompatible length to make an apparent trip fit.
+          if (start >= blob.length ||
+              (blob[start] != 0x70 && length % _cycleRecordSize != 0)) {
+            break;
+          }
+        }
+        final records = _splitCycleRecords(
+          blob.sublist(start, truncated ? blob.length : end),
+          depth: depth + 1,
+          keepPrefix: truncated,
+        );
+        if (records == null) {
+          if (truncated) break;
+          return null;
+        }
         for (final record in records) {
           out.add(
             TUnionProcessRecord(
@@ -638,7 +634,7 @@ class CommonUnitTu {
       }
       return out;
     }
-    if (blob.length % _cycleRecordSize != 0) return null;
+    if (!keepPrefix && blob.length % _cycleRecordSize != 0) return null;
     final out = <TUnionProcessRecord>[];
     for (
       var offset = 0;
@@ -653,6 +649,7 @@ class CommonUnitTu {
         TUnionProcessRecord(
           sfi: _processCycleFileSfi,
           recordNumber: offset ~/ _cycleRecordSize + 1,
+          recordNumberIsReliable: !keepPrefix,
           recordName: '循环记录 ${offset ~/ _cycleRecordSize + 1}',
           raw: data,
           trip: trip,
