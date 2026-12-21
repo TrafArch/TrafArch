@@ -447,6 +447,7 @@ class CardRepository {
           !SuicaManualNumber.isSupportedJson(previous)) {
         throw const FormatException('已保存的卡面号码格式损坏或版本不受支持，原始数据未覆盖');
       }
+      if (previous is Map && previous['value'] == normalized) return;
       final now = DateTime.now().millisecondsSinceEpoch;
       final at = now > card.updatedAt ? now : card.updatedAt + 1;
       final updated = document.copyWith(

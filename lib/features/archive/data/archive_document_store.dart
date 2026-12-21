@@ -13,6 +13,7 @@ import 'tu_reader_backup.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
+import '../domain/suica_manual_number.dart';
 
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
@@ -677,6 +678,18 @@ List<TuReaderFields>? _mergeCardInfo(
   return result;
 }
 
+bool _sameManualNumber(Object? local, Object? incoming) {
+  if (!SuicaManualNumber.isSupportedJson(local) ||
+      !SuicaManualNumber.isSupportedJson(incoming)) {
+    return false;
+  }
+  // Preserve the local timestamp only when the value (including a clear)
+  // and all future fields agree. Never use a clock to resolve a real conflict.
+  String content(Object? entry) =>
+      _canonical(Map.of(entry as Map)..remove('updatedAt'));
+  return content(local) == content(incoming);
+}
+
 Map<String, dynamic> _mergeExtras(
   Map<String, dynamic> previous,
   Map<String, dynamic> incoming,
@@ -694,6 +707,7 @@ Map<String, dynamic> _mergeExtras(
         }
       }
       if (label == '卡片扩展' && entry.key == 'suicaManualNumber') {
+        if (_sameManualNumber(result[entry.key], entry.value)) continue;
         throw const FormatException('备份中的 Suica 手工卡面号码与本地记录冲突（含清除操作），原始数据未覆盖');
       }
       throw FormatException('$label ${entry.key} 内容冲突，原始数据未覆盖');

@@ -276,6 +276,67 @@ void main() {
     },
   );
 
+  test('未改动 Suica 手工值时重复保存不改变本机版本', () async {
+    final repository = CardRepository(testDatabase());
+    final saved = await _save(repository);
+    for (final value in ['JE123456789012345', null]) {
+      await repository.setSuicaManualNumber(saved.id, value);
+      final before = (await repository.exportDocuments()).single;
+      await repository.setSuicaManualNumber(
+        saved.id,
+        value == null ? '  ' : ' je123 4567 8901 2345 ',
+      );
+      final after = (await repository.exportDocuments()).single;
+      expect(after.cardExtensions, before.cardExtensions);
+      expect(after.card.updatedAt, before.card.updatedAt);
+    }
+  });
+
+  test('Suica 手工值仅填写时间不同可恢复其他卡，冲突的扩展仍被拦截', () async {
+    for (final value in ['JE123456789012345', null]) {
+      final repository = CardRepository(testDatabase());
+      final saved = await _save(repository);
+      await repository.setSuicaManualNumber(saved.id, value);
+      final local = (await repository.exportDocuments()).single;
+      final manual = local.cardExtensions['suicaManualNumber'] as Map;
+      await repository.saveIdentity(
+        fingerprint: 'felica:suica:idm:0203040506070809',
+        identity: const CardArchiveIdentity(cardType: 'suica'),
+      );
+      final otherCard = (await repository.exportDocuments()).singleWhere(
+        (d) => d.card.id != saved.id,
+      );
+      await repository.deleteCard(otherCard.card.id);
+      CardArchiveDocument backup(Map<String, dynamic> fields) => local.copyWith(
+        cardExtensions: {
+          ...local.cardExtensions,
+          'suicaManualNumber': {...manual, 'updatedAt': 1, ...fields},
+        },
+      );
+      for (final fields in [
+        {'unknown': 'future'},
+        {'version': 2},
+        {'updatedAt': -1},
+      ]) {
+        await expectLater(
+          repository.importDocuments([otherCard, backup(fields)]),
+          throwsFormatException,
+        );
+        expect(await repository.getAllCards(), hasLength(1));
+      }
+      final batch = [otherCard, backup({})];
+      final preview = await repository.previewImportDocuments(batch);
+      expect(preview.insertedCards, 1);
+      final result = await repository.importDocuments(batch);
+      expect(result.insertedCards, 1);
+      final restored = (await repository.exportDocuments()).singleWhere(
+        (d) => d.card.id == saved.id,
+      );
+      expect(restored.cardExtensions, local.cardExtensions);
+      expect(restored.batches, local.batches);
+    }
+  });
+
   test(
     'older backups cannot silently replace an edit or revive a cleared number',
     () async {
