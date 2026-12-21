@@ -68,6 +68,12 @@ typedef ArchiveJourneyFare = ({
   List<ArchiveRecordSource> sources,
 });
 
+typedef _FareEvidence = (
+  ArchiveHistoryRecord,
+  JourneyEvent<TripEntryInfo>,
+  List<ArchiveRecordSource>,
+);
+
 /// Saved-history projection plus the visible record counts. Captured display
 /// links merge individual 1E/1A sides into 0x18. Independent 1E/1A payloads remain
 /// available for evidence-backed journey folding; raw history stays untouched.
@@ -105,11 +111,7 @@ class ArchiveJourneyProjection {
 
   final List<ArchiveJourney> journeys;
   final Map<ArchiveJourneyEntry, ArchiveTransactionObservation> _observations;
-  final Map<
-    ArchiveJourneyEntry,
-    (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
-  >
-  _fareEvidence;
+  final Map<ArchiveJourneyEntry, _FareEvidence> _fareEvidence;
   final Set<(String, String)> _walletFareSources;
 
   Map<ArchiveJourney, List<ArchiveJourneyFare>> independentFares(
@@ -190,9 +192,9 @@ class ArchiveJourneyProjection {
       if (operation.any(
         (item) => item.$1.kind == ArchiveRecordKind.transaction,
       )) {
-        for (final (record, _) in operation) {
+        for (final (record, _, sources) in operation) {
           if (record.kind != ArchiveRecordKind.transaction) {
-            covered.addAll(record.sources.map((s) => (s.batchId, s.path)));
+            covered.addAll(sources.map((s) => (s.batchId, s.path)));
           }
         }
         continue;
@@ -200,7 +202,7 @@ class ArchiveJourneyProjection {
       ArchiveJourneyFare? fare;
       var conflict = false;
       final sources = <ArchiveRecordSource>[];
-      for (final (record, event) in operation) {
+      for (final (record, event, witnesses) in operation) {
         if (!event.payload.isConsume) continue;
         final fields = record.fields;
         final amount = switch (record.kind) {
@@ -220,7 +222,7 @@ class ArchiveJourneyProjection {
         if (amount is! int || amount <= 0 || currency == null || digits == null) {
           continue;
         }
-        sources.addAll(record.sources);
+        sources.addAll(witnesses);
         if (fare != null) {
           if (fare.amount != amount ||
               fare.currency != currency ||
@@ -255,8 +257,8 @@ class ArchiveJourneyProjection {
     }
     return {
       for (final event in journey.events)
-        if (_fareEvidence[event.payload] case (final record, _))
-          for (final source in record.sources) (source.batchId, source.path),
+        if (_fareEvidence[event.payload] case (_, _, final sources))
+          for (final source in sources) (source.batchId, source.path),
     };
   }
 
@@ -336,11 +338,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
   final keys = <ArchiveJourneyEntry, Set<String>>{};
   final transactions = <ArchiveJourneyEntry, ArchiveHistoryRecord>{};
   final captures = <ArchiveJourney>[];
-  final fareEvidence =
-      <
-        ArchiveJourneyEntry,
-        (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
-      >{};
+  final fareEvidence = <ArchiveJourneyEntry, _FareEvidence>{};
   final walletFareSources = <(String, String)>{};
   // A single-batch event keeps its own identity and fare evidence. Only its
   // endpoint display labels may draw on identical bus records from other reads.
@@ -537,7 +535,8 @@ ArchiveTripProjection _presentArchiveRecords(
   var transactionCount = 0;
   var processRecordCount = 0;
   var mergedRecordCount = 0;
-  final intercityAliases = _archiveIntercityAliases(records);
+  final intercityExits = <ArchiveHistoryRecord, List<ArchiveRecordSource>>{};
+  final intercityAliases = _archiveIntercityAliases(records, intercityExits);
   final events = <_ArchiveEvent>[];
   for (final record in records) {
     if (record.kind == ArchiveRecordKind.process) {
@@ -607,11 +606,7 @@ ArchiveTripProjection _presentArchiveRecords(
     });
   }
   final entries = <ArchiveJourneyEntry>[];
-  final fareEvidence =
-      <
-        ArchiveJourneyEntry,
-        (ArchiveHistoryRecord, JourneyEvent<TripEntryInfo>)
-      >{};
+  final fareEvidence = <ArchiveJourneyEntry, _FareEvidence>{};
   for (final (_, event) in indexed) {
     final entry = event.present(
       onDiagnostics,
@@ -620,9 +615,15 @@ ArchiveTripProjection _presentArchiveRecords(
     );
     entries.add(entry);
     final fallback = fallbackCycles[event.record];
-    fareEvidence[entry] = fallback == null
-        ? (event.record, entry.journeyEvent!)
-        : (fallback.record, fallback.journeyEvent(fallback.info));
+    final record = fallback?.record ?? event.record;
+    final exits = intercityExits[record];
+    fareEvidence[entry] = (
+      record,
+      fallback == null
+          ? entry.journeyEvent!
+          : fallback.journeyEvent(fallback.info),
+      exits == null ? record.sources : [...record.sources, ...exits],
+    );
     if (onEvent != null) {
       final witnesses = <_ArchiveEvent>[event];
       final operation = entry.journeyEvent!;
@@ -670,6 +671,7 @@ ArchiveTripProjection _presentArchiveRecords(
 /// unchanged; the 1E source supplies the visible transport and location.
 Set<(ArchiveHistoryRecord, String)> _archiveIntercityAliases(
   List<ArchiveHistoryRecord> records,
+  Map<ArchiveHistoryRecord, List<ArchiveRecordSource>> exits,
 ) {
   if (!records.any((r) => r.kind == ArchiveRecordKind.rail)) return const {};
   // Only rails and intercity cycles from the same capture can be aliases.
@@ -736,6 +738,14 @@ Set<(ArchiveHistoryRecord, String)> _archiveIntercityAliases(
     for (final match in matches.entries) {
       if (uses[match.value] == 1) {
         proofBatches.putIfAbsent(match.key, () => {}).add(batch);
+        // The folded exit never becomes a separate event. Keep its exact
+        // source alongside the cycle for accounting, without relabelling
+        // either record or attributing an entry to an exit charge.
+        if (match.key.$2 == 'exit') {
+          (exits[match.value] ??= []).addAll(
+            match.key.$1.sources.where((source) => source.batchId == batch),
+          );
+        }
       }
     }
   }

@@ -1,6 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/archive_field_round_trip.dart';
 
 // Same-operation evidence from transit_card_log_20261104_160640; the 1A
 // entry city differs from 1E. No city equivalence is inferred outside this layout.
@@ -18,6 +25,68 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('合成收费城际出站仅在机构和位置都核实后导出一次扣款', () async {
+    // The original fixture is free. Exercise a nonzero fare with its layout.
+    final cycle = _cycle(entry: false, amount: 500);
+    for (final (agency, expected) in [
+      ('03493370FFFFFFFF', 500),
+      ('03493371FFFFFFFF', 1000),
+    ]) {
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(
+          systemId: 'TU',
+          applicationId: 'test',
+          clockBasis: 'device-local-card-time-unverified',
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            exitTime: cycle.time,
+            exitCityCode: '3370',
+            exitAgencyId: agency,
+            exitStationId: '4112305000001135',
+            exitTerminalId: '3050000011351501',
+            exitAmountFen: 500,
+            exitLineCode: 0x11,
+          ),
+        ],
+        processTrips: [cycle],
+      ).encode();
+      final decoded = CardSessionSnapshot.decodeResult(snapshot);
+      final batch = ArchiveBatchEvidence(
+        id: 'test',
+        readAt: 1,
+        storedParseVersion: 1,
+        origin: 'test',
+        timeSource: 'captured',
+        decoded: decoded,
+        issues: decoded.issues,
+      );
+      final records = ArchiveHistory.projectRecords([batch]);
+      final fares = presentArchiveJourneys(
+        records,
+        batches: [batch],
+      ).independentFares(records).values.expand((fares) => fares);
+      expect(fares.map((f) => f.amount).reduce((a, b) => a + b), expected);
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(snapshot, fields: fields);
+        expect(imported.importedRecords, hasLength(2));
+        if (fields == ArchiveExportOptions.defaultFields) {
+          expect(
+            imported.importedRecords.map((row) => row['amount_raw']),
+            everyElement('500'),
+          );
+        }
+        expect(projectGalleryArchiveSpending(imported).total, expected);
+      }
+    }
   });
 
   final variants = <String, bool Function()>{
@@ -73,6 +142,7 @@ bool _matches({
 
 TUnionTripRecord _cycle({
   bool entry = true,
+  int amount = 0,
   int app = 0x0A,
   String city = '3370',
   String agency = '03493370FFFFFFFF',
@@ -88,6 +158,6 @@ TUnionTripRecord _cycle({
   acquirerId: agency,
   terminalId: terminal ?? (entry ? '4131014305290000' : '4131018830620000'),
   lineStationCode: field ?? (entry ? '01211A04000000' : '11351501000000'),
-  amountFen: 0,
+  amountFen: amount,
   balanceFen: 1500,
 );
