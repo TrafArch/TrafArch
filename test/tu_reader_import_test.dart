@@ -216,6 +216,46 @@ void main() {
     });
   }
 
+  test('行旅录来源已有多个档案时仅跳过该卡，其他来源仍能预览和导入', () async {
+    final original = await linkPhysicalCard();
+    final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    expect(
+      await repository.undoCardDeletion(deletion, keepBothSources: true),
+      isTrue,
+    );
+    final before = await repository.exportDocuments();
+    expect(before, hasLength(2));
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.summary, contains('跳过 1 张'));
+    expect(
+      transfer.tuReaderSelection!.blockedReasons['card-fixture'],
+      contains('多个档案'),
+    );
+    expect(preview.result.addedRecords, 0);
+    expect(preview.result.insertedCards, 1);
+    await transfer.confirmImport(preview);
+    final after = await repository.exportDocuments();
+    expect(after, hasLength(3));
+    for (final saved in before) {
+      expect(
+        after.singleWhere((d) => d.card.id == saved.card.id).toJson(),
+        saved.toJson(),
+      );
+    }
+    await transfer.pickImport();
+    await expectLater(
+      transfer.previewTuReader(excluded: {'unselected'}),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, '原因', contains('多个档案')),
+      ),
+    );
+  });
+
   test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
     const sourceId = ' card-fixture ';
     for (final number in [null, '00001', '00001']) {

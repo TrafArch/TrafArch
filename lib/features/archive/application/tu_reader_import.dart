@@ -64,6 +64,10 @@ class TuReaderImport {
     cardNames = Map.unmodifiable(names);
     final blocked = <String, String>{};
     for (final card in cards) {
+      if (_ambiguous.contains(card.id)) {
+        blocked[card.id] = '已关联多个档案，无法确定补导目标，已跳过此卡';
+        continue;
+      }
       final owner = _existing[_owners[card.id]];
       if (owner != null && tuReaderSerialConflict(card, owner.cardExtensions)) {
         blocked[card.id] = '应用序列号与已有档案不符，已跳过此卡';
