@@ -3703,6 +3703,15 @@ extension _GalleryLivePages on _GalleryViewState {
         tuReaderText(app.recoveredCapture?.summary['parserId']) ??
         tuReaderText(live.recoveredSnapshot?.recordProvenance['parserId']) ??
         live.recoveredSnapshot?.context.systemId;
+    final capturedContext = live.recoveredSnapshot?.context;
+    final isCityUnionBalance = app.recoveredCapture == null
+        ? app.balanceDisplay.isCityUnionBalance
+        : ShanghaiBalanceDisplay.usesCityUnionWallet(
+            parserId: capturedContext?.systemId ?? parserId,
+            applicationId:
+                capturedContext?.applicationId ??
+                tuReaderText(live.recoveredDecoded?['selectedAidHex']),
+          );
     final analysis = app.analysis;
     final daysRemaining = cardExpiryDaysRemaining(
       live._current?.expiryDate,
@@ -3735,17 +3744,13 @@ extension _GalleryLivePages on _GalleryViewState {
                   : '${GalleryCurrency.hkd.format(purse.reserveMinor!)}（按卡类）',
             ],
           ],
-          if (!isCountWallet)
-            [
-              '余额语义',
-              app.balanceDisplay.isCityUnionBalance ? '城市一卡通钱包' : '读取结果',
-            ],
+          if (!isCountWallet) ['余额语义', isCityUnionBalance ? '城市一卡通钱包' : '读取结果'],
           ['卡种', info?.cardKind ?? '未知'],
           ['发卡机构', info?.issuerId ?? '未知'],
           ['剩余有效天数', daysRemainingText(daysRemaining)],
           if (balance != null &&
               balance.semantics != BalanceSemantics.direct &&
-              !app.balanceDisplay.isCityUnionBalance &&
+              !isCityUnionBalance &&
               balance.observedBalanceText != null)
             [balance.observationLabel, balance.observedBalanceText!],
           if (CardParserIds.isTUnionFamily(parserId)) ...[

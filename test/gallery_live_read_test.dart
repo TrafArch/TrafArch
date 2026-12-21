@@ -2526,6 +2526,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('恢复专家余额来源以主钱包为准，不把上海 TU 的城市一卡通副应用当主钱包', (tester) async {
+    final app = await recoverWallet(tester, _ShanghaiWalletReader(), '74.00');
+    final decoded = app.recoveredCapture!.summary['decoded'] as Map;
+    expect(decoded['cityUnionFiles'], isNotEmpty);
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+    expect(find.text('城市一卡通应用'), findsOneWidget);
+    expect(find.text('城市一卡通钱包'), findsNothing);
+    expect(find.text('读取结果'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   for (final restore in [false, true]) {
     testWidgets('专家核对当次 CU 公共文件、交易和异常原文，重启恢复=$restore', (tester) async {
       final reader = _Reader(_CardKind.cu)
@@ -2552,6 +2565,7 @@ void main() {
       await tester.tap(find.text('交通数据解析'));
       await tester.pumpAndSettle();
 
+      expect(find.text('城市一卡通钱包'), findsOneWidget);
       await expandExpert(tester, '城市一卡通应用');
       expect(find.text('4 项'), findsOneWidget);
       await expandExpert(tester, '0x15 · 公共应用基本信息文件');
