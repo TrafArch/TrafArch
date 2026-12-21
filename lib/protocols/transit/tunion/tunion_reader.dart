@@ -362,9 +362,10 @@ class CommonUnitTu {
   ) => TUnionProcessRecord(
     sfi: _processVarFileSfi,
     recordNumber: number,
-    recordName: number <= _varRecordNames.length
+    recordNumberIsReliable: number >= 1 && number <= _maxVarProcessRecords,
+    recordName: number >= 1 && number <= _varRecordNames.length
         ? _varRecordNames[number - 1]
-        : '记录 $number',
+        : '未识别记录号 $number',
     raw: data,
     railTransit: _processParser.parseRailTransit(number, data),
     busTransit: _processParser.parseBusTransit(number, data),
@@ -397,15 +398,9 @@ class CommonUnitTu {
       if (contentLength < 0x10) break;
       final end = pos + 3 + contentLength;
       if (end > blob.length) break;
-      final number = blob[pos + 1];
-      out.add(
-        _buildVarProcessRecord(
-          number >= 1 && number <= _maxVarProcessRecords
-              ? number
-              : out.length + 1,
-          blob.sublist(pos, end),
-        ),
-      );
+      // An explicit, unknown record number cannot acquire another
+      // application's layout solely by its position in this response.
+      out.add(_buildVarProcessRecord(blob[pos + 1], blob.sublist(pos, end)));
       pos = end;
     }
     return out.isEmpty ? null : out;

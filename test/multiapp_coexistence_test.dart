@@ -473,6 +473,33 @@ void main() {
     );
   });
 
+  String busApplication() {
+    final raw = List<int>.filled(114, 0)
+      ..[0] = 2
+      ..setRange(0x4B, 0x52, _bytes('20261031143029'))
+      ..[0x55] = 200;
+    return '27027D${'00' * 11}${_hex(raw)}';
+  }
+
+  test('TU 0x1A 未知记录号不能按排列位置解码成公交，后续有效公交仍能读取', () async {
+    for (final number in [0, 19, 255]) {
+      final invalid = '27${_hex([number])}7D${'00' * 125}';
+      final raw = '${railApplication()}$invalid${busApplication()}';
+      final card = await probeWholeApplications(raw);
+      final records = card.transitProcessRecords
+          .where((r) => r.sfi == 0x1A)
+          .toList();
+      expect(records, hasLength(3));
+      expect(records.first.railTransit!.exitAmountFen, 300);
+      expect(records[1].isDecoded, isFalse, reason: 'number=$number');
+      expect(records[1].recordNumber, number);
+      expect(records[1].recordNumberIsReliable, isFalse);
+      expect(_hex(records[1].raw), invalid);
+      expect(records.last.recordNumber, 2);
+      expect(records.last.busTransit!.transactionAmountFen, 200);
+    }
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
