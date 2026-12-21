@@ -54,6 +54,7 @@ void main() {
   Completer<void>? writing;
   Completer<String>? installer;
   String? installerError;
+  String? confirmationError;
   String? verificationError;
   String? cacheError;
   bool discardFails = false;
@@ -65,6 +66,7 @@ void main() {
     writing = null;
     installer = null;
     installerError = null;
+    confirmationError = null;
     verificationError = null;
     cacheError = null;
     discardFails = false;
@@ -156,9 +158,13 @@ void main() {
           state = 'confirm';
           return 40;
         case 'confirm':
+          if (confirmationError case final code?) {
+            throw PlatformException(code: code);
+          }
           state = 'waiting';
           return null;
         case 'abandon':
+          expect(call.arguments, 40);
           state = 'idle';
           return null;
         case 'status':
@@ -166,7 +172,7 @@ void main() {
             'state': state,
             'build': 2338,
             'sessionId': 40,
-            'canAbandon': state == 'lost',
+            'canAbandon': state == 'lost' || state == 'confirm',
           };
         default:
           fail('unexpected ${call.method}');
@@ -1069,6 +1075,35 @@ void main() {
     expect(calls, isNot(contains('submit')));
     expect(calls, isNot(contains('prepare')));
   });
+
+  for (final failure in ['permission', 'session']) {
+    testWidgets('备用安装确认页无法打开时可取消原会话，不会重复提交 $failure', (tester) async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      confirmationError = failure;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('安装'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('使用备用安装'));
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.confirm);
+      expect(calls.where((m) => m == 'confirm'), hasLength(1));
+      expect(calls, isNot(contains('abandon')));
+      expect(inDialog(find.text('继续安装')), findsOneWidget);
+      final cancel = inDialog(find.text('取消本次安装'));
+      expect(cancel, findsOneWidget);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.idle);
+      expect(controller.hasSession, isFalse);
+      expect(calls.where((m) => m == 'abandon'), hasLength(1));
+      expect(calls.where((m) => m == 'submit'), hasLength(1));
+      expect(calls, isNot(contains('openSettings')));
+      expect(calls, isNot(contains('discard')));
+    });
+  }
 
   test('上次系统确认操作丢失时不重提会话，可以显式取消旧任务', () async {
     state = 'lost';

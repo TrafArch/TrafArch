@@ -356,15 +356,17 @@ class _UpdateDialogState extends State<UpdateDialog> {
         mainAction('去设置', c.settings),
       ],
       UpdateStage.preparing || UpdateStage.external => [dismiss('收起')],
-      UpdateStage.confirm => [dismiss('收起'), mainAction('继续安装', c.confirm)],
-      UpdateStage.waiting || UpdateStage.lost => [
+      UpdateStage.confirm || UpdateStage.waiting || UpdateStage.lost => [
         dismiss('收起'),
         if (c.canAbandon)
           TextButton(
             onPressed: enabled ? c.abandon : null,
             child: Text('取消本次安装', style: TextStyle(color: tokens.danger)),
           ),
-        mainAction('查看状态', c.refreshInstall),
+        if (c.stage == UpdateStage.confirm)
+          mainAction('继续安装', c.confirm)
+        else
+          mainAction('查看状态', c.refreshInstall),
       ],
       UpdateStage.idle => [dismiss('关闭')],
     };

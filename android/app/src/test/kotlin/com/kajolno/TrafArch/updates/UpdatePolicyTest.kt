@@ -96,6 +96,20 @@ class UpdatePolicyTest {
         assertEquals("superseded", recoverInstall("success",2340,2338,null,false))
     }
 
+    @Test fun onlyUserConfirmationSessionsOfferExplicitCancellation() {
+        for (hasIntent in listOf(true, false)) {
+            val state = recoverInstall("pending", 2337, 2338, true, hasIntent)
+            assertTrue(canAbandonInstall("pending", state))
+        }
+        assertTrue(canAbandonInstall("launched", "waiting"))
+        for (stage in listOf("writing", "prepared", "committing", "submitted", "success")) {
+            assertFalse(canAbandonInstall(stage, "waiting"))
+        }
+        for (state in listOf("installed", "superseded", "ended", "aborted", "incomplete")) {
+            assertFalse(canAbandonInstall("pending", state))
+        }
+    }
+
     @Test fun coldStartCleanupOnlyTouchesRecognizedPrivateFiles() {
         val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
         try {
