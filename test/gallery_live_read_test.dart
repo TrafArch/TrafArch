@@ -42,6 +42,7 @@ import 'package:transit_card_analyzer/features/updates/cnb_transport.dart';
 import 'package:transit_card_analyzer/features/updates/update_dialog.dart';
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart'
     show GalleryFaceCrop, GalleryRecord;
@@ -5641,6 +5642,64 @@ void main() {
     });
   }
 
+  for (final size in [28, 0]) {
+    for (final shortFirst in [false, true]) {
+      test('双应用深圳通副卡信息短读不重复计算同一扣款 size=$size first=$shortFirst', () async {
+        final reader = _ShenzhenReader(withTu: true);
+        final app = _Fixture(_CardKind.tu, reader: reader).app;
+        addTearDown(app.dispose);
+        await app.init();
+        await app.setAutoSaveEnabled(true);
+        await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+        for (final partial in [shortFirst, !shortFirst]) {
+          reader.basicLength = partial ? size : 32;
+          reader.readAt = reader.readAt.add(const Duration(days: 1));
+          await app.scanOnceForGallery();
+          final wallet = app.parsedCard!.localCard!;
+          expect(wallet.info.cardNumber.isEmpty, partial);
+          expect(wallet.trips, hasLength(2));
+        }
+        final card = (await app.cardRepository.getAllCards()).single;
+        final history = await ArchiveHistory(app.cardRepository).load(card.id);
+        expect(history.batches, hasLength(2));
+        expect(projectGalleryArchiveSpending(history).total, 300);
+        expect(history.localCardRecords, hasLength(2));
+        expect(
+          projectArchiveRecords([history]).map((row) => row['amount']),
+          unorderedEquals(['-3.00', '3.00']),
+        );
+        expect(
+          history.batches.map((batch) {
+            final ext = batch.decoded.snapshot!.extensions['shenzhenTong'];
+            return (ext as Map)['cardNumber'];
+          }),
+          unorderedEquals(['', '4045620583']),
+        );
+      });
+    }
+  }
+
+  test('双应用深圳通副钱包编号冲突时不合并同样的扣款', () async {
+    final reader = _ShenzhenReader(withTu: true);
+    final app = _Fixture(_CardKind.tu, reader: reader).app;
+    addTearDown(app.dispose);
+    await app.init();
+    await app.setAutoSaveEnabled(true);
+    await app.setArchiveConflictPolicy(ArchiveConflictPolicy.overwrite);
+    for (final (size, firstByte) in [(32, 0x67), (28, 0x68), (32, 0x69)]) {
+      reader.basicLength = size;
+      reader.numberByte = firstByte;
+      reader.readAt = reader.readAt.add(const Duration(days: 1));
+      await app.scanOnceForGallery();
+      final card = (await app.cardRepository.getAllCards()).single;
+      final history = await ArchiveHistory(app.cardRepository).load(card.id);
+      expect(
+        projectGalleryArchiveSpending(history).total,
+        300 * history.batches.length,
+      );
+    }
+  });
+
   testWidgets('2.x shows the Shenzhen local wallet when TU balance is absent', (
     tester,
   ) async {
@@ -10237,6 +10296,8 @@ class _ShenzhenReader extends _Reader {
   _ShenzhenReader({required this.withTu}) : super(_CardKind.tu);
 
   final bool withTu;
+  int basicLength = 32;
+  int numberByte = 0x67;
   List<(int, int)> walletLog = [(0x17, 0x09), (0x17, 0x02)];
   String? _application;
 
@@ -10279,11 +10340,12 @@ class _ShenzhenReader extends _Reader {
     if (_application == 'SZT') {
       if (frame[1] == 0x5C) return _Reader._ok(const [0, 0, 0x30, 0x39]);
       if (frame[1] == 0xB0 && frame[2] == 0x95) {
+        if (basicLength == 0) return missing;
         final basic = List<int>.filled(32, 0)
-          ..setRange(16, 20, [0x67, 0x45, 0x23, 0xF1])
+          ..setRange(16, 20, [numberByte, 0x45, 0x23, 0xF1])
           ..setRange(20, 24, [0x20, 0x24, 0x01, 0x02])
           ..setRange(24, 28, [0x20, 0x30, 0x12, 0x31]);
-        return _Reader._ok(basic);
+        return _Reader._ok(basic.sublist(0, basicLength));
       }
       if (frame[1] == 0xB2 && frame[3] == 0xC4) {
         if (frame[2] >= 1 && frame[2] <= walletLog.length) {

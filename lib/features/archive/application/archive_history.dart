@@ -562,10 +562,41 @@ class ArchiveHistory {
     );
   }
 
+  // A short basic file can leave the secondary wallet number unknown while
+  // its 23-byte transactions are intact. Only use an unambiguous wallet in
+  // this TU archive for equality. Never fill in the captured number.
+  static String? _uniqueShenzhenWallet(Iterable<ArchiveBatchEvidence> batches) {
+    String? number;
+    final serialBytes = <int, int>{};
+    for (final batch in batches) {
+      final snapshot = batch.decoded.snapshot;
+      if (snapshot?.context.systemId != CardParserIds.shenzhenTunion) continue;
+      final wallet = snapshot!.extensions['shenzhenTong'];
+      if (wallet is! Map) continue;
+      final value = wallet['cardNumber'];
+      if (value != null && value != '') {
+        if (value is! String || (number != null && number != value)) {
+          return null;
+        }
+        number = value;
+      }
+      // Even an incomplete file may contradict a previously seen serial.
+      final raw = wallet['rawInfo'];
+      if (raw is! List) continue;
+      for (var i = 16; i < 20 && i < raw.length; i++) {
+        final byte = raw[i];
+        if (byte is! int || byte < 0 || byte > 255) return null;
+        if ((serialBytes[i] ??= byte) != byte) return null;
+      }
+    }
+    return number;
+  }
+
   static List<LocalCardHistoryRecord> projectLocalCardRecords(
     Iterable<ArchiveBatchEvidence> batches,
   ) {
     final unique = <String, LocalCardHistoryRecord>{};
+    late final shenzhenWallet = _uniqueShenzhenWallet(batches);
     final walletCurrencies = <String, Set<String>>{};
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
@@ -616,6 +647,11 @@ class ArchiveHistory {
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
         } else if (rotates && hasFullLog && fields['recordNumber'] is int) {
+          if (section == 'shenzhenTong' &&
+              snapshot.context.systemId == CardParserIds.shenzhenTunion &&
+              (walletNumber == null || walletNumber == '')) {
+            walletNumber = shenzhenWallet ?? walletNumber;
+          }
           // Slots rotate on reread. Keep the maximum multiplicity witnessed
           // in one scan if several physical slots contain identical bytes.
           final identity = jsonEncode([
