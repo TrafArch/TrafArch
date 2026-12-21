@@ -891,7 +891,11 @@ class AppDependencies extends OwnedNotifier {
       if (_killPreparation case final preparing?) await preparing;
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
-      if (isCurrent() && contentBeforeAcquisition != _qrContentRevision) {
+      // Startup may still own the recovery queue. A caller that only
+      // acquires the bytes must not hold the scanner open until restore ends.
+      if (recoveryReady &&
+          isCurrent() &&
+          contentBeforeAcquisition != _qrContentRevision) {
         await _qrCheckpointSaved;
       }
       return true;
@@ -921,9 +925,9 @@ class AppDependencies extends OwnedNotifier {
   bool _parseQr(bool Function() parse) {
     _qrContentRevision++;
     final parsed = parse();
-    // Cold-start restore consumes the existing checkpoint and already gives
-    // the newly acquired payload precedence, even if parsing failed.
-    if (recoveryReady) {
+    // Startup may read a checkpoint but fail to remove it. Queue behind
+    // that read and update any surviving copy, just as for a later scan.
+    if (recoveryReady || _initializing != null) {
       _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw, qr.capturedAt);
     }
     return parsed;

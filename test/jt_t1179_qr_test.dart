@@ -195,6 +195,49 @@ void main() {
       expect(app.qrError, contains('二维码'));
     });
 
+    for (final fail in [false, true]) {
+      test('冷启动清理旧现场失败时，换码仍会更新残留现场 写入失败=$fail', () async {
+        final memory = _DelayedQrRestore()
+          ..failedClears = 2
+          ..failReplacement = fail
+          ..release.complete();
+        final original = RecoveryState(
+          savedAt: DateTime.now(),
+          tab: 0,
+          route: '/qr',
+          qrBytes: sampleQr(),
+        );
+        final saved = jsonDecode(original.encode()) as Map;
+        saved['futureField'] = '保留';
+        memory.text = jsonEncode(saved);
+        final app = _newApp(memory: memory);
+        final restore = app.init();
+        await memory.readStarted.future;
+        final replacement = sampleQr()..[131] = 0x42;
+        await app.runQrAcquisition((_) async {
+          expect(app.parseQrBytes(replacement), isTrue);
+        });
+        expect(app.qrRaw, replacement);
+        memory.continueRead.complete();
+        await restore;
+        expect(await app.qrCheckpointSaved, !fail);
+        expect(app.qrRaw, replacement);
+        if (fail) {
+          expect(jsonDecode(memory.text!), saved);
+          return;
+        }
+        expect(jsonDecode(memory.text!), {
+          ...saved,
+          'qrBytes': replacement,
+          'qrCapturedAt': app.qr.capturedAt!.toUtc().toIso8601String(),
+        });
+        final reopened = _newApp(memory: memory);
+        await reopened.init();
+        expect(reopened.qrRaw, replacement);
+        expect(reopened.recoveryRoute, '/qr');
+      });
+    }
+
     for (final action in ['cancel', 'replace', 'clear']) {
       test('冷启动期间二维码操作保留最终选择 $action', () async {
         final memory = _DelayedQrRestore()
@@ -477,6 +520,16 @@ void main() {
 class _DelayedQrRestore extends _QrMemory {
   final readStarted = Completer<void>();
   final continueRead = Completer<void>();
+  int failedClears = 0;
+
+  @override
+  Future<void> clearRecovery() async {
+    if (failedClears > 0) {
+      failedClears--;
+      throw PlatformException(code: 'RECOVERY_IO_FAILED');
+    }
+    await super.clearRecovery();
+  }
 
   @override
   Future<String?> readRecovery() async {
