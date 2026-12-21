@@ -186,6 +186,9 @@ class ArchiveHistoryResult {
   final List<ArchiveHistoryRecord> records;
   final List<LocalCardHistoryRecord> localCardRecords;
   final List<Map<String, dynamic>> importedRecords;
+  // A linked TU-Reader archive may itself be a field import. Its records
+  // follow the native archive's rows in the combined, in-memory ledger.
+  final int? linkedFieldOffset;
   final Map<String, dynamic> cardExtensions;
   final SnapshotDecodeResult? latestCapture;
   final int? balanceObservedAt;
@@ -197,6 +200,7 @@ class ArchiveHistoryResult {
     this.records = const [],
     this.localCardRecords = const [],
     this.importedRecords = const [],
+    this.linkedFieldOffset,
     this.cardExtensions = const {},
     this.latestCapture,
     this.balanceObservedAt,
@@ -204,6 +208,17 @@ class ArchiveHistoryResult {
   });
 
   bool get missing => card == null;
+
+  int? get fieldOffset =>
+      card?.cardType == CardTypes.importedJson ? 0 : linkedFieldOffset;
+
+  bool isFieldRecord(int index) {
+    final first = fieldOffset;
+    if (first == null || index < first) return false;
+    final row = importedRecords[index];
+    return !row.containsKey('tu_reader_originals') &&
+        !row.containsKey('tu_reader_wallet_transaction');
+  }
 
   /// An empty projection is conclusive only when every retained Macau Pass
   /// capture observed the history file, including initialized legacy slots.

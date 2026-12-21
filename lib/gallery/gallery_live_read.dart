@@ -2729,23 +2729,30 @@ ArchiveHistoryResult? _historyFromSnapshot(
 ArchiveHistoryResult _includeTuReaderHistory(
   ArchiveHistoryResult? native,
   ArchiveHistoryResult imported,
-) => native == null
-    ? imported
-    : ArchiveHistoryResult(
-        card: native.card ?? imported.card,
-        batches: native.batches,
-        records: native.records,
-        localCardRecords: native.localCardRecords,
-        importedRecords: [
-          ...native.importedRecords,
-          if (!identical(native.importedRecords, imported.importedRecords))
-            ...imported.importedRecords,
-        ],
-        cardExtensions: {...imported.cardExtensions, ...native.cardExtensions},
-        latestCapture: native.latestCapture,
-        balanceObservedAt: native.balanceObservedAt,
-        documentReadIssue: native.documentReadIssue,
-      );
+) {
+  if (native == null) return imported;
+  final shared = identical(native.importedRecords, imported.importedRecords);
+  final offset = imported.fieldOffset;
+  return ArchiveHistoryResult(
+    card: native.card ?? imported.card,
+    batches: native.batches,
+    records: native.records,
+    localCardRecords: native.localCardRecords,
+    linkedFieldOffset:
+        native.fieldOffset ??
+        (offset == null || shared
+            ? offset
+            : native.importedRecords.length + offset),
+    importedRecords: [
+      ...native.importedRecords,
+      if (!shared) ...imported.importedRecords,
+    ],
+    cardExtensions: {...imported.cardExtensions, ...native.cardExtensions},
+    latestCapture: native.latestCapture,
+    balanceObservedAt: native.balanceObservedAt,
+    documentReadIssue: native.documentReadIssue,
+  );
+}
 
 List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
@@ -2947,8 +2954,7 @@ void _appendImportedRecords(
   ], history.importedRecords);
   for (final (sourceIndex, imported) in history.importedRecords.indexed) {
     if (tuReaderOriginals(imported).isEmpty) {
-      if (history.card?.cardType == CardTypes.importedJson &&
-          !imported.containsKey('tu_reader_originals')) {
+      if (history.isFieldRecord(sourceIndex)) {
         // The field exporter preserves the observed order within each day.
         // A shopping timestamp cannot outrank a later day-only 090F block.
         final target = imported['source'] == suicaHistorySourceLabel

@@ -3,7 +3,6 @@ import '../features/archive/application/archive_records_json.dart'
     show archiveEntryTypes, archiveFacilityDebitType, archiveFieldDebit;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
-import '../features/archive/domain/card_types.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/reference_data/data/city_union_lookup_rules.dart';
@@ -288,9 +287,7 @@ GallerySpendingSummary projectGalleryArchiveSpending(
   }
   for (final (index, row) in history.importedRecords.indexed) {
     if (mergedTuReaderIndexes.contains(index)) continue;
-    if (history.card?.cardType == CardTypes.importedJson &&
-        !row.containsKey('tu_reader_originals') &&
-        !row.containsKey('tu_reader_wallet_transaction')) {
+    if (history.isFieldRecord(index)) {
       final debit = _fieldDebit(row);
       if (debit != null) {
         final title =

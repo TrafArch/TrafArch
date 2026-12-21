@@ -4016,6 +4016,83 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('字段卡关联行旅录再保存实卡，两个入口都保留原交易和消费', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final repository = fixture.app.cardRepository;
+    final mixed = _tuReaderArchive(
+      target: CardArchiveDocument(
+        card: const SavedCard(
+          id: 'field-with-import',
+          cardFingerprint: 'json-import:field-with-import',
+          cardType: CardTypes.importedJson,
+          identificationSource: 'json_import',
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+        batches: const [],
+        fieldObservationTimes: const {},
+        importedRecords: const [
+          {
+            'station': '原字段站',
+            'amount': '-3.00',
+            'currency': 'CNY',
+            'time': '2024-03-01T07:30:00',
+          },
+        ],
+      ),
+    );
+    await tester.runAsync(() => repository.importDocuments([mixed]));
+    await _read(tester, '开始读取', saveNew: true);
+    await _settleIo(tester);
+    final documents = (await tester.runAsync(repository.exportDocuments))!;
+    final saved = documents.singleWhere((d) => d.card.id != mixed.card.id);
+    final ids = [mixed.card.id, saved.card.id];
+    final current = _liveAdapter(tester).controller;
+    await pumpUntilGalleryReady(
+      tester,
+      () => ids.every(current.liveLedgers.containsKey),
+      '两份档案都已完成读取',
+    );
+    for (final id in ids) {
+      final rows = current.liveLedgers[id]!;
+      expect(rows, hasLength(3));
+      expect(
+        rows.singleWhere((r) => r['fieldJson'] != null)['fieldJson']['station'],
+        '原字段站',
+      );
+    }
+    await _unmount(tester);
+
+    final cold = await _showGallery(tester, _CardKind.tu);
+    await tester.runAsync(
+      () => cold.app.cardRepository.importDocuments(documents),
+    );
+    await _navigate(tester, 'cards');
+    final controller = _liveAdapter(tester).controller;
+    for (final id in ids) {
+      controller.openCardId(id);
+      await _settleIo(tester);
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.liveLedgers.containsKey(id),
+        '重新打开时应保留原始字段交易',
+      );
+      expect(controller.liveLedgers[id], hasLength(3));
+      await tester.tap(find.text('消费统计'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('spending-overview')),
+          matching: find.text('¥23.00'),
+        ),
+        findsWidgets,
+      );
+      controller.back();
+      await _settleIo(tester);
+    }
+    await _unmount(tester);
+  });
+
   testWidgets(
     'previously separate NFC and TU-Reader archives show the same ledger',
     (tester) async {
@@ -9726,6 +9803,7 @@ Future<_Fixture> _showGallery(
 enum _CardKind { tu, cu, suica, octopus }
 
 CardArchiveDocument _tuReaderArchive({
+  CardArchiveDocument? target,
   bool otherIssuer = false,
   List<int>? cuPublic,
 }) {
@@ -9747,25 +9825,36 @@ CardArchiveDocument _tuReaderArchive({
       },
     ]),
   };
-  return TuReaderImport([
-    TuReaderCard(
-      id,
-      '行旅录回放卡',
-      [
-        importedRecord(_Reader._transaction, '20240501'),
-        importedRecord(oldTransaction, '20240401'),
-      ],
-      {
-        'card': {'card_id': id},
-        'apps': [
-          {'app_id': 1, 'selected_aid': aid},
+  return TuReaderImport(
+        [
+          TuReaderCard(
+            id,
+            '行旅录回放卡',
+            [
+              importedRecord(_Reader._transaction, '20240501'),
+              importedRecord(oldTransaction, '20240401'),
+            ],
+            {
+              'card': {'card_id': id},
+              'apps': [
+                {'app_id': 1, 'selected_aid': aid},
+              ],
+              'raw': [
+                {
+                  'app_id': 1,
+                  'sfi': '0x15',
+                  'rec_no': 0,
+                  'hex': _testHex(public),
+                },
+              ],
+            },
+          ),
         ],
-        'raw': [
-          {'app_id': 1, 'sfi': '0x15', 'rec_no': 0, 'hex': _testHex(public)},
-        ],
-      },
-    ),
-  ], const []).plan(null).documents.single;
+        [?target],
+      )
+      .plan(null, targets: {if (target != null) id: target.card.id})
+      .documents
+      .single;
 }
 
 String _testHex(List<int> bytes) => bytes
