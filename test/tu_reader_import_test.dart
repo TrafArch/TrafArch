@@ -218,6 +218,70 @@ void main() {
     expect(repeated.importedRecords, hasLength(3));
   });
 
+  test('补导较早的空白公共信息不应丢失已核实的身份或原文', () async {
+    Future<void> add({String? publicHex, int readAt = 2}) async {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicHex: publicHex,
+        appReadAt: readAt,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+    }
+
+    await add();
+    final before = (await repository.exportDocuments()).single;
+    final fingerprint = tuReaderCardFingerprints(before.cardExtensions).single;
+    await repository.renameCard(before.card.id, '我的卡');
+    final blanks = ['00' * 30, '${'FF' * 30}9000', '9000'];
+    for (final raw in blanks) {
+      await add(publicHex: raw, readAt: 1);
+      final stored = (await repository.exportDocuments()).single;
+      expect(tuReaderCardFingerprints(stored.cardExtensions), {fingerprint});
+      expect(
+        tuReaderMatchedApplications(stored.cardExtensions).single['serial'],
+        '03104770012345678901',
+      );
+    }
+    await repository.saveIdentity(
+      fingerprint: fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 350,
+    );
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.card.id, before.card.id);
+    expect(saved.card.customName, '我的卡');
+    final history = tuReaderStoredCards(
+      saved.cardExtensions,
+      includeHistory: true,
+    );
+    expect(history, hasLength(blanks.length + 1));
+    expect(history.skip(1).map((s) => s['raw'][0]['hex']), blanks);
+  });
+
+  test('补导非空公共信息或更新的空白记录时不沿用旧身份', () {
+    Map<String, dynamic> snapshot(int at, String hex) => {
+      'card': {'card_id': 'card'},
+      'apps': [
+        {'app_id': 2, 'selected_aid': 'A000000632010105', 'read_at': at},
+      ],
+      'raw': [
+        {'app_id': 2, 'rec_no': 0, 'sfi': '0x15', 'hex': hex},
+      ],
+    };
+    final current = snapshot(2, '01' * 30);
+    for (final next in [
+      snapshot(1, '02' * 30),
+      snapshot(2, '00' * 30),
+      snapshot(3, 'FF' * 30),
+    ]) {
+      expect(tuReaderCurrentSnapshot([current, next]), same(next));
+    }
+  });
+
   test('补导较早且缺公共信息的备份后首次贴卡沿用原档案和自定义名称', () async {
     final current = _createFixture(temp.createTempSync(), cardInfo: true);
     final older = _createFixture(
@@ -749,6 +813,7 @@ PickedArchiveFile _createFixture(
   Directory directory, {
   bool cardInfo = false,
   bool publicFile = true,
+  String? publicHex,
   int appReadAt = 2,
   bool secondTransaction = false,
   bool zeroFare = false,
@@ -799,7 +864,7 @@ PickedArchiveFile _createFixture(
           (2,2,'0x15',?1,0,'test-hash',1,2),
           (3,2,'0x17',?2,0,'test-hash',1,2);
       """,
-          [public, '0000000000002900000100${'00' * 49}'],
+          [publicHex ?? public, '0000000000002900000100${'00' * 49}'],
         );
       }
     }

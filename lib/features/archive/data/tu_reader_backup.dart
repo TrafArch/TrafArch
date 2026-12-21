@@ -74,7 +74,7 @@ TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
   if (last is! TuReaderFields) return null;
   if (snapshots.length == 1 || last['raw'] is! List) return last;
   final raw = last['raw'] as List;
-  if (raw.any(_isPublicInfo)) return last;
+  if (raw.any(_hasPublicInfoEvidence)) return last;
   final current = _applicationTimes(last);
   if (current == null) return last;
   final card = last['card'];
@@ -97,7 +97,7 @@ TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
       continue;
     }
     final public = <(int, String)>{};
-    for (final file in files.where(_isPublicInfo)) {
+    for (final file in files.where(_hasPublicInfoEvidence)) {
       if ((file['app_id'], tuReaderHex(file['hex'])) case (
         final int id,
         final String hex,
@@ -118,8 +118,17 @@ TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
   return selected ?? last;
 }
 
-bool _isPublicInfo(Object? row) =>
-    row is Map && row['rec_no'] == 0 && tuReaderSfi(row['sfi']) == 0x15;
+final _blankPublicInfo = RegExp(r'^(?:(?:00)+|(?:FF)+)?(?:9000)?$');
+
+bool _hasPublicInfoEvidence(Object? row) {
+  if (row is! Map || row['rec_no'] != 0 || tuReaderSfi(row['sfi']) != 0x15) {
+    return false;
+  }
+  // A filler body or just the success status contains no identity. Keep
+  // nonblank, even malformed, input as a barrier to automatic association.
+  final hex = tuReaderHex(row['hex']);
+  return hex == null || !_blankPublicInfo.hasMatch(hex);
+}
 
 Map<(int, String, String?), int>? _applicationTimes(TuReaderFields snapshot) {
   final apps = snapshot['apps'];
