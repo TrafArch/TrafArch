@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -139,6 +140,27 @@ void main() {
       final full = doc.batches.where((b) => b.readAt < 300).single;
       expect(full.readAt, 100);
       expect(full.payloadJson, history.balanceSource!.payloadJson);
+      expect(doc.batches.map((b) => b.readAt), unorderedEquals([100, 300]));
+      expect(history.batches, hasLength(2));
+      // The attempt ID alone cannot hide a genuinely different envelope.
+      final changed = ArchiveHistory.project(
+        ArchiveRows(
+          card: doc.card,
+          batches: [
+            for (final batch in doc.batches)
+              if (batch.readAt == 300)
+                batch.copyWith(
+                  payloadJson: jsonEncode({
+                    ...jsonDecode(batch.payloadJson) as Map,
+                    'futureEvidence': 'kept',
+                  }),
+                )
+              else
+                batch,
+          ],
+        ),
+      );
+      expect(changed.batches, hasLength(3));
     }
   });
 

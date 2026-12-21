@@ -517,7 +517,9 @@ class ArchiveHistory {
             : CardSessionSnapshot.decodeResult(batch.payloadJson),
       );
     }
-    if (latest != null && !hasScalarBatch) {
+    if (latest != null &&
+        !hasScalarBatch &&
+        !isDerivedBalanceSummary(card, rows.batches)) {
       add(
         'surviving-scalar:${card.id}',
         card.lastReadAt ?? card.updatedAt,

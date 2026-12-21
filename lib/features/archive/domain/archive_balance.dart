@@ -81,6 +81,37 @@ String withRetainedBalanceSource(String payload, ArchiveBalanceSource? source) {
   return jsonEncode(json);
 }
 
+/// A later balance observation can update just the link in the card
+/// summary. Both capture envelopes must already exist, and rebuilding the
+/// link must reproduce the exact summary, including all unknown fields.
+bool isDerivedBalanceSummary(SavedCard card, List<CardReadBatch> batches) {
+  final raw = card.sessionDataJson;
+  final at = card.lastReadAt;
+  if (raw == null || at == null || !raw.contains('"retainedBalanceSource"')) {
+    return false;
+  }
+  final latest = CardSessionSnapshot.decode(raw);
+  final attempt = latest?.extensions['captureAttemptId'];
+  if (attempt is! String || attempt.isEmpty) return false;
+  final source = ArchiveBalanceSource.fromJson(
+    latest?.extensions['retainedBalanceSource'],
+  );
+  if (source == null ||
+      source.observedAt > at ||
+      !snapshotBalanceMatches(card, source.snapshot) ||
+      !batches.any(
+        (b) => b.id == source.batchId && b.payloadJson == source.payloadJson,
+      )) {
+    return false;
+  }
+  return batches.any(
+    (b) =>
+        b.readAt == at &&
+        b.payloadJson != raw &&
+        withRetainedBalanceSource(b.payloadJson, source) == raw,
+  );
+}
+
 CardSessionSnapshot? retainedBalanceSnapshot(
   SavedCard card,
   CardSessionSnapshot? latest,

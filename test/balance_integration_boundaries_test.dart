@@ -276,6 +276,28 @@ void main() {
     }
   });
 
+  test('部分读取只更新了余额来源时，再保存不产生额外旧版读取批次', () async {
+    final repo = CardRepository(testDatabase());
+    final controller = _controller(repo);
+    for (final (time, amount) in [
+      (100, 3000),
+      (300, null),
+      (200, 4225),
+      (400, 5300),
+    ]) {
+      final capture = _stage(controller, _card(amount), time);
+      expect(await controller.accept(capture.pendingSaveId), isTrue);
+    }
+    final doc = (await repo.exportDocuments()).single;
+    expect(
+      doc.batches.map((b) => b.readAt),
+      unorderedEquals([100, 200, 300, 400]),
+    );
+    final history = await ArchiveHistory(repo).load(doc.card.id);
+    expect(history.batches, hasLength(4));
+    expect(history.balanceSource!.observedAt, 400);
+  });
+
   test('晚到的同金额观察可更新部分读取的来源，但不能借用旧 verified 解释', () async {
     final repository = CardRepository(testDatabase());
     final controller = _controller(repository);

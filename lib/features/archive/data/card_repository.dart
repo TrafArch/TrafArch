@@ -10,6 +10,7 @@ import '../application/tu_reader_card_info.dart';
 import 'app_database.dart';
 import 'archive_observation_times.dart';
 import 'archive_document_store.dart';
+import '../domain/archive_balance.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_archive_identity.dart';
 import '../domain/card_fingerprint.dart';
@@ -172,9 +173,6 @@ class CardRepository {
           );
     } else {
       cardId = existing.id;
-      // Preserve the scalar BEFORE replacement, even when unrelated
-      // batches already exist or the legacy payload cannot be decoded.
-      await db.backfillLegacySnapshots(cardId: cardId);
       // Retained summary fields are ordered by their own observation times.
       // A newer partial capture does not erase the last known observation;
       // a delayed intermediate capture may improve it without replacing the
@@ -182,6 +180,14 @@ class CardRepository {
       final previousBatches = await (db.select(
         db.cardReadBatches,
       )..where((t) => t.cardId.equals(cardId))).get();
+      // Preserve every original scalar before replacement. An updated
+      // balance link alone does not constitute another physical capture.
+      if (!previousBatches.any(
+            (b) => b.payloadJson == existing.sessionDataJson,
+          ) &&
+          !isDerivedBalanceSummary(existing, previousBatches)) {
+        await db.backfillLegacySnapshots(cardId: cardId);
+      }
       final retainedTimes = await db
           .customSelect(
             'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
