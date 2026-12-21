@@ -180,6 +180,33 @@ class _GalleryLiveRead extends ChangeNotifier
         _ => null,
       };
 
+  BalanceInterpretation? get recoveredTuBalance {
+    final capture = app.recoveredCapture;
+    if (capture == null) return null;
+    if (capture.snapshotJson != null) {
+      return recoveredTuBalanceInterpretation(recoveredSnapshot);
+    }
+    // A checkpoint without an archive can still carry the full TU observation.
+    // Never use it to override a rejected or contradictory snapshot.
+    if (recoveredDecoded case {
+      'parserId': CardParserIds.tunion,
+      'selectedAidHex': final String aid,
+      'info': {
+        'applicationSerial': final String serial,
+        'balanceFen': final int amount,
+      },
+    }) {
+      if (aid.isEmpty) return null;
+      final balance = BalanceInterpretation.fromCardInfo(
+        TUnionCardInfo(applicationSerial: serial, balanceFen: amount),
+        parserId: CardParserIds.tunion,
+        selectedAidHex: aid,
+      );
+      if (balance.isOctopusTunion) return balance;
+    }
+    return null;
+  }
+
   TUnionCardInfo? get recoveredApplicationInfo {
     final summary = app.recoveredCapture?.summary;
     if (summary == null) return null;
@@ -3682,9 +3709,11 @@ extension _GalleryLivePages on _GalleryViewState {
       live._today!,
     );
     final trips = analysis?.trips ?? const <TransitTrip>[];
-    final balance = parsed == null
-        ? null
-        : BalanceInterpretation.fromParsedCard(parsed);
+    final balance = parsed != null
+        ? BalanceInterpretation.fromParsedCard(parsed)
+        : CardParserIds.isTUnionFamily(parserId)
+        ? live.recoveredTuBalance
+        : null;
     final isCountWallet =
         live.recoveredCountWallet != null ||
         (parsed?.parserId == CardParserIds.localCard &&
@@ -3715,7 +3744,6 @@ extension _GalleryLivePages on _GalleryViewState {
           ['发卡机构', info?.issuerId ?? '未知'],
           ['剩余有效天数', daysRemainingText(daysRemaining)],
           if (balance != null &&
-              parsed != null &&
               balance.semantics != BalanceSemantics.direct &&
               !app.balanceDisplay.isCityUnionBalance &&
               balance.observedBalanceText != null)

@@ -105,11 +105,41 @@ BalanceInterpretation? capturedBalanceInterpretation(
   SavedCard card,
   CardSessionSnapshot? snapshot,
 ) {
-  snapshot = retainedBalanceSnapshot(card, snapshot);
+  return _checkedInterpretation(
+    retainedBalanceSnapshot(card, snapshot),
+    card.balanceFen,
+    card.currencyCode,
+  );
+}
+
+/// The recovered expert view belongs to one read. Never substitute the
+/// account balance, a retained balance source or a later archive batch.
+BalanceInterpretation? recoveredTuBalanceInterpretation(
+  CardSessionSnapshot? snapshot,
+) {
+  final amount = snapshot?.recordProvenance['tuBalanceFen'];
+  if (snapshot == null ||
+      amount is! int ||
+      snapshot.context.observedFields['balanceFen'] != true ||
+      snapshot.context.minorUnitDigits != 2) {
+    return null;
+  }
+  return _checkedInterpretation(
+    snapshot,
+    amount,
+    snapshot.context.currencyCode,
+  );
+}
+
+BalanceInterpretation? _checkedInterpretation(
+  CardSessionSnapshot? snapshot,
+  int? amount,
+  String? currency,
+) {
   final raw = snapshot?.context.extensions['balanceInterpretation'];
   if (raw is! Map<String, dynamic>) return null;
   final interpretation = BalanceInterpretation.fromJson(raw);
-  if (interpretation.observedAmountMinor != card.balanceFen ||
+  if (interpretation.observedAmountMinor != amount ||
       interpretation.parserId != snapshot!.context.systemId ||
       interpretation.selectedAidHex.toUpperCase() !=
           (snapshot.context.applicationId ?? '').toUpperCase() ||
@@ -117,7 +147,7 @@ BalanceInterpretation? capturedBalanceInterpretation(
           interpretation.rawApplicationSerial !=
               snapshot.recordProvenance['rawApplicationSerial']) ||
       (interpretation.semantics != BalanceSemantics.unknown &&
-          interpretation.observedCurrency != card.currencyCode)) {
+          interpretation.observedCurrency != currency)) {
     return null;
   }
   return interpretation;

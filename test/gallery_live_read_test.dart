@@ -7695,6 +7695,56 @@ void main() {
   );
 
   group('settings toggles after a completed read', () {
+    testWidgets('八达通全国版重启恢复后保留同次港币余额与人民币 TU 侧金额', (tester) async {
+      final app = await recoverWallet(
+        tester,
+        _OctopusTunionReader()..balanceFen = 4205,
+        '50.00',
+      );
+      final capture = app.recoveredCapture!;
+      final snapshot = CardSessionSnapshot.decode(capture.snapshotJson!)!;
+      expect(snapshot.recordProvenance['tuBalanceFen'], 4205);
+      expect(app.parsedCard, isNull);
+      await _navigate(tester, 'expert');
+      await tester.tap(find.text('交通数据解析'));
+      await tester.pumpAndSettle();
+      expect(find.text('HKD'), findsWidgets);
+      expect(find.text(r'HK$50.00'), findsWidgets);
+      expect(find.text('TU侧金额'), findsOneWidget);
+      expect(find.text('¥42.05'), findsOneWidget);
+      await app.setIncludeOctopusOverdraft(true);
+      await tester.pumpAndSettle();
+      expect(find.text(r'HK$85.00'), findsWidgets);
+      expect(find.text('¥42.05'), findsOneWidget);
+      expect(app.recoveredCapture, same(capture));
+
+      final inconsistent = jsonDecode(capture.snapshotJson!) as Map;
+      inconsistent['recordProvenance']['rawApplicationSerial'] = 'different';
+      app.recoveredCapture = RecoveryCapture(
+        readAt: capture.readAt,
+        summary: capture.summary,
+        frames: capture.frames,
+        snapshotJson: jsonEncode(inconsistent),
+      );
+      await app.setIncludeOctopusOverdraft(false);
+      await _settleIo(tester);
+      expect(find.text(r'HK$50.00'), findsWidgets);
+      expect(find.text('TU侧金额'), findsNothing);
+      expect(find.text('¥42.05'), findsNothing);
+
+      // A checkpoint can finish before its archive snapshot is prepared.
+      app.recoveredCapture = RecoveryCapture(
+        readAt: capture.readAt,
+        summary: capture.summary,
+        frames: capture.frames,
+      );
+      await app.setIncludeOctopusOverdraft(true);
+      await _settleIo(tester);
+      expect(find.text('TU侧金额'), findsOneWidget);
+      expect(find.text('¥42.05'), findsOneWidget);
+      await _unmount(tester);
+    });
+
     testWidgets('八达通全国版专家页的账户货币是 HKD，TU 观察金额仍以人民币显示', (tester) async {
       final fixture = await _showGallery(
         tester,
