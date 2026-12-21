@@ -1210,16 +1210,23 @@ class CardRepository {
   }
 
   Future<ArchiveImportResult> previewImportDocuments(
-    List<CardArchiveDocument> documents,
-  ) => db.transaction(() => ArchiveDocumentStore(db).preview(documents));
+    List<CardArchiveDocument> documents, {
+    Map<String, String> legacyFields = const {},
+  }) => db.transaction(
+    () =>
+        ArchiveDocumentStore(db).preview(documents, legacyFields: legacyFields),
+  );
 
   Future<ArchiveImportResult> importDocuments(
     List<CardArchiveDocument> documents, {
     Set<ArchiveSourceOwner> confirmedSources = const {},
+    Map<String, String> legacyFields = const {},
   }) => db.transaction(
-    () =>
-        ArchiveDocumentStore(db)
-            .import(documents, confirmedSources: confirmedSources),
+    () => ArchiveDocumentStore(db).import(
+      documents,
+      confirmedSources: confirmedSources,
+      legacyFields: legacyFields,
+    ),
   );
 
   Future<bool> _hasUndoSourceConflict(ArchiveCardDeletion deletion) async {

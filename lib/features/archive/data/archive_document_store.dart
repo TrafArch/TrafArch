@@ -241,14 +241,17 @@ class ArchiveDocumentStore {
     });
   }
 
-  Future<ArchiveImportResult> preview(List<CardArchiveDocument> input) async =>
-      (await _plan(input)).result;
+  Future<ArchiveImportResult> preview(
+    List<CardArchiveDocument> input, {
+    Map<String, String> legacyFields = const {},
+  }) async => (await _plan(input, legacyFields)).result;
 
   Future<ArchiveImportResult> import(
     List<CardArchiveDocument> input, {
     Set<ArchiveSourceOwner> confirmedSources = const {},
+    Map<String, String> legacyFields = const {},
   }) async {
-    final plan = await _plan(input);
+    final plan = await _plan(input, legacyFields);
     final conflicts = plan.result.sourceConflicts;
     if (conflicts.length != confirmedSources.length ||
         !conflicts.containsAll(confirmedSources)) {
@@ -309,7 +312,10 @@ class ArchiveDocumentStore {
     }
   }
 
-  Future<_ImportPlan> _plan(List<CardArchiveDocument> input) async {
+  Future<_ImportPlan> _plan(
+    List<CardArchiveDocument> input,
+    Map<String, String> legacyFields,
+  ) async {
     final checked = CardArchiveBundle.fromJson(
       CardArchiveBundle(
         cards: input,
@@ -319,7 +325,10 @@ class ArchiveDocumentStore {
     if (checked.isEmpty) return _ImportPlan([], const ArchiveImportResult());
     // Resolve both kinds of identity on the indexes before fetching snapshots.
     // json_each keeps this within SQLite's bind-variable limit on large files.
-    final fingerprints = {for (final doc in checked) doc.card.cardFingerprint};
+    final fingerprints = {
+      for (final doc in checked) doc.card.cardFingerprint,
+      ...legacyFields.values,
+    };
     final owners = await db
         .customSelect(
           'SELECT id, card_fingerprint FROM saved_cards WHERE '
@@ -372,13 +381,24 @@ class ArchiveDocumentStore {
     var skippedBatches = 0;
     var skippedRecords = 0;
     for (final source in checked) {
+      final fingerprint = source.card.cardFingerprint;
+      // Only a field file supplies this alternate identity. It is the exact
+      // old hash of the entire selected file, never a name/number match.
+      final candidate = existingByFingerprint[legacyFields[fingerprint]];
+      final legacy =
+          source.card.cardType == CardTypes.importedJson &&
+              candidate?.card.cardType == CardTypes.importedJson
+          ? candidate
+          : null;
       final existing =
-          existingByFingerprint[source.card.cardFingerprint] ??
-          existingByFingerprint[ownerById[source.card.id]];
+          existingByFingerprint[fingerprint] ??
+          existingByFingerprint[ownerById[source.card.id]] ??
+          legacy;
       final targetId = existing?.card.id ?? source.card.id;
       final changedFingerprint =
           existing != null &&
-          existing.card.cardFingerprint != source.card.cardFingerprint;
+          existing.card.cardFingerprint != fingerprint &&
+          !identical(existing, legacy);
       if (!targetIds.add(targetId) ||
           changedFingerprint &&
               !_isFirstTuReaderCapturePair(existing, source)) {

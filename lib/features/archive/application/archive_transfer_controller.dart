@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart' show compute, listEquals;
 
 import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
@@ -26,9 +26,11 @@ class ArchiveImportPreview {
     required this.isPartial,
     required this.recordCount,
     required List<CardArchiveDocument> documents,
+    Map<String, String> legacyFields = const {},
     required this.result,
     this.tuReaderPlan,
-  }) : _documents = List.unmodifiable(documents);
+  }) : _documents = List.unmodifiable(documents),
+       _legacyFields = Map.unmodifiable(legacyFields);
 
   final String name;
   final bool isPartial;
@@ -36,6 +38,7 @@ class ArchiveImportPreview {
   final ArchiveImportResult result;
   final TuReaderImportPlan? tuReaderPlan;
   final List<CardArchiveDocument> _documents;
+  final Map<String, String> _legacyFields;
   int get cardCount => _documents.length;
   int get batchCount =>
       _documents.fold(0, (count, card) => count + card.batches.length);
@@ -139,13 +142,17 @@ class ArchiveTransferController extends OwnedNotifier {
         ? await compute(_parseBackup, file.bytes)
         : _parseBackup(file.bytes);
     _ensureAlive();
-    final result = await repository.previewImportDocuments(parsed.cards);
+    final result = await repository.previewImportDocuments(
+      parsed.cards,
+      legacyFields: parsed.legacyFields,
+    );
     _ensureAlive();
     return _pending = ArchiveImportPreview._(
       name: file.name,
       isPartial: parsed.partial,
       recordCount: parsed.records,
       documents: parsed.cards,
+      legacyFields: parsed.legacyFields,
       result: result,
     );
   });
@@ -264,6 +271,7 @@ class ArchiveTransferController extends OwnedNotifier {
       }
       return await repository.importDocuments(
         preview._documents,
+        legacyFields: preview._legacyFields,
         confirmedSources: keepBothSources
             ? preview.result.sourceConflicts
             : const {},
@@ -333,9 +341,13 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
       ),
     ]);
 
-({List<CardArchiveDocument> cards, bool partial, int records}) _parseBackup(
-  Uint8List bytes,
-) {
+({
+  List<CardArchiveDocument> cards,
+  Map<String, String> legacyFields,
+  bool partial,
+  int records,
+})
+_parseBackup(Uint8List bytes) {
   // The UTF-8 decoder consumes a leading BOM. trimLeft also accepts leading
   // whitespace without searching card names or other JSON values.
   final text = utf8.decode(bytes).trimLeft();
@@ -346,6 +358,7 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
   if (decoded is! Map<String, dynamic>) {
     throw const FormatException('无法识别 TrafArch JSON 备份');
   }
+  final legacyFields = <String, String>{};
   final List<CardArchiveDocument> cards;
   final bool partial;
   switch (decoded['format']) {
@@ -358,7 +371,10 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
       cards = bundle.cards;
       partial = false;
     case ArchiveRecordsDocument.format:
-      cards = _documentsForRecords(archiveRecordsFromJson(decoded));
+      cards = _documentsForRecords(
+        archiveRecordsFromJson(decoded),
+        legacyFields,
+      );
       partial = true;
     default:
       throw const FormatException('无法识别卡片 JSON 文件格式');
@@ -366,6 +382,7 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
   if (cards.isEmpty) throw const FormatException('文件没有可导入的卡片记录');
   return (
     cards: cards,
+    legacyFields: legacyFields,
     partial: partial,
     records: cards.fold<int>(0, (sum, card) => sum + _exportRows(card).length),
   );
@@ -394,39 +411,50 @@ String _encodeBackup(
   );
 }
 
-List<CardArchiveDocument> _documentsForRecords(ArchiveRecordsDocument file) {
-  // Content-based namespace prevents matching a real card by an unverified
-  // exported name/number and remains stable across repeat imports and filenames.
-  final fileHash = sha256
-      .convert(
-        utf8.encode(
-          jsonEncode(
-            canonicalArchiveJson({
-              'fields': file.fields.map((field) => field.key).toList()..sort(),
-              'records': file.records,
-            }),
-          ),
-        ),
-      )
-      .toString();
+List<CardArchiveDocument> _documentsForRecords(
+  ArchiveRecordsDocument file,
+  Map<String, String> legacyFields,
+) {
   final groups = <String, List<Map<String, dynamic>>>{};
   for (final row in file.records) {
     final group = jsonEncode([row['card_number'], row['card_name']]);
     (groups[group] ??= []).add(row);
   }
-  return [
-    for (final group in groups.entries)
-      _importedDocument(file, fileHash, group.key, group.value),
-  ];
+  // Export visits one archive at a time. Only cross-card interleaving can
+  // change. The selected columns and every ordered row within a card matter.
+  final fields = file.fields.map((f) => f.key).toList()..sort();
+  String namespace(List<Map<String, dynamic>> rows) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode(canonicalArchiveJson({'fields': fields, 'records': rows})),
+        ),
+      )
+      .toString();
+  final keys = groups.keys.toList()..sort();
+  final ordered = [for (final key in keys) ...groups[key]!];
+  final stable = namespace(ordered);
+  final original = listEquals(ordered, file.records)
+      ? stable
+      : namespace(file.records);
+  String keyFor(String hash, String group) =>
+      sha256.convert(utf8.encode('$hash:$group')).toString();
+  final documents = <CardArchiveDocument>[];
+  for (final group in groups.entries) {
+    final key = keyFor(stable, group.key);
+    if (stable != original) {
+      legacyFields['json-import:v1:$key'] =
+          'json-import:v1:${keyFor(original, group.key)}';
+    }
+    documents.add(_importedDocument(file, key, group.value));
+  }
+  return documents;
 }
 
 CardArchiveDocument _importedDocument(
   ArchiveRecordsDocument file,
-  String fileHash,
-  String group,
+  String key,
   List<Map<String, dynamic>> rows,
 ) {
-  final key = sha256.convert(utf8.encode('$fileHash:$group')).toString();
   final at = file.exportedAt.millisecondsSinceEpoch;
   return CardArchiveDocument(
     card: SavedCard(
