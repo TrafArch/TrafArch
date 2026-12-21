@@ -231,7 +231,11 @@ class TUnionProcessParser {
   BusTransitRecord? parseBusTransit(int recordNumber, List<int> data) {
     // 仅记录 2 承载公共汽电车上下车配对信息；其余记录不产出结果。
     if (recordNumber != 2) return null;
-    final (payload, hasHeader) = _busRecordBody(recordPayload(data));
+    final raw = recordPayload(data);
+    final (payload, hasHeader) = _busRecordBody(raw);
+    // 27 marks a record header, never a bare bus transaction status.
+    // A different record number or inconsistent length leaves no safe base.
+    if (!hasHeader && raw.isNotEmpty && raw.first == 0x27) return null;
     if (payload.length < _minRecordLength) return null;
     // 包括未知/发卡机构自定义字节，避免只因缺少时间或站点而丢弃部分记录。
     if (payload.every((byte) => byte == 0x00 || byte == 0xFF)) return null;
@@ -292,7 +296,7 @@ class TUnionProcessParser {
 
   /// 探测 0x1A 记录 2 是否携带 14 字节记录头：以记录标识 27 02 开头
   /// （0x27 不是合法交易状态取值，误判概率极低），且记录长度字节自洽
-  /// （等于剩余长度）或等于标准值 0x7D；不满足时按 88 字节裸记录体解析。
+  /// （等于剩余长度）或等于标准值 0x7D。只有没有 27 标记时才按裸记录体解析。
   static bool _isBusRecordWithHeader(List<int> raw) {
     if (raw.length <= _busRecordHeaderLength) return false;
     if (raw[0] != 0x27 || raw[1] != 0x02) return false;

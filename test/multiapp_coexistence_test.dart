@@ -546,6 +546,33 @@ void main() {
     }
   });
 
+  test('TU 逐条探测公交槽位收到错误记录头时保留原文，不从错位字节生成车费', () async {
+    for (final header in ['27017D', '27037D', '270220']) {
+      final link = _ChipLink();
+      final malformed = _bytes('$header${'00' * 125}')
+        ..setRange(0x4B, 0x52, _bytes('20261031143029'))
+        ..[0x55] = 200;
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu') {
+          if (_hex(command) == '00B201D400') {
+            return _ChipLink._ok(railApplication());
+          }
+          if (_hex(command) == '00B202D400') {
+            return _ChipLink._ok(_hex(malformed));
+          }
+        }
+        return link.call(command);
+      }).read())!;
+      final records = result.parsedCard.transitProcessRecords.where(
+        (r) => r.sfi == 0x1A,
+      );
+      expect(records.first.railTransit!.exitAmountFen, 300);
+      expect(records.last.recordNumber, 2);
+      expect(records.last.raw, malformed);
+      expect(records.last.busTransit, isNull, reason: header);
+    }
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
