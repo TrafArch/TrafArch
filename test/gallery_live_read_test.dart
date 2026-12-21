@@ -4752,6 +4752,83 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final fromHome in [false, true]) {
+    testWidgets('侧栏多层返回恢复原卡片详情、栏目和恢复地址 首页入口=$fromHome', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repo = fixture.app.cardRepository;
+      if (!fromHome) await _read(tester, '开始读取', saveNew: true);
+      await tester.runAsync(
+        () => repo.saveIdentity(
+          fingerprint: 'wallet-b',
+          identity: const CardArchiveIdentity(
+            cardType: CardTypes.chinaTunion,
+            officialName: '侧栏卡片 B',
+          ),
+          balanceFen: 555,
+          currencyCode: 'CNY',
+          readAt: _readAt,
+        ),
+      );
+      final b = (await tester.runAsync(repo.getAllCards))!
+          .singleWhere((card) => card.cardFingerprint == 'wallet-b');
+      if (!fromHome) await _navigate(tester, 'cards');
+      tester.view.physicalSize = const Size(1200, 900);
+      await fixture.preferences.setGlance(
+        GalleryGlanceConfig(
+          types: const [
+            GalleryGlanceType.knowledge,
+            GalleryGlanceType.todaySpending,
+            GalleryGlanceType.recentCard,
+          ],
+          hideAmounts: true,
+        ),
+      );
+      await _settleIo(tester);
+      final controller = _liveAdapter(tester).controller;
+      await tester.tap(find.byKey(const ValueKey('gallery-rail-toggle')));
+      await _settleIo(tester);
+      await tester.tap(
+        find.byKey(
+          fromHome
+              ? const ValueKey('gallery-glance-recentCard')
+              : ValueKey('wallet-card-${b.id}'),
+        ),
+      );
+      await _settleIo(tester);
+      expect(controller.navigationStack.last.cardId, b.id);
+      expect(find.text('5.55'), findsOneWidget);
+      await tester.tap(find.text('卡片信息'));
+      await tester.pumpAndSettle();
+      expect(controller.detailTab, 2);
+      await tester.tap(find.byKey(const ValueKey('gallery-glance-knowledge')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(controller.page, GalleryPage.knowledge);
+      if (!fromHome) {
+        await tester.tap(
+          find.byKey(const ValueKey('gallery-glance-todaySpending')),
+        );
+        await _settleIo(tester);
+        expect(controller.navigationStack.last.cardId, controller.current.id);
+        expect(controller.detailTab, 1);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(controller.page, GalleryPage.knowledge);
+      }
+      await tester.binding.handlePopRoute();
+      await _settleIo(tester);
+      expect(controller.navigationStack.last.cardId, b.id);
+      expect(controller.selectedCardId, b.id);
+      expect(controller.detailTab, 2);
+      expect(fixture.app.recoveryRoute, '/card/${b.id}');
+      expect(find.text('未找到这张卡片'), findsNothing);
+      expect(find.text('5.55'), findsOneWidget);
+      expect(find.text('完整卡号'), findsOneWidget);
+      await _unmount(tester);
+    });
+  }
+
   for (final item in ['recentCard', 'todaySpending']) {
     testWidgets('卡片详情点侧栏 $item 切换到另一张卡的详情和账本', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);

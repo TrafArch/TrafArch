@@ -176,7 +176,7 @@ class GalleryController extends ChangeNotifier {
   late List<GalleryRecord> trips;
   late List<GalleryRecord> footprints;
   GalleryPage page = GalleryPage.home;
-  final List<GalleryPage> _history = [];
+  final _history = <({GalleryPage page, int detailTab})>[];
   List<GalleryRouteEntry> _routes = [];
   int _routeSerial = 0;
   Rect? _overlayAnchor;
@@ -271,7 +271,9 @@ class GalleryController extends ChangeNotifier {
   bool get isMainPage => page.index < 5;
   GalleryPage get mainPage => isMainPage
       ? page
-      : _history.firstWhere((p) => p.index < 5, orElse: () => GalleryPage.home);
+      : _history
+            .map((entry) => entry.page)
+            .firstWhere((p) => p.index < 5, orElse: () => GalleryPage.home);
   List<GalleryRouteEntry> get navigationStack => List.unmodifiable(_routes);
   void _syncNavigation() {
     final desired =
@@ -290,7 +292,8 @@ class GalleryController extends ChangeNotifier {
             overlay: null,
           ),
           for (final p in [
-            ..._history.where((p) => p.index >= 5),
+            for (final entry in _history)
+              if (entry.page.index >= 5) entry.page,
             if (!isMainPage) page,
           ])
             (
@@ -476,7 +479,7 @@ class GalleryController extends ChangeNotifier {
     if (target.index < 5) {
       _history.clear();
     } else {
-      _history.add(page);
+      _history.add((page: page, detailTab: detailTab));
     }
     overlay = null;
     page = target;
@@ -496,14 +499,18 @@ class GalleryController extends ChangeNotifier {
       return;
     } else if (_history.isNotEmpty) {
       if (page == GalleryPage.qr) qr.cancel(notify: false);
-      page = _history.removeLast();
-      if (page == GalleryPage.knowledgeCity) {
-        _knowledge = _routes
-            .lastWhere(
-              (route) =>
-                  route.kind == GalleryRouteKind.page && route.page == page,
-            )
-            .knowledge;
+      final previous = _history.removeLast();
+      page = previous.page;
+      if (page == GalleryPage.detail || page == GalleryPage.knowledgeCity) {
+        final entry = _routes.lastWhere(
+          (route) => route.kind == GalleryRouteKind.page && route.page == page,
+        );
+        if (page == GalleryPage.detail) {
+          selectedCardId = entry.cardId;
+          detailTab = previous.detailTab;
+        } else {
+          _knowledge = entry.knowledge;
+        }
       }
     }
     notifyListeners();
@@ -878,13 +885,14 @@ class GalleryController extends ChangeNotifier {
       _ => GalleryPage.home,
     };
     if (!isMainPage) {
-      _history.add(
-        page == GalleryPage.detail
+      _history.add((
+        page: page == GalleryPage.detail
             ? GalleryPage.cards
             : page == GalleryPage.knowledge
             ? GalleryPage.settings
             : GalleryPage.home,
-      );
+        detailTab: 0,
+      ));
     }
     hasRead = q['read'] == 1 || q['saved'] == 1;
     current.saved = q['saved'] == 1;
