@@ -809,7 +809,7 @@ class AppDependencies extends OwnedNotifier {
   }
 
   Future<void> stopListening() async {
-    if (scan.listening) await _stopOrdinaryScan();
+    if (scan.listening || scan.releasing) await _stopOrdinaryScan();
     if (_ordinaryStop case final closing?) await closing;
   }
 
@@ -992,7 +992,7 @@ class AppDependencies extends OwnedNotifier {
     _unifiedScanRequest = request;
     notifyListeners();
     try {
-      if (supersedesRead || scan.releaseError != null) {
+      if (supersedesRead || scan.releasing || scan.releaseError != null) {
         await _stopOrdinaryScan();
       }
       if (_ordinaryStop case final closing?) await closing;

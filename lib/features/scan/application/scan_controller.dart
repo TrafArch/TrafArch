@@ -91,6 +91,11 @@ class ScanController extends OwnedNotifier {
   String? _listening;
   bool get listening => _listening != null;
 
+  // Discovery may already have failed and cleared the live session while
+  // native retirement is still in flight. All later stops share its reply.
+  bool get releasing =>
+      _session == null && _pendingCloses.containsKey(_closing);
+
   Future<NfcScanResult?> waitForTag() async {
     final native = channel;
     if (native is! ForegroundNfcChannel ||
@@ -140,7 +145,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> stopListening() async {
-    final id = _listening;
+    final id = _listening ?? (releasing ? _closing : null);
     if (id == null) return;
     _session = _listening = null;
     _closing = id;
@@ -168,7 +173,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> scanOnce({NfcScanResult? discovered}) async {
-    if (disposed || scanning) return;
+    if (disposed || scanning || releasing) return;
     if (discovered != null &&
         (!listening || discovered.sessionId != _listening)) {
       return;
@@ -734,7 +739,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> stop() async {
-    if (listening) return stopListening();
+    if (listening || releasing) return stopListening();
     final id = _session ?? (releaseError == null ? null : _closing);
     if (id != null) {
       _recordings[id]?.cancelled = true;

@@ -228,6 +228,9 @@ If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
 and its ID-scoped close barrier.
+When foreground discovery fails after registration, stopping again joins the
+pending close even after the listening flag clears. Manual reads and QR acquisition
+wait for that reply. A failed release blocks both until a successful retry.
 
 Native states are `WAITING`, `DISCOVERING`, `CONNECTED`, `METADATA_ONLY`, `CLOSED`.
 Reader callbacks capture the registering session. The main looper claims only the

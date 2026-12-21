@@ -333,6 +333,68 @@ void main() {
     });
   }
 
+  for (final failClose in [false, true]) {
+    test('前台等卡异常后并发停止等待同一次释放，关闭失败=$failClose', () async {
+      final channel = _ForegroundSessions();
+      if (failClose) {
+        channel.closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
+      }
+      final scan = _scan(channel, _Coordinator());
+      addTearDown(scan.dispose);
+      final waiting = scan.waitForTag();
+      final id = channel.pending.keys.single;
+      final failed = expectLater(waiting, throwsA(isA<PlatformException>()));
+      channel.pending[id]!.completeError(
+        PlatformException(code: 'NFC_SCAN_FAILED', details: {'sessionId': id}),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(scan.listening, isFalse);
+      var returned = false;
+      final stopping = scan.stop().then((_) => returned = true);
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(returned, isFalse);
+      } finally {
+        channel.closeGate.complete();
+        await stopping;
+        await failed;
+      }
+      expect(channel.closed, [id]);
+      if (failClose) {
+        expect(scan.releaseError, contains('NFC_CLOSE_FAILED'));
+        expect(await scan.waitForTag(), isNull);
+        channel.closeFailure = null;
+        await scan.stop();
+        expect(channel.closed, [id, id]);
+      }
+      expect(scan.releaseError, isNull);
+    });
+  }
+
+  test('前台等卡异常的关闭回执到达前不能启动手动扫描', () async {
+    final channel = _ForegroundSessions()
+      ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
+    final scan = _scan(channel, _Coordinator());
+    addTearDown(scan.dispose);
+    final waiting = scan.waitForTag();
+    final id = channel.pending.keys.single;
+    final failed = expectLater(waiting, throwsA(isA<PlatformException>()));
+    channel.pending[id]!.completeError(
+      PlatformException(code: 'NFC_SCAN_FAILED', details: {'sessionId': id}),
+    );
+    await Future<void>.delayed(Duration.zero);
+    final retry = scan.scanOnce();
+    final launches = channel.pending.length;
+    if (launches > 1) channel.pending.values.last.complete(null);
+    channel.closeGate.complete();
+    await failed;
+    await retry;
+    expect(launches, 1);
+    expect(channel.pending, hasLength(1));
+    expect(channel.closed, [id]);
+    expect(scan.releaseError, contains('NFC_CLOSE_FAILED'));
+  });
+
   test('前台等卡已登记后断电仍须等待该会话释放成功', () async {
     final channel = _ForegroundSessions()
       ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
