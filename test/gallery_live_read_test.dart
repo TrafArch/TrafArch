@@ -24,6 +24,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
@@ -6086,6 +6087,67 @@ void main() {
       counts.map((r) => r['fieldJson']['amount_raw']),
       unorderedEquals(['-1', '1']),
     );
+    await _unmount(tester);
+  });
+
+  testWidgets('行旅录钱包与同次过程各保留原码，只有钱包标作交易金额', (tester) async {
+    final fixture = await _showGallery(tester, _CardKind.tu);
+    final original = _tuReaderArchive();
+    Map<String, dynamic> capture(String file, String hex) =>
+        matchTuReaderLocation({
+          'tu_reader_originals': jsonEncode([
+            {
+              'cardId': original.card.id,
+              'selectedAid': 'A000000632010105',
+              'sfi': file,
+              'hex': hex,
+              'data': {'app_id': 1, 'resolved_date': '20261026'},
+            },
+          ]),
+        }, null);
+    const wallet = '0029000000000002BC0930094900021020261026113749';
+    const process =
+        '040000300949000210015E0021004A0000000002BC0000310620261026113749100001011000FFFFFFFF000000000000';
+    final rows = [capture('0x18', wallet), capture('0x1E', process)];
+    fixture.documents.file = PickedArchiveDocument(
+      name: 'tu-reader-backup.json',
+      content: CardArchiveBundle(
+        cards: [original.copyWith(importedRecords: rows)],
+        exportedAt: DateTime.utc(2026, 12, 20),
+      ).encode(),
+    );
+    final app = fixture.app;
+    final id = await tester.runAsync(() async {
+      final preview = (await app.archiveTransfer.pickImport())!;
+      await app.archiveTransfer.confirmImport(preview);
+      return (await app.cardRepository.getAllCards()).single.id;
+    });
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final live = _liveAdapter(tester).controller;
+    final ledger = live.ledger(live.selectedCard);
+    expect(ledger, hasLength(2));
+    expect(find.text('地铁 · 过程记录'), findsOneWidget);
+    for (final (hex, label) in [(process, '过程金额'), (wallet, '交易金额')]) {
+      final row = ledger.singleWhere((r) => r['tuReaderRaw'] == hex);
+      live.showOverlay(GalleryOverlay.trip, trip: row);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('trip-detail-field-$label')),
+          matching: find.text('-¥7.00'),
+        ),
+        findsOneWidget,
+      );
+      if (hex == process) {
+        expect(find.text('交易金额'), findsNothing);
+        expect(find.text('过程金额不另计入消费'), findsOneWidget);
+      }
+      live.back();
+      await tester.pumpAndSettle();
+    }
     await _unmount(tester);
   });
 

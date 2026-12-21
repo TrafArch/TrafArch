@@ -2970,12 +2970,27 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
     tuReaderText(row['station']),
   ].nonNulls.join(' · ');
   final sources = tuReaderOriginals(row);
+  // 1E can repeat a fare reported by the wallet, or survive on its own.
+  // Preserve both originals without implying a second wallet debit.
+  final fen = row['tu_reader_amount_fen'];
+  final processFare =
+      row['tu_reader_wallet_transaction'] != true &&
+      row['tu_reader_recharge'] != true &&
+      fen is int &&
+      fen < 0 &&
+      sources.isNotEmpty &&
+      sources.every(
+        (source) =>
+            tuReaderSfi(source['sfi']) == 0x1e &&
+            tuReaderProtocolForAid(tuReaderHex(source['selectedAid'])) == 'TU',
+      );
   final raw = sources
       .map((source) => source['hex'])
       .whereType<String>()
       .toSet()
       .join('\n');
   final fields = <(String, String)>[
+    if (processFare) ('统计口径', '过程金额不另计入消费'),
     ('地点匹配', tuReaderStatusLabel(row['tu_reader_status'])),
     if (tuReaderText(row['time_basis']) case final basis?) ('时间依据', basis),
     for (final (label, key) in [
@@ -3001,7 +3016,9 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
   ];
   return {
     'kind': type == '充值' ? 'recharge' : 'other',
-    'title': type ?? '交易记录',
+    'title': processFare
+        ? (type == null || type == '过程记录' ? '过程记录' : '$type · 过程记录')
+        : type ?? '交易记录',
     'sub': location.isEmpty
         ? tuReaderStatusLabel(row['tu_reader_status'])
         : location,
@@ -3012,6 +3029,7 @@ GalleryRecord _tuReaderGalleryRecord(Map<String, dynamic> row) {
         ? '未记录'
         : time.substring(11),
     'amount': tuReaderText(row['amount']) ?? '未知',
+    if (processFare) 'amountLabel': '过程金额',
     'balanceAfter': tuReaderText(row['balance']),
     'city': tuReaderText(row['city']),
     'source': tuReaderLabel,
