@@ -167,22 +167,26 @@ void main() {
         rails: [if (!bus) railExit],
         buses: [if (bus) busExit],
       ).encode();
-      final batches = [
-        ArchiveBatchEvidence(
-          id: 'test',
-          readAt: 1,
-          storedParseVersion: 1,
-          origin: 'test',
-          timeSource: 'captured',
-          decoded: CardSessionSnapshot.decodeResult(capture),
-          issues: const [],
-        ),
-      ];
-      final original = ArchiveHistoryResult(
-        card: null,
-        batches: batches,
-        records: ArchiveHistory.projectRecords(batches),
-      );
+      ArchiveHistoryResult project(String payload) {
+        final batches = [
+          ArchiveBatchEvidence(
+            id: 'test',
+            readAt: 1,
+            storedParseVersion: 1,
+            origin: 'test',
+            timeSource: 'captured',
+            decoded: CardSessionSnapshot.decodeResult(payload),
+            issues: const [],
+          ),
+        ];
+        return ArchiveHistoryResult(
+          card: null,
+          batches: batches,
+          records: ArchiveHistory.projectRecords(batches),
+        );
+      }
+
+      final original = project(capture);
       expect(projectGalleryArchiveSpending(original).total, 300);
       expect(trip.isEntry, isFalse);
       expect(trip.rideStatusName, bus ? '下车' : '出站');
@@ -191,6 +195,57 @@ void main() {
       expect(trip.displayApplicationKey, isNotNull);
       final restored = await reimportArchiveFields(capture);
       expect(projectGalleryArchiveSpending(restored).total, 300);
+
+      // Older versions kept the POS-only direction on the wallet operation.
+      final old = jsonDecode(capture);
+      final wallet = old['trips'][0];
+      wallet['isEntry'] = true;
+      wallet['rideStatusName'] = bus ? '上车' : '进站';
+      wallet['displayProcessKey'] = cycleDisplayKey(cycle);
+      final legacy = jsonEncode(old);
+      final saved = project(legacy);
+      expect(projectGalleryArchiveSpending(saved).total, 300);
+      final transaction = saved.records.singleWhere(
+        (r) => r.kind == ArchiveRecordKind.transaction,
+      );
+      expect(transaction.fields['isEntry'], isFalse);
+      expect(transaction.fields['rideStatusName'], bus ? '下车' : '出站');
+      expect(saved.batches.single.decoded.rawJson, legacy);
+      expect(
+        saved.batches.single.decoded.snapshot!.trips.single.isEntry,
+        isTrue,
+      );
+      final reimported = await reimportArchiveFields(legacy);
+      expect(projectGalleryArchiveSpending(reimported).total, 300);
+      final again = await reimportArchiveFields(
+        capture,
+        previousSnapshots: [legacy],
+      );
+      expect(projectGalleryArchiveSpending(again).total, 300);
+
+      void expectUnchanged() {
+        final record = project(jsonEncode(old)).records
+            .singleWhere((r) => r.kind == ArchiveRecordKind.transaction);
+        expect(record.fields['isEntry'], isTrue);
+      }
+
+      for (final missing in [
+        'displayProcessKey',
+        'displayApplicationKey',
+        'capturedTimes',
+      ]) {
+        final savedValue = wallet.remove(missing);
+        expectUnchanged();
+        wallet[missing] = savedValue;
+      }
+      old['cycle'].add(old['cycle'].first);
+      expectUnchanged();
+      old['cycle'].removeLast();
+      wallet['terminalId'] = '999999999999';
+      expectUnchanged();
+      wallet['terminalId'] = '300089000340';
+      wallet['amountFen'] = 301;
+      expectUnchanged();
     });
   }
 

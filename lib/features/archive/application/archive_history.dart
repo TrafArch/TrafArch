@@ -9,6 +9,8 @@ import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
 import '../../../protocols/transit/tunion/tunion_models.dart'
     show TUnionTripRecord;
+import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
+import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
@@ -833,12 +835,15 @@ class ArchiveHistory {
         final items = name == 'rail' || name == 'bus' ? [raw] : raw;
         if (items is! List) continue;
         for (var i = 0; i < items.length; i++) {
-          final fields = items[i];
+          final original = items[i];
           final path = name == 'rail' || name == 'bus' ? name : '$name[$i]';
-          if (fields is! Map<String, dynamic> ||
-              !validateSnapshotRecord(fields, section.key, path, [])) {
+          if (original is! Map<String, dynamic> ||
+              !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
           }
+          final fields = section.value == ArchiveRecordKind.transaction
+              ? _projectWalletDirection(original, snapshot, cycle)
+              : original;
           final captured = snapshot.context;
           final currency =
               fields['currency'] as String? ?? captured.currencyCode;
@@ -953,6 +958,81 @@ class ArchiveHistory {
     });
     return List.unmodifiable(sorted);
   }
+}
+
+// Older display matching could attach yesterday's entry to a paid exit at
+// the same POS. Only correct the projection, leaving the snapshot intact.
+Map<String, dynamic> _projectWalletDirection(
+  Map<String, dynamic> fields,
+  CardSessionSnapshot snapshot,
+  Object? cycles,
+) {
+  final amount = fields['amountFen'];
+  final process = fields['displayProcessKey'];
+  final application = fields['displayApplicationKey'];
+  final clock = fields['capturedTimes'];
+  if (fields['isEntry'] != true ||
+      fields['consume'] != true ||
+      fields['matchedProcess'] != null ||
+      amount is! int ||
+      amount <= 0 ||
+      process is! String ||
+      application is! String ||
+      fields['terminalId'] is! String ||
+      clock is! Map ||
+      cycles is! List ||
+      cycles.length != snapshot.processTrips.length ||
+      !CardParserIds.isTUnionFamily(snapshot.context.systemId) ||
+      snapshot.context.currencyCode == null ||
+      fields['currency'] != snapshot.context.currencyCode) {
+    return fields;
+  }
+
+  final exit = [
+    for (final rail in snapshot.rails)
+      TunionApplicationSide(rail: rail, isEntry: false),
+    for (final bus in snapshot.buses)
+      TunionApplicationSide(bus: bus, isEntry: false),
+  ].where((side) => side.key == application).singleOrNull;
+  if (exit == null ||
+      exit.time == null ||
+      exit.time!.millisecondsSinceEpoch != fields['time'] ||
+      (exit.rail?.exitAmountFen ?? exit.bus?.transactionAmountFen) != amount) {
+    return fields;
+  }
+  final entry = snapshot.processTrips.indexed
+      .where((item) => item.$2.isEntry && cycleDisplayKey(item.$2) == process)
+      .singleOrNull;
+  if (entry == null ||
+      !matchesTunionDisplay(
+        basicTime: null,
+        basicPos: fields['terminalId'] as String?,
+        extendedTime: null,
+        extendedPos: entry.$2.terminalId,
+      )) {
+    return fields;
+  }
+  final original = cycles[entry.$1];
+  if (original is! Map || original['capturedTimes'] is! Map) return fields;
+  final transaction = readCapturedArchiveTime(clock['time'], fields['time']);
+  final boarding = readCapturedArchiveTime(
+    original['capturedTimes']['time'],
+    original['time'],
+  );
+  if (transaction == null ||
+      boarding == null ||
+      transaction.basis != boarding.basis ||
+      transaction.text.substring(0, 10) == boarding.text.substring(0, 10)) {
+    return fields;
+  }
+  return {
+    ...fields,
+    'isEntry': false,
+    'displayProcessKey': null,
+    'rideStatusName': fields['composite'] == true
+        ? (exit.bus != null ? '下车' : '出站')
+        : null,
+  };
 }
 
 typedef _PhysicalProcessSlot = ({
