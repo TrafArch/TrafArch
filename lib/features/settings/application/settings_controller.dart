@@ -29,11 +29,14 @@ class SettingsController extends OwnedNotifier {
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
   Future<void> Function()? finishUiPreferenceWrites;
+  bool Function()? hasUnsavedUiPreferences;
+  Future<void> Function()? retryUiPreferenceWrites;
   Future<bool>? Function()? pendingConsentWrite;
   int Function()? consentFailureRevision;
   String? persistenceError;
   final _unsaved = <String>{};
-  bool get hasUnsavedSettings => _unsaved.isNotEmpty;
+  bool get hasUnsavedSettings =>
+      _unsaved.isNotEmpty || (hasUnsavedUiPreferences?.call() ?? false);
 
   /// Include reversals queued while an earlier write is still in progress.
   /// Returns whether the consent gate confirmed any choice in this interval.
@@ -72,6 +75,7 @@ class SettingsController extends OwnedNotifier {
 
   Future<void> retryUnsavedSettings() => Future.wait([
     for (final key in _unsaved.toList()) _set(key, _values[key]!),
+    if (retryUiPreferenceWrites case final retry?) retry(),
   ]);
   bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
   bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';

@@ -42,6 +42,23 @@ void main() {
     return (widget.decoration as BoxDecoration).color;
   }
 
+  test('加载速览和返回手势偏好失败不产生待写入的默认值', () async {
+    final writes = <String>[];
+    final preferences = GalleryPreferences(
+      readGlance: () async => throw StateError('busy'),
+      readEnabled: () async => throw StateError('busy'),
+      writeGlance: (value) async => writes.add(value),
+      writeEnabled: (value) async => writes.add('$value'),
+    );
+    addTearDown(preferences.dispose);
+    await preferences.load();
+    expect(preferences.glanceError, isNotNull);
+    expect(preferences.error, isNotNull);
+    expect(preferences.hasUnsavedPreferences, isFalse);
+    await preferences.retryUnsavedPreferences();
+    expect(writes, isEmpty);
+  });
+
   testWidgets('速览保存期间返回再打开其他弹窗，迟到的写入不关闭新窗口', (tester) async {
     final store = _DelayedGlanceStore();
     await start(tester, store, const Size(1200, 900));

@@ -7565,6 +7565,82 @@ void main() {
     });
 
     for (final glance in [true, false]) {
+      testWidgets('安装与内存回收前识别${glance ? "速览" : "手势"}保存失败，重试只写未落盘的偏好', (
+        tester,
+      ) async {
+        _size(tester);
+        final store = _PendingSettingsStore({});
+        final memory = _RecoveryMemory();
+        final app = _Fixture(
+          _CardKind.tu,
+          memoryPlatform: memory,
+          settingsStore: store,
+          updateService: UpdateService(
+            currentBuild: 1,
+            manifestUrl: CnbRelease.latest,
+            fetch: (_, _) async => release,
+          ),
+        ).app;
+        await tester.runAsync(app.init);
+        await tester.pumpWidget(
+          TransitCardAnalyzerApp(
+            createDependencies: () => app,
+            enableUpdateChecks: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final preferences = tester
+            .widget<GalleryApp>(find.byType(GalleryApp))
+            .preferences!;
+        final write = glance
+            ? preferences.setGlance(
+                GalleryGlanceConfig(
+                  types: [GalleryGlanceType.todaySpending],
+                  hideAmounts: true,
+                ),
+              )
+            : preferences.setEnabled(false);
+        await tester.pump();
+        final key = glance
+            ? SettingsKeys.gallerySidebarGlance
+            : SettingsKeys.galleryPredictiveBackEnabled;
+        final pending = store._pending.removeAt(0);
+        expect(pending.$1, key);
+        pending.$3.completeError(StateError('写入失败'));
+        await tester.pump();
+        await write;
+        Future<bool> checkpoint() async {
+          bool? saved;
+          final result = app.handleMemoryPressure(true).then((v) => saved = v);
+          await pumpUntilGalleryReady(tester, () => saved != null, '保存现场完成');
+          return result;
+        }
+
+        await expectLater(
+          app.appUpdate!.beforeInstall(),
+          throwsA(
+            isA<UpdateFailure>().having(
+              (failure) => failure.message,
+              '指引',
+              contains('重试保存'),
+            ),
+          ),
+        );
+        expect(await checkpoint(), isFalse);
+        expect(memory.checkpoint, isNotNull);
+        await _openSettingsControl(tester, find.text('重试保存'));
+        await tester.tap(find.text('重试保存'));
+        await tester.pump();
+        expect(store._pending.map((e) => e.$1), [key]);
+        store.releaseAll();
+        await tester.pumpAndSettle();
+        expect(store.values[key], pending.$2);
+        expect(find.text('重试保存'), findsNothing);
+        expect(await checkpoint(), isTrue);
+        await expectLater(app.appUpdate!.beforeInstall(), completes);
+        await _unmount(tester);
+      });
+
       testWidgets('更新安装前等待${glance ? "侧栏速览" : "返回手势"}的最后一次选择', (tester) async {
         _size(tester);
         final store = _PendingSettingsStore({});

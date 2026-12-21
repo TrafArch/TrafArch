@@ -44,8 +44,10 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
       writeGlance: (value) =>
           store.write(SettingsKeys.gallerySidebarGlance, value),
     )..load();
-    _app.settings.finishUiPreferenceWrites =
-        _preferences.finishPreferenceWrites;
+    _app.settings
+      ..finishUiPreferenceWrites = _preferences.finishPreferenceWrites
+      ..retryUiPreferenceWrites = _preferences.retryUnsavedPreferences
+      ..hasUnsavedUiPreferences = () => _preferences.hasUnsavedPreferences;
     final consent = context
         .getInheritedWidgetOfExactType<AnalyticsPreferenceScope>();
     _app.settings.pendingConsentWrite = consent?.pendingWrite;

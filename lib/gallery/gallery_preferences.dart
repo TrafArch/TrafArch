@@ -353,6 +353,7 @@ class GalleryPreferences extends ChangeNotifier {
   GalleryGlanceConfig get glance => _glance;
   bool glanceLoading = false;
   String? glanceError;
+  bool _glanceWriteFailed = false;
   int _glanceRevision = 0;
   Future<void> _glanceWrites = Future.value();
   final GalleryFaceStore faceStore;
@@ -378,6 +379,14 @@ class GalleryPreferences extends ChangeNotifier {
   bool _disposed = false;
   int _revision = 0;
   Future<void>? _writes;
+
+  bool get _backWriteFailed => error != null && !_readFailed;
+  bool get hasUnsavedPreferences => _backWriteFailed || _glanceWriteFailed;
+
+  Future<void> retryUnsavedPreferences() => Future.wait([
+    if (_backWriteFailed) setEnabled(enabled),
+    if (_glanceWriteFailed) setGlance(_glance),
+  ]);
 
   Future<void> load() async {
     await Future.wait([_loadEnabled(), _loadGlance()]);
@@ -422,12 +431,14 @@ class GalleryPreferences extends ChangeNotifier {
     final revision = ++_glanceRevision;
     _glance = value;
     glanceError = null;
+    _glanceWriteFailed = false;
     notifyListeners();
     return _glanceWrites = _glanceWrites.then((_) async {
       try {
         await writeGlance?.call(value.encode());
       } catch (_) {
         if (!_disposed && revision == _glanceRevision) {
+          _glanceWriteFailed = true;
           glanceError = '速览设置未保存，当前选择仅在本次会话生效。';
           notifyListeners();
         }
