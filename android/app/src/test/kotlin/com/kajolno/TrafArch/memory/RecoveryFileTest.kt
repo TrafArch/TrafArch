@@ -18,6 +18,29 @@ class RecoveryFileTest {
         }
     }
 
+    @Test fun finishWriteCannotReportSuccessWithAnUncommittedCopy() = withCheckpoint { base ->
+        for (suffix in listOf(".new", ".bak")) {
+            val other = File(base.path + suffix)
+            assertThrows(IOException::class.java) {
+                writeRecoveryFile(base, 3) {
+                    base.writeText(if (suffix == ".new") "old" else "new")
+                    other.writeText(if (suffix == ".new") "new" else "old")
+                }
+            }
+            check(other.delete())
+        }
+    }
+
+    @Test fun finishWriteChecksTheFinalByteLength() = withCheckpoint { base ->
+        val bytes = "现场".toByteArray()
+        assertThrows(IOException::class.java) { writeRecoveryFile(base, bytes.size) { } }
+        assertThrows(IOException::class.java) {
+            writeRecoveryFile(base, bytes.size) { base.writeBytes(bytes.copyOf(3)) }
+        }
+        writeRecoveryFile(base, bytes.size) { base.writeBytes(bytes) }
+        assertEquals("现场", base.readText())
+    }
+
     @Test fun silentDeleteFailureIsReportedForEachAtomicFileCopy() = withCheckpoint { base ->
         for (suffix in listOf("", ".bak", ".new")) {
             val remaining = File(base.path + suffix)

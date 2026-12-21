@@ -29,19 +29,30 @@ internal class RecoveryFile(directory: File) {
         require(content.length <= MAX_BYTES) { "Recovery state too large" }
         val bytes = content.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "Recovery state too large" }
-        val stream = file.startWrite()
-        try {
-            stream.write(bytes)
-            file.finishWrite(stream)
-        } catch (error: Exception) {
-            file.failWrite(stream)
-            throw error
+        writeRecoveryFile(file.baseFile, bytes.size) {
+            val stream = file.startWrite()
+            try {
+                stream.write(bytes)
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
         }
     }
 
     fun clear() = clearRecoveryFiles(file.baseFile, file::delete)
 
     companion object { const val MAX_BYTES = 8 * 1024 * 1024 }
+}
+
+internal fun writeRecoveryFile(base: File, size: Int, write: () -> Unit) {
+    write()
+    // finishWrite() may only log a failed rename. The old and new payloads
+    // can be the same size. Never call failWrite() on a finished stream.
+    if (!base.isFile || base.length() != size.toLong() || hasRecoverySidecar(base)) {
+        throw IOException("Recovery file replacement incomplete")
+    }
 }
 
 internal fun clearRecoveryFiles(base: File, delete: () -> Unit) {
