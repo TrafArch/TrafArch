@@ -1,6 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
-    show archiveFacilityDebitType, archiveFieldDebit;
+    show archiveEntryTypes, archiveFacilityDebitType, archiveFieldDebit;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
@@ -199,7 +199,11 @@ GallerySpendingSummary projectGalleryArchiveSpending(
       continue;
     }
     final facility = archiveTransactionFacility(record);
-    if (fields['isEntry'] == true && facility == null) continue;
+    if (facility == null &&
+        (fields['isEntry'] == true ||
+            archiveEntryTypes.contains(fields['rideStatusName']))) {
+      continue;
+    }
     addDebit(
       amount,
       code,

@@ -1259,6 +1259,66 @@ void main() {
     expect(summary.categories, {'其他': 500});
   });
 
+  test('旧钱包没有进站开关时仍按明确方向排除非零进站金额，且字段导回统计一致', () async {
+    for (final (start, end) in [
+      ('进站', '出站'),
+      ('进闸', '出闸'),
+      ('上车', '下车'),
+      ('进场', '出场'),
+    ]) {
+      final data = jsonDecode(
+        CardSessionSnapshot(
+          context: const ArchiveContext(
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+          ),
+          trips: [
+            for (final entry in [true, false])
+              TransitTrip(
+                time: DateTime.utc(2026, 10, 1, 8, entry ? 0 : 30),
+                terminalId: entry ? '100000000001' : '100000000002',
+                sequence: entry ? 10 : 11,
+                amountFen: entry ? 500 : 300,
+                overdraftLimitFen: 0,
+                isConsume: true,
+                typeName: '消费',
+                rideStatusName: entry ? start : end,
+                appTypeName: start == '上车' ? '公共汽电车' : '城市轨道交通',
+              ),
+          ],
+        ).encode(),
+      );
+      for (final row in data['trips'] as List) {
+        row.remove('isEntry');
+      }
+      final payload = jsonEncode(data);
+      final batch = ArchiveBatchEvidence(
+        id: 'old',
+        readAt: 1,
+        storedParseVersion: 1,
+        origin: 'test',
+        timeSource: 'captured',
+        decoded: CardSessionSnapshot.decodeResult(payload),
+        issues: const [],
+      );
+      final original = ArchiveHistoryResult(
+        card: null,
+        batches: [batch],
+        records: ArchiveHistory.projectRecords([batch]),
+      );
+      expect(original.records, hasLength(2));
+      final stats = projectGalleryArchiveSpending(original);
+      expect(stats.total, 300, reason: start);
+      expect(stats.rideCount, 1, reason: start);
+      final restored = await reimportArchiveFields(payload);
+      expect(projectGalleryArchiveSpending(restored).total, 300, reason: start);
+      expect(
+        restored.importedRecords.map((r) => r['amount_raw']),
+        unorderedEquals(['500', '300']),
+      );
+    }
+  });
+
   test('仅一票制设施保留标为上车的实际扣款', () {
     final summary = projectGalleryArchiveSpending(
       ArchiveHistoryResult(
