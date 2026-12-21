@@ -711,6 +711,46 @@ void main() {
       }
     });
 
+    test('钱包金额冲突时保留独立扣款，已核实的一对出站来源仍只计一次', () async {
+      for (final omitStatus in [false, true]) {
+        final conflict = batch(
+          'conflict',
+          paid: true,
+          linkCycle: false,
+          omitStatus: omitStatus,
+          walletAmount: 400,
+        );
+        final railOnly = batch('reread', hasCycles: false);
+        for (final captures in [
+          [conflict],
+          [conflict, railOnly],
+          [railOnly, conflict],
+        ]) {
+          final fares = project(captures)
+              .independentFares(ArchiveHistory.projectRecords(captures));
+          expect(fares.values.expand((v) => v).map((f) => f.amount), [500]);
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              captures.last.decoded.rawJson,
+              previousSnapshots: [
+                for (final read in captures.take(captures.length - 1))
+                  read.decoded.rawJson,
+              ],
+              fields: fields,
+            );
+            expect(projectGalleryArchiveSpending(imported).total, 900);
+            expect(
+              imported.importedRecords.map((row) => row['amount']).nonNulls,
+              unorderedEquals(['-4.00', '-5.00']),
+            );
+          }
+        }
+      }
+    });
+
     test('钱包只关联出站的一个来源时金额跟随钱包', () async {
       for (final railLink in [true, false]) {
         final partial = batch(

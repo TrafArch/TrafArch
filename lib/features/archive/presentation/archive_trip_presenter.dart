@@ -489,7 +489,8 @@ ArchiveTripProjection _presentArchiveRecords(
   // 保存时生成的关联按来源批次消费；不跨批次重新按 POS 配对。
   final links = <String, List<(String, int?, ArchiveHistoryRecord)>>{};
   final fallbackCycles = <ArchiveHistoryRecord, _ArchiveEvent>{};
-  final unpricedExits = <ArchiveHistoryRecord, ArchiveHistoryRecord>{};
+  final fallbackApplications = <ArchiveHistoryRecord, ArchiveHistoryRecord>{};
+  final independentExits = <String, ArchiveHistoryRecord>{};
   for (final record in records) {
     if (record.kind != ArchiveRecordKind.transaction) continue;
     if (record.fields['displayProcessKey'] == null &&
@@ -519,7 +520,7 @@ ArchiveTripProjection _presentArchiveRecords(
     ArchiveHistoryRecord record,
     String key, {
     bool fareSide = false,
-    int? fareTime,
+    ({int time, int amount})? exitFare,
   }) {
     final batches = record.sources.map((s) => s.batchId).toSet();
     // An intercity 1A alias may already be folded into this 1E operation.
@@ -540,7 +541,7 @@ ArchiveTripProjection _presentArchiveRecords(
     bool matches((String, int?, ArchiveHistoryRecord) link) =>
         link.$1 == key &&
         link.$3.isTunionRecharge == record.isTunionRecharge &&
-        (fareTime == null || link.$3.fields['time'] == fareTime) &&
+        (exitFare == null || link.$3.fields['time'] == exitFare.time) &&
         (link.$2 == null || appType == null || link.$2 == appType);
     if (batches.isEmpty ||
         !batches.every((b) => links[b]?.any(matches) == true)) {
@@ -551,13 +552,22 @@ ArchiveTripProjection _presentArchiveRecords(
       final wallet = keys.removeAt(keys.indexWhere(matches)).$3;
       if (fareSide && archiveCycleSuppliesFare(wallet, record)) {
         fallbackCycles[wallet] = eventFor(record);
-      } else if (fareTime != null &&
-          (wallet.fields['consume'] != true ||
-              wallet.context.currencyCode == null ||
-              wallet.context.currencyCode == 'XXX')) {
-        // A display link can hide an application exit even though its
-        // wallet has no usable debit. Do not mark a reread as wallet-paid.
-        unpricedExits[wallet] = record;
+      } else if (exitFare != null) {
+        final unpriced =
+            wallet.fields['consume'] != true ||
+            wallet.context.currencyCode == null ||
+            wallet.context.currencyCode == 'XXX';
+        if (unpriced) fallbackApplications[wallet] = record;
+        if (unpriced ||
+            exitFare.amount != wallet.fields['amountFen'] ||
+            record.context.currencyCode != wallet.context.currencyCode ||
+            record.context.minorUnitDigits != wallet.context.minorUnitDigits) {
+          // A display link is not proof of payment. An independent cycle
+          // may still verify this application's fare in its own currency.
+          independentExits[_archiveApplicationId(record)] = record;
+        } else {
+          onWalletFare?.call(record);
+        }
       } else if (fareSide) {
         onWalletFare?.call(record);
       }
@@ -601,8 +611,8 @@ ArchiveTripProjection _presentArchiveRecords(
             _archiveApplicationKey(record, side),
             fareSide: side == 'exit',
             // A saved POS-only display link can refer to a different day's debit.
-            fareTime: side == 'exit' && exitAmount is int && exitAmount > 0
-                ? record.fields['exitTime'] as int
+            exitFare: side == 'exit' && exitAmount is int && exitAmount > 0
+                ? (time: record.fields['exitTime'] as int, amount: exitAmount)
                 : null,
           )) {
             return true;
@@ -644,7 +654,7 @@ ArchiveTripProjection _presentArchiveRecords(
     );
     entries.add(entry);
     final cycleFare = fallbackCycles[event.record];
-    final application = unpricedExits[event.record];
+    final application = fallbackApplications[event.record];
     // A charged 1A exit is still independent evidence when the linked
     // wallet has no debit and the corresponding cycle has rolled out.
     final fallback =
@@ -657,13 +667,12 @@ ArchiveTripProjection _presentArchiveRecords(
         .toSet()
         .singleOrNull;
     final exits = intercityExits[walletCycle ?? record];
-    // The independent cycle can verify a hidden 1A side even if its wallet
-    // lacks a type or currency. Use the cycle's own one-to-one match.
+    // Use only the cycle's own one-to-one match to an unpaid, hidden exit.
+    final hidden = record.kind == ArchiveRecordKind.process
+        ? independentExits[applicationLinks[record]]
+        : null;
     final sameExit =
-        cycleFare != null &&
-        application != null &&
-        application.fields['exitTime'] == record.fields['time'] &&
-        applicationLinks[record] == _archiveApplicationId(application);
+        hidden != null && hidden.fields['exitTime'] == record.fields['time'];
     fareEvidence[entry] = (
       record,
       fallback == null
@@ -671,11 +680,7 @@ ArchiveTripProjection _presentArchiveRecords(
           : fallback.journeyEvent(fallback.info),
       exits == null && !sameExit
           ? record.sources
-          : [
-              ...record.sources,
-              ...?exits,
-              if (sameExit) ...application.sources,
-            ],
+          : [...record.sources, ...?exits, if (sameExit) ...hidden.sources],
     );
     if (onEvent != null) {
       final witnesses = <_ArchiveEvent>[event];
