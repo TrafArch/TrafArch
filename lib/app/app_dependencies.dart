@@ -530,17 +530,19 @@ class AppDependencies extends OwnedNotifier {
         qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
-      final consentSaved = settings.finishWrites();
-      await Future.wait([
-        if (!_unreadRecovery)
-          _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
-        flushDiagnostics(),
-        consentSaved,
-        archive.finishWrites(),
-        archiveTransfer.finishWrites(),
-      ]).timeout(budget - elapsed.elapsed);
+      final consentSaved = await settings
+          .finishWrites(
+            waitingFor: [
+              if (!_unreadRecovery)
+                _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
+              flushDiagnostics(),
+              archive.finishWrites(),
+              archiveTransfer.finishWrites(),
+            ],
+          )
+          .timeout(budget - elapsed.elapsed);
       return !_unreadRecovery &&
-          await consentSaved &&
+          consentSaved &&
           !settings.hasUnsavedSettings &&
           _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
@@ -1119,20 +1121,22 @@ class AppDependencies extends OwnedNotifier {
     }
 
     checkActivity();
-    final consentSaved = settings.finishWrites();
+    final bool confirmed;
     try {
-      await Future.wait([
-        consentSaved,
-        archive.finishWrites(),
-        archiveTransfer.finishWrites(),
-        if (_recoveredSave case final saving?) saving.future,
-      ]).timeout(const Duration(seconds: 5));
+      confirmed = await settings
+          .finishWrites(
+            waitingFor: [
+              archive.finishWrites(),
+              archiveTransfer.finishWrites(),
+              if (_recoveredSave case final saving?) saving.future,
+            ],
+          )
+          .timeout(const Duration(seconds: 5));
     } on TimeoutException {
       throw const UpdateFailure('正在保存，完成后可继续安装');
     } catch (_) {
       throw const UpdateFailure('保存未完成，请先检查读卡结果');
     }
-    final confirmed = await consentSaved;
     checkActivity();
     if (!confirmed) {
       throw const UpdateFailure('隐私设置尚未保存，请先检查 Firebase 分析开关');

@@ -37,15 +37,26 @@ class SettingsController extends OwnedNotifier {
   /// Include reversals queued while an earlier write is still in progress.
   /// Returns whether the consent gate confirmed any choice in this interval.
   /// Other failed settings remain retryable through [hasUnsavedSettings].
-  Future<bool> finishWrites() async {
+  Future<bool> finishWrites({List<Future<void>> waitingFor = const []}) async {
     var consentSaved = true;
+    Future<void>? finished;
     while (true) {
       final pending = _writes;
       // The consent gate owns both its receipt and the SDK acknowledgement.
       // Capture an in-flight choice before yielding to any other queue.
       final consent = pendingConsentWrite?.call();
-      if (consent != null && !await consent) consentSaved = false;
-      await pending;
+      // A later choice can arrive while the recovery or archive file is
+      // being written. Include those writes in the first check only.
+      await Future.wait<void>([
+        ...waitingFor,
+        if (!identical(pending, finished)) pending,
+        if (consent != null)
+          consent.then((saved) {
+            if (!saved) consentSaved = false;
+          }),
+      ]);
+      waitingFor = const [];
+      finished = pending;
       if (finishUiPreferenceWrites case final finish?) await finish();
       final current = pendingConsentWrite?.call();
       if (identical(pending, _writes) &&

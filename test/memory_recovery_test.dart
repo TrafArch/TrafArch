@@ -131,8 +131,15 @@ void main() {
     expect(store.values[SettingsKeys.autoSaveEnabled], 'false');
   });
 
-  for (final fail in [false, true]) {
-    testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail', (tester) async {
+  for (final (fail, lateChoice) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    testWidgets('KILL 等待关闭分析的本地回执和宿主确认，存储失败=$fail，稍后更改=$lateChoice', (
+      tester,
+    ) async {
       const channel = MethodChannel('transit_card_analyzer/analytics');
       final sdk = Completer<void>();
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -160,8 +167,11 @@ void main() {
       final context = tester.element(find.byType(TransitCardAnalyzerApp));
       final scope = AnalyticsPreferenceScope.maybeOf(context)!;
       expect(scope.enabled, isTrue);
-      scope.onChanged!(false);
-      expect(store.started.isCompleted, isTrue);
+      if (lateChoice) {
+        memory.blockWrite = Completer<void>();
+      } else {
+        scope.onChanged!(false);
+      }
       bool? result;
       final preparing = app.handleMemoryPressure(true).then((v) => result = v);
       for (var i = 0; i < 3; i++) {
@@ -169,6 +179,12 @@ void main() {
         await tester.pump();
       }
       expect(memory.writes, 1);
+      if (lateChoice) {
+        scope.onChanged!(false);
+        memory.blockWrite!.complete();
+        await tester.pump();
+      }
+      expect(store.started.isCompleted, isTrue);
       expect(result, isNull);
       store.release.complete();
       await tester.pump();
