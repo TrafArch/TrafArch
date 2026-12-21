@@ -15,6 +15,7 @@ import '../presentation/archive_record_presenter.dart';
 import '../presentation/archive_trip_presenter.dart';
 import '../presentation/shanghai_archive_mirrored_records.dart';
 import '../../trips/local_card_trip_presenter.dart';
+import '../../trips/suica_trip_presenter.dart' show suicaHistorySourceLabel;
 import 'archive_history.dart';
 import 'cu_archive_projection.dart';
 import 'suica_archive_projection.dart';
@@ -40,6 +41,82 @@ class ArchiveRecordsDocument {
 }
 
 const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
+
+/// A field export's signed amount retains its meaning when source and type
+/// columns are omitted. Explicit process, balance and count evidence still
+/// excludes a row from monetary spending.
+({int amount, String code, int digits})? archiveFieldDebit(
+  Map<String, dynamic> row,
+) {
+  final code = row['currency'];
+  final text = row['amount'];
+  if (code is! String || text is! String) return null;
+  final source = row['source'];
+  final type = row['record_type'];
+  final applicationFare =
+      (source == 'TU 0x1A' || source == null) &&
+      (type == '轨道进出站' ||
+          type == '公交上下车' ||
+          (type == null && source != null)) &&
+      // A field export can omit either clock. If the exit column was
+      // selected, only an actual, consistent exit supports a completed fare.
+      (!row.containsKey('exit_time') ||
+          archiveExitSupportsFare(row['entry_time'], row['exit_time']));
+  // The native field exporter only signs a standalone 1E amount for a
+  // confirmed debit. Preserve it when the optional type column was omitted.
+  final processFare =
+      source == 'TU 0x1E' &&
+      (!row.containsKey('record_type') ||
+          const {'出站', '下车', '单次消费', '补票'}.contains(type));
+  final wallet =
+      source is String &&
+      RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
+          .hasMatch(source);
+  if (source == suicaHistorySourceLabel ||
+      isTuReaderProcessField(row) ||
+      source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
+      (source is String &&
+          (source.startsWith('TU ') || source.startsWith('CU ')) &&
+          !wallet &&
+          !processFare &&
+          !applicationFare)) {
+    return null;
+  }
+  final operation = type is String ? type.split(' · ').last : null;
+  if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
+      archiveEntryTypes.contains(operation) ||
+      const {'充值', '充次', '扣次', '过程记录'}.contains(operation) ||
+      (operation != null && operation.contains('余额'))) {
+    return null;
+  }
+  final unit = row['amount_unit'];
+  if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
+  final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
+      .firstMatch(text);
+  if (match == null) return null;
+  final symbol = match.group(1);
+  if (symbol != null &&
+      symbol != const {'CNY': '¥', 'MOP': r'MOP$', 'HKD': r'HK$'}[code]) {
+    return null;
+  }
+  final fraction = match.group(3) ?? '';
+  final digits = switch (code) {
+    'JPY' => 0,
+    'CNY' || 'HKD' || 'MOP' => 2,
+    _ => fraction.length,
+  };
+  if (fraction.length > digits) return null;
+  if (unit is String &&
+      unit.startsWith('10^-') &&
+      unit != '10^-$digits $code') {
+    return null;
+  }
+  final amount = int.tryParse(
+    '${match.group(2)}${fraction.padRight(digits, '0')}',
+  );
+  if (amount == null || amount <= 0) return null;
+  return (amount: amount, code: code, digits: digits);
+}
 
 Object? _selectedAmount(
   Map<String, dynamic> record,
@@ -79,6 +156,26 @@ String encodeArchiveRecords(
                 : record[field.key],
       },
   ];
+  // A second export can remove the only reason a legacy amount was excluded
+  // (e.g. an impossible exit time, a count unit or a balance label). Keep
+  // the original value if the selected evidence still describes it correctly.
+  if (fields.contains(ArchiveExportField.amount) &&
+      fields.contains(ArchiveExportField.currency) &&
+      !fields.containsAll(const {
+        ArchiveExportField.source,
+        ArchiveExportField.recordType,
+        ArchiveExportField.entryTime,
+        ArchiveExportField.exitTime,
+        ArchiveExportField.amountUnit,
+      })) {
+    for (final (i, row) in selected.indexed) {
+      if (row['amount'] is String &&
+          archiveFieldDebit(records[i]) == null &&
+          archiveFieldDebit(row) != null) {
+        row['amount'] = null;
+      }
+    }
+  }
   // Validate field types before encoding; no fallback stringifies an object
   // that could carry private evidence through a selected, seemingly scalar key.
   _validateRows(selected, ordered.map((f) => f.key).toSet());

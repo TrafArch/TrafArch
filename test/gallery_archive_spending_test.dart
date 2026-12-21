@@ -802,6 +802,24 @@ void main() {
         DateTime.utc(2026, 5, 1): 250,
         DateTime.utc(2026, 10, 25): 250,
       });
+      for (final omitted in [
+        {ArchiveExportField.entryTime},
+        {ArchiveExportField.exitTime},
+        {ArchiveExportField.source, ArchiveExportField.recordType},
+        {
+          ArchiveExportField.entryTime,
+          ArchiveExportField.exitTime,
+          ArchiveExportField.source,
+          ArchiveExportField.recordType,
+        },
+      ]) {
+        final encoded = encodeArchiveRecords(
+          projectArchiveRecords([_fieldHistory(rows)]),
+          fields: ArchiveExportOptions.defaultFields.difference(omitted),
+        );
+        final imported = _fieldHistory(decodeArchiveRecords(encoded).records);
+        expect(projectGalleryArchiveSpending(imported).total, 750);
+      }
     }
   });
 
@@ -825,6 +843,7 @@ void main() {
       {...sale, 'record_type': '公共汽电车 · 扣次'},
       {...sale, 'amount_unit': '次'},
       {...sale, 'amount_unit': '日元（交易后余额）'},
+      {...sale, 'amount_unit': '10^-0 CNY'},
       {...sale, 'amount': null, 'amount_raw': '125'},
       {...sale, 'currency': null},
       {...sale, 'amount': '1.25'},
@@ -836,6 +855,22 @@ void main() {
     expect(spending.undatedCount, 2);
     expect(spending.daily, {DateTime.utc(2026, 12, 1): 250});
     expect(spending.rideCount, 0);
+    final money = encodeArchiveRecords(
+      projectArchiveRecords([_fieldHistory(rows)]),
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    final cropped = _fieldHistory(decodeArchiveRecords(money).records);
+    expect(projectGalleryArchiveSpending(cropped).total, spending.total);
+    final preserved = decodeArchiveRecords(
+      encodeArchiveRecords(
+        projectArchiveRecords([_fieldHistory(rows)]),
+        fields: ArchiveExportOptions.defaultFields,
+      ),
+    );
+    expect(
+      preserved.records.map((r) => r['amount']),
+      rows.map((r) => r['amount']),
+    );
     expect(
       projectGalleryArchiveSpending(
         ArchiveHistoryResult(card: null, importedRecords: rows),

@@ -1,6 +1,6 @@
 import '../features/archive/application/archive_history.dart';
 import '../features/archive/application/archive_records_json.dart'
-    show archiveEntryTypes, archiveExitSupportsFare, isTuReaderProcessField;
+    show archiveFieldDebit;
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/data/tu_reader_backup.dart' show tuReaderText;
 import '../features/archive/domain/card_types.dart';
@@ -9,8 +9,6 @@ import '../features/archive/presentation/shanghai_archive_mirrored_records.dart'
 import '../features/reference_data/data/city_union_lookup_rules.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/local_card_trip_presenter.dart';
-import '../features/trips/suica_trip_presenter.dart'
-    show suicaHistorySourceLabel;
 import '../features/trips/trip_filters.dart';
 import '../protocols/transit/local/cards/macau_pass_card.dart';
 import 'gallery_data.dart';
@@ -366,52 +364,13 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
   _ => TripModeFilter.other,
 };
 
-/// A field export's signed amount retains its meaning when source and type
-/// columns are omitted. Explicit process, balance and count evidence still
-/// excludes a row from monetary spending.
 ({int amount, String code, int digits, String kind})? _fieldDebit(
   Map<String, dynamic> row,
 ) {
-  final code = row['currency'];
-  final text = row['amount'];
-  if (code is! String || text is! String) return null;
+  final debit = archiveFieldDebit(row);
+  if (debit == null) return null;
   final source = row['source'];
   final type = row['record_type'];
-  final applicationFare =
-      (source == 'TU 0x1A' || source == null) &&
-      (type == '轨道进出站' ||
-          type == '公交上下车' ||
-          (type == null && source != null)) &&
-      // A field export can omit either clock. If the exit column was
-      // selected, only an actual, consistent exit supports a completed fare.
-      (!row.containsKey('exit_time') ||
-          archiveExitSupportsFare(row['entry_time'], row['exit_time']));
-  // The native field exporter only signs a standalone 1E amount for a
-  // confirmed debit. Preserve it when the optional type column was omitted.
-  final processFare = source == 'TU 0x1E' &&
-      (!row.containsKey('record_type') ||
-          const {'出站', '下车', '单次消费', '补票'}.contains(type));
-  final wallet =
-      source is String &&
-      RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
-          .hasMatch(source);
-  if (source == suicaHistorySourceLabel ||
-      isTuReaderProcessField(row) ||
-      source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
-      (source is String &&
-          (source.startsWith('TU ') || source.startsWith('CU ')) &&
-          !wallet &&
-          !processFare &&
-          !applicationFare)) {
-    return null;
-  }
-  final operation = type is String ? type.split(' · ').last : null;
-  if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
-      archiveEntryTypes.contains(operation) ||
-      const {'充值', '充次', '扣次', '过程记录'}.contains(operation) ||
-      (operation != null && operation.contains('余额'))) {
-    return null;
-  }
   // Only the TU bus application emits the 1E label "下车". A generic
   // single debit or "出站" carries no equivalent mode guarantee.
   final kind = switch (type) {
@@ -419,33 +378,12 @@ TripModeFilter _retainedDebitMode(Object? type) => switch (type) {
     '下车' when source == 'TU 0x1E' => 'bus',
     _ => _spendingKind(_retainedDebitMode(type)),
   };
-  final unit = row['amount_unit'];
-  if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
-  final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
-      .firstMatch(text);
-  if (match == null) return null;
-  final symbol = match.group(1);
-  if (symbol != null &&
-      symbol != const {'CNY': '¥', 'MOP': r'MOP$', 'HKD': r'HK$'}[code]) {
-    return null;
-  }
-  final fraction = match.group(3) ?? '';
-  final digits = switch (GalleryCurrency.fromCode(code)) {
-    GalleryCurrency.jpy => 0,
-    GalleryCurrency.cny || GalleryCurrency.hkd || GalleryCurrency.mop => 2,
-    null => fraction.length,
-  };
-  if (fraction.length > digits) return null;
-  if (unit is String &&
-      unit.startsWith('10^-') &&
-      unit != '10^-$digits $code') {
-    return null;
-  }
-  final amount = int.tryParse(
-    '${match.group(2)}${fraction.padRight(digits, '0')}',
+  return (
+    amount: debit.amount,
+    code: debit.code,
+    digits: debit.digits,
+    kind: kind,
   );
-  if (amount == null || amount <= 0) return null;
-  return (amount: amount, code: code, digits: digits, kind: kind);
 }
 
 Set<int> _rideIds(
