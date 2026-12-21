@@ -6209,11 +6209,36 @@ void main() {
     }
   });
 
-  _Reader processReader() {
+  _Reader processReader({bool withApplications = false}) {
     final tag = _Reader(_CardKind.tu);
     return _Reader(
       _CardKind.tu,
       replayApdu: (command) async {
+        if (withApplications &&
+            tag._selected &&
+            command[1] == 0xB2 &&
+            command[3] == 0xD4) {
+          return switch (command[2]) {
+            1 => LocalHex.hexToBytes(
+              '70550239103501'
+              '00000000000000100000000000000008'
+              '08001900300001230800190030000456'
+              '000000000000000A000000000000000B'
+              '2026080809060220260808091231'
+              '0000012C020200000000000009C40000012C9000',
+            ),
+            2 => LocalHex.hexToBytes(
+              '27027D0000000000000000000000'
+              '02391000000000000000100001000802'
+              '00000000000000230000000000001A5A'
+              '202608081006020000012C00'
+              '350100000000000000080001000803'
+              '00000000000000360000000000001568'
+              '202608081012310000012C00059000',
+            ),
+            _ => [0x6A, 0x83],
+          };
+        }
         if (tag._selected &&
             command[1] == 0xB2 &&
             command[2] == 2 &&
@@ -6233,6 +6258,49 @@ void main() {
       },
     );
   }
+
+  testWidgets('专家交通数据恢复当次轨道、公交与循环过程记录，保留未解码记录', (tester) async {
+    final app = await recoverWallet(
+      tester,
+      processReader(withApplications: true),
+      '100.00',
+    );
+    final snapshot = CardSessionSnapshot.decode(
+      app.recoveredCapture!.snapshotJson!,
+    )!;
+    expect(snapshot.rails, hasLength(1));
+    expect(snapshot.buses, hasLength(1));
+    expect(snapshot.buses.single.hasRecordHeader, isTrue);
+    expect(snapshot.processTrips, hasLength(1));
+    expect(app.transitProcessRecords, isEmpty);
+    await _navigate(tester, 'expert');
+    await tester.tap(find.text('交通数据解析'));
+    await tester.pumpAndSettle();
+
+    Future<void> expand(String title) async {
+      final header = find.text(title);
+      expect(header, findsOneWidget);
+      await tester.ensureVisible(header);
+      await tester.pumpAndSettle();
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+    }
+
+    await expand('0x1A · 城市轨道应用信息记录');
+    expect(find.text('2026/08/08 09:06:02'), findsOneWidget);
+    expect(find.text('(000009c4)25.0元'), findsOneWidget);
+    await expand('0x1A · 公共汽电车应用信息记录');
+    expect(find.text('2026/08/08 10:12:31'), findsOneWidget);
+    expect(find.text('(0005)5'), findsOneWidget);
+    await expand('0x1E · 循环记录（2 条）');
+    expect(find.text('循环记录 1 · 20261018102352 · 2.00 元'), findsOneWidget);
+    expect(find.text('20261018102352'), findsOneWidget);
+    expect(find.text('(000000c8)2.0元'), findsOneWidget);
+    expect(find.textContaining('展示序号 2（原记录号未核实）'), findsOneWidget);
+    expect(find.text('13 57'), findsOneWidget);
+    expect(app.transitProcessRecords, isEmpty);
+    await _unmount(tester);
+  });
 
   testWidgets('专家交通数据解析与原始页区分循环记录号和展示序号', (tester) async {
     await _showGallery(tester, _CardKind.tu, reader: processReader());

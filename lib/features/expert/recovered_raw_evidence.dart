@@ -16,12 +16,17 @@ RecoveredRawEvidence recoveredRawEvidence(RecoveryCapture capture) {
   final frames = capture.frames.isNotEmpty
       ? capture.frames
       : raw.where((row) => row['kind'] == 'physical_frame');
-  final records = process is List
-      ? process.whereType<Map>()
-      : raw.where((row) => row['kind'] == 'tu_process_record');
   return (
     log: [for (final frame in frames) ?_exchange(frame)],
-    records: [for (final row in records) ?_processRecord(row)],
+    records: [
+      for (final row in capturedProcessRows(process, () => raw))
+        expertRawProcessRecord(
+          sfi: row.sfi,
+          number: row.number,
+          rawHex: row.rawHex,
+          reliable: row.reliable,
+        ),
+    ],
   );
 }
 
@@ -48,22 +53,28 @@ String? _exchange(Map frame) {
   return '>> $prefix$command\n<< $reply';
 }
 
-String? _processRecord(Map row) {
-  final sfi = row['sfi'];
-  final number = row['recordNumber'];
-  final raw = row['rawHex'];
-  if (sfi is! int ||
-      (sfi != 0x1A && sfi != 0x1E) ||
-      number is! int ||
-      number < 0 ||
-      raw is! String ||
-      !RegExp(r'^(?:[0-9A-Fa-f]{2} ?)+$').hasMatch(raw)) {
-    return null;
+/// Both expert tabs must agree about file, order and physical record numbers.
+Iterable<({int sfi, int number, String rawHex, bool reliable})>
+capturedProcessRows(Object? process, Iterable<Map> Function() raw) sync* {
+  final rows = process is List
+      ? process.whereType<Map>()
+      : raw().where((row) => row['kind'] == 'tu_process_record');
+  for (final row in rows) {
+    final sfi = row['sfi'];
+    final number = row['recordNumber'];
+    final hex = row['rawHex'];
+    if (sfi is int &&
+        (sfi == 0x1A || sfi == 0x1E) &&
+        number is int &&
+        number >= 0 &&
+        hex is String &&
+        RegExp(r'^(?:[0-9A-Fa-f]{2} ?)+$').hasMatch(hex)) {
+      yield (
+        sfi: sfi,
+        number: number,
+        rawHex: hex,
+        reliable: row['recordNumberIsReliable'] == true,
+      );
+    }
   }
-  return expertRawProcessRecord(
-    sfi: sfi,
-    number: number,
-    rawHex: raw,
-    reliable: row['recordNumberIsReliable'] == true,
-  );
 }

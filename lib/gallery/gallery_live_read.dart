@@ -3682,12 +3682,6 @@ extension _GalleryLivePages on _GalleryViewState {
       live._today!,
     );
     final trips = analysis?.trips ?? const <TransitTrip>[];
-    final process = app.transitProcessRecords;
-    final values = ExpertValues(
-      currency: app.cardCurrency,
-      balanceDisplay: app.balanceDisplay,
-      cityNameOf: app.cityNameOf,
-    );
     final balance = parsed == null
         ? null
         : BalanceInterpretation.fromParsedCard(parsed);
@@ -3744,7 +3738,28 @@ extension _GalleryLivePages on _GalleryViewState {
     ];
     if (CardParserIds.isTUnionFamily(parserId)) {
       if (parsed != null) {
-        sections.addAll(_liveProcessSections(app, process, values));
+        sections.addAll(
+          _liveProcessSections(
+            app.railTransitRecord,
+            app.transitProcessRecords,
+            ExpertValues(
+              currency: app.cardCurrency,
+              balanceDisplay: app.balanceDisplay,
+              cityNameOf: app.cityNameOf,
+            ),
+          ),
+        );
+      } else if (app.recoveredCapture != null) {
+        final evidence = recoveredProcessEvidence(
+          live.recoveredSnapshot,
+          live.recoveredDecoded,
+          includeShanghaiOverdraft: app.includeShanghaiOverdraft,
+        );
+        if (evidence.records.isNotEmpty) {
+          sections.addAll(
+            _liveProcessSections(null, evidence.records, evidence.values),
+          );
+        }
       }
       final transactions = app.recoveredCapture == null
           ? [for (final trip in trips) expertTransaction(trip)]
@@ -3785,7 +3800,7 @@ extension _GalleryLivePages on _GalleryViewState {
   ];
 
   List<GalleryRecord> _liveProcessSections(
-    AppDependencies app,
+    TransitRecord? fallback,
     List<TUnionProcessRecord> process,
     ExpertValues values,
   ) {
@@ -3818,7 +3833,7 @@ extension _GalleryLivePages on _GalleryViewState {
       }
     }
     final railView = railRecord ?? wholeVarBlob;
-    final railFallback = railRecord == null ? app.railTransitRecord : null;
+    final railFallback = railRecord == null ? fallback : null;
     final cycleRecords = process.where((record) => record.sfi == 0x1E).toList();
     final sections = <GalleryRecord>[
       {
@@ -3876,8 +3891,24 @@ extension _GalleryLivePages on _GalleryViewState {
         ['出闸站点', hexLower(transit.exitStationId)],
         ['进闸终端编号', hexLower(transit.entryTerminalId)],
         ['出闸终端编号', hexLower(transit.exitTerminalId)],
-        ['进站时间', bcdTimeCell(transit.entryTime, transit.entryTimeBcd)],
-        ['出站时间', bcdTimeCell(transit.exitTime, transit.exitTimeBcd)],
+        [
+          '进站时间',
+          values.endpointTime(
+            transit,
+            'entryTime',
+            transit.entryTime,
+            transit.entryTimeBcd,
+          ),
+        ],
+        [
+          '出站时间',
+          values.endpointTime(
+            transit,
+            'exitTime',
+            transit.exitTime,
+            transit.exitTimeBcd,
+          ),
+        ],
         ['标注金额', values.amountCell(transit.annotateAmountFen)],
         ['入站线路号', hexByteCell(transit.entryLineCode)],
         ['出站线路号', hexByteCell(transit.exitLineCode)],
@@ -3915,7 +3946,15 @@ extension _GalleryLivePages on _GalleryViewState {
         ['上车站点', hexLower(transit.entryStationCode)],
         ['上车车辆号', hexLower(transit.entryVehicleId)],
         ['上车终端编号', hexLower(transit.entryTerminalId)],
-        ['上车时间', bcdTimeCell(transit.entryTime, transit.entryTimeBcd)],
+        [
+          '上车时间',
+          values.endpointTime(
+            transit,
+            'entryTime',
+            transit.entryTime,
+            transit.entryTimeBcd,
+          ),
+        ],
         ['标注金额', values.amountCell(transit.annotateAmountFen)],
         ['方向标识', transit.directionName],
         ['下车城市代码', values.cityCell(transit.exitCityCode)],
@@ -3925,7 +3964,15 @@ extension _GalleryLivePages on _GalleryViewState {
         ['下车站点', hexLower(transit.exitStationCode)],
         ['下车车辆号', hexLower(transit.exitVehicleId)],
         ['下车终端编号', hexLower(transit.exitTerminalId)],
-        ['下车时间', bcdTimeCell(transit.exitTime, transit.exitTimeBcd)],
+        [
+          '下车时间',
+          values.endpointTime(
+            transit,
+            'exitTime',
+            transit.exitTime,
+            transit.exitTimeBcd,
+          ),
+        ],
         ['交易金额', values.amountCell(transit.transactionAmountFen)],
         ['乘车里程', intHexCell(transit.mileage)],
         if (transit.hasIssuerCustomData)
@@ -3956,7 +4003,7 @@ extension _GalleryLivePages on _GalleryViewState {
     ['运营代码', expertValue(trip.operatorCode)],
     ['交易金额', values.amountCell(trip.amountFen)],
     ['记录余额', values.balanceCell(trip.balanceFen)],
-    ['交易日期时间', dateTimeDigits(trip.time)],
+    ['交易日期时间', values.cycleTime(trip)],
     ['受理方城市代码', values.cityCell(trip.cityCode)],
     ['受理方机构标识', hexLower(trip.acquirerId)],
   ];

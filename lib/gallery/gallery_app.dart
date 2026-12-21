@@ -54,6 +54,7 @@ import '../features/archive/presentation/shanghai_archive_mirrored_records.dart'
 import '../features/archive/presentation/archive_transfer_dialogs.dart';
 import '../features/expert/expert_formatters.dart';
 import '../features/expert/expert_transactions.dart';
+import '../features/expert/recovered_process_evidence.dart';
 import '../features/expert/recovered_raw_evidence.dart';
 import '../features/home/presentation/result_labels.dart';
 import '../features/qr/presentation/jt_t1179_qr_display.dart';

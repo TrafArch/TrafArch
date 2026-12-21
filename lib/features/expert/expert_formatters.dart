@@ -138,10 +138,22 @@ class ExpertValues {
     required this.currency,
     required this.cityNameOf,
     this.balanceDisplay = const ShanghaiBalanceDisplay(),
+    this.capturedClock,
   });
   final Currency currency;
   final ShanghaiBalanceDisplay balanceDisplay;
   final String? Function(String?) cityNameOf;
+  final String? Function(Object record, String key)? capturedClock;
+
+  String cycleTime(TUnionTripRecord trip) => capturedClock == null
+      ? dateTimeDigits(trip.time)
+      : capturedClock!(trip, 'time') ?? '未知';
+
+  String endpointTime(Object record, String key, DateTime? time, String? bcd) =>
+      capturedClock == null
+      ? bcdTimeCell(time, bcd)
+      : bcdTimeCell(null, bcd ?? capturedClock!(record, key));
+
   String cityCell(String? code) {
     if (code == null || code.isEmpty) return '未知';
     return '(${code.toLowerCase()})'
@@ -149,24 +161,27 @@ class ExpertValues {
   }
 
   String amountCell(int? fen) {
-    if (fen == null) return '未知';
-    final hex = fen.toRadixString(16).padLeft(8, '0').toLowerCase();
-    return '($hex)${(fen / 100).toString()}${currency.unit}';
+    return _moneyCell(fen, fen);
   }
 
-  String balanceCell(int? fen) {
-    if (fen == null) return '未知';
+  String balanceCell(int? fen) =>
+      _moneyCell(fen, balanceDisplay.balanceFen(fen));
+
+  String _moneyCell(int? fen, int? displayed) {
+    if (fen == null || displayed == null) return '未知';
     // Keep the hexadecimal observation unchanged beside the adjusted balance.
     final hex = fen.toRadixString(16).padLeft(8, '0').toLowerCase();
-    return '($hex)${(balanceDisplay.balanceFen(fen)! / 100).toString()}${currency.unit}';
+    if (currency.code.isEmpty) return '($hex)$fen 分（币种未知）';
+    return '($hex)${(displayed / 100).toString()}${currency.unit}';
   }
 
   String processRecordSubtitle(TUnionProcessRecord r) {
     final trip = r.trip;
     if (trip != null) {
-      return '${dateTimeDigits(trip.time)} · '
-          '${(trip.amountFen / 100).toStringAsFixed(2)} '
-          '${currency.unit}';
+      final amount = currency.code.isEmpty
+          ? '${trip.amountFen} 分（币种未知）'
+          : '${(trip.amountFen / 100).toStringAsFixed(2)} ${currency.unit}';
+      return '${cycleTime(trip)} · $amount';
     }
     return '${r.raw.length} 字节 · 未解码为字段';
   }
