@@ -4728,6 +4728,52 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final item in ['recentCard', 'todaySpending']) {
+    testWidgets('卡片详情点侧栏 $item 切换到另一张卡的详情和账本', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final repo = fixture.app.cardRepository;
+      await _read(tester, '开始读取', saveNew: true);
+      final original = (await tester.runAsync(repo.getAllCards))!.single;
+      await tester.runAsync(
+        () => repo.importDocuments([walletCard('b', balanceFen: 555)]),
+      );
+      await _navigate(tester, 'cards');
+      tester.view.physicalSize = const Size(1200, 900);
+      await _settleIo(tester);
+      final controller = _liveAdapter(tester).controller;
+      await tester.tap(find.byKey(const ValueKey('wallet-card-b')));
+      await _settleIo(tester);
+      final previous = controller.navigationStack.last;
+      expect(previous.cardId, 'b');
+      expect(find.byTooltip('card-b 管理'), findsOneWidget);
+      await tester.tap(find.text('卡片信息'));
+      await tester.pumpAndSettle();
+      expect(controller.detailTab, 2);
+      await tester.tap(find.byKey(const ValueKey('gallery-rail-toggle')));
+      await _settleIo(tester);
+      await tester.tap(find.byKey(ValueKey('gallery-glance-$item')));
+      await _settleIo(tester);
+      expect(controller.selectedCardId, original.id);
+      expect(controller.navigationStack.last.cardId, original.id);
+      expect(controller.navigationStack.last.id, isNot(previous.id));
+      expect(find.byTooltip('card-b 管理'), findsNothing);
+      expect(
+        find.byKey(
+          PageStorageKey(
+            'gallery-${controller.generation}-detail-${original.id}',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(controller.detailTab, item == 'recentCard' ? 0 : 1);
+      expect(controller.ledger(controller.selectedCard), isNotEmpty);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(controller.page, GalleryPage.cards);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('卡包同一次会话返回后保留手动顺序和新增卡片', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;

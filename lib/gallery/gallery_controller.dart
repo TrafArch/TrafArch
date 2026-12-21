@@ -535,6 +535,19 @@ class GalleryController extends ChangeNotifier {
   void openCardId(String id) {
     selectedCardId = id;
     detailTab = 0;
+    if (page == GalleryPage.detail) {
+      // Only explicit navigation may replace this route. Changes to the
+      // underlying selection must never retarget an open popup or its page.
+      final index = _routes.lastIndexWhere(
+        (e) => e.kind == GalleryRouteKind.page && e.page == GalleryPage.detail,
+      );
+      if (index >= 0 && _routes[index].cardId != id) {
+        _routes.removeRange(index, _routes.length);
+      }
+      overlay = null;
+      notifyListeners();
+      return;
+    }
     navigate(GalleryPage.detail);
   }
 
