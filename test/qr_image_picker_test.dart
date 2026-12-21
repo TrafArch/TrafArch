@@ -146,6 +146,37 @@ void main() {
     expect(await pickQrImageFromGallery(), isNull);
   });
 
+  for (final entry in const {
+    'PICK_TIMEOUT': '相册选择超时，请重试',
+    'PICKER_UNAVAILABLE': '未找到可用的相册或文件选择器',
+    'PICK_IN_PROGRESS': '上一次选图尚未结束，请先完成或取消选择',
+    'PICK_CANCELLED': '相册选择已中断，请重试',
+    'IMAGE_READ_BUSY': '图片读取繁忙，请稍后重试',
+    'IMAGE_TOO_LARGE': '图片过大，请选择较小的图片',
+    'IMAGE_READ_FAILED': '无法读取所选图片，请选择其他图片重试',
+    'other': '无法读取所选图片，请选择其他图片重试',
+  }.entries) {
+    test('相册导入错误给出操作提示且不展示原始路径 ${entry.key}', () async {
+      messenger.setMockMethodCallHandler(qrImagePickerChannel, (call) async {
+        throw PlatformException(
+          code: entry.key,
+          message: 'content://photos/private/test.jpg',
+          details: '/private/local.jpg',
+        );
+      });
+      final result = await const QrAcquisition().gallery();
+      expect((result as QrAcquisitionFailed).message, entry.value);
+    });
+  }
+
+  test('相册通道不可用时说明平台限制', () async {
+    final result = await const QrAcquisition().gallery();
+    expect(
+      (result as QrAcquisitionFailed).message,
+      '当前平台不支持系统相册，请在 Android 上选择图片',
+    );
+  });
+
   test('原生读取失败：PlatformException 向上传播', () async {
     messenger.setMockMethodCallHandler(qrImagePickerChannel, (call) async {
       throw PlatformException(code: 'IMAGE_READ_FAILED', message: '无法打开所选图片');

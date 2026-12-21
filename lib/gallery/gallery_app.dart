@@ -722,14 +722,15 @@ class _GalleryViewState extends State<_GalleryView>
       _faceImageError = null;
     });
     String? path;
+    const maxMiB = 20;
     try {
-      const maxBytes = 20 * 1024 * 1024;
+      const maxBytes = maxMiB * 1024 * 1024;
       path = await pickQrImageFromGallery(maxBytes: maxBytes);
       if (path == null || !active()) return;
       final file = File(path);
       if (await file.length() > maxBytes) {
         if (active()) {
-          setState(() => _faceImageError = '图片过大，请选择不超过 20 MiB 的图片');
+          setState(() => _faceImageError = '图片过大，请选择不超过 $maxMiB MiB 的图片');
         }
         return;
       }
@@ -748,22 +749,15 @@ class _GalleryViewState extends State<_GalleryView>
       } finally {
         frame.image.dispose();
       }
-    } on MissingPluginException {
-      if (active()) {
-        setState(() => _faceImageError = '当前平台不支持系统相册，请在 Android 上选择图片');
-      }
-    } on TimeoutException {
-      if (active()) setState(() => _faceImageError = '相册选择超时，请重试');
-    } on PlatformException catch (error) {
+    } catch (error) {
       if (active()) {
         setState(
-          () => _faceImageError = error.code == 'IMAGE_TOO_LARGE'
-              ? '图片过大，请选择不超过 20 MiB 的图片'
-              : '无法读取所选图片，请选择其他图片重试',
+          () => _faceImageError = imagePickerFailureMessage(
+            error,
+            maxMiB: maxMiB,
+          ),
         );
       }
-    } catch (_) {
-      if (active()) setState(() => _faceImageError = '无法读取所选图片，请选择其他图片重试');
     } finally {
       if (replacingInEditor) c.removeListener(observeEditor);
       await releasePickedImage(path);

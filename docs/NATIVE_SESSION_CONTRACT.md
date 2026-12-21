@@ -400,8 +400,11 @@ keeps the camera screen open for retry. On Android the retry uses the installed
 controller and the plugin cache can already report stopped after a failed
 call. No TrafArch NFC or file method names or arguments change.
 Cancellation/failure codes/messages at these boundaries are:
-`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `PICK_CANCELLED`, `PICK_TIMEOUT`,
+`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `IMAGE_READ_BUSY`,
+`IMAGE_TOO_LARGE`, `PICK_CANCELLED`, `PICK_TIMEOUT`,
 `BAD_ARGUMENT`, `PERMISSION_DENIED`, `EXPORT_FAILED`, `EXPORT_CANCELLED`.
+The image picker maps provider failures to fixed messages. It does not log
+provider exception messages or include a user's URI in error replies.
 
 `EXPORT_IN_PROGRESS` / `导出正在等待存储权限` is additive: a second permission-waiting
 export is rejected instead of overwriting the first pending result. Image selection

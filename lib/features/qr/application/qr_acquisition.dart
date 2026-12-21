@@ -77,7 +77,7 @@ class QrAcquisition {
             : '未在该图片中识别到二维码',
       );
     } catch (error) {
-      return QrAcquisitionFailed('从相册导入失败：$error');
+      return QrAcquisitionFailed(imagePickerFailureMessage(error));
     } finally {
       await releasePickedImage(path);
     }

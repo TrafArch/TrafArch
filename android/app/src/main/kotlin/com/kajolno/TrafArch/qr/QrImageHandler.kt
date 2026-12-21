@@ -46,8 +46,8 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
                 activity.startActivityForResult(
                     Intent(MediaStore.ACTION_PICK_IMAGES).apply { type = "image/*" }, REQUEST_PICK_QR_IMAGE,
                 )
-            } catch (error: ActivityNotFoundException) {
-                Log.w("QRImage", "Photo picker unavailable, fallback to GET_CONTENT: ${error.message}")
+            } catch (_: ActivityNotFoundException) {
+                Log.w("QRImage", "Photo picker unavailable, fallback to GET_CONTENT")
                 activity.startActivityForResult(
                     Intent(Intent.ACTION_GET_CONTENT).apply {
                         type = "image/*"
@@ -74,7 +74,7 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
             requests.copy(request) { copySelectedImage(uri, request) }
         } catch (_: RejectedExecutionException) {
             requests.finish(request)
-            request.reply.error("IMAGE_READ_FAILED", "图片读取繁忙，请稍后重试", null)
+            request.reply.error("IMAGE_READ_BUSY", "图片读取繁忙，请稍后重试", null)
         }
     }
 
@@ -89,9 +89,12 @@ internal class QrImageHandler(private val activity: Activity, messenger: BinaryM
         } catch (error: Exception) {
             activity.runOnUiThread {
                 if (!requests.finish(request)) return@runOnUiThread
-                Log.w("QRImage", "Failed to cache picked image: ${error.message}")
-                val code = if (error is PickedImageCache.TooLarge) "IMAGE_TOO_LARGE" else "IMAGE_READ_FAILED"
-                request.reply.error(code, error.message ?: "读取所选图片失败", null)
+                Log.w("QRImage", "Failed to cache picked image: ${error.javaClass.simpleName}")
+                if (error is PickedImageCache.TooLarge) {
+                    request.reply.error("IMAGE_TOO_LARGE", "所选图片超过大小限制", null)
+                } else {
+                    request.reply.error("IMAGE_READ_FAILED", "读取所选图片失败", null)
+                }
             }
         }
     }

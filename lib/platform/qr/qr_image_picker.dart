@@ -35,6 +35,22 @@ Future<String?> pickQrImageFromGallery({int? maxBytes}) {
   );
 }
 
+/// Provider exceptions can contain local paths or content URIs. Only expose
+/// the action the user can take, for both the QR and card face pickers.
+String imagePickerFailureMessage(Object error, {int? maxMiB}) =>
+    switch (error) {
+      TimeoutException() ||
+      PlatformException(code: 'PICK_TIMEOUT') => '相册选择超时，请重试',
+      MissingPluginException() => '当前平台不支持系统相册，请在 Android 上选择图片',
+      PlatformException(code: 'PICKER_UNAVAILABLE') => '未找到可用的相册或文件选择器',
+      PlatformException(code: 'PICK_IN_PROGRESS') => '上一次选图尚未结束，请先完成或取消选择',
+      PlatformException(code: 'PICK_CANCELLED') => '相册选择已中断，请重试',
+      PlatformException(code: 'IMAGE_READ_BUSY') => '图片读取繁忙，请稍后重试',
+      PlatformException(code: 'IMAGE_TOO_LARGE') =>
+        maxMiB == null ? '图片过大，请选择较小的图片' : '图片过大，请选择不超过 $maxMiB MiB 的图片',
+      _ => '无法读取所选图片，请选择其他图片重试',
+    };
+
 /// Only the single private copy created by Android's QrImageHandler is ours.
 Future<void> releasePickedImage(String? path) async {
   if (path == null) return;
