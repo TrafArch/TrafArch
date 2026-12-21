@@ -483,6 +483,99 @@ void main() {
     }
   });
 
+  void setOffset(Map row, int offset, {int drift = 0}) {
+    final times = row['capturedTimes'] as Map;
+    for (final key in times.keys) {
+      final clock = times[key] as Map;
+      final civil = (clock['civil'] as String).replaceFirst('Z', '');
+      clock['civil'] = civil;
+      clock['basis'] = 'parser-local-unverified';
+      clock['conversionOffsetMinutes'] = offset;
+      row[key] =
+          DateTime.parse('${civil}Z').millisecondsSinceEpoch -
+          offset * Duration.millisecondsPerMinute +
+          drift;
+    }
+  }
+
+  for (final bus in [true, false]) {
+    final status = bus ? '单次消费' : '补票';
+    test('跨时区重读后钱包流水滚出，$status 字段回导只计一次', () async {
+      final raw = _hexBytes(_cycle(entry: false).rawHex!)
+        ..[0] = bus ? 6 : 8
+        ..[9] = bus ? 2 : 1;
+      final cycle = const TUnionProcessParser().parseCycleTrip(raw)!;
+      final wallet = TransitTrip(
+        time: cycle.time,
+        amountFen: 300,
+        overdraftLimitFen: 0,
+        isConsume: true,
+        isCompositeConsume: true,
+        typeName: '复合消费',
+        sequence: 41,
+        terminalId: '003000010002',
+        cityCode: '1000',
+        appTypeName: bus ? '公共汽电车' : '城市轨道交通',
+        rideStatusName: status,
+        matchedProcessTrip: cycle,
+        rawHex: _trip(entry: false).rawHex,
+      );
+      String capture(int offset, {bool withWallet = false}) {
+        final payload = _snapshot(
+          marker: 'device-$offset',
+          trips: [if (withWallet) wallet],
+          processes: [cycle],
+        );
+        final data = jsonDecode(payload) as Map;
+        data['context'].remove('timeZoneOffsetMinutes');
+        setOffset(data['cycle'].single, offset);
+        if (withWallet) {
+          final trip = data['trips'].single;
+          setOffset(trip, offset);
+          setOffset(trip['matchedProcess'], offset);
+        }
+        return jsonEncode(data);
+      }
+
+      final first = capture(480, withWallet: true);
+      final next = capture(540);
+      for (final pair in [
+        [first, next],
+        [next, first],
+      ]) {
+        final history = _history(pair);
+        expect(projectGalleryArchiveSpending(history).total, 300);
+        final restored = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+        );
+        expect(projectGalleryArchiveSpending(restored).total, 300);
+        final signed = restored.importedRecords.where(
+          (row) => row['amount'] == '-3.00',
+        );
+        expect(signed.single['source'], 'TU 0x18 + 0x1E');
+        final reread = restored.importedRecords.singleWhere(
+          (row) => row['source'] == 'TU 0x1E',
+        );
+        expect(reread['amount_raw'], '300');
+        expect(reread['amount'], isNull);
+        final minimal = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+          fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+        );
+        expect(projectGalleryArchiveSpending(minimal).total, 300);
+      }
+      final shifted = jsonDecode(next);
+      shifted['cycle'].single['time'] += 1000;
+      final independent = await reimportArchiveFields(
+        jsonEncode(shifted),
+        previousSnapshots: [first],
+      );
+      expect(projectGalleryArchiveSpending(independent).total, 600);
+    });
+  }
+
   for (final kind in ['cycle', 'rails', 'buses', 'facility']) {
     final section = kind == 'facility' ? 'buses' : kind;
     test('跨时区重读同一条 $kind 独立扣款只计一次，原记录和时区证据保留', () async {
@@ -527,18 +620,7 @@ void main() {
               .replaceFirst('20261031143029', '20261031143030')
               .replaceFirst('20250712100800', '20250712100801');
         }
-        final times = row['capturedTimes'] as Map;
-        for (final key in times.keys) {
-          final clock = times[key] as Map;
-          final civil = (clock['civil'] as String).replaceFirst('Z', '');
-          clock['civil'] = civil;
-          clock['basis'] = 'parser-local-unverified';
-          clock['conversionOffsetMinutes'] = offset;
-          row[key] =
-              DateTime.parse('${civil}Z').millisecondsSinceEpoch -
-              offset * Duration.millisecondsPerMinute +
-              drift;
-        }
+        setOffset(row, offset, drift: drift);
         if (duplicate) rows.add(row);
         return jsonEncode(data);
       }
