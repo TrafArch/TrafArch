@@ -588,6 +588,44 @@ void main() {
     expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
   });
 
+  test('未另标上车的一票制设施在字段导回后仍按实际乘行计数', () async {
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, amount, line) in [
+          (1, 100, '703'),
+          (2, 200, '704'),
+          (3, 200, '704'),
+        ])
+          TransitTrip(
+            sequence: sequence,
+            time: DateTime.utc(2025, 7, 12, 10, sequence),
+            terminalId: '000102030405',
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            isEntry: false,
+            typeName: '消费',
+            cityCode: '6900',
+            lineLabel: line,
+            appTypeName: '公共汽电车',
+          ),
+      ],
+    ).encode();
+    final imported = await reimportArchiveFields(snapshot);
+    final summary = projectGalleryArchiveSpending(imported);
+    expect(summary.total, 500);
+    expect(summary.rideCount, 3);
+    expect(
+      summary.entries.map((entry) => entry.record['kind']),
+      everyElement('facility'),
+    );
+    expect(
+      imported.importedRecords.map((row) => row['line']),
+      unorderedEquals(['703', '704', '704']),
+    );
+  });
+
   test('独立进站交易不计消费，已核实一票制设施仍保留实际扣款', () async {
     final snapshot = CardSessionSnapshot(
       context: _wallet,

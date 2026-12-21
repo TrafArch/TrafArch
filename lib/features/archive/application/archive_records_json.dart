@@ -817,7 +817,8 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       : null;
   final knownSide = isRecharge ? null : _knownSide(record, process);
   final entry = knownSide == 'entry' || fields['isEntry'] == true;
-  final facility = entry && archiveTransactionFacility(record) != null;
+  // A flat-fare facility may report a single purchase with no boarding flag.
+  final facility = archiveTransactionFacility(record) != null;
   // Preserve an explicitly labelled wallet entry for inspection. If only
   // the snapshot knows this is an entry, a signed amount would look paid.
   final labelledEntry =
