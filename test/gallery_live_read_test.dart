@@ -474,6 +474,49 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('异步重算同一份账本不丢失仍有效的行程筛选', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final app = fixture.app;
+      final imported = _tuReaderArchive();
+      await tester.runAsync(
+        () => app.cardRepository.importDocuments([imported]),
+      );
+      await app.setAutoSaveEnabled(true);
+      await app.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+      await _read(tester, '开始读取');
+      final controller = _liveAdapter(tester).controller;
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.trips.length == 2,
+        '本次未保存结果和导入历史应合并展示',
+      );
+      await _navigate(tester, 'trips');
+      final mode = controller.trips.first['mode'] as String;
+      const source = 'TU-Reader 行旅录';
+      for (final (menu, value) in [('全部来源', source), ('全部方式', mode)]) {
+        await tester.tap(find.text(menu));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('menu-option-$value')));
+        await tester.pumpAndSettle();
+      }
+      expect((controller.source, controller.mode), (source, mode));
+      final before = controller.trips;
+      await tester.runAsync(
+        () => app.setIncludeShanghaiOverdraft(!app.includeShanghaiOverdraft),
+      );
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            !identical(controller.trips, before) &&
+            controller.trips.length == 2,
+        '原账本按新设置异步计算完成',
+      );
+      expect((controller.source, controller.mode), (source, mode));
+      expect(app.recoveryFilters['gallery:trips'], [source, mode]);
+      expect(controller.filteredTrips, isNotEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('已导入的同卡按策略跳过，确认更新前保留导入指纹', (tester) async {
       final fixture = await _showGallery(tester, _CardKind.tu);
       final app = fixture.app;

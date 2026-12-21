@@ -923,7 +923,9 @@ class _GalleryLiveRead extends ChangeNotifier
       _syncedDetail = _detail;
       _syncedCards = cards;
       _syncedFresh = _freshCurrent;
-      if (!_awaitingRecoveryArchive) {
+      // A background projection temporarily hides the ledger. Validate the
+      // choice against the completed records, not that empty interval.
+      if (!_awaitingRecoveryArchive && !_preparingLedger) {
         if (!sources.contains(navigation.source)) {
           navigation.source = '全部来源';
         }
