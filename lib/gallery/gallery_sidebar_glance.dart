@@ -565,17 +565,45 @@ class _GlanceEditorState extends State<_GlanceEditor> {
 
   Future<void> _save() async {
     final route = ModalRoute.of(context);
+    final feedback = GalleryFeedbackHost.messengerOf(context);
     setState(() => _saving = true);
     final preferences = widget.preferences;
-    await preferences.setGlance(
-      GalleryGlanceConfig(types: _types, hideAmounts: _hideAmounts),
+    final choice = GalleryGlanceConfig(
+      types: _types,
+      hideAmounts: _hideAmounts,
     );
-    if (!mounted || route == null || !route.isActive) return;
+    await preferences.setGlance(choice);
+    if (!mounted || route == null || !route.isActive) {
+      _reportClosedSave(preferences, choice, feedback);
+      return;
+    }
     if (route.isCurrent && preferences.glanceError == null) {
       Navigator.pop(context);
     } else {
       setState(() => _saving = false);
     }
+  }
+
+  static void _reportClosedSave(
+    GalleryPreferences preferences,
+    GalleryGlanceConfig choice,
+    GalleryFeedbackMessenger feedback,
+  ) {
+    final error = preferences.glanceError;
+    if (error == null || !identical(preferences.glance, choice)) return;
+    feedback(
+      error,
+      type: GalleryFeedbackType.error,
+      actionLabel: '重试保存',
+      onAction: () async {
+        if (preferences.glanceError == null ||
+            !identical(preferences.glance, choice)) {
+          return;
+        }
+        await preferences.setGlance(choice);
+        _reportClosedSave(preferences, choice, feedback);
+      },
+    );
   }
 
   @override

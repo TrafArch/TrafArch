@@ -78,6 +78,54 @@ void main() {
     expect(recent, findsNothing);
   });
 
+  for (final timing in ['退场中', '已关闭', '新选择']) {
+    testWidgets('隐藏金额后返回再遇到写入失败，仅可重试最新选择 $timing', (tester) async {
+      final newer = timing == '新选择';
+      final store = _DelayedGlanceStore()..failFirst = true;
+      const key = SettingsKeys.gallerySidebarGlance;
+      store.values[key] = GalleryGlanceConfig(
+        types: const GalleryGlanceConfig.defaults().types,
+        hideAmounts: false,
+      ).encode();
+      await start(tester, store, const Size(1200, 900));
+      await tester.tap(count);
+      await tester.pumpAndSettle();
+      Future<void> toggleAndSave() async {
+        await tester.tap(customize);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(SwitchListTile, '隐藏金额'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '保存'));
+        await tester.pump();
+      }
+
+      await toggleAndSave();
+      expect(store.started.isCompleted, isTrue);
+      await tester.binding.handlePopRoute();
+      if (timing != '退场中') {
+        await tester.pumpAndSettle();
+        expect(editor, findsNothing);
+      }
+      if (newer) await toggleAndSave();
+      store.release.complete();
+      await tester.pumpAndSettle();
+      final error = find.textContaining('速览设置未保存');
+      expect(editor, findsNothing);
+      expect(error, newer ? findsNothing : findsOneWidget);
+      if (!newer) {
+        expect(
+          GalleryGlanceConfig.decode(store.values[key]).hideAmounts,
+          isFalse,
+        );
+        await tester.tap(find.text('重试保存'));
+        await tester.pumpAndSettle();
+        expect(error, findsNothing);
+      }
+      expect(GalleryGlanceConfig.decode(store.values[key]).hideAmounts, !newer);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('compact glance expands and customization survives restart', (
     tester,
   ) async {
@@ -194,14 +242,16 @@ void main() {
 }
 
 class _DelayedGlanceStore extends MemorySettingsStore {
+  bool failFirst = false;
   final started = Completer<void>();
   final release = Completer<void>();
 
   @override
   Future<void> write(String key, String value) async {
-    if (key == SettingsKeys.gallerySidebarGlance) {
+    if (key == SettingsKeys.gallerySidebarGlance && !started.isCompleted) {
       started.complete();
       await release.future;
+      if (failFirst) throw StateError('temporary failure');
     }
     await super.write(key, value);
   }
