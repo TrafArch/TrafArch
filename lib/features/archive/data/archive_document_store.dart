@@ -638,19 +638,7 @@ List<TuReaderFields>? _mergeCardInfo(
       local.length != backup.length) {
     return null;
   }
-  final sources = {
-    for (final snapshot in tuReaderStoredCards(previous))
-      if (snapshot case {
-        'card': {'card_id': final String id},
-        'apps': final List apps,
-      })
-        for (final app in apps.whereType<TuReaderFields>())
-          if ((app['app_id'], tuReaderHex(app['selected_aid'])) case (
-            final int appId,
-            final String aid,
-          ))
-            (id, appId, aid),
-  };
+  final sources = tuReaderApplicationKeys(previous);
   TuReaderFields facts(TuReaderFields row) =>
       Map.of(row)
         ..removeWhere((key, _) => tuReaderReferenceFields.contains(key));

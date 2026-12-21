@@ -622,6 +622,40 @@ void main() {
     expect(transfer.hasPendingImport, isFalse);
   });
 
+  test('补导暂缺应用的资料不显示过期卡号，应用重新出现后能找回扩展', () async {
+    final stored = await seedExtended();
+    Future<CardArchiveDocument> add(PickedArchiveFile file) async {
+      picker.file = file;
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    final incomplete = await add(_createFixture(temp.createTempSync()));
+    expect(tuReaderMatchedApplications(incomplete.cardExtensions), isEmpty);
+    expect(tuReaderCardFingerprints(incomplete.cardExtensions), isEmpty);
+    expect(
+      tuReaderStoredCards(incomplete.cardExtensions, includeHistory: true),
+      hasLength(2),
+    );
+    knowledge = KnowledgeBase.empty();
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(stored.card.id),
+    );
+    final preserved = (await repository.exportDocuments()).single;
+    await repository.deleteCard(stored.card.id);
+    await repository.importDocuments([preserved]);
+    final completed = await add(
+      _createFixture(temp.createTempSync(), cardInfo: true, appReadAt: 3),
+    );
+    final info = tuReaderMatchedApplications(completed.cardExtensions).single;
+    expect(info['serial'], '03104770012345678901');
+    expect(info['unknown'], {'note': '春游'});
+    expect(completed.card.id, stored.card.id);
+  });
+
   test('重新解析卡片资料保留应用扩展，仍可从原备份恢复其他卡', () async {
     picker.file = _createFixture(temp, cardInfo: true);
     final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;

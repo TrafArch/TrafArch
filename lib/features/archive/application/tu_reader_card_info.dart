@@ -52,9 +52,39 @@ const _ticlAid = '5041592E5449434C';
 const _cashAid = 'A000000632010106';
 const _sztAid = '5041592E535A54'; // PAY.SZT
 
-List<TuReaderFields> tuReaderMatchedApplications(TuReaderFields extensions) {
+List<TuReaderFields> _applicationRows(TuReaderFields extensions) {
   final rows = extensions[_projection];
   return rows is List ? rows.whereType<TuReaderFields>().toList() : const [];
+}
+
+Set<(String, int, String)> tuReaderApplicationKeys(TuReaderFields extensions) =>
+    {
+      for (final snapshot in tuReaderStoredCards(extensions))
+        if (snapshot case {
+          'card': {'card_id': final String id},
+          'apps': final List apps,
+        })
+          for (final app in apps.whereType<TuReaderFields>())
+            if ((app['app_id'], tuReaderHex(app['selected_aid'])) case (
+              final int appId,
+              final String aid,
+            ))
+              (id, appId, aid),
+    };
+
+bool _hasExtensions(TuReaderFields row) =>
+    row.keys.any((key) => !_applicationFields.contains(key));
+
+List<TuReaderFields> tuReaderMatchedApplications(TuReaderFields extensions) {
+  final rows = _applicationRows(extensions);
+  if (extensions['tuReaderDatabase'] is! Map || !rows.any(_hasExtensions)) {
+    return rows;
+  }
+  final active = tuReaderApplicationKeys(extensions);
+  return [
+    for (final row in rows)
+      if (active.contains((row['sourceCardId'], row['appId'], row['aid']))) row,
+  ];
 }
 
 Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
@@ -330,7 +360,7 @@ CardArchiveDocument matchTuReaderCardInfo(
   KnowledgeBase? knowledge,
 ) {
   final previouslyMatched = {
-    for (final row in tuReaderMatchedApplications(document.cardExtensions))
+    for (final row in _applicationRows(document.cardExtensions))
       (row['sourceCardId'], row['appId'], row['aid']): row,
   };
   final next = <TuReaderFields>[];
@@ -353,7 +383,7 @@ CardArchiveDocument matchTuReaderCardInfo(
         files[(id, 0x17)]?.singleOrNull,
         knowledge,
       );
-      final previous = previouslyMatched[(cardId, id, aid)];
+      final previous = previouslyMatched.remove((cardId, id, aid));
       final reference = knowledge?.packageVersions[protocol];
       next.add({
         'sourceCardId': cardId,
@@ -374,6 +404,17 @@ CardArchiveDocument matchTuReaderCardInfo(
             if (!_applicationFields.contains(entry.key)) entry.key: entry.value,
       });
     }
+  }
+  // An incomplete export can omit an application entirely. Preserve only
+  // its lookup key and opaque fields until the application appears again.
+  for (final row in previouslyMatched.values.where(_hasExtensions)) {
+    next.add({
+      'sourceCardId': row['sourceCardId'],
+      'appId': row['appId'],
+      'aid': row['aid'],
+      for (final entry in row.entries)
+        if (!_applicationFields.contains(entry.key)) entry.key: entry.value,
+    });
   }
   return document.copyWith(
     cardExtensions: {...document.cardExtensions, _projection: next},
