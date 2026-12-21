@@ -6,6 +6,8 @@ import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 const _sale = '0001000000000001230911223344556620261124173859';
 
 Future<ApplicationEvidence> _scan(Map<(String, String), String> files) async {
@@ -47,6 +49,88 @@ ArchiveHistoryResult _history(List<ArchiveBatchEvidence> batches) =>
     );
 
 void main() {
+  test('天府通同批确认的镜像在重读只剩副文件时不重复计费', () async {
+    const card = '0123456789ABCDEF00009876543210112233445520200101202911300000';
+    const mirror = '0003000000000001230911223344556620261124173859';
+    Future<ArchiveBatchEvidence> read(
+      String id, {
+      bool primary = true,
+      bool auxiliary = true,
+      String number = card,
+      String? next,
+      String? counter,
+      bool twoAuxiliary = false,
+    }) async {
+      final app = await _scan({
+        ('TFT', '00B095001E'): number,
+        if (primary) ('TFT', '00B201C417'): _sale,
+        ('TFT', '00B202C417'): ?next,
+        if (auxiliary) ('TFT', '00B2018417'): mirror,
+        if (twoAuxiliary) ('TFT', '00B2028417'): _sale,
+        ('1002', '00B201C417'): ?counter,
+      });
+      return _batch(
+        id,
+        CardSessionSnapshot(
+          extensions: {
+            'applicationEvidence': [app.toJson()],
+          },
+        ),
+      );
+    }
+
+    final full = await read('full', counter: _sale);
+    final onlyMirror = await read('short', primary: false, counter: mirror);
+    final onlyMain = await read('main', auxiliary: false);
+    for (final pair in [
+      [full, onlyMirror],
+      [onlyMirror, full],
+    ]) {
+      final history = _history(pair);
+      expect(projectGalleryArchiveSpending(history).total, 291);
+      expect(
+        history.localCardRecords.where((r) => r.fields['directory'] == 'TFT'),
+        hasLength(1),
+      );
+      expect(
+        history.localCardRecords.where((r) => r.fields['directory'] == '1002'),
+        hasLength(2),
+      );
+      final fields = await reimportArchiveFields(
+        pair.last.decoded.rawJson,
+        previousSnapshots: [pair.first.decoded.rawJson],
+      );
+      expect(projectGalleryArchiveSpending(fields).total, 291);
+    }
+    // No capture witnessed the two file bodies together.
+    expect(
+      projectGalleryArchiveSpending(_history([onlyMain, onlyMirror])).total,
+      582,
+    );
+    final other = await read(
+      'other',
+      primary: false,
+      number: '0123456789ABCDEF00009876543210112233445620200101202911300000',
+    );
+    expect(projectGalleryArchiveSpending(_history([full, other])).total, 582);
+    final independent = await read('second', next: mirror, auxiliary: false);
+    final distinct = await read('aux', primary: false, twoAuxiliary: true);
+    expect(
+      projectGalleryArchiveSpending(_history([full, distinct])).total,
+      582,
+    );
+    expect(
+      projectGalleryArchiveSpending(_history([full, independent])).total,
+      582,
+    );
+    const third = '0002000000000001230911223344556620261124173859';
+    final two = await read('two', next: third);
+    expect(
+      projectGalleryArchiveSpending(_history([two, onlyMirror])).total,
+      582,
+    );
+  });
+
   test('TFT history recognizes rotated slots by wallet, directory and complete body', () async {
     const firstNumber =
         '0123456789ABCDEF00009876543210112233445520200101202911300000';

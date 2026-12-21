@@ -21,6 +21,7 @@ import '../../transit_analysis/balance_interpretation.dart';
 import '../domain/captured_transaction_balance.dart';
 import 'archive_card_expiry.dart';
 import 'macau_pass_archive_record.dart';
+import 'tft_archive_mirrors.dart';
 
 enum ArchiveRecordKind { transaction, rail, bus, process }
 
@@ -651,6 +652,9 @@ class ArchiveHistory {
     final unique = <String, LocalCardHistoryRecord>{};
     late final shenzhenWallet = _uniqueShenzhenWallet(batches);
     late final beijingWallet = _uniqueBeijingWallet(batches);
+    late final tftMirrors = TftArchiveMirrors(
+      batches.map((b) => b.decoded.snapshot?.extensions['applicationEvidence']),
+    );
     final walletCurrencies = <String, Set<String>>{};
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
@@ -740,7 +744,13 @@ class ArchiveHistory {
             hasFullLog) {
           // Keep the sequence in the full body, even for otherwise identical
           // purchases in the same second. A physical slot can move on reread.
-          key = jsonEncode(['tft', walletNumber, directory, raw]);
+          final identity = tftMirrors.identity(
+            walletNumber,
+            directory as String,
+            fields['fileSelector'],
+            raw.cast<int>(),
+          );
+          key = jsonEncode(['tft', walletNumber, directory, identity]);
         } else {
           key = jsonEncode(
             canonicalArchiveJson({
