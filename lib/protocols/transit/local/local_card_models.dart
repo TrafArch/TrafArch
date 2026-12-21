@@ -29,6 +29,17 @@ class ApduRecord {
   int get balanceAfter => observedBalanceAfter ?? 0;
   set balanceAfter(int value) => observedBalanceAfter = value;
   DateTime timestamp = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Zero is the existing unknown-time marker. Keep the original snapshot
+  /// intact if a stored timestamp cannot be represented by DateTime.
+  static DateTime restoreTimestamp(int millis, {required bool isUtc}) {
+    const limit = 8640000000000000;
+    return DateTime.fromMillisecondsSinceEpoch(
+      millis >= -limit && millis <= limit ? millis : 0,
+      isUtc: isUtc,
+    );
+  }
+
   bool isMetro = false;
   bool isBus = false;
   bool isFerry = false;

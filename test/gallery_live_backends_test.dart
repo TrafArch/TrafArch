@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqlite3/sqlite3.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -18,6 +18,8 @@ import 'package:transit_card_analyzer/shared/app_support.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
 import 'support/gallery_scroll.dart';
+import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -96,6 +98,45 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final failClose in [false, true]) {
+    testWidgets('等待 NFC 关闭时切页再回首页，放弃旧扫码请求 failClose=$failClose', (
+      tester,
+    ) async {
+      final native = _Nfc()..failClose = failClose;
+      final app = _App(channel: native);
+      await _show(tester, app);
+      await tester.tap(find.text('开始读取'));
+      await tester.pump();
+      final closing = native.close = Completer<void>();
+      await tester.tap(find.byTooltip('扫码'));
+      await tester.pump();
+      expect(native.closes, 1);
+      if (failClose) {
+        await tester.tap(find.byKey(const ValueKey('nav-cards')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('nav-home')));
+      } else {
+        await tester.tap(find.byTooltip('设置'));
+        await tester.pumpAndSettle();
+        expect(app.recoveryRoute, '/settings');
+        await tester.binding.handlePopRoute();
+      }
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('扫码'), findsOneWidget);
+      closing.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('乘车码解析'), findsNothing);
+      expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsNothing);
+      expect(app.recoveryRoute, isNull);
+      native.failClose = false;
+      await tester.tap(find.byTooltip('扫码'));
+      await tester.pumpAndSettle();
+      expect(find.text('乘车码解析'), findsOneWidget);
+      native.discovery.complete(null);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('2.x blocks QR on NFC failure and keeps one local picker owner', (
     tester,
   ) async {
@@ -160,6 +201,51 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('知识库仅安装 CU 时，城市码表和卡片目录均来自 CU，TU 页不借用数量', (tester) async {
+    final temp = Directory.systemTemp.createTempSync('trafarch-cu-metadata-');
+    addTearDown(() => temp.delete(recursive: true));
+    final path = File('${temp.path}/cu-test.sqlite')
+      ..writeAsBytesSync(cuFixture());
+    final empty = KnowledgeBase.empty();
+    final cu = KnowledgeBase.fromJsonStrings(
+      cardPrefixes: '[{"issuer":"86002000","city":"测试城市"}]',
+      cityUnionCatalog: '[{"city":"甲"},{"city":"乙"}]',
+    );
+    final app = _App(
+      channel: _Nfc(),
+      active: KnowledgeBase(
+        cities: empty.cities,
+        issuers: empty.issuers,
+        terminalRules: empty.terminalRules,
+        cuCities: cu.cities,
+        cityUnionCards: cu.cityUnionCards,
+        packagePaths: {'CU': path.path},
+        packageVersions: const {'CU': 'cu-fixture'},
+      ),
+    );
+    await _show(tester, app);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('知识库'));
+    await tester.pump();
+    await _waitFor(tester, find.text('暂无可用资料'));
+    await tester.tap(find.text('数据来源与版本'));
+    await tester.pumpAndSettle();
+    expect(find.text('机构指纹'), findsNothing);
+    expect(find.text('终端规则'), findsNothing);
+    await tester.tap(find.text('城市一卡通 CU'));
+    await tester.pumpAndSettle();
+    if (find.text('cu-fixture').evaluate().isEmpty) {
+      await tester.tap(find.text('数据来源与版本'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('cu-fixture'), findsOneWidget);
+    expect(_metadataValue('城市码表', '1'), findsOneWidget);
+    expect(_metadataValue('卡片目录', '2'), findsOneWidget);
+    expect(find.text('机构指纹'), findsNothing);
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x browse and search use the active package, not the Gallery loader',
     (tester) async {
@@ -189,10 +275,14 @@ void main() {
         database.close();
       }
       final empty = KnowledgeBase.empty();
+      final catalog = KnowledgeBase.fromJsonStrings(
+        issuerFingerprints: '[{"issuerId":"0011"},{"issuerId":"0022"}]',
+        terminalRules: '[{"id":"A"},{"id":"B"},{"id":"C"}]',
+      );
       final active = KnowledgeBase(
         cities: empty.cities,
-        issuers: empty.issuers,
-        terminalRules: empty.terminalRules,
+        issuers: catalog.issuers,
+        terminalRules: catalog.terminalRules,
         packagePaths: {'TU': path},
         packageVersions: const {'TU': 'active-test-v3'},
       );
@@ -238,15 +328,41 @@ void main() {
       await tester.tap(find.text('数据来源与版本'));
       await tester.pumpAndSettle();
       expect(find.text('active-test-v3'), findsOneWidget);
+      expect(_metadataValue('机构指纹', '2'), findsOneWidget);
+      expect(_metadataValue('终端规则', '3'), findsOneWidget);
       expect(find.textContaining('数据快照'), findsNothing);
+      await tester.tap(find.text('数据来源与版本'));
+      await tester.pumpAndSettle();
+      expect(find.text('生效包测试市'), findsOneWidget);
+      // The new package metadata must never be paired with the old city index,
+      // including the first frame while the background index is still loading.
+      app.useKnowledge(empty);
+      await tester.pump();
+      expect(find.text('生效包测试市'), findsNothing);
+      await _waitFor(tester, find.text('暂无可用资料'));
+      app.useKnowledge(active);
+      await tester.pump();
+      expect(find.text('暂无可用资料'), findsNothing);
+      await _waitFor(tester, find.text('生效包测试市'));
       final entry = find.byKey(const ValueKey('knowledge-search-entry'));
       await tester.tap(entry);
       await tester.pumpAndSettle();
+      expect(find.textContaining('当前仅可检索交通联合'), findsOneWidget);
+      app.useKnowledge(empty);
+      await tester.pumpAndSettle();
+      expect(find.text('暂无可用资料'), findsOneWidget);
       await tester.enterText(
         find.byKey(const ValueKey('knowledge-search-input')),
         '090000001234',
       );
       await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('暂无可用资料'), findsOneWidget);
+      expect(find.textContaining('检查交通资料更新'), findsOneWidget);
+      expect(find.text('没有找到相关内容'), findsNothing);
+      // The package becomes available while the search field retains its query.
+      app.useKnowledge(active);
+      await tester.pump();
       final result = find.widgetWithText(ListTile, '090000001234');
       await _waitFor(tester, result);
       await tester.tap(result);
@@ -255,6 +371,60 @@ void main() {
       // 不再进入站点详情页（spec §2.1/§12）。
       expect(find.text('离线试验站'), findsOneWidget);
       expect(find.text('匹配编码 090000001234'), findsOneWidget);
+      final replacement = File('${temp.path}/tu-next.sqlite')
+        ..writeAsBytesSync(
+          stationScenario((data) {
+            data.city('0900', '已更新测试市');
+            data.add('0900', '090000009876', 'M0.n0.a', '测试线路', '新站');
+          }).tu,
+        );
+      final next = KnowledgeBase(
+        cities: empty.cities,
+        issuers: catalog.issuers,
+        terminalRules: catalog.terminalRules,
+        packagePaths: {'TU': replacement.path},
+        packageVersions: const {'TU': 'active-test-v4'},
+      );
+      app.useKnowledge(next);
+      await tester.pump();
+      expect(find.text('离线试验站'), findsNothing);
+      expect(find.text('匹配编码 090000001234'), findsNothing);
+      await _waitFor(tester, find.text('新站'));
+      expect(find.textContaining('090000001234'), findsNothing);
+      expect(find.textContaining('original-field'), findsNothing);
+      app.useKnowledge(empty);
+      await tester.pumpAndSettle();
+      expect(find.text('新站'), findsNothing);
+      expect(find.text('暂无可用资料'), findsOneWidget);
+      expect(find.textContaining('检查交通资料更新'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('knowledge-search-entry')),
+        findsOneWidget,
+      );
+      app.useKnowledge(next);
+      await _waitFor(tester, find.text('新站'));
+      final missing = File('${temp.path}/tu-retry.sqlite');
+      app.useKnowledge(
+        KnowledgeBase(
+          cities: empty.cities,
+          issuers: catalog.issuers,
+          terminalRules: catalog.terminalRules,
+          packagePaths: {'TU': missing.path},
+        ),
+      );
+      await tester.pump();
+      await _waitFor(tester, find.text('本地参考数据暂不可用'));
+      expect(find.text('新站'), findsNothing);
+      missing.writeAsBytesSync(StationFixtureBundle().tu);
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      await _waitFor(tester, find.text('当前资料未收录该城市'));
+      await tester.binding.handlePopRoute();
+      await _waitFor(tester, find.text('没有找到相关内容'));
+      expect(find.text('090000001234'), findsOneWidget);
+      app.useKnowledge(active);
+      await tester.pump();
+      await _waitFor(tester, result);
       expect(previewCalls, 0);
       await _unmount(tester);
     },
@@ -395,6 +565,7 @@ void main() {
         (jsonDecode(exporter.content!)['sessions'] as List).single['sessionId'],
         'local-test',
       );
+      expect(find.text('已导出到下载目录：Download/log (1).json'), findsOneWidget);
       expect(links, isEmpty);
       final feedback = find.text('问题反馈');
       await tester.scrollUntilVisible(
@@ -467,6 +638,11 @@ Future<_DelayedLogListing> _startSlowLogOpen(WidgetTester tester) async {
   return store;
 }
 
+Finder _metadataValue(String label, String value) => find.descendant(
+  of: find.widgetWithText(Row, label).first,
+  matching: find.text(value),
+);
+
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   await _waitUntil(tester, () => finder.evaluate().isNotEmpty);
   expect(finder, findsOneWidget);
@@ -512,7 +688,13 @@ class _App extends AppDependencies {
          logger: logger ?? AppLogger(store: MemoryLogStore()),
          logExporter: exporter,
        );
-  final KnowledgeBase? active;
+  KnowledgeBase? active;
+
+  void useKnowledge(KnowledgeBase knowledge) {
+    active = knowledge;
+    notifyListeners();
+  }
+
   @override
   KnowledgeBase? get knowledgeBase => active ?? super.knowledgeBase;
 }
@@ -549,6 +731,6 @@ class _Exports implements LogExporter {
   Future<String> saveToDownloads(String fileName, String content) async {
     writes++;
     this.content = content;
-    return 'Download/$fileName';
+    return 'Download/log (1).json';
   }
 }

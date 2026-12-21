@@ -1,3 +1,4 @@
+import '../../protocols/transit/city_union/city_union_codec.dart';
 import '../../protocols/transit/city_union/city_union_models.dart';
 import '../../protocols/transit/city_union/qingdao_metro_tap.dart';
 import '../reference_data/data/city_union_lookup_rules.dart';
@@ -63,6 +64,18 @@ class CuTransactionView {
   String get timeLabel => transactionTime == null
       ? '交易时间未知'
       : '${record.transactionDate} ${record.transactionTime}';
+
+  /// CU encodes the calendar date independently of the clock. Invalid BCD
+  /// diagnostics can also appear here, so only use a verified ISO day.
+  String? get recordedDay {
+    final date = record.transactionDate;
+    if (date == null || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date)) {
+      return null;
+    }
+    return CityUnionCodec.isValidDateDigits(date.replaceAll('-', ''))
+        ? date
+        : null;
+  }
 
   String get locationLabel =>
       location.value?.displayLabel ??

@@ -2,8 +2,6 @@ import 'dart:convert';
 
 import '../../../protocols/transit/city_union/city_union_file_parser.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
-import '../../../protocols/transit/city_union/city_union_reader.dart';
-import '../../../protocols/transit/tunion/tunion_codec.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../reference_data/data/city_union_lookup_rules.dart';
@@ -13,7 +11,86 @@ import '../../reference_data/domain/station_codes.dart';
 import '../../reference_data/domain/tu_cycle_station_resolver.dart';
 import '../data/tu_reader_backup.dart';
 
+export '../data/tu_reader_backup.dart' show tuReaderProtocolForAid;
+
 const tuReaderLabel = 'TU-Reader 行旅录';
+
+const _locationFields = {
+  'tu_reader_rule',
+  'tu_reader_reference',
+  'tu_reader_reference_hash',
+  'tu_reader_match_city_code',
+  'tu_reader_match_city',
+  'tu_reader_match_line',
+  'tu_reader_match_station',
+  'tu_reader_candidates',
+  'city',
+  'line',
+  'station',
+  'line_code',
+  'station_code',
+};
+
+/// Restore the pre-lookup representation for backup comparisons only.
+/// The complete source string, amounts and unknown fields remain in the key.
+TuReaderFields tuReaderRecordEvidence(TuReaderFields row) {
+  // An undecodable transaction has no protocol or reference version. Loading
+  // a package can still change 'unavailable' to 'unknown' and add null keys.
+  // Ignore only this empty lookup result. Keep the exact source JSON.
+  if (row['source'] == tuReaderLabel &&
+      !row.containsKey('tu_reader_protocol') &&
+      row['tu_reader_status'] == 'unknown' &&
+      row.containsKey('tu_reader_rule') &&
+      row.containsKey('tu_reader_reference') &&
+      _locationFields.every((key) => row[key] == null)) {
+    final originals = tuReaderOriginals(row);
+    if (originals.isNotEmpty &&
+        jsonEncode(originals) == row['tu_reader_originals'] &&
+        originals.every((source) {
+          final data = source['data'] as Map;
+          return tuReaderText(source['cardId']) != null &&
+              data['row_id'] is int &&
+              data['app_id'] is int &&
+              tuReaderHex(source['selectedAid']) != null &&
+              tuReaderSfi(source['sfi']) != null &&
+              data['sfi'] == source['sfi'] &&
+              tuReaderText(source['hex']) != null &&
+              data['hex'] == source['hex'];
+        })) {
+      return _beforeLookup(row);
+    }
+    return row;
+  }
+  if (row['source'] != tuReaderLabel ||
+      !const {'TU', 'CU'}.contains(row['tu_reader_protocol']) ||
+      !const {
+        'station',
+        'partial',
+        'ambiguous',
+        'unknown',
+      }.contains(row['tu_reader_status']) ||
+      tuReaderText(row['tu_reader_reference']) == null ||
+      _locationFields.any((key) => row[key] != null && row[key] is! String)) {
+    return row;
+  }
+  final originals = tuReaderOriginals(row);
+  if (originals.isEmpty ||
+      originals.any(
+        (source) =>
+            tuReaderText(source['cardId']) == null ||
+            source['data']['row_id'] is! int ||
+            tuReaderProtocolForAid(tuReaderHex(source['selectedAid'])) !=
+                row['tu_reader_protocol'] ||
+            tuReaderHex(source['hex']) == null,
+      )) {
+    return row;
+  }
+  return _beforeLookup(row);
+}
+
+TuReaderFields _beforeLookup(TuReaderFields row) => Map.of(row)
+  ..removeWhere((key, _) => _locationFields.contains(key))
+  ..['tu_reader_status'] = 'unavailable';
 
 typedef TuReaderWalletKey = (String, int, String);
 
@@ -51,18 +128,6 @@ Map<int, T> pairTuReaderWalletRows<T extends Object>(
 String? tuReaderDay(Object? time) =>
     time is String && time.length >= 10 ? time.substring(0, 10) : null;
 
-String? tuReaderProtocolForAid(String? aid) {
-  if (aid != null &&
-      aid == tuReaderHex(TUnionCodec.hexBytes(CommonUnitTu.walletAid))) {
-    return 'TU';
-  }
-  if (aid != null &&
-      aid == tuReaderHex(TUnionCodec.hexBytes(CommonUnitCu.walletAid))) {
-    return 'CU';
-  }
-  return null;
-}
-
 String _clock(DateTime time) => time.toIso8601String().substring(0, 19);
 String _money(int fen) =>
     '${fen < 0 ? '-' : '+'}¥${fen.abs() ~/ 100}.${(fen.abs() % 100).toString().padLeft(2, '0')}';
@@ -73,6 +138,30 @@ String? _civil(Object? value) {
   final parsed = DateTime.tryParse('${time}Z');
   return parsed != null && _clock(parsed) == time ? time : null;
 }
+
+const _transactionFields = {
+  'source',
+  'tu_reader_originals',
+  'time',
+  'time_basis',
+  'record_type',
+  'currency',
+  'amount_raw',
+  'amount_unit',
+  'amount',
+  'terminal',
+  'seq',
+  'tu_reader_status',
+  'tu_reader_protocol',
+  'tu_reader_recharge',
+  'tu_reader_terminal_hex',
+  'tu_reader_wallet_transaction',
+  'tu_reader_amount_fen',
+  'tu_reader_app_type',
+  'tu_reader_city_code',
+  'tu_reader_location_code',
+  ..._locationFields,
+};
 
 TuReaderFields _describe(TuReaderFields row) {
   final decoded = _forSources(row);
@@ -91,6 +180,10 @@ TuReaderFields _describe(TuReaderFields row) {
           ? '乘车'
           : _money(amount),
     },
+    // Preserve extensions on this occurrence, even when two rows have
+    // identical source bytes. Known, now absent fields must not linger.
+    for (final entry in row.entries)
+      if (!_transactionFields.contains(entry.key)) entry.key: entry.value,
   };
 }
 

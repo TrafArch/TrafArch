@@ -1,4 +1,5 @@
 import '../../../protocols/transit/card_parser.dart';
+import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/local/apdu_exchange.dart';
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/cards/macau_pass_card.dart';
@@ -337,7 +338,17 @@ class LocalCardReader {
           a.appId: a.payload! as ReadResult,
     };
     final tu = standard?.tu.card;
-    final cu = standard?.cu.card;
+    final observedCu = standard?.cu.card;
+    // A raw fragment is still CU evidence, but cannot replace an identified
+    // local wallet as the only card available to save.
+    final cu =
+        tu == null &&
+            observedCu != null &&
+            observedCu.info.balanceFen == null &&
+            observedCu.cityUnionFiles.every((f) => f is CityUnionRawFileView) &&
+            locals.values.firstOrNull?.info.cardNumber.isNotEmpty == true
+        ? null
+        : observedCu;
     final primary = tu != null
         ? standard!.tu
         : cu != null

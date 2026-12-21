@@ -91,6 +91,11 @@ class ScanController extends OwnedNotifier {
   String? _listening;
   bool get listening => _listening != null;
 
+  // Discovery may already have failed and cleared the live session while
+  // native retirement is still in flight. All later stops share its reply.
+  bool get releasing =>
+      _session == null && _pendingCloses.containsKey(_closing);
+
   Future<NfcScanResult?> waitForTag() async {
     final native = channel;
     if (native is! ForegroundNfcChannel ||
@@ -111,8 +116,12 @@ class ScanController extends OwnedNotifier {
       }
       return result;
     } on PlatformException catch (failure) {
-      if (!_current(id)) return null;
-      if (_adapterError(failure.code) && failure.details == null) {
+      final rejected = _adapterError(failure.code) && failure.details == null;
+      if (!_current(id)) {
+        if (rejected) _clearUnregisteredClose(id);
+        return null;
+      }
+      if (rejected) {
         _session = _listening = null;
       } else {
         await stopListening();
@@ -126,8 +135,17 @@ class ScanController extends OwnedNotifier {
     }
   }
 
+  // A concurrent stop can receive STALE_SESSION before the adapter reports
+  // that discovery never registered this ID. Never retire another attempt.
+  void _clearUnregisteredClose(String id) {
+    if (disposed || _closing != id || _session != null) return;
+    _closing = null;
+    releaseError = null;
+    notifyListeners();
+  }
+
   Future<void> stopListening() async {
-    final id = _listening;
+    final id = _listening ?? (releasing ? _closing : null);
     if (id == null) return;
     _session = _listening = null;
     _closing = id;
@@ -155,7 +173,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> scanOnce({NfcScanResult? discovered}) async {
-    if (disposed || scanning) return;
+    if (disposed || scanning || releasing) return;
     if (discovered != null &&
         (!listening || discovered.sessionId != _listening)) {
       return;
@@ -409,14 +427,8 @@ class ScanController extends OwnedNotifier {
       if (!rejectedBeforeRegistration && !releaseRequested) {
         // Even a stale attempt closes only its own native handle.
         await _close(id);
-      } else if (rejectedBeforeRegistration &&
-          !disposed &&
-          _closing == id &&
-          _session == null) {
-        // A concurrent stop may have already received STALE_SESSION for it.
-        _closing = null;
-        releaseError = null;
-        notifyListeners();
+      } else if (rejectedBeforeRegistration) {
+        _clearUnregisteredClose(id);
       }
       recording.finish();
       _recordings.remove(id);
@@ -452,6 +464,17 @@ class ScanController extends OwnedNotifier {
     try {
       next = await native.probeSession(physicalId, radio);
     } on PlatformException catch (failure) {
+      if (_adapterError(failure.code) &&
+          failure.details == null &&
+          _probeSessions[id] == physicalId) {
+        // The preceding radio has already acknowledged its close and the
+        // replacement never registered. There is no remaining physical ID.
+        _probeSessions.remove(id);
+        recording?.closing();
+        recording?.closed();
+        if (_current(id)) _released = id;
+        _clearUnregisteredClose(id);
+      }
       checkCurrent();
       if (failure.code == 'NFC_SCAN_FAILED' ||
           failure.code == 'NFC_DISCOVERY_TIMEOUT') {
@@ -670,7 +693,11 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> _close(String id) {
-    if (_released == id) return Future.value();
+    // A cancelled exchange can outlive the next successful read. Retain its
+    // close acknowledgement until this particular attempt finishes unwinding.
+    if (_released == id || _recordings[id]?.releaseConfirmed == true) {
+      return Future.value();
+    }
     final pending = _pendingCloses[id];
     if (pending != null) return pending;
     final done = Completer<void>();
@@ -712,7 +739,7 @@ class ScanController extends OwnedNotifier {
   }
 
   Future<void> stop() async {
-    if (listening) return stopListening();
+    if (listening || releasing) return stopListening();
     final id = _session ?? (releaseError == null ? null : _closing);
     if (id != null) {
       _recordings[id]?.cancelled = true;
@@ -759,6 +786,7 @@ class _ScanRecording {
   bool cancelled = false;
   bool failed = false;
   bool closeFailed = false;
+  bool releaseConfirmed = false;
   bool _closing = false;
   bool _closed = false;
   String? stage;
@@ -830,6 +858,7 @@ class _ScanRecording {
   }
 
   void closed({Object? error}) {
+    if (error == null) releaseConfirmed = true;
     if (_closed) return;
     _closed = true;
     closeFailed = error != null;

@@ -82,6 +82,8 @@ extension _ForegroundReading on _GalleryLiveRead {
 
   Future<void> _waitForCard() async {
     _waiting = true;
+    final guide = _guideRevision;
+    var promoted = false;
     try {
       final tag = await app.waitForTag();
       if (tag == null) return;
@@ -89,16 +91,24 @@ extension _ForegroundReading on _GalleryLiveRead {
         await app.stopListening();
         return;
       }
+      // The read attempt and native close now own this session. A cancelled
+      // exchange may complete after a fresh wait has already started.
+      promoted = true;
+      _waiting = false;
       await _readCard(discovered: tag);
     } catch (_) {
-      if (_disposed) return;
+      // A failed wait can be reported only after its native close returns.
+      // The user may already be elsewhere or have requested a new wait.
+      if (_disposed || (!promoted && (guide != _guideRevision || !_eligible))) {
+        return;
+      }
       _readError(Object(), '读取中断，请重新贴卡');
       _retry = Timer(const Duration(seconds: 1), () {
         _retry = null;
         _scheduleListening();
       });
     } finally {
-      _waiting = false;
+      if (!promoted) _waiting = false;
       _scheduleListening();
     }
   }
@@ -381,9 +391,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       _readError(capture, '卡片保存失败，请重试。');
       return;
     }
-    final saved =
-        existing ??
-        await app.cardRepository.cardByFingerprint(capture.fingerprint);
+    final saved = app.archive.matchedCard;
     final context = _host;
     if (_disposed || context == null || !context.mounted || saved == null) {
       return;

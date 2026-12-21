@@ -226,9 +226,16 @@ class CommonUnitTu {
   }
 
   Future<TUnionCardInfo?> _readCardInfo() async {
-    List<int>? public, holder, management;
+    final prefix = <int>[];
+    List<int>? holder, management;
     try {
-      public = await _readTransparentFile(_publicFileSfi, _publicFileSize);
+      await _readTransparentBytes(_publicFileSfi, _publicFileSize, prefix);
+      holder = await _readTransparentFile(_holderFileSfi, _holderFileSize);
+      management = await _readManagementFile();
+    } finally {
+      // A failed first read may still have a usable SELECT response. A failed
+      // continuation may already have delivered the complete serial number.
+      var public = _fileContents(prefix, _publicFileSize);
       final selected = _publicInfoFromFci();
       if (public == null ||
           (selected != null &&
@@ -236,11 +243,6 @@ class CommonUnitTu {
               _matchesFromStart(selected, public))) {
         public = selected;
       }
-      holder = await _readTransparentFile(_holderFileSfi, _holderFileSize);
-      management = await _readManagementFile();
-    } finally {
-      // Keep completed identity files even when the next exchange fails.
-      // Decoding this prefix never performs another NFC exchange.
       _lastCardInfo = public == null && holder == null && management == null
           ? null
           : decodeCardInfo(public, holder, management);
@@ -344,7 +346,12 @@ class CommonUnitTu {
     if (out.isEmpty) {
       final blob = await _readWholeRecordFile(_processVarFileSfi);
       if (blob != null) {
-        out.addAll(_splitVarProcessBlob(blob.raw) ?? [blob]);
+        // A truncated next record does not invalidate a complete prefix.
+        // Keep the original response as evidence, without inventing a slot
+        // or decoding the suffix as an independent application record.
+        out.addAll(_splitVarProcessBlob(blob.raw) ?? const []);
+        final covered = out.fold<int>(0, (n, record) => n + record.raw.length);
+        if (covered < blob.raw.length) out.add(blob);
       }
     }
   }
@@ -355,15 +362,20 @@ class CommonUnitTu {
   ) => TUnionProcessRecord(
     sfi: _processVarFileSfi,
     recordNumber: number,
-    recordName: number <= _varRecordNames.length
+    recordNumberIsReliable: number >= 1 && number <= _maxVarProcessRecords,
+    recordName: number >= 1 && number <= _varRecordNames.length
         ? _varRecordNames[number - 1]
-        : '记录 $number',
+        : '未识别记录号 $number',
     raw: data,
     railTransit: _processParser.parseRailTransit(number, data),
     busTransit: _processParser.parseBusTransit(number, data),
   );
 
-  static List<TUnionProcessRecord>? _splitVarProcessBlob(List<int> blob) {
+  static List<TUnionProcessRecord>? _splitVarProcessBlob(
+    List<int> blob, {
+    int depth = 0,
+    int firstSlot = 1,
+  }) {
     if (blob.isNotEmpty && blob[0] == 0x27) {
       return _splitRecordHeaderBlob(blob);
     }
@@ -374,9 +386,47 @@ class CommonUnitTu {
       if (info == null) break;
       final (headerLen, contentLen) = info;
       if (contentLen < 0x10) break;
-      final end = pos + headerLen + contentLen;
-      if (end > blob.length) break;
-      out.add(_buildVarProcessRecord(out.length + 1, blob.sublist(pos, end)));
+      final start = pos + headerLen;
+      if (start >= blob.length) break;
+      final end = start + contentLen;
+      final slot = firstSlot + out.length;
+      final numbered = blob[start] == 0x27;
+      final nested = blob[start] == 0x70 && depth < 2;
+      if (end > blob.length) {
+        // The transport can cut a combined response at 256 bytes. Only
+        // independently framed children prove where a complete record ends.
+        if (numbered || nested) {
+          final prefix = _splitVarProcessBlob(
+            blob.sublist(start),
+            depth: depth + 1,
+            firstSlot: slot,
+          );
+          if (prefix != null) out.addAll(prefix);
+        }
+        break;
+      }
+      // A template can contain one numbered application, multiple complete
+      // applications, or another template. Match the parser's three layers.
+      final inner = (numbered && blob[start + 2] + 3 < contentLen) || nested
+          ? _splitVarProcessBlob(
+              blob.sublist(start, end),
+              depth: depth + 1,
+              firstSlot: slot,
+            )
+          : null;
+      if (inner == null ||
+          (inner.length == 1 && inner.single.raw.length == contentLen)) {
+        // A single application keeps its physical wrapper in raw evidence.
+        out.add(
+          _buildVarProcessRecord(
+            inner?.single.recordNumber ?? (numbered ? blob[start + 1] : slot),
+            blob.sublist(pos, end),
+          ),
+        );
+      } else {
+        // The caller retains the original response alongside these slices.
+        out.addAll(inner);
+      }
       pos = end;
     }
     return out.isEmpty ? null : out;
@@ -390,15 +440,9 @@ class CommonUnitTu {
       if (contentLength < 0x10) break;
       final end = pos + 3 + contentLength;
       if (end > blob.length) break;
-      final number = blob[pos + 1];
-      out.add(
-        _buildVarProcessRecord(
-          number >= 1 && number <= _maxVarProcessRecords
-              ? number
-              : out.length + 1,
-          blob.sublist(pos, end),
-        ),
-      );
+      // An explicit, unknown record number cannot acquire another
+      // application's layout solely by its position in this response.
+      out.add(_buildVarProcessRecord(blob[pos + 1], blob.sublist(pos, end)));
       pos = end;
     }
     return out.isEmpty ? null : out;
@@ -429,7 +473,19 @@ class CommonUnitTu {
     final unconfirmed = <TUnionProcessRecord>[];
     if (blob != null) {
       final split = _splitCycleRecords(blob.raw);
-      if (split != null) {
+      if (split == null) {
+        // Retry the original physical slots as before. Preserve independently
+        // valid records after a bad first slot or before a truncated suffix.
+        unconfirmed.addAll(
+          _splitCycleRecords(blob.raw, keepPrefix: true) ?? const [],
+        );
+        if (unconfirmed.isNotEmpty) {
+          out.addAll(unconfirmed);
+          if (unconfirmed.length * _cycleRecordSize < blob.raw.length) {
+            out.add(blob);
+          }
+        }
+      } else {
         out.addAll(split);
         if (blob.raw.first != 0x70) {
           // A successful READ RECORD(S) may contain only a response-sized
@@ -516,9 +572,10 @@ class CommonUnitTu {
   }
 
   List<TUnionProcessRecord>? _splitCycleRecords(
-    List<int> blob, [
+    List<int> blob, {
     int depth = 0,
-  ]) {
+    bool keepPrefix = false,
+  }) {
     if (depth > 3 || blob.length < _cycleRecordSize) return null;
     // Some cards wrap each record, others wrap the complete cyclic file.
     // Respect TLV boundaries before applying the 48-byte record stride.
@@ -527,13 +584,33 @@ class CommonUnitTu {
       var pos = 0;
       while (pos < blob.length) {
         final info = _templateLengthInfo(blob, pos);
-        if (info == null) return null;
+        if (info == null) {
+          if (keepPrefix) break;
+          return null;
+        }
         final (header, length) = info;
-        final end = pos + header + length;
-        if (end > blob.length) return null;
-        final body = blob.sublist(pos + header, end);
-        final records = _splitCycleRecords(body, depth + 1);
-        if (records == null) return null;
+        final start = pos + header;
+        final end = start + length;
+        final truncated = end > blob.length;
+        if (truncated) {
+          if (!keepPrefix) return null;
+          // A clipped outer template can still contain complete templates
+          // or a declared whole number of fixed-size records. Never round
+          // down an incompatible length to make an apparent trip fit.
+          if (start >= blob.length ||
+              (blob[start] != 0x70 && length % _cycleRecordSize != 0)) {
+            break;
+          }
+        }
+        final records = _splitCycleRecords(
+          blob.sublist(start, truncated ? blob.length : end),
+          depth: depth + 1,
+          keepPrefix: truncated,
+        );
+        if (records == null) {
+          if (truncated) break;
+          return null;
+        }
         for (final record in records) {
           out.add(
             TUnionProcessRecord(
@@ -552,11 +629,15 @@ class CommonUnitTu {
         }
         pos = end;
       }
+      // Validate the complete file once. A single bad clock in an otherwise
+      // well-framed child must not invalidate its siblings or lose their raw data.
+      if (depth == 0 && out.isNotEmpty && out.every((r) => r.trip == null)) {
+        return null;
+      }
       return out;
     }
-    if (blob.length % _cycleRecordSize != 0) return null;
+    if (!keepPrefix && blob.length % _cycleRecordSize != 0) return null;
     final out = <TUnionProcessRecord>[];
-    var validated = false;
     for (
       var offset = 0;
       offset + _cycleRecordSize <= blob.length;
@@ -565,19 +646,22 @@ class CommonUnitTu {
       final data = blob.sublist(offset, offset + _cycleRecordSize);
       if (_isBlankRecord(data)) continue;
       final trip = _processParser.parseCycleTrip(data);
-      if (!validated) {
-        if (trip == null) return null;
-        validated = true;
+      if (depth == 0 && !keepPrefix && out.isEmpty && trip == null) {
+        return null;
       }
       out.add(
         TUnionProcessRecord(
           sfi: _processCycleFileSfi,
           recordNumber: offset ~/ _cycleRecordSize + 1,
+          recordNumberIsReliable: !keepPrefix,
           recordName: '循环记录 ${offset ~/ _cycleRecordSize + 1}',
           raw: data,
           trip: trip,
         ),
       );
+    }
+    if (depth == 0 && keepPrefix && out.every((r) => r.trip == null)) {
+      return null;
     }
     return out;
   }
@@ -620,7 +704,11 @@ class CommonUnitTu {
 
   Future<List<int>?> _readTransparentFile(int sfi, int length) async {
     final out = <int>[];
+    await _readTransparentBytes(sfi, length, out);
+    return _fileContents(out, length);
+  }
 
+  Future<void> _readTransparentBytes(int sfi, int length, List<int> out) async {
     try {
       final whole = await _exchange(
         TUnionApdu.readBinary(sfi, offset: 0, le: 0x00),
@@ -649,6 +737,9 @@ class CommonUnitTu {
             TUnionCodec.hexBytes(out)!;
       }
     }
+  }
+
+  static List<int>? _fileContents(List<int> out, int length) {
     if (out.isEmpty) return null;
     final data = out.length > length ? out.sublist(0, length) : out;
     if (data.every((b) => b == 0x00 || b == 0xFF)) return null;

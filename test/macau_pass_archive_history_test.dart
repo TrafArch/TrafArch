@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_record_count.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
@@ -198,6 +199,14 @@ void main() {
     ], lastCount: 1);
     expect(blank.localCardRecords, isEmpty);
     expect(ArchiveRecordCount.fromHistory(blank).savedRecordCount, 0);
+    expect(buildArchiveHistoryExport([blank]), contains('行程记录：（无）'));
+    final unread = _history([_section([])]);
+    expect(buildArchiveHistoryExport([unread]), contains('未能确认澳门通交易记录'));
+    final mixed = _history([
+      _section([_row(List.filled(23, 0), 1)]),
+      _section([]),
+    ]);
+    expect(buildArchiveHistoryExport([mixed]), contains('未能确认澳门通交易记录'));
     expect(
       ArchiveRecordCount.fromHistory(_history([_section([])])).savedRecordCount,
       isNull,

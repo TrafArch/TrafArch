@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -30,6 +31,46 @@ const _editNumber = '修改卡面编号';
 const _extension = 'suicaManualNumber';
 
 void main() {
+  for (final observed in [false, true, null]) {
+    testWidgets('Suica 详情区分履历未读到和确认没有交易 observed=$observed', (tester) async {
+      _size(tester);
+      final database = testDatabase();
+      final card = await _runIo(
+        tester,
+        'seed Suica history observation',
+        () => _seed(
+          CardRepository(database),
+          fingerprint: _fingerprint,
+          name: 'Suica',
+          capturedIdm: _idm,
+          historyObserved: observed,
+        ),
+      );
+      await _mount(tester, database);
+      await _navigateWallet(tester, [card]);
+      await tester.tap(_walletCard(card));
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('卡片信息').evaluate().isNotEmpty,
+        '打开卡片详情',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('暂无交易记录'),
+        observed == true ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('尚未读取到 Suica 历史记录'),
+        observed == false ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Suica 历史记录无法解析'),
+        observed == null ? findsOneWidget : findsNothing,
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('saved Suica keeps only its own printed number across sessions', (
     tester,
   ) async {
@@ -158,6 +199,53 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('手工卡面编号分组显示，主动复制保留连续编号，清除后撤下入口', (tester) async {
+    _size(tester);
+    final db = testDatabase();
+    final repository = CardRepository(db);
+    final card = await _runIo(tester, 'seed printed number', () async {
+      final card = await _seed(
+        repository,
+        fingerprint: _fingerprint,
+        name: 'Suica',
+        capturedIdm: _idm,
+      );
+      await repository.setSuicaManualNumber(card.id, ' je000 1234 5678 9012 ');
+      return card;
+    });
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copies = <String>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copies.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await _mount(tester, db);
+    await _navigateWallet(tester, [card]);
+    await _openInformation(tester, card);
+    expect(find.text('JE000 1234 5678 9012'), findsOneWidget);
+    expect(copies, isEmpty);
+    final button = find.byTooltip('复制卡面编号');
+    expect(button, findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(copies, ['JE000123456789012']);
+    expect(find.textContaining('卡面编号已复制'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    await _openEditor(tester, _editNumber);
+    await tester.enterText(find.byType(TextFormField), '');
+    await _saveNumber(tester, '未填写');
+    expect(button, findsNothing);
+    expect(copies, ['JE000123456789012']);
+    await _unmount(tester);
+  });
+
   testWidgets('only Suica archives with a confirmed identity offer editing', (
     tester,
   ) async {
@@ -194,6 +282,7 @@ void main() {
       await _openInformation(tester, card);
       expect(find.text(_fillNumber), findsNothing);
       expect(find.text(_editNumber), findsNothing);
+      expect(find.byTooltip('复制卡面编号'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
       expect(
         find.text(_manualField),
@@ -215,6 +304,7 @@ Future<SavedCard> _seed(
   required String name,
   String cardType = CardTypes.suica,
   String? capturedIdm,
+  bool? historyObserved,
 }) async {
   await repository.saveIdentity(
     fingerprint: fingerprint,
@@ -223,7 +313,15 @@ Future<SavedCard> _seed(
     currencyCode: cardType == CardTypes.suica ? 'JPY' : 'CNY',
     sessionDataJson: CardSessionSnapshot(
       extensions: {
-        if (capturedIdm != null) 'suica': {'version': 1, 'idm': capturedIdm},
+        if (capturedIdm != null)
+          'suica': {
+            'version': 1,
+            'idm': capturedIdm,
+            if (historyObserved != null) ...{
+              'historyObserved': historyObserved,
+              'records': const [],
+            },
+          },
       },
     ).encode(),
     readAt: _readAt.subtract(const Duration(days: 1)),
@@ -246,12 +344,9 @@ Future<AppDependencies> _mount(
 ) async {
   final nfc = _SuicaReader();
   final app = AppDependencies(
-    readAnytimeAvailable: true,
     database: database,
     bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore({
-      SettingsKeys.readAnytimeEnabled: 'true',
-    }),
+    settingsStore: MemorySettingsStore(),
     logger: AppLogger(store: MemoryLogStore()),
     channel: nfc,
     felicaChannel: nfc,
@@ -265,7 +360,6 @@ Future<AppDependencies> _mount(
     await app.init();
     return app;
   });
-  expect(app.readAnytimeEnabled, isTrue);
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
   await pumpUntilGalleryReady(
     tester,

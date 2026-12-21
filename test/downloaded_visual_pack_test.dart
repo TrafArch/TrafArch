@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,6 +14,9 @@ import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/platform/attestation/reference_gateway_client.dart';
 import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
 import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
+
+import 'support/online_reference_fixture.dart';
+import 'support/rail_visual_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -35,8 +39,8 @@ void main() {
       );
 
   test('signed startup, mixed versions and visual-only rollback preserve independent caches', () async {
-    final oldVisual = _pack(work);
-    final sqlite = _pack(work, secondLine: true);
+    final oldVisual = visualFixture(work);
+    final sqlite = visualFixture(work, secondLine: true);
     final key = await Ed25519().newKeyPair();
     final spki = Uint8List.fromList([
       ..._spkiPrefix,
@@ -54,11 +58,12 @@ void main() {
     addTearDown(references.dispose);
     final tuBefore = await references.activeVisualReference('TU');
     final cuBefore = await references.activeVisualReference('CU');
-    final tu = await File('assets/data/TrafArch_Database_TU.sqlite')
-        .readAsBytes();
-    final cu = await File('assets/data/TrafArch_Database_CU.sqlite')
-        .readAsBytes();
-    final bus = await File('assets/data/TrafArch_Bus_TU.sqlite').readAsBytes();
+    expect(tuBefore, (revision: 0, sha256: null));
+    expect(cuBefore, (revision: 0, sha256: null));
+    final source = StationFixtureBundle();
+    final tu = source.tu;
+    final cu = source.cu;
+    final bus = busFixture();
     final busStore = DownloadedBusTuStore(
       () async => Directory.fromUri(work.uri.resolve('bus-cache/')),
     );
@@ -77,14 +82,6 @@ void main() {
       ReferenceUpdateStream.tu: (revision: 1, bytes: tu),
       ReferenceUpdateStream.cu: (revision: 1, bytes: cu),
     };
-    for (final (protocol, bytes) in [('TU', tu), ('CU', cu)]) {
-      await references.activateVisualReference(
-        protocol,
-        revision: 1,
-        sha256: _hash(bytes),
-        sqliteBytes: bytes,
-      );
-    }
     final badDownload = <ReferenceUpdateStream>{};
     var visualRevision = 12;
     var visualBytes = sqlite;
@@ -134,7 +131,11 @@ void main() {
               },
             ),
             trustedSpkiBase64: [base64Encode(spki)],
-            readCachedRevision: isBus ? busStore.cachedRevision : null,
+            readCachedRevision: isBus
+                ? busStore.cachedRevision
+                : station == null
+                ? activeStore.cachedRevision
+                : null,
             readActiveRevision: isBus
                 ? busStore.identity
                 : station == null
@@ -169,11 +170,16 @@ void main() {
     await first.checkAtStartup();
     first.dispose();
     expect(calls, order);
-    expect(blobs, [ReferenceUpdateStream.visuals, ReferenceUpdateStream.busTu]);
+    expect(blobs, order);
     expect(await busStore.identity(), (revision: 1, sha256: _hash(bus)));
     final busReader = (await busStore.open())!;
     try {
-      expect(busReader.select('SELECT * FROM regions'), hasLength(17));
+      expect(
+        busReader.select('SELECT route_name FROM TU_2900 WHERE field_id = ?', [
+          'M0.I.a',
+        ]).single['route_name'],
+        '示例支线',
+      );
       expect(
         () => busReader.execute('DELETE FROM regions'),
         throwsA(isA<SqliteException>()),
@@ -201,15 +207,28 @@ void main() {
     await second.checkAtStartup();
     second.dispose();
     expect(calls, [...order, ...order]);
-    expect(blobs, [ReferenceUpdateStream.visuals, ReferenceUpdateStream.busTu]);
-    expect(stationInstalls, isEmpty);
+    expect(blobs, order);
+    expect(stationInstalls, [
+      ReferenceUpdateStream.tu,
+      ReferenceUpdateStream.cu,
+    ]);
+    stationInstalls.clear();
+
+    // The second launch has a hot snapshot. Removing only the visual file
+    // must trigger a signed, same-revision repair without fetching other data.
+    final payload = File.fromUri(cache.uri.resolve('${_hash(sqlite)}.sqlite'));
+    await payload.delete();
+    blobs.clear();
+    final repair = startup();
+    expect((await repair.check())[2].message, '视觉库：已更新');
+    repair.dispose();
+    expect(blobs, [ReferenceUpdateStream.visuals]);
+    expect(_hash(await payload.readAsBytes()), _hash(sqlite));
 
     // Old station data can be used with the new visual data. A later round
     // advances TU even though the CU and visual downloads fail validation.
-    expect(tuBefore.sha256, _hash(tu));
-    expect(cuBefore.sha256, _hash(cu));
-    expect(references.knowledge!.packageHashes['TU'], tuBefore.sha256);
-    expect(references.knowledge!.packageHashes['CU'], cuBefore.sha256);
+    expect(references.knowledge!.packageHashes['TU'], _hash(tu));
+    expect(references.knowledge!.packageHashes['CU'], _hash(cu));
     stations[ReferenceUpdateStream.tu] = (revision: 2, bytes: newTu);
     stations[ReferenceUpdateStream.cu] = (revision: 2, bytes: cu);
     visualRevision = 13;
@@ -282,11 +301,96 @@ void main() {
     ));
   });
 
+  test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final bytes = visualFixture(work);
+    final digest = _hash(bytes);
+    Future<void> activate() => installDownloadedVisualPack(
+      revision: 12,
+      sha256: digest,
+      sqliteBytes: bytes,
+    );
+    await activate();
+    final original = (await loadDownloadedVisualPack())!;
+    expect((await cachedDownloadedVisualRevision()).available, isTrue);
+    final file = File.fromUri(
+      work.uri.resolve('visual-packs-v1/$digest.sqlite'),
+    );
+    await file.writeAsBytes(Uint8List(bytes.length));
+    expect(await cachedDownloadedVisualRevision(), (
+      revision: 12,
+      sha256: digest,
+      available: false,
+    ));
+    expect(await loadDownloadedVisualPack(), same(original));
+    final data = ReferenceDataController(rootBundle);
+    addTearDown(data.dispose);
+    final update = ReferenceUpdateCoordinator.production(data);
+    addTearDown(update.dispose);
+    final usable = await update.readCache!(ReferenceUpdateStream.visuals);
+    expect(usable.available, isTrue);
+    await file.delete();
+    expect((await cachedDownloadedVisualRevision()).available, isFalse);
+    expect((await loadDownloadedVisualPack())!.systemSvg('下载城市'), isNotNull);
+    await activate();
+    expect((await cachedDownloadedVisualRevision()).available, isTrue);
+    expect(_hash(await file.readAsBytes()), digest);
+  });
+
+  test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    var requests = 0;
+    final interrupted = DownloadedVisualPackStore(() async {
+      if (++requests == 1) throw const FileSystemException('temporarily busy');
+      return cache;
+    });
+    final revisions = <int>[];
+    interrupted.changes.addListener(
+      () => revisions.add(interrupted.changes.value),
+    );
+    expect(await interrupted.load(), isNull);
+    expect(revisions, isEmpty);
+    final retry = interrupted.load();
+    expect(interrupted.load(), same(retry));
+    expect((await retry)?.systemSvg('下载城市'), isNotNull);
+    expect(revisions, [12]);
+    expect(await interrupted.load(), same(await retry));
+    expect(requests, 2);
+  });
+
+  test('迟到的视觉目录错误不撤下已成功启用的新版', () async {
+    final bytes = visualFixture(work);
+    final first = Completer<Directory>();
+    var requests = 0;
+    final interrupted = DownloadedVisualPackStore(() {
+      if (++requests == 1) return first.future;
+      return Future.value(cache);
+    });
+    final old = interrupted.load();
+    await interrupted.install(
+      revision: 15,
+      sha256: _hash(bytes),
+      sqliteBytes: bytes,
+    );
+    final active = interrupted.load();
+    first.completeError(const FileSystemException('late error'));
+    expect(await old, isNull);
+    expect(interrupted.load(), same(active));
+    expect((await active)?.revision, 15);
+    expect(interrupted.changes.value, 15);
+    expect(requests, 2);
+  });
+
   test(
     'reopens persisted revision with only downloaded icons and colors',
     () async {
       expect(await store.load(), isNull);
-      final bytes = _pack(work);
+      final bytes = visualFixture(work);
       await install(12, bytes);
       expect(store.changes.value, 12);
       final restarted = DownloadedVisualPackStore(() async => cache);
@@ -316,20 +420,23 @@ void main() {
   test(
     'invalid SQLite, schema, references and digest leave active state alone',
     () async {
-      final base = _pack(work);
+      final base = visualFixture(work);
       await install(5, base);
       final corrupt = Uint8List.fromList([1, 2, 3]);
       await expectLater(install(6, corrupt), throwsA(anything));
       await expectLater(
-        install(7, _pack(work, invalidSql: 'PRAGMA user_version=2')),
+        install(7, visualFixture(work, invalidSql: 'PRAGMA user_version=2')),
         throwsFormatException,
       );
       await expectLater(
-        install(8, _pack(work, invalidSql: 'DELETE FROM visual_pack_file')),
+        install(
+          8,
+          visualFixture(work, invalidSql: 'DELETE FROM visual_pack_file'),
+        ),
         throwsFormatException,
       );
       await expectLater(
-        install(9, _pack(work, invalidSql: 'DELETE FROM svg_blob')),
+        install(9, visualFixture(work, invalidSql: 'DELETE FROM svg_blob')),
         throwsFormatException,
       );
       await expectLater(
@@ -345,8 +452,8 @@ void main() {
   test(
     'concurrent lower and conflicting revisions cannot replace newer content',
     () async {
-      final base = _pack(work);
-      final different = _pack(work, cityName: 'Other city');
+      final base = visualFixture(work);
+      final different = visualFixture(work, cityName: 'Other city');
       final newer = install(5, base);
       final older = install(4, base);
       await expectLater(older, throwsStateError);
@@ -361,7 +468,7 @@ void main() {
   test(
     'unreadable payload falls back without erasing persisted rollback floor',
     () async {
-      final base = _pack(work);
+      final base = visualFixture(work);
       await install(7, base);
       File.fromUri(cache.uri.resolve('${_hash(base)}.sqlite'))
           .writeAsStringSync('broken');
@@ -399,89 +506,4 @@ class _FixtureGateway extends ReferenceGatewayClient {
 
   @override
   Future<Uint8List> fetchBlob(String sha256) async => blob(sha256);
-}
-
-Uint8List _pack(
-  Directory work, {
-  String? invalidSql,
-  String cityName = '下载城市',
-  bool secondLine = false,
-}) {
-  final temp = work.createTempSync('fixture-');
-  final file = File.fromUri(temp.uri.resolve('fixture.sqlite'));
-  final db = sqlite3.open(file.path);
-  try {
-    db.execute('''
-      PRAGMA user_version=1;
-      CREATE TABLE svg_blob (sha256 TEXT PRIMARY KEY NOT NULL, content BLOB NOT NULL) WITHOUT ROWID;
-      CREATE TABLE svg_asset (source TEXT NOT NULL, path TEXT NOT NULL, category TEXT NOT NULL,
-        variant_hint TEXT, sha256 TEXT NOT NULL REFERENCES svg_blob(sha256), PRIMARY KEY(source,path)) WITHOUT ROWID;
-      CREATE TABLE system_icon (city_name TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL,
-        FOREIGN KEY(source,path) REFERENCES svg_asset(source,path)) WITHOUT ROWID;
-      CREATE TABLE visual_pack (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, metadata TEXT NOT NULL);
-      CREATE TABLE visual_pack_file (ordinal INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
-        encoding TEXT NOT NULL, sha256 TEXT NOT NULL REFERENCES svg_blob(sha256));
-      CREATE TABLE palette_city (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, details TEXT NOT NULL) WITHOUT ROWID;
-      CREATE TABLE palette_line (city_id TEXT NOT NULL REFERENCES palette_city(id), id TEXT NOT NULL,
-        label TEXT NOT NULL, main_color TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY (city_id,id)) WITHOUT ROWID;
-      CREATE TABLE palette_swatch (city_id TEXT NOT NULL, line_id TEXT NOT NULL, usage TEXT NOT NULL,
-        theme TEXT NOT NULL, icon_label TEXT NOT NULL, ordinal INTEGER NOT NULL, hex TEXT NOT NULL,
-        PRIMARY KEY(city_id,line_id,usage,theme,icon_label,ordinal),
-        FOREIGN KEY(city_id,line_id) REFERENCES palette_line(city_id,id)) WITHOUT ROWID;
-      INSERT INTO palette_city VALUES ('city-id', 'Example', '{}');
-      INSERT INTO palette_line VALUES ('city-id', 'line-id', '1号线', '#abcdef', '{}');
-      INSERT INTO palette_swatch VALUES ('city-id', 'line-id', 'badge', 'dark', '', 0, '#123456');
-    ''');
-    final svg = utf8.encode(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 2"><path d="M0 0H4V2H0Z"/></svg>',
-    );
-    final digest = _hash(svg);
-    db.execute('INSERT INTO svg_blob VALUES (?, ?)', [digest, svg]);
-    db.execute(
-      "INSERT INTO svg_asset VALUES ('app','metro/metro_logo_new.svg','system',NULL,?)",
-      [digest],
-    );
-    db.execute(
-      "INSERT INTO system_icon VALUES (?, 'app', 'metro/metro_logo_new.svg')",
-      [cityName],
-    );
-    db.execute(
-      "INSERT INTO visual_pack_file VALUES (0, '0100/download.svg', 'utf8', ?), (1, '0100/download_black.svg', 'utf8', ?)",
-      [digest, digest],
-    );
-    if (secondLine) {
-      db.execute(
-        "INSERT INTO visual_pack_file VALUES (2, '0100/second.svg', 'utf8', ?), (3, '0100/second_black.svg', 'utf8', ?)",
-        [digest, digest],
-      );
-    }
-    db.execute('INSERT INTO visual_pack VALUES (1, 1, ?)', [
-      jsonEncode({
-        'format': 1,
-        'cities': {
-          '0100': {
-            'name': cityName,
-            'icons': {
-              '1号线': ['download.svg', 2, 1],
-              if (secondLine) '2号线': ['second.svg', 2, 1],
-            },
-          },
-        },
-        'palette': {
-          'cities': {
-            '0100': {
-              'name': cityName,
-              'colors': {'2号线': '#010203'},
-            },
-          },
-          'cuToTu': {'9900': '0100'},
-          'rmgCities': {},
-        },
-      }),
-    ]);
-    if (invalidSql != null) db.execute(invalidSql);
-  } finally {
-    db.close();
-  }
-  return file.readAsBytesSync();
 }

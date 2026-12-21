@@ -119,6 +119,7 @@ void main() {
   for (final failure in [
     '00B0960000',
     '805C000204',
+    '805C000104',
     '00B201C417',
     '00B201F500',
   ]) {
@@ -129,7 +130,11 @@ void main() {
       );
       final result = (await LocalCardReader(link.call).read())!;
       final cu = result.applications.singleWhere((a) => a.appId == 'cu');
-      final stoppedInCu = failure == '805C000204' || failure == '00B201C417';
+      final stoppedInCu = const {
+        '805C000204',
+        '805C000104',
+        '00B201C417',
+      }.contains(failure);
       final tu = result.applications.singleWhere((a) => a.appId == 'tu');
       expect(tu.probed, !stoppedInCu);
       expect(result.parsedCard.parserId,
@@ -141,6 +146,11 @@ void main() {
       expect(result.readResult.readError, isA<ApduTransportException>());
       expect(cu.confirmed, isTrue);
       expect(cu.balanceFen, failure == '805C000204' ? null : 500);
+      if (stoppedInCu) {
+        expect(cu.state, ApplicationProbeState.partial);
+        expect(result.parsedCard.info.balanceFen, cu.balanceFen);
+        expect(result.readResult.info.observedBalance, cu.balanceFen);
+      }
       expect(
         result.applications.singleWhere((a) => a.appId == 'macau').state,
         ApplicationProbeState.selectRejected,

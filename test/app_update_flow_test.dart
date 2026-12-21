@@ -50,17 +50,33 @@ void main() {
   late Uint8List body;
   late Completer<void> verified;
   late Completer<void> fetch;
+  Completer<bool>? permissionResponse;
   Completer<void>? writing;
   Completer<String>? installer;
   String? installerError;
+  String? confirmationError;
+  String? stateAfterSubmitError;
+  bool statusUnavailable = false;
+  bool cancelFails = false;
   String? verificationError;
+  String? cacheError;
+  bool discardFails = false;
+  bool verifiedUniversal = false;
   late String outcome;
   bool settingsUnavailable = false;
   setUp(() {
+    permissionResponse = null;
     writing = null;
     installer = null;
     installerError = null;
+    confirmationError = null;
+    stateAfterSubmitError = null;
+    statusUnavailable = false;
+    cancelFails = false;
     verificationError = null;
+    cacheError = null;
+    discardFails = false;
+    verifiedUniversal = false;
     outcome = 'cancelled';
     settingsUnavailable = false;
     installed = 2337;
@@ -91,6 +107,14 @@ void main() {
             'abis': abis,
           };
         case 'cached':
+          if (verifiedUniversal &&
+              (call.arguments as Map)['abi'] == 'universal') {
+            return true;
+          }
+          if (cacheError case final code?) {
+            cached = false;
+            throw PlatformException(code: code);
+          }
           return cached;
         case 'prepare':
           return 'private/path.apk';
@@ -98,6 +122,7 @@ void main() {
           await verified.future;
           return true;
         case 'discard':
+          if (discardFails) throw PlatformException(code: 'storage');
           cached = false;
           return null;
         case 'cancelDownload':
@@ -123,6 +148,7 @@ void main() {
           expect(call.arguments, 'verified-2338');
           return null;
         case 'canInstall':
+          if (permissionResponse case final response?) return response.future;
           return allowed;
         case 'openSettings':
           if (settingsUnavailable) throw PlatformException(code: 'settings');
@@ -132,23 +158,38 @@ void main() {
           return 40;
         case 'cancelInstall':
           expect(call.arguments, 40);
+          if (cancelFails) {
+            state = 'incomplete';
+            throw PlatformException(code: 'busy');
+          }
           return null;
         case 'submit':
           expect(call.arguments, 40);
+          if (stateAfterSubmitError case final recorded?) {
+            state = recorded;
+            throw PlatformException(code: 'failed');
+          }
           state = 'confirm';
           return 40;
         case 'confirm':
+          if (confirmationError case final code?) {
+            throw PlatformException(code: code);
+          }
           state = 'waiting';
           return null;
         case 'abandon':
+          expect(call.arguments, 40);
           state = 'idle';
           return null;
         case 'status':
+          if (statusUnavailable) throw PlatformException(code: 'busy');
+          final recorded = state;
+          if (recorded == 'incomplete') state = 'idle';
           return {
-            'state': state,
+            'state': recorded,
             'build': 2338,
             'sessionId': 40,
-            'canAbandon': state == 'lost',
+            'canAbandon': state == 'lost' || state == 'confirm',
           };
         default:
           fail('unexpected ${call.method}');
@@ -340,6 +381,52 @@ void main() {
     expect(requests, 1);
   });
 
+  for (final cancel in [true, false]) {
+    testWidgets('检查新发布期间仍能查看和取消下载，关闭后迟到的检查不重开弹窗 cancel=$cancel', (
+      tester,
+    ) async {
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下载更新'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      fetch = Completer<void>();
+      await tester.tap(find.text('检查更新'));
+      await tester.pump();
+      expect(requests, 2);
+      expect(controller.checking, isTrue);
+      final progress = find.widgetWithText(TextButton, '查看进度');
+      expect(tester.widget<TextButton>(progress).onPressed, isNotNull);
+      await tester.tap(progress);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final stop = find.widgetWithText(TextButton, '取消下载');
+      expect(tester.widget<TextButton>(stop).onPressed, isNotNull);
+      if (cancel) {
+        await tester.tap(stop);
+        await tester.pump();
+        expect(transfer.done.isCompleted, isTrue);
+        expect(controller.stage, UpdateStage.available);
+        expect(calls, contains('cancelDownload'));
+      }
+      await tester.tap(find.text(cancel ? '暂不更新' : '收起'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(UpdateDialog), findsNothing);
+      fetch.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(transfer.done.isCompleted, cancel);
+      expect(controller.checking, isFalse);
+      if (!cancel) {
+        controller.cancelDownload();
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
   testWidgets('下载校验后优先交给外部安装器，取消后保留安装包且不申请权限', (tester) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
@@ -512,6 +599,98 @@ void main() {
     });
   }
 
+  test('提交回执和状态查询同时失败时，只允许重新核对，不重发安装请求', () async {
+    cached = true;
+    allowed = true;
+    installerError = 'installer_unavailable';
+    stateAfterSubmitError = 'confirm';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    statusUnavailable = true;
+    await controller.installFallback();
+    expect(controller.taskLabel, '待核对安装状态');
+    expect(controller.message, contains('暂时无法查询'));
+    await controller.installFallback();
+    await controller.install();
+    await controller.discard();
+    expect(calls.where((call) => call == 'submit'), hasLength(1));
+    expect(calls, isNot(contains('discard')));
+    statusUnavailable = false;
+    await controller.refreshInstall();
+    expect(controller.stage, UpdateStage.confirm);
+    expect(controller.submissionUncertain, isFalse);
+    expect(calls, isNot(contains('confirm')));
+  });
+
+  for (final (recorded, expected) in [
+    ('confirm', UpdateStage.confirm),
+    ('waiting', UpdateStage.waiting),
+    ('lost', UpdateStage.lost),
+    ('idle', UpdateStage.fallback),
+  ]) {
+    test('备用安装提交回执丢失后核对系统状态 $recorded，不自动确认', () async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      stateAfterSubmitError = recorded;
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      calls.clear();
+      await controller.installFallback();
+      expect(calls, containsAllInOrder(['submit', 'cancelInstall', 'status']));
+      expect(controller.stage, expected);
+      expect(calls, isNot(contains('confirm')));
+      expect(calls, isNot(contains('discard')));
+      if (recorded == 'idle') {
+        expect(controller.message, isNotEmpty);
+        stateAfterSubmitError = null;
+        await controller.installFallback();
+        expect(calls.where((call) => call == 'submit'), hasLength(2));
+      } else {
+        await controller.installFallback();
+        await controller.refreshInstall();
+        expect(calls.where((call) => call == 'submit'), hasLength(1));
+        expect(calls, isNot(contains('confirm')));
+      }
+    });
+  }
+
+  for (final dismiss in [true, false]) {
+    test('备用安装复制期间中断后撤销失败，立即核对并释放未提交会话 dismiss=$dismiss', () async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      calls.clear();
+      cancelFails = true;
+      writing = Completer<void>();
+      final pending = controller.installFallback();
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, contains('stageInstall'));
+      if (dismiss) {
+        controller.setDialogVisible(false);
+      } else {
+        controller.setForeground(false);
+      }
+      writing!.complete();
+      await pending;
+      expect(
+        calls,
+        containsAllInOrder(['stageInstall', 'cancelInstall', 'status']),
+      );
+      expect(state, 'idle');
+      expect(controller.stage, UpdateStage.ready);
+      expect(controller.message, isNull);
+      expect(controller.working, isFalse);
+      expect(calls, isNot(contains('submit')));
+      expect(calls, isNot(contains('discard')));
+    });
+  }
+
   for (final event in ['收起后再次打开', '切后台后再次恢复', '新增未保存记录']) {
     test('备用会话写入期间$event，撤销未提交会话并保留缓存', () async {
       cached = true;
@@ -542,6 +721,68 @@ void main() {
       expect(calls, contains('cancelInstall'));
       expect(calls, isNot(contains('submit')));
       expect(calls, isNot(contains('discard')));
+    });
+  }
+
+  for (final duringVerification in [false, true]) {
+    test('已查到新版本，旧包${duringVerification ? '校验' : '下载'}失败后重试使用新目标', () async {
+      await controller.check();
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      if (duringVerification) {
+        transfer.done.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.stage, UpdateStage.verifying);
+      }
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      expect(transfer.selected.build, 2338);
+      if (duringVerification) {
+        verified.completeError(PlatformException(code: 'hash'));
+      } else {
+        transfer.done.completeError(const UpdateFailure('下载中断'));
+      }
+      await pending;
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.message, isNotEmpty);
+      expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+      expect(calls, isNot(contains('discard')));
+      expect(controller.target!.build, 2339);
+      expect(controller.manifest!.build, 2339);
+      expect(controller.message, contains('2339'));
+      expect(controller.received, 0);
+      expect(calls.where((call) => call == 'prepare'), hasLength(1));
+
+      transfer = _Transfer();
+      final retry = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(transfer.selected.build, 2339);
+      controller.cancelDownload();
+      await retry;
+    });
+  }
+
+  for (final atHandoff in [true, false]) {
+    test('旧包在${atHandoff ? '交接前' : '系统安装时'}失效后，重试切换到已查到的新版本', () async {
+      cached = true;
+      await controller.check();
+      body = newerRelease();
+      expect(await controller.check(), UpdateCheck.task);
+      expect(controller.target!.build, 2338);
+      if (atHandoff) {
+        verificationError = 'hash';
+        controller.setDialogVisible(true);
+        await controller.install();
+      } else {
+        state = 'invalid';
+        await controller.refreshInstall();
+      }
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.target!.build, 2339);
+      expect(controller.message, contains('2339'));
+      expect(controller.received, 0);
+      expect(calls.where((call) => call == 'discard'), hasLength(1));
+      expect(calls, isNot(contains('prepare')));
     });
   }
 
@@ -680,6 +921,54 @@ void main() {
     expect(calls, isNot(contains('submit')));
   });
 
+  for (final code in ['storage', 'invalid']) {
+    test('同版安装包复核出错后不再报告已就绪，可重新下载 $code', () async {
+      cached = true;
+      await controller.check();
+      expect(controller.stage, UpdateStage.ready);
+      final build = controller.target!.build;
+      cacheError = code;
+      expect(await controller.check(), UpdateCheck.task);
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.received, 0);
+      expect(controller.target?.build, build);
+      expect(controller.resumedPermission, isFalse);
+      controller.setDialogVisible(true);
+      await controller.install();
+      expect(calls, isNot(contains('prepareInstaller')));
+      final pending = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stage, UpdateStage.downloading);
+      controller.cancelDownload();
+      await pending;
+    });
+  }
+
+  test('复核失败后仍可使用本次独立校验通过的通用包', () async {
+    cached = true;
+    await controller.check();
+    expect(controller.target!.abi, 'arm64-v8a');
+    cacheError = 'invalid';
+    verifiedUniversal = true;
+    await controller.check();
+    expect(controller.stage, UpdateStage.ready);
+    expect(controller.target!.abi, 'universal');
+    expect(controller.received, controller.target!.bytes);
+    expect(calls, isNot(contains('prepare')));
+  });
+
+  test('仅清单请求失败时保留原来已核验的安装包', () async {
+    cached = true;
+    await controller.check();
+    final original = controller.target!;
+    body = Uint8List.fromList(utf8.encode('{}'));
+    await expectLater(controller.check(), throwsFormatException);
+    expect(controller.stage, UpdateStage.ready);
+    expect(controller.received, original.bytes);
+    expect(controller.target, original);
+    expect(cached, isTrue);
+  });
+
   test('有更新版本时保留已经下载的目标，删除旧包后展示新目标', () async {
     cached = true;
     await controller.check();
@@ -763,6 +1052,121 @@ void main() {
     expect(calls, isNot(contains('prepare')));
   });
 
+  testWidgets('备用安装授权被撤回后返回应用，撤下已允许提示并保留安装包', (tester) async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用备用安装'));
+    await tester.pumpAndSettle();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已允许此来源'), findsOneWidget);
+    controller.setForeground(false);
+    allowed = false;
+    controller.setForeground(true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已允许此来源'), findsNothing);
+    expect(find.text('去设置'), findsOneWidget);
+    expect(controller.resumedPermission, isFalse);
+    expect(cached, isTrue);
+    expect(calls, isNot(contains('openSettings')));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
+  test('继续备用安装时授权查询失败，撤下已授权提示并可重试', () async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    await controller.installFallback();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.resumedPermission, isTrue);
+    final query = permissionResponse = Completer<bool>();
+    final install = controller.installFallback();
+    await Future<void>.delayed(Duration.zero);
+    query.completeError(PlatformException(code: 'unavailable'));
+    await install;
+    expect(controller.stage, UpdateStage.fallback);
+    expect(controller.resumedPermission, isFalse);
+    expect(controller.message, contains('暂时无法核对'));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+    expect(cached, isTrue);
+    permissionResponse = null;
+    allowed = false;
+    await controller.installFallback();
+    expect(controller.stage, UpdateStage.permission);
+  });
+
+  test('备用安装重新核对来源授权失败，不宣称仍已授权或自动提交', () async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await controller.check();
+    controller.setDialogVisible(true);
+    await controller.install();
+    await controller.installFallback();
+    controller.setForeground(false);
+    allowed = true;
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.resumedPermission, isTrue);
+    controller.setForeground(false);
+    final failed = permissionResponse = Completer<bool>();
+    controller.setForeground(true);
+    await Future<void>.delayed(Duration.zero);
+    failed.completeError(PlatformException(code: 'unavailable'));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.stage, UpdateStage.fallback);
+    expect(controller.resumedPermission, isFalse);
+    expect(controller.message, contains('暂时无法核对'));
+    expect(cached, isTrue);
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
+  for (final lateError in [false, true]) {
+    test('再次回前台后，先前的安装授权回包不覆盖较新的状态 lateError=$lateError', () async {
+      cached = true;
+      installerError = 'installer_unavailable';
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      await controller.installFallback();
+      expect(controller.stage, UpdateStage.permission);
+      controller.setForeground(false);
+      final earlier = permissionResponse = Completer<bool>();
+      controller.setForeground(true);
+      await Future<void>.delayed(Duration.zero);
+      controller.setForeground(false);
+      permissionResponse = null;
+      allowed = false;
+      controller.setForeground(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.message, contains('尚未允许'));
+      if (lateError) {
+        earlier.completeError(PlatformException(code: 'permission'));
+      } else {
+        earlier.complete(true);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stage, UpdateStage.permission);
+      expect(controller.resumedPermission, isFalse);
+      expect(controller.message, contains('尚未允许'));
+      expect(calls, isNot(contains('stageInstall')));
+      expect(calls, isNot(contains('submit')));
+    });
+  }
+
   testWidgets('拒绝备用安装授权后不自动再次弹设置', (tester) async {
     cached = true;
     installerError = 'installer_unavailable';
@@ -780,6 +1184,35 @@ void main() {
     expect(calls, isNot(contains('submit')));
     expect(calls, isNot(contains('prepare')));
   });
+
+  for (final failure in ['permission', 'session']) {
+    testWidgets('备用安装确认页无法打开时可取消原会话，不会重复提交 $failure', (tester) async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      confirmationError = failure;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('安装'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('使用备用安装'));
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.confirm);
+      expect(calls.where((m) => m == 'confirm'), hasLength(1));
+      expect(calls, isNot(contains('abandon')));
+      expect(inDialog(find.text('继续安装')), findsOneWidget);
+      final cancel = inDialog(find.text('取消本次安装'));
+      expect(cancel, findsOneWidget);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.idle);
+      expect(controller.hasSession, isFalse);
+      expect(calls.where((m) => m == 'abandon'), hasLength(1));
+      expect(calls.where((m) => m == 'submit'), hasLength(1));
+      expect(calls, isNot(contains('openSettings')));
+      expect(calls, isNot(contains('discard')));
+    });
+  }
 
   test('上次系统确认操作丢失时不重提会话，可以显式取消旧任务', () async {
     state = 'lost';
@@ -814,6 +1247,87 @@ void main() {
     await pending;
     expect(calls, contains('discard'));
     expect(controller.stage, UpdateStage.available);
+    expect(calls, isNot(contains('submit')));
+  });
+
+  testWidgets('手动删除就绪安装包失败后保留删除选择并支持重试', (tester) async {
+    cached = true;
+    discardFails = true;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(inDialog(find.text('删除安装包')));
+    await tester.pumpAndSettle();
+    expect(cached, isTrue);
+    expect(inDialog(find.text('安装包待删除')), findsOneWidget);
+    expect(inDialog(find.textContaining('未能删除安装包')), findsOneWidget);
+    expect(inDialog(find.textContaining('下载已取消')), findsNothing);
+    expect(inDialog(find.text('安装')), findsNothing);
+    await controller.install();
+    expect(calls, isNot(contains('prepareInstaller')));
+    await tester.tap(inDialog(find.text('关闭')));
+    await tester.pumpAndSettle();
+    body = newerRelease();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(controller.target!.build, 2338);
+    final retry = inDialog(find.text('重试删除'));
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(inDialog(find.textContaining('下载已取消')), findsNothing);
+    expect(inDialog(find.textContaining('未能删除安装包')), findsOneWidget);
+    discardFails = false;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(cached, isFalse);
+    expect(controller.stage, UpdateStage.available);
+    expect(controller.target!.build, 2339);
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(calls.where((call) => call == 'discard'), hasLength(3));
+  });
+
+  testWidgets('取消校验后安装包删除失败，保留重试删除且不恢复安装', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    transfer.done.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(controller.stage, UpdateStage.verifying);
+    await tester.tap(find.text('取消下载'));
+    cached = true;
+    discardFails = true;
+    verified.complete();
+    await tester.pumpAndSettle();
+    expect(cached, isTrue);
+    expect(calls, contains('discard'));
+    expect(inDialog(find.textContaining('未能删除')), findsOneWidget);
+    expect(inDialog(find.text('下载更新')), findsNothing);
+    await tester.tap(inDialog(find.text('关闭')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('更新已就绪')), findsNothing);
+    expect(inDialog(find.text('安装')), findsNothing);
+    await controller.install();
+    expect(calls, isNot(contains('prepareInstaller')));
+    final retry = inDialog(find.text('重试删除'));
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(inDialog(find.textContaining('未能删除')), findsOneWidget);
+    body = newerRelease();
+    expect(await controller.check(), UpdateCheck.task);
+    await tester.pumpAndSettle();
+    expect(controller.target!.build, 2338);
+    discardFails = false;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(cached, isFalse);
+    expect(controller.received, 0);
+    expect(controller.stage, UpdateStage.available);
+    expect(controller.target!.build, 2339);
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(calls.where((call) => call == 'prepare'), hasLength(1));
     expect(calls, isNot(contains('submit')));
   });
 

@@ -20,6 +20,7 @@ List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
   String? Function(String?)? cityNameOf,
   bool Function(CuTransactionView)? isRemote,
   Map<CuTransactionView, String> sourceLabels = const {},
+  Set<CuTransactionView>? amountsInFen,
   String currencySymbol = '¥',
 }) {
   final links = completeQingdaoMetroLinks(transactions);
@@ -30,6 +31,7 @@ List<TripCardPresentation<CuTripSourceFilter>> describeCuTrips(
         cityName: cityNameOf?.call(transaction.regionCode),
         remote: isRemote?.call(transaction) ?? false,
         savedSource: sourceLabels[transaction],
+        amountInFen: amountsInFen?.contains(transaction) ?? true,
         currencySymbol: currencySymbol,
         showQingdaoMetroLink: links.contains(transaction.qingdaoMetro?.id),
       ),
@@ -43,6 +45,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
   String? cityName,
   bool remote = false,
   String? savedSource,
+  bool amountInFen = true,
   String currencySymbol = '¥',
   bool showQingdaoMetroLink = true,
 }) {
@@ -72,7 +75,9 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
   final city =
       cityName ??
       (transaction.regionCode == null ? null : '地区 ${transaction.regionCode}');
-  final amountText = transaction.amountText(symbol: currencySymbol);
+  final amountText = amountInFen
+      ? transaction.amountText(symbol: currencySymbol)
+      : null;
   final info = TripEntryInfo(
     sourceLabel: transaction.sourceLabel,
     title: isRecharge
@@ -135,7 +140,7 @@ TripCardPresentation<CuTripSourceFilter> describeCuTrip(
       _ => CuTripSourceFilter.other,
     },
     mode: mode,
-    dateText: record.transactionDate ?? '日期未知',
+    dateText: transaction.recordedDay ?? '日期未知',
     remote: metro == null && remote,
     journeyEvent: JourneyEvent(
       payload: info,

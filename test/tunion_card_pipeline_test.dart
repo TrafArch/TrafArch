@@ -1544,6 +1544,47 @@ void main() {
         expect(stream.whereType<RailRecordEntry>().single.isEntry, isTrue);
       });
     }
+    test('跨日同 POS 保留站点关联和独立的 1E 公交扣款', () {
+      final moment = DateTime(2026, 10, 2, 8);
+      final cycle = TUnionTripRecord(
+        typeCode: 6,
+        terminalId: '0000300089000340',
+        appTypeCode: 2,
+        lineStationCode: '00010002000300',
+        amountFen: 200,
+        balanceFen: 9000,
+        time: moment.subtract(const Duration(days: 1)),
+      );
+      final card = ParsedCard(
+        parserName: 't',
+        info: const TUnionCardInfo(),
+        transactions: [
+          _txn(
+            seq: 2,
+            time: moment,
+            amountFen: 300,
+            terminalId: '300089000340',
+          ),
+        ],
+        transitProcessRecords: [
+          TUnionProcessRecord(
+            sfi: 0x1E,
+            recordNumber: 1,
+            recordName: '循环记录 1',
+            raw: const [],
+            trip: cycle,
+          ),
+        ],
+        selectedAidHex: 'A000000632010105',
+      );
+      final trip = AnalysisEngine(kb).analyze(card).trips.single;
+      expect(trip.displayProcessKey, isNotNull);
+      expect(trip.matchedProcessTrip, isNull);
+      final stream = buildTripStream(trips: [trip], processTrips: [cycle]);
+      expect(stream.map((row) => row.time), [moment, cycle.time]);
+      expect(stream.last, isA<ProcessTripEntry>());
+    });
+
     test('0x1A 与 0x1E 均可配对：0x1E 注解优先', () {
       final engine = AnalysisEngine(kb);
       final parsed = ParsedCard(

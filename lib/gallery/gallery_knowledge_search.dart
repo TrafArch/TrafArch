@@ -1,6 +1,7 @@
 part of 'gallery_app.dart';
 
 const _knowledgeHint = '搜索城市、线路、站点或编码';
+const _knowledgeDownloadHint = '联网后，前往设置的「关于 TrafArch」，点「检查交通资料更新」。';
 const _knowledgeCapsule = BorderRadius.all(Radius.circular(26));
 
 String _knowledgeStationCountLabel(int count) =>
@@ -63,13 +64,14 @@ class _GalleryKnowledgeSearch extends StatefulWidget {
     required this.load,
     required this.onBack,
     required this.onResult,
-    this.revision,
+    this.packages,
   });
 
   final Future<GalleryKnowledgeIndex> Function() load;
   final VoidCallback onBack;
   final ValueChanged<GalleryKnowledgeResult> onResult;
-  final Object? revision;
+  // Live views use the immutable active package paths. Previews supply a loader.
+  final Map<String, String>? packages;
 
   @override
   State<_GalleryKnowledgeSearch> createState() =>
@@ -91,7 +93,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
   @override
   void didUpdateWidget(covariant _GalleryKnowledgeSearch oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (identical(oldWidget.revision, widget.revision)) return;
+    if (identical(oldWidget.packages, widget.packages)) return;
     _index = null;
     _rows = [];
     _changed(_field.text, immediate: true);
@@ -106,7 +108,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
       _rows = [];
       _searched = false;
     });
-    if (input.trim().isEmpty) return;
+    if (input.trim().isEmpty || widget.packages?.isEmpty == true) return;
     if (immediate) {
       unawaited(_search(input, revision));
     } else {
@@ -260,13 +262,24 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
         },
       );
     }
-    final (title, message) = _loading
+    final packages = widget.packages;
+    final limited = packages != null && packages.length == 1
+        ? '当前仅可检索${packages.containsKey('TU') ? '交通联合' : '城市一卡通'}。'
+        : null;
+    final (title, message) = packages?.isEmpty == true
+        ? ('暂无可用资料', _knowledgeDownloadHint)
+        : _loading
         ? ('正在检索本地知识库…', '')
         : _failed
         ? ('知识库暂时无法搜索', '请重试。本地原始数据不会更改。')
         : _searched
-        ? ('没有找到相关内容', '请尝试其他城市、线路、站点名称或编码。')
-        : ('查找知识库', '试试「北京」「1号线」，或输入完整编码。可同时检索交通联合和城市一卡通。');
+        ? (
+            '没有找到相关内容',
+            limited == null
+                ? '请尝试其他城市、线路、站点名称或编码。'
+                : '$limited$_knowledgeDownloadHint',
+          )
+        : ('查找知识库', limited ?? '试试「北京」「1号线」，或输入完整编码。可同时检索交通联合和城市一卡通。');
     return ListView(
       padding: EdgeInsets.fromLTRB(20, 24, 20, bottom),
       children: [
@@ -390,8 +403,83 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 二级城市详情页（spec §5、§3.2）：顶部是与首页同一个吸顶搜索头，其下
   /// 为城市信息 + 线路卡。线路卡内部展开站点列表（名称 + 原始编码），不产生
   /// 新的页面层级；搜索胶囊随滚动收合进标题栏（spec §3.4 要求两页一致）。
-  Widget _knowledgeCityPage() {
+  Widget _knowledgeCityPage(AppDependencies? app) {
     final city = _entry.knowledge?.city;
+    if (app == null || city == null) return _cityScrollView(city);
+    final path = app.knowledgeBase?.packagePaths[city.system];
+    if (path != null && path == city.packagePath) return _cityScrollView(city);
+    // A route can outlive an update. Keep the system, city code and expanded
+    // lines, but never use the former search hit as evidence in the new pack.
+    _knowledgeRevealToken = -1;
+    _knowledgeRevealKey = null;
+    if (path == null) {
+      return _cityScrollView(
+        null,
+        placeholder: _empty(
+          '暂无可用资料',
+          _knowledgeDownloadHint,
+          icon: Icons.location_city_outlined,
+        ),
+      );
+    }
+    final key = (city.system, city.code, path);
+    if (_replacementCityKey != key) {
+      _replacementCityKey = key;
+      _replacementCity = widget.loadKnowledge().then((index) {
+        final match = index.cities
+            .where(
+              (candidate) =>
+                  candidate.system == city.system &&
+                  candidate.code == city.code &&
+                  candidate.packagePath == path,
+            )
+            .singleOrNull;
+        return match == null ? null : GalleryKnowledgeCityView.fromCity(match);
+      });
+    }
+    return FutureBuilder<GalleryKnowledgeCityView?>(
+      future: _replacementCity,
+      builder: (_, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return _cityScrollView(
+            null,
+            placeholder: const Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasError) {
+          return _cityScrollView(
+            null,
+            placeholder: _empty(
+              '本地参考数据暂不可用',
+              '无法读取当前已校验的资料包。',
+              icon: Icons.storage_outlined,
+              action: _button(
+                '重试',
+                () => _updateDetail(() => _replacementCityKey = null),
+                primary: true,
+              ),
+            ),
+          );
+        }
+        if (snapshot.data == null) {
+          return _cityScrollView(
+            null,
+            placeholder: _empty(
+              '当前资料未收录该城市',
+              '请搜索其他城市，或返回知识库查看城市列表。',
+              icon: Icons.location_city_outlined,
+            ),
+          );
+        }
+        return _cityScrollView(snapshot.data);
+      },
+    );
+  }
+
+  Widget _cityScrollView(
+    GalleryKnowledgeCityView? city, {
+    Widget? placeholder,
+  }) {
     return CustomScrollView(
       // 滚动位置按城市分别保存：换城市或回首页再进来不会串位。
       key: PageStorageKey(
@@ -414,11 +502,12 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
           sliver: city == null
               ? SliverList.list(
                   children: [
-                    _empty(
-                      '未选择城市',
-                      '请从知识库首页的城市列表进入。',
-                      icon: Icons.location_city_outlined,
-                    ),
+                    placeholder ??
+                        _empty(
+                          '未选择城市',
+                          '请从知识库首页的城市列表进入。',
+                          icon: Icons.location_city_outlined,
+                        ),
                   ],
                 )
               : _knowledgeCityBody(city),
@@ -430,16 +519,17 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
   /// 城市页内容 sliver：调用方（[_knowledgeCityPage]）负责吸顶搜索头与外层
   /// 滚动视图，这里只产出城市信息与按需构建的线路卡。
   Widget _knowledgeCityBody(GalleryKnowledgeCityView city) {
-    final cityCodeMatch = _entry.knowledge?.line == null
-        ? _entry.knowledge?.code
+    final selection = identical(city, _entry.knowledge?.city)
+        ? _entry.knowledge
         : null;
-    final targetIndex = _entry.knowledge?.line == null
+    final cityCodeMatch = selection?.line == null ? selection?.code : null;
+    final targetIndex = selection?.line == null
         ? -1
-        : city.lines.indexWhere((line) => line.name == _entry.knowledge?.line);
+        : city.lines.indexWhere((line) => line.name == selection?.line);
     // 每次搜索定位只消费一次：换新的 GlobalKey，旧卡片同帧释放，不会出现
     // 两个 widget 共用同一个 GlobalKey。
-    if (_entry.knowledge?.reveal != _knowledgeRevealToken) {
-      _knowledgeRevealToken = _entry.knowledge!.reveal;
+    if (selection != null && selection.reveal != _knowledgeRevealToken) {
+      _knowledgeRevealToken = selection.reveal;
       _knowledgeRevealKey = targetIndex < 0 && cityCodeMatch == null
           ? null
           : GlobalKey(debugLabel: 'knowledge-city-target');
@@ -502,7 +592,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       line.name,
     );
     final open = c.knowledgeExpanded.contains(id);
-    final target = line.name == _entry.knowledge?.line;
+    final target =
+        identical(city, _entry.knowledge?.city) &&
+        line.name == _entry.knowledge?.line;
     final stationTarget = _entry.knowledge?.station;
     final codeTarget = _entry.knowledge?.code;
     // 编码可能挂在线路上而不属于某个站点：此时高亮线路卡并展示原值。
@@ -705,6 +797,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       var firstFrame = true;
       while (mounted &&
           c.navigationStack.last.id == _entry.id &&
+          _knowledgeRevealToken == token &&
           _entry.knowledge?.reveal == token &&
           _knowledgeScroll.hasClients) {
         final target = _knowledgeRevealKey?.currentContext;

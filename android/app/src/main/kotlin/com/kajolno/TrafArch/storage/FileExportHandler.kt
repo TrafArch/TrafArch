@@ -22,7 +22,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
     private val io = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-export") }
     private val replies = mutableSetOf<OnceResult>() // Main looper only, including in-flight writes.
     private var waitingPermission: Request? = null
-    private var disposed = false
+    @Volatile private var disposed = false
 
     init {
         channel.setMethodCallHandler { call, rawResult ->
@@ -129,28 +129,27 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
         val resolver = activity.contentResolver
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("无法在下载目录创建文件")
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
-            } ?: throw IOException("无法写入下载文件")
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        } catch (e: Exception) {
-            // 写入失败时删除半成品条目，避免残留
-            try {
-                resolver.delete(uri, null, null)
-            } catch (cleanupError: Exception) {
-                Log.w(TAG, "Failed to clean pending download: ${cleanupError.message}")
+        commitPendingDownload(
+            cancelled = { disposed },
+            write = {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                } ?: throw IOException("无法写入下载文件")
+            },
+            publish = {
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            },
+            discard = { resolver.delete(uri, null, null) }
+        )
+        return publishedDownloadPath {
+            resolver.query(
+                uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
             }
-            throw e
         }
-        val displayName = resolver.query(
-            uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else fileName
-        } ?: fileName
-        return "Download/$displayName"
     }
 
     /** 公共 Download 目录写入（API 26-28，需 WRITE_EXTERNAL_STORAGE）。 */
@@ -159,7 +158,7 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
         val dir = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS
         )
-        return writeLegacyDownload(dir, fileName, content).absolutePath
+        return writeLegacyDownload(dir, fileName, content, cancelled = { disposed }).absolutePath
     }
 
 }

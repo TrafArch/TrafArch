@@ -1,8 +1,6 @@
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../transit_analysis/shanghai_balance_display.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
-import '../../protocols/transit/city_union/city_union_codec.dart';
-import '../../protocols/transit/city_union/city_union_models.dart';
 
 String expertValue(String? v) => v ?? '未知';
 
@@ -19,26 +17,6 @@ String expertTime(DateTime? t) {
   final m = t.minute.toString().padLeft(2, '0');
   final s = t.second.toString().padLeft(2, '0');
   return '${expertDate(t)} $h:$m:$s';
-}
-
-String cuRecordSource(CityUnionFileView record, int ordinal) {
-  final slot = switch (record) {
-    CityUnionWalletTransaction r => r.recordNumber,
-    CityUnionRawFileView r => r.recordNumber,
-    _ => null,
-  };
-  return '${CityUnionCodec.sfiLabel(record.sfi)} · 记录 ${slot ?? ordinal}';
-}
-
-/// City Union 字段展示值：标准解码值优先（缺失回退原始 HEX），
-/// 附标准说明与字段级异常；原始字节始终保留在原始数据区。
-String cuFieldValue(CjField f) {
-  final base = f.decoded ?? f.rawHex;
-  final notes = <String>[
-    if (f.note != null) f.note!,
-    if (f.error != null) f.error!,
-  ];
-  return notes.isEmpty ? base : '$base（${notes.join('；')}）';
 }
 
 String hexByte(int v) => v.toRadixString(16).padLeft(2, '0').toLowerCase();
@@ -98,6 +76,36 @@ String daysRemainingText(int? days) {
   return days < 0 ? '已过期 ${-days} 天' : '$days 天';
 }
 
+String _processRecordLabel(
+  int number,
+  String? name,
+  bool reliable, {
+  String prefix = '记录',
+}) => switch (number) {
+  0 => name ?? '整体数据（未能按记录序号切分）',
+  _ when !reliable => '展示序号 $number（原记录号未核实）',
+  _ => '$prefix $number',
+};
+
+String expertCycleLabel(TUnionProcessRecord record) => _processRecordLabel(
+  record.recordNumber,
+  record.recordName,
+  record.recordNumberIsReliable,
+  prefix: '循环记录',
+);
+
+String expertRawProcessRecord({
+  required int sfi,
+  required int number,
+  required String rawHex,
+  String? name,
+  bool reliable = true,
+}) {
+  final file = sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+  final label = _processRecordLabel(number, name, reliable);
+  return 'SFI 0x$file · $label\n$rawHex';
+}
+
 String hexBytes(List<int> bytes) => bytes
     .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
     .join(' ');
@@ -108,10 +116,22 @@ class ExpertValues {
     required this.currency,
     required this.cityNameOf,
     this.balanceDisplay = const ShanghaiBalanceDisplay(),
+    this.capturedClock,
   });
   final Currency currency;
   final ShanghaiBalanceDisplay balanceDisplay;
   final String? Function(String?) cityNameOf;
+  final String? Function(Object record, String key)? capturedClock;
+
+  String cycleTime(TUnionTripRecord trip) => capturedClock == null
+      ? dateTimeDigits(trip.time)
+      : capturedClock!(trip, 'time') ?? '未知';
+
+  String endpointTime(Object record, String key, DateTime? time, String? bcd) =>
+      capturedClock == null
+      ? bcdTimeCell(time, bcd)
+      : bcdTimeCell(null, bcd ?? capturedClock!(record, key));
+
   String cityCell(String? code) {
     if (code == null || code.isEmpty) return '未知';
     return '(${code.toLowerCase()})'
@@ -119,24 +139,27 @@ class ExpertValues {
   }
 
   String amountCell(int? fen) {
-    if (fen == null) return '未知';
-    final hex = fen.toRadixString(16).padLeft(8, '0').toLowerCase();
-    return '($hex)${(fen / 100).toString()}${currency.unit}';
+    return _moneyCell(fen, fen);
   }
 
-  String balanceCell(int? fen) {
-    if (fen == null) return '未知';
+  String balanceCell(int? fen) =>
+      _moneyCell(fen, balanceDisplay.balanceFen(fen));
+
+  String _moneyCell(int? fen, int? displayed) {
+    if (fen == null || displayed == null) return '未知';
     // Keep the hexadecimal observation unchanged beside the adjusted balance.
     final hex = fen.toRadixString(16).padLeft(8, '0').toLowerCase();
-    return '($hex)${(balanceDisplay.balanceFen(fen)! / 100).toString()}${currency.unit}';
+    if (currency.code.isEmpty) return '($hex)$fen 分（币种未知）';
+    return '($hex)${(displayed / 100).toString()}${currency.unit}';
   }
 
   String processRecordSubtitle(TUnionProcessRecord r) {
     final trip = r.trip;
     if (trip != null) {
-      return '${dateTimeDigits(trip.time)} · '
-          '${(trip.amountFen / 100).toStringAsFixed(2)} '
-          '${currency.unit}';
+      final amount = currency.code.isEmpty
+          ? '${trip.amountFen} 分（币种未知）'
+          : '${(trip.amountFen / 100).toStringAsFixed(2)} ${currency.unit}';
+      return '${cycleTime(trip)} · $amount';
     }
     return '${r.raw.length} 字节 · 未解码为字段';
   }

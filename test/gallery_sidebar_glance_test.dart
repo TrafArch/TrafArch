@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/internal_preview_app.dart';
@@ -38,6 +40,107 @@ void main() {
       find.descendant(of: item, matching: find.byType(AnimatedContainer)),
     );
     return (widget.decoration as BoxDecoration).color;
+  }
+
+  test('加载速览和返回手势偏好失败不产生待写入的默认值', () async {
+    final writes = <String>[];
+    final preferences = GalleryPreferences(
+      readGlance: () async => throw StateError('busy'),
+      readEnabled: () async => throw StateError('busy'),
+      writeGlance: (value) async => writes.add(value),
+      writeEnabled: (value) async => writes.add('$value'),
+    );
+    addTearDown(preferences.dispose);
+    await preferences.load();
+    expect(preferences.glanceError, isNotNull);
+    expect(preferences.error, isNotNull);
+    expect(preferences.hasUnsavedPreferences, isFalse);
+    await preferences.retryUnsavedPreferences();
+    expect(writes, isEmpty);
+  });
+
+  testWidgets('速览保存期间返回再打开其他弹窗，迟到的写入不关闭新窗口', (tester) async {
+    final store = _DelayedGlanceStore();
+    await start(tester, store, const Size(1200, 900));
+    await tester.tap(count);
+    await tester.pumpAndSettle();
+    await tester.tap(customize);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('移除最近使用'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pump();
+    expect(store.started.isCompleted, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 25));
+    unawaited(
+      showDialog<void>(
+        context: tester.element(rail),
+        builder: (_) => const AlertDialog(title: Text('另一个弹窗')),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('另一个弹窗'), findsOneWidget);
+    store.release.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('另一个弹窗'), findsOneWidget);
+    expect(editor, findsNothing);
+    final saved = GalleryGlanceConfig.decode(
+      store.values[SettingsKeys.gallerySidebarGlance],
+    );
+    expect(saved.types, isNot(contains(GalleryGlanceType.recentCard)));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(rail, findsOneWidget);
+    expect(recent, findsNothing);
+  });
+
+  for (final timing in ['退场中', '已关闭', '新选择']) {
+    testWidgets('隐藏金额后返回再遇到写入失败，仅可重试最新选择 $timing', (tester) async {
+      final newer = timing == '新选择';
+      final store = _DelayedGlanceStore()..failFirst = true;
+      const key = SettingsKeys.gallerySidebarGlance;
+      store.values[key] = GalleryGlanceConfig(
+        types: const GalleryGlanceConfig.defaults().types,
+        hideAmounts: false,
+      ).encode();
+      await start(tester, store, const Size(1200, 900));
+      await tester.tap(count);
+      await tester.pumpAndSettle();
+      Future<void> toggleAndSave() async {
+        await tester.tap(customize);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(SwitchListTile, '隐藏金额'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '保存'));
+        await tester.pump();
+      }
+
+      await toggleAndSave();
+      expect(store.started.isCompleted, isTrue);
+      await tester.binding.handlePopRoute();
+      if (timing != '退场中') {
+        await tester.pumpAndSettle();
+        expect(editor, findsNothing);
+      }
+      if (newer) await toggleAndSave();
+      store.release.complete();
+      await tester.pumpAndSettle();
+      final error = find.textContaining('速览设置未保存');
+      expect(editor, findsNothing);
+      expect(error, newer ? findsNothing : findsOneWidget);
+      if (!newer) {
+        expect(
+          GalleryGlanceConfig.decode(store.values[key]).hideAmounts,
+          isFalse,
+        );
+        await tester.tap(find.text('重试保存'));
+        await tester.pumpAndSettle();
+        expect(error, findsNothing);
+      }
+      expect(GalleryGlanceConfig.decode(store.values[key]).hideAmounts, !newer);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('compact glance expands and customization survives restart', (
@@ -153,4 +256,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+}
+
+class _DelayedGlanceStore extends MemorySettingsStore {
+  bool failFirst = false;
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (key == SettingsKeys.gallerySidebarGlance && !started.isCompleted) {
+      started.complete();
+      await release.future;
+      if (failFirst) throw StateError('temporary failure');
+    }
+    await super.write(key, value);
+  }
 }

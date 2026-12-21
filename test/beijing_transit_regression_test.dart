@@ -10,16 +10,19 @@ import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowle
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/tu_scenario.dart';
+
 void main() {
   late Database db;
   late StationCodeTable stations;
   late AnalysisEngine engine;
   setUp(() {
-    // Use the actual shipped database, not a fixture with invented route names.
-    db = sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: OpenMode.readOnly,
-    );
+    db = tuScenario((data) {
+      data.add('1000', '100004430001', 'M0.S.c', '示例快线', '示例站', kind: 'brt');
+      data.add('1000', '100001000A', 'M0.i0.a', '1号线', '甲站');
+      data.add('1000', '1000010004', 'M0.i0.a', '1号线', '乙站');
+      data.add('1000', '10005E001B', 'M0.i0.a', '示例支线', '丙站');
+    });
     stations = StationCodeTable.empty.withLiveSources([
       TuRegionLiveSource(TuStationRepository(db)),
     ]);
@@ -42,11 +45,11 @@ void main() {
   );
 
   test(
-    'Beijing BRT uses full 16-bit line and station codes from shipped DB',
+    'Beijing BRT uses full 16-bit line and station codes from the lookup',
     () {
       final trip = analyze(engine, '04430001000100', bus: true);
-      expect(trip.lineLabel, '快速公交1线');
-      expect(trip.stationLabel, '德茂庄');
+      expect(trip.lineLabel, '示例快线');
+      expect(trip.stationLabel, '示例站');
       expect(trip.stationType, 'BRT');
       expect(trip.stationConfidence, StationMatchConfidence.exact);
     },
@@ -54,8 +57,8 @@ void main() {
 
   test('bus must not reuse an identical metro code', () {
     final trip = analyze(engine, '5E001B00300000', bus: true);
-    expect(trip.stationLabel, isNot('北邵洼'));
-    expect(trip.lineLabel, isNot('昌平线'));
+    expect(trip.stationLabel, isNot('丙站'));
+    expect(trip.lineLabel, isNot('示例支线'));
   });
 
   test(
@@ -67,7 +70,7 @@ void main() {
         lineValue: 1,
       );
       expect(match.confidence, StationMatchConfidence.exact);
-      expect(match.stationName, '公主坟');
+      expect(match.stationName, '甲站');
       expect(match.lineName, '1号线');
     },
   );
@@ -80,14 +83,14 @@ void main() {
         cityCode: '1000',
         lineValue: 1,
       );
-      expect(match.stationName, '古城');
+      expect(match.stationName, '乙站');
     },
   );
 
   test('Beijing metro 1E preserves A-F station and line keys', () {
     final trip = analyze(engine, '5E001B00300000', bus: false);
-    expect(trip.lineLabel, '昌平线');
-    expect(trip.stationLabel, '北邵洼');
+    expect(trip.lineLabel, '示例支线');
+    expect(trip.stationLabel, '丙站');
   });
 
   test('70-wrapped 1E record decodes the same location as the raw record', () {

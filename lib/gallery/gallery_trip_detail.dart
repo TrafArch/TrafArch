@@ -37,7 +37,10 @@ extension _GalleryTripDetail on _GalleryViewState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _tripDetailFields([
-          ('日期', _recordedTripValue(trip['isoDate'] ?? trip['date'])),
+          if (trip['dateRange'] case final String range)
+            ('起止日期', range)
+          else
+            ('日期', _recordedTripValue(trip['isoDate'] ?? trip['date'])),
           (
             '记录来源',
             _recordedTripValue(sources?.join(' / ')) ??
@@ -59,10 +62,25 @@ extension _GalleryTripDetail on _GalleryViewState {
             ),
           if (kind == 'recharge' || kind == 'other')
             ('交易时间', _recordedTripValue(trip['time'])),
-          ('受理城市', _recordedTripValue(trip['city']) ?? '未记录'),
-          ('交易金额', amount == null ? null : galleryDisplayAmount(amount)),
-          if (kind != 'event')
-            ('交易后余额', _recordedTripValue(trip['balanceAfter'])),
+          (
+            '受理城市',
+            trip['isCrossCity'] == true
+                ? _recordedTripValue(trip['acceptingCities']) ?? '跨城'
+                : _recordedTripValue(trip['city']) ?? '未记录',
+          ),
+          if (trip['entryOnly'] == true)
+            ('记录类型', kind == 'rail' ? '进站记录' : '上车记录')
+          else ...[
+            if (trip.containsKey('fareAdjustmentAmount'))
+              ('补票金额', _recordedTripValue(trip['fareAdjustmentAmount'])),
+            (
+              trip['amountLabel'] as String? ?? '交易金额',
+              amount == null ? null : galleryDisplayAmount(amount),
+            ),
+            if (kind != 'event')
+              ('交易后余额', _recordedTripValue(trip['balanceAfter'])),
+          ],
+          if (trip['balanceChangeNote'] case final String note) ('余额差说明', note),
         ]),
         // Keep terminal evidence selectable without expanding expert fields.
         SelectionArea(

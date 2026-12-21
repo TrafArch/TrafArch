@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
+import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
@@ -179,6 +180,34 @@ void main() {
     addTearDown(db.close);
   });
 
+  test('确认删除后补入更早批次，摘要日期不变也保留全部读数', () async {
+    Future<void> save(int day) => repository.saveIdentity(
+      fingerprint: _fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      readAt: DateTime(2026, 11, day),
+      balanceFen: day * 100,
+      sessionDataJson: CardSessionSnapshot(extensions: {'sample': day})
+          .encode(),
+    );
+    await save(2);
+    final id = (await repository.getAllCards()).single.id;
+    final target = (await repository.deletionTarget(id))!;
+    await save(1);
+    final changed = (await repository.deletionTarget(id))!;
+    expect(changed.card, target.card);
+    expect(changed.batchCount, 2);
+    await expectLater(
+      repository.deleteCardWithUndo(id, expected: target),
+      throwsA(isA<ArchiveDeletionChanged>()),
+    );
+    expect(await repository.deletionTarget(id), changed);
+    expect(
+      await repository.deleteCardWithUndo(id, expected: changed),
+      isA<ArchiveCardDeletion>(),
+    );
+    expect(await repository.deletionTarget(id), null);
+  });
+
   test('启动预热先匹配卡面文件，再按卡包顺序限量提取轻量字段', () async {
     await repository.importDocuments([
       for (final (id, readAt) in [('b', 5), ('plain', 10), ('a', 5), ('c', 4)])
@@ -258,6 +287,63 @@ void main() {
       final full = await repository.getArchiveRows(id);
       expect(full.card!.sessionDataJson, payload);
       expect(full.importedRecords, doc.importedRecords);
+    }
+  });
+
+  // These fixtures deliberately give several cards the same source ID.
+  Future<void> importSeparateOwners(List<CardArchiveDocument> cards) async {
+    final preview = await repository.previewImportDocuments(cards);
+    await repository.importDocuments(
+      cards,
+      confirmedSources: preview.sourceConflicts,
+    );
+  }
+
+  test('补导旧行旅录后，卡包摘要与完整详情按同一钱包时间核对余额', () async {
+    Map<String, dynamic> observed(int at, int fen, {int cardAt = 0}) => {
+      'card': {'card_id': 'source', 'last_read_at': cardAt},
+      'apps': [
+        {
+          'app_id': 1,
+          'selected_aid': 'A000000632010105',
+          'read_at': at,
+          'balance_fen': fen,
+        },
+      ],
+      'raw': ['读取原文不进入列表'],
+    };
+    final latest = observed(200, 1200, cardAt: 300);
+    final old = observed(100, 2000, cardAt: 400);
+    final undated = observed(0, 3000, cardAt: 500);
+    final response = observed(300, 0);
+    final apps = response['apps'] as List;
+    apps.single.remove('balance_fen');
+    apps.single['balance_resp'] = '00000708';
+    apps.single['select_resp'] = '不需要的应用原文';
+    for (final (id, history, expected) in [
+      ('older', [latest, old], 1200),
+      ('recent', [old, latest], 1200),
+      ('undated', [latest, undated], 1200),
+      ('zero', [observed(0, 0, cardAt: 600), undated], 0),
+      ('conflict', [latest, observed(200, 2000)], null),
+      ('response', [response, old], 1800),
+    ]) {
+      final source = _document(id, snapshots: history);
+      await importSeparateOwners([source]);
+      expect(tuReaderWalletBalanceFen(source.cardExtensions), expected);
+      read.values.clear();
+      read.selects = 0;
+      final preview = await repository.walletPreview(id);
+      expect(read.selects, 1);
+      expect(
+        tuReaderWalletBalanceFen(preview!.extensions),
+        expected,
+        reason: id,
+      );
+      final transmitted = read.values.whereType<String>().join();
+      expect(transmitted, isNot(contains('不需要的应用原文')));
+      expect(transmitted, isNot(contains('读取原文不进入列表')));
+      expect(transmitted, isNot(contains('private-ledger')));
     }
   });
 
@@ -402,7 +488,7 @@ void main() {
     final first = await open();
     expect(first.first, same(prefetched));
     expect(first.map((row) => row.card!.id), unorderedEquals(['saved', 'one']));
-    await repository.importDocuments([
+    await importSeparateOwners([
       _document(
         'two',
         snapshots: [
@@ -661,6 +747,61 @@ void main() {
     } finally {
       await clean.close();
     }
+  });
+
+  test('重建匹配索引与导入共用同一应用的有效身份，时间或身份冲突时不猜测', () async {
+    Map<String, dynamic> snapshot(
+      int at,
+      List<String> files, {
+      String number = '01',
+    }) => {
+      ..._source(files),
+      'card': {'card_id': 'source'},
+      'apps': [
+        {
+          'app_id': 1,
+          'selected_aid': 'A000000632010105',
+          'app_card_number': number,
+          'read_at': at,
+        },
+      ],
+    };
+    final known = snapshot(2, [_public]);
+    final old = snapshot(1, []);
+    final different = snapshot(3, [_public.replaceAll('23456789', '99999999')]);
+    for (final (id, snapshots) in [
+      ('eligible', [known, old]),
+      ('newer', [known, snapshot(3, [])]),
+      ('undated', [known, snapshot(0, [])]),
+      ('different', [known, snapshot(1, [], number: '02')]),
+      ('conflicting', [known, different, old]),
+      ('newIdentity', [known, different]),
+    ]) {
+      final document = _document(id, snapshots: snapshots);
+      expect(
+        tuReaderCardFingerprints(document.cardExtensions)
+            .contains(_fingerprint),
+        id == 'eligible',
+        reason: id,
+      );
+      // Populate the in-memory fixture through the normal pending-index path.
+      await db.into(db.savedCards).insert(document.card);
+      await db.customStatement(
+        'INSERT INTO archive_documents(card_id,payload_json) VALUES(?,?)',
+        [id, document.encode()],
+      );
+    }
+    read.values.clear();
+    final rows = await repository
+        .watchArchiveRowsForRead(
+          fingerprint: _fingerprint,
+          tuReaderFingerprints: {},
+        )
+        .first;
+    expect(rows.map((r) => r.card!.id), ['eligible']);
+    final sent = read.values.whereType<String>().join();
+    expect(sent, isNot(contains('private-ledger-conflicting')));
+    expect(sent, isNot(contains('private-ledger-different')));
   });
 
   test('committed replacement, rollback, deletion and undo keep exact import identities', () async {

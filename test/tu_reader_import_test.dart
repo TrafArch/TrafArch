@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -15,7 +16,11 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
+
+import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 
 final class _Picker implements ArchiveDocumentStore, ArchiveFilePicker {
   PickedArchiveFile? file;
@@ -72,8 +77,10 @@ void main() {
     await transfer.export(options: ArchiveExportOptions());
     final document = jsonDecode(picker.saved!) as Map;
     final rows = (document['records'] as List).cast<Map>();
-    expect(rows.map((row) => row['amount']),
-        unorderedEquals(['-2.10', '-2.10', '10.00', '0.00']));
+    expect(
+      rows.map((row) => row['amount']),
+      unorderedEquals(['-2.10', '-2.10', '10.00', '0.00']),
+    );
     expect(rows.map((row) => row['currency']).toSet(), {'CNY'});
   });
 
@@ -90,6 +97,429 @@ void main() {
     );
     final preview = (await transfer.pickImport())!;
     expect(preview.cardCount, 2);
+  });
+
+  test('退出行旅录预览解除文件与本机档案的引用，旧窗口不能关闭新预览', () async {
+    picker.file = _createFixture(temp);
+    final original = (await transfer.pickImport())!;
+    final latest = await transfer.previewTuReader(excluded: {'unselected'});
+    transfer.discardPreview(original);
+    expect(transfer.hasPendingImport, isTrue);
+    expect(transfer.tuReaderSelection, isNotNull);
+    transfer.discardPreview(latest);
+    expect(transfer.hasPendingImport, isFalse);
+    expect(transfer.tuReaderSelection, isNull);
+    await expectLater(transfer.confirmImport(latest), throwsStateError);
+    await expectLater(transfer.previewTuReader(), throwsStateError);
+    expect(await repository.getAllCards(), isEmpty);
+  });
+
+  for (final numbers in [
+    [null, '00001'],
+    ['00001', null],
+  ]) {
+    test('同一行旅录交易的应用卡号从缺失到补全不重复扣款 $numbers', () async {
+      final files = [
+        for (final number in numbers)
+          _createFixture(temp.createTempSync(), applicationNumber: number),
+      ];
+      for (final (index, file) in [...files, ...files].indexed) {
+        picker.file = file;
+        await transfer.pickImport();
+        final preview = await transfer.previewTuReader(
+          excluded: {'unselected'},
+        );
+        expect(preview.result.addedRecords, index == 0 ? 3 : 0);
+        await transfer.confirmImport(preview);
+        final stored = (await repository.exportDocuments()).single;
+        expect(stored.importedRecords, hasLength(3));
+        final history = await ArchiveHistory(repository).load(stored.card.id);
+        final spending = projectGalleryArchiveSpending(history);
+        expect(spending.entries, hasLength(2));
+        expect(spending.total, 420);
+        for (final (i, row) in stored.importedRecords.indexed) {
+          final originals = tuReaderOriginals(row);
+          expect(originals, hasLength(index == 0 ? 1 : 2));
+          expect(originals.map((r) => r['data']['row_id']).toSet(), {i + 1});
+          if (index > 0) {
+            expect(originals.map((r) => r['applicationNumber']).toSet(), {
+              null,
+              '00001',
+            });
+          }
+        }
+      }
+    });
+  }
+
+  Future<CardArchiveDocument> linkPhysicalCard() async {
+    await repository.saveIdentity(
+      fingerprint: 'physical-fixture',
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 810,
+    );
+    final physical = (await repository.getAllCards()).single;
+    picker.file = _createFixture(temp);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(
+        excluded: {'unselected'},
+        targets: {'card-fixture': physical.id},
+      ),
+    );
+    return (await repository.exportDocuments()).single;
+  }
+
+  PickedArchiveFile fullBackup(List<CardArchiveDocument> cards) =>
+      PickedArchiveFile(
+        'backup.json',
+        Uint8List.fromList(
+          utf8.encode(
+            CardArchiveBundle(
+              cards: cards,
+              exportedAt: DateTime.utc(2026),
+            ).encode(),
+          ),
+        ),
+      );
+
+  test('完整备份恢复时不能静默给同一行旅录来源新建第二份档案', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final local = (await repository.exportDocuments()).single;
+    picker.file = fullBackup([original]);
+    final preview = (await transfer.pickImport())!;
+    expect(preview.summary, contains('行旅录'));
+    await expectLater(transfer.confirmImport(preview), throwsStateError);
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      local.toJson(),
+    );
+    await expectLater(repository.importDocuments([original]), throwsStateError);
+    await transfer.confirmImport(preview, keepBothSources: true);
+    final both = await repository.exportDocuments();
+    expect(both, hasLength(2));
+    for (final doc in [local, original]) {
+      expect(
+        both.singleWhere((d) => d.card.id == doc.card.id).toJson(),
+        doc.toJson(),
+      );
+    }
+    final again = (await transfer.pickImport())!;
+    expect(again.hasSourceConflicts, isFalse);
+    expect((await transfer.confirmImport(again)).addedRecords, 0);
+    for (final card in both) {
+      await repository.deleteCard(card.card.id);
+    }
+    picker.file = fullBackup(both);
+    final restore = (await transfer.pickImport())!;
+    expect(restore.hasSourceConflicts, isFalse);
+    expect((await transfer.confirmImport(restore)).insertedCards, 2);
+  });
+
+  test('完整备份预览后行旅录来源被别的卡占用，重新确认前不写入任何卡', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    final other = original.copyWith(
+      card: original.card.copyWith(id: 'plain', cardFingerprint: 'plain'),
+      cardExtensions: const {},
+      batches: const [],
+      importedRecords: const [],
+    );
+    final sqlite = picker.file;
+    picker.file = fullBackup([other, original]);
+    final preview = (await transfer.pickImport())!;
+    final another = ArchiveTransferController(
+      repository,
+      _Picker()..file = sqlite,
+    );
+    addTearDown(another.dispose);
+    await another.pickImport();
+    await another.confirmImport(
+      await another.previewTuReader(excluded: {'unselected'}),
+    );
+    await expectLater(transfer.confirmImport(preview), throwsStateError);
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.card.id, isNot(original.card.id));
+    expect(stored.importedRecords, hasLength(3));
+  });
+
+  test('保留两份只对预览过的行旅录关联生效，条数相同也要重新核对归属', () async {
+    final original = await linkPhysicalCard();
+    await repository.deleteCard(original.card.id);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final local = (await repository.exportDocuments()).single;
+    picker.file = fullBackup([original]);
+    final preview = (await transfer.pickImport())!;
+    expect(preview.hasSourceConflicts, isTrue);
+    await repository.deleteCard(local.card.id);
+    final replacement = local.copyWith(
+      card: local.card.copyWith(id: 'other', cardFingerprint: 'other'),
+    );
+    await repository.importDocuments([replacement]);
+    await expectLater(
+      transfer.confirmImport(preview, keepBothSources: true),
+      throwsStateError,
+    );
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      replacement.toJson(),
+    );
+    final refreshed = (await transfer.pickImport())!;
+    await transfer.confirmImport(refreshed, keepBothSources: true);
+    expect(await repository.exportDocuments(), hasLength(2));
+  });
+
+  test('确认删除后同一张卡补导交易，摘要和批次数不变也不能按旧确认删除', () async {
+    final original = await linkPhysicalCard();
+    final id = original.card.id;
+    final target = (await repository.deletionTarget(id))!;
+    picker.file = _createFixture(temp.createTempSync(), zeroFare: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final changed = (await repository.deletionTarget(id))!;
+    expect(changed.card, target.card);
+    expect(changed.batchCount, target.batchCount);
+    expect(original.importedRecords, hasLength(3));
+    await expectLater(
+      repository.deleteCardWithUndo(id, expected: target),
+      throwsA(isA<ArchiveDeletionChanged>()),
+    );
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.importedRecords, hasLength(4));
+    expect(
+      await repository.deleteCardWithUndo(id, expected: changed),
+      isA<ArchiveCardDeletion>(),
+    );
+  });
+
+  test('删除确认后仅预览同卡和导入别的卡片，不拦截原卡删除', () async {
+    final original = await linkPhysicalCard();
+    final id = original.card.id;
+    final target = (await repository.deletionTarget(id))!;
+    picker.file = _createFixture(temp.createTempSync(), zeroFare: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'card-fixture'}),
+    );
+    expect(await repository.deletionTarget(id), target);
+    expect(
+      await repository.deleteCardWithUndo(id, expected: target),
+      isA<ArchiveCardDeletion>(),
+    );
+    expect((await repository.exportDocuments()).single.card.id, isNot(id));
+  });
+
+  for (final manual in [false, true]) {
+    test('预览期间撤回已关联卡片，确认补导不能在另一档案重复入账 manual=$manual', () async {
+      final original = await linkPhysicalCard();
+      expect(original.importedRecords, hasLength(3));
+      final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+      if (manual) {
+        await repository.saveIdentity(
+          fingerprint: 'another-physical-card',
+          identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+          balanceFen: 100,
+        );
+      }
+      final initial = (await transfer.pickImport())!;
+      final preview = manual
+          ? await transfer.previewTuReader(
+              targets: {
+                'card-fixture': (await repository.getAllCards()).single.id,
+              },
+            )
+          : initial;
+      expect(preview.cardCount, 2);
+      expect(preview.result.addedRecords, 3);
+      expect(await repository.undoCardDeletion(deletion), isTrue);
+      await expectLater(
+        transfer.confirmImport(preview),
+        throwsA(
+          isA<StateError>().having((e) => e.message, '原因', contains('重新预览')),
+        ),
+      );
+      final remaining = await repository.exportDocuments();
+      expect(remaining, hasLength(manual ? 2 : 1));
+      expect(
+        remaining.singleWhere((d) => d.card.id == original.card.id).toJson(),
+        original.toJson(),
+      );
+      expect(remaining.expand((d) => d.importedRecords), hasLength(3));
+      final updated = (await transfer.pickImport())!;
+      expect(updated.result.skippedRecords, 3);
+      await transfer.confirmImport(updated);
+      expect(
+        (await repository.exportDocuments()).expand((d) => d.importedRecords),
+        hasLength(3),
+      );
+    });
+  }
+
+  test('行旅录来源已有多个档案时仅跳过该卡，其他来源仍能预览和导入', () async {
+    final original = await linkPhysicalCard();
+    final deletion = (await repository.deleteCardWithUndo(original.card.id))!;
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    expect(
+      await repository.undoCardDeletion(deletion, keepBothSources: true),
+      isTrue,
+    );
+    final before = await repository.exportDocuments();
+    expect(before, hasLength(2));
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.summary, contains('跳过 1 张'));
+    expect(
+      transfer.tuReaderSelection!.blockedReasons['card-fixture'],
+      contains('多个档案'),
+    );
+    expect(preview.result.addedRecords, 0);
+    expect(preview.result.insertedCards, 1);
+    await transfer.confirmImport(preview);
+    final after = await repository.exportDocuments();
+    expect(after, hasLength(3));
+    for (final saved in before) {
+      expect(
+        after.singleWhere((d) => d.card.id == saved.card.id).toJson(),
+        saved.toJson(),
+      );
+    }
+    await transfer.pickImport();
+    await expectLater(
+      transfer.previewTuReader(excluded: {'unselected'}),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, '原因', contains('多个档案')),
+      ),
+    );
+  });
+
+  for (final conflict in ['id', 'fingerprint']) {
+    test('行旅录新建档案的默认 $conflict 已占用时不能误合并未关联旧卡', () async {
+      picker.file = _createFixture(temp);
+      final initial = (await transfer.pickImport())!;
+      final proposal = initial.tuReaderPlan!.documents.singleWhere(
+        (d) => d.importedRecords.isNotEmpty,
+      );
+      final reserved = proposal.card.id;
+      final other = CardArchiveDocument(
+        card: SavedCard(
+          id: conflict == 'id' ? reserved : 'another',
+          cardFingerprint: conflict == 'fingerprint' ? reserved : 'real-card',
+          cardType: CardTypes.chinaTunion,
+          officialName: '另一张实卡',
+          identificationSource: 'catalog',
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+        fieldObservationTimes: const {},
+        batches: const [],
+      );
+      await repository.importDocuments([other]);
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.insertedCards, 1);
+      expect(preview.result.mergedCards, 0);
+      final created = preview.tuReaderPlan!.documents.single;
+      expect(created.card.id, isNot(reserved));
+      expect(created.card.cardFingerprint, isNot(reserved));
+      await transfer.confirmImport(preview);
+      await transfer.pickImport();
+      final again = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(again.tuReaderPlan!.documents.single.card.id, created.card.id);
+      expect(again.result.skippedRecords, 3);
+      await transfer.confirmImport(again);
+      final stored = await repository.exportDocuments();
+      expect(stored, hasLength(2));
+      expect(
+        stored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+        other.toJson(),
+      );
+      expect(
+        stored.singleWhere((d) => d.card.id == created.card.id).importedRecords,
+        hasLength(3),
+      );
+    });
+  }
+
+  for (final paddedFirst in [true, false]) {
+    test('行旅录两份文件的不同来源原文不能按去空格后的标识混入同一卡 paddedFirst=$paddedFirst', () async {
+      String source(bool padded) => padded ? ' card-fixture ' : 'card-fixture';
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: source(paddedFirst),
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final old = (await repository.exportDocuments()).single;
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: source(!paddedFirst),
+      );
+      final preview = (await transfer.pickImport())!;
+      expect(preview.cardCount, 1);
+      expect(preview.summary, contains('跳过 1 张'));
+      expect(preview.result.addedRecords, 0);
+      await transfer.confirmImport(preview);
+      final documents = await repository.exportDocuments();
+      expect(documents, hasLength(2));
+      expect(
+        documents.singleWhere((d) => d.card.id == old.card.id).toJson(),
+        old.toJson(),
+      );
+    });
+  }
+
+  test('行旅录来源标识含首尾空格时重复补导仍按原交易行去重并保留标识原文', () async {
+    const sourceId = ' card-fixture ';
+    for (final number in [null, '00001', '00001']) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        sourceId: sourceId,
+        applicationNumber: number,
+      );
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.addedRecords, number == null ? 3 : 0);
+      await transfer.confirmImport(preview);
+    }
+    final document = (await repository.exportDocuments()).single;
+    expect(document.importedRecords, hasLength(3));
+    final originals = document.importedRecords.expand(tuReaderOriginals);
+    expect(originals.map((row) => row['cardId']), everyElement(sourceId));
+    expect(originals.map((row) => row['data']['row_id']), [1, 1, 2, 2, 3, 3]);
+    final evidence = document.cardExtensions['tuReaderDatabase'] as Map;
+    final snapshots = evidence.values.single as List;
+    expect(snapshots.map((s) => s['card']['card_id']), everyElement(sourceId));
+  });
+
+  test('两次导入的已知应用卡号冲突时不按行号或相同字节强行合并', () async {
+    const numbers = [null, '00001', '00002'];
+    for (final (i, number) in [...numbers, ...numbers].indexed) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        applicationNumber: number,
+      );
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      expect(preview.result.addedRecords, i == 0 || i == 2 ? 3 : 0);
+      await transfer.confirmImport(preview);
+    }
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.importedRecords, hasLength(6));
   });
 
   test('previews selected DB cards and preserves source data, multiplicity and reimports', () async {
@@ -142,57 +572,280 @@ void main() {
     expect(repeated.importedRecords, hasLength(3));
   });
 
-  test('restores a two-card backup on either side of a first physical read', () async {
-    picker.file = _createFixture(temp, cardInfo: true);
-    await transfer.confirmImport((await transfer.pickImport())!);
-    Future<List<CardArchiveDocument>> backup() async =>
-        CardArchiveBundle.decode(CardArchiveBundle(
-          exportedAt: DateTime.utc(2026),
-          cards: await repository.exportDocuments(),
-        ).encode()).cards;
-    final before = await backup();
-    final pending = before.singleWhere((doc) => doc.importedRecords.isEmpty);
-    final other = before.singleWhere((doc) => doc.card.id != pending.card.id);
-    final physical = tuReaderCardFingerprints(pending.cardExtensions).single;
+  test('补导较早的空白公共信息不应丢失已核实的身份或原文', () async {
+    Future<void> add({String? publicHex, int readAt = 2}) async {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicHex: publicHex,
+        appReadAt: readAt,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+    }
+
+    await add();
+    final before = (await repository.exportDocuments()).single;
+    final fingerprint = tuReaderCardFingerprints(before.cardExtensions).single;
+    await repository.renameCard(before.card.id, '我的卡');
+    final blanks = ['00' * 30, '${'FF' * 30}9000', '9000', '', '  '];
+    for (final raw in blanks) {
+      await add(publicHex: raw, readAt: 1);
+      final stored = (await repository.exportDocuments()).single;
+      expect(tuReaderCardFingerprints(stored.cardExtensions), {fingerprint});
+      expect(
+        tuReaderMatchedApplications(stored.cardExtensions).single['serial'],
+        '03104770012345678901',
+      );
+    }
     await repository.saveIdentity(
-      fingerprint: physical,
-      identity: const CardArchiveIdentity(
-        cardType: CardTypes.chinaTunion,
-        officialName: '实卡名称',
-        identificationSource: 'catalog',
-      ),
+      fingerprint: fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
       balanceFen: 350,
     );
-    final after = await backup();
-    final captured = after.singleWhere((doc) => doc.card.cardFingerprint == physical);
-    expect(captured.card.id, pending.card.id);
-    expect(captured.card.officialName, '实卡名称');
-    await repository.deleteCard(other.card.id);
-    final preview = await repository.previewImportDocuments(before);
-    expect(preview.insertedCards, 1);
-    expect(preview.mergedCards, 1);
-    await repository.importDocuments(before);
-    final restored = await backup();
-    expect(restored.singleWhere((d) => d.card.id == other.card.id).toJson(), other.toJson());
-    final merged = restored.singleWhere((d) => d.card.id == captured.card.id);
-    expect(merged.card, captured.card);
-    expect(merged.batches, captured.batches);
-    expect((await repository.importDocuments(before)).insertedCards, 0);
-
-    await repository.deleteCard(captured.card.id);
-    await repository.importDocuments([pending]);
-    expect((await repository.previewImportDocuments(after)).mergedCards, 2);
-    await repository.importDocuments(after);
-    final upgraded = (await backup()).singleWhere((d) => d.card.id == pending.card.id);
-    expect(upgraded.card, captured.card);
-    expect(upgraded.batches, captured.batches);
-
-    final conflict = pending.copyWith(cardExtensions: const {});
-    await expectLater(repository.previewImportDocuments([conflict]), throwsFormatException);
-    await expectLater(repository.importDocuments([conflict]), throwsFormatException);
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.card.id, before.card.id);
+    expect(saved.card.customName, '我的卡');
+    final history = tuReaderStoredCards(
+      saved.cardExtensions,
+      includeHistory: true,
+    );
+    expect(history, hasLength(blanks.length + 1));
+    expect(history.skip(1).map((s) => s['raw'][0]['hex']), blanks);
   });
 
-  test('uses the published CU terminal index, then applies a rematch on confirmation', () async {
+  test('相同公共信息有无成功状态字不影响补导后首次贴卡，原文各自保留', () async {
+    const body = '020029000000000001010310477001234567890120240828203111160000';
+    final variants = [body, '${body}9000', '00' * 30];
+    for (final (index, raw) in variants.indexed) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicHex: raw,
+        appReadAt: 3 - index,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+    }
+    final original = (await repository.exportDocuments()).single;
+    final snapshots = tuReaderStoredCards(
+      original.cardExtensions,
+      includeHistory: true,
+    );
+    expect(snapshots.map((s) => s['raw'][0]['hex']), variants);
+    final known = tuReaderSnapshotFingerprints([snapshots.first]).single;
+    expect(tuReaderCardFingerprints(original.cardExtensions), {known});
+    await repository.saveIdentity(
+      fingerprint: known,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 350,
+    );
+    final updated = (await repository.exportDocuments()).single;
+    expect(updated.card.id, original.card.id);
+  });
+
+  test('单次行旅录内同一公共文件有无状态字可并存，正文中的 9000 仍属数据', () {
+    const body = '020029000000000001010310477001234567890120240828203111169000';
+    TuReaderFields snapshot(String aid, int at, List<String> files) => {
+      'card': {'card_id': 't'},
+      'apps': [
+        {'app_id': 2, 'selected_aid': aid, 'read_at': at},
+      ],
+      'raw': [
+        for (final file in files)
+          {'app_id': 2, 'rec_no': 0, 'sfi': '0x15', 'hex': file},
+      ],
+    };
+    const aid = 'A000000632010105';
+    final one = snapshot(aid, 3, [body]);
+    final both = snapshot(aid, 2, [body, '${body}9000']);
+    final known = tuReaderSnapshotFingerprints([one]).single;
+    expect(tuReaderSnapshotFingerprints([both]), {known});
+    for (final (application, hex) in [
+      ('A00000000386980701', body),
+      ('5041592E41505059', '${'01' * 68}9000'),
+    ]) {
+      final latest = snapshot(application, 3, [hex]);
+      final other = snapshot(application, 2, ['${hex}9000']);
+      final blank = snapshot(application, 1, []);
+      expect(tuReaderPublicInfoBody(application, hex), hex);
+      expect(tuReaderCurrentSnapshot([latest, other, blank]), same(other));
+    }
+    for (final other in [
+      body.substring(0, 56),
+      '${body}6A82',
+      '${body}009000',
+    ]) {
+      final blank = snapshot(aid, 1, []);
+      expect(
+        tuReaderCurrentSnapshot([
+          one,
+          snapshot(aid, 2, [other]),
+          blank,
+        ]),
+        same(blank),
+      );
+    }
+    final unknown = snapshot('0102', 1, []);
+    expect(
+      tuReaderCurrentSnapshot([
+        snapshot('0102', 3, [body]),
+        snapshot('0102', 2, ['${body}9000']),
+        unknown,
+      ]),
+      same(unknown),
+    );
+  });
+
+  test('补导非空公共信息或更新的空白记录时不沿用旧身份', () {
+    Map<String, dynamic> snapshot(int at, String? hex) => {
+      'card': {'card_id': 'card'},
+      'apps': [
+        {'app_id': 2, 'selected_aid': 'A000000632010105', 'read_at': at},
+      ],
+      'raw': [
+        {'app_id': 2, 'rec_no': 0, 'sfi': '0x15', 'hex': hex},
+      ],
+    };
+    final current = snapshot(2, '01' * 30);
+    expect(
+      tuReaderCurrentSnapshot([current, snapshot(1, null)]),
+      same(current),
+    );
+    for (final next in [
+      snapshot(1, '02' * 30),
+      snapshot(1, 'not hex'),
+      snapshot(1, '-'),
+      snapshot(2, '00' * 30),
+      snapshot(3, 'FF' * 30),
+    ]) {
+      expect(tuReaderCurrentSnapshot([current, next]), same(next));
+    }
+  });
+
+  test('补导较早且缺公共信息的备份后首次贴卡沿用原档案和自定义名称', () async {
+    final current = _createFixture(temp.createTempSync(), cardInfo: true);
+    final older = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicFile: false,
+      appReadAt: 1,
+    );
+    Future<void> add(PickedArchiveFile file) async {
+      picker.file = file;
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(
+        excluded: {'card-fixture'},
+      );
+      await transfer.confirmImport(preview);
+    }
+
+    await add(current);
+    final before = (await repository.exportDocuments()).single;
+    final fingerprint = tuReaderCardFingerprints(before.cardExtensions).single;
+    await repository.renameCard(before.card.id, '我的卡');
+    for (final file in [older, current, older]) {
+      await add(file);
+      final stored = (await repository.exportDocuments()).single;
+      expect(tuReaderCardFingerprints(stored.cardExtensions), {fingerprint});
+      expect(
+        tuReaderMatchedApplications(stored.cardExtensions).single['serial'],
+        '03104770012345678901',
+      );
+      final snapshots = tuReaderStoredCards(
+        stored.cardExtensions,
+        includeHistory: true,
+      );
+      expect(
+        snapshots.map((s) => (s['raw'] as List).length),
+        unorderedEquals([0, 2]),
+      );
+    }
+    await repository.saveIdentity(
+      fingerprint: fingerprint,
+      identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      balanceFen: 350,
+    );
+    final saved = (await repository.exportDocuments()).single;
+    expect(saved.card.id, before.card.id);
+    expect(saved.card.cardFingerprint, fingerprint);
+    expect(saved.card.customName, '我的卡');
+    expect(saved.card.balanceFen, 350);
+  });
+
+  test(
+    'restores a two-card backup on either side of a first physical read',
+    () async {
+      picker.file = _createFixture(temp, cardInfo: true);
+      await transfer.confirmImport((await transfer.pickImport())!);
+      Future<List<CardArchiveDocument>> backup() async =>
+          CardArchiveBundle.decode(
+            CardArchiveBundle(
+              exportedAt: DateTime.utc(2026),
+              cards: await repository.exportDocuments(),
+            ).encode(),
+          ).cards;
+      final before = await backup();
+      final pending = before.singleWhere((doc) => doc.importedRecords.isEmpty);
+      final other = before.singleWhere((doc) => doc.card.id != pending.card.id);
+      final physical = tuReaderCardFingerprints(pending.cardExtensions).single;
+      await repository.saveIdentity(
+        fingerprint: physical,
+        identity: const CardArchiveIdentity(
+          cardType: CardTypes.chinaTunion,
+          officialName: '实卡名称',
+          identificationSource: 'catalog',
+        ),
+        balanceFen: 350,
+      );
+      final after = await backup();
+      final captured = after.singleWhere(
+        (doc) => doc.card.cardFingerprint == physical,
+      );
+      expect(captured.card.id, pending.card.id);
+      expect(captured.card.officialName, '实卡名称');
+      await repository.deleteCard(other.card.id);
+      final preview = await repository.previewImportDocuments(before);
+      expect(preview.insertedCards, 1);
+      expect(preview.mergedCards, 1);
+      await repository.importDocuments(before);
+      final restored = await backup();
+      expect(
+        restored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+        other.toJson(),
+      );
+      final merged = restored.singleWhere((d) => d.card.id == captured.card.id);
+      expect(merged.card, captured.card);
+      expect(merged.batches, captured.batches);
+      expect((await repository.importDocuments(before)).insertedCards, 0);
+
+      await repository.deleteCard(captured.card.id);
+      await repository.importDocuments([pending]);
+      expect((await repository.previewImportDocuments(after)).mergedCards, 2);
+      await repository.importDocuments(after);
+      final upgraded = (await backup()).singleWhere(
+        (d) => d.card.id == pending.card.id,
+      );
+      expect(upgraded.card, captured.card);
+      expect(upgraded.batches, captured.batches);
+
+      final conflict = pending.copyWith(cardExtensions: const {});
+      await expectLater(
+        repository.previewImportDocuments([conflict]),
+        throwsFormatException,
+      );
+      await expectLater(
+        repository.importDocuments([conflict]),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test('uses a downloaded CU terminal index, then applies a rematch on confirmation', () async {
     picker.file = _createFixture(temp);
     final preview = (await transfer.pickImport())!;
     await transfer.confirmImport(preview);
@@ -200,7 +853,7 @@ void main() {
       (doc) => doc.importedRecords.isNotEmpty,
     );
     expect(original.importedRecords.first['tu_reader_status'], 'unavailable');
-    knowledge = await KnowledgeBase.load(rootBundle);
+    knowledge = await KnowledgeBase.load(StationFixtureBundle());
     expect(knowledge!.loadIssues, isEmpty);
     final rematch = await transfer.previewTuReaderRematch(original.card.id);
     expect(rematch.tuReaderPlan!.locations['station'], 2);
@@ -214,14 +867,228 @@ void main() {
       cardIds: {original.card.id},
     )).single;
     final first = updated.importedRecords.first;
-    expect(first['station'], '徐泾东');
-    expect(first['line'], '2号线');
+    expect(first['station'], '测试站');
+    expect(first['line'], '测试线');
     expect(first['tu_reader_reference'], knowledge!.packageVersions['CU']);
     expect(
       tuReaderOriginals(first),
       tuReaderOriginals(original.importedRecords.first),
     );
   });
+
+  for (final rematch in [true, false]) {
+    final action = rematch ? '重新匹配' : '补导原文件';
+    test('行旅录$action保留逐笔扩展，恢复旧备份不重复记账', () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      final preview = await transfer.previewTuReader(excluded: {'unselected'});
+      final original = preview.tuReaderPlan!.documents.single;
+      final first = original.importedRecords.first;
+      final backup = original.copyWith(
+        importedRecords: [
+          {...first, 'unknown': 'future', 'note': '去程'},
+          ...original.importedRecords.skip(1),
+        ],
+      );
+      await repository.importDocuments([backup]);
+      knowledge = await KnowledgeBase.load(StationFixtureBundle());
+      if (rematch) {
+        await transfer.confirmImport(
+          await transfer.previewTuReaderRematch(backup.card.id),
+        );
+      } else {
+        await transfer.pickImport();
+        await transfer.confirmImport(
+          await transfer.previewTuReader(excluded: {'unselected'}),
+        );
+      }
+      final after = (await repository.exportDocuments()).single;
+      final row = after.importedRecords.first;
+      expect(row['station'], '测试站');
+      expect(row['tu_reader_originals'], first['tu_reader_originals']);
+      expect(row['unknown'], 'future');
+      expect(row['note'], '去程');
+      expect((await repository.importDocuments([backup])).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments()).single.importedRecords,
+        after.importedRecords,
+      );
+    });
+  }
+
+  test('行旅录补导只增加观察后，双向恢复备份均保留每笔交易且不重复入账', () async {
+    Future<CardArchiveDocument> collect(int seen) async {
+      picker.file = _createFixture(temp.createTempSync(), firstLastSeen: seen);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    final before = await collect(2);
+    final after = await collect(3);
+    final id = before.card.id;
+    expect(before.importedRecords, hasLength(3));
+    expect(after.importedRecords, hasLength(3));
+    final extended = after.importedRecords.first;
+    expect(tuReaderOriginals(extended).map((s) => s['data']['last_seen_at']), [
+      2,
+      3,
+    ]);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      final result = await repository.importDocuments([backup]);
+      final history = await ArchiveHistory(repository).load(id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(preview.skippedRecords, 3);
+      expect(preview.addedRecords, 0);
+      expect(result.addedRecords, 0);
+      final merged = (await repository.exportDocuments()).single;
+      expect(merged.importedRecords, after.importedRecords);
+      await repository.deleteCard(id);
+      await repository.importDocuments([before]);
+    }
+
+    final observed = tuReaderOriginals(before.importedRecords.first).single;
+    final later = tuReaderOriginals(extended).last;
+    for (final other in [
+      {...later, 'cardId': 'unrelated'},
+      {...later, 'applicationNumber': 'different'},
+      {...later, 'hex': _credit},
+      tuReaderOriginals(before.importedRecords[1]).single,
+      observed,
+      null,
+    ]) {
+      final uncertain = before.copyWith(
+        importedRecords: [
+          {
+            ...extended,
+            'tu_reader_originals': jsonEncode([observed, other]),
+          },
+        ],
+      );
+      final preview = await repository.previewImportDocuments([uncertain]);
+      expect(preview.addedRecords, 1, reason: other.toString());
+    }
+    final ambiguous = before.copyWith(importedRecords: [extended, extended]);
+    expect(
+      (await repository.previewImportDocuments([ambiguous])).addedRecords,
+      2,
+    );
+
+    // Reserve exact matches even when a superset appears first.
+    final first = before.importedRecords.first;
+    final extra = before.copyWith(
+      importedRecords: [
+        extended,
+        first,
+        {...extended, 'unknown': 'future'},
+        {...extended, 'tu_reader_amount_fen': -211},
+      ],
+    );
+    expect((await repository.importDocuments([extra])).addedRecords, 3);
+    expect((await repository.importDocuments([extra])).addedRecords, 0);
+    expect(
+      (await repository.exportDocuments()).single.importedRecords,
+      hasLength(6),
+    );
+  });
+
+  test('行旅录截断交易重新匹配后恢复前后备份，原文只保留一份', () async {
+    picker.file = _createFixture(temp, truncatedFirst: true);
+    await transfer.pickImport();
+    await transfer.confirmImport(
+      await transfer.previewTuReader(excluded: {'unselected'}),
+    );
+    final before = (await repository.exportDocuments()).single;
+    final id = before.card.id;
+    final raw = before.importedRecords.first;
+    expect(raw['tu_reader_status'], 'unavailable');
+    expect(raw['tu_reader_amount_fen'], isNull);
+    knowledge = await KnowledgeBase.load(StationFixtureBundle());
+    await transfer.confirmImport(await transfer.previewTuReaderRematch(id));
+    final after = (await repository.exportDocuments()).single;
+    final unmatched = after.importedRecords.first;
+    expect(unmatched['tu_reader_status'], 'unknown');
+    expect(unmatched['tu_reader_originals'], raw['tu_reader_originals']);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      expect(preview.addedRecords, 0);
+      expect(preview.skippedRecords, 3);
+      expect((await repository.importDocuments([backup])).addedRecords, 0);
+      final stored = (await repository.exportDocuments()).single;
+      expect(stored.importedRecords, after.importedRecords);
+      await repository.deleteCard(id);
+      await repository.importDocuments([before]);
+    }
+    final different = after.copyWith(
+      importedRecords: [
+        {...unmatched, 'station': '独立站点'},
+        {...unmatched, 'extra': '保留扩展'},
+        {...unmatched, 'tu_reader_amount_fen': -210},
+      ],
+    );
+    expect((await repository.importDocuments([different])).addedRecords, 3);
+  });
+
+  test(
+    'full backups across a location rematch count each payment once',
+    () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final before = (await repository.exportDocuments()).single;
+      final id = before.card.id;
+      knowledge = await KnowledgeBase.load(StationFixtureBundle());
+      await transfer.confirmImport(await transfer.previewTuReaderRematch(id));
+      final after = (await repository.exportDocuments()).single;
+      expect(after.importedRecords.first['station'], '测试站');
+      for (final backup in [before, after]) {
+        final preview = await repository.previewImportDocuments([backup]);
+        expect(preview.addedRecords, 0);
+        expect(preview.skippedRecords, 3);
+        final saved = await repository.importDocuments([backup]);
+        expect(saved.addedRecords, 0);
+        expect(
+          (await repository.exportDocuments()).single.importedRecords,
+          after.importedRecords,
+        );
+        final history = await ArchiveHistory(repository).load(id);
+        expect(projectGalleryArchiveSpending(history).total, 420);
+        await repository.deleteCard(id);
+        await repository.importDocuments([before]);
+      }
+
+      final first = after.importedRecords.first;
+      final extra = after.copyWith(
+        importedRecords: [
+          first,
+          first,
+          {...first, 'unknown': 'future'},
+          {...first, 'tu_reader_amount_fen': -211},
+        ],
+      );
+      expect((await repository.importDocuments([extra])).addedRecords, 3);
+      expect((await repository.importDocuments([extra])).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments()).single.importedRecords,
+        hasLength(6),
+      );
+      final corrupt = after.copyWith(
+        importedRecords: [
+          {...before.importedRecords.first, 'tu_reader_originals': '[]'},
+          {...first, 'tu_reader_originals': '[]'},
+        ],
+      );
+      await repository.importDocuments([
+        corrupt.copyWith(importedRecords: [corrupt.importedRecords.first]),
+      ]);
+      expect((await repository.importDocuments([corrupt])).addedRecords, 1);
+    },
+  );
 
   test(
     'recognizes card information and reparses cards with no transactions',
@@ -243,7 +1110,9 @@ void main() {
       expect(initial['cityName'], isNull);
 
       await repository.renameCard(original.card.id, '自定义卡名');
-      knowledge = await KnowledgeBase.load(rootBundle);
+      knowledge = await KnowledgeBase.load(
+        stationScenario((data) => data.city('2900', '示例城市')),
+      );
       final rematch = await transfer.previewTuReaderRematch(original.card.id);
       expect(rematch.name, contains('卡片资料有更新'));
       expect(rematch.recordCount, 0);
@@ -253,7 +1122,7 @@ void main() {
         cardIds: {original.card.id},
       )).single;
       final app = tuReaderMatchedApplications(matched.cardExtensions).single;
-      expect(app['cityName'], '上海');
+      expect(app['cityName'], '示例城市');
       expect(app['referenceVersion'], knowledge!.packageVersions['TU']);
       expect(matched.card.id, original.card.id);
       expect(matched.card.customName, '自定义卡名');
@@ -264,6 +1133,311 @@ void main() {
       );
     },
   );
+
+  Future<CardArchiveDocument> seedExtended({
+    String publicAid = 'A000000632010105',
+    String? publicHex,
+  }) async {
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicAid: publicAid,
+      publicHex: publicHex,
+    );
+    final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;
+    final original = documents.singleWhere((d) => d.importedRecords.isEmpty);
+    final app = tuReaderMatchedApplications(original.cardExtensions).single;
+    final extended = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderCardInfo': [
+          {
+            ...app,
+            'unknown': {'note': '春游'},
+          },
+        ],
+      },
+    );
+    await repository.importDocuments([extended]);
+    return (await repository.exportDocuments()).single;
+  }
+
+  const appyInfo =
+      'FFFFFFFFFFFFFFFF5100009534635882030002FFFFFFFF202406212034123120240621438188010100000000052B000101015100009534635882030000000000FF8000FFFFFF';
+  test('岭南通补导同来源不同卡号，仅跳过卡号冲突的 PAY.APPY', () async {
+    final stored = await seedExtended(
+      publicAid: tuReaderAppyAid,
+      publicHex: appyInfo,
+    );
+    expect(tuReaderCardFingerprints(stored.cardExtensions), hasLength(1));
+    final other = appyInfo.replaceAll('9534635882', '9534635883');
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      publicAid: tuReaderAppyAid,
+      publicHex: '${other}9000',
+      appReadAt: 3,
+    );
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.result.insertedCards, 1);
+    expect(preview.result.mergedCards, 0);
+    expect(preview.summary, contains('跳过 1 张'));
+    await transfer.confirmImport(preview);
+    final documents = await repository.exportDocuments();
+    expect(documents, hasLength(2));
+    final unchanged = documents.singleWhere((d) => d.card.id == stored.card.id);
+    expect(unchanged.toJson(), stored.toJson());
+  });
+
+  test('岭南通补导同一卡号或卡号不可用时不误报冲突', () async {
+    await seedExtended(publicAid: tuReaderAppyAid, publicHex: appyInfo);
+    for (final info in [
+      '${appyInfo}9000',
+      appyInfo.replaceAll('9534635882', '0000000000'),
+      appyInfo.replaceAll('9534635882', 'FFFFFFFFFF'),
+      appyInfo.substring(0, 60),
+    ]) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        cardInfo: true,
+        publicAid: tuReaderAppyAid,
+        publicHex: info,
+        appReadAt: 3,
+      );
+      final preview = (await transfer.pickImport())!;
+      expect(preview.cardCount, 2);
+      expect(preview.result.mergedCards, 1);
+    }
+  });
+
+  const publicInfo =
+      '020029000000000001010310477001234567890120240828203111160000';
+  for (final (aid, body, start, length, issuer) in [
+    ('A000000632010105', publicInfo, 0, 16, '0200300000000000'),
+    ('A00000000386980701', publicInfo, 0, 4, '0400'),
+    (tuReaderAppyAid, appyInfo, 96, 8, '02005200'),
+  ]) {
+    test('补导同号应用发卡方明确不同时不能覆盖原卡 $aid', () async {
+      final stored = await seedExtended(publicAid: aid, publicHex: body);
+      Future<ArchiveImportPreview> withIssuer(String value) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          cardInfo: true,
+          publicAid: aid,
+          publicHex: body.replaceRange(start, start + length, value),
+          appReadAt: 3,
+        );
+        return (await transfer.pickImport())!;
+      }
+
+      for (final fill in ['0', 'F']) {
+        final incomplete = await withIssuer(fill * length);
+        expect(incomplete.result.mergedCards, 1);
+        expect(incomplete.cardCount, 2);
+      }
+      final conflict = await withIssuer(issuer);
+      expect(conflict.result.mergedCards, 0);
+      expect(conflict.result.insertedCards, 1);
+      expect(conflict.summary, contains('跳过 1 张'));
+      await transfer.confirmImport(conflict);
+      final documents = await repository.exportDocuments();
+      final original = documents.singleWhere(
+        (d) => d.card.id == stored.card.id,
+      );
+      expect(original.toJson(), stored.toJson());
+    });
+  }
+
+  test('来源和应用相同但实卡序列号不同，跳过冲突卡并保留其他卡片', () async {
+    final stored = await seedExtended();
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      appReadAt: 3,
+      publicHex: '020029000000000001010310477001234567890220240828203111160000',
+    );
+    final preview = (await transfer.pickImport())!;
+    expect(preview.cardCount, 1);
+    expect(preview.summary, contains('跳过 1 张'));
+    expect(preview.result.insertedCards, 1);
+    expect(preview.result.mergedCards, 0);
+    await transfer.confirmImport(preview);
+    final documents = await repository.exportDocuments();
+    expect(documents, hasLength(2));
+    final unchanged = documents.singleWhere((d) => d.card.id == stored.card.id);
+    expect(unchanged.toJson(), stored.toJson());
+
+    await transfer.pickImport();
+    await expectLater(
+      transfer.previewTuReader(excluded: {'card-fixture'}),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, '原因', contains('序列号')),
+      ),
+    );
+    expect(transfer.hasPendingImport, isFalse);
+  });
+
+  test('补导暂缺应用的资料不显示过期卡号，应用重新出现后能找回扩展', () async {
+    final stored = await seedExtended();
+    Future<CardArchiveDocument> add(PickedArchiveFile file) async {
+      picker.file = file;
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'card-fixture'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    final incomplete = await add(_createFixture(temp.createTempSync()));
+    expect(tuReaderMatchedApplications(incomplete.cardExtensions), isEmpty);
+    expect(tuReaderCardFingerprints(incomplete.cardExtensions), isEmpty);
+    expect(
+      tuReaderStoredCards(incomplete.cardExtensions, includeHistory: true),
+      hasLength(2),
+    );
+    knowledge = KnowledgeBase.empty();
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(stored.card.id),
+    );
+    final preserved = (await repository.exportDocuments()).single;
+    await repository.deleteCard(stored.card.id);
+    await repository.importDocuments([preserved]);
+    final completed = await add(
+      _createFixture(temp.createTempSync(), cardInfo: true, appReadAt: 3),
+    );
+    final info = tuReaderMatchedApplications(completed.cardExtensions).single;
+    expect(info['serial'], '03104770012345678901');
+    expect(info['unknown'], {'note': '春游'});
+    expect(completed.card.id, stored.card.id);
+  });
+
+  test('重新解析卡片资料保留应用扩展，仍可从原备份恢复其他卡', () async {
+    picker.file = _createFixture(temp, cardInfo: true);
+    final documents = (await transfer.pickImport())!.tuReaderPlan!.documents;
+    final original = documents.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = documents.singleWhere((d) => d.card.id != original.card.id);
+    final app = tuReaderMatchedApplications(original.cardExtensions).single;
+    final extended = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderCardInfo': [
+          {
+            ...app,
+            'unknown': {
+              'note': '春游',
+              'future': [2, null],
+            },
+          },
+        ],
+      },
+    );
+    final backup = [extended, other];
+    await repository.importDocuments(backup);
+    knowledge = await KnowledgeBase.load(
+      stationScenario((data) => data.city('2900', '示例城市')),
+    );
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(extended.card.id),
+    );
+    await repository.deleteCard(other.card.id);
+    final matched = (await repository.exportDocuments()).single;
+    final info = tuReaderMatchedApplications(matched.cardExtensions).single;
+    expect(info['cityName'], '示例城市');
+    expect(info['unknown'], {
+      'note': '春游',
+      'future': [2, null],
+    });
+    expect(
+      matched.cardExtensions['tuReaderDatabase'],
+      original.cardExtensions['tuReaderDatabase'],
+    );
+    await expectLater(
+      repository.importDocuments([other, original]),
+      throwsFormatException,
+    );
+    final restored = await repository.importDocuments(backup);
+    expect(restored.insertedCards, 1);
+    final again = (await repository.exportDocuments()).singleWhere(
+      (d) => d.card.id == original.card.id,
+    );
+    expect(again.cardExtensions, matched.cardExtensions);
+  });
+
+  test('restores other cards across a card information rematch', () async {
+    picker.file = _createFixture(temp, cardInfo: true);
+    await transfer.confirmImport((await transfer.pickImport())!);
+    final before = await repository.exportDocuments();
+    final original = before.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = before.singleWhere((d) => d.card.id != original.card.id);
+    await repository.renameCard(original.card.id, '春游');
+    knowledge = await KnowledgeBase.load(
+      stationScenario((data) => data.city('2900', '示例城市')),
+    );
+    await transfer.confirmImport(
+      await transfer.previewTuReaderRematch(original.card.id),
+    );
+    await repository.deleteCard(other.card.id);
+    final matched = (await repository.exportDocuments()).single;
+    final info = tuReaderMatchedApplications(original.cardExtensions).single;
+    for (final change in [
+      {'serial': '03104770012345678902'},
+      {'balanceFen': 301},
+      {'unknown': 'preserve'},
+      {'cityName': 123},
+    ]) {
+      final conflict = original.copyWith(
+        cardExtensions: {
+          ...original.cardExtensions,
+          'tuReaderCardInfo': [
+            {...info, ...change},
+          ],
+        },
+      );
+      await expectLater(
+        repository.importDocuments([other, conflict]),
+        throwsFormatException,
+      );
+    }
+    final differentSource = original.copyWith(
+      cardExtensions: {
+        ...original.cardExtensions,
+        'tuReaderDatabase': other.cardExtensions['tuReaderDatabase'],
+      },
+    );
+    await expectLater(
+      repository.importDocuments([other, differentSource]),
+      throwsFormatException,
+    );
+    expect(
+      (await repository.exportDocuments()).single.toJson(),
+      matched.toJson(),
+    );
+    final preview = await repository.previewImportDocuments(before);
+    expect(preview.insertedCards, 1);
+    expect(preview.mergedCards, 1);
+    await repository.importDocuments(before);
+    final restored = await repository.exportDocuments();
+    expect(
+      restored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+      other.toJson(),
+    );
+    final merged = restored.singleWhere((d) => d.card.id == original.card.id);
+    expect(merged.card.customName, '春游');
+    expect(merged.cardExtensions, matched.cardExtensions);
+    expect(
+      tuReaderMatchedApplications(merged.cardExtensions).single['cityName'],
+      '示例城市',
+    );
+
+    await repository.deleteCard(merged.card.id);
+    await repository.importDocuments([original]);
+    await repository.importDocuments([matched]);
+    final upgraded = (await repository.exportDocuments()).singleWhere(
+      (d) => d.card.id == original.card.id,
+    );
+    expect(upgraded.cardExtensions, matched.cardExtensions);
+  });
 
   test('rejects non-TrafArch JSON and CSV without writing', () async {
     for (final (name, source) in [
@@ -287,7 +1461,7 @@ void main() {
     test(
       'provided database restores five cards and can be imported twice',
       () async {
-        knowledge = await KnowledgeBase.load(rootBundle);
+        knowledge = await KnowledgeBase.load(StationFixtureBundle());
         expect(knowledge!.loadIssues, isEmpty);
         final file = File('$fixtures/transitu-data.db');
         picker.file = PickedArchiveFile(
@@ -374,10 +1548,19 @@ void main() {
 const _debit = '0001000000000000D20920001102340020240828120000';
 const _credit = '0002000000000003E80220001102340020240828130000';
 
-PickedArchiveFile _createFixture(Directory directory, {
+PickedArchiveFile _createFixture(
+  Directory directory, {
+  String sourceId = 'card-fixture',
   bool cardInfo = false,
+  bool publicFile = true,
+  String publicAid = 'A000000632010105',
+  String? publicHex,
+  int appReadAt = 2,
+  int firstLastSeen = 2,
+  bool truncatedFirst = false,
   bool secondTransaction = false,
   bool zeroFare = false,
+  String? applicationNumber = '00001',
 }) {
   final file = File('${directory.path}/fixture.db');
   final source = sqlite3.open(file.path);
@@ -387,14 +1570,20 @@ PickedArchiveFile _createFixture(Directory directory, {
       CREATE TABLE card_app (app_id INTEGER PRIMARY KEY, card_id TEXT, selected_aid TEXT, app_card_number TEXT, select_resp TEXT, balance_fen INTEGER, balance_resp TEXT, read_at INTEGER);
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
-      INSERT INTO cards VALUES ('card-fixture','测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0);
-      INSERT INTO card_app VALUES (1,'card-fixture','A00000000386980701','00001',NULL,0,NULL,0);
       INSERT INTO transactions_archive VALUES
-        (1,1,'0x18','$_debit','20240828','test-hash',1,2),
+        (1,1,'0x18','${truncatedFirst ? "01" : _debit}','20240828','test-hash',1,$firstLastSeen),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
+    source.execute(
+      "INSERT INTO cards VALUES (?,'测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
+      [sourceId],
+    );
+    source.execute(
+      "INSERT INTO card_app VALUES (1,?,'A00000000386980701',?,NULL,0,NULL,0)",
+      [sourceId, applicationNumber],
+    );
     if (zeroFare) {
       source.execute(
         "INSERT INTO transactions_archive VALUES (5,1,'0x18',?,'20240828','test-hash',1,2)",
@@ -411,16 +1600,19 @@ PickedArchiveFile _createFixture(Directory directory, {
       const public =
           '020029000000000001010310477001234567890120240828203111160000';
       source.execute(
-        "INSERT INTO card_app VALUES (2,'unselected','A000000632010105','00002','9000',321,'0000012C',2)",
+        "INSERT INTO card_app VALUES (2,'unselected',?,'00002','9000',321,'0000012C',?)",
+        [publicAid, appReadAt],
       );
-      source.execute(
-        """
+      if (publicFile) {
+        source.execute(
+          """
         INSERT INTO raw_records VALUES
           (2,2,'0x15',?1,0,'test-hash',1,2),
           (3,2,'0x17',?2,0,'test-hash',1,2);
       """,
-        [public, '0000000000002900000100${'00' * 49}'],
-      );
+          [publicHex ?? public, '0000000000002900000100${'00' * 49}'],
+        );
+      }
     }
   } finally {
     source.close();

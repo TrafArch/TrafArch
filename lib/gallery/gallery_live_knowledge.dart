@@ -11,6 +11,16 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
     return FutureBuilder<GalleryKnowledgeIndex>(
       future: _liveKnowledgeBrowse ??= widget.loadKnowledge(),
       builder: (context, snapshot) {
+        // FutureBuilder retains the previous data or error while replacing
+        // its future. It belongs to the previous package, not the active one.
+        if (snapshot.connectionState != ConnectionState.done) {
+          return _knowledgeHomeList([
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          ]);
+        }
         if (snapshot.hasError) {
           return _knowledgeHomeList([
             _empty(
@@ -25,15 +35,7 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
             ),
           ]);
         }
-        final index = snapshot.data;
-        if (index == null) {
-          return _knowledgeHomeList([
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 48),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-          ]);
-        }
+        final index = snapshot.requireData;
         final cities = {
           for (final city in index.cities)
             if (city.system == system) city.code: city,
@@ -74,10 +76,11 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
     final coverage = active?.coverageDatasets.where(
       (dataset) => dataset.system.toUpperCase() == system,
     );
+    final available = active?.packagePaths.containsKey(system) == true;
     return {
       'name': system == 'TU' ? '交通联合' : '城市一卡通',
-      'unavailable': active?.packagePaths.containsKey(system) != true,
-      'formatVersion': 1,
+      'unavailable': !available,
+      if (available) 'formatVersion': 1,
       'version': active?.packageVersions[system] ?? '不可用',
       'source': system == 'TU'
           ? 'TrafArch_Database_TU.sqlite'
@@ -93,9 +96,17 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
             0,
             (total, item) => total + (item['entries'] as int),
           ),
-      'cities': active?.cities.length,
-      'cards': active?.cityUnionCards.entryCount,
-      'terminals': active?.cuTerminals.length,
+      if (active != null && available)
+        if (system == 'TU') ...{
+          'cities': active.cities.length,
+          'cards': active.issuers.length,
+          'terminals': active.terminalRules.length,
+          'prefixes': active.cardPrefixes.length,
+        } else ...{
+          'cities': active.cuCities?.length,
+          'catalog': active.cityUnionCards.entryCount,
+          'terminals': active.cuTerminals.length,
+        },
     };
   }
 }

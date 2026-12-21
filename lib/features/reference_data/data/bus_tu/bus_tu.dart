@@ -1,7 +1,7 @@
 /// Read-only access to the standalone Trip Reader simplified-Chinese bus data.
 ///
 /// ```dart
-/// final database = BusTuDatabase.open('assets/data/TrafArch_Bus_TU.sqlite');
+/// final database = BusTuDatabase.open(verifiedDownloadPath);
 /// try {
 ///   final result = database.lookupTuRecord(record,
 ///     carrier: 1, amountCents: -200, date: eventTime);
@@ -16,6 +16,7 @@ import 'dart:convert';
 
 import 'package:sqlite3/sqlite3.dart';
 
+import '../../domain/tunion_bus_caller.dart';
 import 'bus_route_rules.dart';
 import 'bus_tu_classification.dart';
 
@@ -199,9 +200,9 @@ final class BusTuDatabase {
   /// [classification] is the generic transaction classifier and [carrier]
   /// is the transaction's final carrier. They use original carrier numbers
   /// (bus 1, BRT 13, unknown 99). Static labels come from the zh-CN catalog.
-  /// [language] selects the language of formula labels, including the original
-  /// localized aliases used by the Shanghai decoder. The generic city `-2`
-  /// is available when a caller has explicitly assigned that source code.
+  /// [language] selects the language of formula labels. Downloaded aliases
+  /// are zh-CN only. The generic city `-2` is available when a caller has
+  /// explicitly assigned that source code.
   /// [showBeijingBusStop] enables the optional stop ordinal after successful
   /// Beijing route decoding. [uiLanguage] controls the ordinal label and
   /// defaults to [language].
@@ -241,7 +242,8 @@ final class BusTuDatabase {
       amountCents: amountCents,
       date: date,
       language: language,
-      shanghaiRouteName: _shanghaiAlias,
+      shanghaiRouteName: (code, language) =>
+          language == 1 ? _shanghaiAlias('$code') : null,
     );
 
     if (cityCode == 5840 && terminal.startsWith('00000002')) {
@@ -254,9 +256,9 @@ final class BusTuDatabase {
         return _static(entry);
       }
       final current = formula(areaOverride: 5840);
-      final historical = _shenzhenHistory(terminal, date);
+      final historical = _shenzhenHistory(terminal, date, routeNumber: current);
       final oldLabel = historical?.routeName;
-      if (oldLabel != null && (current == null || oldLabel.contains(current))) {
+      if (oldLabel != null) {
         return _derived(oldLabel, staticEntry: entry, historical: historical);
       }
       return current == null
@@ -360,9 +362,8 @@ final class BusTuDatabase {
     return _static(_prefix('M0.y.a', key, city: '5810').entry);
   }
 
-  String? _shanghaiAlias(int code, int language) => language == 1
-      ? _find('M0.I.a', ['$code'], city: '2900')?.routeName
-      : null;
+  String? _shanghaiAlias(String key) =>
+      _find('M0.I.a', [key], city: '2900')?.routeName;
 
   // Rail labels are outside this catalog, but an original rail lookup hit
   // still prevents the generic carrier-1 route fallback.
@@ -397,14 +398,28 @@ final class BusTuDatabase {
         );
   }
 
-  static bool _hasRailPrefix(String key) {
-    for (var length = key.length; length >= 5; length--) {
-      if (_railLookupPrefixes.contains(key.substring(0, length))) return true;
+  static bool _hasRailPrefix(String key) => TunionBusCaller.hasRailPrefix(key);
+
+  /// Look up just the missing name. An existing formula or operator hit may
+  /// request a name, but must never acquire a different station or service.
+  String? lookupRouteName(
+    String city,
+    String key,
+    DateTime date, {
+    String? routeNumber,
+  }) {
+    if (city == '2900') return _shanghaiAlias(key);
+    if (city == '5840' && key.length == 16 && key.startsWith('00000002')) {
+      return _shenzhenHistory(key, date, routeNumber: routeNumber)?.routeName;
     }
-    return false;
+    return null;
   }
 
-  BusReferenceEntry? _shenzhenHistory(String terminal, DateTime date) {
+  BusReferenceEntry? _shenzhenHistory(
+    String terminal,
+    DateTime date, {
+    String? routeNumber,
+  }) {
     final key = terminal.substring(terminal.length - 8);
     final field = switch (key) {
       _ when key.startsWith('20') => 'M0.J.a',
@@ -412,7 +427,12 @@ final class BusTuDatabase {
       _ when key.startsWith('3101') => 'M0.L.a',
       _ => 'M0.M.a',
     };
-    return _find(field, [key], city: '5840', date: date);
+    final entry = _find(field, [key], city: '5840', date: date);
+    if (entry == null || routeNumber == null) return entry;
+    // A terminal can be reassigned. Route 2 is compatible with M2 or M02,
+    // but a digit inside M12 or M20 is not evidence for that route.
+    final numbers = _routeDigits.allMatches(entry.routeName ?? '');
+    return numbers.any((match) => match[1] == routeNumber) ? entry : null;
   }
 
   _PrefixMatch _prefix(String field, String key, {String? city}) {
@@ -456,6 +476,7 @@ final class BusTuDatabase {
 }
 
 final _hexKey = RegExp(r'^[0-9A-F]+$');
+final _routeDigits = RegExp(r'0*([0-9]+)');
 final _cityPattern = RegExp(r'^[0-9]{4}$');
 
 String? _nonEmpty(String? value) => value == '' ? null : value;

@@ -13,8 +13,68 @@ class _Documents extends PathProviderPlatform {
   Future<String?> getApplicationDocumentsPath() async => path;
 }
 
+// Leave an unrelated entry in the staging directory so deleting it fails.
+// Optionally obstruct the actual write too, before its atomic rename.
+final class _BusySettingsDirectory extends IOOverrides {
+  _BusySettingsDirectory(this.root);
+
+  final Directory root;
+  var blockWrite = false;
+  var blocked = 0;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    final staging = file.parent.path;
+    if (staging.startsWith('${root.path}${Platform.pathSeparator}settings-') &&
+        path.endsWith(FileSettingsStore.fileName)) {
+      Directory(blockWrite ? path : '$staging/busy').createSync();
+      blocked++;
+    }
+    return file;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('关闭分析后临时目录清理受阻仍报告成功，写入失败则保留旧偏好', () async {
+    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Documents(dir.path);
+    addTearDown(() async {
+      PathProviderPlatform.instance = previous;
+      await dir.delete(recursive: true);
+    });
+    final store = FileSettingsStore();
+    const key = SettingsKeys.legalConsent;
+    await store.write(key, 'v3:analytics-on');
+    final busy = _BusySettingsDirectory(dir);
+    await IOOverrides.runWithIOOverrides(
+      () => store.write(key, 'v3:analytics-off'),
+      busy,
+    );
+    expect(busy.blocked, 1);
+    expect(await FileSettingsStore().read(key), 'v3:analytics-off');
+    busy.blockWrite = true;
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => store.write(key, 'v3:analytics-on'),
+        busy,
+      ),
+      throwsA(
+        isA<FileSystemException>().having(
+          (e) => e.path,
+          'failed file',
+          endsWith(FileSettingsStore.fileName),
+        ),
+      ),
+    );
+    expect(busy.blocked, 2);
+    expect(await FileSettingsStore().read(key), 'v3:analytics-off');
+    await store.write(SettingsKeys.themeMode, 'dark');
+    expect(await FileSettingsStore().read(SettingsKeys.themeMode), 'dark');
+  });
+
   test('损坏的设置行不阻断同意记录读取、重写及后续启动', () async {
     final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
     final previous = PathProviderPlatform.instance;

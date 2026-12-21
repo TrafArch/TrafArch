@@ -6,6 +6,10 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../../../protocols/transit/city_union/city_union_reader.dart';
+import '../../../protocols/transit/tunion/tunion_codec.dart';
+import '../../../protocols/transit/tunion/tunion_reader.dart';
+
 typedef TuReaderFields = Map<String, dynamic>;
 
 class TuReaderCard {
@@ -14,6 +18,12 @@ class TuReaderCard {
   final String name;
   final List<TuReaderFields> records;
   final TuReaderFields evidence;
+
+  // Selection keys are trimmed, but SQLite row ownership uses the exact ID.
+  String get sourceId => switch (evidence['card']) {
+    {'card_id': final String source} when tuReaderText(source) == id => source,
+    _ => id,
+  };
 }
 
 String? tuReaderText(Object? value) =>
@@ -26,6 +36,28 @@ String? tuReaderHex(Object? value) {
   return hex != null && RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(hex)
       ? hex
       : null;
+}
+
+final _tuWallet = tuReaderHex(TUnionCodec.hexBytes(CommonUnitTu.walletAid));
+final _cuWallet = tuReaderHex(TUnionCodec.hexBytes(CommonUnitCu.walletAid));
+const tuReaderAppyAid = '5041592E41505059';
+
+String? tuReaderProtocolForAid(String? aid) {
+  if (aid == null) return null;
+  if (aid == _tuWallet) return 'TU';
+  if (aid == _cuWallet) return 'CU';
+  return null;
+}
+
+// Normalize only when comparing recognized 0x15 observations. Some exports
+// keep SW1/SW2. A body that itself ends in 9000 must stay intact.
+String tuReaderPublicInfoBody(String? aid, String hex) {
+  if (!hex.endsWith('9000')) return hex;
+  if (hex.length == 64 && tuReaderProtocolForAid(aid) != null) {
+    return hex.substring(0, 60);
+  }
+  if (hex.length == 144 && aid == tuReaderAppyAid) return hex.substring(0, 140);
+  return hex;
 }
 
 int? tuReaderSfi(Object? value) => switch (value) {
@@ -60,10 +92,92 @@ Iterable<TuReaderFields> tuReaderStoredCards(
     if (snapshots is! List) continue;
     if (includeHistory) {
       yield* snapshots.whereType<TuReaderFields>();
-    } else if (snapshots.lastOrNull case final TuReaderFields snapshot) {
+    } else if (tuReaderCurrentSnapshot(snapshots) case final snapshot?) {
       yield snapshot;
     }
   }
+}
+
+/// Imports are appended in file selection order. A demonstrably older,
+/// incomplete backup must not displace a later read of the same applications.
+/// Keep the original list and every READ BINARY observation unchanged.
+TuReaderFields? tuReaderCurrentSnapshot(List<dynamic> snapshots) {
+  final last = snapshots.lastOrNull;
+  if (last is! TuReaderFields) return null;
+  if (snapshots.length == 1 || last['raw'] is! List) return last;
+  final raw = last['raw'] as List;
+  if (raw.any(_hasPublicInfoEvidence)) return last;
+  final current = _applicationTimes(last);
+  if (current == null) return last;
+  final card = last['card'];
+  if (card is! Map || tuReaderText(card['card_id']) == null) return last;
+  TuReaderFields? selected;
+  Set<(int, String)>? identity;
+  for (final snapshot
+      in snapshots.reversed.skip(1).whereType<TuReaderFields>()) {
+    final other = snapshot['card'];
+    final files = snapshot['raw'];
+    if (other is! Map ||
+        other['card_id'] != card['card_id'] ||
+        files is! List) {
+      continue;
+    }
+    final times = _applicationTimes(snapshot);
+    if (times == null ||
+        times.length != current.length ||
+        current.entries.any((e) => (times[e.key] ?? 0) <= e.value)) {
+      continue;
+    }
+    final public = <(int, String)>{};
+    final aids = {for (final (id, aid, _) in times.keys) id: aid};
+    for (final file in files.where(_hasPublicInfoEvidence)) {
+      if ((file['app_id'], tuReaderHex(file['hex'])) case (
+        final int id,
+        final String hex,
+      )) {
+        public.add((id, tuReaderPublicInfoBody(aids[id], hex)));
+      } else {
+        return last;
+      }
+    }
+    if (public.isEmpty) continue;
+    if (identity != null &&
+        (identity.length != public.length || !identity.containsAll(public))) {
+      return last;
+    }
+    identity = public;
+    selected ??= snapshot;
+  }
+  return selected ?? last;
+}
+
+final _blankPublicInfo = RegExp(r'^(?:(?:00)+|(?:FF)+)?(?:9000)?$');
+
+bool _hasPublicInfoEvidence(Object? row) {
+  if (row is! Map || row['rec_no'] != 0 || tuReaderSfi(row['sfi']) != 0x15) {
+    return false;
+  }
+  // A filler body or just the success status contains no identity. Keep
+  // nonblank, even malformed, input as a barrier to automatic association.
+  final value = row['hex'];
+  if (value == null || (value is String && value.trim().isEmpty)) return false;
+  final hex = tuReaderHex(value);
+  return hex == null || !_blankPublicInfo.hasMatch(hex);
+}
+
+Map<(int, String, String?), int>? _applicationTimes(TuReaderFields snapshot) {
+  final apps = snapshot['apps'];
+  if (apps is! List || apps.isEmpty) return null;
+  final result = <(int, String, String?), int>{};
+  for (final app in apps) {
+    if (app is! Map) return null;
+    final id = app['app_id'];
+    final aid = tuReaderHex(app['selected_aid']);
+    final at = app['read_at'];
+    if (id is! int || aid == null || at is! int || at <= 0) return null;
+    result[(id, aid, tuReaderText(app['app_card_number']))] = at;
+  }
+  return result.length == apps.length ? result : null;
 }
 
 bool isTuReaderSqlite(Uint8List bytes) {

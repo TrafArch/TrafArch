@@ -143,8 +143,13 @@ class FileSettingsStore implements SettingsStore {
       // existing target is retained and the error remains visible to the user.
       await temporary.rename(file.path);
     } finally {
-      if (await temporary.exists()) await temporary.delete();
-      await staging.delete();
+      try {
+        if (await temporary.exists()) await temporary.delete();
+        await staging.delete();
+      } on FileSystemException {
+        // Cleanup cannot undo a committed preference (including an analytics
+        // opt-out), and must not replace the original write error either.
+      }
     }
   }
 }

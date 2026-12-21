@@ -315,7 +315,7 @@ extension _GalleryInspection on _GalleryViewState {
             _gap(10),
             _text(
               unavailable
-                  ? '联网后会自动下载，也可在设置中检查交通资料更新。不会影响读卡和查看档案。'
+                  ? '$_knowledgeDownloadHint仍可读卡和查看档案。'
                   : indexedCities != null
                   ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
                   : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
@@ -337,6 +337,7 @@ extension _GalleryInspection on _GalleryViewState {
         for (final pair in [
           ('cities', '城市码表'),
           ('cards', '机构指纹'),
+          ('catalog', '卡片目录'),
           ('terminals', '终端规则'),
           ('routes', '线路规则'),
           ('bus', '公交资料'),
@@ -1088,9 +1089,13 @@ extension _GalleryInspection on _GalleryViewState {
           app.qrAcquiring
               ? null
               : () async {
-                  if (!await app.clearQr() && mounted) {
-                    _toast('清除乘车码失败，请重试。', type: GalleryFeedbackType.error);
-                  }
+                  final feedback = GalleryFeedbackHost.messengerOf(context);
+                  await app.clearQr(
+                    onFailure: () => feedback(
+                      '清除乘车码失败，请重试。',
+                      type: GalleryFeedbackType.error,
+                    ),
+                  );
                 },
           icon: Icons.delete_outline_rounded,
         ),

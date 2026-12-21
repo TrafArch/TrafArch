@@ -14,6 +14,10 @@ class LingnanTong {
   final ApduExchange _apdu;
   final DateTime Function() _today;
 
+  static bool isBlankFare(List<int> body) =>
+      body.length >= 23 &&
+      (body.every((b) => b == 0) || body.every((b) => b == 0xFF));
+
   static bool matchesTuIdentity({
     required bool confirmed,
     required String? cardNumber,
@@ -233,7 +237,7 @@ class LingnanTong {
         0x17,
       ], 'LNT transaction $n');
       if (body == null || body.length < 23) break;
-      if (body.every((b) => b == 0)) continue;
+      if (isBlankFare(body)) continue;
       final type = body[9];
       final subtype = body[22];
       final amount = _be(body.sublist(6, 9));

@@ -31,6 +31,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_pa
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/tu_scenario.dart';
+
 // Exact successful record bodies from the LAST read in
 // transit_card_log_20261104_160640.txt: 2026-11-04 16:06:30, Build 2122.
 // The earlier 2026-10-30 session in that same exported log is not replayed.
@@ -249,7 +251,7 @@ void main() {
     );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(stationScenario(intercityExample));
     await reference.initialize();
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
@@ -263,7 +265,7 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  test('绍兴城际真实末轮读取保留10条交易18条1A及30条1E原文和原分类', () {
+  test('甲城际真实末轮读取保留10条交易18条1A及30条1E原文和原分类', () {
     expect(view.parsedCard!.info.balanceFen, 1500);
     expect(view.parsedCard!.transactionFileObserved, isTrue);
     expect(view.parsedCard!.transactions, hasLength(10));
@@ -691,10 +693,10 @@ void _expectIntercityJourney<T>(Iterable<JourneyPresentation<T>> journeys) {
   expect(journey.state, JourneyState.completed);
   expect(_civil(journey.start?.time), '2026/11/4 7:49:47');
   expect(_civil(journey.end?.time), '2026/11/4 9:41:23');
-  expect(journey.start?.line, '绍兴城际');
-  expect(journey.start?.station, '钱清');
-  expect(journey.end?.line, '宁波城际');
-  expect(journey.end?.station, '宁波');
+  expect(journey.start?.line, '甲城际');
+  expect(journey.start?.station, '起点站');
+  expect(journey.end?.line, '乙城际');
+  expect(journey.end?.station, '终点站');
   expect(journey.isCrossCity, isTrue);
   expect(journey.cityLabel, isNull);
   expect(journey.duration, const Duration(hours: 1, minutes: 51, seconds: 36));

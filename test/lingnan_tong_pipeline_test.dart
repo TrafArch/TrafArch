@@ -186,6 +186,90 @@ void _expectLnt(ReadResult local) {
 }
 
 void main() {
+  for (final wrapped in [false, true]) {
+    for (final confirmed in [false, true]) {
+      test('TU 过程文件尾段不全时保留完整出站且只配对一次 模板=$wrapped 复核=$confirmed', () async {
+        final record = wrapped ? '7030$_tuMetroExit' : _tuMetroExit;
+        final bulk = '$record${record.substring(0, 12)}';
+        final replay = _Replay([
+          ..._rejectAppy(),
+          ..._beforeTuWallet(),
+          ..._tu(metroExit: true).takeWhile((s) => s.command != '00B201F500'),
+          _Step('00B201F500', bulk),
+          if (confirmed) ...[
+            _Step('00B201F400', _tuMetroExit),
+            _Step.reject('00B202F400'),
+          ] else
+            _Step.reject('00B201F400'),
+        ]);
+        final scan = await LocalCardReader(replay.call).scan();
+        replay.verify();
+        final card = scan.result!.parsedCard;
+        final process = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+        final trips = process.where((r) => r.trip != null);
+        expect(trips, hasLength(1));
+        expect(trips.single.recordNumberIsReliable, confirmed);
+        expect(
+          process.where((r) => r.recordNumber == 0).single.raw,
+          _bytes(bulk),
+        );
+        final view = ScanPresentation(
+          TransitReadOutcome(card, applications: scan.applications),
+          KnowledgeBase.empty(),
+        );
+        final trip = view.analysis!.trips.single;
+        expect(trip.rideStatusName, '出站');
+        expect(trip.amountFen, 200);
+      });
+    }
+  }
+
+  test('CU 已读出独立公共信息时继续优先采用 CU', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+      _Step(_cuSelect),
+      _Step(
+        '00B095001E',
+        '869820000126000001022000112233445566778820240101203012310000',
+      ),
+      _Step.lost('805C000204'),
+    ]);
+    final scan = await LocalCardReader(replay.call).scan();
+    replay.verify();
+    expect(scan.result?.parsedCard.parserId, CardParserIds.cityUnion);
+    expect(scan.result?.parsedCard.info.balanceFen, isNull);
+    final local = scan.applications.singleWhere((a) => a.appId == 'lingnan');
+    expect(local.balanceFen, 3840);
+  });
+
+  test('CU 只返回公共文件碎片时保留已读出的地方卡和断场证据', () async {
+    final replay = _Replay([
+      ..._lnt(),
+      ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+      _Step(_cuSelect),
+      _Step('00B095001E', '8698'),
+      _Step.lost('805C000204'),
+    ]);
+    final scan = await LocalCardReader(replay.call).scan();
+    replay.verify();
+    final result = scan.result!;
+    final card = result.parsedCard;
+    expect(card.parserId, CardParserIds.lingnanTong);
+    expect(card.info.applicationSerial, '9534635882');
+    expect(card.info.balanceFen, 3840);
+    _expectLnt(result.readResult);
+    expect(result.readResult.transportFailure, same(_tagLost));
+    final identified = CardIdentificationService(KnowledgeBase.empty())
+        .identify(card);
+    expect(identified?.cardNumber, '9534635882');
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    expect(cu.state, ApplicationProbeState.partial);
+    expect(cu.transportFailure, same(_tagLost));
+    final evidence = cu.payload! as ParsedCard;
+    expect(evidence.cityUnionFiles.single.rawHex.replaceAll(' ', ''), '8698');
+  });
+
   test('交通联合主应用缺少有效期时不采用岭南通副钱包日期', () async {
     final replay = _Replay([
       ..._lnt(),
@@ -322,6 +406,27 @@ void main() {
       replay.verify();
     },
   );
+
+  test('岭南通跳过全 FF 和全零空槽，原槽位的零额进站和真实扣款仍保留', () async {
+    final replay = _Replay([
+      ..._lnt(fare: 'FF' * 23).take(6),
+      _Step('00B202C417', realFares.first),
+      _Step('00B203C417', '00' * 23),
+      _Step('00B204C417', realFares[5]),
+      _Step.reject('00B205C417'),
+      ..._beforeTuWallet(),
+      ..._tu(),
+    ]);
+    final result = (await LocalCardReader(replay.call).read())!;
+    _expectTu(result, _serial);
+    final wallet = result.parsedCard.localCard!;
+    final trips = _trips(wallet);
+    expect(trips.map((r) => r.balanceDelta), [-100, 0]);
+    expect(trips.map((r) => r.recordNumber), [2, 4]);
+    expect(trips.last.rawBody, _bytes(realFares[5]));
+    expect(wallet.extras.slots['lnt.transactions'], hasLength(2));
+    replay.verify();
+  });
 
   test('stateful card locks APPY/TICL after MF or TU selection; early LNT survives', () async {
     final replay = _Replay([..._lnt(), ..._beforeTuWallet(), ..._tu()]);

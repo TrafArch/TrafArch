@@ -19,12 +19,19 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
   Object? _manualOwner;
 
   @override
+  void initState() {
+    super.initState();
+    _resumeCheck();
+  }
+
+  @override
   void didUpdateWidget(ReferenceUpdateTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.updates != widget.updates) {
       _releaseManualPresentation(oldWidget.updates);
       _checking = false;
       _results = const [];
+      _resumeCheck();
     }
   }
 
@@ -43,18 +50,35 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
     }
   }
 
-  Future<void> _update() async {
-    if (_checking) return;
+  void _resumeCheck() {
     final updates = widget.updates;
-    final owner = _manualOwner = Object();
-    updates.beginManualPresentation(owner);
+    final request = updates.pendingManualCheck;
+    if (request == null) return;
+    _checking = true;
+    // Registering the presenter can notify the page hosting this tile.
+    scheduleMicrotask(() {
+      if (mounted && identical(updates, widget.updates)) {
+        unawaited(_present(request));
+      }
+    });
+  }
+
+  void _update() {
+    if (_checking) return;
     setState(() {
       _checking = true;
       _results = const [];
     });
+    unawaited(_present(widget.updates.checkManually()));
+  }
+
+  Future<void> _present(Future<List<ReferenceUpdateEntry>> request) async {
+    final updates = widget.updates;
+    final owner = _manualOwner = Object();
+    updates.beginManualPresentation(owner);
     final List<ReferenceUpdateEntry> report;
     try {
-      report = await updates.check();
+      report = await request;
     } catch (_) {
       if (!mounted || !identical(_manualOwner, owner)) return;
       setState(() => _checking = false);

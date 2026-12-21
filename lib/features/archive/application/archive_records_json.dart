@@ -8,11 +8,17 @@ import '../data/app_database.dart';
 import '../data/tu_reader_backup.dart';
 import '../domain/archive_context.dart';
 import '../domain/archive_export_options.dart';
+import '../domain/captured_archive_time.dart';
 import '../domain/captured_cycle_money.dart';
 import '../domain/card_name_extension.dart';
 import '../presentation/archive_record_presenter.dart';
+import '../presentation/archive_trip_presenter.dart';
 import '../presentation/shanghai_archive_mirrored_records.dart';
+import '../../reference_data/domain/tu_transit_facility.dart';
+import '../../transit_analysis/tunion_record_context.dart'
+    show facilityForBusCycle;
 import '../../trips/local_card_trip_presenter.dart';
+import '../../trips/suica_trip_presenter.dart' show suicaHistorySourceLabel;
 import 'archive_history.dart';
 import 'cu_archive_projection.dart';
 import 'suica_archive_projection.dart';
@@ -37,6 +43,113 @@ class ArchiveRecordsDocument {
   final DateTime exportedAt;
 }
 
+const archiveEntryTypes = {'进站', '进闸', '上车', '进场'};
+const archiveFacilityDebitType = '一票制设施 · 消费';
+
+/// A field export's signed amount retains its meaning when source and type
+/// columns are omitted. Explicit process, balance and count evidence still
+/// excludes a row from monetary spending.
+({int amount, String code, int digits})? archiveFieldDebit(
+  Map<String, dynamic> row,
+) {
+  final code = row['currency'];
+  final text = row['amount'];
+  if (code is! String || text is! String) return null;
+  final source = row['source'];
+  final type = row['record_type'];
+  final applicationFare =
+      (source == 'TU 0x1A' || source == null) &&
+      (type == '轨道进出站' ||
+          type == '公交上下车' ||
+          (type == archiveFacilityDebitType && source == 'TU 0x1A') ||
+          (type == null && source != null)) &&
+      // A field export can omit either clock. If the exit column was
+      // selected, only an actual, consistent exit supports a completed fare.
+      (!row.containsKey('exit_time') ||
+          archiveExitSupportsFare(row['entry_time'], row['exit_time']));
+  // The native field exporter only signs a standalone 1E amount for a
+  // confirmed debit. Preserve it when the optional type column was omitted.
+  final processFare =
+      source == 'TU 0x1E' &&
+      (!row.containsKey('record_type') ||
+          const {
+            '出站',
+            '下车',
+            '单次消费',
+            '补票',
+            archiveFacilityDebitType,
+          }.contains(type));
+  final wallet =
+      source is String &&
+      RegExp(r'^(?:TU 0x18(?: \+ 0x1[AE])*|CU 0x(?:18|19|1A|06))$')
+          .hasMatch(source);
+  if (source == suicaHistorySourceLabel ||
+      isTuReaderProcessField(row) ||
+      source == localTripSourceLabels[LocalTripSourceFilter.cika] ||
+      (source is String &&
+          (source.startsWith('TU ') || source.startsWith('CU ')) &&
+          !wallet &&
+          !processFare &&
+          !applicationFare)) {
+    return null;
+  }
+  final operation = type is String ? type.split(' · ').last : null;
+  if ((!applicationFare && (type == '轨道进出站' || type == '公交上下车')) ||
+      archiveEntryTypes.contains(operation) ||
+      const {'充值', '充次', '扣次', '过程记录'}.contains(operation) ||
+      (operation != null && operation.contains('余额'))) {
+    return null;
+  }
+  final unit = row['amount_unit'];
+  if (unit == '次' || (unit is String && unit.contains('余额'))) return null;
+  final match = RegExp(r'^[-−](¥|MOP\$|HK\$)?(\d+)(?:\.(\d+))?$')
+      .firstMatch(text);
+  if (match == null) return null;
+  final symbol = match.group(1);
+  if (symbol != null &&
+      symbol != const {'CNY': '¥', 'MOP': r'MOP$', 'HKD': r'HK$'}[code]) {
+    return null;
+  }
+  final fraction = match.group(3) ?? '';
+  final digits = switch (code) {
+    'JPY' => 0,
+    'CNY' || 'HKD' || 'MOP' => 2,
+    _ => fraction.length,
+  };
+  if (fraction.length > digits) return null;
+  if (unit is String &&
+      unit.startsWith('10^-') &&
+      unit != '10^-$digits $code') {
+    return null;
+  }
+  final amount = int.tryParse(
+    '${match.group(2)}${fraction.padRight(digits, '0')}',
+  );
+  if (amount == null || amount <= 0) return null;
+  return (amount: amount, code: code, digits: digits);
+}
+
+Object? _selectedAmount(
+  Map<String, dynamic> record,
+  Set<ArchiveExportField> fields,
+) {
+  final amount = record['amount'];
+  if (amount is! String) return amount;
+  if (isTuReaderProcessField(record) &&
+      (!fields.contains(ArchiveExportField.source) ||
+          !fields.contains(ArchiveExportField.recordType))) {
+    // Without both labels this legacy process amount reads as a wallet fare.
+    return null;
+  }
+  final type = record['record_type'];
+  if (!fields.contains(ArchiveExportField.recordType) &&
+      type is String &&
+      archiveEntryTypes.contains(type.split(' · ').last)) {
+    return null;
+  }
+  return amount;
+}
+
 String encodeArchiveRecords(
   List<Map<String, dynamic>> records, {
   required Set<ArchiveExportField> fields,
@@ -48,9 +161,32 @@ String encodeArchiveRecords(
     for (final record in records)
       {
         for (final field in ordered)
-          if (record.containsKey(field.key)) field.key: record[field.key],
+          if (record.containsKey(field.key))
+            field.key: field == ArchiveExportField.amount
+                ? _selectedAmount(record, fields)
+                : record[field.key],
       },
   ];
+  // A second export can remove the only reason a legacy amount was excluded
+  // (e.g. an impossible exit time, a count unit or a balance label). Keep
+  // the original value if the selected evidence still describes it correctly.
+  if (fields.contains(ArchiveExportField.amount) &&
+      fields.contains(ArchiveExportField.currency) &&
+      !fields.containsAll(const {
+        ArchiveExportField.source,
+        ArchiveExportField.recordType,
+        ArchiveExportField.entryTime,
+        ArchiveExportField.exitTime,
+        ArchiveExportField.amountUnit,
+      })) {
+    for (final (i, row) in selected.indexed) {
+      if (row['amount'] is String &&
+          archiveFieldDebit(records[i]) == null &&
+          archiveFieldDebit(row) != null) {
+        row['amount'] = null;
+      }
+    }
+  }
   // Validate field types before encoding; no fallback stringifies an object
   // that could carry private evidence through a selected, seemingly scalar key.
   _validateRows(selected, ordered.map((f) => f.key).toSet());
@@ -156,11 +292,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
       for (final record in history.records)
         if (record.kind == ArchiveRecordKind.transaction)
           record: [
-            for (final batches in _slotBatches(record.sources))
-              _TransactionRow(record, _tuRow(card, record), batches),
+            for (final slot in _slots(record.sources))
+              _TransactionRow(record, _tuRow(card, record), slot),
           ],
     };
     final links = _SavedLinks(transactions.values.expand((rows) => rows));
+    final cycleRows = <(String, String), Map<String, dynamic>>{};
+    final applicationRows = <(String, String), Map<String, dynamic>>{};
+    final paid = <(String, String), String>{};
     for (final record in history.records) {
       if (record.kind == ArchiveRecordKind.transaction) {
         for (final transaction in transactions[record]!) {
@@ -171,14 +310,52 @@ List<Map<String, dynamic>> projectArchiveRecords(
       }
       if (record.kind == ArchiveRecordKind.process) {
         final process = _process(record.fields);
-        final recipients = process == null
-            ? null
-            : links.consume(record, cycleDisplayKey(process));
-        if (recipients != null) {
+        final key = process == null ? null : cycleDisplayKey(process);
+        for (final slot in _slots(record.sources)) {
+          final batches = [for (final source in slot) source.batchId];
+          final row = _tuRow(card, record);
+          final recipients = key == null
+              ? null
+              : links.consume(
+                  record,
+                  key,
+                  slotBatches: batches,
+                  cycle: process,
+                );
+          // An incomplete wallet can identify the cycle without supplying
+          // the fare. Keep that debit on the verified cycle, never on 0x18.
+          if (recipients == null ||
+              recipients.every(
+                (wallet) => archiveCycleSuppliesFare(wallet.record, record),
+              )) {
+            if (recipients == null &&
+                key != null &&
+                links.consumeRepeatedCycleFare(record, key, batches, row)) {
+              // A later read can retain the same cycle after the wallet
+              // entry rolls out. Keep its fields, but never sign it twice.
+              for (final source in slot) {
+                paid[(source.batchId, source.path)] = row['amount'] as String;
+              }
+              row['amount'] = null;
+            }
+            witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
+            if (row['amount'] != null) {
+              for (final source in slot) {
+                cycleRows[(source.batchId, source.path)] = row;
+              }
+            }
+            result.add(row);
+            continue;
+          }
           for (final recipient in recipients) {
             recipient.addSource('0x1E');
-            witness('A000000632010105', 0x1e, record.fields['rawHex'], recipient.row);
-            _copyMissing(recipient.row, _tuRow(card, record), const [
+            witness(
+              'A000000632010105',
+              0x1e,
+              record.fields['rawHex'],
+              recipient.row,
+            );
+            _copyMissing(recipient.row, row, const [
               'entry_time',
               'exit_time',
               'entry_station',
@@ -191,11 +368,7 @@ List<Map<String, dynamic>> projectArchiveRecords(
               'exit_line_code',
             ]);
           }
-          continue;
         }
-        final row = _tuRow(card, record);
-        witness('A000000632010105', 0x1e, record.fields['rawHex'], row);
-        result.add(row);
         continue;
       }
       final original = _tuRow(card, record);
@@ -229,6 +402,10 @@ List<Map<String, dynamic>> projectArchiveRecords(
               links.coversRepeatedExit(record, key, original)) {
             // A partial reread keeps its independent display evidence. The same
             // charge already has a wallet row in the original linked capture.
+            for (final source in record.sources) {
+              paid[(source.batchId, source.path)] =
+                  original['amount'] as String;
+            }
             original['amount'] = null;
           }
           continue;
@@ -263,7 +440,73 @@ List<Map<String, dynamic>> projectArchiveRecords(
         original['amount'] = null;
         original['amount_raw'] = null;
       }
+      if (original['amount'] != null) {
+        for (final source in record.sources) {
+          applicationRows[(source.batchId, source.path)] = original;
+        }
+      }
       result.add(original);
+    }
+    if (applicationRows.isNotEmpty || cycleRows.isNotEmpty) {
+      for (final rows in transactions.values) {
+        for (final wallet in rows) {
+          final amount = wallet.row['amount'];
+          if (wallet.linked.isEmpty ||
+              amount is! String ||
+              !amount.startsWith('-')) {
+            continue;
+          }
+          for (final source in wallet.sources) {
+            paid[(source.batchId, source.path)] = amount;
+          }
+        }
+      }
+    }
+    late final projection = presentArchiveJourneys(
+      history.records,
+      batches: history.batches,
+      cardType: card.cardType,
+    );
+    if ((applicationRows.isNotEmpty && cycleRows.isNotEmpty) ||
+        (paid.isNotEmpty &&
+            (applicationRows.isNotEmpty || cycleRows.isNotEmpty)) ||
+        (history.batches.length > 1 &&
+            (applicationRows.length > 1 || cycleRows.length > 1))) {
+      // Preserve each field row, but sign only one observation of the same
+      // verified fare. Prefer a wallet debit, then the application, then 1E.
+      for (final fare in projection.observedFares(history.records)) {
+        if (fare.sources.length < 2) continue;
+        final amount = _decimal(-fare.amount, fare.digits);
+        final keys = fare.sources.map((s) => (s.batchId, s.path));
+        final inWallet = keys.any((key) => paid[key] == amount);
+        final rows = {
+          for (final bySource in [applicationRows, cycleRows])
+            for (final key in keys)
+              if (bySource[key] case final row? when row['amount'] == amount)
+                row,
+        };
+        for (final row in rows.skip(inWallet ? 0 : 1)) {
+          row['amount'] = null;
+        }
+      }
+    }
+    // Keep both sets of exported fields when a reread fills in missing
+    // details. Only the preferred observation carries the signed amount.
+    // Delay this until saved 1A/1E links have used the original amounts.
+    if (history.batches.length > 1 &&
+        _mayRepeatWalletTransaction(transactions.keys)) {
+      final repeats = {
+        for (final journey in projection.journeys)
+          ...projection.repeatedTransactionSources(journey),
+      };
+      if (repeats.isNotEmpty) {
+        for (final MapEntry(key: record, value: rows) in transactions.entries) {
+          final count = record.occurrenceCount(excluding: repeats);
+          for (final transaction in rows.skip(count)) {
+            transaction.row['amount'] = null;
+          }
+        }
+      }
     }
     final cu = projectCuArchive(history);
     final cnyTransactions = cu.transactionsInCnyFen(history.batches);
@@ -285,8 +528,14 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'record_type': mirrored ? '${view.kindLabel}（镜像记录）' : view.kindLabel,
         'source':
             'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}',
-        'time': civil == null ? null : '${_civilText(civil)}+08:00',
-        'time_basis': utc == null ? 'unknown' : 'UTC+08:00',
+        'time': civil == null
+            ? view.recordedDay
+            : '${archiveCivilText(civil)}+08:00',
+        'time_basis': utc != null
+            ? 'UTC+08:00'
+            : view.recordedDay != null
+            ? '卡内日期，时刻未知'
+            : 'unknown',
         'station': location?.station,
         'station_code': location?.stationCode,
         'line': location?.line,
@@ -327,9 +576,11 @@ List<Map<String, dynamic>> projectArchiveRecords(
       );
       final macau = profile == LocalTripProfile.macau;
       final tft = profile == LocalTripProfile.tft;
-      final monetary =
-          trip.tripDelta == null &&
-          (!tft || isTftCnyPurseRecord(trip, record.walletCurrencyCode));
+      final monetary = hasLocalWalletAmount(
+        trip,
+        profile,
+        record.walletCurrencyCode,
+      );
       final utc8 = macau || (tft && trip.timestamp.isUtc);
       final kind = localTripKindLabel(trip, profile: profile);
       final time = presentation.info.timeText;
@@ -348,8 +599,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
         'source': presentation.info.sourceLabel,
         'time': utc8 && time != null ? '$time+08:00' : time,
         'time_basis': switch (profile) {
-          _ when utc8 => time == null ? 'unknown' : 'UTC+08:00',
-          LocalTripProfile.tft when time == null => 'unknown',
+          _ when time == null => 'unknown',
+          _ when utc8 => 'UTC+08:00',
           LocalTripProfile.lingnan => '年份推断，秒未知',
           _ => '卡内时间，时区未核实',
         },
@@ -389,12 +640,21 @@ List<Map<String, dynamic>> projectArchiveRecords(
       result.add({
         if (fromTuReader) 'card_name': card.displayName,
         for (final field in ArchiveExportField.values)
-          if (row.containsKey(field.key)) field.key: row[field.key],
+          if (row.containsKey(field.key))
+            field.key: _columnText(row[field.key]),
+        // TU-Reader process rows also record the fare. Their raw amount
+        // stays visible, but only wallet transactions are monetary entries
+        // in this source, even when a field export omits the source column.
         if (fromTuReader)
           'amount': switch (row['tu_reader_amount_fen']) {
-            final int fen when row['currency'] == 'CNY' => _decimal(fen, 2),
+            final int fen
+                when row['currency'] == 'CNY' &&
+                    row['tu_reader_wallet_transaction'] == true =>
+              _decimal(fen, 2),
             _ => null,
-          },
+          }
+        else if (isTuReaderProcessField(row) && _hasOriginalAmount(row))
+          'amount': null,
       });
     }
   }
@@ -521,12 +781,18 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
       cycleMoney?.balanceFen ?? archiveRecordBalanceFen(record);
   // TU18 snapshots retain the type label rather than rawType. Only its exact
   // captured recharge label confirms credit; consume:false alone does not.
-  final staleRailExit =
-      record.kind == ArchiveRecordKind.rail && fields['status'] == 1;
+  final staleExit =
+      (record.kind == ArchiveRecordKind.rail && fields['status'] == 1) ||
+      ((record.kind == ArchiveRecordKind.rail ||
+              record.kind == ArchiveRecordKind.bus) &&
+          archiveExitPredatesEntry(
+            archiveRecordEpoch(fields, 'entryTime'),
+            archiveRecordEpoch(fields, 'exitTime'),
+          ));
   var entryTime = isRecharge
       ? null
       : _time(fields, 'entryTime', record.context);
-  var exitTime = isRecharge || staleRailExit
+  var exitTime = isRecharge || staleExit
       ? null
       : _time(fields, 'exitTime', record.context);
   if ((record.kind == ArchiveRecordKind.bus ||
@@ -556,23 +822,42 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
           : process?.isRecharge == true
           ? false
           : null,
-    // An in-progress rail record can retain the previous ride's exit fields.
-    ArchiveRecordKind.rail when fields['status'] == 1 => null,
-    ArchiveRecordKind.rail when fields['status'] == 2 => true,
-    ArchiveRecordKind.rail => exitTime != null ? true : null,
-    ArchiveRecordKind.bus =>
-      _busExitSupportsFare(fields, entryTime, exitTime) ? true : null,
+    ArchiveRecordKind.rail || ArchiveRecordKind.bus =>
+      _applicationExitSupportsFare(fields, entryTime, exitTime) ? true : null,
   };
   final amount = displayedAmount is int && debit != null
       ? (debit && displayedAmount > 0 ? -displayedAmount : displayedAmount)
       : null;
   final knownSide = isRecharge ? null : _knownSide(record, process);
+  final entry = knownSide == 'entry' || fields['isEntry'] == true;
+  // A flat-fare facility may report a single purchase with no boarding flag.
+  final facility = switch (record.kind) {
+    ArchiveRecordKind.transaction => archiveTransactionFacility(record),
+    ArchiveRecordKind.process when debit == true && process != null =>
+      facilityForBusCycle(process),
+    ArchiveRecordKind.bus when debit == true && amount != null && amount < 0 =>
+      TuTransitFacility.fromBusLine(
+        _text(fields['exitCityCode']),
+        _text(fields['exitLineCode']),
+      ),
+    _ => null,
+  };
+  // Preserve an explicitly labelled wallet entry for inspection. If only
+  // the snapshot knows this is an entry, a signed amount would look paid.
+  final labelledEntry =
+      record.kind == ArchiveRecordKind.transaction &&
+      process?.isEntry != true &&
+      archiveEntryTypes.contains(fields['rideStatusName']);
+  final includeAmount =
+      isRecharge || !entry || facility != null || labelledEntry;
   final time = _time(fields, 'time', record.context);
   final bases = {?time?.basis, ?entryTime?.basis, ?exitTime?.basis};
   final row = <String, dynamic>{
     ..._base(card),
     'record_type': isRecharge
         ? '充值'
+        : facility != null
+        ? archiveFacilityDebitType
         : _text(fields['rideStatusName']) ??
               _text(fields['typeName']) ??
               process?.statusShortName ??
@@ -592,7 +877,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     if (!isRecharge) ...{
       'entry_time': entryTime?.text,
       'exit_time': exitTime?.text,
-      for (final side in ['entry', if (!staleRailExit) 'exit']) ...{
+      for (final side in ['entry', if (!staleExit) 'exit']) ...{
         '${side}_station':
             record.capturedDisplay('station', side: side) ??
             _text(fields['${side}StationName']),
@@ -617,8 +902,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
           (location is Map ? _identifier(location['lineCode']) : null) ??
           codedProcess?.lineCode,
     },
-    'amount':
-        knownMoney && amount != null && (isRecharge || process?.isEntry != true)
+    'amount': knownMoney && amount != null && includeAmount
         ? _decimal(amount, scale)
         : null,
     'amount_raw': rawAmount is int ? rawAmount.toString() : null,
@@ -630,7 +914,7 @@ Map<String, dynamic> _tuRow(SavedCard card, ArchiveHistoryRecord record) {
     'city': _text(fields['cityName']) ?? _text(fields['cityCode']),
     'terminal': _text(fields['terminalId']),
   };
-  if (knownSide != null && !(knownSide == 'exit' && staleRailExit)) {
+  if (knownSide != null && !(knownSide == 'exit' && staleExit)) {
     row['${knownSide}_time'] ??= time?.text;
     row['${knownSide}_station'] ??= row['station'];
     row['${knownSide}_station_code'] ??= row['station_code'];
@@ -653,10 +937,10 @@ String? _knownSide(ArchiveHistoryRecord record, TUnionTripRecord? process) {
   };
 }
 
-bool _busExitSupportsFare(
+bool _applicationExitSupportsFare(
   Map<String, dynamic> fields,
-  _ExportTime? entry,
-  _ExportTime? exit,
+  CapturedArchiveTime? entry,
+  CapturedArchiveTime? exit,
 ) {
   if (exit == null) return false;
   if (entry == null) return true;
@@ -669,34 +953,56 @@ bool _busExitSupportsFare(
 /// A field document has no hidden epoch or capture offset. Compare instants
 /// or two civil clocks; importing on a different phone must give the same fare.
 bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
-  if (exitText is! String) return false;
-  final exit = DateTime.tryParse(exitText);
+  final exit = _fareClock(exitText);
   if (exit == null) return false;
   if (entryText == null) return true;
-  if (entryText is! String) return false;
-  final entry = DateTime.tryParse(entryText);
-  if (entry == null || entry.isUtc != exit.isUtc) return false;
-  if (entry.isUtc) return !exit.isBefore(entry);
-  // Parse both original wall clocks on the same neutral timeline, including
-  // civil times that would be skipped by daylight saving on the import device.
-  DateTime? wall(String text) =>
-      DateTime.tryParse('${text}Z') ?? DateTime.tryParse('${text}T00:00:00Z');
-  final start = wall(entryText);
-  final end = wall(exitText);
-  return start != null && end != null && !end.isBefore(start);
+  final entry = _fareClock(entryText);
+  return entry != null &&
+      entry.zoned == exit.zoned &&
+      !exit.time.isBefore(entry.time);
 }
 
-typedef _ExportTime = ({String text, String basis});
-
-final _civilIso = RegExp(
-  r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?'
-  r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
+// Field files can have a date alone or a clock at minute/second precision.
+// DateTime.tryParse accepts overflow in every component, including offsets.
+final _fieldIso = RegExp(
+  r'^(\d{4})-?(\d\d)-?(\d\d)'
+  r'(?:[ T]([01]\d|2[0-3])(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
+  r'(?: ?([zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
 );
+
+final _fieldDayPrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)');
+final _clockWithoutDay = RegExp(
+  r'^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?$',
+);
+
+/// Keep the printed civil day when only the clock or offset is malformed.
+/// The ledger and spending projection validate the day before using it.
+String? archiveFieldDisplayTime(String text) {
+  final day = _fieldDayPrefix.firstMatch(text)?[1];
+  if (day == null) return _clockWithoutDay.hasMatch(text) ? text : null;
+  return _fieldIso.hasMatch(text) ? text : day;
+}
+
+({DateTime time, bool zoned})? _fareClock(Object? text) {
+  if (text is! String) return null;
+  final match = _fieldIso.firstMatch(text);
+  if (match == null) return null;
+  final month = int.parse(match[2]!);
+  final day = int.parse(match[3]!);
+  final date = DateTime.utc(int.parse(match[1]!), month, day);
+  if (date.month != month || date.day != day) return null;
+  if (match[4] == null) return (time: date, zoned: false);
+  // Compare wall clocks on a neutral timeline, even in the import device's
+  // daylight-saving gap. Never compare one to an absolute instant.
+  final zoned = match[5] != null;
+  final time = DateTime.tryParse(zoned ? text : '${text}Z');
+  return time == null ? null : (time: time, zoned: zoned);
+}
 
 // Retain the original civil display and its unverified basis.
 // Only publish a conversion offset if the capture itself verifies it.
-_ExportTime _withRecordedOffset(
-  _ExportTime clock,
+CapturedArchiveTime _withRecordedOffset(
+  CapturedArchiveTime clock,
   Map<String, dynamic> fields,
   String key,
 ) {
@@ -706,48 +1012,11 @@ _ExportTime _withRecordedOffset(
   final offset = source is Map ? source['conversionOffsetMinutes'] : null;
   if (offset is! int || offset < -840 || offset > 840) return clock;
   final epoch = fields[key];
-  final text = '${clock.text}${_offset(offset)}';
+  final text = '${clock.text}${archiveOffsetText(offset)}';
   return epoch is int &&
           DateTime.tryParse(text)?.millisecondsSinceEpoch == epoch
       ? (text: text, basis: clock.basis)
       : clock;
-}
-
-_ExportTime? _capturedTime(Object? representation, Object? epoch) {
-  if (representation is! Map) return null;
-  final civil = representation['civil'];
-  if (civil is! String) return null;
-  final match = _civilIso.firstMatch(civil);
-  if (match == null) return null;
-  // DateTime.tryParse normalizes invalid dates such as February 30.
-  final wall = match[1]!;
-  final date = DateTime.tryParse('${wall}Z');
-  if (date == null || _civilText(date) != wall) return null;
-  final zone = match[2];
-  final utc =
-      representation['basis'] == 'utc' || representation['isUtc'] == true;
-  final local =
-      representation['basis'] == 'parser-local-unverified' ||
-      representation['isUtc'] == false;
-  if ((utc || zone == 'Z') && local) return null;
-  if (zone == null && !utc) {
-    return (text: civil, basis: 'card_local_unverified');
-  }
-
-  final offset = zone == null || zone == 'Z' ? '+00:00' : zone;
-  if (utc && offset != '+00:00') return null;
-  final capturedOffset = representation['conversionOffsetMinutes'];
-  if (capturedOffset != null &&
-      (capturedOffset is! int || _offset(capturedOffset) != offset)) {
-    return null;
-  }
-  final text = zone == null ? '${civil}Z' : civil;
-  final instant = DateTime.tryParse(text);
-  if (instant == null ||
-      (epoch is int && instant.millisecondsSinceEpoch != epoch)) {
-    return null;
-  }
-  return (text: text, basis: 'UTC$offset');
 }
 
 // Zero by itself is the old unknown-time sentinel.
@@ -759,14 +1028,17 @@ int? _storedEpoch(Object? value) =>
     ? value
     : null;
 
-_ExportTime? _time(
+CapturedArchiveTime? _time(
   Map<String, dynamic> fields,
   String key,
   ArchiveContext context,
 ) {
   final captured = fields['capturedTimes'];
   final epoch = fields[key];
-  final clock = _capturedTime(captured is Map ? captured[key] : null, epoch);
+  final clock = readCapturedArchiveTime(
+    captured is Map ? captured[key] : null,
+    epoch,
+  );
   if (clock != null) return clock;
   final stored = _storedEpoch(epoch);
   if (stored == null) return null;
@@ -779,8 +1051,8 @@ _ExportTime? _time(
   final shifted = stored + offset * 60000;
   if (shifted < -8640000000000000 || shifted > 8640000000000000) return null;
   final local = DateTime.fromMillisecondsSinceEpoch(shifted, isUtc: true);
-  final suffix = _offset(offset);
-  return (text: '${_civilText(local)}$suffix', basis: 'UTC$suffix');
+  final suffix = archiveOffsetText(offset);
+  return (text: '${archiveCivilText(local)}$suffix', basis: 'UTC$suffix');
 }
 
 String _decimal(int value, int digits) {
@@ -789,11 +1061,6 @@ String _decimal(int value, int digits) {
   return '${value < 0 ? '-' : ''}${digits == 0 ? magnitude : '${magnitude.substring(0, magnitude.length - digits)}.${magnitude.substring(magnitude.length - digits)}'}';
 }
 
-String _civilText(DateTime value) =>
-    '${value.year.toString().padLeft(4, '0')}-${_two(value.month)}-${_two(value.day)}T${_two(value.hour)}:${_two(value.minute)}:${_two(value.second)}';
-String _two(int value) => value.toString().padLeft(2, '0');
-String _offset(int minutes) =>
-    '${minutes < 0 ? '-' : '+'}${_two(minutes.abs() ~/ 60)}:${_two(minutes.abs() % 60)}';
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 String? _identifier(Object? value) => value is String
@@ -830,36 +1097,66 @@ TUnionTripRecord? _process(Object? raw) {
   );
 }
 
+/// Earlier TU-Reader field exports assigned a signed fare to process rows.
+/// Only the combination of that source and its process labels identifies
+/// them. A generic "公交" or "地铁" in another export can be a real debit.
+bool isTuReaderProcessField(Map<String, dynamic> row) =>
+    row['source'] == tuReaderLabel &&
+    const {'地铁', '公交', '过程记录'}.contains(row['record_type']);
+
+// Preserve the only surviving value in a cropped or damaged field file.
+bool _hasOriginalAmount(Map<String, dynamic> row) {
+  if (row['currency'] != 'CNY' || row['amount_unit'] != '分') return false;
+  final raw = int.tryParse(tuReaderText(row['amount_raw']) ?? '', radix: 10);
+  return raw != null && row['amount'] == _decimal(raw, 2);
+}
+
+// Full backups may preserve numeric and boolean observations. A selected
+// column has no safe text representation for those values (e.g. leading
+// zeroes on identifiers or the scale of an amount). Keep the column unknown.
+String? _columnText(Object? value) => value is String ? value : null;
+
 void _copyMissing(
   Map<String, dynamic> destination,
   Map<String, dynamic> source,
   List<String> keys,
 ) {
   for (final key in keys) {
-    destination[key] ??= source[key];
+    destination[key] ??= _columnText(source[key]);
   }
+}
+
+// Avoid rebuilding journeys for exports with no candidate rereads. Only the
+// journey projection can establish that the observations are compatible.
+bool _mayRepeatWalletTransaction(Iterable<ArchiveHistoryRecord> records) {
+  final seen = <String>{};
+  for (final record in records) {
+    final raw = tuReaderHex(record.fields['rawHex']);
+    if (raw != null && raw.length >= 46 && !seen.add(raw)) return true;
+  }
+  return false;
 }
 
 // Each ordinal is one physical occurrence within a read. The same ordinal in
 // another batch is a reread and shares a row, with links scoped to its batches.
-List<List<String>> _slotBatches(List<ArchiveRecordSource> sources) {
-  final slots = <List<String>>[[]];
+List<List<ArchiveRecordSource>> _slots(List<ArchiveRecordSource> sources) {
+  final slots = <List<ArchiveRecordSource>>[[]];
   final counts = <String, int>{};
   for (final source in sources) {
     final index = counts[source.batchId] ?? 0;
     if (index == slots.length) slots.add([]);
-    slots[index].add(source.batchId);
+    slots[index].add(source);
     counts[source.batchId] = index + 1;
   }
   return slots;
 }
 
 class _TransactionRow {
-  _TransactionRow(this.record, this.row, this.batches);
-  final List<String> batches;
+  _TransactionRow(this.record, this.row, this.sources);
+  final List<ArchiveRecordSource> sources;
   final ArchiveHistoryRecord record;
   final Map<String, dynamic> row;
-  bool matchesExitFare(int epoch, Map<String, dynamic> fare) =>
+  bool matchesFare(int epoch, Map<String, dynamic> fare) =>
       row['time'] != null &&
       record.fields['time'] == epoch &&
       row['amount_raw'] == fare['amount_raw'] &&
@@ -888,7 +1185,8 @@ class _SavedLinks {
       if (fields['displayProcessKey'] == null && matched != null) {
         keys.add(cycleDisplayKey(matched));
       }
-      for (final batch in transaction.batches) {
+      for (final source in transaction.sources) {
+        final batch = source.batchId;
         final applicationKey = fields['displayApplicationKey'];
         if (!isRecharge && applicationKey is String) {
           _uniqueApplicationLinks.update(
@@ -910,6 +1208,46 @@ class _SavedLinks {
   // Null marks an ambiguous key. This index retains the captured links after
   // the separate display queues have consumed their matching observations.
   final _uniqueApplicationLinks = <(String, String), _TransactionRow?>{};
+
+  bool consumeRepeatedCycleFare(
+    ArchiveHistoryRecord record,
+    String key,
+    List<String> batches,
+    Map<String, dynamic> cycle,
+  ) {
+    final amount = cycle['amount'];
+    final epoch = record.fields['time'];
+    if (batches.length < 2 ||
+        epoch is! int ||
+        amount is! String ||
+        !amount.startsWith('-')) {
+      return false;
+    }
+    // Only a link saved within one of this slot's own batches can witness
+    // payment. Do not assign a shared terminal or a conflicting wallet.
+    final queues = <List<_TransactionRow>>[];
+    final candidates = <_TransactionRow>{};
+    for (final batch in batches) {
+      final queue = _byBatch[batch]?[(key, false)];
+      if (queue == null || queue.isEmpty) continue;
+      if (queue.length != 1) return false;
+      queues.add(queue);
+      candidates.add(queue.single);
+    }
+    final wallet = candidates.singleOrNull;
+    if (wallet == null ||
+        queues.length == batches.length ||
+        wallet.record.fields['isEntry'] == true ||
+        wallet.record.context.systemId != record.context.systemId ||
+        wallet.record.context.applicationId != record.context.applicationId ||
+        !wallet.matchesFare(epoch, cycle)) {
+      return false;
+    }
+    for (final queue in queues) {
+      queue.removeLast();
+    }
+    return true;
+  }
 
   bool coversRepeatedExit(
     ArchiveHistoryRecord record,
@@ -943,7 +1281,7 @@ class _SavedLinks {
     final wallet = candidates.singleOrNull;
     return partialRead &&
         wallet != null &&
-        wallet.matchesExitFare(record.fields['exitTime'] as int, application) &&
+        wallet.matchesFare(record.fields['exitTime'] as int, application) &&
         wallet.record.fields['isEntry'] != true &&
         wallet.record.context.systemId == record.context.systemId &&
         wallet.record.context.applicationId == record.context.applicationId;
@@ -952,23 +1290,30 @@ class _SavedLinks {
   Set<_TransactionRow>? consume(
     ArchiveHistoryRecord record,
     String key, {
+    List<String>? slotBatches,
+    TUnionTripRecord? cycle,
     Map<String, dynamic>? exitFare,
   }) {
     final link = (key, record.isTunionRecharge);
-    final batches = record.sources.map((source) => source.batchId).toSet();
+    final batches =
+        slotBatches ?? record.sources.map((source) => source.batchId).toSet();
     if (batches.isEmpty) return null;
     final matches = <(List<_TransactionRow>, int)>[];
     for (final batch in batches) {
       final queue = _byBatch[batch]?[link];
       if (queue == null || queue.isEmpty) return null;
-      final index = exitFare == null
-          ? 0
-          : queue.indexWhere(
-              (row) => row.matchesExitFare(
-                record.fields['exitTime'] as int,
-                exitFare,
-              ),
-            );
+      final index = queue.indexWhere((row) {
+        if (cycle != null &&
+            !canRepresentCycleDebit(
+              cycle,
+              archiveTransactionCivilTime(row.record),
+              archiveTransactionCivilTime(record),
+            )) {
+          return false;
+        }
+        return exitFare == null ||
+            row.matchesFare(record.fields['exitTime'] as int, exitFare);
+      });
       if (index < 0) return null;
       matches.add((queue, index));
     }

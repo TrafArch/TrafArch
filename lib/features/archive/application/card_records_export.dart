@@ -51,6 +51,7 @@ String buildArchiveHistoryExport(
     final card = history.card;
     if (card == null) continue;
     final cityUnion = projectCuArchive(history);
+    final cuAmountsInFen = cityUnion.transactionsInCnyFen(history.batches);
     final suica = projectSuicaArchive(history);
     final cuSourceLabels = cityUnion.sourceLabels;
     index++;
@@ -113,7 +114,9 @@ String buildArchiveHistoryExport(
         suica.records.isEmpty &&
         localTrips.isEmpty) {
       buffer.writeln(
-        suica.isHistoryUnobserved
+        history.hasUnobservedMacauPassHistory
+            ? '未能确认澳门通交易记录'
+            : suica.isHistoryUnobserved
             ? '尚未读取到 Suica 历史记录'
             : history.hasDiagnostics || suica.issues.isNotEmpty
             ? '行程记录：（无可解码记录，详见批次诊断）'
@@ -134,11 +137,14 @@ String buildArchiveHistoryExport(
       buffer.writeln('城市一卡通记录（${cityUnion.transactions.length} 条）：');
     }
     for (final transaction in cityUnion.transactions) {
+      final amount = cuAmountsInFen.contains(transaction)
+          ? transaction.amountText()
+          : null;
       buffer
         ..writeln('  · ${transaction.kindLabel} · ${transaction.locationLabel}')
         ..writeln('    ${transaction.timeLabel} | ${transaction.sourceLabel}')
         ..writeln('    终端原始编码：${transaction.record.terminalHex ?? '未知'}')
-        ..writeln('    交易金额：${transaction.amountText() ?? '未知'}')
+        ..writeln('    交易金额：${amount ?? '未知'}')
         ..writeln('    金额原始字段：${transaction.record.amountHex}')
         ..writeln('    金额四字节原始值：${transaction.record.amountRaw}')
         ..writeln('    来源：${cuSourceLabels[transaction]}')
@@ -165,10 +171,10 @@ String buildArchiveHistoryExport(
           profile: profile,
         );
         final tft = profile == local_presenter.LocalTripProfile.tft;
-        final count = tft ? trip.tripDelta : null;
+        final count = trip.tripDelta;
         final change = count == null
             ? presentation.info.amountText ?? '金额未知'
-            : '次数变化 ${count > 0 ? '+' : ''}$count 次';
+            : '次数变化 ${local_presenter.localTripCountText(count)}';
         buffer
           ..writeln('  · ${presentation.info.title}')
           ..writeln(

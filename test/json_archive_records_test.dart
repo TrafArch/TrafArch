@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -356,6 +357,93 @@ void main() {
     },
   );
 
+  for (final (day, millis) in [
+    (0x20, null),
+    (0x31, null),
+    (0x20, 8640000000000000),
+    (0x20, -8640000000000000),
+    (0x20, 8640000000000001),
+  ]) {
+    test('CU 时钟越界时保留可核实的刷卡日期，9 月 ${day.toRadixString(16)} 日 $millis', () async {
+      final record = CityUnionFileParser.parseWalletRecord(
+        0x06,
+        [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          6,
+          0x20,
+          0,
+          0x11,
+          0x0A,
+          1,
+          0,
+          0x20,
+          0x24,
+          9,
+          day,
+          0x25,
+          0,
+          0,
+        ],
+        kind: CityUnionTransactionKind.foreignConsumption,
+        recordNumber: 5,
+      );
+      final projection = captureCuProjection([
+        CuTransactionView(
+          record: record,
+          location: ReferenceMatch(ReferenceMatchStatus.unavailable, []),
+        ),
+      ]);
+      projection['transactions'].single['timeUtcMillis'] = millis;
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        extensions: {'cuProjection': projection},
+      ).encode();
+      final history = ArchiveHistoryResult(
+        card: _card,
+        batches: [
+          ArchiveBatchEvidence(
+            id: 'cu',
+            readAt: 1,
+            storedParseVersion: 1,
+            origin: 'capture',
+            timeSource: 'read_at',
+            decoded: CardSessionSnapshot.decodeResult(snapshot),
+            issues: const [],
+          ),
+        ],
+      );
+      final valid = day == 0x20;
+      for (final data in [history, await reimportArchiveFields(snapshot)]) {
+        final spending = projectGalleryArchiveSpending(data);
+        expect(spending.total, 1);
+        expect(spending.daily[DateTime.utc(2024, 9, 20)], valid ? 1 : null);
+        expect(spending.undatedCount, valid ? 0 : 1);
+        expect(spending.entries.single.record['time'], isNull);
+        final row = projectArchiveRecords([data]).single;
+        expect(row['time'], valid ? '2024-09-20' : null);
+        expect(row['time_basis'], valid ? '卡内日期，时刻未知' : 'unknown');
+      }
+      expect(
+        projectCuArchive(history).transactions.single.transactionTime,
+        isNull,
+      );
+      final issues = projectCuArchive(history).issues;
+      if (millis == null) {
+        expect(issues, isEmpty);
+      } else {
+        expect(issues.single, contains('时间戳越界'));
+      }
+    });
+  }
+
   test(
     'CU frozen location stays unsided, raw amount and HEX terminal stay exact',
     () {
@@ -445,6 +533,12 @@ void main() {
       ]);
       expect(known.single['amount_unit'], '10^-2 CNY');
       expect(known.single['amount_raw'], '1');
+      String report(ArchiveContext context) =>
+          buildArchiveHistoryExport([historyWith(context)]);
+      expect(
+        report(const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2)),
+        contains('交易金额：-¥0.01'),
+      );
       expect(
         decodeArchiveRecords(encodeArchiveRecords(known, fields: fields))
             .records,
@@ -453,10 +547,13 @@ void main() {
         ],
       );
       for (final context in [
+        const ArchiveContext(),
         const ArchiveContext(currencyCode: 'CNY'),
         const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 0),
         const ArchiveContext(currencyCode: 'HKD', minorUnitDigits: 2),
       ]) {
+        expect(report(context), contains('交易金额：未知'));
+        expect(report(context), contains('金额四字节原始值：1'));
         final unknown = projectArchiveRecords([historyWith(context)]).single;
         expect(unknown['amount'], isNull);
         expect(unknown['currency'], isNull);

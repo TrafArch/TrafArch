@@ -20,6 +20,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/tu_scenario.dart';
+
 // Screenshot field probes, NOT captured APDU responses or a complete card read.
 // The screenshot supplies the times, types, terminals, 14-character location
 // fields, 1E recorded balances/city/acquirer/reserved bytes and 18 sequences.
@@ -47,7 +49,12 @@ void main() {
     directory = Directory.systemTemp.createTempSync('trafarch-tianjin7-probe-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(
+      stationScenario((data) {
+        data.add('1121', '00070018', 'M0.i0.a', '7号线', '甲站');
+        data.add('1121', '00070020', 'M0.i0.a', '7号线', '乙站');
+      }),
+    );
     await reference.initialize();
     expect(reference.error, isNull);
     knowledge = reference.knowledge!;
@@ -62,7 +69,7 @@ void main() {
   });
 
   for (final syntheticAmountFen in [0, 90, 900]) {
-    test('截图1E字段经实际解析及发布库定位天津7号线，合成金额$syntheticAmountFen分', () {
+    test('截图1E字段经实际解析及模拟库定位天津7号线，合成金额$syntheticAmountFen分', () {
       for (final point in [_entry, _exit]) {
         final record = _cycle(point, syntheticAmountFen);
         final cycle = record.trip!;
@@ -103,7 +110,7 @@ void main() {
       }
     });
 
-    test('截图时间关联经分析及实时行程投影为丽江道至天塔，合成1E金额$syntheticAmountFen分', () {
+    test('截图时间关联经分析及实时行程投影为甲站至乙站，合成1E金额$syntheticAmountFen分', () {
       final card = _card(syntheticAmountFen: syntheticAmountFen);
       final analysis = AnalysisEngine(knowledge).analyze(card);
       final view = ScanPresentation(TransitReadOutcome(card), knowledge);
@@ -185,8 +192,8 @@ void main() {
       );
       expect(entryEvent.role, JourneyEventRole.entry);
       expect(exitEvent.role, JourneyEventRole.exit);
-      expect(entryEvent.endpoint.station, '丽江道');
-      expect(exitEvent.endpoint.station, '天塔');
+      expect(entryEvent.endpoint.station, '甲站');
+      expect(exitEvent.endpoint.station, '乙站');
       expect(entryEvent.endpoint.time, DateTime(2026, 2, 8, 18, 59, 21));
       expect(exitEvent.endpoint.time, DateTime(2026, 2, 8, 19, 14, 49));
 
@@ -194,9 +201,9 @@ void main() {
       expect(journey.state, JourneyState.completed);
       expect(journey.mode, TripModeFilter.rail);
       expect(journey.start?.line, '7号线');
-      expect(journey.start?.station, '丽江道');
+      expect(journey.start?.station, '甲站');
       expect(journey.end?.line, '7号线');
-      expect(journey.end?.station, '天塔');
+      expect(journey.end?.station, '乙站');
       expect(journey.duration, const Duration(minutes: 15, seconds: 28));
       expect(journey.events, hasLength(2));
       expect(journey.balanceAfterText, isNull);
@@ -212,7 +219,7 @@ void main() {
     final live = _live(view, reference);
     expect(live.stream, hasLength(2));
     expect(live.stream.every((entry) => entry is ProcessTripEntry), isTrue);
-    expect(live.events.map((event) => event.endpoint.station), ['天塔', '丽江道']);
+    expect(live.events.map((event) => event.endpoint.station), ['乙站', '甲站']);
     expect(live.events.map((event) => event.role), [
       JourneyEventRole.exit,
       JourneyEventRole.entry,
@@ -271,7 +278,7 @@ final _ScreenshotPoint _entry = (
   recordedBalanceHex: '00000712',
   recordedBalanceText: '¥18.10',
   reservedHex: '000000000000',
-  station: '丽江道',
+  station: '甲站',
   sourceKey: '00070018',
   status: '进站',
   role: JourneyEventRole.entry,
@@ -290,7 +297,7 @@ final _ScreenshotPoint _exit = (
   recordedBalanceHex: '000006B8',
   recordedBalanceText: '¥17.20',
   reservedHex: '020000000000',
-  station: '天塔',
+  station: '乙站',
   sourceKey: '00070020',
   status: '出站',
   role: JourneyEventRole.exit,

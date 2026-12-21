@@ -2,6 +2,8 @@ package com.kajolno.TrafArch.storage
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.OutputStream
@@ -11,6 +13,16 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ArchiveDocumentIoTest {
+    @Test fun usesActualDocumentNameAndNeverGuessesTheExtensionIfUnavailable() {
+        for (name in listOf("备份 (1).json", "行旅录.db", "  备份  ")) {
+            assertEquals(name, ArchiveDocumentIo.displayName { name })
+        }
+        val unknown = "所选文件（系统未提供文件名）"
+        assertEquals(unknown, ArchiveDocumentIo.displayName { null })
+        assertEquals(unknown, ArchiveDocumentIo.displayName { " \t " })
+        assertEquals(unknown, ArchiveDocumentIo.displayName { throw IOException("unavailable") })
+    }
+
     @Test fun readsUtf8WithoutChangingLeadingZerosOrChinese() {
         val content = "{\"卡号\":\"00123\"}"
         assertEquals(content, ArchiveDocumentIo.readUtf8(ByteArrayInputStream(content.toByteArray(Charsets.UTF_8))))
@@ -54,6 +66,86 @@ class ArchiveDocumentIoTest {
         val empty = ByteArrayOutputStream()
         ArchiveDocumentIo.writeNewDocument(empty, 0L, byteArrayOf(9)) { false }
         assertEquals(listOf<Byte>(9), empty.toByteArray().toList())
+    }
+
+    private fun withNewDocument(block: (File) -> Unit) {
+        val file = File.createTempFile("trafarch-export-", ".json")
+        try {
+            block(file)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun cancelledBackupClearsOwnPartialBytesAndAllowsRetry() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            assertThrows(InterruptedIOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, file.length(), ByteArray(32768)) {
+                    file.length() >= 16384L
+                }
+            }
+            assertEquals(0L, file.length())
+            ArchiveDocumentIo.writeNewDocument(output, file.length(), "{}".toByteArray()) { false }
+        }
+        assertEquals("{}", file.readText())
+    }
+
+    @Test fun failedSecondWriteDoesNotLeavePrivateBackupData() = withNewDocument { file ->
+        val stream = object : FileOutputStream(file) {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                if (offset > 0) throw IOException("no space")
+                super.write(bytes, offset, length)
+            }
+        }
+        stream.use { output ->
+            val failure = assertThrows(IOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) { false }
+            }
+            assertEquals("no space", failure.message)
+            assertEquals(0L, file.length())
+        }
+    }
+
+    @Test fun interruptedTransferRollsBackAndKeepsInterruptStatus() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            try {
+                assertThrows(InterruptedIOException::class.java) {
+                    ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) {
+                        if (file.length() > 0L) Thread.currentThread().interrupt()
+                        false
+                    }
+                }
+                assertEquals(true, Thread.currentThread().isInterrupted)
+            } finally {
+                Thread.interrupted()
+            }
+        }
+        assertEquals(0L, file.length())
+    }
+
+    @Test fun neverTruncateIfAnotherWriterAppendedBytes() = withNewDocument { file ->
+        FileOutputStream(file).use { output ->
+            assertThrows(InterruptedIOException::class.java) {
+                ArchiveDocumentIo.writeNewDocument(output, 0L, ByteArray(32768)) {
+                    if (file.length() == 0L) return@writeNewDocument false
+                    file.appendText("other")
+                    true
+                }
+            }
+        }
+        assertEquals("other", file.readText().takeLast(5))
+    }
+
+    @Test fun rollbackNeverTruncatesAnUnverifiedOrExistingBackup() = withNewDocument { file ->
+        file.writeText("previous backup")
+        FileOutputStream(file, true).use { output ->
+            for (size in listOf(-1L, file.length())) {
+                assertThrows(IOException::class.java) {
+                    ArchiveDocumentIo.writeNewDocument(output, size, ByteArray(32768)) { true }
+                }
+                assertEquals("previous backup", file.readText())
+            }
+        }
     }
 
     @Test fun writesUtf8WithoutChangingEvidence() {

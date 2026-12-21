@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/features/updates/update_prompt.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 
 import 'support/published_reference_fixture.dart';
+import 'support/online_reference_fixture.dart';
 
 Map<String, dynamic> appManifest(int build) => {
   'format_version': 1,
@@ -101,21 +102,16 @@ void main() {
           .setMockMethodCallHandler(paths, (_) async => directory.path);
       final controller = ReferenceDataController(rootBundle);
       try {
-        // Change only the catalog in a copy of the published package, then
-        // recompute the digest so rejection cannot be caused by corruption.
+        // Isolate naming validation from digest verification.
+        final source = StationFixtureBundle();
         final manifest = jsonDecode(
-          await rootBundle.loadString('assets/data/reference_manifest.json'),
+          await source.loadString(StationFixtureBundle.manifestPath),
         ) as Map<String, dynamic>;
         final builtinSpec = Map<String, dynamic>.from(
           (manifest['packages'] as Map)['CU'] as Map,
         );
-        final data = await rootBundle.load(
-          'assets/data/${builtinSpec['file']}',
-        );
         final candidate = File('${directory.path}/candidate.sqlite');
-        await candidate.writeAsBytes(
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        );
+        await candidate.writeAsBytes(source.cu);
         final db = sqlite3.open(candidate.path);
         try {
           final catalog = jsonDecode(
@@ -201,17 +197,14 @@ void main() {
         expect(controller.knowledge!.loadIssues, isEmpty);
         expect(
           controller.knowledge!.packageHashes['CU'],
-          valid ? spec['sha256'] : builtinSpec['sha256'],
+          valid ? spec['sha256'] : null,
         );
-        expect(
-          controller.knowledge!.packageHashes['TU'],
-          (manifest['packages'] as Map)['TU']['sha256'],
-        );
+        expect(controller.knowledge!.packageHashes['TU'], isNull);
         expect(
           controller.knowledge!.cityUnionCards
-              .resolveCard(rawHex: '86982000${'00' * 26}')
+              .resolveCard(rawHex: '86980009${'00' * 26}')
               ?.cardName,
-          '上海公共交通卡',
+          valid ? '示例交通卡' : null,
         );
         expect(await record.readAsString(), recordText);
         expect(await oldFile.readAsBytes(), bytes);
@@ -229,20 +222,8 @@ void main() {
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    final files = <String, Uint8List>{};
-    for (final name in [
-      'reference_manifest.json',
-      'TrafArch_Database_TU.sqlite',
-      'TrafArch_Database_CU.sqlite',
-    ]) {
-      files['assets/data/$name'] = await File('assets/data/$name')
-          .readAsBytes();
-    }
-    for (final name in ['manifest.json', 'suica_stationcode.db']) {
-      files['assets/suica/$name'] = await File('assets/suica/$name')
-          .readAsBytes();
-    }
-    final bundle = FixtureBundle(files);
+    final bundle = StationFixtureBundle();
+    final files = bundle.files;
     final manifest = jsonDecode(
       utf8.decode(files['assets/data/reference_manifest.json']!),
     ) as Map;

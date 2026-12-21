@@ -9,6 +9,8 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
@@ -79,6 +81,113 @@ void main() {
     expect(spending.daily, {DateTime.utc(2026, 10, 26): 300});
   });
 
+  const fields = {
+    ArchiveExportField.cardName,
+    ArchiveExportField.amount,
+    ArchiveExportField.currency,
+  };
+  const first = {'card_name': 'A', 'amount': '-1.00', 'currency': 'CNY'};
+  const second = {'card_name': 'B', 'amount': '-2.00', 'currency': 'CNY'};
+  const third = {'card_name': 'A', 'amount': '-3.00', 'currency': 'CNY'};
+
+  Future<ArchiveImportPreview> previewRows(
+    List<Map<String, String>> rows, {
+    Set<ArchiveExportField> selected = fields,
+  }) async {
+    store.next = PickedArchiveDocument(
+      name: 'fields.json',
+      content: jsonEncode({
+        'format': 'trafarch.records',
+        'version': 1,
+        'exportedAt': '2026-10-26T12:00:00Z',
+        'fields': [for (final f in selected) f.key],
+        'records': rows,
+      }),
+    );
+    return (await controller.pickImport())!;
+  }
+
+  test('跨卡交错的字段文件再次按卡导出导入，三笔交易不会翻倍', () async {
+    await controller.confirmImport(await previewRows([first, second, third]));
+    final before = await repository.getAllCards();
+    expect(before, hasLength(2));
+    await controller.export(options: ArchiveExportOptions(fields: fields));
+    store.next = PickedArchiveDocument(
+      name: 'again.json',
+      content: store.saved!,
+    );
+    final again = (await controller.pickImport())!;
+    expect(again.result.insertedCards, 0);
+    expect(again.result.mergedCards, 2);
+    expect(again.result.addedRecords, 0);
+    await controller.confirmImport(again);
+    final swapped = await previewRows([second, first, third]);
+    expect((await controller.confirmImport(swapped)).insertedCards, 0);
+    final cards = await repository.exportDocuments();
+    expect(
+      cards.map((d) => d.card.id),
+      unorderedEquals(before.map((c) => c.id)),
+    );
+    expect(cards.expand((d) => d.importedRecords), hasLength(3));
+    final history = await ArchiveHistory(repository).loadAll();
+    expect(
+      history.map((h) => projectGalleryArchiveSpending(h).total),
+      unorderedEquals([400, 200]),
+    );
+  });
+
+  test('卡内顺序、重复次数、金额或所选字段变化时仍按不同文件处理', () async {
+    await controller.confirmImport(await previewRows([first, second, third]));
+    for (final rows in [
+      [third, second, first],
+      [first, second, third, first],
+      [
+        first,
+        {...second, 'amount': '-2.10'},
+        third,
+      ],
+    ]) {
+      expect((await previewRows(rows)).result.insertedCards, 2);
+    }
+    final changed = await previewRows(
+      [first, second, third],
+      selected: {...fields, ArchiveExportField.entryStation},
+    );
+    expect(changed.result.insertedCards, 2);
+  });
+
+  test('原文件再次导入能沿用旧版交错行顺序生成的两张卡和自定义名', () async {
+    // The former v1 namespace included the exact A, B, A input order.
+    const a =
+        '8bac0d2606c51db8bc0102e70444e83b8ca3cc3595fd936ab63b3febc343000b';
+    const b =
+        'f60e79e0642f137fa7d689d34b0808ce73bcfaac8e560d7ab762921786123602';
+    await repository.importDocuments([
+      for (final key in [a, b])
+        CardArchiveDocument(
+          card: SavedCard(
+            id: 'json-$key',
+            cardFingerprint: 'json-import:v1:$key',
+            cardType: CardTypes.importedJson,
+            identificationSource: 'json_import',
+            customName: '旧版${key == a ? '通勤卡' : '备用卡'}',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+          fieldObservationTimes: const {},
+          batches: const [],
+          importedRecords: key == a ? [first, third] : [second],
+          extensions: const {'importOrigin': 'selected_records'},
+        ),
+    ]);
+    final preview = await previewRows([first, second, third]);
+    expect(preview.result.insertedCards, 0);
+    expect((await controller.confirmImport(preview)).skippedRecords, 3);
+    final saved = await repository.getAllCards();
+    expect(saved.map((c) => c.customName), unorderedEquals(['旧版通勤卡', '旧版备用卡']));
+    expect(saved.map((c) => c.id), unorderedEquals(['json-$a', 'json-$b']));
+  });
+
   test('selected JSON previews without writing, imports and reexports only selected fields', () async {
     store.next = PickedArchiveDocument(name: 'records.json', content: _rows());
     final preview = (await controller.pickImport())!;
@@ -119,6 +228,55 @@ void main() {
       );
     },
   );
+
+  test('完整备份中的非文本值不会阻断其他记录按字段导出或泄露未选字段', () async {
+    store.next = PickedArchiveDocument(name: 'records.json', content: _rows());
+    await controller.confirmImport((await controller.pickImport())!);
+    final backup = ArchiveExportOptions(mode: ArchiveExportMode.fullBackup);
+    await controller.export(options: backup);
+    final file = jsonDecode(store.saved!) as Map<String, dynamic>;
+    final rows = file['cards'].single['importedRecords'] as List;
+    rows[1] = {
+      'entry_station': 12,
+      'amount': -2.5,
+      'time': true,
+      'station_code': '0008',
+      'card_number': '000123',
+      'source': '未选来源',
+    };
+    await repository.deleteCard((await repository.getAllCards()).single.id);
+    store.next = PickedArchiveDocument(
+      name: 'backup.json',
+      content: jsonEncode(file),
+    );
+    final preview = (await controller.pickImport())!;
+    expect(preview.recordCount, 2);
+    await controller.confirmImport(preview);
+    await controller.export(
+      options: ArchiveExportOptions(
+        fields: {
+          ArchiveExportField.entryStation,
+          ArchiveExportField.amount,
+          ArchiveExportField.time,
+          ArchiveExportField.stationCode,
+        },
+      ),
+    );
+    final selected = jsonDecode(store.saved!) as Map<String, dynamic>;
+    expect(selected['records'], [
+      {'entry_station': '001号站', 'amount': '2.50'},
+      {
+        'entry_station': null,
+        'amount': null,
+        'time': null,
+        'station_code': '0008',
+      },
+    ]);
+    expect(store.saved, isNot(contains('000123')));
+    expect(store.saved, isNot(contains('未选来源')));
+    await controller.export(options: backup);
+    expect(jsonDecode(store.saved!)['cards'].single['importedRecords'], rows);
+  });
 
   test('full backup restores imported rows into a clean database', () async {
     store.next = PickedArchiveDocument(name: 'rows.json', content: _rows());

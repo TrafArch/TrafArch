@@ -92,23 +92,6 @@ class _GalleryRailLineBadge extends StatelessWidget {
         final height = width / icon.aspectRatio;
         Widget svg(String path) {
           Widget onError() => path == icon.path ? fallback() : svg(icon.path);
-          if (!icon.downloaded) {
-            // Explicitly injected design fixtures only; production never
-            // returns an asset-backed rail catalog.
-            final bundle = catalog.fixtureBundle;
-            if (bundle == null) return onError();
-            return SvgPicture.asset(
-              path,
-              bundle: bundle,
-              key: ValueKey(path),
-              width: width,
-              height: height,
-              fit: BoxFit.contain,
-              excludeFromSemantics: true,
-              placeholderBuilder: labelFallback == null ? null : (_) => neutral,
-              errorBuilder: (_, _, _) => onError(),
-            );
-          }
           final data = catalog.downloadedLineSvg(path);
           if (data == null) return onError();
           return SvgPicture.memory(

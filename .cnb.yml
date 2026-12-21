@@ -178,32 +178,26 @@ main:
         key: trafarch-transit-knowledge
         wait: true
       stages:
-        - name: 核对原码、公交资料、线路和图标
-          script: |
-            set -eu
-            python3 -X utf8 .cnb/transit_knowledge.py --check
-            python3 -X utf8 -m unittest discover -s .cnb -p test_transit_knowledge.py
-        - name: 索引交通卡资料和项目技术文档
+        - name: 校验 transit 项目文档和角色配置
+          script: python3 -X utf8 -m unittest discover -s .cnb -p test_transit_knowledge.py
+        - name: 索引 TrafArch 技术栈、APDU 和读卡流程
           skipIfModify: true
           type: knowledge:update
           options:
             issueSyncEnabled: false
-            # CNB 将列表拼成一个字符串。上一步核对长度及公开文档范围。
+            # 只收录列出的项目文档，避免通配符带入资料导出页。
             include:
-              - docs/transit-data/README.md
-              - docs/transit-data/*/*.md
-              - docs/LINE*.md
-              - assets/gallery/BRAND*.md
-              - third_party/rail*/README.md
-              - docs/CNB.md
-              - SUPPORTEDCARDS.md
               - README.md
-              - docs/ARCH*.md
-              - docs/NATIVE*.md
-              - docs/REFE*.md
-              - docs/CITY*.md
-              - docs/MIG*.md
+              - SUPPORTEDCARDS.md
+              - docs/TECH_STACK.md
+              - docs/APDU.md
+              - docs/ARCHITECTURE.md
+              - docs/NATIVE_SESSION_CONTRACT.md
+              - docs/CU_READING.md
               - docs/GALLERY.md
+              - docs/JSON_ARCHIVE_FORMAT.md
+              - docs/ANDROID_UPDATES.md
+              - docs/CNB.md
 
   web_trigger_update_transit:
     - *transitKnowledge

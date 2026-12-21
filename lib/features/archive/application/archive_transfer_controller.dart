@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart' show compute, listEquals;
 
 import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
@@ -26,9 +26,11 @@ class ArchiveImportPreview {
     required this.isPartial,
     required this.recordCount,
     required List<CardArchiveDocument> documents,
+    Map<String, String> legacyFields = const {},
     required this.result,
     this.tuReaderPlan,
-  }) : _documents = List.unmodifiable(documents);
+  }) : _documents = List.unmodifiable(documents),
+       _legacyFields = Map.unmodifiable(legacyFields);
 
   final String name;
   final bool isPartial;
@@ -36,12 +38,20 @@ class ArchiveImportPreview {
   final ArchiveImportResult result;
   final TuReaderImportPlan? tuReaderPlan;
   final List<CardArchiveDocument> _documents;
+  final Map<String, String> _legacyFields;
   int get cardCount => _documents.length;
   int get batchCount =>
       _documents.fold(0, (count, card) => count + card.batches.length);
+  bool get hasSourceConflicts => result.sourceConflicts.isNotEmpty;
+  String get importLabel => !hasSourceConflicts
+      ? '导入'
+      : result.sourceConflicts.length == 2
+      ? '保留两份并导入'
+      : '保留多份并导入';
   String get summary => switch (tuReaderPlan) {
     final plan? =>
       '$cardCount 张卡片 · $recordCount 条交易 · ${plan.rawCount} 条源数据库原始记录\n'
+          '${plan.blockedCards == 0 ? '' : '已跳过 ${plan.blockedCards} 张来源或资料冲突的卡片\n'}'
           '已识别 ${plan.matchedApplications} 个卡片应用\n'
           '交易新增 ${result.addedRecords} 条，匹配已有交易 ${result.skippedRecords} 条'
           '，补充资料 ${plan.enriched} 条\n'
@@ -49,7 +59,8 @@ class ArchiveImportPreview {
     null =>
       '$cardCount 张卡片 · $batchCount 个读取批次 · $recordCount 条记录\n'
           '新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张。'
-          '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}',
+          '${isPartial ? '\n此文件仅含已导出的字段，将作为导入记录保存。' : '\n保留本机已有的自定义名称，重复批次不会重复添加。'}'
+          '${hasSourceConflicts ? '\n行旅录记录已关联其他卡片。导入后会分别保留，后续从行旅录补导时将跳过这些来源。' : ''}',
   };
 }
 
@@ -64,6 +75,7 @@ class ArchiveTransferController extends OwnedNotifier {
   static const maxFileBytes = 32 * 1024 * 1024;
   final Set<Future<void>> _operations = {};
   ArchiveImportPreview? _pending;
+  bool get hasPendingImport => _pending != null || tuReaderSelection != null;
   bool busy = false;
 
   Future<T> _run<T>(Future<T> Function() action) async {
@@ -87,10 +99,19 @@ class ArchiveTransferController extends OwnedNotifier {
     if (disposed) throw StateError('卡片导入导出已关闭');
   }
 
-  Future<ArchiveImportPreview?> pickImport() => _run(() async {
+  /// An older dialog may finish closing after a newer preview was prepared.
+  void discardPreview(ArchiveImportPreview? preview) {
+    if (preview != null && identical(_pending, preview)) _clearImport();
+  }
+
+  void _clearImport() {
     _pending = null;
     tuReaderSelection = null;
     _tuReaderName = null;
+  }
+
+  Future<ArchiveImportPreview?> pickImport() => _run(() async {
+    _clearImport();
     final picker = documents;
     final PickedArchiveFile? file;
     if (picker is ArchiveFilePicker) {
@@ -121,13 +142,17 @@ class ArchiveTransferController extends OwnedNotifier {
         ? await compute(_parseBackup, file.bytes)
         : _parseBackup(file.bytes);
     _ensureAlive();
-    final result = await repository.previewImportDocuments(parsed.cards);
+    final result = await repository.previewImportDocuments(
+      parsed.cards,
+      legacyFields: parsed.legacyFields,
+    );
     _ensureAlive();
     return _pending = ArchiveImportPreview._(
       name: file.name,
       isPartial: parsed.partial,
       recordCount: parsed.records,
       documents: parsed.cards,
+      legacyFields: parsed.legacyFields,
       result: result,
     );
   });
@@ -144,11 +169,17 @@ class ArchiveTransferController extends OwnedNotifier {
     _pending = null;
     final selection = tuReaderSelection;
     if (selection == null) throw StateError('请重新选择行旅录文件');
-    final plan = selection.plan(
-      knowledge?.call(),
-      excluded: excluded,
-      targets: targets,
-    );
+    final TuReaderImportPlan plan;
+    try {
+      plan = selection.plan(
+        knowledge?.call(),
+        excluded: excluded,
+        targets: targets,
+      );
+    } catch (_) {
+      _clearImport();
+      rethrow;
+    }
     _ensureAlive();
     return _pending = ArchiveImportPreview._(
       name: _tuReaderName!,
@@ -165,8 +196,7 @@ class ArchiveTransferController extends OwnedNotifier {
 
   Future<ArchiveImportPreview> previewTuReaderRematch(String id) =>
       _run(() async {
-        _pending = null;
-        tuReaderSelection = null;
+        _clearImport();
         final documents = await repository.exportDocuments(cardIds: {id});
         final original = documents.singleOrNull;
         if (original == null) throw StateError('卡片档案已不存在');
@@ -219,39 +249,50 @@ class ArchiveTransferController extends OwnedNotifier {
         );
       });
 
-  Future<ArchiveImportResult> confirmImport(ArchiveImportPreview preview) =>
-      _run(() async {
-        if (!identical(preview, _pending)) {
-          throw StateError('导入预览已失效，请重新选择文件');
-        }
-        _pending = null;
-        try {
-          // Rechecks conflicts in the same transaction as the write. The live
-          // archive may have changed since the user read the preview.
-          if (preview.tuReaderPlan case final plan?) {
-            await repository.applyImportedRecordPreview(
-              plan.documents,
-              plan.expected,
-            );
-            tuReaderSelection = null;
-            return plan.result;
-          }
-          return await repository.importDocuments(preview._documents);
-        } catch (_) {
-          if (!disposed) _pending = preview;
-          rethrow;
-        }
-      });
+  Future<ArchiveImportResult> confirmImport(
+    ArchiveImportPreview preview, {
+    bool keepBothSources = false,
+  }) => _run(() async {
+    if (!identical(preview, _pending)) {
+      throw StateError('导入预览已失效，请重新选择文件');
+    }
+    _pending = null;
+    try {
+      // Rechecks conflicts in the same transaction as the write. The live
+      // archive may have changed since the user read the preview.
+      if (preview.tuReaderPlan case final plan?) {
+        await repository.applyImportedRecordPreview(
+          plan.documents,
+          plan.expected,
+          unassignedSources: plan.unassignedSources,
+        );
+        _clearImport();
+        return plan.result;
+      }
+      return await repository.importDocuments(
+        preview._documents,
+        legacyFields: preview._legacyFields,
+        confirmedSources: keepBothSources
+            ? preview.result.sourceConflicts
+            : const {},
+      );
+    } catch (_) {
+      if (!disposed) _pending = preview;
+      rethrow;
+    }
+  });
 
   Future<String?> export({
     required ArchiveExportOptions options,
     Set<String>? cardIds,
+    bool Function()? canPresent,
   }) => _run(() async {
     if (cardIds != null && cardIds.isEmpty) {
       throw const FormatException('请至少选择一张卡片');
     }
     final payloads = await repository.exportDocumentPayloads(cardIds: cardIds);
     _ensureAlive();
+    if (canPresent?.call() == false) return null;
     if (payloads.isEmpty) throw const FormatException('暂无卡片记录可导出');
     final now = DateTime.now().toUtc();
     final input = (payloads: payloads, options: options, time: now);
@@ -265,6 +306,7 @@ class ArchiveTransferController extends OwnedNotifier {
         ? 'trafarch_backup'
         : 'trafarch_records';
     _ensureAlive();
+    if (canPresent?.call() == false) return null;
     final stamp = now.toIso8601String().replaceAll(RegExp(r'[^0-9]'), '');
     return documents.saveJson('${prefix}_$stamp.json', content);
   });
@@ -277,8 +319,7 @@ class ArchiveTransferController extends OwnedNotifier {
 
   @override
   void dispose() {
-    _pending = null;
-    tuReaderSelection = null;
+    _clearImport();
     super.dispose();
   }
 }
@@ -300,9 +341,13 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
       ),
     ]);
 
-({List<CardArchiveDocument> cards, bool partial, int records}) _parseBackup(
-  Uint8List bytes,
-) {
+({
+  List<CardArchiveDocument> cards,
+  Map<String, String> legacyFields,
+  bool partial,
+  int records,
+})
+_parseBackup(Uint8List bytes) {
   // The UTF-8 decoder consumes a leading BOM. trimLeft also accepts leading
   // whitespace without searching card names or other JSON values.
   final text = utf8.decode(bytes).trimLeft();
@@ -313,6 +358,7 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
   if (decoded is! Map<String, dynamic>) {
     throw const FormatException('无法识别 TrafArch JSON 备份');
   }
+  final legacyFields = <String, String>{};
   final List<CardArchiveDocument> cards;
   final bool partial;
   switch (decoded['format']) {
@@ -325,7 +371,10 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
       cards = bundle.cards;
       partial = false;
     case ArchiveRecordsDocument.format:
-      cards = _documentsForRecords(archiveRecordsFromJson(decoded));
+      cards = _documentsForRecords(
+        archiveRecordsFromJson(decoded),
+        legacyFields,
+      );
       partial = true;
     default:
       throw const FormatException('无法识别卡片 JSON 文件格式');
@@ -333,6 +382,7 @@ List<Map<String, dynamic>> _exportRows(CardArchiveDocument card) =>
   if (cards.isEmpty) throw const FormatException('文件没有可导入的卡片记录');
   return (
     cards: cards,
+    legacyFields: legacyFields,
     partial: partial,
     records: cards.fold<int>(0, (sum, card) => sum + _exportRows(card).length),
   );
@@ -361,39 +411,50 @@ String _encodeBackup(
   );
 }
 
-List<CardArchiveDocument> _documentsForRecords(ArchiveRecordsDocument file) {
-  // Content-based namespace prevents matching a real card by an unverified
-  // exported name/number and remains stable across repeat imports and filenames.
-  final fileHash = sha256
-      .convert(
-        utf8.encode(
-          jsonEncode(
-            canonicalArchiveJson({
-              'fields': file.fields.map((field) => field.key).toList()..sort(),
-              'records': file.records,
-            }),
-          ),
-        ),
-      )
-      .toString();
+List<CardArchiveDocument> _documentsForRecords(
+  ArchiveRecordsDocument file,
+  Map<String, String> legacyFields,
+) {
   final groups = <String, List<Map<String, dynamic>>>{};
   for (final row in file.records) {
     final group = jsonEncode([row['card_number'], row['card_name']]);
     (groups[group] ??= []).add(row);
   }
-  return [
-    for (final group in groups.entries)
-      _importedDocument(file, fileHash, group.key, group.value),
-  ];
+  // Export visits one archive at a time. Only cross-card interleaving can
+  // change. The selected columns and every ordered row within a card matter.
+  final fields = file.fields.map((f) => f.key).toList()..sort();
+  String namespace(List<Map<String, dynamic>> rows) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode(canonicalArchiveJson({'fields': fields, 'records': rows})),
+        ),
+      )
+      .toString();
+  final keys = groups.keys.toList()..sort();
+  final ordered = [for (final key in keys) ...groups[key]!];
+  final stable = namespace(ordered);
+  final original = listEquals(ordered, file.records)
+      ? stable
+      : namespace(file.records);
+  String keyFor(String hash, String group) =>
+      sha256.convert(utf8.encode('$hash:$group')).toString();
+  final documents = <CardArchiveDocument>[];
+  for (final group in groups.entries) {
+    final key = keyFor(stable, group.key);
+    if (stable != original) {
+      legacyFields['json-import:v1:$key'] =
+          'json-import:v1:${keyFor(original, group.key)}';
+    }
+    documents.add(_importedDocument(file, key, group.value));
+  }
+  return documents;
 }
 
 CardArchiveDocument _importedDocument(
   ArchiveRecordsDocument file,
-  String fileHash,
-  String group,
+  String key,
   List<Map<String, dynamic>> rows,
 ) {
-  final key = sha256.convert(utf8.encode('$fileHash:$group')).toString();
   final at = file.exportedAt.millisecondsSinceEpoch;
   return CardArchiveDocument(
     card: SavedCard(

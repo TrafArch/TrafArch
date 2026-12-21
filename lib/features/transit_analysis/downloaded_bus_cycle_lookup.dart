@@ -26,7 +26,7 @@ Future<DownloadedBusCycleSupplements?> supplementBusCycles({
       knowledge.loadIssues.containsKey('TU')) {
     return null;
   }
-  final pending = <TUnionTripRecord, _CycleLookup>{};
+  final pending = <TUnionTripRecord, (_CycleLookup, TunionBusLocation)>{};
   for (final process in records) {
     final record = process.trip;
     if (process.sfi != 0x1E ||
@@ -42,16 +42,19 @@ Future<DownloadedBusCycleSupplements?> supplementBusCycles({
     // Trip analysis may use a verified city alias; the independent captured
     // process display uses the original city. Do not replace either result.
     final context = busContextForCycle(record);
-    bool missed(String city) => resolveTunionBusLocation(
+    TunionBusLocation primary(String city) => resolveTunionBusLocation(
       stations: knowledge.stationCodes,
       cityCode: city,
       field: record.lineStationCode,
       context: context,
-    ).isExplicitMiss;
-    if (missed(lookup.city) &&
-        (lookup.city == record.cityCode || missed(record.cityCode!))) {
-      pending[record] = lookup;
+    );
+    final current = primary(lookup.city);
+    if (!current.isExplicitMiss && current.pendingRoute == null) continue;
+    if (lookup.city != record.cityCode &&
+        !primary(record.cityCode!).isExplicitMiss) {
+      continue;
     }
+    pending[record] = (lookup, current);
   }
   // A recorded error during any primary query is not an explicit miss.
   if (pending.isEmpty || knowledge.stationCodes.live?.queryIssue != null) {
@@ -64,7 +67,19 @@ Future<DownloadedBusCycleSupplements?> supplementBusCycles({
     bus = BusTuDatabase.fromReadOnlyDatabase(opened.database);
     final locations = <TUnionTripRecord, TunionBusLocation>{};
     for (final item in pending.entries) {
-      final input = item.value;
+      final (input, current) = item.value;
+      if (current.pendingRoute case final route?) {
+        final name = bus.lookupRouteName(
+          input.city,
+          route.key,
+          item.key.time,
+          routeNumber: route.formula,
+        );
+        final label = _label(name);
+        if (label == null) continue;
+        locations[item.key] = TunionBusLocation(lineLabel: label);
+        continue;
+      }
       final match = bus.lookupTuRecord(
         input.bytes,
         cityCode: int.parse(input.city),

@@ -11,9 +11,13 @@ sealed class QrAcquisitionResult {
 
 class AcquiredQrPayload extends QrAcquisitionResult {
   AcquiredQrPayload(List<int> bytes, this.origin)
-    : bytes = List<int>.unmodifiable(bytes);
+    : bytes = List<int>.unmodifiable(bytes),
+      receivedAt = DateTime.now().toUtc();
   final List<int> bytes;
   final QrPayloadOrigin origin;
+  // Gallery decoders hand the bytes over before releasing native resources
+  // and deleting the temporary image, both of which can take time.
+  final DateTime receivedAt;
 }
 
 class QrAcquisitionCancelled extends QrAcquisitionResult {
@@ -36,8 +40,9 @@ class QrAcquisition {
   }
 
   Future<QrAcquisitionResult> gallery() async {
+    String? path;
     try {
-      final path = await pickQrImageFromGallery();
+      path = await pickQrImageFromGallery();
       if (path == null) return const QrAcquisitionCancelled();
       var mlkitUnavailable = false;
       MobileScannerController? controller;
@@ -72,7 +77,9 @@ class QrAcquisition {
             : '未在该图片中识别到二维码',
       );
     } catch (error) {
-      return QrAcquisitionFailed('从相册导入失败：$error');
+      return QrAcquisitionFailed(imagePickerFailureMessage(error));
+    } finally {
+      await releasePickedImage(path);
     }
   }
 

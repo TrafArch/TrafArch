@@ -27,6 +27,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   GalleryMonetColors? _consentMonet;
   bool _saving = false;
   String? _error;
+  String? _analyticsError;
   bool _analyticsAvailable = false;
   bool _analyticsEnabled = false;
   static const _legalVersion = 'v3';
@@ -42,39 +43,49 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   }
 
   Future<void> _load() async {
+    String? receipt;
     try {
-      _analyticsAvailable = await FirebaseCollection.available();
-      _analyticsEnabled = _analyticsAvailable;
-      final receipt = await _store
+      receipt = await _store
           .read(SettingsKeys.legalConsent)
           .timeout(const Duration(seconds: 3));
-      final accepted =
-          receipt == _withAnalytics || receipt == _withoutAnalytics;
-      _analyticsEnabled =
-          _analyticsAvailable &&
-          receipt != _withoutAnalytics &&
-          receipt != 'v2:analytics-off';
+    } catch (_) {
+      _error = '无法读取同意记录，请重新确认。';
+    }
+    if (!mounted) return;
+    final accepted = receipt == _withAnalytics || receipt == _withoutAnalytics;
+    // The stored choice must remain revocable even without the SDK.
+    _analyticsEnabled = receipt == _withAnalytics;
+    // Only the local receipt decides whether the prompt is required.
+    // An optional SDK failure cannot invalidate a saved decision.
+    try {
+      _analyticsAvailable = await FirebaseCollection.available();
+      if (!mounted) return;
+      if (!accepted) {
+        _analyticsEnabled =
+            _analyticsAvailable &&
+            _error == null &&
+            receipt != 'v2:analytics-off';
+      }
       if (_analyticsAvailable) {
         await FirebaseCollection.setEnabled(accepted && _analyticsEnabled);
       }
-      if (!accepted && mounted) {
-        _consentMonet = await _loadConsentColors().timeout(
-          galleryStartupColorTimeout,
-          onTimeout: () => null,
-        );
-      }
-      if (mounted) setState(() => _accepted = accepted);
     } catch (_) {
-      if (_analyticsAvailable) {
-        await FirebaseCollection.setEnabled(false).catchError((Object _) {});
-      }
-      if (!mounted) return;
-      setState(() {
-        _accepted = false;
+      _analyticsError = !_analyticsAvailable && _analyticsEnabled
+          ? '暂时无法确认 Firebase 分析状态，仍可撤回已保存的授权。'
+          : '暂时无法确认 Firebase 分析状态，请重启后重试。';
+      if (!accepted) {
+        _analyticsAvailable = false;
         _analyticsEnabled = false;
-        _error = '无法读取同意记录，请重新确认。';
-      });
+      }
+      await FirebaseCollection.setEnabled(false).catchError((Object _) {});
     }
+    if (!accepted && mounted) {
+      _consentMonet = await _loadConsentColors().timeout(
+        galleryStartupColorTimeout,
+        onTimeout: () => null,
+      );
+    }
+    if (mounted) setState(() => _accepted = accepted);
   }
 
   Future<GalleryMonetColors?> _loadConsentColors() async {
@@ -95,30 +106,65 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       SettingsKeys.legalConsent,
       _receipt(_analyticsAvailable && enabled),
     );
-    if (!_analyticsAvailable) return;
+    if (!_analyticsAvailable) {
+      _analyticsEnabled = false;
+      return;
+    }
+    // The local consent record has committed. Keep the switch in sync with
+    // that record even if the optional SDK or the compensating write fails.
+    _analyticsEnabled = enabled;
     try {
       await FirebaseCollection.setEnabled(enabled);
     } catch (_) {
       if (enabled) {
-        await _store.write(SettingsKeys.legalConsent, _withoutAnalytics);
-        await FirebaseCollection.setEnabled(false);
+        try {
+          await _store.write(SettingsKeys.legalConsent, _withoutAnalytics);
+          _analyticsEnabled = false;
+          _analyticsError = '未能更新 Firebase 分析，请重试。';
+        } catch (_) {
+          _analyticsError = '分析开启失败，未能保存关闭选择。请重新关闭。';
+        }
       }
-      rethrow;
+      try {
+        await FirebaseCollection.setEnabled(false);
+      } catch (_) {
+        _analyticsError = _analyticsEnabled
+            ? '未能确认分析状态，也未能保存关闭选择。请重新关闭。'
+            : '已保存关闭选择，但未能确认 Firebase 分析已停止。请重启后重试。';
+      }
     }
   }
 
-  Future<void> _updateAnalytics(bool enabled) async {
-    if (_saving || !_analyticsAvailable || enabled == _analyticsEnabled) return;
+  Future<bool>? _analyticsWrite;
+  Future<bool>? _pendingWrite() => _analyticsWrite;
+  int _failedChoices = 0;
+  int _failureRevision() => _failedChoices;
+
+  void _updateAnalytics(bool enabled) {
+    if (_saving ||
+        (!_analyticsAvailable && enabled) ||
+        enabled == _analyticsEnabled) {
+      return;
+    }
     setState(() {
       _saving = true;
-      _error = null;
+      _analyticsError = null;
     });
+    _analyticsWrite = _saveAnalyticsChoice(enabled);
+  }
+
+  Future<bool> _saveAnalyticsChoice(bool enabled) async {
+    var saved = false;
     try {
       await _saveConsent(enabled);
-      if (mounted) setState(() => _analyticsEnabled = enabled);
+      saved = _analyticsError == null;
+      return saved;
     } catch (_) {
-      if (mounted) setState(() => _error = '未能更新 Firebase 分析，请重试。');
+      if (mounted) setState(() => _analyticsError = '未能更新 Firebase 分析，请重试。');
+      return false;
     } finally {
+      if (!saved) _failedChoices++;
+      _analyticsWrite = null;
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -164,8 +210,12 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       AnalyticsPreferenceScope(
         enabled: _analyticsEnabled,
         available: _analyticsAvailable,
-        error: _accepted == true ? _error : null,
-        onChanged: _analyticsAvailable && !_saving ? onChanged : null,
+        error: _analyticsError,
+        onChanged: !_saving && (_analyticsAvailable || _analyticsEnabled)
+            ? onChanged
+            : null,
+        pendingWrite: _pendingWrite,
+        failureRevision: _failureRevision,
         child: child,
       );
 }

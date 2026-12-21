@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ class ReferenceUpdates {
   ReferenceUpdates(this.builtin);
   final AssetBundle builtin;
   final Map<String, Map<String, dynamic>> active = {};
+  final _verifiedFiles = <String, (String, int, DateTime, DateTime)>{};
   static final _commits = <String, Future<void>>{};
 
   static void checkProtocol(String protocol) {
@@ -30,8 +32,9 @@ class ReferenceUpdates {
   }
 
   Future<AssetBundle> bundleFor(
-    Map<String, Map<String, dynamic>> updates,
-  ) async {
+    Map<String, Map<String, dynamic>> updates, {
+    String? installing,
+  }) async {
     final directory = await _directory();
     final manifest = await ReferencePackage.readManifest(builtin);
     final files = <String, Uint8List>{};
@@ -40,7 +43,17 @@ class ReferenceUpdates {
       // Unique virtual names avoid TU/CU filename collisions.
       spec['file'] = '${entry.key}-${spec['sha256']}.sqlite';
       (manifest['packages'] as Map)[entry.key] = spec;
-      final file = File('${directory.path}/${spec['sha256']}.sqlite');
+      final digest = spec['sha256'] as String;
+      // Only reuse the installed copy of an unchanged, active peer. The
+      // candidate still validates these bytes against that peer's full spec.
+      final useInstalled =
+          installing != null &&
+          installing != entry.key &&
+          active[entry.key]?['sha256'] == digest &&
+          !await _payloadAvailable(directory, entry.key, digest, spec['bytes']);
+      final file = useInstalled
+          ? await ReferencePackage.installedFile(entry.key, digest)
+          : File('${directory.path}/$digest.sqlite');
       if (await file.length() > ReferenceUpdate.maxPackageBytes) {
         throw const FormatException('Stored package too large');
       }
@@ -61,10 +74,18 @@ class ReferenceUpdates {
       try {
         final record = await _readRecord(directory, protocol);
         if (record == null) continue;
+        final digest = record.spec['sha256'] as String;
+        final stat = await File('${directory.path}/$digest.sqlite').stat();
         final bundle = await bundleFor({protocol: record.spec});
         final package = await ReferencePackage.open(protocol, bundle: bundle);
         package.close();
         active[protocol] = record.spec;
+        _verifiedFiles[protocol] = (
+          digest,
+          stat.size,
+          stat.modified,
+          stat.changed,
+        );
       } catch (_) {
         // Corrupt or incompatible installed package: keep other streams usable.
         complete = false;
@@ -179,7 +200,7 @@ class ReferenceUpdates {
         await scratch.delete(recursive: true);
       }
     }
-    return bundleFor({...active, protocol: spec});
+    return bundleFor({...active, protocol: spec}, installing: protocol);
   }
 
   Future<void> activate(String protocol, ReferenceUpdate update) =>
@@ -214,8 +235,9 @@ class ReferenceUpdates {
   /// A repair must match the existing accepted identity exactly.
   Future<({int revision, String? sha256, bool available})> cachedStationState(
     String protocol,
-    String? loadedHash,
-  ) async {
+    String? loadedHash, {
+    bool verifyFile = true,
+  }) async {
     checkProtocol(protocol);
     final directory = await _directory();
     final record = await _readRecord(directory, protocol);
@@ -228,8 +250,49 @@ class ReferenceUpdates {
       revision: revision,
       sha256: expected,
       available:
-          loadedHash == expected && active[protocol]?['sha256'] == expected,
+          loadedHash == expected &&
+          active[protocol]?['sha256'] == expected &&
+          (!verifyFile ||
+              await _payloadAvailable(
+                directory,
+                protocol,
+                expected,
+                record.spec['bytes'],
+              )),
     );
+  }
+
+  // An open SQLite handle can still work after the downloaded copy has gone
+  // missing. Reuse the restore check while the file is unchanged. If it has
+  // changed, check its contents off the UI isolate before reporting it current.
+  Future<bool> _payloadAvailable(
+    Directory directory,
+    String protocol,
+    String digest,
+    Object? length,
+  ) async {
+    final path = '${directory.path}/$digest.sqlite';
+    try {
+      final stat = await FileStat.stat(path);
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size != length ||
+          stat.size > ReferenceUpdate.maxPackageBytes) {
+        _verifiedFiles.remove(protocol);
+        return false;
+      }
+      final stamp = (digest, stat.size, stat.modified, stat.changed);
+      if (_verifiedFiles[protocol] == stamp) return true;
+      final actual = await Isolate.run(
+        () async =>
+            (await crypto.sha256.bind(File(path).openRead()).first).toString(),
+      );
+      if (actual != digest) return false;
+      _verifiedFiles[protocol] = stamp;
+      return true;
+    } on FileSystemException {
+      _verifiedFiles.remove(protocol);
+      return false;
+    }
   }
 
   static final _digest = RegExp(r'^[0-9a-f]{64}$');

@@ -4,7 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/qr/presentation/qr_acquire.dart';
 import 'package:transit_card_analyzer/features/qr/presentation/qr_scan_page.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
+
+import 'support/jt_t1179_sample.dart';
+import 'support/test_database.dart';
 
 void main() {
   testWidgets('相机初始化前禁用闪光灯，就绪后才允许操作', (t) async {
@@ -88,6 +98,96 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('扫码页在失去焦点时挂载，回到前台后才启动相机', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await tester.pump();
+    final startsBeforeResume = camera.starts;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(startsBeforeResume, 0);
+    expect(camera.starts, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('扫码失去焦点后忽略迟到的识别结果，恢复后可读取新码', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final result = navigator.push<List<int>>(
+      MaterialPageRoute(builder: (_) => const QrScanPage()),
+    );
+    await tester.pumpAndSettle();
+    void detect(String value) {
+      final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+      scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+    }
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    detect('late');
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsOneWidget);
+    expect(camera.starts, 2);
+    detect('fresh');
+    await tester.pumpAndSettle();
+    expect(await result, 'fresh'.codeUnits);
+    expect(camera.stops, 2);
+  });
+
+  for (final sameFrame in [false, true]) {
+    testWidgets('快速回前台只接收新一轮扫码结果，同帧切换=$sameFrame', (tester) async {
+      final previous = MobileScannerPlatform.instance;
+      final camera = _Camera()..starting.complete(_Camera.attributes);
+      MobileScannerPlatform.instance = camera;
+      addTearDown(() => MobileScannerPlatform.instance = previous);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      var detections = 0;
+      final result = navigator.push<List<int>>(
+        MaterialPageRoute(
+          builder: (_) => QrScanPage(onDetected: () => detections++),
+        ),
+      );
+      await tester.pumpAndSettle();
+      void detect(String value) {
+        final scanner = tester.widget<MobileScanner>(
+          find.byType(MobileScanner),
+        );
+        scanner.onDetect!(BarcodeCapture(barcodes: [Barcode(rawValue: value)]));
+      }
+
+      final stop = camera.stopping = Completer<void>();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      if (!sameFrame) await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      detect('late');
+      await tester.pump();
+      final beforeRelease = detections;
+      stop.complete();
+      await tester.pumpAndSettle();
+      expect(beforeRelease, 0);
+      expect(camera.starts, 2);
+      expect(find.byType(QrScanPage), findsOneWidget);
+      detect('fresh');
+      await tester.pumpAndSettle();
+      expect(await result, 'fresh'.codeUnits);
+      expect(detections, 1);
+      expect(camera.stops, 2);
+    });
+  }
+
   testWidgets('扫码前后台快速切换和权限启动中暂停均恢复相机', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera();
@@ -112,6 +212,110 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     await tester.pump();
+  });
+
+  testWidgets('相机关闭失败后重试，获取时间保留首次成功识别时刻', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: NoopMemoryPlatform(),
+      bundle: MissingTestAssets(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    bool? parseFailed;
+    final clock = tester.binding.clock;
+    final result = scanQrAndParse(
+      tester.element(find.byType(Scaffold)),
+      app,
+      onNotice: (_, failed) => parseFailed = failed,
+      now: clock.now,
+    );
+    await tester.pumpAndSettle();
+    final stop = camera.stopping = Completer<void>();
+    final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+    final start = clock.now().toUtc();
+    final bytes = sampleQr(generated: start, validitySeconds: 3);
+    scanner.onDetect!(
+      BarcodeCapture(
+        barcodes: [Barcode(rawValue: String.fromCharCodes(bytes))],
+      ),
+    );
+    await tester.pump();
+    expect(app.qr.qrRaw, isNull);
+    stop.completeError(StateError('close failed'));
+    await tester.pumpAndSettle();
+    expect(app.qr.qrRaw, isNull);
+    camera.stopping = null;
+    await tester.pump(const Duration(seconds: 6));
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(app.qrAcquiring, isFalse);
+    await result;
+    expect(parseFailed, isFalse);
+    expect(app.qr.qrRaw, bytes);
+    final captured = app.qr.capturedAt!;
+    expect(captured, start);
+    expect(app.qr.qrData!.validityAt(captured), QrValidity.valid);
+    expect(app.qr.qrData!.validityAt(clock.now()), QrValidity.expired);
+  });
+
+  testWidgets('宽屏扫码期间侧栏不能绕过相机关闭确认和失败重试', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 800);
+    addTearDown(tester.view.reset);
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: NoopMemoryPlatform(),
+      bundle: MissingTestAssets(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('扫码'));
+    await tester.pumpAndSettle();
+    final cards = find.byKey(const ValueKey('nav-cards')).hitTestable();
+    expect(cards, findsOneWidget);
+    await tester.tap(find.text('扫描二维码'));
+    await tester.pumpAndSettle();
+    expect(camera.starts, 1);
+    final stop = camera.stopping = Completer<void>();
+    if (cards.evaluate().isNotEmpty) {
+      await tester.tap(cards);
+      await tester.pumpAndSettle();
+    }
+    expect(find.byType(QrScanPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(camera.stops, 1);
+    expect(app.qrAcquiring, isTrue);
+    stop.completeError(StateError('close failed'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('相机尚未确认关闭'), findsOneWidget);
+    expect(cards, findsNothing);
+    camera.stopping = null;
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(app.qrAcquiring, isFalse);
+    expect(find.text('乘车码解析'), findsOneWidget);
+    expect(cards, findsOneWidget);
+    await tester.tap(cards);
+    await tester.pumpAndSettle();
+    expect(find.text('乘车码解析'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('扫码返回等待相机关闭，失败留在原页并可重试', (tester) async {

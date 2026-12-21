@@ -12,6 +12,14 @@ class ShanghaiBalanceDisplay {
   final int offsetFen;
   final bool isCityUnionBalance;
 
+  static bool usesCityUnionWallet({String? parserId, String? applicationId}) {
+    // CU already reports the cash balance without the allowance. The Shanghai
+    // merged parser can also carry CU-only info, so its actual AID takes
+    // precedence over the parser ID or the saved product type.
+    final aid = applicationId?.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    return parserId == CardParserIds.cityUnion || aid == 'A00000000386980701';
+  }
+
   factory ShanghaiBalanceDisplay.forCard({
     required bool includeShanghaiOverdraft,
     String? parserId,
@@ -19,12 +27,10 @@ class ShanghaiBalanceDisplay {
     String? applicationId,
     String? currencyCode,
   }) {
-    // CU already reports the cash balance without the allowance. The Shanghai
-    // merged parser can also carry CU-only info, so its actual AID takes
-    // precedence over the parser ID or the saved product type.
-    final aid = applicationId?.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-    final isCityUnionBalance =
-        parserId == CardParserIds.cityUnion || aid == 'A00000000386980701';
+    final isCityUnionBalance = usesCityUnionWallet(
+      parserId: parserId,
+      applicationId: applicationId,
+    );
     final isShanghaiTransitUnion =
         !isCityUnionBalance &&
         (parserId == CardParserIds.shanghaiTunion ||

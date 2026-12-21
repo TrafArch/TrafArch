@@ -32,6 +32,7 @@ enum LocalTripSourceFilter {
 /// rail travel; only the local parser's explicit mode flag can do that.
 enum LocalTripProfile {
   general,
+  beijing,
   wuhan,
   lingnan,
   shenzhen,
@@ -96,6 +97,41 @@ LocalTripSourceFilter localTripSourceOf(
   return LocalTripSourceFilter.other;
 }
 
+/// Signed amounts survive a field export even when the source and operation
+/// are omitted. Use the same evidence for those amounts and local spending.
+bool hasLocalWalletAmount(
+  ApduRecord record,
+  LocalTripProfile profile,
+  String? walletCurrency,
+) {
+  if (record.tripDelta != null) return false;
+  final negative = record.balanceDelta < 0;
+  return switch (profile) {
+    LocalTripProfile.cika => false,
+    LocalTripProfile.beijing =>
+      record.fileSelector == 0xc4 &&
+          (negative
+              ? record.posType == 0x06 || record.posType == 0x09
+              : record.posType == 0x02 || record.posType == 0x12),
+    LocalTripProfile.suxin =>
+      walletCurrency == 'CNY' &&
+          record.directory == 'SUXIN.DDF01' &&
+          record.fileSelector == 0xc4 &&
+          (negative
+              ? const {0x06, 0x09, 0x12}.contains(record.posType)
+              : record.posType == 0x01),
+    LocalTripProfile.shenzhen =>
+      !negative || (record.fileSelector == 0xc4 && record.posType == 0x09),
+    LocalTripProfile.wuhan =>
+      !negative || record.posType == 0x06 || record.posType == 0x09,
+    LocalTripProfile.tft => isTftCnyPurseRecord(record, walletCurrency),
+    // Preserve the existing formats for legacy rows and single-purse cards.
+    LocalTripProfile.general ||
+    LocalTripProfile.lingnan ||
+    LocalTripProfile.macau => true,
+  };
+}
+
 bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   if (walletCurrency != 'CNY' || record.tripDelta != null) return false;
   if (record.directory != null) return record.directory == 'TFT';
@@ -108,12 +144,21 @@ bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   });
 }
 
+String localTripCountText(int count) => '${count > 0 ? '+' : ''}$count 次';
+
 /// 地方交通卡行程按钮展示文案：消费（balanceDelta<0）/ 充值（>0）/
 /// 未知金额变化（0）——不按卡型猜测类型名。
 String localTripKindLabel(
   ApduRecord record, {
   LocalTripProfile profile = LocalTripProfile.general,
 }) {
+  if (profile == LocalTripProfile.cika) {
+    return switch (record.tripDelta) {
+      final int count when count > 0 => '充次',
+      final int count when count < 0 => '扣次',
+      _ => '交易',
+    };
+  }
   if (profile == LocalTripProfile.tft) {
     final credit = record.posType == 0x02 || record.posType == 0x12;
     if (record.tripDelta case final int count) {
@@ -190,9 +235,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       : record.balanceDelta;
   final symbol = macau ? Currency.mop.symbol : currencySymbol;
   final tripDelta = record.tripDelta;
-  final countText = tripDelta == null
-      ? null
-      : '${tripDelta > 0 ? '+' : ''}$tripDelta 次';
+  final countText = tripDelta == null ? null : localTripCountText(tripDelta);
   final amountText =
       tripDelta != null || amountFen == null || (!macau && amountFen == 0)
       ? null
@@ -202,10 +245,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
                 ? '+'
                 : ''}$symbol'
             '${(amountFen.abs() / 100).toStringAsFixed(2)}';
+  final epoch = record.timestamp.millisecondsSinceEpoch;
   final time = _recordTime(
-    (macau || (profile == LocalTripProfile.tft && record.timestamp.isUtc)) &&
-            record.timestamp.millisecondsSinceEpoch != 0
-        ? record.timestamp.toUtc().add(const Duration(hours: 8))
+    (macau || (tft && record.timestamp.isUtc)) && epoch != 0
+        ? ApduRecord.restoreTimestamp(
+            epoch + const Duration(hours: 8).inMilliseconds,
+            isUtc: true,
+          )
         : record.timestamp,
     secondsKnown: !wuhan && profile != LocalTripProfile.lingnan,
   );
@@ -283,9 +329,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       role: JourneyEventRole.unknown,
       endpoint: JourneyEndpoint(
         station: station,
-        time:
-            profile == LocalTripProfile.lingnan ||
-                record.timestamp.millisecondsSinceEpoch == 0
+        time: profile == LocalTripProfile.lingnan || time == null
             ? null
             : record.timestamp,
         timeText: timeLabel,
@@ -360,7 +404,7 @@ ApduRecord? restoreLocalTripRecord(
         ? fields['terminalStation'] as String
         : null
     ..label = fields['label'] is String ? fields['label'] as String : null;
-  record.timestamp = DateTime.fromMillisecondsSinceEpoch(
+  record.timestamp = ApduRecord.restoreTimestamp(
     timestamp,
     isUtc:
         profile == LocalTripProfile.lingnan ||
@@ -381,6 +425,7 @@ LocalTripProfile localTripProfileOf(
   Map<String, dynamic> fields, {
   String? cardType,
 }) => switch (fields['profile'] ?? cardType) {
+  'beijing' => LocalTripProfile.beijing,
   'wuhan' => LocalTripProfile.wuhan,
   'lingnan' || 'lingnanTong' => LocalTripProfile.lingnan,
   'shenzhen' || 'shenzhenTong' => LocalTripProfile.shenzhen,

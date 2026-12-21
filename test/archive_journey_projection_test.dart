@@ -2,17 +2,36 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 void main() {
+  test('轨道同条记录的出站时刻早于进站时保留证据但不据此记账', () {
+    final start = DateTime.utc(2026, 10, 2).millisecondsSinceEpoch;
+    final record = _record(ArchiveRecordKind.rail, {
+      'status': 2,
+      'entryTime': start,
+      'exitTime': start - 60000,
+      'exitAmountFen': 300,
+    });
+    final projection = presentArchiveTrips([record]);
+    expect(projection.independentFares([record]), isEmpty);
+    expect(record.fields['exitAmountFen'], 300);
+  });
+
   test('公交旧下车早于本次上车时卡包保留上车但不计旧票价', () {
     final start = DateTime.utc(2026, 10, 2, 10).millisecondsSinceEpoch;
     final previousExit = DateTime.utc(2026, 10, 1, 18).millisecondsSinceEpoch;
@@ -427,7 +446,7 @@ void main() {
     expect(jsonEncode(records.map((record) => record.fields).toList()), before);
   });
 
-  test('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () {
+  group('北京九龙山到丰台站的归档仅在同一批次合并1A和1E', () {
     // The reported metro sides and slots, with synthetic balances and no
     // card identity, transaction counter or issuer-custom bytes.
     const parser = TUnionProcessParser();
@@ -454,10 +473,45 @@ void main() {
       String id, {
       bool hasRail = true,
       bool hasCycles = true,
+      bool paid = false,
+      bool linkRail = true,
+      bool linkCycle = true,
+      bool unknownType = false,
+      bool unknownCurrency = false,
+      bool omitStatus = false,
+      String? walletCity,
+      int walletAmount = 500,
     }) {
       final snapshot = CardSessionSnapshot(
         parseVersion: 9,
         context: _context(),
+        trips: [
+          if (paid)
+            TransitTrip(
+              sequence: 11,
+              time: cycles.first.time,
+              amountFen: walletAmount,
+              overdraftLimitFen: 0,
+              isConsume: !unknownType,
+              typeName: unknownType ? '未知' : '消费',
+              currency: unknownCurrency
+                  ? const Currency(code: 'XXX', symbol: '', unit: '')
+                  : Currency.cny,
+              rideStatusName: omitStatus ? null : '出站',
+              terminalId: '000102030405',
+              cityCode: walletCity ?? cycles.first.cityCode,
+              appTypeName: '城市轨道交通',
+              matchedProcessTrip: hasCycles && linkCycle ? cycles.first : null,
+              displayApplicationKey: !hasRail || !linkRail
+                  ? null
+                  : tunionDisplayKey(
+                      '1A-rail-false',
+                      rail.exitTime!,
+                      rail.exitTerminalId,
+                      rail.rawHex,
+                    ),
+            ),
+        ],
         rails: [if (hasRail) rail],
         processTrips: hasCycles ? cycles : const [],
         recordProvenance: {
@@ -493,35 +547,312 @@ void main() {
           batches: batches,
         );
 
-    final together = project([batch('together')]);
-    expect(together.journeys, hasLength(1));
-    final ride = together.journeys.single;
-    expect(ride.state, JourneyState.completed);
-    expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
-    expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
-    expect(ride.duration, const Duration(minutes: 49, seconds: 56));
-    expect(ride.amountText, '-¥ 5.00');
-    expect(
-      ride.events.map((event) => event.payload.source),
-      unorderedEquals([
-        ArchiveRecordKind.rail,
-        ArchiveRecordKind.rail,
-        ArchiveRecordKind.process,
-        ArchiveRecordKind.process,
-      ]),
-    );
-
-    final apart = project([
-      batch('rail', hasCycles: false),
-      batch('cycle', hasRail: false),
-    ]);
-    expect(apart.journeys, hasLength(2));
-    for (final ride in apart.journeys) {
+    test('一批里的四侧组成一趟，分批缺少依据时保持分开', () {
+      final together = project([batch('together')]);
+      expect(together.journeys, hasLength(1));
+      final ride = together.journeys.single;
+      expect(ride.state, JourneyState.completed);
+      expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
+      expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
+      expect(ride.duration, const Duration(minutes: 49, seconds: 56));
+      expect(ride.amountText, '-¥ 5.00');
       expect(
-        ride.events.expand((event) => event.sourceIds).toSet(),
-        hasLength(1),
+        ride.events.map((event) => event.payload.source),
+        unorderedEquals([
+          ArchiveRecordKind.rail,
+          ArchiveRecordKind.rail,
+          ArchiveRecordKind.process,
+          ArchiveRecordKind.process,
+        ]),
       );
-    }
+
+      final apart = project([
+        batch('rail', hasCycles: false),
+        batch('cycle', hasRail: false),
+      ]);
+      expect(apart.journeys, hasLength(2));
+      for (final ride in apart.journeys) {
+        expect(
+          ride.events.expand((event) => event.sourceIds).toSet(),
+          hasLength(1),
+        );
+      }
+    });
+
+    test('只有应用出站有金额证据时，钱包展示关联不让已知车费消失', () async {
+      for (final missingType in [false, true]) {
+        final partial = batch(
+          'partial',
+          paid: true,
+          hasCycles: false,
+          unknownType: missingType,
+          unknownCurrency: !missingType,
+        );
+        final captures = [partial];
+        final fares = project(captures)
+            .independentFares(ArchiveHistory.projectRecords(captures));
+        final debit = fares.values.expand((v) => v).toList();
+        expect(debit.map((f) => f.amount), [
+          500,
+        ], reason: '缺少交易类型=$missingType');
+        expect(debit.single.currency, 'CNY');
+        expect(debit.single.sources.single.path, 'rails[0]');
+        final imported = await reimportArchiveFields(partial.decoded.rawJson);
+        expect(projectGalleryArchiveSpending(imported).total, 500);
+      }
+    });
+
+    test('钱包证据缺失时只计一次同趟出站费用', () async {
+      for (final missingType in [true, false]) {
+        final fallback = batch(
+          'fallback',
+          paid: true,
+          unknownType: missingType,
+          unknownCurrency: !missingType,
+        );
+        final railOnly = batch('again', hasCycles: false);
+        for (final captures in [
+          [fallback],
+          [fallback, railOnly],
+          [railOnly, fallback],
+        ]) {
+          final original = project(captures)
+              .independentFares(ArchiveHistory.projectRecords(captures));
+          expect(original.values.expand((v) => v).map((f) => f.amount), [500]);
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              captures.last.decoded.rawJson,
+              previousSnapshots: captures
+                  .take(captures.length - 1)
+                  .map((read) => read.decoded.rawJson)
+                  .toList(),
+              fields: fields,
+            );
+            expect(
+              projectGalleryArchiveSpending(imported).total,
+              500,
+              reason: 'unknownType=$missingType',
+            );
+            if (fields == ArchiveExportOptions.defaultFields) {
+              expect(
+                imported.importedRecords.singleWhere(
+                  (row) => row['source'] == 'TU 0x18',
+                )['amount'],
+                isNull,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('旧钱包只存唯一的应用出站关联且缺少文字方向时仍只计一笔', () async {
+      final paid = batch(
+        'paid',
+        paid: true,
+        linkCycle: false,
+        omitStatus: true,
+      );
+      final captures = [paid];
+      final summary = project(captures);
+      expect(
+        summary.independentFares(ArchiveHistory.projectRecords(captures)),
+        isEmpty,
+      );
+      expect(summary.journeys, hasLength(1));
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(
+          paid.decoded.rawJson,
+          fields: fields,
+        );
+        expect(projectGalleryArchiveSpending(imported).total, 500);
+      }
+    });
+
+    test('缺少独立的过程佐证时不根据钱包的应用展示关联补方向', () {
+      final linked = batch(
+        'partial',
+        paid: true,
+        hasCycles: false,
+        omitStatus: true,
+      );
+      final other = batch('unrelated', hasRail: false);
+      for (final captures in [
+        [linked],
+        [linked, other],
+      ]) {
+        final wallet = project(captures).entries
+            .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
+        expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
+        expect(wallet.journeyEvent!.applicationRecordId, isNull);
+      }
+    });
+
+    test('应用和过程是同笔出站，钱包的城市或金额冲突时不为钱包补方向', () {
+      for (final (city, amount) in [('3100', 500), ('1000', 400)]) {
+        final conflicting = batch(
+          'conflict',
+          paid: true,
+          linkCycle: false,
+          omitStatus: true,
+          walletCity: city,
+          walletAmount: amount,
+        );
+        final wallet = project([conflicting]).entries
+            .singleWhere((e) => e.source == ArchiveRecordKind.transaction);
+        expect(wallet.journeyEvent!.role, JourneyEventRole.unknown);
+        expect(wallet.journeyEvent!.applicationRecordId, isNull);
+      }
+    });
+
+    test('钱包金额冲突时保留独立扣款，已核实的一对出站来源仍只计一次', () async {
+      for (final omitStatus in [false, true]) {
+        final conflict = batch(
+          'conflict',
+          paid: true,
+          linkCycle: false,
+          omitStatus: omitStatus,
+          walletAmount: 400,
+        );
+        final railOnly = batch('reread', hasCycles: false);
+        for (final captures in [
+          [conflict],
+          [conflict, railOnly],
+          [railOnly, conflict],
+        ]) {
+          final fares = project(captures)
+              .independentFares(ArchiveHistory.projectRecords(captures));
+          expect(fares.values.expand((v) => v).map((f) => f.amount), [500]);
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              captures.last.decoded.rawJson,
+              previousSnapshots: [
+                for (final read in captures.take(captures.length - 1))
+                  read.decoded.rawJson,
+              ],
+              fields: fields,
+            );
+            expect(projectGalleryArchiveSpending(imported).total, 900);
+            expect(
+              imported.importedRecords.map((row) => row['amount']).nonNulls,
+              unorderedEquals(['-4.00', '-5.00']),
+            );
+          }
+        }
+      }
+    });
+
+    test('钱包只关联出站的一个来源时金额跟随钱包', () async {
+      for (final railLink in [true, false]) {
+        final partial = batch(
+          'partial',
+          paid: true,
+          linkRail: railLink,
+          linkCycle: !railLink,
+        );
+        final projected = project([partial]);
+        expect(
+          projected.independentFares(ArchiveHistory.projectRecords([partial])),
+          isEmpty,
+          reason: 'linkRail=$railLink',
+        );
+        for (final fields in [
+          ArchiveExportOptions.defaultFields,
+          {ArchiveExportField.amount, ArchiveExportField.currency},
+        ]) {
+          final imported = await reimportArchiveFields(
+            partial.decoded.rawJson,
+            fields: fields,
+          );
+          expect(
+            projectGalleryArchiveSpending(imported).total,
+            500,
+            reason: 'linkRail=$railLink',
+          );
+        }
+      }
+    });
+
+    test('钱包跨批次滚出后导回金额跟随已核实的扣费', () async {
+      for (final railLink in [false, true]) {
+        final paid = batch(
+          'paid',
+          hasRail: railLink,
+          hasCycles: !railLink,
+          paid: true,
+        );
+        final other = batch('unpaid');
+        final captures = [paid, other];
+        final original = project(captures)
+            .independentFares(ArchiveHistory.projectRecords(captures));
+        expect(original, isEmpty);
+        for (final (first, second) in [(paid, other), (other, paid)]) {
+          for (final fields in [
+            ArchiveExportOptions.defaultFields,
+            {ArchiveExportField.amount, ArchiveExportField.currency},
+          ]) {
+            final imported = await reimportArchiveFields(
+              second.decoded.rawJson,
+              previousSnapshots: [first.decoded.rawJson],
+              fields: fields,
+            );
+            expect(projectGalleryArchiveSpending(imported).total, 500);
+            if (fields == ArchiveExportOptions.defaultFields) {
+              final exits = imported.importedRecords.where(
+                (row) => row['amount_raw'] == '500',
+              );
+              expect(exits, hasLength(3));
+              expect(
+                exits.singleWhere((row) => row['amount'] != null)['source'],
+                'TU 0x18',
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('无钱包时导回只合并原批次可核对的扣费', () async {
+      final paired = batch('both').decoded.rawJson;
+      final onlyRail = batch('1A', hasCycles: false).decoded.rawJson;
+      final onlyCycle = batch('1E', hasRail: false).decoded.rawJson;
+      for (final (reads, total) in [
+        ([paired], 500),
+        ([paired, onlyRail, onlyCycle], 500),
+        ([onlyRail, onlyCycle, paired], 500),
+        ([onlyRail, onlyCycle], 1000),
+      ]) {
+        for (final fields in [
+          ArchiveExportOptions.defaultFields,
+          {ArchiveExportField.amount, ArchiveExportField.currency},
+        ]) {
+          final imported = await reimportArchiveFields(
+            reads.last,
+            previousSnapshots: reads.take(reads.length - 1).toList(),
+            fields: fields,
+          );
+          if (fields == ArchiveExportOptions.defaultFields) {
+            final exits = imported.importedRecords.where(
+              (row) => row['amount_raw'] == '500',
+            );
+            expect(
+              exits.map((r) => r['source']),
+              unorderedEquals(['TU 0x1A', 'TU 0x1E']),
+            );
+          }
+          expect(projectGalleryArchiveSpending(imported).total, total);
+        }
+      }
+    });
   });
 
   test('归档独立1E公交以两端余额差校验下车后余额', () {
@@ -1240,6 +1571,65 @@ void main() {
     ]);
     expect(events.last.endpoint.timeText, '08:00:00');
     expect(projectJourneys(events), hasLength(2));
+  });
+
+  test('零时间戳必须有有效的独立时钟才显示纪元日期，保留原字段和扣款', () {
+    ArchiveHistoryRecord debit(Map<String, dynamic>? clock) => _transaction(
+      sequence: 1,
+      minute: 0,
+      context: _context(offset: 480),
+      extra: {
+        'time': 0,
+        'capturedTimes': clock == null ? null : {'time': clock},
+      },
+    );
+    for (final clock in <Map<String, dynamic>?>[
+      null,
+      {'civil': 'invalid'},
+      {'civil': '1970-02-30T00:00:00'},
+      {'civil': '1970-01-01T00:00:00Z', 'isUtc': false},
+      {'civil': '1970-01-01T00:00:00Z', 'conversionOffsetMinutes': 480},
+      {'civil': '1970-01-01T01:00:00Z'},
+    ]) {
+      final record = debit(clock);
+      final raw = jsonEncode(record.fields);
+      final entry = presentArchiveTrips([record]).entries.single;
+      expect(entry.dateText, '日期未知', reason: '$clock');
+      expect(entry.info.timeText, isNull);
+      expect(entry.journeyEvent!.endpoint.time, isNull);
+      expect(entry.journeyEvent!.endpoint.timeText, isNull);
+      expect(entry.journeyEvent!.scopeKey, isNull);
+      expect(entry.info.amountText, '-¥ 3.00');
+      expect(archiveTransactionCivilTime(record), isNull);
+      expect(archiveRecordText(record), contains('时间 未知'));
+      expect(record.time?.millisecondsSinceEpoch, 0);
+      expect(jsonEncode(record.fields), raw);
+    }
+    for (final (civil, wall) in [
+      ('1970-01-01T00:00:00.000Z', DateTime.utc(1970)),
+      ('1970-01-01T08:00:00', DateTime.utc(1970, 1, 1, 8)),
+      ('1969-12-31T19:00:00-05:00', DateTime.utc(1969, 12, 31, 19)),
+    ]) {
+      final record = debit({'civil': civil});
+      final entry = presentArchiveTrips([record]).entries.single;
+      expect(entry.dateText, civil.substring(0, 10));
+      expect(archiveTransactionCivilTime(record), wall);
+      expect(record.time?.millisecondsSinceEpoch, 0);
+    }
+  });
+
+  test('零时间戳不把未知的 1A 端点配成真实进出站', () {
+    for (final kind in [ArchiveRecordKind.bus, ArchiveRecordKind.rail]) {
+      final record = _application(
+        kind,
+        extra: {'entryTime': 0, 'exitTime': 0, 'capturedTimes': null},
+      );
+      final event = _project([record]).single;
+      expect(event.role, JourneyEventRole.unknown);
+      expect(event.endpoint.time, isNull);
+      expect(event.endpoint.timeText, isNull);
+      expect(event.applicationRecordId, isNull);
+    }
   });
 
   test('非法civil日期不经过自动进位成为可配对日期', () {

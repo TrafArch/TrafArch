@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../gallery/gallery_app.dart';
 import '../gallery/gallery_preferences.dart';
 import '../platform/storage/settings_store.dart';
@@ -43,6 +44,14 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
       writeGlance: (value) =>
           store.write(SettingsKeys.gallerySidebarGlance, value),
     )..load();
+    _app.settings
+      ..finishUiPreferenceWrites = _preferences.finishPreferenceWrites
+      ..retryUiPreferenceWrites = _preferences.retryUnsavedPreferences
+      ..hasUnsavedUiPreferences = () => _preferences.hasUnsavedPreferences;
+    final consent = context
+        .getInheritedWidgetOfExactType<AnalyticsPreferenceScope>();
+    _app.settings.pendingConsentWrite = consent?.pendingWrite;
+    _app.settings.consentFailureRevision = consent?.failureRevision;
     WidgetsBinding.instance.addObserver(this);
     unawaited(_app.init());
     if (widget.enableUpdateChecks) {
@@ -64,7 +73,8 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
-        _app.scanning) {
+        _app.scanning &&
+        !_app.finishingReadLocally) {
       unawaited(_app.stop());
     }
     if (state == AppLifecycleState.inactive ||

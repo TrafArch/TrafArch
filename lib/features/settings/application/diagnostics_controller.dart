@@ -7,6 +7,8 @@ import '../../../shared/application/owned_notifier.dart';
 import '../../../shared/diagnostics/diagnostic_event.dart';
 import 'diagnostic_export.dart';
 
+typedef LogExportResult = ({bool failed, String message});
+
 class DiagnosticsController extends OwnedNotifier {
   DiagnosticsController(this._logger, this._logExporter) {
     _logger.addListener(notifyListeners);
@@ -23,13 +25,20 @@ class DiagnosticsController extends OwnedNotifier {
   Stream<String> get prunedSessions => _logger.prunedSessions;
   bool isRecording(String id) => _logger.isRecording(id);
   Future<List<DiagnosticSession>> sessions({Set<String>? ids}) async =>
-      (await _logger.readSessions(ids: ids))
+      (await _logger.readSessions(ids: ids, includeUnreadable: true))
           .where((session) => session.visibleInManager)
           .toList();
   Future<void> deleteSessions(Set<String> ids) => _logger.deleteSessions(ids);
 
-  Future<void> exportLog({Set<String>? sessionIds}) async {
-    if (_exportingLog || disposed) return;
+  LogExportResult _result(String message, {bool failed = false}) {
+    _logExportFailed = failed;
+    _logExportMessage = message;
+    return (failed: failed, message: message);
+  }
+
+  // Return this request's outcome before listeners can start another export.
+  Future<LogExportResult?> exportLog({Set<String>? sessionIds}) async {
+    if (_exportingLog || disposed) return null;
     final requestedIds = sessionIds == null ? null : Set<String>.of(sessionIds);
     _exportingLog = true;
     _logExportMessage = null;
@@ -41,12 +50,15 @@ class DiagnosticsController extends OwnedNotifier {
       // Snapshot inside the serial file queue; new events cannot move its end.
       var selected = await _logger.readSessions(ids: requestedIds);
       selected = selected.where((session) => session.visibleInManager).toList();
-      if (disposed) return;
+      if (disposed) return null;
       if (requestedIds == null && selected.isNotEmpty) {
         selected = [selected.first];
       }
       if (requestedIds != null && selected.length != requestedIds.length) {
         throw StateError('所选日志已被清理，请重新选择');
+      }
+      if (selected.any((session) => !session.hasExportContent)) {
+        return _result('所选日志中有未保存内容的会话，请取消勾选后重试。', failed: true);
       }
       final bytes = selected.fold<int>(
         0,
@@ -55,19 +67,16 @@ class DiagnosticsController extends OwnedNotifier {
       final content = bytes >= 64 * 1024
           ? await compute(_encodeSessions, (selected, now))
           : buildFullDiagnostics(selected, now);
-      if (disposed) return;
+      if (disposed) return null;
       final path = await _logExporter.saveToDownloads(
         'transit_card_log_${_fileStamp(now)}.json',
         content,
       );
-      _logExportFailed = false;
-      _logExportMessage = '已导出到下载目录：$path';
+      return _result('已导出到下载目录：$path');
     } on PlatformException catch (e) {
-      _logExportFailed = true;
-      _logExportMessage = '导出失败：${e.message ?? e.code}';
+      return _result('导出失败：${e.message ?? e.code}', failed: true);
     } catch (e) {
-      _logExportFailed = true;
-      _logExportMessage = '导出失败：$e';
+      return _result('导出失败：$e', failed: true);
     } finally {
       _exportingLog = false;
       notifyListeners();

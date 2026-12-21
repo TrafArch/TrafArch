@@ -52,9 +52,7 @@ extension _GalleryDetail on _GalleryViewState {
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final tripRows = c.detailTab == 0 ? _tripGroupRows(ledger) : const [];
     final periods = !loading && c.detailTab == 1
-        ? _spendingPeriods(
-            live == null ? GalleryController.clock : DateTime.now(),
-          )
+        ? _spendingPeriods(live?._today ?? GalleryController.clock)
         : null;
     final body = switch (c.detailTab) {
       _ when loading => const <Widget>[],
@@ -69,7 +67,7 @@ extension _GalleryDetail on _GalleryViewState {
                 Icon(Icons.credit_card_outlined, size: 40, color: t.onTone),
                 _gap(16),
                 _text(
-                  '暂无交易记录',
+                  _emptyLedgerLabel(live?.historyFor(card.id)),
                   role: GalleryTypography.card,
                   weight: FontWeight.w600,
                   align: TextAlign.center,
@@ -206,6 +204,16 @@ extension _GalleryDetail on _GalleryViewState {
     );
   }
 
+  String _emptyLedgerLabel(ArchiveHistoryResult? history) {
+    if (history != null) {
+      if (history.hasUnobservedMacauPassHistory) return '未能确认澳门通交易记录';
+      final suica = projectSuicaArchive(history);
+      if (suica.isHistoryUnobserved) return '尚未读取到 Suica 历史记录';
+      if (suica.issues.isNotEmpty) return 'Suica 历史记录无法解析';
+    }
+    return '暂无交易记录';
+  }
+
   Widget _detailLoadingStatus() {
     const label = '正在加载卡片档案';
     return Center(
@@ -311,6 +319,7 @@ extension _GalleryDetail on _GalleryViewState {
                         context,
                         live.app,
                         card: saved,
+                        navigationRevision: widget.navigationRevision,
                         onNotice: (message, failed) => _toast(
                           message,
                           type: failed
@@ -365,18 +374,34 @@ extension _GalleryDetail on _GalleryViewState {
                         role: GalleryTypography.caption,
                         color: t.muted,
                       )
-                    : _button(
-                        number == null ? '填写卡面编号' : '修改卡面编号',
-                        () => showGalleryDialog<void>(
-                          context: context,
-                          barrierDismissible: false,
-                          builder: (_) => _GallerySuicaManualNumberDialog(
-                            number: number,
-                            onSave: (value) =>
-                                live.setSuicaManualNumber(archive.saved, value),
+                    : Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (number != null)
+                            IconButton(
+                              tooltip: '复制卡面编号',
+                              icon: const Icon(Icons.copy_outlined, size: 19),
+                              onPressed: () => _copyText(number.value, '卡面编号'),
+                            ),
+                          _button(
+                            number == null ? '填写卡面编号' : '修改卡面编号',
+                            () => showGalleryDialog<void>(
+                              context: context,
+                              barrierDismissible: false,
+                              builder: (_) => _GallerySuicaManualNumberDialog(
+                                number: number,
+                                onSave: (value) => live.setSuicaManualNumber(
+                                  archive.saved,
+                                  value,
+                                ),
+                              ),
+                            ),
+                            icon: Icons.edit_outlined,
                           ),
-                        ),
-                        icon: Icons.edit_outlined,
+                        ],
                       ),
               ),
             ),
@@ -462,12 +487,10 @@ extension _GalleryDetail on _GalleryViewState {
     DateTime now,
   ) async {
     if (period != GallerySpendingPeriod.custom) {
-      _updateDetail(
-        () => _spendingSelection = GallerySpendingSelection.forPeriod(
-          period,
-          now,
-        ),
-      );
+      _updateDetail(() {
+        _spendingSelection = GallerySpendingSelection.forPeriod(period, now);
+        _followCurrentSpendingPeriod = period != GallerySpendingPeriod.all;
+      });
       return;
     }
     final first = _spendingSelection.start ?? galleryCalendarDay(now);
@@ -482,12 +505,25 @@ extension _GalleryDetail on _GalleryViewState {
       ),
     );
     if (!mounted || selected == null) return;
-    _updateDetail(
-      () => _spendingSelection = GallerySpendingSelection.between(
+    _updateDetail(() {
+      _spendingSelection = GallerySpendingSelection.between(
         selected.start,
         selected.end,
-      ),
-    );
+      );
+      _followCurrentSpendingPeriod = false;
+    });
+  }
+
+  void _shiftSpendingPeriod(int direction) {
+    final today =
+        _GalleryLiveScope.of(context)?._today ??
+        galleryCalendarDay(GalleryController.clock);
+    _updateDetail(() {
+      _spendingSelection = _spendingSelection.shift(direction);
+      _followCurrentSpendingPeriod =
+          _spendingSelection.period != GallerySpendingPeriod.custom &&
+          _spendingSelection.contains(today);
+    });
   }
 
   String _spendingDate(DateTime date) =>
@@ -498,7 +534,11 @@ extension _GalleryDetail on _GalleryViewState {
     String label,
     DateTime now,
   ) {
-    final selected = _spendingSelection.period == period;
+    final selected =
+        _spendingSelection.period == period &&
+        (period == GallerySpendingPeriod.all ||
+            period == GallerySpendingPeriod.custom ||
+            _followCurrentSpendingPeriod);
     return Semantics(
       button: true,
       selected: selected,
@@ -586,9 +626,7 @@ extension _GalleryDetail on _GalleryViewState {
               tooltip: '上一时段',
               onPressed: _spendingSelection.start == null
                   ? null
-                  : () => _updateDetail(
-                      () => _spendingSelection = _spendingSelection.shift(-1),
-                    ),
+                  : () => _shiftSpendingPeriod(-1),
               icon: const Icon(Icons.chevron_left_rounded),
             ),
             Expanded(
@@ -602,14 +640,27 @@ extension _GalleryDetail on _GalleryViewState {
               tooltip: '下一时段',
               onPressed: _spendingSelection.start == null
                   ? null
-                  : () => _updateDetail(
-                      () => _spendingSelection = _spendingSelection.shift(1),
-                    ),
+                  : () => _shiftSpendingPeriod(1),
               icon: const Icon(Icons.chevron_right_rounded),
             ),
           ],
         ),
       ),
+      if (summary.hasMixedCurrencies)
+        _panel(
+          _empty(
+            '币种或金额单位不同，无法合计',
+            '请选择只包含一种币种和金额单位的时段，或在最近交易中查看明细。',
+            icon: Icons.currency_exchange_outlined,
+          ),
+        )
+      else
+        ..._spendingFigures(summary),
+    ];
+  }
+
+  List<Widget> _spendingFigures(GallerySpendingSummary summary) {
+    return <Widget>[
       _panel(
         Row(
           key: const ValueKey('spending-overview'),
@@ -664,7 +715,7 @@ extension _GalleryDetail on _GalleryViewState {
         _text(
           _spendingSelection.period == GallerySpendingPeriod.all
               ? '${summary.undatedCount} 笔消费未记录完整日期，已计入总额和分类，未纳入趋势及日均。'
-              : '${summary.undatedCount} 笔消费未记录完整日期，未纳入所选日期；仅在“全部”中计入总额和分类。',
+              : '${summary.undatedCount} 笔同币种消费未记录完整日期，未纳入所选日期。可在最近交易中查看。',
           role: GalleryTypography.caption,
           color: t.muted,
         ),

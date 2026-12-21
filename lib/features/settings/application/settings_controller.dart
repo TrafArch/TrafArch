@@ -20,7 +20,7 @@ class SettingsController extends OwnedNotifier {
   final FeedbackBrowser _browser;
   final Map<String, String> _values = {};
   final Map<String, int> _revisions = {};
-  ArchiveConflictPolicy _archiveConflictPolicy =
+  ArchiveConflictPolicy? _archiveConflictPolicy =
       ArchiveConflictPolicy.overwrite;
   bool _archiveConflictPolicyChosen = false;
   Future<void>? _initialization;
@@ -28,16 +28,63 @@ class SettingsController extends OwnedNotifier {
   bool _initialized = false;
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
+  Future<void> Function()? finishUiPreferenceWrites;
+  bool Function()? hasUnsavedUiPreferences;
+  Future<void> Function()? retryUiPreferenceWrites;
+  Future<bool>? Function()? pendingConsentWrite;
+  int Function()? consentFailureRevision;
   String? persistenceError;
   final _unsaved = <String>{};
-  bool get hasUnsavedSettings => _unsaved.isNotEmpty;
+  bool get hasUnsavedSettings =>
+      _unsaved.isNotEmpty || (hasUnsavedUiPreferences?.call() ?? false);
+
+  /// Include reversals queued while an earlier write is still in progress.
+  /// Returns whether the consent gate confirmed any choice in this interval.
+  /// Other failed settings remain retryable through [hasUnsavedSettings].
+  Future<bool> finishWrites({List<Future<void>> waitingFor = const []}) async {
+    // A choice can start and fail entirely while another file is being
+    // written. A previous checkpoint's failure must not block a fresh retry.
+    final failures = consentFailureRevision?.call();
+    var consentSaved = true;
+    Future<void>? finished;
+    while (true) {
+      final pending = _writes;
+      // The consent gate owns both its receipt and the SDK acknowledgement.
+      // Capture an in-flight choice before yielding to any other queue.
+      final consent = pendingConsentWrite?.call();
+      // A later choice can arrive while the recovery or archive file is
+      // being written. Include those writes in the first check only.
+      await Future.wait<void>([
+        ...waitingFor,
+        if (!identical(pending, finished)) pending,
+        if (consent != null)
+          consent.then((saved) {
+            if (!saved) consentSaved = false;
+          }),
+      ]);
+      waitingFor = const [];
+      finished = pending;
+      if (finishUiPreferenceWrites case final finish?) await finish();
+      final current = pendingConsentWrite?.call();
+      if (identical(pending, _writes) &&
+          (current == null || identical(current, consent))) {
+        return consentSaved && failures == consentFailureRevision?.call();
+      }
+    }
+  }
 
   Future<void> retryUnsavedSettings() => Future.wait([
     for (final key in _unsaved.toList()) _set(key, _values[key]!),
+    if (retryUiPreferenceWrites case final retry?) retry(),
   ]);
   bool get loggingEnabled => _values[SettingsKeys.loggingEnabled] == 'true';
   bool get autoSaveEnabled => _values[SettingsKeys.autoSaveEnabled] == 'true';
-  ArchiveConflictPolicy get archiveConflictPolicy => _archiveConflictPolicy;
+  // A read failure cannot grant permission to replace an existing archive.
+  // Keep it distinct from an explicit "ask" so the user can choose that too.
+  ArchiveConflictPolicy? get configuredArchiveConflictPolicy =>
+      _archiveConflictPolicy;
+  ArchiveConflictPolicy get archiveConflictPolicy =>
+      _archiveConflictPolicy ?? ArchiveConflictPolicy.ask;
   bool get includeShanghaiOverdraft =>
       _values[SettingsKeys.includeShanghaiOverdraft] == 'true';
   bool get includeOctopusOverdraft =>
@@ -90,6 +137,11 @@ class SettingsController extends OwnedNotifier {
     } catch (e) {
       if (!disposed) persistenceError = '$e';
     }
+    // A scan can start while unrelated settings are still loading. Use
+    // the effective value, including a newer choice made during the read.
+    if (key == SettingsKeys.loggingEnabled && !disposed) {
+      logger.enabled = loggingEnabled;
+    }
   }
 
   Future<void> initialize() => _initialization ??= () async {
@@ -112,10 +164,12 @@ class SettingsController extends OwnedNotifier {
         _archiveConflictPolicy = ArchiveConflictPolicy.parse(raw);
       }
     } catch (e) {
-      if (!disposed) persistenceError = '$e';
+      if (!disposed && !_archiveConflictPolicyChosen) {
+        persistenceError = '$e';
+        _archiveConflictPolicy = null;
+      }
     }
     if (disposed) return;
-    logger.enabled = loggingEnabled;
     _initialized = true;
     notifyListeners();
   }();
@@ -167,7 +221,9 @@ class SettingsController extends OwnedNotifier {
     notifyListeners();
     return _writes = _writes.then((_) async {
       // Coalesce stale pending values for this key; the latest intent wins.
-      if (disposed || _revisions[key] != revision) return;
+      // Disposal stops new input and notifications, but must not drop a
+      // setting the user has already selected, e.g. disabling local logs.
+      if (_revisions[key] != revision) return;
       try {
         await store.write(key, value);
         if (disposed || _revisions[key] != revision) return;

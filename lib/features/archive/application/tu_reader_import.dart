@@ -19,6 +19,8 @@ class TuReaderImportPlan {
     this.locations, {
     this.rawCount = 0,
     this.enriched = 0,
+    this.blockedCards = 0,
+    this.unassignedSources = const {},
   });
   final List<CardArchiveDocument> documents;
   final Map<String, String?> expected;
@@ -26,6 +28,11 @@ class TuReaderImportPlan {
   final Map<String, int> locations;
   final int rawCount;
   final int enriched;
+  final int blockedCards;
+
+  /// A source about to be linked for the first time must still be unassigned
+  /// at confirmation, even when the target is a manually selected local card.
+  final Set<String> unassignedSources;
   int get matchedApplications => documents.fold(
     0,
     (count, document) =>
@@ -44,6 +51,7 @@ class TuReaderImport {
     final names = <String, String>{};
     for (final document in _existing.values) {
       final id = document.card.id;
+      _fingerprints.add(document.card.cardFingerprint);
       final evidence = document.cardExtensions['tuReaderDatabase'];
       if (evidence == null) {
         names[id] = document.card.displayName;
@@ -55,20 +63,65 @@ class TuReaderImport {
       }
     }
     cardNames = Map.unmodifiable(names);
+    final blocked = <String, String>{};
+    final sources = <String>{};
+    for (final card in cards) {
+      if (!sources.add(card.id)) {
+        blocked[card.id] = '文件内来源标识冲突，已跳过此卡';
+        continue;
+      }
+      if (_ambiguous.contains(card.id)) {
+        blocked[card.id] = '已关联多个档案，无法确定补导目标，已跳过此卡';
+        continue;
+      }
+      final owner = _existing[_owners[card.id]];
+      if (owner == null) continue;
+      final extensions = owner.cardExtensions;
+      final history = extensions['tuReaderDatabase'];
+      final snapshots = history is Map ? history[card.id] : null;
+      if (snapshots is List &&
+          snapshots.any(
+            (snapshot) => switch (snapshot) {
+              {'card': {'card_id': final String raw}} => raw != card.sourceId,
+              _ => false,
+            },
+          )) {
+        blocked[card.id] = '来源标识与已有档案的原文不符，已跳过此卡';
+      } else if (tuReaderIdentityConflict(card, extensions) case final field?) {
+        blocked[card.id] = '$field与已有档案不符，已跳过此卡';
+      }
+    }
+    sourceCount = sources.length;
+    blockedReasons = Map.unmodifiable(blocked);
   }
 
   final List<TuReaderCard> cards;
   final Map<String, CardArchiveDocument> _existing;
 
   final _owners = <String, String>{};
+  final _fingerprints = <String>{};
   final _ambiguous = <String>{};
   late final Map<String, String> cardNames;
+  late final Map<String, String> blockedReasons;
+  late final int sourceCount;
 
   String? existingTarget(String sourceId) {
     if (_ambiguous.contains(sourceId)) {
       throw const FormatException('行旅录卡片已关联多个档案');
     }
     return _owners[sourceId];
+  }
+
+  // A generated ID alone is not evidence of a previous source association.
+  // Both ID and fingerprint must be free for a new independent archive.
+  String _newId(String source) {
+    final base = 'tu-reader-${sha256.convert(utf8.encode(source))}';
+    var id = base;
+    var suffix = 2;
+    while (_existing.containsKey(id) || _fingerprints.contains(id)) {
+      id = '$base-${suffix++}';
+    }
+    return id;
   }
 
   TuReaderImportPlan plan(
@@ -78,6 +131,7 @@ class TuReaderImport {
   }) {
     final output = <CardArchiveDocument>[];
     final expected = <String, String?>{};
+    final unassignedSources = <String>{};
     final locations = <String, int>{};
     var rawCount = 0;
     var inserted = 0;
@@ -86,18 +140,18 @@ class TuReaderImport {
     var skipped = 0;
     var enriched = 0;
     for (final card in cards) {
-      if (excluded.contains(card.id)) continue;
+      if (excluded.contains(card.id) || blockedReasons.containsKey(card.id)) {
+        continue;
+      }
       final existingId = existingTarget(card.id);
+      if (existingId == null) unassignedSources.add(card.id);
       final target = targets[card.id];
       if (existingId == null &&
           target != null &&
           !cardNames.containsKey(target)) {
         throw const FormatException('所选 TrafArch 档案已关联其他行旅录卡片');
       }
-      final id =
-          existingId ??
-          target ??
-          'tu-reader-${sha256.convert(utf8.encode(card.id))}';
+      final id = existingId ?? target ?? _newId(card.id);
       if (expected.containsKey(id)) {
         throw const FormatException('请选择不同的目标档案');
       }
@@ -118,22 +172,67 @@ class TuReaderImport {
       final rows = document.importedRecords.toList();
       final incoming = <Object, List<TuReaderFields>>{};
       final existing = <Object, List<int>>{};
-      for (final row in card.records) {
-        (incoming[_recordKey(tuReaderOriginals(row).single)] ??= []).add(row);
-      }
+      final bySource = <Object, Map<String?, int?>>{};
+      final knownNumbers = <int, String>{};
+      final sourceId = card.sourceId;
       for (final (index, row) in rows.indexed) {
-        final original = tuReaderOriginals(row).firstOrNull;
-        if (original == null || original['cardId'] != card.id) continue;
-        (existing[_recordKey(original)] ??= []).add(index);
+        final originals = tuReaderOriginals(row);
+        if (originals.isEmpty || originals.first['cardId'] != sourceId) {
+          continue;
+        }
+        final numbers = {
+          for (final source in originals)
+            ?tuReaderText(source['applicationNumber']),
+        };
+        if (numbers.length > 1) continue;
+        if (numbers.isNotEmpty) knownNumbers[index] = numbers.single;
+        final key = _recordKey(originals.first, number: knownNumbers[index]);
+        (existing[key] ??= []).add(index);
+        for (final source in originals) {
+          if (_sourceRowKey(source) case final sourceKey?) {
+            final observed = bySource[sourceKey] ??= {};
+            observed.update(
+              tuReaderText(source['applicationNumber']),
+              (prior) => prior == index ? index : null,
+              ifAbsent: () => index,
+            );
+          }
+        }
+      }
+      // Reserve exact row identities first. A card number may be absent in
+      // one export, but a different known number must never reuse that row.
+      final exact = Map<TuReaderFields, int>.identity();
+      final reserved = <int>{};
+      for (final row in card.records) {
+        final source = tuReaderOriginals(row).single;
+        final number = tuReaderText(source['applicationNumber']);
+        (incoming[_recordKey(source, number: number)] ??= []).add(row);
+        if (bySource.isEmpty) continue;
+        final observed = bySource[_sourceRowKey(source)];
+        if (observed == null) continue;
+        // Once two numbered cards disagree, only a previously observed
+        // version (including a blank one) can still locate its original row.
+        final index = observed.containsKey(number)
+            ? observed[number]
+            : observed.values.toSet().singleOrNull;
+        if (index == null) continue;
+        final previousNumber = knownNumbers[index];
+        if (number != null &&
+            previousNumber != null &&
+            number != previousNumber) {
+          continue;
+        }
+        if (reserved.add(index)) exact[row] = index;
       }
       // Archive rows keep their multiplicity even when a file contains
       // two transactions with identical bytes and resolved dates.
       for (final group in incoming.entries) {
-        final previousIndices = existing[group.key] ?? const [];
-        for (final (occurrence, row) in group.value.indexed) {
-          final previousIndex = occurrence < previousIndices.length
-              ? previousIndices[occurrence]
-              : null;
+        final available = (existing[group.key] ?? const <int>[])
+            .where((index) => !reserved.contains(index))
+            .iterator;
+        for (final row in group.value) {
+          final previousIndex =
+              exact[row] ?? (available.moveNext() ? available.current : null);
           final old = previousIndex == null ? null : rows[previousIndex];
           final originals = {
             for (final source in [
@@ -143,6 +242,7 @@ class TuReaderImport {
               jsonEncode(source): source,
           };
           final matched = matchTuReaderLocation({
+            ...?old,
             'tu_reader_originals': jsonEncode(originals.values.toList()),
           }, knowledge);
           final next =
@@ -177,7 +277,9 @@ class TuReaderImport {
         ),
       );
     }
-    if (output.isEmpty) throw const FormatException('请选择要导入的卡片');
+    if (output.isEmpty) {
+      throw FormatException(blockedReasons.values.firstOrNull ?? '请选择要导入的卡片');
+    }
     return TuReaderImportPlan(
       output,
       expected,
@@ -190,17 +292,27 @@ class TuReaderImport {
       locations,
       rawCount: rawCount,
       enriched: enriched,
+      // Every duplicate selection key is blocked, including its first card.
+      blockedCards: blockedReasons.length + (cards.length - sourceCount),
+      unassignedSources: Set.unmodifiable(unassignedSources),
     );
   }
 }
 
-Object _recordKey(TuReaderFields source) {
+Object? _sourceRowKey(TuReaderFields source) {
+  final data = source['data'] as Map;
+  final app = data['app_id'];
+  final row = data['row_id'];
+  if (app is! int || row is! int) return null;
+  return (source['cardId'], row, _recordKey(source, number: null));
+}
+
+Object _recordKey(TuReaderFields source, {required String? number}) {
   final data = source['data'] as Map;
   final aid = tuReaderHex(source['selectedAid']);
   final hex = tuReaderHex(source['hex']);
   final sfi = tuReaderSfi(source['sfi']);
   if (aid == null || hex == null || sfi == null) return jsonEncode(source);
-  final number = tuReaderText(source['applicationNumber']);
   return (
     aid,
     number,

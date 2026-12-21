@@ -16,6 +16,7 @@ enum UpdateStage {
   available,
   downloading,
   verifying,
+  cleanupFailed,
   failed,
   ready,
   external,
@@ -58,12 +59,14 @@ class UpdateController extends OwnedNotifier {
   bool _foreground = true;
   bool _visible = false;
   int _interruptions = 0;
+  int _permissionRevision = 0;
   bool _startup = false;
   bool _manual = false;
   bool _cancelled = false;
   bool _installing = false;
   bool _launchOnReceipt = false;
   bool _refreshAgain = false;
+  String? _pendingSubmitFailure;
   int? _sessionId;
   ApkDownload? _transfer;
   Future<UpdateCheck>? _checking;
@@ -75,8 +78,13 @@ class UpdateController extends OwnedNotifier {
   bool get checking => _checking != null;
   bool get foreground => _foreground;
   bool get working => _installing || _cancelled;
+  bool get submissionUncertain => _pendingSubmitFailure != null;
   bool get transferring =>
       stage == UpdateStage.downloading || stage == UpdateStage.verifying;
+  bool get _hasVerifiedPackage =>
+      stage == UpdateStage.ready ||
+      stage == UpdateStage.fallback ||
+      stage == UpdateStage.permission;
   bool get hasSession =>
       stage == UpdateStage.waiting ||
       stage == UpdateStage.confirm ||
@@ -84,14 +92,14 @@ class UpdateController extends OwnedNotifier {
   bool get hasTask =>
       transferring ||
       hasSession ||
-      stage == UpdateStage.ready ||
+      _hasVerifiedPackage ||
+      stage == UpdateStage.cleanupFailed ||
       stage == UpdateStage.external ||
-      stage == UpdateStage.fallback ||
-      stage == UpdateStage.permission ||
       stage == UpdateStage.preparing ||
       stage == UpdateStage.failed;
 
   void _set(UpdateStage next, [String? detail]) {
+    _permissionRevision++;
     stage = next;
     message = detail;
     notifyListeners();
@@ -134,7 +142,9 @@ class UpdateController extends OwnedNotifier {
       throw const UpdateFailure('检查更新失败，请稍后重试');
     }
     if (hasSession || _installing) return UpdateCheck.task;
-    if (transferring) {
+    // A package awaiting removal must not become installable
+    // again just because the user re-opened the task via Check for updates.
+    if (transferring || stage == UpdateStage.cleanupFailed) {
       final release = found.release!;
       _newerRelease =
           found.build > target!.build &&
@@ -164,10 +174,7 @@ class UpdateController extends OwnedNotifier {
         stage != UpdateStage.available &&
         (found.build != previous.build ||
             release.apks[previous.abi]?.sha256 != previous.sha256)) {
-      if (found.build > previous.build &&
-          (stage == UpdateStage.ready ||
-              stage == UpdateStage.fallback ||
-              stage == UpdateStage.permission)) {
+      if (found.build > previous.build && _hasVerifiedPackage) {
         _newerRelease = found;
         resumedPermission = false;
         _set(UpdateStage.ready, _newerNotice);
@@ -177,12 +184,20 @@ class UpdateController extends OwnedNotifier {
     }
     // A ready cache is reusable only after re-reading and verifying the
     // *current* release. Re-checking must never replace an active transfer.
-    final options = [preferred, release.apks[CnbRelease.universal]!];
+    final options = {preferred, release.apks[CnbRelease.universal]!};
     ApkTarget? cached;
+    PlatformException? cacheFailure;
     for (final option in options) {
-      if (await platform.cached(option.toMap())) {
-        cached = option;
-        break;
+      try {
+        if (await platform.cached(option.toMap())) {
+          cached = option;
+          break;
+        }
+      } on PlatformException catch (error) {
+        // Android may already have removed the rejected candidate. Only a
+        // newly verified alternative may keep the task ready for install.
+        if (!_hasVerifiedPackage) rethrow;
+        cacheFailure ??= error;
       }
     }
     if (disposed || transferring || _installing || hasSession) {
@@ -190,6 +205,15 @@ class UpdateController extends OwnedNotifier {
     }
     manifest = found;
     recommended = preferred;
+    if (cached == null && cacheFailure != null) {
+      target = release.apks[previous?.abi] ?? preferred;
+      _requireRedownload(
+        cacheFailure.code == 'storage'
+            ? '无法复核已下载的安装包，请检查存储空间后重试'
+            : _error(cacheFailure),
+      );
+      return UpdateCheck.task;
+    }
     target = cached ?? preferred;
     resumedPermission = false;
     received = cached?.bytes ?? 0;
@@ -248,14 +272,18 @@ class UpdateController extends OwnedNotifier {
     } catch (error) {
       if (!_cancelled && !disposed) {
         await _cleanUpDownload(published ? apk : null);
-        _set(UpdateStage.failed, _error(error));
+        _requireRedownload(_error(error));
       }
     } finally {
       if (_cancelled && !disposed) {
-        await _cleanUpDownload(published ? apk : null);
-        _switchToNewer();
-        received = 0;
-        _set(UpdateStage.available);
+        final removed = await _cleanUpDownload(published ? apk : null);
+        if (published && !removed) {
+          _set(UpdateStage.cleanupFailed, _removalError);
+        } else {
+          _switchToNewer();
+          received = 0;
+          _set(UpdateStage.available);
+        }
       }
       _transfer = null;
       _cancelled = false;
@@ -263,15 +291,18 @@ class UpdateController extends OwnedNotifier {
     }
   }
 
-  Future<void> _cleanUpDownload(ApkTarget? apk) async {
+  static const _removalError = '下载已取消，但未能删除安装包。请重试删除。';
+
+  Future<bool> _cleanUpDownload(ApkTarget? apk) async {
     try {
       if (apk == null) {
         await platform.cancelDownload();
       } else {
         await platform.discard(apk.toMap());
       }
+      return true;
     } catch (_) {
-      // Private cache will be rechecked or purged before any later use.
+      return false;
     }
   }
 
@@ -294,6 +325,19 @@ class UpdateController extends OwnedNotifier {
     }
   }
 
+  void _requireRedownload(String failure) {
+    // There is no longer a usable file to keep. A retry should target the
+    // latest compatible release we already checked, just like cancellation.
+    final newer = _newerRelease;
+    _switchToNewer();
+    received = 0;
+    resumedPermission = false;
+    _set(
+      UpdateStage.failed,
+      newer == null ? failure : '$failure。重新下载将使用较新的构建 ${newer.build}。',
+    );
+  }
+
   Future<void> discard() async {
     if (_installing ||
         transferring ||
@@ -302,15 +346,18 @@ class UpdateController extends OwnedNotifier {
         target == null) {
       return;
     }
+    final previousFailure = stage == UpdateStage.cleanupFailed ? message : null;
     _installing = true;
+    notifyListeners();
     try {
       await platform.discard(target!.toMap());
       _switchToNewer();
       received = 0;
       resumedPermission = false;
       _set(UpdateStage.available);
-    } catch (error) {
-      _set(stage, _error(error));
+    } catch (_) {
+      resumedPermission = false;
+      _set(UpdateStage.cleanupFailed, previousFailure ?? '未能删除安装包。请重试删除。');
     } finally {
       _installing = false;
       notifyListeners();
@@ -332,23 +379,35 @@ class UpdateController extends OwnedNotifier {
       _launchOnReceipt = false;
       _poll?.cancel();
     } else {
-      if (stage == UpdateStage.permission) unawaited(_checkPermission());
+      if (stage == UpdateStage.permission ||
+          (stage == UpdateStage.fallback && resumedPermission)) {
+        unawaited(_checkPermission());
+      }
       if (hasSession) unawaited(refreshInstall());
     }
     notifyListeners();
   }
 
+  static const _permissionCheckError = '暂时无法核对安装来源权限，请稍后重试';
+
   Future<void> _checkPermission() async {
+    // The user may return twice, change the permission, or move on to a
+    // different task before the platform answers the first request.
+    final revision = ++_permissionRevision;
+    bool current() =>
+        !disposed && _foreground && revision == _permissionRevision;
     try {
       final granted = await platform.canInstall();
-      if (disposed || stage != UpdateStage.permission) return;
+      if (!current() || (granted && resumedPermission)) return;
       resumedPermission = granted;
       _set(
         granted ? UpdateStage.fallback : UpdateStage.permission,
         granted ? null : '尚未允许此来源，可以稍后再安装',
       );
-    } catch (error) {
-      _set(stage, _error(error));
+    } catch (_) {
+      if (!current()) return;
+      resumedPermission = false;
+      _set(stage, _permissionCheckError);
     }
   }
 
@@ -387,6 +446,7 @@ class UpdateController extends OwnedNotifier {
     bool interrupted() =>
         !_foreground || !_visible || disposed || visibility != _interruptions;
     int? prepared;
+    var submitting = false;
     _set(UpdateStage.preparing);
     try {
       await beforeInstall();
@@ -399,7 +459,15 @@ class UpdateController extends OwnedNotifier {
         await _openInstaller(apk, interrupted);
         return;
       }
-      if (!await platform.canInstall()) {
+      final bool allowed;
+      try {
+        allowed = await platform.canInstall();
+      } catch (error) {
+        resumedPermission = false;
+        if (error is PlatformException && error.code == 'permission') rethrow;
+        throw const UpdateFailure(_permissionCheckError);
+      }
+      if (!allowed) {
         resumedPermission = false;
         _set(UpdateStage.permission);
         return;
@@ -419,6 +487,7 @@ class UpdateController extends OwnedNotifier {
       _launchOnReceipt = true;
       sessionBuild = apk.build;
       _pollStep = 0;
+      submitting = true;
       _sessionId = await platform.submit(prepared);
       prepared = null;
       _set(UpdateStage.waiting);
@@ -433,12 +502,18 @@ class UpdateController extends OwnedNotifier {
         'stale',
       }.contains(code)) {
         await _cleanUpDownload(apk);
-        _set(UpdateStage.failed, _error(error));
+        _requireRedownload(_error(error));
       } else if (!fallback && code == 'installer_unavailable') {
         _set(UpdateStage.fallback);
       } else if (fallback && code == 'permission') {
         resumedPermission = false;
         _set(UpdateStage.permission);
+      } else if (submitting) {
+        // Binder can lose the reply after Android has sealed the session.
+        // Offer a retry only when status confirms no session remains.
+        _pendingSubmitFailure = _error(error);
+        canAbandon = false;
+        _set(UpdateStage.waiting);
       } else {
         _set(
           fallback ? UpdateStage.fallback : UpdateStage.ready,
@@ -453,6 +528,9 @@ class UpdateController extends OwnedNotifier {
           // Query the recorded session before allowing another attempt.
           _refreshAgain = true;
         }
+        // An interruption returns from the try block. Reconcile the
+        // unfinished copy here, before releasing the installation guard.
+        if (!submitting && _refreshAgain) await refreshInstall();
       }
       _installing = false;
       notifyListeners();
@@ -526,8 +604,12 @@ class UpdateController extends OwnedNotifier {
       try {
         final result = await platform.status();
         if (disposed) return;
+        final submitFailure = _pendingSubmitFailure;
+        _pendingSubmitFailure = null;
         if (result.state == 'idle') {
-          if (hasSession) {
+          if (submitFailure != null) {
+            _set(UpdateStage.fallback, submitFailure);
+          } else if (hasSession) {
             _set(
               target == null ? UpdateStage.idle : UpdateStage.ready,
               '未检测到待安装任务，请重新确认',
@@ -540,6 +622,9 @@ class UpdateController extends OwnedNotifier {
         sessionBuild = result.build;
         canAbandon = result.canAbandon;
         switch (result.state) {
+          case 'incomplete' when _installing && stage == UpdateStage.ready:
+            // The user interrupted the copy and status finished the cleanup.
+            continue;
           case 'confirm':
             _set(UpdateStage.confirm);
             if (matched && _launchOnReceipt && _foreground && _visible) {
@@ -568,14 +653,18 @@ class UpdateController extends OwnedNotifier {
               'incompatible',
               'conflict',
             }.contains(result.state);
-            if (invalid) await _cleanUpDownload(target!);
-            _set(
-              invalid ? UpdateStage.failed : UpdateStage.ready,
-              _error(PlatformException(code: result.state)),
-            );
+            final failure = _error(PlatformException(code: result.state));
+            if (invalid) {
+              await _cleanUpDownload(target!);
+              _requireRedownload(failure);
+            } else {
+              _set(UpdateStage.ready, failure);
+            }
         }
       } catch (error) {
-        if (hasSession) _set(stage, '暂时无法查询系统安装状态，请稍后重试');
+        if (!disposed && hasSession) {
+          _set(stage, '暂时无法查询系统安装状态，请稍后重试');
+        }
       }
     } while (_refreshAgain && !disposed);
   }

@@ -1,4 +1,4 @@
-/// Transaction classification and the historical Shenzhen bus caller path.
+/// Transaction classification and carrier gating for TU records.
 /// Frozen from TripReader 1.7.17-cn m750d and C0304d's TU carrier construction.
 /// Source subtype/carrier numbers remain separate from protocol industry codes.
 library;
@@ -170,44 +170,7 @@ class TunionBusCaller {
   static bool routeFallbackAllowed(int classification, int carrier) =>
       (classification == 1 && carrier != 13) || carrier == 1;
 
-  /// m763q's selected table is exact, never a cross-table best-effort lookup.
-  /// The caller must establish TU city5840, terminal00000002, carrier1, missing
-  /// station, bus lookup enabled and a transaction before the fixed boundary.
-  ///
-  /// The original m764r Shenzhen branch parses field[0:4] as hexadecimal and
-  /// divides by ten (rejecting exact multiples of ten), so 0020 yields current
-  /// route 3 and 0015 yields route 2. The historical name is kept only when it
-  /// contains the current route; M292 therefore survives 0015 but not 0020.
-  static String? historicalShenzhenLine({
-    required String city,
-    required String? terminal,
-    required int? carrier,
-    required DateTime? transactionTime,
-    required String? currentLine,
-  }) {
-    if (city != '5840' ||
-        terminal == null ||
-        terminal.length != 16 ||
-        !RegExp(r'^[0-9A-Fa-f]{16}$').hasMatch(terminal) ||
-        !terminal.startsWith('00000002') ||
-        carrier != 1 ||
-        transactionTime == null ||
-        transactionTime.millisecondsSinceEpoch >= 1735675200000) {
-      return currentLine;
-    }
-    final key = terminal.substring(8).toUpperCase();
-    final values = key.startsWith('20')
-        ? _shenzhenTerminalJ
-        : key.startsWith('24')
-        ? _shenzhenTerminalK
-        : key.startsWith('3101')
-        ? _shenzhenTerminalL
-        : _shenzhenTerminalM;
-    final historical = values[key];
-    // Original m1288J0 is case-sensitive contains(), not startsWith().
-    return historical != null &&
-            (currentLine == null || historical.contains(currentLine))
-        ? historical
-        : currentLine;
-  }
+  /// The same classification boundary also suppresses a bus-only formula
+  /// when the generic caller already identified rail.
+  static bool hasRailPrefix(String key) => _prefix(_carrierF, key) != null;
 }

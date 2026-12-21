@@ -4,16 +4,22 @@ import 'dart:isolate';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../features/reference_data/data/reference_cache.dart';
-import '../features/reference_data/data/reference_package.dart';
 import '../features/reference_data/data/tu_station_repository.dart';
 import '../features/reference_data/domain/station_codes.dart';
 
 enum GalleryKnowledgeKind { city, line, station, code }
 
 class GalleryKnowledgeCity {
-  GalleryKnowledgeCity(this.system, this.name, this.code, this.province);
+  GalleryKnowledgeCity(
+    this.system,
+    this.name,
+    this.code,
+    this.province, {
+    this.packagePath,
+  });
 
   final String system, name, code, province;
+  final String? packagePath;
   final _lines = <String, GalleryKnowledgeLine>{};
   final _aliases = <String>{};
   int _codeCount = 0;
@@ -51,6 +57,7 @@ class GalleryKnowledgeStation {
 /// 都先转换成这个结构再导航，详情页因此不依赖具体数据源。
 class GalleryKnowledgeCityView {
   const GalleryKnowledgeCityView({
+    this.packagePath,
     required this.system,
     required this.name,
     required this.code,
@@ -62,6 +69,7 @@ class GalleryKnowledgeCityView {
   });
 
   final String system, name, code, province;
+  final String? packagePath;
 
   /// 发布包声明的线路数；结构缺失时为 null（界面显示未知）。
   final int? lineCount;
@@ -104,6 +112,7 @@ class GalleryKnowledgeCityView {
         ),
     ];
     return GalleryKnowledgeCityView(
+      packagePath: city.packagePath,
       system: city.system.toUpperCase(),
       name: city.name,
       code: city.code,
@@ -328,21 +337,8 @@ class GalleryKnowledgeIndex {
     );
   }
 
-  static Future<GalleryKnowledgeIndex> load() async {
-    final packages = <ReferencePackage>[];
-    try {
-      for (final protocol in ['TU', 'CU']) {
-        packages.add(await ReferencePackage.open(protocol));
-      }
-      return await loadPaths({
-        for (final package in packages) package.protocol: package.path,
-      });
-    } finally {
-      for (final package in packages) {
-        package.close();
-      }
-    }
-  }
+  /// A preview has no installed packages. Live views pass the active paths.
+  static Future<GalleryKnowledgeIndex> load() => loadPaths(const {});
 
   factory GalleryKnowledgeIndex.fromPaths(Map<String, String> paths) {
     final cities = <GalleryKnowledgeCity>[];
@@ -362,6 +358,7 @@ class GalleryKnowledgeIndex {
               _field(row, 'region_name'),
               _field(row, 'region_code'),
               _field(row, 'province'),
+              packagePath: entry.value,
             ),
         };
         final byCode = {for (final city in regions.values) city.code: city};
@@ -369,11 +366,24 @@ class GalleryKnowledgeIndex {
           if (name.trim().isEmpty) return byCode[code];
           return byCode.putIfAbsent(
             code,
-            () => GalleryKnowledgeCity(entry.key, name, code, ''),
+            () => GalleryKnowledgeCity(
+              entry.key,
+              name,
+              code,
+              '',
+              packagePath: entry.value,
+            ),
           );
         }
 
-        if (tu) {
+        // Aliases are optional in a validated TU package. Absence must not
+        // prevent building the station index for either installed system.
+        if (tu &&
+            db
+                .select('PRAGMA table_info("region_aliases")')
+                .map((column) => column['name'])
+                .toSet()
+                .containsAll(['region_id', 'source_region_name'])) {
           for (final row in db.select(
             'SELECT region_id, source_region_name FROM region_aliases',
           )) {
@@ -449,11 +459,31 @@ class GalleryKnowledgeIndex {
           );
         }
 
+        // Some CU packages expose a compact station view. Use the validated
+        // lookup rows for missing fields, collapsing repeated lookup modes.
+        final columns = tu
+            ? const <String>{}
+            : db
+                  .select('PRAGMA table_info("stations")')
+                  .map((row) => row['name'] as String)
+                  .toSet();
+        final stations =
+            columns.containsAll([
+              'station_id',
+              'region_code',
+              'line_name',
+              'station_name',
+              'source_key',
+              'source_field',
+            ])
+            ? 'stations'
+            : '(SELECT DISTINCT station_id, region_code, line_name, station_name, '
+                  'source_key, source_field FROM station_lookup)';
         for (final row in db.select(
           tu
               ? 'SELECT * FROM all_records ORDER BY station_id'
               : 'SELECT region_code, line_name, station_name, source_key, '
-                    'source_field FROM stations ORDER BY station_id',
+                    'source_field FROM $stations ORDER BY station_id',
         )) {
           final city = tu
               ? regions[row['region_id']]
@@ -506,9 +536,21 @@ class GalleryKnowledgeIndex {
             'LEFT JOIN region_codes c ON c.region_code = r.region_code '
             'ORDER BY r.region_code, r.source_entry_index',
           );
+          final lineSource =
+              columns.containsAll([
+                'station_id',
+                'region_code',
+                'line_name',
+                'source_field',
+                'line_key',
+                'line_code',
+                'line_name_matches_prefix',
+              ])
+              ? 'stations'
+              : 'station_lookup';
           final stationLines = db.select(
             'SELECT region_code, line_name, line_key, line_code, source_field '
-            'FROM stations WHERE line_name_matches_prefix = 1 '
+            'FROM $lineSource WHERE line_name_matches_prefix = 1 '
             'GROUP BY region_code, line_name, line_key, line_code, source_field '
             'ORDER BY MIN(station_id)',
           );
@@ -525,7 +567,7 @@ class GalleryKnowledgeIndex {
           for (final row in db.select(
             'SELECT station.region_code, station.line_name, station.station_name, '
             'terminal.match_key AS source_key, station.source_field '
-            'FROM terminal_index AS terminal JOIN stations AS station '
+            'FROM terminal_index AS terminal JOIN $stations AS station '
             'ON station.station_id = terminal.station_id '
             'ORDER BY terminal.region_code, terminal.match_key',
           )) {

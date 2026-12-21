@@ -19,15 +19,30 @@ class ReferenceDataController extends OwnedNotifier {
   KnowledgeBase? get knowledge => _kb;
   String? error;
   Future<void>? _loading;
-  Future<void> initialize() => _loading ??= _load();
+  bool _retryStorage = false;
+
+  Future<void> initialize() {
+    if (disposed) return Future.value();
+    if (_retryStorage && !_installing) {
+      _retryStorage = false;
+      _loading = null;
+    }
+    return _loading ??= _load();
+  }
+
   Future<void> _load() async {
+    var storageUnavailable = false;
     try {
       var restored = false;
       try {
         restored = await _updates.restore();
       } catch (_) {
-        // Storage unavailable: card acquisition and raw results remain usable.
+        // Don't pin a transient path-provider failure for the whole session.
+        // Reuse the fallback while offline storage itself is still unavailable.
+        storageUnavailable = true;
+        if (_kb != null) return;
       }
+      if (disposed) return;
       var loaded = await KnowledgeBase.load(
         _updates.active.isEmpty
             ? bundle
@@ -51,13 +66,12 @@ class ReferenceDataController extends OwnedNotifier {
         loaded.close();
         return;
       }
+      if (_kb case final previous?) _retired.add(previous);
       _kb = loaded;
+      error = null;
       if (restored && failed.isEmpty && loaded.loadIssues.isEmpty) {
         try {
-          await ReferenceCache.prune(
-            loaded.packageHashes,
-            bundledFallback: _updates.active.isEmpty ? null : bundle,
-          );
+          await ReferenceCache.prune(loaded.packageHashes);
         } catch (_) {
           // Cache maintenance must not turn a usable knowledge base into a
           // startup error. A later cold start will retry.
@@ -65,6 +79,8 @@ class ReferenceDataController extends OwnedNotifier {
       }
     } catch (e) {
       if (!disposed) error = '$e';
+    } finally {
+      _retryStorage = storageUnavailable;
     }
     notifyListeners();
   }
@@ -91,10 +107,14 @@ class ReferenceDataController extends OwnedNotifier {
   }
 
   Future<({int revision, String? sha256, bool available})>
-  cachedStationReference(String protocol) async {
+  cachedStationReference(String protocol, {bool verifyFile = true}) async {
     ReferenceUpdates.checkProtocol(protocol);
     await initialize();
-    return _updates.cachedStationState(protocol, _kb?.packageHashes[protocol]);
+    return _updates.cachedStationState(
+      protocol,
+      _kb?.packageHashes[protocol],
+      verifyFile: verifyFile,
+    );
   }
 
   Future<void> activateVisualReference(
@@ -133,10 +153,11 @@ class ReferenceDataController extends OwnedNotifier {
     if (disposed || _installing) {
       throw StateError('Reference controller unavailable');
     }
+    final ready = initialize();
     _installing = true;
     KnowledgeBase? candidate;
     try {
-      await initialize();
+      await ready;
       if (disposed) throw StateError('Reference controller disposed');
       final staged = await stage();
       if (disposed) throw StateError('Reference controller disposed');

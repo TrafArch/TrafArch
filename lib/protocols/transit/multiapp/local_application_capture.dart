@@ -223,8 +223,8 @@ ApduRecord restoreApplicationRecord(Map row) {
     ..isOtherA = row['isOtherA'] == true
     ..isOtherB = row['isOtherB'] == true
     ..hasError = row['hasError'] == true
-    ..timestamp = DateTime.fromMillisecondsSinceEpoch(
-      timestamp.abs() <= 8640000000000000 ? timestamp : 0,
+    ..timestamp = ApduRecord.restoreTimestamp(
+      timestamp,
       isUtc: row['utc'] == true,
     )
     ..rawBody = raw

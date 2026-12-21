@@ -132,6 +132,43 @@ void main() {
     expect(radio.activeId, isNull);
   });
 
+  for (final stopped in [false, true]) {
+    test('逐应用切换接口时拒绝登记不会阻塞下次读取 stopped=$stopped', () async {
+      final radio = _PowerOffProbe();
+      final app = radio.app();
+      final reading = app.scanOnce();
+      await radio.switching.future;
+      expect(radio.activeId, isNull);
+      if (stopped) await app.stop();
+      radio.powerOff.complete();
+      await reading;
+      expect(app.nfcReleaseFailed, isFalse);
+      expect(app.pendingCardSave, isNull);
+      expect(radio.closed.first, radio.sessionIds.first);
+      if (!stopped) expect(radio.closed, [radio.sessionIds.first]);
+      await app.scanOnce();
+      expect(app.hasCompletedRead, isTrue, reason: app.error);
+      expect(app.parsedCard?.info.balanceFen, 4205);
+      expect(radio.activeId, isNull);
+    });
+  }
+
+  test('逐应用切换已登记后断电必须关闭新接口', () async {
+    final radio = _PowerOffProbe()..registered = true;
+    final app = radio.app();
+    final reading = app.scanOnce();
+    await radio.switching.future;
+    radio.powerOff.complete();
+    await reading;
+    expect(radio.closed, [radio.sessionIds.first, radio.rejected]);
+    expect(app.nfcReleaseFailed, isTrue);
+    radio.registered = false;
+    radio.rejected = null;
+    await app.stop();
+    expect(radio.closed.last, radio.closed[1]);
+    expect(app.nfcReleaseFailed, isFalse);
+  });
+
   test('定向发现中取消关闭正在使用的物理会话，迟到响应不发布', () async {
     final radio = _Radio(NfcProbeRadio.nfcF)..blocked = Completer<void>();
     final app = radio.app();
@@ -144,6 +181,42 @@ void main() {
     expect(app.currentOctopusResult, isNull);
     expect(app.pendingCardSave, isNull);
   });
+}
+
+class _PowerOffProbe extends _Radio {
+  _PowerOffProbe() : super(NfcProbeRadio.isoDep);
+
+  final switching = Completer<void>();
+  final powerOff = Completer<void>();
+  final closed = <String>[];
+  String? rejected;
+  bool registered = false;
+
+  @override
+  Future<NfcScanResult?> probeSession(
+    String sessionId,
+    NfcProbeRadio radio,
+  ) async {
+    if (rejected != null) return super.probeSession(sessionId, radio);
+    rejected = sessionId;
+    switching.complete();
+    await powerOff.future;
+    throw PlatformException(
+      code: 'NFC_DISABLED',
+      details: registered ? {'sessionId': sessionId} : null,
+    );
+  }
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    closed.add(sessionId);
+    if (sessionId == rejected) {
+      throw PlatformException(
+        code: registered ? 'NFC_CLOSE_FAILED' : 'STALE_SESSION',
+      );
+    }
+    await super.closeSession(sessionId);
+  }
 }
 
 class _Radio implements NfcProbeChannel {

@@ -90,6 +90,18 @@ extension _GalleryPages on _GalleryViewState {
                 )
               : _face(card),
         ),
+        if (live?.app.unreadRecoveryNotice case final notice?) ...[
+          _gap(12),
+          Semantics(
+            liveRegion: true,
+            child: _text(
+              notice,
+              role: GalleryTypography.label,
+              color: t.warn,
+              align: TextAlign.center,
+            ),
+          ),
+        ],
         if (showResult) ...[
           _gap(10),
           Row(
@@ -280,6 +292,7 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
+    final hasResult = live?.hasTripResult ?? c.hasRead;
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
     return LayoutBuilder(
@@ -318,7 +331,7 @@ extension _GalleryPages on _GalleryViewState {
         return CustomScrollView(
           key: PageStorageKey('gallery-${c.generation}-trips-${_entry.qrView}'),
           slivers: [
-            if (c.hasRead)
+            if (hasResult)
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverPersistentHeader(
@@ -351,7 +364,8 @@ extension _GalleryPages on _GalleryViewState {
                     ],
                   ),
                   if (live != null &&
-                      live.currentCard.applications.contains('suica')) ...[
+                      hasResult &&
+                      c.current.applications.contains('suica')) ...[
                     _gap(12),
                     _text(
                       'Suica 履历仅含日期时不会补造进出站时刻。',
@@ -372,12 +386,16 @@ extension _GalleryPages on _GalleryViewState {
                     )
                   else if (trips.isEmpty)
                     _empty(
-                      live != null && !live.hasFreshCurrent
+                      !hasResult
                           ? '暂无本次读取结果'
                           : c.trips.isEmpty
                           ? '暂无行程记录'
                           : '当前筛选下没有记录',
-                      c.trips.isEmpty ? '卡内记录可能不完整' : '试试其他来源或交通方式',
+                      !hasResult
+                          ? '请在首页重新读取卡片'
+                          : c.trips.isEmpty
+                          ? '卡内记录可能不完整'
+                          : '试试其他来源或交通方式',
                       icon: Icons.route_outlined,
                     ),
                 ],
@@ -629,12 +647,20 @@ extension _GalleryPages on _GalleryViewState {
     final event = trip['kind'] == 'event';
     final oneWay = trip['oneWay'] == true;
     final amount = galleryDisplayAmount(trip['amount'] as String? ?? '—');
+    final entryOnly = trip['entryOnly'] == true;
+    final adjustment = trip['fareAdjustment'] == true;
+    final pairedAdjustment = adjustment && !oneWay;
+    final adjustmentAmount = pairedAdjustment
+        ? galleryDisplayAmount(trip['fareAdjustmentAmount'] as String? ?? '—')
+        : null;
+    final summary = entryOnly ? (rail ? '进站记录' : '上车记录') : amount;
+    final dateRange = trip['dateRange'] as String?;
+    final days = dateRange == null ? '' : '，$dateRange';
     final boarding = trip['entryTime'] as String? ?? '未记录';
     final sub = (trip['sub'] as String? ?? '未记录 → 未记录').split(' → ');
     String stationFallback(String label) {
-      // Without a station, a projected bus transaction may reuse the
-      // presenter's balance subtitle. It's not a stop name.
-      if (bus &&
+      // A one-sided ride may have only a balance in its subtitle.
+      if ((bus || rail) &&
           (label.startsWith('记录余额 ') ||
               label.startsWith('交易后余额 ') ||
               label.startsWith('余额 '))) {
@@ -693,6 +719,18 @@ extension _GalleryPages on _GalleryViewState {
       );
     }
 
+    Widget stationLabel(String name, {required bool isEntry}) {
+      final text = _text(name, role: GalleryJourneyTypography.station);
+      if (!adjustment || !isEntry) return text;
+      return Wrap(
+        spacing: 4,
+        children: [
+          text,
+          _text('补票', role: GalleryTypography.caption, color: t.onTone),
+        ],
+      );
+    }
+
     Widget endpoint(
       String line,
       String time,
@@ -707,7 +745,11 @@ extension _GalleryPages on _GalleryViewState {
       final badge = line.trim().isEmpty
           ? null
           : lineBadge(line, isEntry: isEntry);
-      final label = rail ? (isEntry ? '进站' : '出站') : (isEntry ? '上车' : '下车');
+      final label = adjustment && isEntry
+          ? '补票'
+          : rail
+          ? (isEntry ? '进站' : '出站')
+          : (isEntry ? '上车' : '下车');
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -734,7 +776,7 @@ extension _GalleryPages on _GalleryViewState {
               ),
             ),
           _gap(6),
-          _text(station, role: GalleryJourneyTypography.station),
+          stationLabel(station, isEntry: isEntry),
         ],
       );
       return Semantics(label: label, child: content);
@@ -758,7 +800,7 @@ extension _GalleryPages on _GalleryViewState {
             ),
             if (entryLine.trim().isNotEmpty)
               lineBadge(entryLine, isEntry: true),
-            _text(entry, role: GalleryJourneyTypography.station),
+            stationLabel(entry, isEntry: true),
           ],
         );
       }
@@ -858,9 +900,37 @@ extension _GalleryPages on _GalleryViewState {
                         ],
                         if (trip['foreign'] == true)
                           _chip('异地用卡', weight: FontWeight.w400),
+                        if (dateRange != null)
+                          _text(
+                            '跨日',
+                            role: GalleryTypography.caption,
+                            color: t.muted,
+                          ),
                       ],
                     ),
-                    _text(amount, role: GalleryJourneyTypography.amount),
+                    if (entryOnly)
+                      _text(
+                        summary,
+                        role: GalleryTypography.label,
+                        color: t.muted,
+                      )
+                    else if (adjustmentAmount != null)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _text(
+                            '出站 $amount',
+                            role: GalleryJourneyTypography.amount,
+                          ),
+                          _text(
+                            '补票 $adjustmentAmount',
+                            role: GalleryTypography.label,
+                            color: t.muted,
+                          ),
+                        ],
+                      )
+                    else
+                      _text(amount, role: GalleryJourneyTypography.amount),
                   ],
                 ),
                 _gap(12),
@@ -872,9 +942,13 @@ extension _GalleryPages on _GalleryViewState {
       button: true,
       label: facility != null
           ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
-          : bus
-          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$amount'
-          : '${trip['title']}，${trip['sub']}，$amount',
+          : pairedAdjustment
+          ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount$days'
+          : adjustment
+          ? '$entry 补票 $amount'
+          : bus || rail
+          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
+          : '${trip['title']}，${trip['sub']}，$summary',
       child: InkWell(
         onTap: () => c.showOverlay(
           GalleryOverlay.trip,
@@ -1369,6 +1443,7 @@ extension _GalleryPages on _GalleryViewState {
       return;
     }
     final controller = c;
+    final position = controller.savedCards.indexWhere((c) => c.id == cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
     final detailRouteId = controller.navigationStack
@@ -1385,6 +1460,11 @@ extension _GalleryPages on _GalleryViewState {
     // feedback survives the overlay and the deleted detail route.
     controller.back();
     try {
+      final target = await repository.deletionTarget(cardId);
+      if (target == null) {
+        feedback('卡片不存在或已删除');
+        return;
+      }
       final GalleryFaceBackup? deletedFace;
       try {
         deletedFace = await preferences.snapshotForUndo(cardId);
@@ -1392,7 +1472,10 @@ extension _GalleryPages on _GalleryViewState {
         feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
         return;
       }
-      final deletion = await repository.deleteCardWithUndo(cardId);
+      final deletion = await repository.deleteCardWithUndo(
+        cardId,
+        expected: target,
+      );
       if (deletion == null) {
         feedback('卡片不存在或已删除');
         return;
@@ -1404,23 +1487,52 @@ extension _GalleryPages on _GalleryViewState {
           controller.navigationStack.lastOrNull?.id == detailRouteId) {
         controller.back();
       }
+      Future<void> undoDeletion({bool keepBothSources = false}) async {
+        try {
+          if (!await repository.undoCardDeletion(
+            deletion,
+            keepBothSources: keepBothSources,
+          )) {
+            feedback('卡片已重新加入，未覆盖现有记录');
+            return;
+          }
+        } on ArchiveUndoSourceConflict {
+          feedback(
+            '行旅录记录已关联其他卡片，恢复原卡会保留两份记录。',
+            type: GalleryFeedbackType.error,
+            actionLabel: '仍要恢复',
+            prioritizeAction: true,
+            onAction: () => undoDeletion(keepBothSources: true),
+          );
+          return;
+        } catch (_) {
+          feedback(
+            '未能撤回删除“${card.name}”',
+            type: GalleryFeedbackType.error,
+            actionLabel: '重试撤回',
+            prioritizeAction: true,
+            onAction: undoDeletion,
+          );
+          return;
+        }
+        controller.restoreWalletPosition(cardId, position);
+        if (deletedFace == null) return;
+        try {
+          if (await preferences.restoreFaceBackup(cardId, deletedFace)) return;
+        } catch (_) {
+          // The archive has already been restored. Do not repeat its insert.
+        }
+        feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
+      }
+
       feedback(
         faceCleared ? '已删除“${card.name}”' : '已删除“${card.name}”，卡面文件未能清理',
         actionLabel: '撤回',
         prioritizeAction: true,
-        onAction: () async {
-          try {
-            if (!await repository.undoCardDeletion(deletion)) {
-              feedback('卡片已重新加入，未覆盖现有记录');
-            } else if (deletedFace != null &&
-                !await preferences.restoreFaceBackup(cardId, deletedFace)) {
-              feedback('已撤回删除，卡面图片未能恢复', type: GalleryFeedbackType.error);
-            }
-          } catch (_) {
-            feedback('撤回失败', type: GalleryFeedbackType.error);
-          }
-        },
+        onAction: undoDeletion,
       );
+    } on ArchiveDeletionChanged {
+      feedback('卡片已有更新，未删除。请重新确认。', type: GalleryFeedbackType.error);
     } catch (_) {
       feedback('删除失败，请重试。', type: GalleryFeedbackType.error);
     } finally {
@@ -1621,7 +1733,9 @@ extension _GalleryPages on _GalleryViewState {
                 '已存在的记录',
                 () => _selectLiveConflictPolicy(live.app),
                 subtitle:
-                    '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
+                    live.app.settings.configuredArchiveConflictPolicy == null
+                    ? '未能读取原设置，暂时每次询问'
+                    : '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
                 icon: Icons.fact_check_outlined,
               ),
             ],
@@ -1659,6 +1773,7 @@ extension _GalleryPages on _GalleryViewState {
                     exportArchiveJson(
                       context,
                       live.app,
+                      navigationRevision: widget.navigationRevision,
                       onNotice: _archiveNotice,
                     ),
                   );
@@ -1999,20 +2114,26 @@ extension _GalleryPages on _GalleryViewState {
   }
 
   Future<void> _importLiveArchive(_GalleryLiveRead live) async {
+    if (!mounted || c.navigationStack.last.id != _entry.id) return;
+    final transfer = live.app.archiveTransfer;
+    ArchiveImportPreview? preview;
+    var revision = widget.navigationRevision();
+    var submitting = false;
     try {
-      final transfer = live.app.archiveTransfer;
-      var preview = await transfer.pickImport();
-      if (!mounted || preview == null) return;
+      preview = await transfer.pickImport();
+      if (!mounted || preview == null || !_ownsPageAction(revision)) return;
       final selection = transfer.tuReaderSelection;
       if (selection != null) {
         final configured = await showTuReaderCardSelection(context, selection);
         if (!mounted || configured == null) return;
+        // The selection dialog itself changed the root navigation stack.
+        revision = widget.navigationRevision();
         if (configured.excluded.isNotEmpty || configured.targets.isNotEmpty) {
           preview = await transfer.previewTuReader(
             excluded: configured.excluded,
             targets: configured.targets,
           );
-          if (!mounted) return;
+          if (!mounted || !_ownsPageAction(revision)) return;
         }
       }
       final ready = preview;
@@ -2045,17 +2166,21 @@ extension _GalleryPages on _GalleryViewState {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('导入'),
+              child: Text(ready.importLabel),
             ),
           ],
         ),
       );
       if (!mounted || confirmed != true) return;
-      final result = await transfer.confirmImport(ready);
+      submitting = true;
+      final result = await transfer.confirmImport(
+        ready,
+        keepBothSources: ready.hasSourceConflicts,
+      );
       if (!mounted) return;
       _toast('导入完成：新增 ${result.insertedCards} 张，合并 ${result.mergedCards} 张');
     } catch (error) {
-      if (mounted) {
+      if (mounted && (submitting || _ownsPageAction(revision))) {
         final message = switch (error) {
           FormatException() => error.message,
           StateError() => error.message,
@@ -2064,6 +2189,8 @@ extension _GalleryPages on _GalleryViewState {
         };
         _toast(message, type: GalleryFeedbackType.error);
       }
+    } finally {
+      transfer.discardPreview(preview);
     }
   }
 
@@ -2246,7 +2373,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
   BuildContext context,
   TuReaderImport selection,
 ) {
-  final excluded = <String>{};
+  final excluded = selection.blockedReasons.keys.toSet();
   final targets = <String, String>{};
   late final destinations = selection.cardNames.entries.toList(growable: false);
 
@@ -2280,20 +2407,23 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
         content: _importChoiceList(selection.cards.length, (_, index) {
           final card = selection.cards[index];
           final included = !excluded.contains(card.id);
+          final reason = selection.blockedReasons[card.id];
           return Column(
             children: [
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(card.name),
-                subtitle: Text('${card.records.length} 条交易'),
+                subtitle: Text(reason ?? '${card.records.length} 条交易'),
                 value: included,
-                onChanged: (enabled) => update(() {
-                  if (enabled == true) {
-                    excluded.remove(card.id);
-                  } else {
-                    excluded.add(card.id);
-                  }
-                }),
+                onChanged: reason != null
+                    ? null
+                    : (enabled) => update(() {
+                        if (enabled == true) {
+                          excluded.remove(card.id);
+                        } else {
+                          excluded.add(card.id);
+                        }
+                      }),
               ),
               if (included &&
                   selection.cardNames.isNotEmpty &&
@@ -2326,7 +2456,7 @@ Future<TuReaderCardChoices?> showTuReaderCardSelection(
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: excluded.length == selection.cards.length
+            onPressed: excluded.length == selection.sourceCount
                 ? null
                 : () => Navigator.pop(context, (
                     excluded: excluded,

@@ -176,14 +176,36 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     return result;
   }
 
-  Future<List<DiagnosticSession>> readSessions({Set<String>? ids}) {
+  Future<List<DiagnosticSession>> readSessions({
+    Set<String>? ids,
+    bool includeUnreadable = false,
+  }) {
     final active = _active.keys.toSet();
     final selectedIds = ids == null ? null : Set<String>.of(ids);
     return _readBarrier(() async {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
-        final raw = await _store.read(entry.id);
+        String raw;
+        try {
+          raw = await _store.read(entry.id);
+        } catch (_) {
+          // Only the manager may substitute a placeholder. Export and raw
+          // reads must fail instead of delivering an empty session.
+          if (!includeUnreadable) rethrow;
+          sessions.add(
+            DiagnosticSession(
+              id: entry.id,
+              raw: '',
+              events: const [],
+              bytes: entry.bytes,
+              running: active.contains(entry.id),
+              readFailed: true,
+              modifiedAt: entry.modifiedAt,
+            ),
+          );
+          continue;
+        }
         sessions.add(
           await _parseStoredSession(
             entry.id,
@@ -209,7 +231,22 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         }
       }
       if (selectedIds == null || selectedIds.contains('legacy')) {
-        final legacy = await _store.readLegacy();
+        String? legacy;
+        try {
+          legacy = await _store.readLegacy();
+        } catch (_) {
+          if (!includeUnreadable) rethrow;
+          sessions.add(
+            DiagnosticSession(
+              id: 'legacy',
+              raw: '',
+              events: const [],
+              bytes: 0,
+              legacy: true,
+              readFailed: true,
+            ),
+          );
+        }
         if (legacy != null && legacy.isNotEmpty) {
           sessions.add(
             DiagnosticSession(
@@ -236,6 +273,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     entries.sort((a, b) => a.modifiedAt.compareTo(b.modifiedAt));
     var bytes = entries.fold<int>(0, (sum, e) => sum + e.bytes);
     var count = entries.length;
+    (Object, StackTrace)? failure;
     for (final entry in entries) {
       if (_active.containsKey(entry.id) ||
           _writesBySession.containsKey(entry.id)) {
@@ -246,11 +284,21 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
           _now().difference(entry.modifiedAt) <= maxAge) {
         continue;
       }
-      await _store.delete(entry.id);
-      _incomplete.remove(entry.id);
-      _pruned.add(entry.id);
+      // Plan the same retention window even when a file is temporarily
+      // locked. Never sacrifice a newer session to replace that deletion.
       bytes -= entry.bytes;
       count--;
+      try {
+        await _store.delete(entry.id);
+      } catch (error, stack) {
+        failure ??= (error, stack);
+        continue;
+      }
+      _incomplete.remove(entry.id);
+      if (!_pruned.isClosed) _pruned.add(entry.id);
+    }
+    if (failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   });
 
@@ -269,6 +317,9 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
           await _store.delete(id);
         }
         _incomplete.remove(id);
+        // A later file may fail. Publish each completed deletion so open
+        // managers never keep a removed file in an export selection.
+        if (!_pruned.isClosed) _pruned.add(id);
       }
     });
   }

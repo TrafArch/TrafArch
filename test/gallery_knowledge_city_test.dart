@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,22 +13,20 @@ import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 import 'support/gallery_scroll.dart';
 import 'support/rail_visual_fixture.dart';
+import 'support/gallery_knowledge_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const beijingLineOne = 'assets/Line_Icon/1000/1000_Line_01.svg';
   late GalleryRailLineCatalog railLineCatalog;
+  late GalleryKnowledgeIndex searchData;
   setUpAll(() async {
-    railLineCatalog = await loadRailVisualFixture();
-    await SvgAssetLoader(
-      beijingLineOne,
-      assetBundle: railLineCatalog.fixtureBundle,
-    ).loadBytes(null);
+    searchData = gallerySearchFixture();
+    railLineCatalog = await loadRailVisualFixture(code: '1000', city: '北京');
+    final data = railLineCatalog.downloadedLineSvg('1000/download.svg')!;
+    await SvgBytesLoader(data).loadBytes(null);
   });
 
-  GalleryRecord fixture() =>
-      jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-          as GalleryRecord;
+  GalleryRecord fixture() => galleryKnowledgeFixture();
 
   GalleryKnowledgeLineView line(
     String name, {
@@ -98,11 +95,8 @@ void main() {
   double height(WidgetTester tester, int index) =>
       tester.getSize(card(index)).height;
 
-  Finder lineIcon(String asset) => find.byWidgetPredicate(
-    (widget) =>
-        widget is SvgPicture &&
-        widget.bytesLoader is SvgAssetLoader &&
-        (widget.bytesLoader as SvgAssetLoader).assetName == asset,
+  Finder lineIcon() => find.byWidgetPredicate(
+    (widget) => widget is SvgPicture && widget.bytesLoader is SvgBytesLoader,
   );
 
   testWidgets('a line icon replaces the name and keeps the line accessible', (
@@ -120,10 +114,7 @@ void main() {
       ),
     );
 
-    final icon = find.descendant(
-      of: card(0),
-      matching: lineIcon(beijingLineOne),
-    );
+    final icon = find.descendant(of: card(0), matching: lineIcon());
     expect(icon, findsOneWidget);
     expect(find.text('1号线'), findsNothing);
     expect(find.bySemanticsLabel(RegExp('1号线')), findsAtLeastNWidgets(1));
@@ -139,30 +130,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(stationRow(0, 0), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('Xiamen BRT uses the supplied icon as the line title', (
-    tester,
-  ) async {
-    const asset = 'assets/Line_Icon/3930/3930_Line_21.svg';
-    await tester.runAsync(
-      () => SvgAssetLoader(
-        asset,
-        assetBundle: railLineCatalog.fixtureBundle,
-      ).loadBytes(null),
-    );
-    await openCity(
-      tester,
-      city(name: '厦门', code: '3930', lines: [line('BRT', stations: 1)]),
-    );
-
-    final icon = lineIcon(asset);
-    expect(icon, findsOneWidget);
-    expect(find.text('BRT'), findsNothing);
-    expect(find.bySemanticsLabel(RegExp('BRT')), findsWidgets);
-    await tester.tap(icon);
-    await tester.pumpAndSettle();
-    expect(stationRow(0, 0), findsOneWidget);
   });
 
   testWidgets(
@@ -334,13 +301,7 @@ void main() {
     expect(station, findsNothing);
   });
 
-  Future<GalleryKnowledgeIndex> index() async =>
-      GalleryKnowledgeIndex.fromPaths({
-        for (final system in ['TU', 'CU'])
-          system: File('assets/data/TrafArch_Database_$system.sqlite')
-              .absolute
-              .path,
-      });
+  Future<GalleryKnowledgeIndex> index() async => searchData;
 
   Future<GalleryController> openSearch(
     WidgetTester tester,
@@ -377,7 +338,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
     final result = find.ancestor(
-      of: lineIcon(beijingLineOne),
+      of: lineIcon(),
       matching: find.byType(ListTile),
     );
     expect(result, findsOneWidget);
@@ -454,21 +415,21 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('knowledge-search-input')),
-      '航中路',
+      '示例终点',
     );
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '航中路').first);
+    await tester.tap(find.widgetWithText(ListTile, '示例终点').first);
     await tester.pumpAndSettle();
 
     expect(controller.page, GalleryPage.knowledgeCity);
-    expect(controller.knowledgeCityStation, '航中路');
+    expect(controller.knowledgeCityStation, '示例终点');
     final city = controller.selectedKnowledgeCity!;
     final lineIndex = city.lines.indexWhere(
       (line) => line.name == controller.knowledgeCityLine,
     );
     final stationIndex = city.lines[lineIndex].stations.indexWhere(
-      (station) => station.name == '航中路',
+      (station) => station.name == '示例终点',
     );
     expect(stationIndex, greaterThanOrEqualTo(0));
     final row = stationRowOf(city.system, lineIndex, stationIndex);
@@ -479,24 +440,6 @@ void main() {
       (tester.widget<Container>(row).decoration! as BoxDecoration).color,
       tokens.tone,
     );
-  });
-
-  testWidgets('a line code opens the matching card deep in the city list', (
-    tester,
-  ) async {
-    await openSearch(tester, await index());
-    await tester.tap(find.byKey(const ValueKey('knowledge-search-entry')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('knowledge-search-input')),
-      '4275',
-    );
-    await tester.pump(const Duration(milliseconds: 280));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '4275'));
-    await tester.pumpAndSettle();
-    expect(find.text('宝山35').hitTestable(), findsOneWidget);
-    expect(find.text('匹配编码 4275').hitTestable(), findsOneWidget);
   });
 
   testWidgets('the city page restores its scroll position after search', (
@@ -609,6 +552,7 @@ void main() {
         'CREATE TABLE region_aliases (region_id INTEGER, '
         'source_region_name TEXT)',
       );
+      database.execute("INSERT INTO region_aliases VALUES (1, '线路别称')");
       database.execute(
         'CREATE TABLE all_records (region_id INTEGER, station_id INTEGER, '
         'line_name TEXT, station_name TEXT, source_key TEXT, source_field TEXT)',
@@ -621,6 +565,10 @@ void main() {
       database.close();
     }
     final loaded = GalleryKnowledgeIndex.fromPaths({'TU': path});
+    expect(
+      loaded.search('线路别称')[GalleryKnowledgeKind.city]!.single.city,
+      same(loaded.cities.single),
+    );
     final view = GalleryKnowledgeCityView.fromCity(loaded.cities.single);
     expect(view.lines, hasLength(1));
     expect(view.lines.single.codes, ['line-key']);

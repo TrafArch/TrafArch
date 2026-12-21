@@ -32,12 +32,15 @@ class QrController extends OwnedNotifier {
 
   /// 解析二维码原始字节（相机扫描得到的二进制数据）。
   /// 成功时保存解析结果并清除错误；失败时保留原始字节并记录错误。
-  bool parseQrBytes(List<int> bytes, {bool recordDiagnostics = true}) =>
-      _parseBytes(
-        bytes,
-        DateTime.now().toUtc(),
-        recordDiagnostics: recordDiagnostics,
-      );
+  bool parseQrBytes(
+    List<int> bytes, {
+    DateTime? capturedAt,
+    bool recordDiagnostics = true,
+  }) => _parseBytes(
+    bytes,
+    (capturedAt ?? DateTime.now()).toUtc(),
+    recordDiagnostics: recordDiagnostics,
+  );
 
   bool restoreQrBytes(List<int> bytes, DateTime? capturedAt) =>
       _parseBytes(bytes, capturedAt, recordDiagnostics: false);

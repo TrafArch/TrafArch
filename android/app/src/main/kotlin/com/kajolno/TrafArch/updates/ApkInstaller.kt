@@ -69,7 +69,7 @@ internal class ApkInstaller(private val context: Context) {
         return mapOf(
             "state" to state, "sessionId" to record.id,
             "build" to record.build, "sha256" to record.digest,
-            "canAbandon" to (state == "lost" || (record.stage == "launched" && state == "waiting")),
+            "canAbandon" to canAbandonInstall(record.stage, state),
         )
     }
 

@@ -198,11 +198,15 @@ extension _GalleryOverlays on _GalleryViewState {
         await _saveLiveCard(live, name);
       },
     ),
+    GalleryOverlay.rename || GalleryOverlay.delete
+        when !c.cards.any((card) => card.id == _entry.cardId) =>
+      _text('未找到这张卡片', color: t.muted),
     GalleryOverlay.rename => _GalleryNameForm(
       key: ValueKey('rename-${_selectedCard.id}-${c.generation}'),
       initialName: _selectedCard.name,
       onCancel: c.back,
       onSubmit: (name) async {
+        if (c.navigationStack.last.id != _entry.id) return;
         final live = _GalleryLiveScope.of(context);
         if (live == null) {
           c.rename(name);
@@ -406,15 +410,23 @@ extension _GalleryOverlays on _GalleryViewState {
         await live.protect(() => live.saveHomeCard(capture));
         return;
       }
-      final exists = await live.app.archiveCardExists(capture.fingerprint);
-      if (!mounted ||
-          c.page != GalleryPage.home ||
-          c.overlay != null ||
-          live.busy ||
-          !identical(pending, live.app.pendingCardSave) ||
-          !identical(recovery, live.app.recoveredCapture)) {
+      bool current() =>
+          mounted &&
+          c.page == GalleryPage.home &&
+          c.overlay == null &&
+          !live.busy &&
+          identical(pending, live.app.pendingCardSave) &&
+          identical(recovery, live.app.recoveredCapture);
+      final bool exists;
+      try {
+        exists = await live.app.hasArchiveSaveTarget(capture);
+      } catch (_) {
+        if (current()) {
+          _toast('无法核对已有卡片，请重试。', type: GalleryFeedbackType.error);
+        }
         return;
       }
+      if (!current()) return;
       if (exists) {
         await _saveLiveCard(live, '');
       } else {
@@ -566,7 +578,8 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _selectFacePreset(String preset) async {
-    final card = _selectedCard;
+    final card = _activeFaceTarget;
+    if (card == null) return;
     final feedback = GalleryFeedbackHost.messengerOf(context);
     c.update(() {
       card.face = preset;
@@ -587,7 +600,10 @@ extension _GalleryOverlays on _GalleryViewState {
 
   Widget _faceSheet() {
     final session = c.faceCrop;
-    final card = _selectedCard;
+    final card = _faceTarget;
+    if (card == null || (session != null && session.cardId != card.id)) {
+      return _text('未找到这张卡片');
+    }
     final preview = session == null
         ? card
         : GalleryCard.preview(
@@ -628,8 +644,8 @@ extension _GalleryOverlays on _GalleryViewState {
                               borderRadius: BorderRadius.circular(12),
                               side: BorderSide(
                                 color:
-                                    _selectedCard.face == pair.$1 &&
-                                        _selectedCard.image == null &&
+                                    card.face == pair.$1 &&
+                                        card.image == null &&
                                         session == null
                                     ? t.onTone
                                     : Colors.transparent,

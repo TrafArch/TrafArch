@@ -64,7 +64,6 @@ class CommonUnitCu {
   List<int>? _selectedAid;
   bool _fciNamesWallet = false;
   List<CityUnionFileView>? _capturedFiles;
-  int? _capturedBalance;
 
   /// 已选中的应用 AID；未选择时为 null。
   List<int>? get selectedAid => _selectedAid;
@@ -116,11 +115,10 @@ class CommonUnitCu {
     stalePublicFile = false;
     balanceResponses.clear();
     final files = _capturedFiles = <CityUnionFileView>[];
-    _capturedBalance = null;
     await _readPublicInfo(files);
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
     if (_matchesTuIdentity(public, tuWallet)) return;
-    if (readBalance) _capturedBalance = await _readBalance();
+    if (readBalance) await _readBalance();
     for (final sfi in const [0x18, 0x10, 0x1A, 0x06, 0x19]) {
       await _readRecords(sfi, files);
     }
@@ -186,11 +184,14 @@ class CommonUnitCu {
       }
       return null;
     }
+    // A later selector may have disconnected. Resolve only the observations
+    // from this application, retaining unknown for conflicting responses.
+    final raw = balanceResponses.values.toSet().singleOrNull;
     _publish(
       info,
       records,
       _resolveMirrors(files, public, tuWallet),
-      balance: _capturedBalance,
+      balance: raw == null ? null : decodeWalletBalance(raw),
     );
     return parsedCard;
   }
@@ -502,7 +503,7 @@ class CommonUnitCu {
 
   /// 读取电子钱包余额（GET BALANCE，相对当前选中的住建部 CU 应用）。
   /// 跳过首字节；金额最高字节为 FF 且补码大于 -100000 时认负数。
-  Future<int?> _readBalance() async {
+  Future<void> _readBalance() async {
     for (final selector in const [0x02, 0x01]) {
       for (final cla in const [0x80, 0x00]) {
         final resp = await _exchange([cla, 0x5C, 0x00, selector, 0x04]);
@@ -514,8 +515,6 @@ class CommonUnitCu {
         break;
       }
     }
-    final raw = balanceResponses.values.toSet().singleOrNull;
-    return raw == null ? null : decodeWalletBalance(raw);
   }
 
   static int? decodeWalletBalance(String raw) {

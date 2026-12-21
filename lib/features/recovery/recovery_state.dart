@@ -1,8 +1,9 @@
 import 'dart:convert';
 
-import '../archive/domain/pending_card_save.dart';
+import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_archive_identity.dart';
 import '../archive/domain/card_session_snapshot.dart';
+import '../archive/domain/pending_card_save.dart';
 import '../../protocols/transit/multiapp/application_evidence.dart';
 
 /// Temporary continuation data. Captured JSON is never reparsed by a protocol
@@ -17,6 +18,7 @@ class RecoveryCapture {
     this.canSave = false,
     this.interrupted = false,
     this.saveDisposition,
+    this.savedBatchId,
   });
   final DateTime readAt;
   final Map<String, Object?> summary;
@@ -26,6 +28,7 @@ class RecoveryCapture {
   final bool canSave;
   final bool interrupted;
   final CaptureSaveDisposition? saveDisposition;
+  final String? savedBatchId;
 
   List<ApplicationEvidence> applications(CardSessionSnapshot? snapshot) {
     return ApplicationEvidence.parseList(
@@ -33,16 +36,19 @@ class RecoveryCapture {
     );
   }
 
-  RecoveryCapture withoutPendingSave(CaptureSaveDisposition disposition) =>
-      RecoveryCapture(
-        readAt: readAt,
-        summary: summary,
-        frames: frames,
-        pending: pending,
-        snapshotJson: snapshotJson,
-        interrupted: interrupted,
-        saveDisposition: disposition,
-      );
+  RecoveryCapture withoutPendingSave(
+    CaptureSaveDisposition disposition, {
+    String? savedBatchId,
+  }) => RecoveryCapture(
+    readAt: readAt,
+    summary: summary,
+    frames: frames,
+    pending: pending,
+    snapshotJson: snapshotJson,
+    interrupted: interrupted,
+    saveDisposition: disposition,
+    savedBatchId: savedBatchId,
+  );
 
   Map<String, Object?> toJson() => {
     'readAt': readAt.toUtc().toIso8601String(),
@@ -52,6 +58,7 @@ class RecoveryCapture {
     'interrupted': interrupted,
     'canSave': canSave,
     if (saveDisposition != null) 'saveDisposition': saveDisposition!.name,
+    if (savedBatchId != null) 'savedBatchId': savedBatchId,
     if (pending case final item?)
       'pending': {
         'id': item.pendingSaveId,
@@ -74,23 +81,32 @@ class RecoveryCapture {
   };
 
   factory RecoveryCapture.fromJson(Map<String, dynamic> json) {
-    final snapshot = json['snapshotJson'] as String?;
+    final p = json['pending'] as Map<String, dynamic>?;
+    final display = json['snapshotJson'] as String?;
+    final queued = p?['snapshot'] as String?;
+    if (display != null && queued != null && display != queued) {
+      throw const FormatException('Mismatched recovery capture');
+    }
+    final snapshot = display ?? queued;
     if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
       throw const FormatException('Invalid recovery snapshot');
     }
-    final p = json['pending'] as Map<String, dynamic>?;
+    final readAt = tryParseArchiveReadTime(json['readAt']);
     final identity = p?['identity'] as Map<String, dynamic>?;
     final pending = p == null || identity == null
         ? null
         : PendingCardSave(
             pendingSaveId: p['id'] as String,
             fingerprint: p['fingerprint'] as String,
-            readAt: DateTime.tryParse(p['readAt'] as String? ?? '')?.toLocal(),
+            // Older pending entries can omit their own timestamp. The
+            // checkpoint still records the read, so confirmation time must
+            // never make this capture newer than a later wallet observation.
+            readAt: tryParseArchiveReadTime(p['readAt']) ?? readAt,
             cardNumber: p['cardNumber'] as String?,
             balanceFen: p['balanceFen'] as int?,
             currencyCode: p['currencyCode'] as String?,
             transactionCount: p['transactionCount'] as int?,
-            sessionDataJson: p['snapshot'] as String?,
+            sessionDataJson: snapshot,
             identity: CardArchiveIdentity(
               cardType: identity['cardType'] as String,
               officialName: identity['officialName'] as String?,
@@ -100,15 +116,15 @@ class RecoveryCapture {
               confidence: (identity['confidence'] as num?)?.toDouble(),
             ),
           );
-    if (pending?.sessionDataJson != null &&
-        pending!.sessionDataJson != snapshot) {
-      throw const FormatException('Mismatched recovery capture');
+    final captureTime = readAt ?? pending?.readAt;
+    if (captureTime == null) {
+      throw const FormatException('Invalid recovery read time');
     }
     final disposition = CaptureSaveDisposition.values
         .where((value) => value.name == json['saveDisposition'])
         .firstOrNull;
     return RecoveryCapture(
-      readAt: DateTime.parse(json['readAt'] as String).toLocal(),
+      readAt: captureTime,
       summary: Map<String, Object?>.from(json['summary'] as Map),
       frames: [
         for (final frame in json['frames'] as List)
@@ -123,6 +139,10 @@ class RecoveryCapture {
           json['interrupted'] != true,
       interrupted: json['interrupted'] == true,
       saveDisposition: disposition,
+      savedBatchId: switch (json['savedBatchId']) {
+        final String id when id.isNotEmpty => id,
+        _ => null,
+      },
     );
   }
 }
@@ -176,32 +196,51 @@ class RecoveryState {
     if (age > maxAge || age < const Duration(minutes: -5)) {
       throw const FormatException('Recovery expired');
     }
-    final tab = data['tab'] as int;
-    if (tab < 0 || tab > 3) throw const FormatException('Recovery tab');
-    final route = data['route'] as String?;
-    if (route != null && route.startsWith('/card/')) {
-      // Validate before navigation, so malformed escaping cannot crash build.
-      Uri.decodeComponent(route.substring(6));
+    // View preferences are independent of the pending read. Validate whole
+    // filter groups now, before a lazy cast can fail while building a page.
+    final tab = data['tab'];
+    final filters = <String, List<String>>{};
+    if (data['filters'] case final Map<String, dynamic> groups) {
+      for (final entry in groups.entries) {
+        final values = entry.value;
+        if (values is List && values.every((item) => item is String)) {
+          filters[entry.key] = List<String>.from(values, growable: false);
+        }
+      }
     }
-    final qr = (data['qrBytes'] as List?)?.cast<int>();
-    if (qr != null && qr.any((b) => b < 0 || b > 255)) {
-      throw const FormatException('Recovery QR bytes');
-    }
+    // The QR payload is independent of the NFC capture. Never salvage a
+    // subset of its bytes, which would present a different code to the user.
+    final rawQr = data['qrBytes'];
+    final qr =
+        rawQr is List && rawQr.every((b) => b is int && b >= 0 && b <= 255)
+        ? rawQr.cast<int>()
+        : null;
     return RecoveryState(
       savedAt: savedAt,
-      tab: tab,
-      route: route,
+      tab: tab is int && tab >= 0 && tab <= 3 ? tab : 0,
+      route: _restoreRoute(data['route']),
       capture: data['capture'] == null
           ? null
           : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
       qrBytes: qr,
-      qrCapturedAt: data['qrCapturedAt'] is String
+      qrCapturedAt: qr != null && data['qrCapturedAt'] is String
           ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
           : null,
-      filters: {
-        for (final entry in (data['filters'] as Map).entries)
-          entry.key as String: (entry.value as List).cast<String>(),
-      },
+      filters: filters,
     );
+  }
+
+  static String? _restoreRoute(Object? route) {
+    if (route is! String) return null;
+    if (route.startsWith('/card/')) {
+      try {
+        Uri.decodeComponent(route.substring(6));
+      } on ArgumentError {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+    return route;
   }
 }

@@ -16,17 +16,73 @@ import '../domain/card_archive_identity.dart';
 import '../domain/card_fingerprint.dart';
 import '../domain/card_types.dart';
 import 'card_identification_service.dart';
-import 'tu_reader_location.dart';
 
 const _projection = 'tuReaderCardInfo';
-const _appyAid = '5041592E41505059';
+// Rebuild only the fields owned by this decoder. Other app-specific fields
+// can come from newer backup versions and must survive a reference refresh.
+const _applicationFields = {
+  'sourceCardId',
+  'appId',
+  'aid',
+  'protocol',
+  'cardType',
+  'applicationName',
+  'cardNumber',
+  'serial',
+  'issuerCode',
+  'cityCode',
+  'effectiveDate',
+  'expiryDate',
+  'applicationVersion',
+  'interop',
+  'balanceFen',
+  ...tuReaderReferenceFields,
+};
+const tuReaderReferenceFields = {
+  'officialName',
+  'cityName',
+  'issuerName',
+  'identificationSource',
+  'referenceVersion',
+  'referenceHash',
+};
 const _ticlAid = '5041592E5449434C';
 const _cashAid = 'A000000632010106';
 const _sztAid = '5041592E535A54'; // PAY.SZT
 
-List<TuReaderFields> tuReaderMatchedApplications(TuReaderFields extensions) {
+List<TuReaderFields> _applicationRows(TuReaderFields extensions) {
   final rows = extensions[_projection];
   return rows is List ? rows.whereType<TuReaderFields>().toList() : const [];
+}
+
+Set<(String, int, String)> tuReaderApplicationKeys(TuReaderFields extensions) =>
+    {
+      for (final snapshot in tuReaderStoredCards(extensions))
+        if (snapshot case {
+          'card': {'card_id': final String id},
+          'apps': final List apps,
+        })
+          for (final app in apps.whereType<TuReaderFields>())
+            if ((app['app_id'], tuReaderHex(app['selected_aid'])) case (
+              final int appId,
+              final String aid,
+            ))
+              (id, appId, aid),
+    };
+
+bool _hasExtensions(TuReaderFields row) =>
+    row.keys.any((key) => !_applicationFields.contains(key));
+
+List<TuReaderFields> tuReaderMatchedApplications(TuReaderFields extensions) {
+  final rows = _applicationRows(extensions);
+  if (extensions['tuReaderDatabase'] is! Map || !rows.any(_hasExtensions)) {
+    return rows;
+  }
+  final active = tuReaderApplicationKeys(extensions);
+  return [
+    for (final row in rows)
+      if (active.contains((row['sourceCardId'], row['appId'], row['aid']))) row,
+  ];
 }
 
 Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
@@ -37,7 +93,7 @@ Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
 };
 
 String? _applicationBrand(String? aid) => switch (aid) {
-  _appyAid || _ticlAid => 'lingnan',
+  tuReaderAppyAid || _ticlAid => 'lingnan',
   _sztAid => 'shenzhen',
   _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
 };
@@ -152,8 +208,8 @@ Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
       if (appId is! int) continue;
       final protocol = tuReaderProtocolForAid(aid);
       final body = _fileBody(
-        files[(appId, 0x15)]?.singleOrNull,
-        length: aid == _appyAid ? 70 : 30,
+        _publicInfo(aid, files[(appId, 0x15)]),
+        length: aid == tuReaderAppyAid ? 70 : 30,
         allowLonger: protocol == 'CU',
       );
       if (body == null) continue;
@@ -167,7 +223,7 @@ Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
       final (system, issuer, number) = switch (protocol) {
         'TU' => _tuIdentity(CommonUnitTu.decodeCardInfo(body, null, null)),
         'CU' => _cuIdentity(cuPublic!),
-        _ when aid == _appyAid => _lingnanIdentity(
+        _ when aid == tuReaderAppyAid => _lingnanIdentity(
           LingnanTong.decodeAppyInfo(body),
         ),
         _ => (null, null, null),
@@ -237,6 +293,11 @@ String? _cuRawFingerprint(CjT331PublicInfo public) {
   info,
 ) => (CardParserIds.lingnanTong, info.issuerCode, info.cardNumber);
 
+String? _publicInfo(String? aid, Set<String>? observations) => observations
+    ?.map((hex) => tuReaderPublicInfoBody(aid, hex))
+    .toSet()
+    .singleOrNull;
+
 Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
   final files = <(int, int), Set<String>>{};
   if (raw is! List) return files;
@@ -254,12 +315,86 @@ Map<(int, int), Set<String>> _binaryFiles(Object? raw) {
   return files;
 }
 
+// A database ID can be reused by another installation. A serial is local
+// to its issuer. Check older observations too when a later file is missing.
+String? tuReaderIdentityConflict(TuReaderCard card, TuReaderFields extensions) {
+  final incoming = _applicationIdentities(card.evidence);
+  if (incoming.isEmpty) return null;
+  final history = extensions['tuReaderDatabase'];
+  if (history is! Map || history[card.id] is! List) return null;
+  for (final snapshot
+      in (history[card.id] as List).whereType<TuReaderFields>()) {
+    for (final entry in _applicationIdentities(snapshot).entries) {
+      final next = incoming[entry.key];
+      if (next == null) continue;
+      if (next.serial != entry.value.serial) {
+        return entry.key.$2 == tuReaderAppyAid ? '应用卡号' : '应用序列号';
+      }
+      if (next.issuer != null &&
+          entry.value.issuer != null &&
+          next.issuer != entry.value.issuer) {
+        return '发卡方';
+      }
+    }
+  }
+  return null;
+}
+
+typedef _ApplicationIdentity = ({String serial, String? issuer});
+
+Map<(int, String), _ApplicationIdentity> _applicationIdentities(
+  TuReaderFields snapshot,
+) {
+  final apps = snapshot['apps'];
+  if (apps is! List) return const {};
+  final files = _binaryFiles(snapshot['raw']);
+  final result = <(int, String), _ApplicationIdentity>{};
+  for (final app in apps.whereType<TuReaderFields>()) {
+    final id = app['app_id'];
+    final aid = tuReaderHex(app['selected_aid']);
+    if (id is! int || aid == null) continue;
+    final protocol = tuReaderProtocolForAid(aid);
+    final body = _fileBody(
+      _publicInfo(aid, files[(id, 0x15)]),
+      length: aid == tuReaderAppyAid ? 70 : 30,
+      allowLonger: protocol == 'CU',
+    );
+    if (body == null) continue;
+    final String? serial;
+    final String? issuer;
+    switch (protocol) {
+      case 'TU':
+        final info = CommonUnitTu.decodeCardInfo(body, null, null);
+        serial = info.applicationSerial;
+        issuer = info.issuerId;
+      case 'CU':
+        final info = CjT331PublicInfoParser.parse(body);
+        serial = info.applicationSerialNumberRawHex;
+        // The first two bytes can be non-BCD. The next two are the city.
+        issuer = tuReaderHex(info.rawHex)?.substring(0, 4);
+      case _ when aid == tuReaderAppyAid:
+        final info = LingnanTong.decodeAppyInfo(body);
+        serial = info.cardNumber;
+        issuer = info.issuerCode;
+      default:
+        continue;
+    }
+    if (_validIdentifier(serial)) {
+      result[(id, aid)] = (
+        serial: serial!,
+        issuer: _validIdentifier(issuer) ? issuer : null,
+      );
+    }
+  }
+  return result;
+}
+
 CardArchiveDocument matchTuReaderCardInfo(
   CardArchiveDocument document,
   KnowledgeBase? knowledge,
 ) {
   final previouslyMatched = {
-    for (final row in tuReaderMatchedApplications(document.cardExtensions))
+    for (final row in _applicationRows(document.cardExtensions))
       (row['sourceCardId'], row['appId'], row['aid']): row,
   };
   final next = <TuReaderFields>[];
@@ -278,11 +413,11 @@ CardArchiveDocument matchTuReaderCardInfo(
       final decoded = _decodeApplication(
         aid,
         protocol,
-        files[(id, 0x15)]?.singleOrNull,
+        _publicInfo(aid, files[(id, 0x15)]),
         files[(id, 0x17)]?.singleOrNull,
         knowledge,
       );
-      final previous = previouslyMatched[(cardId, id, aid)];
+      final previous = previouslyMatched.remove((cardId, id, aid));
       final reference = knowledge?.packageVersions[protocol];
       next.add({
         'sourceCardId': cardId,
@@ -294,19 +429,26 @@ CardArchiveDocument matchTuReaderCardInfo(
           _balanceBody(app['balance_resp']),
         ),
         if (protocol != null && reference == null && previous != null)
-          for (final key in const [
-            'officialName',
-            'cityName',
-            'issuerName',
-            'identificationSource',
-            'referenceVersion',
-            'referenceHash',
-          ])
+          for (final key in tuReaderReferenceFields)
             if (previous.containsKey(key)) key: previous[key],
         'referenceVersion': ?reference,
         'referenceHash': ?knowledge?.packageHashes[protocol],
+        if (previous != null)
+          for (final entry in previous.entries)
+            if (!_applicationFields.contains(entry.key)) entry.key: entry.value,
       });
     }
+  }
+  // An incomplete export can omit an application entirely. Preserve only
+  // its lookup key and opaque fields until the application appears again.
+  for (final row in previouslyMatched.values.where(_hasExtensions)) {
+    next.add({
+      'sourceCardId': row['sourceCardId'],
+      'appId': row['appId'],
+      'aid': row['aid'],
+      for (final entry in row.entries)
+        if (!_applicationFields.contains(entry.key)) entry.key: entry.value,
+    });
   }
   return document.copyWith(
     cardExtensions: {...document.cardExtensions, _projection: next},
@@ -386,13 +528,15 @@ TuReaderFields _decodeApplication(
       };
   }
 
-  if (aid == _appyAid || aid == _ticlAid) {
-    final body = aid == _appyAid ? _fileBody(publicHex, length: 70) : null;
+  if (aid == tuReaderAppyAid || aid == _ticlAid) {
+    final body = aid == tuReaderAppyAid
+        ? _fileBody(publicHex, length: 70)
+        : null;
     final info = body == null ? null : LingnanTong.decodeAppyInfo(body);
     return {
       'protocol': '岭南通',
       'cardType': CardTypes.lingnanTong,
-      'applicationName': aid == _appyAid ? 'PAY.APPY' : 'PAY.TICL',
+      'applicationName': aid == tuReaderAppyAid ? 'PAY.APPY' : 'PAY.TICL',
       if (_validIdentifier(info?.cardNumber)) 'cardNumber': info?.cardNumber,
       if (_validIdentifier(info?.issuerCode)) 'issuerCode': info?.issuerCode,
       'effectiveDate': ?_date(info?.issueDate),

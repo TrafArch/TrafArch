@@ -5,10 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
+import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
-import 'flutter_test_config.dart';
+import 'support/online_reference_fixture.dart';
+import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -19,9 +23,10 @@ void main() {
   late Uint8List tu;
   late Uint8List cu;
 
-  setUpAll(() async {
-    tu = await File('assets/data/TrafArch_Database_TU.sqlite').readAsBytes();
-    cu = await File('assets/data/TrafArch_Database_CU.sqlite').readAsBytes();
+  setUpAll(() {
+    final fixture = StationFixtureBundle();
+    tu = fixture.tu;
+    cu = fixture.cu;
   });
 
   setUp(() async {
@@ -52,60 +57,139 @@ void main() {
   );
 
   test('a fresh production-style bundle activates and restores each station stream without embedded assets', () async {
-    await withoutStationFixtures(() async {
-      final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
-      for (final name in [
-        'assets/data/reference_manifest.json',
-        'assets/data/TrafArch_Database_TU.sqlite',
-        'assets/data/TrafArch_Database_CU.sqlite',
-      ]) {
-        expect(assets.listAssets(), isNot(contains(name)));
-          await expectLater(() => rootBundle.load(name), throwsFlutterError);
-      }
-      final first = ReferenceDataController(rootBundle);
-      try {
-        await first.initialize();
-        expect(first.error, isNull);
-        expect(first.knowledge!.loadIssues, isEmpty);
-        expect(first.knowledge!.packagePaths, isEmpty);
-        expect(first.knowledge!.suicaStations, isNotNull);
-        expect(
-          first.resolveStationMatch('1000', '0001').confidence,
-          StationMatchConfidence.unavailable,
-        );
-        expect(await first.cachedStationReference('TU'), (
-          revision: 0,
-          sha256: null,
-          available: false,
-        ));
+    final assets = await AssetManifest.loadFromAssetBundle(rootBundle);
+    for (final name in [
+      'assets/data/reference_manifest.json',
+      'assets/data/TrafArch_Database_TU.sqlite',
+      'assets/data/TrafArch_Database_CU.sqlite',
+    ]) {
+      expect(assets.listAssets(), isNot(contains(name)));
+      await expectLater(() => rootBundle.load(name), throwsFlutterError);
+    }
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await first.initialize();
+      expect(first.error, isNull);
+      expect(first.knowledge!.loadIssues, isEmpty);
+      expect(first.knowledge!.packagePaths, isEmpty);
+      expect(first.knowledge!.suicaStations, isNotNull);
+      expect(
+        first.resolveStationMatch('1000', '0001').confidence,
+        StationMatchConfidence.unavailable,
+      );
+      expect(await first.cachedStationReference('TU'), (
+        revision: 0,
+        sha256: null,
+        available: false,
+      ));
 
-        await install(first, 'CU', 3, cu);
-        expect(first.knowledge!.packagePaths.keys, ['CU']);
-        expect(await first.cachedStationReference('CU'), (
-          revision: 3,
-          sha256: digest(cu),
-          available: true,
-        ));
-        await expectLater(install(first, 'TU', 1, cu), throwsFormatException);
-        expect(first.knowledge!.packagePaths.keys, ['CU']);
-      } finally {
-        first.dispose();
-      }
+      await install(first, 'CU', 3, cu);
+      expect(first.knowledge!.packagePaths.keys, ['CU']);
+      expect(await first.cachedStationReference('CU'), (
+        revision: 3,
+        sha256: digest(cu),
+        available: true,
+      ));
+      await expectLater(install(first, 'TU', 1, cu), throwsFormatException);
+      expect(first.knowledge!.packagePaths.keys, ['CU']);
+    } finally {
+      first.dispose();
+    }
 
-      final restart = ReferenceDataController(rootBundle);
-      try {
-        await restart.initialize();
-        expect(restart.knowledge!.packagePaths.keys, ['CU']);
-        expect(restart.knowledge!.loadIssues, isEmpty);
-        await install(restart, 'TU', 1, tu);
-        expect(
-          restart.knowledge!.packagePaths.keys,
-          unorderedEquals(['TU', 'CU']),
-        );
-      } finally {
-        restart.dispose();
-      }
+    final restart = ReferenceDataController(rootBundle);
+    try {
+      await restart.initialize();
+      expect(restart.knowledge!.packagePaths.keys, ['CU']);
+      expect(restart.knowledge!.loadIssues, isEmpty);
+      await install(restart, 'TU', 1, tu);
+      expect(
+        restart.knowledge!.packagePaths.keys,
+        unorderedEquals(['TU', 'CU']),
+      );
+    } finally {
+      restart.dispose();
+    }
+  });
+
+  test('启动时支持目录暂不可读，离线检查时复用本地 TU 和 CU', () async {
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+    var blocked = true;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      return support.path;
     });
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final fallback = controller.knowledge!;
+    expect(fallback.packagePaths, isEmpty);
+    await controller.initialize();
+    expect(controller.knowledge, same(fallback));
+
+    blocked = false;
+    final production = ReferenceUpdateCoordinator.production(controller);
+    addTearDown(production.dispose);
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: production.readCache,
+    );
+    addTearDown(offline.dispose);
+    final report = await offline.check();
+    final loaded = controller.knowledge!;
+    expect(loaded.packagePaths.keys, unorderedEquals(['TU', 'CU']));
+    for (final (index, protocol, version) in [(0, 'TU', 9), (1, 'CU', 7)]) {
+      expect(report[index].available, isTrue);
+      expect(
+        (await controller.cachedStationReference(protocol)).revision,
+        version,
+      );
+    }
+    final index = await GalleryKnowledgeIndex.loadPaths(loaded.packagePaths);
+    expect(index.search('测试站')[GalleryKnowledgeKind.station], hasLength(1));
+    await controller.initialize();
+    expect(controller.knowledge, same(loaded));
+  });
+
+  for (final view in CuView.values) {
+    test('CU 精简站点视图不挡住 TU 与 CU 的知识库检索 $view', () async {
+      final controller = ReferenceDataController(rootBundle);
+      addTearDown(controller.dispose);
+      await install(controller, 'TU', 1, stationScenario(intercityExample).tu);
+      await install(controller, 'CU', 3, cu);
+      await install(controller, 'CU', 4, cuFixture(view: view));
+      final active = controller.knowledge!.packagePaths;
+      expect(active.keys, unorderedEquals(['CU', 'TU']));
+      final index = await GalleryKnowledgeIndex.loadPaths(active);
+      final station = index.search('测试站')[GalleryKnowledgeKind.station]!.single;
+      expect(station.city.system, 'CU');
+      expect(station.station!.name, '测试站');
+      final tuStation = index
+          .search('终点站')[GalleryKnowledgeKind.station]!
+          .single;
+      expect(tuStation.city.system, 'TU');
+    });
+  }
+
+  test('TU 缺少可选别名表时仍可浏览和搜索已安装的 CU 站点', () async {
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await install(controller, 'CU', 3, cu);
+    await install(controller, 'TU', 1, tu);
+    final active = controller.knowledge!.packagePaths;
+    expect(active.keys, unorderedEquals(['CU', 'TU']));
+    final index = await GalleryKnowledgeIndex.loadPaths(active);
+    final station = index.search('测试站')[GalleryKnowledgeKind.station]!.single;
+    expect(station.city.system, 'CU');
+    expect(station.station!.name, '测试站');
   });
 
   test(
@@ -114,7 +198,7 @@ void main() {
       final first = ReferenceDataController(rootBundle);
       addTearDown(first.dispose);
       final initial = await first.activeVisualReference('TU');
-      expect(initial, (revision: 0, sha256: digest(tu)));
+      expect(initial, (revision: 0, sha256: null));
       final original = first.knowledge;
       final candidateFile = await File('${support.path}/fixture.sqlite')
           .writeAsBytes(tu);
@@ -129,13 +213,13 @@ void main() {
       }
       final candidate = await candidateFile.readAsBytes();
       final updatedHash = digest(candidate);
-      expect(updatedHash, isNot(initial.sha256));
+      expect(updatedHash, isNot(digest(tu)));
       await install(first, 'TU', 7, candidate);
       expect(first.knowledge, isNot(same(original)));
       expect(first.knowledge!.packageHashes['TU'], updatedHash);
       expect(await first.activeVisualReference('CU'), (
         revision: 0,
-        sha256: digest(cu),
+        sha256: null,
       ));
       await install(first, 'CU', 3, cu);
       expect(await installed('TU.json').exists(), isTrue);
@@ -195,6 +279,122 @@ void main() {
       expect(await installed('TU.json').readAsString(), record);
     },
   );
+
+  test('同版修复失败时按当前会话已载入的 TU 与 CU 提示，冷启动时重新判断', () async {
+    Future<List<ReferenceUpdateEntry>> failedCheck(
+      ReferenceDataController controller,
+    ) {
+      final production = ReferenceUpdateCoordinator.production(controller);
+      addTearDown(production.dispose);
+      final update = ReferenceUpdateCoordinator.withDetails(
+        (_) async => throw const VisualUpdateException(
+          VisualUpdateFailure.invalidDownload,
+        ),
+        prepare: production.prepare,
+        readCache: production.readCache,
+      );
+      addTearDown(update.dispose);
+      return update.check();
+    }
+
+    final first = ReferenceDataController(rootBundle);
+    addTearDown(first.dispose);
+    await install(first, 'TU', 9, tu);
+    await install(first, 'CU', 7, cu);
+    await installed('${digest(tu)}.sqlite').delete();
+    await installed('${digest(cu)}.sqlite').writeAsBytes([1, 2, 3]);
+    final active = await failedCheck(first);
+    for (final (index, protocol) in ['TU', 'CU'].indexed) {
+      expect(first.knowledge!.packagePaths, contains(protocol));
+      expect((await first.cachedStationReference(protocol)).available, isFalse);
+      expect(active[index].available, isTrue);
+      expect(active[index].message, '$protocol：校验未通过，保留现有资料');
+    }
+
+    final restart = ReferenceDataController(rootBundle);
+    addTearDown(restart.dispose);
+    final unavailable = await failedCheck(restart);
+    for (final (index, protocol) in ['TU', 'CU'].indexed) {
+      expect(unavailable[index].available, isFalse);
+      expect(unavailable[index].message, '$protocol：校验未通过，暂无可用资料');
+    }
+  });
+
+  for (final missing in [true, false]) {
+    test('本次运行内下载原件丢失或同长度损坏时可以同版本修复 missing=$missing', () async {
+      final controller = ReferenceDataController(rootBundle);
+      addTearDown(controller.dispose);
+      await install(controller, 'TU', 9, tu);
+      final payload = installed('${digest(tu)}.sqlite');
+      final record = await installed('TU.json').readAsString();
+      expect((await controller.cachedStationReference('TU')).available, isTrue);
+      if (missing) {
+        await payload.delete();
+      } else {
+        final changed = Uint8List.fromList(tu);
+        changed[changed.length - 1] ^= 1;
+        await payload.writeAsBytes(changed, flush: true);
+      }
+      expect(await controller.cachedStationReference('TU'), (
+        revision: 9,
+        sha256: digest(tu),
+        available: false,
+      ));
+      expect(controller.knowledge!.packageHashes['TU'], digest(tu));
+      await expectLater(
+        install(controller, 'TU', 8, tu),
+        throwsFormatException,
+      );
+      await expectLater(
+        install(controller, 'TU', 9, cu),
+        throwsFormatException,
+      );
+      expect(await installed('TU.json').readAsString(), record);
+      await install(controller, 'TU', 9, tu);
+      expect(digest(await payload.readAsBytes()), digest(tu));
+      expect((await controller.cachedStationReference('TU')).available, isTrue);
+      await expectLater(
+        install(controller, 'TU', 9, tu),
+        throwsFormatException,
+      );
+    });
+  }
+
+  for (final missing in [true, false]) {
+    test('TU 原件异常时 CU 可独立更新，优先保留已核验的 TU 资料 missing=$missing', () async {
+      final first = ReferenceDataController(rootBundle);
+      addTearDown(first.dispose);
+      await install(first, 'TU', 9, tu);
+      final record = await installed('TU.json').readAsString();
+      final original = installed('${digest(tu)}.sqlite');
+      final retained = first.knowledge!.packagePaths['TU']!;
+      if (missing) {
+        await original.delete();
+      } else {
+        final corrupt = Uint8List.fromList(tu);
+        corrupt[0] ^= 1;
+        await original.writeAsBytes(corrupt, flush: true);
+      }
+      await install(first, 'CU', 3, cu);
+      expect(first.knowledge!.loadIssues, isEmpty);
+      expect(first.knowledge!.packagePaths['TU'], retained);
+      expect(first.knowledge!.packageHashes['TU'], digest(tu));
+      expect(first.knowledge!.packageHashes['CU'], digest(cu));
+      expect(await installed('TU.json').readAsString(), record);
+      expect((await first.cachedStationReference('TU')).available, isFalse);
+      await install(first, 'TU', 9, tu);
+      final restart = ReferenceDataController(rootBundle);
+      addTearDown(restart.dispose);
+      expect(await restart.activeVisualReference('TU'), (
+        revision: 9,
+        sha256: digest(tu),
+      ));
+      expect(await restart.activeVisualReference('CU'), (
+        revision: 3,
+        sha256: digest(cu),
+      ));
+    });
+  }
 
   test('corrupt active bytes retain the revision high-water mark', () async {
     final first = ReferenceDataController(rootBundle);

@@ -66,7 +66,7 @@ class TUnionProcessParser {
   /// 记录过短（< 32 字节）、未写入（首字节 0x00 / 0xFF）或时间非法时
   /// 返回 null（保持未知，不猜测）。
   TUnionTripRecord? parseCycleTrip(List<int> data) {
-    data = _unwrapRecordTemplate(data) ?? data;
+    data = recordPayload(data);
     if (data.length < 0x20) return null;
     final typeCode = data[0];
     if (typeCode == 0x00 || typeCode == 0xFF) return null;
@@ -141,7 +141,7 @@ class TUnionProcessParser {
   TransitRecord? parseRailTransit(int recordNumber, List<int> data) {
     // 仅记录 1 承载城市轨道进出站配对信息；其余记录不产出 TransitRecord。
     if (recordNumber != 1) return null;
-    final payload = _unwrapRecordTemplate(data) ?? data;
+    final payload = recordPayload(data);
     if (payload.length < _minRecordLength) return null;
 
     // 完整格式记录头：27 <记录号> 7D，仅用于识别完整格式并后移字段体偏移。
@@ -231,12 +231,11 @@ class TUnionProcessParser {
   BusTransitRecord? parseBusTransit(int recordNumber, List<int> data) {
     // 仅记录 2 承载公共汽电车上下车配对信息；其余记录不产出结果。
     if (recordNumber != 2) return null;
-    final raw = _unwrapRecordTemplate(data) ?? data;
-    // 真机存在两种形态：携带 14 字节记录头（记录标识 27 02）的完整记录，
-    // 与不带头的 88 字节记录体；按记录标识探测，命中则记录体偏移后移。
-    // 记录头内的应用有效标识～交易流水号字段不产出（仅用于结构探测）。
-    final hasHeader = _isBusRecordWithHeader(raw);
-    final payload = hasHeader ? raw.sublist(_busRecordHeaderLength) : raw;
+    final raw = recordPayload(data);
+    final (payload, hasHeader) = _busRecordBody(raw);
+    // 27 marks a record header, never a bare bus transaction status.
+    // A different record number or inconsistent length leaves no safe base.
+    if (!hasHeader && raw.isNotEmpty && raw.first == 0x27) return null;
     if (payload.length < _minRecordLength) return null;
     // 包括未知/发卡机构自定义字节，避免只因缺少时间或站点而丢弃部分记录。
     if (payload.every((byte) => byte == 0x00 || byte == 0xFF)) return null;
@@ -283,9 +282,21 @@ class TUnionProcessParser {
     );
   }
 
+  /// 与解码结果 rawHex 对应的字节。核对快照只剥离相同的封装，
+  /// 不重新解码金额、时间等字段。公交记录的 14 字节头仅用于结构探测。
+  static List<int> recordPayload(List<int> data, {bool bus = false}) {
+    final raw = _unwrapRecordTemplate(data) ?? data;
+    return bus ? _busRecordBody(raw).$1 : raw;
+  }
+
+  static (List<int>, bool) _busRecordBody(List<int> raw) =>
+      _isBusRecordWithHeader(raw)
+      ? (raw.sublist(_busRecordHeaderLength), true)
+      : (raw, false);
+
   /// 探测 0x1A 记录 2 是否携带 14 字节记录头：以记录标识 27 02 开头
   /// （0x27 不是合法交易状态取值，误判概率极低），且记录长度字节自洽
-  /// （等于剩余长度）或等于标准值 0x7D；不满足时按 88 字节裸记录体解析。
+  /// （等于剩余长度）或等于标准值 0x7D。只有没有 27 标记时才按裸记录体解析。
   static bool _isBusRecordWithHeader(List<int> raw) {
     if (raw.length <= _busRecordHeaderLength) return false;
     if (raw[0] != 0x27 || raw[1] != 0x02) return false;

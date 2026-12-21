@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -176,6 +177,38 @@ void main() {
     );
   }
 
+  for (final throws in [false, true]) {
+    testWidgets('离开反馈页后 QQ 唤起失败不再打开邀请页 throws=$throws', (tester) async {
+      const channel = MethodChannel('plugins.flutter.io/url_launcher');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final pending = Completer<void>();
+      final launched = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final url = Uri.parse((call.arguments as Map)['url'] as String);
+        launched.add(url.scheme);
+        if (url.scheme == 'https') return true;
+        await pending.future;
+        if (throws) throw PlatformException(code: 'unavailable');
+        return false;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      c.navigate(GalleryPage.settings);
+      c.navigate(GalleryPage.feedback);
+      await tester.pumpWidget(GalleryApp(controller: c));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('QQ 群'));
+      await tester.pump();
+      expect(launched, ['mqqapi']);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(c.page, GalleryPage.settings);
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(launched, ['mqqapi']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('failed support links show a recoverable error and allow retry', (
     tester,
   ) async {
@@ -239,6 +272,37 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(opened, [AppSupport.privacy, AppSupport.eula]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('致谢页剪贴板写入失败有提示且可原地重试', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final copied = <String>[];
+    var attempts = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (++attempts == 1) throw PlatformException(code: 'unavailable');
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    c.navigate(GalleryPage.acknowledgements);
+    await tester.pumpWidget(GalleryApp(controller: c));
+    await tester.pumpAndSettle();
+    final button = find.byTooltip('复制社区项目地址');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(copied, isEmpty);
+    expect(find.textContaining('复制失败'), findsOneWidget);
+    expect(find.textContaining('已复制到剪贴板'), findsNothing);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(copied, [AppSupport.community]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

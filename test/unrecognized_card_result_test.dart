@@ -63,7 +63,6 @@ void main() {
     );
     final app = _createApp(channel);
     await app.init();
-    expect(app.readAnytimeEnabled, isTrue);
     await app.scanOnce();
 
     expect(app.scan.outcome, isA<UnsupportedReadOutcome>());
@@ -85,12 +84,11 @@ void main() {
 
 AppDependencies _createApp(NfcChannel channel) {
   final app = AppDependencies(
-    readAnytimeAvailable: true,
     database: testDatabase(),
     channel: channel,
     bundle: MissingTestAssets(),
     logger: AppLogger(store: MemoryLogStore()),
-    settingsStore: MemorySettingsStore({SettingsKeys.readAnytimeEnabled: 'true'}),
+    settingsStore: MemorySettingsStore(),
   );
   addTearDown(app.dispose);
   return app;

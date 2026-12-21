@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
+import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
@@ -19,19 +20,29 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   final changes = <bool>[];
   var available = true;
+  var failQuery = false;
   var failEnabling = false;
+  var failDisabling = false;
   final tile = find.widgetWithText(SwitchListTile, 'Firebase 分析');
 
   setUp(() {
     mockUnavailableGalleryWallpaper();
     changes.clear();
     available = true;
+    failQuery = false;
     failEnabling = false;
+    failDisabling = false;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'isAvailable') return available;
+      if (call.method == 'isAvailable') {
+        if (failQuery) throw PlatformException(code: 'UNAVAILABLE');
+        return available;
+      }
       expect(call.method, 'setCollectionEnabled');
       final enabled = call.arguments as bool;
       if (enabled && failEnabling) throw PlatformException(code: 'UNAVAILABLE');
+      if (!enabled && failDisabling) {
+        throw PlatformException(code: 'UNAVAILABLE');
+      }
       changes.add(enabled);
       return null;
     });
@@ -134,6 +145,102 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  Widget withPreference(SettingsStore store) => LegalConsentGate(
+    settingsStore: store,
+    child: const MaterialApp(
+      home: Scaffold(key: Key('home'), body: FirebaseAnalyticsTile()),
+    ),
+  );
+
+  for (final enable in [true, false]) {
+    testWidgets('已保存首次同意时应用分析选择异常，不再要求重复同意 enable=$enable', (tester) async {
+      final store = MemorySettingsStore();
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      if (!enable) {
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+      }
+      failEnabling = enable;
+      failDisabling = !enable;
+      await tester.tap(find.text('同意并继续'));
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(find.byKey(const Key('home')), findsOneWidget);
+      expect(find.text('不同意并退出'), findsNothing);
+      expect(find.text('未能保存同意记录，请重试。'), findsNothing);
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(
+        find.textContaining(enable ? '未能更新 Firebase 分析' : '未能确认'),
+        findsOneWidget,
+      );
+      expect(changes, isNot(contains(true)));
+      failEnabling = failDisabling = false;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('home')), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(changes, isNot(contains(true)));
+    });
+  }
+
+  testWidgets('已同意后开启分析失败且回写关闭选择失败，展示真实偏好并允许撤回', (tester) async {
+    final store = _RollbackFailingStore();
+    failEnabling = true;
+    await tester.pumpWidget(withPreference(store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同意并继续'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('home')), findsOneWidget);
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    expect(find.textContaining('未能保存关闭选择'), findsOneWidget);
+    expect(changes.last, isFalse);
+    store.canDisable = true;
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(find.textContaining('未能保存关闭选择'), findsNothing);
+  });
+
+  for (final queryError in [false, true]) {
+    testWidgets('分析不可用时可撤回原有授权，恢复通道后仍为关闭 queryError=$queryError', (
+      tester,
+    ) async {
+      available = false;
+      failQuery = queryError;
+      final store = _RollbackFailingStore();
+      store.values[SettingsKeys.legalConsent] = 'v3:analytics-on';
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+      expect(find.textContaining('撤回'), findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      expect(find.textContaining('请重试'), findsOneWidget);
+      store.canDisable = true;
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
+      expect(changes, isNot(contains(true)));
+      await tester.pumpWidget(const SizedBox());
+      available = true;
+      failQuery = false;
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(changes.last, isFalse);
+      expect(changes, isNot(contains(true)));
+    });
+  }
+
   testWidgets('未配置 Firebase 的构建显示不可用，不尝试采集也不阻塞使用', (tester) async {
     available = false;
     final store = MemorySettingsStore();
@@ -152,6 +259,18 @@ void main() {
     expect(changes, isEmpty);
     expect(find.byKey(home), findsOneWidget);
   });
+}
+
+class _RollbackFailingStore extends MemorySettingsStore {
+  bool canDisable = false;
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (!canDisable && value == 'v3:analytics-off') {
+      throw StateError('rollback');
+    }
+    await super.write(key, value);
+  }
 }
 
 class _WriteFailingStore extends MemorySettingsStore {

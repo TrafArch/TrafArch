@@ -4,16 +4,15 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_station_re
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 
+import 'support/tu_scenario.dart';
+
 void main() {
   late Database database;
   late TuStationRepository repository;
   late TuLookupService lookup;
 
   setUpAll(() {
-    database = sqlite3.open(
-      'assets/data/TrafArch_Database_TU.sqlite',
-      mode: OpenMode.readOnly,
-    );
+    database = tuScenario(intercityExample);
     repository = TuStationRepository(database);
     lookup = TuLookupService(repository);
   });
@@ -31,11 +30,11 @@ void main() {
       );
 
       expect(match.confidence, StationMatchConfidence.exact);
-      expect(match.lineName, '绍兴城际');
-      expect(match.stationName, '钱清');
+      expect(match.lineName, '甲城际');
+      expect(match.stationName, '起点站');
       expect(match.entry?.sourceField, 'M0.W.a');
       expect(match.entry?.sourceKey, '33700121');
-      expect(match.entry?.rawValueJson, '["","绍兴城际","钱清"]');
+      expect(match.entry?.rawValueJson, '["","甲城际","起点站"]');
       expect(match.evidence.map((row) => row.sourceKey), contains('33700121'));
     },
   );
@@ -51,8 +50,8 @@ void main() {
       );
 
       expect(match.confidence, StationMatchConfidence.exact);
-      expect(match.lineName, '宁波城际');
-      expect(match.stationName, '宁波');
+      expect(match.lineName, '乙城际');
+      expect(match.stationName, '终点站');
       expect(match.entry?.sourceKey, '33201135');
     },
   );
@@ -157,7 +156,10 @@ void main() {
     expect(match.confidence, StationMatchConfidence.ambiguous);
     expect(match.lineName, isNull);
     expect(match.stationName, isNull);
-    expect(match.candidates.map((row) => row.station).toSet(), {'钱清', '同码冲突站'});
+    expect(match.candidates.map((row) => row.station).toSet(), {
+      '起点站',
+      '同码冲突站',
+    });
     expect(match.evidence.map((row) => row.sourceKey).toSet(), {
       '33700121',
       '337001',
@@ -187,7 +189,7 @@ StationCodeEntry _row({
   sourceField: sourceField,
   system: 'tu',
   kind: 'metro',
-  line: '绍兴城际',
+  line: '甲城际',
   station: station,
 );
 
@@ -226,7 +228,7 @@ class _SourceOverride implements TuLookupDataSource, TuIntercityRailSource {
       for (final row in rows) {
         yield TuIntercityRailCandidate(
           city: '3370',
-          prefix: const TuLookupValue('M0.W.a', '337001', ['', '绍兴城际', '']),
+          prefix: const TuLookupValue('M0.W.a', '337001', ['', '甲城际', '']),
           station: row,
         );
       }

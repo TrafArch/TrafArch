@@ -79,15 +79,6 @@ class AnalysisEngine {
         if (r.sfi == 0x1E && r.trip != null) r.trip!,
     ];
     final sides = tunionApplicationSides(card.transitProcessRecords);
-    final cycleLinks = matchTunionDisplayEvents(
-      card.transactions,
-      cycles,
-      basicTime: (t) => t.time,
-      basicPos: (t) => t.terminalId,
-      eventTime: (p) => p.time,
-      eventPos: (p) => p.terminalId,
-      compatible: (txn, cycle) => txn.isRecharge == cycle.isRecharge,
-    );
     final sideLinks = matchTunionDisplayEvents(
       card.transactions,
       sides,
@@ -96,6 +87,34 @@ class AnalysisEngine {
       eventTime: (p) => p.time,
       eventPos: (p) => p.terminal,
       compatible: (txn, _) => !txn.isRecharge,
+    );
+    // A reused POS on an older entry must not turn a paid exit into an
+    // entry. Keep both records and let that entry match its own wallet row.
+    final paidExits = <TUnionTransaction>{};
+    for (final link in sideLinks.entries) {
+      final txn = card.transactions[link.key];
+      final side = sides[link.value];
+      if (!side.isEntry &&
+          txn.isConsume &&
+          txn.amountFen > 0 &&
+          txn.amountFen ==
+              (side.rail?.exitAmountFen ?? side.bus?.transactionAmountFen) &&
+          side.time?.isAtSameMomentAs(txn.time) == true) {
+        paidExits.add(txn);
+      }
+    }
+    final cycleLinks = matchTunionDisplayEvents(
+      card.transactions,
+      cycles,
+      basicTime: (t) => t.time,
+      basicPos: (t) => t.terminalId,
+      eventTime: (p) => p.time,
+      eventPos: (p) => p.terminalId,
+      compatible: (txn, cycle) =>
+          txn.isRecharge == cycle.isRecharge &&
+          !(cycle.isEntry &&
+              paidExits.contains(txn) &&
+              !sameTunionDate(txn.time, cycle.time)),
     );
     final rideAnnotations = _buildRideAnnotations(
       card,

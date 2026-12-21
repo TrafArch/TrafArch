@@ -14,7 +14,7 @@
 
 **Where did you tap in, where did you tap out, and how much did you pay?**
 
-Hold your transit card against an Android phone and TrafArch reads the balance and transactions the card exposes, then pairs them with built-in offline line and station data to turn raw records into trips you can actually follow. Save a card to your wallet and you can look back over its history, track spending, or export your own travel data whenever you like.
+Tap **Start reading** on the home screen and hold your transit card against an Android phone. TrafArch reads the balance and transactions the card exposes, then uses line and station data downloaded to your phone to organize the records into trips. Save a card to your wallet to review its history, track spending, or export your travel data.
 
 > [!IMPORTANT]
 > TrafArch 2.x is currently in **Beta** and still being polished, so you may run into rough edges or bugs. Feedback is always welcome.
@@ -39,7 +39,7 @@ Scan the QR code above with your phone, or open the [latest CNB release page](ht
 | Review trips | **Trips**（行程）— organized by date; entry and exit records that can confirm each other are combined into a single ticket. |
 | Manage cards | **Wallet**（卡包）— view spending, trips, card type, and more for each saved card. |
 | Inspect raw details | **Expert**（专家）— view card applications, transaction details, terminal IDs, and raw responses. |
-| Look up lines and stations | The on-device **Knowledge Base**（知识库）— search by city, line, station name, or full code. You can also browse the [line and icon catalog](docs/transit-data/README.md#线路与图标) in a browser, or ask `transit` in the [CNB repository](https://cnb.cool/TrafArch/TrafArch). |
+| Look up lines and stations | After downloading the reference data, search the on-device **Knowledge Base**（知识库）by city, line, station name, or full code. |
 
 ### Supported cards
 
@@ -83,16 +83,19 @@ The balance stored in a card record may be the value before the deduction; TrafA
 
 ## Development and contributing
 
+Explore the [tech stack and modules](docs/TECH_STACK.md), follow [application selection and APDU exchanges](docs/APDU.md), or ask the project assistant `transit` about the implementation in the [CNB repository](https://cnb.cool/TrafArch/TrafArch).
+
 The entry point is [lib/main.dart](lib/main.dart). Flutter and Dart handle the UI, protocol parsing, and archive, while Kotlin handles platform capabilities such as NFC communication on Android. When adding support for a new card type, add regression tests at the per-application probing entry point, provide synthetic or redacted samples, and note which findings were verified on physical cards.
 
-The current [CNB build environment](.cnb/android.Dockerfile) uses Flutter 3.47.6, Dart 3.13.5, and JDK 17; the knowledge base and release script tests use Python 3.12. Run these checks from the repository root — they don't build an APK:
+A clean checkout is sufficient for builds and tests. The app downloads TU, CU, visual assets (line icons, colors, and metro logos), and TU bus data independently. These four packages and their release manifests stay outside the source tree. The Suica station database still ships with the app.
+
+The [CNB build environment](.cnb/android.Dockerfile) uses Flutter 3.47.6, Dart 3.13.5, and JDK 17. The documentation and release script checks use Python 3.12. Run the following checks from the repository root.
 
 ```sh
 flutter pub get --enforce-lockfile
 flutter analyze
 flutter test
 python -X utf8 -m unittest discover -s .cnb
-python -X utf8 .cnb/transit_knowledge.py --check
 ```
 
 - [Architecture and modules](docs/ARCHITECTURE.md) · [NFC session contract](docs/NATIVE_SESSION_CONTRACT.md) · [2.x design](design.md) · [Archive migration](docs/MIGRATION.md)

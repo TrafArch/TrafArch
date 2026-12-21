@@ -15,12 +15,13 @@ extension UpdatePresentation on UpdateController {
     UpdateStage.available => '发现新版本',
     UpdateStage.downloading => '正在下载更新 · $percent%',
     UpdateStage.verifying => '正在校验安装包',
+    UpdateStage.cleanupFailed => '安装包待删除',
     UpdateStage.ready => '更新已就绪',
     UpdateStage.external => '等待安装器',
     UpdateStage.fallback => '备用安装',
     UpdateStage.permission => '需要安装权限',
     UpdateStage.preparing => '正在准备安装',
-    UpdateStage.waiting => '等待系统安装',
+    UpdateStage.waiting => submissionUncertain ? '待核对安装状态' : '等待系统安装',
     UpdateStage.confirm => '请确认安装',
     UpdateStage.lost => '系统安装需要处理',
     UpdateStage.failed => '更新未完成',
@@ -138,6 +139,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
             if (c.stage == UpdateStage.available ||
                 c.stage == UpdateStage.fallback ||
                 (c.stage == UpdateStage.permission && c.message != null) ||
+                c.stage == UpdateStage.cleanupFailed ||
                 c.stage == UpdateStage.failed)
               Align(
                 alignment: Alignment.centerLeft,
@@ -300,6 +302,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
       case UpdateStage.permission:
         return const [Text('备用安装需要允许 TrafArch 安装应用。授权后返回这里，点击「继续安装」。')];
       case UpdateStage.waiting:
+        if (c.submissionUncertain) {
+          return const [Text('尚未确认系统是否收到安装请求。请查看状态，避免重复提交。')];
+        }
         return const [Text('已交给 Android 处理。请按系统提示完成安装，或稍后回来查看状态。')];
       case UpdateStage.confirm:
         return const [Text('安装包已交给 Android。点击「继续安装」打开系统确认窗口。')];
@@ -312,6 +317,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           ),
         ];
       case UpdateStage.idle:
+      case UpdateStage.cleanupFailed:
       case UpdateStage.failed:
         return const [];
     }
@@ -330,10 +336,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
       ],
       UpdateStage.downloading || UpdateStage.verifying => [
         TextButton(
-          onPressed: enabled ? c.cancelDownload : null,
+          onPressed: !c.working && c.foreground ? c.cancelDownload : null,
           child: Text('取消下载', style: TextStyle(color: tokens.danger)),
         ),
         FilledButton(onPressed: _close, child: const Text('收起')),
+      ],
+      UpdateStage.cleanupFailed => [
+        dismiss('关闭'),
+        mainAction('重试删除', c.discard),
       ],
       UpdateStage.failed => [
         dismiss('关闭'),
@@ -349,15 +359,17 @@ class _UpdateDialogState extends State<UpdateDialog> {
         mainAction('去设置', c.settings),
       ],
       UpdateStage.preparing || UpdateStage.external => [dismiss('收起')],
-      UpdateStage.confirm => [dismiss('收起'), mainAction('继续安装', c.confirm)],
-      UpdateStage.waiting || UpdateStage.lost => [
+      UpdateStage.confirm || UpdateStage.waiting || UpdateStage.lost => [
         dismiss('收起'),
         if (c.canAbandon)
           TextButton(
             onPressed: enabled ? c.abandon : null,
             child: Text('取消本次安装', style: TextStyle(color: tokens.danger)),
           ),
-        mainAction('查看状态', c.refreshInstall),
+        if (c.stage == UpdateStage.confirm)
+          mainAction('继续安装', c.confirm)
+        else
+          mainAction('查看状态', c.refreshInstall),
       ],
       UpdateStage.idle => [dismiss('关闭')],
     };

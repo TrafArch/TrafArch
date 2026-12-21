@@ -6,11 +6,15 @@ import 'package:drift/drift.dart';
 
 import 'app_database.dart';
 import '../application/tu_reader_card_info.dart';
+import '../application/tu_reader_location.dart';
 import 'archive_identity_index.dart';
 import 'archive_observation_times.dart';
+import 'tu_reader_backup.dart';
+import '../domain/archive_balance.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
+import '../domain/suica_manual_number.dart';
 
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
@@ -155,12 +159,14 @@ class ArchiveDocumentStore {
         : storedCuFingerprints(document.card.sessionDataJson),
   );
 
-  Future<void> put(CardArchiveDocument document) {
+  Future<void> put(CardArchiveDocument document) async {
     final keys = _identityKeys(document);
     if (keys.imports.isEmpty && keys.captures.isEmpty) {
-      return db.customStatement(_upsert, [document.card.id, document.encode()]);
+      await db.customStatement(_upsert, [document.card.id, document.encode()]);
+    } else {
+      await db.batch((batch) => _enqueueDocument(batch, document, keys));
     }
-    return db.batch((batch) => _enqueueDocument(batch, document, keys));
+    db.invalidateDeletion(document.card.id);
   }
 
   void _enqueueDocument(
@@ -184,11 +190,73 @@ class ArchiveDocumentStore {
     ArchiveIdentityIndex.addKeys(batch, 'capture', id, keys.captures);
   }
 
-  Future<ArchiveImportResult> preview(List<CardArchiveDocument> input) async =>
-      (await _plan(input)).result;
+  /// Resolve source IDs independently of the archive ID and fingerprint.
+  /// Never deserialize the stored journeys during this ownership check.
+  Future<Map<String, Set<String>>> tuReaderOwners(
+    Set<String> sources, {
+    bool firstOnly = false,
+  }) async {
+    if (sources.isEmpty) return const {};
+    final rows = await db
+        .customSelect(
+          r'''
+      SELECT s.key AS source, d.card_id FROM archive_documents d
+      CROSS JOIN json_each(
+        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
+          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
+        END, '$.card.tuReaderDatabase'
+      ) s
+      WHERE s.key IN (SELECT value FROM json_each(?))
+      LIMIT ?
+      ''',
+          variables: [
+            Variable(jsonEncode(sources.toList())),
+            Variable(firstOnly ? 1 : -1),
+          ],
+        )
+        .get();
+    final owners = <String, Set<String>>{};
+    for (final row in rows) {
+      (owners[row.read<String>('source')] ??= {}).add(
+        row.read<String>('card_id'),
+      );
+    }
+    return owners;
+  }
 
-  Future<ArchiveImportResult> import(List<CardArchiveDocument> input) async {
-    final plan = await _plan(input);
+  Future<Set<ArchiveSourceOwner>> _sourceConflicts(
+    Map<String, Set<String>> additions,
+  ) async {
+    if (additions.isEmpty) return const {};
+    final owners = await tuReaderOwners(additions.keys.toSet());
+    // Restoring an intact multi-owner backup to an empty wallet preserves
+    // the original structure. Only new links to existing sources need consent.
+    return Set.unmodifiable({
+      for (final entry in owners.entries) ...[
+        for (final id in entry.value)
+          (source: entry.key, cardId: id, added: false),
+        for (final id in additions[entry.key]!)
+          (source: entry.key, cardId: id, added: true),
+      ],
+    });
+  }
+
+  Future<ArchiveImportResult> preview(
+    List<CardArchiveDocument> input, {
+    Map<String, String> legacyFields = const {},
+  }) async => (await _plan(input, legacyFields)).result;
+
+  Future<ArchiveImportResult> import(
+    List<CardArchiveDocument> input, {
+    Set<ArchiveSourceOwner> confirmedSources = const {},
+    Map<String, String> legacyFields = const {},
+  }) async {
+    final plan = await _plan(input, legacyFields);
+    final conflicts = plan.result.sourceConflicts;
+    if (conflicts.length != confirmedSources.length ||
+        !conflicts.containsAll(confirmedSources)) {
+      throw StateError('行旅录记录已关联其他卡片或关联已变化，请重新预览后确认');
+    }
     await _writeImportBatches(plan.documents, (writes, document) {
       // This is the complete merged summary, so null means unknown rather than
       // an absent update. Keep the SQL index identical to the canonical JSON.
@@ -239,9 +307,15 @@ class ArchiveDocumentStore {
         }
       });
     }
+    for (final document in documents) {
+      db.invalidateDeletion(document.card.id);
+    }
   }
 
-  Future<_ImportPlan> _plan(List<CardArchiveDocument> input) async {
+  Future<_ImportPlan> _plan(
+    List<CardArchiveDocument> input,
+    Map<String, String> legacyFields,
+  ) async {
     final checked = CardArchiveBundle.fromJson(
       CardArchiveBundle(
         cards: input,
@@ -251,7 +325,10 @@ class ArchiveDocumentStore {
     if (checked.isEmpty) return _ImportPlan([], const ArchiveImportResult());
     // Resolve both kinds of identity on the indexes before fetching snapshots.
     // json_each keeps this within SQLite's bind-variable limit on large files.
-    final fingerprints = {for (final doc in checked) doc.card.cardFingerprint};
+    final fingerprints = {
+      for (final doc in checked) doc.card.cardFingerprint,
+      ...legacyFields.values,
+    };
     final owners = await db
         .customSelect(
           'SELECT id, card_fingerprint FROM saved_cards WHERE '
@@ -295,6 +372,7 @@ class ArchiveDocumentStore {
       }
     }
     final planned = <CardArchiveDocument>[];
+    final additions = <String, Set<String>>{};
     final targetIds = <String>{};
     var inserted = 0;
     var merged = 0;
@@ -303,18 +381,32 @@ class ArchiveDocumentStore {
     var skippedBatches = 0;
     var skippedRecords = 0;
     for (final source in checked) {
+      final fingerprint = source.card.cardFingerprint;
+      // Only a field file supplies this alternate identity. It is the exact
+      // old hash of the entire selected file, never a name/number match.
+      final candidate = existingByFingerprint[legacyFields[fingerprint]];
+      final legacy =
+          source.card.cardType == CardTypes.importedJson &&
+              candidate?.card.cardType == CardTypes.importedJson
+          ? candidate
+          : null;
       final existing =
-          existingByFingerprint[source.card.cardFingerprint] ??
-          existingByFingerprint[ownerById[source.card.id]];
+          existingByFingerprint[fingerprint] ??
+          existingByFingerprint[ownerById[source.card.id]] ??
+          legacy;
       final targetId = existing?.card.id ?? source.card.id;
       final changedFingerprint =
           existing != null &&
-          existing.card.cardFingerprint != source.card.cardFingerprint;
+          existing.card.cardFingerprint != fingerprint &&
+          !identical(existing, legacy);
       if (!targetIds.add(targetId) ||
           changedFingerprint &&
               !_isFirstTuReaderCapturePair(existing, source)) {
         throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
       }
+      final mergedSummary = existing == null
+          ? null
+          : _mergeCard(existing, source);
       final combinedBatches = <String, CardReadBatch>{
         for (final batch in existing?.batches ?? const <CardReadBatch>[])
           batch.id: batch,
@@ -342,12 +434,14 @@ class ArchiveDocumentStore {
                     CardSessionSnapshot.contentIdentity(incoming.payloadJson)) {
               throw FormatException('批次 ${incoming.id} 的内容冲突，未导入任何数据');
             }
-            // A replay keeps the batch ID and original readAt. Prefer the
-            // version accompanying the newer archive; keep the other exact
-            // frame envelope even if neither is the current card summary.
-            final newer =
-                (source.card.lastReadAt ?? -8640000000000000) >
-                (existing?.card.lastReadAt ?? -8640000000000000);
+            // A later partial read can have an older balance. Keep the
+            // verified replay for the selected balance and preserve the
+            // displaced envelope, including its original frame metadata.
+            final replay = mergedSummary?.replay;
+            final newer = replay?.batchId == incoming.id
+                ? replay!.payloadJson == incoming.payloadJson
+                : (source.card.lastReadAt ?? -8640000000000000) >
+                      (existing?.card.lastReadAt ?? -8640000000000000);
             final retained = newer ? stored.payloadJson : incoming.payloadJson;
             combinedBatches[incoming.id] = newer ? incoming : stored;
             // _mergeSummaries already preserves both scalar envelopes.
@@ -374,21 +468,41 @@ class ArchiveDocumentStore {
       final rows = List<Map<String, dynamic>>.of(
         existing?.importedRecords ?? const [],
       );
-      final available = <String, int>{};
-      for (final row in rows) {
-        final key = _canonical(row);
-        available[key] = (available[key] ?? 0) + 1;
+      final available = <String, List<int>>{};
+      for (final (index, row) in rows.indexed) {
+        final key = _canonical(tuReaderRecordEvidence(row));
+        (available[key] ??= []).add(index);
       }
-      for (final row in source.importedRecords) {
-        final key = _canonical(row);
-        final remaining = available[key] ?? 0;
-        if (remaining > 0) {
-          available[key] = remaining - 1;
-          skippedRecords++;
-        } else {
+      final imported = source.importedRecords;
+      final exact = List<int?>.filled(imported.length, null);
+      for (final (i, row) in imported.indexed) {
+        final matches = available[_canonical(tuReaderRecordEvidence(row))];
+        if (matches != null && matches.isNotEmpty) {
+          exact[i] = matches.removeLast();
+        }
+      }
+      final covered = _pairTuReaderObservations(
+        rows,
+        available.values.expand((indexes) => indexes),
+        imported,
+        exact,
+      );
+      for (final (i, row) in imported.indexed) {
+        final pair = covered[i];
+        final index = exact[i] ?? pair?.$1;
+        if (index == null) {
           rows.add(row);
           addedRecords++;
+          continue;
         }
+        if (rows[index]['tu_reader_status'] == 'unavailable' &&
+            row['tu_reader_status'] != 'unavailable') {
+          rows[index] = row;
+        }
+        if (pair != null) {
+          rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
+        }
+        skippedRecords++;
       }
       final CardArchiveDocument document;
       if (existing == null) {
@@ -399,7 +513,7 @@ class ArchiveDocumentStore {
         );
       } else {
         merged++;
-        final summary = _mergeCard(existing, source);
+        final summary = mergedSummary!;
         document = existing.copyWith(
           card: changedFingerprint && source.card.lastReadAt != null
               ? summary.card.copyWith(
@@ -423,11 +537,20 @@ class ArchiveDocumentStore {
           batchExtensions: batchExtras,
         );
       }
+      final sources = source.cardExtensions['tuReaderDatabase'];
+      if (sources is Map) {
+        final prior = existing?.cardExtensions['tuReaderDatabase'];
+        for (final key in sources.keys.whereType<String>()) {
+          if (prior is Map && prior.containsKey(key)) continue;
+          (additions[key] ??= {}).add(targetId);
+        }
+      }
       planned.add(document);
     }
     return _ImportPlan(
       planned,
       ArchiveImportResult(
+        sourceConflicts: await _sourceConflicts(additions),
         insertedCards: inserted,
         mergedCards: merged,
         addedBatches: addedBatches,
@@ -501,6 +624,95 @@ List<Map<String, dynamic>> _mergeSummaries(
   return summaries.values.toList();
 }
 
+// Re-importing a database can add observations to an existing payment. A
+// backup with fewer observations is still that payment only if all its raw
+// witnesses are present, and both rows have a single possible counterpart.
+Map<int, (int, String)> _pairTuReaderObservations(
+  List<TuReaderFields> stored,
+  Iterable<int> remaining,
+  List<TuReaderFields> incoming,
+  List<int?> exact,
+) {
+  if (remaining.isEmpty || !exact.contains(null)) return const {};
+  final observations = <int, Set<String>>{};
+  final owners = <String, int?>{};
+  for (final index in remaining) {
+    final sources = _backupObservations(stored[index]);
+    if (sources == null) continue;
+    observations[index] = sources;
+    for (final raw in sources) {
+      owners[raw] = owners.containsKey(raw) ? null : index;
+    }
+  }
+  if (owners.isEmpty) return const {};
+
+  String otherFields(TuReaderFields row) => _canonical(
+    Map.of(tuReaderRecordEvidence(row))..remove('tu_reader_originals'),
+  );
+  final matches = <int, (int, String)>{};
+  final claimed = <int, int>{};
+  for (final (i, row) in incoming.indexed) {
+    if (exact[i] != null) continue;
+    final sources = _backupObservations(row);
+    if (sources == null) continue;
+    final index = sources
+        .where(owners.containsKey)
+        .map((raw) => owners[raw])
+        .toSet()
+        .singleOrNull;
+    if (index == null) continue;
+    final previous = observations[index]!;
+    if (!previous.containsAll(sources) && !sources.containsAll(previous)) {
+      continue;
+    }
+    if (otherFields(stored[index]) != otherFields(row)) continue;
+    if (claimed[index] case final earlier?) {
+      matches.remove(earlier);
+      continue;
+    }
+    claimed[index] = i;
+    final richer = sources.length > previous.length ? row : stored[index];
+    matches[i] = (index, richer['tu_reader_originals'] as String);
+  }
+  return matches;
+}
+
+Set<String>? _backupObservations(TuReaderFields row) {
+  if (row['source'] != tuReaderLabel) return null;
+  final sources = tuReaderOriginals(row);
+  // tuReaderOriginals tolerates malformed entries for display. Never merge
+  // when this would leave an invalid or repeated observation unaccounted for.
+  if (sources.isEmpty || jsonEncode(sources) != row['tu_reader_originals']) {
+    return null;
+  }
+  final raw = <String>{};
+  final identities = <Object>{};
+  final numbers = <String>{};
+  for (final source in sources) {
+    final data = source['data'] as Map;
+    final aid = tuReaderHex(source['selectedAid']);
+    final sfi = tuReaderSfi(source['sfi']);
+    final hex = tuReaderHex(source['hex']);
+    if (tuReaderText(source['cardId']) == null ||
+        data['row_id'] is! int ||
+        data['app_id'] is! int ||
+        aid == null ||
+        sfi == null ||
+        sfi != tuReaderSfi(data['sfi']) ||
+        hex == null ||
+        hex != tuReaderHex(data['hex']) ||
+        !raw.add(jsonEncode(source))) {
+      return null;
+    }
+    identities.add((source['cardId'], aid, sfi, hex, data['resolved_date']));
+    if (tuReaderText(source['applicationNumber']) case final number?) {
+      numbers.add(number);
+    }
+    if (identities.length > 1 || numbers.length > 1) return null;
+  }
+  return raw;
+}
+
 class _ImportPlan {
   const _ImportPlan(this.documents, this.result);
   final List<CardArchiveDocument> documents;
@@ -508,9 +720,10 @@ class _ImportPlan {
 }
 
 class _SummaryMerge {
-  const _SummaryMerge(this.card, this.times);
+  const _SummaryMerge(this.card, this.times, this.replay);
   final SavedCard card;
   final Map<String, int> times;
+  final ArchiveBalanceSource? replay;
 }
 
 _SummaryMerge _mergeCard(
@@ -573,8 +786,10 @@ _SummaryMerge _mergeCard(
       remember(name);
     }
   }
-  if (source.balanceFen != null &&
-      (existing.balanceFen == null || newer('balanceFen'))) {
+  final takeBalance =
+      source.balanceFen != null &&
+      (existing.balanceFen == null || newer('balanceFen'));
+  if (takeBalance) {
     fields['balanceFen'] = source.balanceFen;
     fields['currencyCode'] = source.currencyCode;
     remember('balanceFen');
@@ -613,7 +828,119 @@ _SummaryMerge _mergeCard(
   fields['updatedAt'] = source.updatedAt > existing.updatedAt
       ? source.updatedAt
       : existing.updatedAt;
-  return _SummaryMerge(SavedCard.fromJson(fields), times);
+  final merged = SavedCard.fromJson(fields);
+  final replay = _balanceReplay(
+    takeBalance ? incoming : previous,
+    times['balanceFen'],
+    merged,
+  );
+  final payload = merged.sessionDataJson;
+  if (replay == null || payload == null) {
+    return _SummaryMerge(merged, times, null);
+  }
+  return _SummaryMerge(
+    merged.copyWith(
+      sessionDataJson: Value(withRetainedBalanceSource(payload, replay)),
+    ),
+    times,
+    replay,
+  );
+}
+
+// The field clock can be later than the original batch timestamp. Require
+// the winning document to identify one exact batch, never just an equal sum.
+ArchiveBalanceSource? _balanceReplay(
+  CardArchiveDocument owner,
+  int? observedAt,
+  SavedCard merged,
+) {
+  final at = owner.card.lastReadAt;
+  if (observedAt == null ||
+      at == null ||
+      observedAt > at ||
+      observedAt >= (merged.lastReadAt ?? observedAt) ||
+      merged.balanceFen == null) {
+    return null;
+  }
+  final latest = owner.card.sessionDataJson;
+  if (latest == null) return null;
+  final snapshot = CardSessionSnapshot.decode(latest);
+  final source = snapshotObservesBalance(snapshot)
+      ? ArchiveBalanceSource(payloadJson: latest, observedAt: at)
+      : ArchiveBalanceSource.fromJson(
+          snapshot?.extensions['retainedBalanceSource'],
+        );
+  if (source == null ||
+      source.observedAt != observedAt ||
+      !snapshotBalanceMatches(merged, source.snapshot)) {
+    return null;
+  }
+  final matches = owner.batches.where(
+    (batch) =>
+        (source.batchId == null || source.batchId == batch.id) &&
+        source.payloadJson == batch.payloadJson,
+  );
+  if (matches.length != 1 || matches.single.readAt >= observedAt) return null;
+  return ArchiveBalanceSource(
+    payloadJson: source.payloadJson,
+    observedAt: observedAt,
+    batchId: matches.single.id,
+  );
+}
+
+// The database extension is still merged strictly. Only a new reference pack
+// can change the display fields without changing the source application.
+List<TuReaderFields>? _mergeCardInfo(
+  TuReaderFields previous,
+  TuReaderFields incoming,
+) {
+  if (!incoming.containsKey('tuReaderDatabase')) return null;
+  final local = previous['tuReaderCardInfo'];
+  final backup = incoming['tuReaderCardInfo'];
+  if (local is! List ||
+      backup is! List ||
+      local.isEmpty ||
+      local.length != backup.length) {
+    return null;
+  }
+  final sources = tuReaderApplicationKeys(previous);
+  TuReaderFields facts(TuReaderFields row) =>
+      Map.of(row)
+        ..removeWhere((key, _) => tuReaderReferenceFields.contains(key));
+  final result = <TuReaderFields>[];
+  for (var i = 0; i < local.length; i++) {
+    final a = local[i];
+    final b = backup[i];
+    if (a is! TuReaderFields || b is! TuReaderFields) return null;
+    if (_canonical(a) != _canonical(b)) {
+      if (!sources.contains((a['sourceCardId'], a['appId'], a['aid'])) ||
+          !const {'TU', 'CU'}.contains(a['protocol']) ||
+          (tuReaderText(a['referenceVersion']) == null &&
+              tuReaderText(b['referenceVersion']) == null) ||
+          _canonical(facts(a)) != _canonical(facts(b))) {
+        return null;
+      }
+      for (final row in [a, b]) {
+        for (final field in tuReaderReferenceFields) {
+          if (row.containsKey(field) && row[field] is! String) return null;
+        }
+      }
+    }
+    result.add(tuReaderText(a['referenceVersion']) != null ? a : b);
+  }
+  return result;
+}
+
+bool _sameManualNumber(Object? local, Object? incoming) {
+  if (!SuicaManualNumber.isSupportedJson(local) ||
+      !SuicaManualNumber.isSupportedJson(incoming)) {
+    return false;
+  }
+  // Preserve the local timestamp only when the value (including a clear)
+  // and all future fields agree. Never use a clock to resolve a real conflict.
+  String content(Object? entry) =>
+      _canonical(Map.of(entry as Map)..remove('updatedAt'));
+  return content(local) == content(incoming);
 }
 
 Map<String, dynamic> _mergeExtras(
@@ -625,7 +952,15 @@ Map<String, dynamic> _mergeExtras(
   for (final entry in incoming.entries) {
     if (result.containsKey(entry.key) &&
         _canonical(result[entry.key]) != _canonical(entry.value)) {
+      if (label == '卡片扩展' && entry.key == 'tuReaderCardInfo') {
+        final merged = _mergeCardInfo(previous, incoming);
+        if (merged != null) {
+          result[entry.key] = merged;
+          continue;
+        }
+      }
       if (label == '卡片扩展' && entry.key == 'suicaManualNumber') {
+        if (_sameManualNumber(result[entry.key], entry.value)) continue;
         throw const FormatException('备份中的 Suica 手工卡面号码与本地记录冲突（含清除操作），原始数据未覆盖');
       }
       throw FormatException('$label ${entry.key} 内容冲突，原始数据未覆盖');

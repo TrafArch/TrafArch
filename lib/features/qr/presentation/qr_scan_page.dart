@@ -10,7 +10,8 @@ import '../../../shared/presentation/adaptive_layout.dart';
 
 /// 保留二进制载荷，通过 Navigator.pop 返回原始字节而非解码文本。
 class QrScanPage extends StatefulWidget {
-  const QrScanPage({super.key, this.onReleased});
+  const QrScanPage({super.key, this.onDetected, this.onReleased});
+  final VoidCallback? onDetected;
   final ValueChanged<bool>? onReleased;
 
   @override
@@ -28,6 +29,8 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   /// 防止 onDetect 连续多帧回调重复触发返回。
   bool _handled = false;
   bool _cameraWanted = true;
+  int _cameraRequest = 0;
+  int? _startedRequest;
   bool _finishing = false;
   bool _stopFailed = false;
   List<int>? _pendingPayload;
@@ -38,9 +41,9 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _cameraWanted =
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
-    _syncCamera();
+    final state = WidgetsBinding.instance.lifecycleState;
+    _cameraWanted = state == null || state == AppLifecycleState.resumed;
+    if (_cameraWanted) _syncCamera();
   }
 
   @override
@@ -50,14 +53,18 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 
   void _syncCamera() {
-    // Serialize stop/start when focus changes rapidly during fold or multiwindow.
+    // Invalidate old frames synchronously. Keep a queued stop even if the
+    // window regains focus before the next microtask runs.
+    final request = ++_cameraRequest;
+    final start = _cameraWanted;
     _cameraWork = _cameraWork.then((_) async {
       if (!mounted || _handled) return;
       try {
-        if (_stopFailed || !_cameraWanted) await _stopCamera();
-        if (_cameraWanted) {
+        if (_stopFailed || !start) await _stopCamera();
+        if (!mounted || _handled || request != _cameraRequest) return;
+        if (start) {
           await _controller.start();
-          if (!_cameraWanted && !_handled) await _stopCamera();
+          if (_controller.value.isRunning) _startedRequest = request;
         }
         if (mounted && _cameraError != null) {
           setState(() => _cameraError = null);
@@ -128,8 +135,17 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   }
 
   void _onDetect(BarcodeCapture capture) {
+    // A frame queued before the lifecycle change can arrive while the native
+    // camera is stopping. It must not dismiss the page or replace the last QR.
+    if (!mounted ||
+        _handled ||
+        !_cameraWanted ||
+        _startedRequest != _cameraRequest) {
+      return;
+    }
     final payload = qrPayloadOfBarcodes(capture.barcodes);
-    if (!_handled && payload != null && payload.isNotEmpty) {
+    if (payload != null && payload.isNotEmpty) {
+      widget.onDetected?.call();
       unawaited(_finish(payload));
     }
   }

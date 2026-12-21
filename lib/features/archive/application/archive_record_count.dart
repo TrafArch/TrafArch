@@ -9,7 +9,6 @@ import 'amusement_ic_archive_projection.dart';
 import 'archive_history.dart';
 import 'archive_records_json.dart';
 import 'cu_archive_projection.dart';
-import 'macau_pass_archive_record.dart';
 import 'suica_archive_projection.dart';
 
 /// Counts the same complete, deduplicated rows that the archive can export.
@@ -67,11 +66,8 @@ class ArchiveRecordCount {
     if (rows == 0 &&
         history.card?.cardType == CardTypes.macauPass &&
         history.batches.isNotEmpty) {
-      final observed = history.batches.every(
-        (batch) => macauPassHistoryObserved(batch.decoded.snapshot),
-      );
       return ArchiveRecordCount._(
-        savedRecordCount: observed ? 0 : null,
+        savedRecordCount: history.hasUnobservedMacauPassHistory ? null : 0,
         latestTransactionCount: latest,
       );
     }

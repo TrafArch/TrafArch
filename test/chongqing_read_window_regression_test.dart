@@ -29,6 +29,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
 import 'support/live_journey_events.dart';
+import 'support/tu_scenario.dart';
 
 // The two fixture windows are separate physical reads. Transaction/process
 // payloads are captured evidence; public identity and GET BALANCE below are
@@ -50,7 +51,15 @@ void main() {
     directory = Directory.systemTemp.createTempSync('trafarch-cq-windows-');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(rootBundle);
+    reference = ReferenceDataController(
+      stationScenario((data) {
+        data.add('6900', '69000514', 'M0.e0.a', '5号线', '甲站', prefix: '690005');
+        data.add('6900', '69001022', 'M0.e0.a', '10号线', '乙站', prefix: '690010');
+        data.add('6900', '69000304', 'M0.e0.a', '3号线', '丙站', prefix: '690003');
+        data.add('6900', '69001816', 'M0.e0.a', '18号线', '丁站', prefix: '690018');
+        data.add('6900', '69001807', 'M0.e0.a', '18号线', '戊站');
+      }),
+    );
     await reference.initialize();
     expect(reference.error, isNull);
     knowledge = reference.knowledge!;
@@ -114,7 +123,7 @@ void main() {
     );
   });
 
-  test('重庆前一晚2210与2211合成鹿山到学堂湾并保留450分及790分余额', () async {
+  test('重庆前一晚2210与2211合成乙站到丙站并保留450分及790分余额', () async {
     final replay = await _readWindow(windows[0], balanceFen: 790);
     final view = ScanPresentation(TransitReadOutcome(replay.card), knowledge);
     final journey = _journeyWithSequence(
@@ -166,9 +175,9 @@ void main() {
     final earlier = _journeyWithSequence(journeys, 2208);
     expect(earlier.state, JourneyState.completed);
     expect(earlier.start?.line, '5号线');
-    expect(earlier.start?.station, '石桥铺');
+    expect(earlier.start?.station, '甲站');
     expect(earlier.end?.line, '10号线');
-    expect(earlier.end?.station, '鹿山');
+    expect(earlier.end?.station, '乙站');
     expect(earlier.duration, const Duration(hours: 1, minutes: 7, seconds: 12));
     expect(_money(earlier.amountText), '-¥3.50');
     expect(_money(earlier.balanceAfterText), '¥12.40');
@@ -351,7 +360,7 @@ void _expectWindow(
       expect(trip.resolvedBusLineLabel, wanted.busLine);
       expect(trip.lineLabel, isNot(contains('号线')));
       expect(trip.stationLabel, isNot('大龙山'));
-      expect(trip.stationLabel, isNot('鹿山'));
+      expect(trip.stationLabel, isNot('乙站'));
     } else {
       expect(trip.rideStatusName, wanted.type == 3 ? '进站' : '出站');
       expect(trip.lineLabel, wanted.line);
@@ -532,9 +541,9 @@ void _expectLushanJourney(JourneyPresentation<TripEntryInfo> journey) {
   expect(journey.state, JourneyState.completed);
   expect(journey.mode, TripModeFilter.rail);
   expect(journey.start?.line, '10号线');
-  expect(journey.start?.station, '鹿山');
+  expect(journey.start?.station, '乙站');
   expect(journey.end?.line, '3号线');
-  expect(journey.end?.station, '学堂湾');
+  expect(journey.end?.station, '丙站');
   expect(journey.duration, const Duration(hours: 1, minutes: 40, seconds: 57));
   expect(_money(journey.amountText), '-¥4.50');
   expect(_money(journey.balanceAfterText), '¥7.90');
@@ -585,7 +594,7 @@ const _early = [
     '03040200000000',
     4,
     line: '3号线',
-    station: '学堂湾',
+    station: '丙站',
     sourceKey: '69000304',
   ),
   _CycleExpectation(
@@ -593,7 +602,7 @@ const _early = [
     '10221000000000',
     3,
     line: '10号线',
-    station: '鹿山',
+    station: '乙站',
     sourceKey: '69001022',
   ),
   _CycleExpectation(
@@ -601,7 +610,7 @@ const _early = [
     '10220600000000',
     4,
     line: '10号线',
-    station: '鹿山',
+    station: '乙站',
     sourceKey: '69001022',
   ),
   _CycleExpectation(
@@ -609,7 +618,7 @@ const _early = [
     '05141200000000',
     3,
     line: '5号线',
-    station: '石桥铺',
+    station: '甲站',
     sourceKey: '69000514',
   ),
 ];
@@ -620,7 +629,7 @@ const _later = [
     '18164203000000',
     4,
     line: '18号线',
-    station: '石坪桥',
+    station: '丁站',
     sourceKey: '69001816',
   ),
   _CycleExpectation(
@@ -628,7 +637,7 @@ const _later = [
     '18074202000000',
     3,
     line: '18号线',
-    station: '巴滨路湿地公园',
+    station: '戊站',
     sourceKey: '69001807',
   ),
   _CycleExpectation(2212, '01940000000000', 6, busLine: '194'),
@@ -637,7 +646,7 @@ const _later = [
     '03040200000000',
     4,
     line: '3号线',
-    station: '学堂湾',
+    station: '丙站',
     sourceKey: '69000304',
   ),
 ];
@@ -648,7 +657,7 @@ const _simulatedContinuation = [
     '10221000000000',
     3,
     line: '10号线',
-    station: '鹿山',
+    station: '乙站',
     sourceKey: '69001022',
   ),
   _CycleExpectation(
@@ -656,7 +665,7 @@ const _simulatedContinuation = [
     '10220600000000',
     4,
     line: '10号线',
-    station: '鹿山',
+    station: '乙站',
     sourceKey: '69001022',
   ),
   _CycleExpectation(
@@ -664,7 +673,7 @@ const _simulatedContinuation = [
     '05141200000000',
     3,
     line: '5号线',
-    station: '石桥铺',
+    station: '甲站',
     sourceKey: '69000514',
   ),
 ];

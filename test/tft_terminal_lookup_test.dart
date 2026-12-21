@@ -16,6 +16,7 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -42,6 +43,10 @@ void main() {
     });
     final app = AppDependencies(
       channel: _TftReader(),
+      bundle: stationScenario(
+        (data) =>
+            data.add('6510', '000100212401', 'M0.b.a', '', '测试站', kind: 'bus'),
+      ),
       database: testDatabase(),
       settingsStore: MemorySettingsStore(),
     );
@@ -57,7 +62,7 @@ void main() {
         .where((r) => r['type'] == 2)
         .toList();
     expect(trips.map((r) => r['terminalCarrier']), [13, null, 1]);
-    expect(trips.map((r) => r['terminalStation']), ['府南新区', null, null]);
+    expect(trips.map((r) => r['terminalStation']), ['测试站', null, null]);
     expect(trips.map((r) => r['cityCode']), [6100, 0, 6100]);
     final displays = trips
         .map(
@@ -73,7 +78,7 @@ void main() {
       TripModeFilter.other,
       TripModeFilter.bus,
     ]);
-    expect(displays.first.info.subText, contains('府南新区'));
+    expect(displays.first.info.subText, contains('测试站'));
     expect(displays.last.info.amountText, isNull);
 
     final standalone = snapshot.extensions['localCardTrips'] as Map;
@@ -103,7 +108,7 @@ void main() {
     expect(spending.rideCount, 1);
     final brt = history.singleWhere((r) => r.fields['terminalCarrier'] == 13);
     expect(brt.fields['directory'], 'TFT');
-    expect(brt.fields['terminalStation'], '府南新区');
+    expect(brt.fields['terminalStation'], '测试站');
     final fields = history
         .singleWhere((r) => r.fields['directory'] == '1002')
         .fields;

@@ -45,45 +45,27 @@ class _DelayedPolicyRead extends MemorySettingsStore {
 }
 
 void main() {
-  test('随时读取默认关闭，自动保存沿用旧偏好，两个开关独立持久化', () async {
+  test('自动保存沿用旧偏好并持久化，已移除的随时读取偏好不再生效', () async {
     for (final legacy in [null, 'true', 'false', 'invalid']) {
-      final store = MemorySettingsStore({'auto_save_enabled': ?legacy});
+      final store = MemorySettingsStore({
+        SettingsKeys.autoSaveEnabled: ?legacy,
+        SettingsKeys.readAnytimeEnabled: 'true',
+      });
       final logger = AppLogger(store: MemoryLogStore());
       final first = SettingsController(store, logger);
       await first.initialize();
       expect(first.readAnytimeEnabled, isFalse);
       expect(first.autoSaveEnabled, legacy == 'true');
-      expect(store.values, isNot(contains(SettingsKeys.readAnytimeEnabled)));
-      await first.setReadAnytimeEnabled(true);
+      await first.setAutoSaveEnabled(legacy != 'true');
       first.dispose();
-      final next = SettingsController(store, logger);
-      await next.initialize();
-      expect(next.readAnytimeEnabled, isTrue);
-      expect(next.autoSaveEnabled, legacy == 'true');
-      expect(store.values['auto_save_enabled'], legacy);
-      await next.setAutoSaveEnabled(legacy != 'true');
-      expect(next.readAnytimeEnabled, isTrue);
-      await next.setReadAnytimeEnabled(false);
-      next.dispose();
       final reloaded = SettingsController(store, logger);
       await reloaded.initialize();
       expect(reloaded.autoSaveEnabled, legacy != 'true');
       expect(reloaded.readAnytimeEnabled, isFalse);
+      expect(store.values[SettingsKeys.readAnytimeEnabled], 'true');
       reloaded.dispose();
       await logger.close();
     }
-  });
-
-  test('随时读取偏好无效时保持关闭', () async {
-    final store = MemorySettingsStore({
-      SettingsKeys.readAnytimeEnabled: 'invalid',
-    });
-    final logger = AppLogger(store: MemoryLogStore());
-    final controller = SettingsController(store, logger);
-    await controller.initialize();
-    expect(controller.readAnytimeEnabled, isFalse);
-    controller.dispose();
-    await logger.close();
   });
 
   group('SettingsController 已存在记录策略', () {
@@ -132,6 +114,24 @@ void main() {
         expect(store.values[SettingsKeys.archiveConflictPolicy], selected.name);
       });
     }
+
+    test('策略读取迟到并失败时仍保留初始化期间的明确选择', () async {
+      final store = _DelayedPolicyRead('skip');
+      final controller = SettingsController(
+        store,
+        AppLogger(store: MemoryLogStore()),
+      );
+      addTearDown(controller.dispose);
+      final init = controller.initialize();
+      await store.entered.future;
+      await controller.setArchiveConflictPolicy(
+        ArchiveConflictPolicy.overwrite,
+      );
+      store.release.completeError(StateError('read failed'));
+      await init;
+      expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.overwrite);
+      expect(store.values[SettingsKeys.archiveConflictPolicy], 'overwrite');
+    });
 
     test('未知持久化值回退覆盖', () async {
       final controller = SettingsController(
@@ -232,6 +232,30 @@ void main() {
     });
   });
 
+  test('关闭应用时完成已经接受的设置，迟到调用不修改用户最后选项', () async {
+    final store = _BlockingSettingsStore();
+    store.values[SettingsKeys.loggingEnabled] = 'true';
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(store, logger);
+    await controller.initialize();
+    final first = controller.setAutoSaveEnabled(true);
+    await store.firstWriteStarted.future;
+    final disable = controller.setLoggingEnabled(false);
+    final undo = controller.setAutoSaveEnabled(false);
+    expect(logger.enabled, isFalse);
+    controller.dispose();
+    await controller.setLoggingEnabled(true);
+    store.releaseFirstWrite.complete();
+    await Future.wait([first, disable, undo]);
+    final restored = SettingsController(store, logger);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.loggingEnabled, isFalse);
+    expect(restored.autoSaveEnabled, isFalse);
+    expect(logger.enabled, isFalse);
+  });
+
   test('快速反向立即更新并跳过队列中已过期的写入', () async {
     final store = _BlockingSettingsStore();
     final controller = SettingsController(
@@ -241,7 +265,7 @@ void main() {
     addTearDown(controller.dispose);
     await controller.initialize();
 
-    final blockingWrite = controller.setReadAnytimeEnabled(true);
+    final blockingWrite = controller.setAutoSaveEnabled(true);
     await store.firstWriteStarted.future;
     final notificationsBeforeToggle = () {
       var notifications = 0;
@@ -257,7 +281,7 @@ void main() {
 
     expect(controller.monetEnabled, isTrue);
     expect(notificationsBeforeToggle.read(), 2);
-    expect(store.writes, [(SettingsKeys.readAnytimeEnabled, 'true')]);
+    expect(store.writes, [(SettingsKeys.autoSaveEnabled, 'true')]);
 
     store.releaseFirstWrite.complete();
     await Future.wait([blockingWrite, oldIntent, latestIntent]);

@@ -28,6 +28,7 @@ import '../app/legal_consent_gate.dart';
 import '../app/startup_placeholder.dart';
 import '../features/archive/application/archive_card_expiry.dart';
 import '../features/archive/application/archive_history.dart';
+import '../features/archive/application/archive_transfer_controller.dart';
 import '../features/archive/application/tu_reader_card_info.dart';
 import '../features/archive/application/tu_reader_import.dart';
 import '../features/archive/application/tu_reader_location.dart';
@@ -51,7 +52,11 @@ import '../protocols/transit/local/cards/macau_pass_card.dart';
 import '../features/archive/presentation/archive_trip_presenter.dart';
 import '../features/archive/presentation/shanghai_archive_mirrored_records.dart';
 import '../features/archive/presentation/archive_transfer_dialogs.dart';
+import '../features/expert/expert_city_union.dart';
 import '../features/expert/expert_formatters.dart';
+import '../features/expert/expert_transactions.dart';
+import '../features/expert/recovered_process_evidence.dart';
+import '../features/expert/recovered_raw_evidence.dart';
 import '../features/home/presentation/result_labels.dart';
 import '../features/qr/presentation/jt_t1179_qr_display.dart';
 import '../features/qr/presentation/qr_validity_view.dart';
@@ -66,11 +71,14 @@ import '../features/scan/application/scan_controller.dart';
 import '../features/settings/presentation/diagnostic_export_dialog.dart';
 import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
+import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
 import '../features/trips/journey_transport_icon.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/journey_presentation.dart';
 import '../features/trips/local_card_trip_presenter.dart';
+import '../features/trips/suica_trip_presenter.dart'
+    show suicaHistorySourceLabel;
 import '../features/trips/trip_filters.dart';
 import '../features/trips/trip_entry_presenter.dart';
 import '../features/trips/trip_card_presentation.dart';
@@ -648,15 +656,31 @@ class _GalleryViewState extends State<_GalleryView>
   final _walletDepartures = <String, _WalletDeparture>{};
   GallerySpendingSelection _spendingSelection =
       const GallerySpendingSelection.all();
+  bool _followCurrentSpendingPeriod = false;
   final _archiveSpending = GalleryArchiveSpendingCache();
   Future<GalleryKnowledgeIndex>? _liveKnowledgeBrowse;
   KnowledgeBase? _browsedKnowledge;
+  (String, String, String)? _replacementCityKey;
+  Future<GalleryKnowledgeCityView?>? _replacementCity;
 
   /// 城市详情页滚动：线路卡按需构建，从搜索定位到指定线路时靠它逐屏
   /// 滚动到目标卡片（滚动位置仍由 PageStorageKey 保存恢复）。
   final ScrollController _knowledgeScroll = ScrollController();
   int _knowledgeRevealToken = -1;
   GlobalKey? _knowledgeRevealKey;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_followCurrentSpendingPeriod) return;
+    final today = _GalleryLiveScope.of(context)?._today;
+    if (today != null && !_spendingSelection.contains(today)) {
+      _spendingSelection = GallerySpendingSelection.forPeriod(
+        _spendingSelection.period,
+        today,
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -676,45 +700,40 @@ class _GalleryViewState extends State<_GalleryView>
 
   Future<void> _pickFaceImage() async {
     if (_pickingFaceImage) return;
-    final card = _selectedCard;
+    final card = _activeFaceTarget;
+    if (card == null) return;
     final generation = c.generation;
-    final replacement = c.faceCrop;
-    final replacingInEditor = replacement?.editing == true;
-    var leftEditor = false;
-    void observeEditor() {
-      // The editor and chooser share a route. Exiting and reentering the
-      // editor must not let a previous picker result replace this draft.
-      if (!identical(c.faceCrop, replacement) || replacement?.editing != true) {
-        leftEditor = true;
-      }
-    }
+    // The editor, preset list and picker share a route. Keep the user's
+    // latest choice even if copying or decoding a previous image finishes late.
+    final edit = c.faceEditRevision;
 
     bool active() =>
         mounted &&
-        !leftEditor &&
+        c.faceEditRevision == edit &&
         c.generation == generation &&
-        c.navigationStack.last.id == _entry.id;
-    if (replacingInEditor) c.addListener(observeEditor);
+        _activeFaceTarget?.id == card.id;
     setState(() {
       _pickingFaceImage = true;
       _faceImageError = null;
     });
+    String? path;
+    const maxMiB = 20;
     try {
-      const maxBytes = 20 * 1024 * 1024;
-      final path = await pickQrImageFromGallery(maxBytes: maxBytes);
+      const maxBytes = maxMiB * 1024 * 1024;
+      path = await pickQrImageFromGallery(maxBytes: maxBytes);
       if (path == null || !active()) return;
       final file = File(path);
       if (await file.length() > maxBytes) {
         if (active()) {
-          setState(() => _faceImageError = '图片过大，请选择不超过 20 MiB 的图片');
+          setState(() => _faceImageError = '图片过大，请选择不超过 $maxMiB MiB 的图片');
         }
         return;
       }
+      if (!active()) return;
       final frame = await _decodeFaceImage(file);
       try {
         final data = await frame.image.toByteData(format: ImageByteFormat.png);
         if (data != null && active()) {
-          // The native picker clears its previous cache on each selection.
           // The bytes stay in a crop session until the sheet's 完成 commits
           // them (spec 2.4 §8.2).
           c.beginFaceCrop(
@@ -726,24 +745,17 @@ class _GalleryViewState extends State<_GalleryView>
       } finally {
         frame.image.dispose();
       }
-    } on MissingPluginException {
-      if (active()) {
-        setState(() => _faceImageError = '当前平台不支持系统相册，请在 Android 上选择图片');
-      }
-    } on TimeoutException {
-      if (active()) setState(() => _faceImageError = '相册选择超时，请重试');
-    } on PlatformException catch (error) {
+    } catch (error) {
       if (active()) {
         setState(
-          () => _faceImageError = error.code == 'IMAGE_TOO_LARGE'
-              ? '图片过大，请选择不超过 20 MiB 的图片'
-              : '无法读取所选图片，请选择其他图片重试',
+          () => _faceImageError = imagePickerFailureMessage(
+            error,
+            maxMiB: maxMiB,
+          ),
         );
       }
-    } catch (_) {
-      if (active()) setState(() => _faceImageError = '无法读取所选图片，请选择其他图片重试');
     } finally {
-      if (replacingInEditor) c.removeListener(observeEditor);
+      await releasePickedImage(path);
       if (mounted) setState(() => _pickingFaceImage = false);
     }
   }
@@ -781,14 +793,35 @@ class _GalleryViewState extends State<_GalleryView>
 
   bool _importingRecords = false;
 
+  bool _ownsPageAction((int, int) revision) =>
+      mounted &&
+      c.navigationStack.last.id == _entry.id &&
+      widget.navigationRevision() == revision;
+
+  Future<void> _copyText(String value, String label) async {
+    final revision = widget.navigationRevision();
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+    } catch (_) {
+      if (_ownsPageAction(revision)) {
+        _toast('$label复制失败，请重试。', type: GalleryFeedbackType.error);
+      }
+      return;
+    }
+    if (_ownsPageAction(revision)) {
+      _toast('$label已复制到剪贴板', title: '操作成功');
+    }
+  }
+
   /// 样例模式只预览文件名和卡片数量。
   Future<void> _importCardRecords() async {
     if (_importingRecords) return;
+    final revision = widget.navigationRevision();
     setState(() => _importingRecords = true);
     try {
       final document = await const MethodChannelArchiveDocumentStore()
           .openJson();
-      if (document == null || !mounted) return;
+      if (document == null || !_ownsPageAction(revision)) return;
       String summary;
       try {
         final decoded = jsonDecode(document.content);
@@ -802,12 +835,14 @@ class _GalleryViewState extends State<_GalleryView>
         c.exportText = '${document.name}\n$summary';
       }, '预览导入文件');
       c.showOverlay(GalleryOverlay.importPreview);
-    } on MissingPluginException {
-      _toast('当前平台不支持文件选择，请在 Android 上导入', type: GalleryFeedbackType.error);
-    } on PlatformException catch (error) {
-      _toast(error.message ?? '无法读取所选文件，请重试', type: GalleryFeedbackType.error);
-    } catch (_) {
-      _toast('无法读取所选文件，请重试', type: GalleryFeedbackType.error);
+    } catch (error) {
+      if (!_ownsPageAction(revision)) return;
+      final message = switch (error) {
+        MissingPluginException() => '当前平台不支持文件选择，请在 Android 上导入',
+        PlatformException() => error.message ?? '无法读取所选文件，请重试',
+        _ => '无法读取所选文件，请重试',
+      };
+      _toast(message, type: GalleryFeedbackType.error);
     } finally {
       if (mounted) setState(() => _importingRecords = false);
     }
@@ -815,8 +850,7 @@ class _GalleryViewState extends State<_GalleryView>
 
   Future<void> _openContact(String value, {bool email = false}) async {
     if (_openingLink != null) return;
-    final page = c.page;
-    final generation = c.generation;
+    final revision = widget.navigationRevision();
     setState(() {
       _openingLink = value;
       _linkError = null;
@@ -827,7 +861,7 @@ class _GalleryViewState extends State<_GalleryView>
         if (!opened) throw StateError('email unavailable');
       } else if (value == AppSupport.qqJoin) {
         // 优先唤起 QQ 加群卡片，失败再打开邀请页。
-        if (!await _openQqGroup()) {
+        if (!await _openQqGroup(revision)) {
           throw const FeedbackBrowserException('无法打开 QQ 或加群页，请安装 QQ 后重试。');
         }
       } else {
@@ -836,7 +870,7 @@ class _GalleryViewState extends State<_GalleryView>
         await open(Uri.parse(value));
       }
     } on FeedbackBrowserException catch (error) {
-      if (mounted && c.page == page && c.generation == generation) {
+      if (_ownsPageAction(revision)) {
         if (error.copiedToClipboard) {
           // 无可用浏览器时以气泡提示链接已复制。
           _toast(error.message, type: GalleryFeedbackType.info);
@@ -845,7 +879,7 @@ class _GalleryViewState extends State<_GalleryView>
         }
       }
     } catch (_) {
-      if (mounted && c.page == page && c.generation == generation) {
+      if (_ownsPageAction(revision)) {
         setState(
           () => _linkError = email
               ? '无法打开邮件应用，请安装或启用邮件应用。'
@@ -857,7 +891,7 @@ class _GalleryViewState extends State<_GalleryView>
     }
   }
 
-  Future<bool> _openQqGroup() async {
+  Future<bool> _openQqGroup((int, int) revision) async {
     final qqUrl = Uri(
       scheme: 'mqqapi',
       host: 'card',
@@ -871,6 +905,7 @@ class _GalleryViewState extends State<_GalleryView>
       },
     );
     for (final url in [qqUrl, Uri.parse(AppSupport.qqJoin)]) {
+      if (!_ownsPageAction(revision)) return false;
       try {
         if (await launchUrl(url, mode: LaunchMode.externalApplication)) {
           return true;
@@ -1127,9 +1162,11 @@ class _GalleryViewState extends State<_GalleryView>
         load: widget.loadKnowledge,
         onBack: c.back,
         onResult: c.openKnowledgeResult,
-        revision: live?.app.knowledgeBase,
+        packages: live == null
+            ? null
+            : live.app.knowledgeBase?.packagePaths ?? const {},
       ),
-      GalleryPage.knowledgeCity => _knowledgeCityPage(),
+      GalleryPage.knowledgeCity => _knowledgeCityPage(live?.app),
       GalleryPage.qr => _qr(),
       GalleryPage.feedback => _feedback(),
       GalleryPage.acknowledgements => _acknowledgements(),

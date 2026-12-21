@@ -9,6 +9,8 @@ import 'package:transit_card_analyzer/features/archive/presentation/archive_trip
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 
+import 'support/archive_field_round_trip.dart';
+
 void main() {
   test('部分重读沿用同一应用最近一次已读取的有效期', () {
     String capture(String aid, [String? expiry, int? observedAt]) =>
@@ -91,6 +93,91 @@ void main() {
     );
   });
 
+  test('换手机时区重读同一笔 TU 扣款只计一次，保留两份来源', () async {
+    String capture(
+      int offset, {
+      int drift = 0,
+      int balance = 8900,
+      bool duplicate = false,
+      bool mirror = true,
+      String? aid,
+      String? raw,
+    }) {
+      final doc = jsonDecode(
+        _harbinRecord(mirror: mirror, balance: balance, duplicate: duplicate),
+      ) as Map;
+      final context = doc['context'] as Map;
+      context.remove('timeZoneOffsetMinutes');
+      if (aid != null) context['applicationId'] = aid;
+      for (final row in doc['trips'] as List) {
+        row['time'] =
+            DateTime.utc(
+              2026,
+              10,
+              24,
+              23,
+              4,
+              4,
+            ).subtract(Duration(minutes: offset)).millisecondsSinceEpoch +
+            drift;
+        row['capturedTimes'] = {
+          'time': {
+            'civil': '2026-10-24T23:04:04.000',
+            'basis': 'parser-local-unverified',
+            'conversionOffsetMinutes': offset,
+          },
+        };
+        if (raw != null) row['rawHex'] = raw;
+      }
+      return jsonEncode(doc);
+    }
+
+    final first = capture(480);
+    final next = capture(540);
+    for (final pair in [
+      [first, next],
+      [next, first],
+      [capture(480, mirror: false), next],
+    ]) {
+      final history = _history(pair);
+      final spending = projectGalleryArchiveSpending(history);
+      expect(spending.total, 400);
+      expect(spending.entries, hasLength(1));
+      expect(
+        history.batches.map((b) => b.decoded.rawJson),
+        unorderedEquals(pair),
+      );
+      final restored = await reimportArchiveFields(
+        pair.last,
+        previousSnapshots: [pair.first],
+      );
+      expect(restored.importedRecords, hasLength(2));
+      expect(projectGalleryArchiveSpending(restored).total, 400);
+    }
+    const wrongClock = '000E001FA4000001900920001101261820261024230405';
+    final inconsistent = _history([
+      capture(480, raw: wrongClock),
+      capture(540, raw: wrongClock),
+    ]);
+    expect(projectGalleryArchiveSpending(inconsistent).total, 800);
+    for (final (last, total) in [
+      (capture(540, drift: 1), 800),
+      (capture(540, balance: 8800), 800),
+      (capture(540, duplicate: true), 1200),
+      (capture(540, aid: 'another'), 800),
+      (
+        capture(540, raw: '000D001FA4000001900920001101261820261024230404'),
+        800,
+      ),
+      (capture(1441), 800),
+    ]) {
+      expect(
+        projectGalleryArchiveSpending(_history([first, last])).total,
+        total,
+      );
+    }
+  });
+
   test('哈尔滨补足站名后同一扣款只统计一次，冲突和同批重复仍保留', () {
     final enriched = _harbinRecord(mirror: true);
     for (final captures in [
@@ -109,6 +196,35 @@ void main() {
         _history([other, enriched]),
       );
       expect(spending.total, total);
+    }
+  });
+
+  test('补全站名的同笔扣款经字段导出再导入仍只计一次，冲突和同批重复独立保留', () async {
+    final enriched = _harbinRecord(mirror: true);
+    for (final (first, last, total) in [
+      (_harbinRecord(), enriched, 400),
+      (enriched, _harbinRecord(), 400),
+      (_harbinRecord(balance: 8800), enriched, 800),
+      (_harbinRecord(station: '其他站'), enriched, 800),
+      (_harbinRecord(duplicate: true), enriched, 1200),
+    ]) {
+      final restored = await reimportArchiveFields(
+        last,
+        previousSnapshots: [first],
+      );
+      final spending = projectGalleryArchiveSpending(restored);
+      expect(spending.total, total);
+      expect(spending.entries, hasLength(total ~/ 400));
+      if (total == 400) {
+        expect(restored.importedRecords.map((row) => row['amount_raw']), [
+          '400',
+          '400',
+        ]);
+        final charged = restored.importedRecords.singleWhere(
+          (row) => row['amount'] != null,
+        );
+        expect(charged['station'], '上海火车站');
+      }
     }
   });
 

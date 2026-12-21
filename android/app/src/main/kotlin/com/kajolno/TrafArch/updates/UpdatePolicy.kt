@@ -104,6 +104,10 @@ internal fun copyChecked(input: InputStream, target: ApkTarget, out: OutputStrea
 internal val terminalResults = setOf("success", "aborted", "storage", "blocked", "invalid",
     "incompatible", "conflict", "failed", "verification")
 
+internal fun canAbandonInstall(stage: String, state: String): Boolean =
+    (stage == "pending" && (state == "confirm" || state == "lost")) ||
+        (stage == "launched" && state == "waiting")
+
 // null means a successful query found no matching session. Query failures propagate.
 internal fun recoverInstall(
     stage: String, current: Long, target: Int, sealed: Boolean?, hasConfirmation: Boolean,

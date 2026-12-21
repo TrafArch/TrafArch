@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../protocols/transit/card_parser.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../reference_data/domain/tunion_terminal_decoder.dart';
 import '../../transit_analysis/balance_interpretation.dart';
@@ -93,6 +94,77 @@ repeatedArchiveTransactions(
   }
 }
 
+final _clockSeparators = RegExp('[T:-]');
+
+/// Only compare across device offsets when all captured clock components
+/// agree with the card bytes and the offset explains the epoch exactly.
+/// This never changes event scope for pairing or the original evidence.
+({String? scope, Map<String, dynamic> fields}) _operationFacts(
+  ArchiveHistoryRecord record,
+  JourneyEvent<dynamic> event,
+  String raw, {
+  String? side,
+}) {
+  final fields = record.fields;
+  final original = (scope: event.scopeKey, fields: fields);
+  final context = record.context;
+  final wall = event.endpoint.time;
+  if (wall == null ||
+      !wall.isUtc ||
+      context.timeZoneOffsetMinutes != null ||
+      context.clockBasis != 'device-local-card-time-unverified' ||
+      !CardParserIds.isTUnionFamily(archiveJourneySystemId(context))) {
+    return original;
+  }
+  final times = fields['capturedTimes'];
+  if (times is! Map<String, dynamic>) return original;
+  final key = side == null ? 'time' : '${side}Time';
+  final clock = times[key];
+  if (clock is! Map<String, dynamic>) return original;
+  final offset = clock['conversionOffsetMinutes'];
+  final civil = wall.toIso8601String().replaceFirst('Z', '');
+  // For 1A, the caller has independently decoded and checked this side,
+  // including the BCD bytes, against the original application record.
+  final bcd = switch (record.kind) {
+    ArchiveRecordKind.transaction when raw.length == 46 => raw.substring(32),
+    ArchiveRecordKind.process when raw.length == 96 => raw.substring(
+      0x19 * 2,
+      0x20 * 2,
+    ),
+    ArchiveRecordKind.rail
+        when side != null &&
+            raw.length >= (raw.startsWith('27') ? 128 : 85) * 2 =>
+      fields['${key}Bcd'],
+    ArchiveRecordKind.bus when side != null && raw.length >= 88 * 2 =>
+      fields['${key}Bcd'],
+    _ => null,
+  };
+  if (offset is! int ||
+      offset.abs() > 14 * 60 ||
+      clock['basis'] != 'parser-local-unverified' ||
+      clock['civil'] != civil ||
+      !civil.endsWith('.000') ||
+      bcd != civil.substring(0, 19).replaceAll(_clockSeparators, '') ||
+      fields[key] !=
+          wall.millisecondsSinceEpoch -
+              offset * Duration.millisecondsPerMinute) {
+    return original;
+  }
+  return (
+    scope: record.kind == ArchiveRecordKind.transaction
+        ? 'tu-wallet-wall-clock'
+        : 'tu-${record.kind.name}-wall-clock',
+    fields: {
+      ...fields,
+      key: civil,
+      'capturedTimes': {
+        ...times,
+        key: {...clock}..remove('conversionOffsetMinutes'),
+      },
+    },
+  );
+}
+
 /// Unlike an operation key, this can witness an unclassified interrupted read.
 /// City, mode and role remain strict in the normal journey merge below.
 ArchiveTransactionObservation? archiveTransactionObservation(
@@ -114,8 +186,9 @@ ArchiveTransactionObservation? archiveTransactionObservation(
   };
   if (balances.length != 1) return null;
   final balance = balances.single;
+  final facts = _operationFacts(record, event, raw);
   final occurrence = {
-    'scope': event.scopeKey,
+    'scope': facts.scope,
     'cardCityCode': record.cardCityCode,
     'context': _identityContext(record),
     'rawHex': raw,
@@ -131,7 +204,7 @@ ArchiveTransactionObservation? archiveTransactionObservation(
       _canonical({
         ...occurrence,
         'identity': {
-          for (final field in record.fields.entries)
+          for (final field in facts.fields.entries)
             if (!_transactionAnnotations.contains(field.key) &&
                 field.key != 'cityCode')
               field.key: field.key == 'rawHex' ? raw : field.value,
@@ -143,18 +216,46 @@ ArchiveTransactionObservation? archiveTransactionObservation(
   );
 }
 
+/// Restrict extra 1A comparisons to complete records actually observed with
+/// different offsets. Normal status changes still use the side-specific key.
+Set<String> archiveApplicationClockVariants(
+  List<ArchiveHistoryRecord> records,
+) {
+  final first = <String, int>{};
+  final variants = <String>{};
+  for (final record in records) {
+    if ((record.kind != ArchiveRecordKind.rail &&
+            record.kind != ArchiveRecordKind.bus) ||
+        record.context.timeZoneOffsetMinutes != null) {
+      continue;
+    }
+    final raw = record.fields['rawHex'];
+    final times = record.fields['capturedTimes'];
+    if (raw is! String || times is! Map) continue;
+    for (final clock in times.values) {
+      final offset = clock is Map ? clock['conversionOffsetMinutes'] : null;
+      if (offset is int && (first[raw] ??= offset) != offset) {
+        variants.add(raw);
+      }
+    }
+  }
+  return variants;
+}
+
 /// An operation witness, never a journey pairing rule. Raw bytes and captured
 /// facts establish repeated observations; names, fares and array slots do not.
 String? archiveJourneyOperationKey(
   ArchiveHistoryRecord record, {
   required String? side,
   required JourneyEvent<dynamic> event,
+  Set<String>? deviceClockAliases,
 }) {
   final raw = _hex(record.fields['rawHex']);
   if (raw == null || event.scopeKey == null || event.endpoint.time == null) {
     return null;
   }
-  final fields = record.fields;
+  final facts = _operationFacts(record, event, raw);
+  final fields = facts.fields;
   final Object identity;
   switch (record.kind) {
     case ArchiveRecordKind.transaction:
@@ -227,18 +328,34 @@ String? archiveJourneyOperationKey(
             field.key: field.value,
       };
   }
-  return jsonEncode(
-    _canonical({
-      'kind': record.kind.name,
-      'scope': event.scopeKey,
-      'cardCityCode': record.cardCityCode,
-      'context': _identityContext(record),
-      'city': event.cityCode,
-      'mode': event.mode.name,
-      'role': event.role.name,
-      'identity': identity,
-    }),
-  );
+  final operation = {
+    'kind': record.kind.name,
+    'scope': facts.scope,
+    'cardCityCode': record.cardCityCode,
+    'context': _identityContext(record),
+    'city': event.cityCode,
+    'mode': event.mode.name,
+    'role': event.role.name,
+    'identity': identity,
+  };
+  if (deviceClockAliases != null && side != null) {
+    final alias = _operationFacts(record, event, raw, side: side);
+    if (alias.scope != facts.scope) {
+      deviceClockAliases.add(
+        jsonEncode(
+          _canonical({
+            ...operation,
+            'scope': alias.scope,
+            'rawHex': raw,
+            'clock': alias.fields['capturedTimes']['${side}Time'],
+            if (record.kind == ArchiveRecordKind.bus)
+              'amountFen': record.fields['amountFen'],
+          }),
+        ),
+      );
+    }
+  }
+  return jsonEncode(_canonical(operation));
 }
 
 Map<String, dynamic> _identityContext(ArchiveHistoryRecord record) {

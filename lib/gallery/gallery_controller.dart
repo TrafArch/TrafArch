@@ -176,7 +176,7 @@ class GalleryController extends ChangeNotifier {
   late List<GalleryRecord> trips;
   late List<GalleryRecord> footprints;
   GalleryPage page = GalleryPage.home;
-  final List<GalleryPage> _history = [];
+  final _history = <({GalleryPage page, int detailTab})>[];
   List<GalleryRouteEntry> _routes = [];
   int _routeSerial = 0;
   Rect? _overlayAnchor;
@@ -224,7 +224,16 @@ class GalleryController extends ChangeNotifier {
       Map.identity();
   String exportText = '';
   String exportTitle = '导出预览';
-  GalleryFaceCropSession? faceCrop;
+  int _faceEditRevision = 0;
+  int get faceEditRevision => _faceEditRevision;
+  GalleryFaceCropSession? _faceCrop;
+  GalleryFaceCropSession? get faceCrop => _faceCrop;
+  set faceCrop(GalleryFaceCropSession? value) {
+    // Selecting a preset supersedes an open picker even without a draft.
+    _faceEditRevision++;
+    _faceCrop = value;
+  }
+
   String? sceneId;
   int generation = 0;
   Timer? _readTimer;
@@ -232,12 +241,16 @@ class GalleryController extends ChangeNotifier {
   final Map<String, GalleryCardRemoval> _removedCards = {};
   GalleryLiveAdapter? live;
   String currentCardId = 'shanghai';
+  // A retained scan can outlive the saved card it used to represent.
+  GalleryCard? retainedSummary;
   Map<String, List<GalleryRecord>> liveLedgers = const {};
 
-  GalleryCard get current => cards.firstWhere(
-    (card) => card.id == currentCardId,
-    orElse: () => cards.first,
-  );
+  GalleryCard get current =>
+      retainedSummary ??
+      cards.firstWhere(
+        (card) => card.id == currentCardId,
+        orElse: () => cards.first,
+      );
   GalleryCard get selectedCard =>
       cards.firstWhere((c) => c.id == selectedCardId, orElse: () => current);
 
@@ -267,7 +280,9 @@ class GalleryController extends ChangeNotifier {
   bool get isMainPage => page.index < 5;
   GalleryPage get mainPage => isMainPage
       ? page
-      : _history.firstWhere((p) => p.index < 5, orElse: () => GalleryPage.home);
+      : _history
+            .map((entry) => entry.page)
+            .firstWhere((p) => p.index < 5, orElse: () => GalleryPage.home);
   List<GalleryRouteEntry> get navigationStack => List.unmodifiable(_routes);
   void _syncNavigation() {
     final desired =
@@ -286,7 +301,8 @@ class GalleryController extends ChangeNotifier {
             overlay: null,
           ),
           for (final p in [
-            ..._history.where((p) => p.index >= 5),
+            for (final entry in _history)
+              if (entry.page.index >= 5) entry.page,
             if (!isMainPage) page,
           ])
             (
@@ -364,7 +380,7 @@ class GalleryController extends ChangeNotifier {
     if (_disposed) return;
     // The crop session belongs to the face overlay alone; leaving the overlay
     // by any path cancels the uncommitted edit.
-    if (overlay != GalleryOverlay.face) faceCrop = null;
+    if (overlay != GalleryOverlay.face && faceCrop != null) faceCrop = null;
     _syncNavigation();
     super.notifyListeners();
   }
@@ -384,6 +400,7 @@ class GalleryController extends ChangeNotifier {
     if (session == null) return;
     if (detail != null) session.detail = detail;
     if (list != null) session.list = list;
+    _faceEditRevision++;
     notifyListeners();
   }
 
@@ -391,6 +408,7 @@ class GalleryController extends ChangeNotifier {
     final session = faceCrop;
     if (session == null || !session.editing) return;
     session.editing = false;
+    _faceEditRevision++;
     notifyListeners();
   }
 
@@ -398,6 +416,7 @@ class GalleryController extends ChangeNotifier {
     final session = faceCrop;
     if (session == null || session.editing) return;
     session.editing = true;
+    _faceEditRevision++;
     notifyListeners();
   }
 
@@ -408,6 +427,7 @@ class GalleryController extends ChangeNotifier {
   void _reset() {
     cancelRead();
     qr.reset();
+    retainedSummary = null;
     cards = data.cards.map(GalleryCard.fromJson).toList();
     trips = data.trips.map((r) => Map<String, dynamic>.from(r)).toList();
     footprints = data.footprints
@@ -471,7 +491,7 @@ class GalleryController extends ChangeNotifier {
     if (target.index < 5) {
       _history.clear();
     } else {
-      _history.add(page);
+      _history.add((page: page, detailTab: detailTab));
     }
     overlay = null;
     page = target;
@@ -491,14 +511,18 @@ class GalleryController extends ChangeNotifier {
       return;
     } else if (_history.isNotEmpty) {
       if (page == GalleryPage.qr) qr.cancel(notify: false);
-      page = _history.removeLast();
-      if (page == GalleryPage.knowledgeCity) {
-        _knowledge = _routes
-            .lastWhere(
-              (route) =>
-                  route.kind == GalleryRouteKind.page && route.page == page,
-            )
-            .knowledge;
+      final previous = _history.removeLast();
+      page = previous.page;
+      if (page == GalleryPage.detail || page == GalleryPage.knowledgeCity) {
+        final entry = _routes.lastWhere(
+          (route) => route.kind == GalleryRouteKind.page && route.page == page,
+        );
+        if (page == GalleryPage.detail) {
+          selectedCardId = entry.cardId;
+          detailTab = previous.detailTab;
+        } else {
+          _knowledge = entry.knowledge;
+        }
       }
     }
     notifyListeners();
@@ -530,6 +554,19 @@ class GalleryController extends ChangeNotifier {
   void openCardId(String id) {
     selectedCardId = id;
     detailTab = 0;
+    if (page == GalleryPage.detail) {
+      // Only explicit navigation may replace this route. Changes to the
+      // underlying selection must never retarget an open popup or its page.
+      final index = _routes.lastIndexWhere(
+        (e) => e.kind == GalleryRouteKind.page && e.page == GalleryPage.detail,
+      );
+      if (index >= 0 && _routes[index].cardId != id) {
+        _routes.removeRange(index, _routes.length);
+      }
+      overlay = null;
+      notifyListeners();
+      return;
+    }
     navigate(GalleryPage.detail);
   }
 
@@ -661,6 +698,20 @@ class GalleryController extends ChangeNotifier {
           if (card.saved) (saved..moveNext()).current else card,
       ];
     }, '调整卡包顺序');
+  }
+
+  /// Reordering the remaining cards can remove an in-flight undo's slot.
+  /// Leave the natural archive order alone when no manual order is active.
+  void restoreWalletPosition(String id, int index) {
+    if (_disposed ||
+        index < 0 ||
+        _walletOrder.isEmpty ||
+        _walletOrder.contains(id)) {
+      return;
+    }
+    _walletOrder = [..._walletOrder]
+      ..insert(index.clamp(0, _walletOrder.length), id);
+    notifyListeners();
   }
 
   GalleryCardRemoval? deleteCard([GalleryCard? target]) {
@@ -846,13 +897,14 @@ class GalleryController extends ChangeNotifier {
       _ => GalleryPage.home,
     };
     if (!isMainPage) {
-      _history.add(
-        page == GalleryPage.detail
+      _history.add((
+        page: page == GalleryPage.detail
             ? GalleryPage.cards
             : page == GalleryPage.knowledge
             ? GalleryPage.settings
             : GalleryPage.home,
-      );
+        detailTab: 0,
+      ));
     }
     hasRead = q['read'] == 1 || q['saved'] == 1;
     current.saved = q['saved'] == 1;

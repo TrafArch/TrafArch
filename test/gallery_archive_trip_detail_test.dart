@@ -1,0 +1,384 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
+import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+import 'support/gallery_async.dart';
+import 'support/test_database.dart';
+
+TransitTrip _rail(
+  String status,
+  int sequence,
+  int minute, {
+  required int amount,
+  required String? station,
+  DateTime? time,
+  String cityCode = '3100',
+  String cityName = '上海市',
+  String line = '2号线',
+}) => TransitTrip(
+  time: time ?? DateTime(2026, 10, 27, 8, minute),
+  amountFen: amount,
+  overdraftLimitFen: 0,
+  isConsume: true,
+  typeName: '消费',
+  sequence: sequence,
+  terminalId: sequence.toString().padLeft(12, '0'),
+  cityCode: cityCode,
+  cityName: cityName,
+  lineLabel: line,
+  stationLabel: station,
+  appTypeName: '城市轨道交通',
+  balanceAfterFen: 8900,
+  balanceAfterIsRecorded: false,
+  rideStatusName: status,
+  isEntry: status == '进站',
+);
+
+Finder _field(String name) => find.byKey(ValueKey('trip-detail-field-$name'));
+
+Future<AppDependencies> _openArchive(
+  WidgetTester tester,
+  List<TransitTrip> trips, {
+  List<TransitRecord> rails = const [],
+  DateTime Function() now = DateTime.now,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(412, 892);
+  addTearDown(tester.view.reset);
+  final app = AppDependencies(
+    database: testDatabase(),
+    bundle: MissingTestAssets(),
+    settingsStore: MemorySettingsStore(),
+    logger: AppLogger(store: MemoryLogStore()),
+  );
+  addTearDown(app.dispose);
+  await tester.runAsync(() async {
+    await app.init();
+    await app.cardRepository.saveIdentity(
+      fingerprint: 'test-rail',
+      identity: const CardArchiveIdentity(
+        cardType: CardTypes.chinaTunion,
+        officialName: '轨道测试卡',
+      ),
+      sessionDataJson: CardSessionSnapshot(
+        parseVersion: 20,
+        context: const ArchiveContext(
+          systemId: 'TU',
+          applicationId: 'A000000632010105',
+          clockBasis: 'device-local-card-time-unverified',
+          timeZoneOffsetMinutes: 480,
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        cardCityCode: '3100',
+        trips: trips,
+        rails: rails,
+      ).encode(),
+      readAt: DateTime(2026, 10, 28),
+    );
+  });
+  await tester.pumpWidget(GalleryApp(liveApp: app, now: now));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('nav-cards')));
+  await pumpUntilGalleryReady(
+    tester,
+    () => find.text('轨道测试卡').evaluate().isNotEmpty,
+    '等待卡包索引',
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('轨道测试卡'));
+  await pumpUntilGalleryReady(
+    tester,
+    () => find.text('最近交易').evaluate().isNotEmpty,
+    '等待已保存的行程',
+  );
+  await tester.pumpAndSettle();
+  return app;
+}
+
+void main() {
+  testWidgets('只有出站记录且缺少站名时，余额不占站名位置，详情仍可核对余额', (tester) async {
+    await _openArchive(tester, [
+      _rail('出站', 11, 30, amount: 300, station: null),
+    ]);
+    final ticket = find.byKey(const ValueKey('trip-one-way'));
+    expect(ticket, findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    expect(
+      find.descendant(of: ticket, matching: find.textContaining('余额')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: ticket, matching: find.text('未记录')),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp('交易后余额.*89.00')), findsNothing);
+    await tester.tap(ticket);
+    await tester.pumpAndSettle();
+    expect(_field('交易金额'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: _field('交易后余额'),
+        matching: find.textContaining('89.00'),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('跨城行程保留两端受理城市，不把整段行程标为首站城市', (tester) async {
+    await _openArchive(tester, [
+      _rail(
+        '出站',
+        13,
+        40,
+        amount: 300,
+        station: '乙站',
+        cityCode: '3310',
+        cityName: '杭州市',
+        line: '3号线',
+      ),
+      _rail(
+        '进站',
+        12,
+        1,
+        amount: 0,
+        station: '丙站',
+        cityCode: '3370',
+        cityName: '绍兴市',
+        line: '1号线',
+      ),
+    ]);
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    final icon = tester.widget<JourneyTransportIcon>(
+      find.byType(JourneyTransportIcon),
+    );
+    expect(icon.isCrossCity, isTrue);
+    expect(icon.cityLabel, isEmpty);
+    expect(find.text('绍兴'), findsNothing);
+    expect(find.text('杭州'), findsNothing);
+    for (final (side, line) in [('entry', '1号线'), ('exit', '3号线')]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('trip-$side-line-badge')),
+          matching: find.text(line),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(find.text('丙站'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: _field('受理城市'), matching: find.text('绍兴 → 杭州')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final another in [false, true]) {
+    testWidgets('已配对的补票和出站分别计费但只计一次乘车 另有一趟=$another', (tester) async {
+      final app = await _openArchive(tester, [
+        if (another) ...[
+          _rail('出站', 14, 55, amount: 200, station: '终点站'),
+          _rail('进站', 13, 45, amount: 0, station: '中途站'),
+        ],
+        _rail('出站', 12, 30, amount: 200, station: '终点站'),
+        _rail('补票', 11, 10, amount: 300, station: '中途站'),
+      ]);
+      await tester.tap(find.text('消费统计'));
+      await tester.pumpAndSettle();
+      final overview = find.byKey(const ValueKey('spending-overview'));
+      final trips = another ? 2 : 1;
+      final amount = another ? '¥7.00' : '¥5.00';
+      expect(
+        find.descendant(of: overview, matching: find.text(amount)),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(of: overview, matching: find.text('$trips 次')),
+        findsOneWidget,
+      );
+      final history = await tester.runAsync(() async {
+        final repo = app.cardRepository;
+        final card = (await repo.getAllCards()).single;
+        return ArchiveHistory(repo).load(card.id);
+      });
+      final summary = projectGalleryArchiveSpending(history!);
+      expect(summary.rideCount, trips);
+      expect(summary.categories, {'轨道交通': another ? 700 : 500});
+      expect(summary.entries, hasLength(trips + 1));
+      final beforeLedger = GalleryArchiveSpendingCache().summary(
+        history,
+        const [],
+        const GallerySpendingSelection.all(),
+      );
+      expect(beforeLedger.rideCount, trips);
+      expect(beforeLedger.total, summary.total);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('补票和出站各有独立金额，补票地点保留身份', (tester) async {
+    await _openArchive(tester, [
+      _rail('出站', 12, 30, amount: 200, station: '终点站'),
+      _rail('补票', 11, 10, amount: 300, station: '中途站'),
+    ]);
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.text('补票'), findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    expect(find.textContaining('2.00'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp(r'中途站 补票 .*3\.00，终点站 出站 .*2\.00')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('中途站'));
+    await tester.pumpAndSettle();
+    expect(_field('交易金额'), findsNothing);
+    for (final (label, amount) in [('补票金额', '3.00'), ('出站金额', '2.00')]) {
+      expect(
+        find.descendant(
+          of: _field(label),
+          matching: find.textContaining(amount),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('单独补票不冒充进站，也不显示出站金额', (tester) async {
+    await _openArchive(tester, [
+      _rail('补票', 11, 10, amount: 300, station: '中途站'),
+    ]);
+    expect(find.text('中途站'), findsOneWidget);
+    expect(find.text('补票'), findsOneWidget);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    await tester.tap(find.text('中途站'));
+    await tester.pumpAndSettle();
+    expect(_field('补票金额'), findsOneWidget);
+    expect(_field('出站金额'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('仅有进站记录时票面和详情不展示最终金额或余额', (tester) async {
+    await _openArchive(tester, [_rail('进站', 10, 0, amount: 0, station: '起点站')]);
+    expect(find.byKey(const ValueKey('trip-one-way')), findsOneWidget);
+    expect(find.text('进站记录'), findsOneWidget);
+    expect(find.textContaining('0.00'), findsNothing);
+    await tester.tap(find.text('起点站'));
+    await tester.pumpAndSettle();
+    expect(_field('记录来源'), findsOneWidget);
+    expect(_field('交易金额'), findsNothing);
+    expect(_field('交易后余额'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('已到站但未读到出站金额时不拿进站金额填补票价', (tester) async {
+    await _openArchive(
+      tester,
+      const [],
+      rails: [
+        TransitRecord(
+          statusCode: 2,
+          entryTime: DateTime(2026, 10, 27, 8),
+          exitTime: DateTime(2026, 10, 27, 8, 30),
+          entryCityCode: '3100',
+          exitCityCode: '3100',
+          entryStationName: '人民广场',
+          exitStationName: '世纪大道',
+          entryAmountFen: 500,
+          entryLineCode: 1,
+          exitLineCode: 2,
+        ),
+      ],
+    );
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.textContaining('5.00'), findsNothing);
+    await tester.tap(find.text('人民广场'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: _field('交易金额'), matching: find.text('未知')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('跨午夜行程说明起止日期，仍按到达日排列', (tester) async {
+    await _openArchive(tester, [
+      _rail(
+        '出站',
+        11,
+        10,
+        amount: 300,
+        station: '夜班终点',
+        time: DateTime(2026, 10, 27, 0, 10),
+      ),
+      _rail(
+        '进站',
+        10,
+        50,
+        amount: 0,
+        station: '夜班起点',
+        time: DateTime(2026, 10, 26, 23, 50),
+      ),
+    ], now: () => DateTime(2026, 10, 27, 2));
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    expect(find.text('今天'), findsOneWidget);
+    expect(find.text('昨天'), findsNothing);
+    expect(find.text('跨日'), findsOneWidget);
+    expect(find.text('23:50'), findsOneWidget);
+    expect(find.text('00:10'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('2026-10-26 至 2026-10-27')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('夜班起点'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: _field('起止日期'),
+        matching: find.text('2026-10-26 至 2026-10-27'),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('进出站完整的轨道行程仍展示出站金额和余额', (tester) async {
+    await _openArchive(tester, [
+      _rail('出站', 11, 30, amount: 300, station: '终点站'),
+      _rail('进站', 10, 0, amount: 0, station: '起点站'),
+    ]);
+    expect(find.byKey(const ValueKey('trip-endpoints')), findsOneWidget);
+    final icon = tester.widget<JourneyTransportIcon>(
+      find.byType(JourneyTransportIcon),
+    );
+    expect(icon.isCrossCity, isFalse);
+    expect(icon.cityLabel, '上海');
+    expect(find.text('跨日'), findsNothing);
+    expect(find.textContaining('3.00'), findsOneWidget);
+    await tester.tap(find.text('起点站'));
+    await tester.pumpAndSettle();
+    expect(_field('交易金额'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: _field('交易后余额'),
+        matching: find.textContaining('89.00'),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

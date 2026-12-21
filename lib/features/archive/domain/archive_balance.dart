@@ -81,6 +81,37 @@ String withRetainedBalanceSource(String payload, ArchiveBalanceSource? source) {
   return jsonEncode(json);
 }
 
+/// A later balance observation can update just the link in the card
+/// summary. Both capture envelopes must already exist, and rebuilding the
+/// link must reproduce the exact summary, including all unknown fields.
+bool isDerivedBalanceSummary(SavedCard card, List<CardReadBatch> batches) {
+  final raw = card.sessionDataJson;
+  final at = card.lastReadAt;
+  if (raw == null || at == null || !raw.contains('"retainedBalanceSource"')) {
+    return false;
+  }
+  final latest = CardSessionSnapshot.decode(raw);
+  final attempt = latest?.extensions['captureAttemptId'];
+  if (attempt is! String || attempt.isEmpty) return false;
+  final source = ArchiveBalanceSource.fromJson(
+    latest?.extensions['retainedBalanceSource'],
+  );
+  if (source == null ||
+      source.observedAt > at ||
+      !snapshotBalanceMatches(card, source.snapshot) ||
+      !batches.any(
+        (b) => b.id == source.batchId && b.payloadJson == source.payloadJson,
+      )) {
+    return false;
+  }
+  return batches.any(
+    (b) =>
+        b.readAt == at &&
+        b.payloadJson != raw &&
+        withRetainedBalanceSource(b.payloadJson, source) == raw,
+  );
+}
+
 CardSessionSnapshot? retainedBalanceSnapshot(
   SavedCard card,
   CardSessionSnapshot? latest,
@@ -105,11 +136,41 @@ BalanceInterpretation? capturedBalanceInterpretation(
   SavedCard card,
   CardSessionSnapshot? snapshot,
 ) {
-  snapshot = retainedBalanceSnapshot(card, snapshot);
+  return _checkedInterpretation(
+    retainedBalanceSnapshot(card, snapshot),
+    card.balanceFen,
+    card.currencyCode,
+  );
+}
+
+/// The recovered expert view belongs to one read. Never substitute the
+/// account balance, a retained balance source or a later archive batch.
+BalanceInterpretation? recoveredTuBalanceInterpretation(
+  CardSessionSnapshot? snapshot,
+) {
+  final amount = snapshot?.recordProvenance['tuBalanceFen'];
+  if (snapshot == null ||
+      amount is! int ||
+      snapshot.context.observedFields['balanceFen'] != true ||
+      snapshot.context.minorUnitDigits != 2) {
+    return null;
+  }
+  return _checkedInterpretation(
+    snapshot,
+    amount,
+    snapshot.context.currencyCode,
+  );
+}
+
+BalanceInterpretation? _checkedInterpretation(
+  CardSessionSnapshot? snapshot,
+  int? amount,
+  String? currency,
+) {
   final raw = snapshot?.context.extensions['balanceInterpretation'];
   if (raw is! Map<String, dynamic>) return null;
   final interpretation = BalanceInterpretation.fromJson(raw);
-  if (interpretation.observedAmountMinor != card.balanceFen ||
+  if (interpretation.observedAmountMinor != amount ||
       interpretation.parserId != snapshot!.context.systemId ||
       interpretation.selectedAidHex.toUpperCase() !=
           (snapshot.context.applicationId ?? '').toUpperCase() ||
@@ -117,7 +178,7 @@ BalanceInterpretation? capturedBalanceInterpretation(
           interpretation.rawApplicationSerial !=
               snapshot.recordProvenance['rawApplicationSerial']) ||
       (interpretation.semantics != BalanceSemantics.unknown &&
-          interpretation.observedCurrency != card.currencyCode)) {
+          interpretation.observedCurrency != currency)) {
     return null;
   }
   return interpretation;

@@ -126,6 +126,24 @@ bool matchesTunionDisplay({
       extended.contains(basic);
 }
 
+/// POS 关联可补充站点，不能用另一天的钱包交易抵消独立的过程扣款。
+/// 日期按卡内钟面核对。没有明确日期冲突时，保留原有展示规则。
+bool canRepresentCycleDebit(
+  TUnionTripRecord cycle,
+  DateTime? walletTime,
+  DateTime? cycleTime,
+) =>
+    !cycle.isConsume ||
+    cycle.amountFen <= 0 ||
+    walletTime == null ||
+    cycleTime == null ||
+    sameTunionDate(walletTime, cycleTime);
+
+bool sameTunionDate(DateTime first, DateTime second) =>
+    first.year == second.year &&
+    first.month == second.month &&
+    first.day == second.day;
+
 /// 同一来源先分配全部秒级对应，再按 POS 补缺；同强度候选保持原顺序。
 /// 来源之间独立占用，终端复用不能抢占另一事件已知的精确时间对应。
 Map<int, int> matchTunionDisplayEvents<B, E>(

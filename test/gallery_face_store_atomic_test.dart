@@ -179,6 +179,72 @@ void main() {
     }
   });
 
+  for (final (kind, header) in [
+    ('无效 UTF-8', [255, 0, 42]),
+    ('截断 JSON', utf8.encode('{"width":')),
+    ('缺少裁切参数', utf8.encode('{"width":1,"height":1}')),
+  ]) {
+    test('旧版卡面$kind 可随卡删除，撤回时逐字节恢复两个文件', () async {
+      final prefs = GalleryPreferences(faceStore: FileGalleryFaceStore());
+      addTearDown(prefs.dispose);
+      final metadata = File('$base.json');
+      final image = File('$base.img');
+      const bytes = [1, 2, 255, 3];
+      await metadata.writeAsBytes(header);
+      await image.writeAsBytes(bytes);
+      final backup = (await prefs.snapshotForUndo('card'))!;
+      expect(await prefs.clearFaceImage('card'), isTrue);
+      expect(await metadata.exists(), isFalse);
+      expect(await image.exists(), isFalse);
+      expect(await prefs.restoreFaceBackup('card', backup), isTrue);
+      expect(await prefs.restoreFaceBackup('card', backup), isTrue);
+      expect(await metadata.readAsBytes(), header);
+      expect(await image.readAsBytes(), bytes);
+      expect(await File('$base.face').exists(), isFalse);
+
+      await image.delete();
+      await metadata.writeAsString('newer');
+      expect(await prefs.restoreFaceBackup('card', backup), isFalse);
+      expect(await image.exists(), isFalse);
+      expect(await metadata.readAsString(), 'newer');
+      expect(await prefs.persistFaceSnapshot('card', _snapshot(3)), isTrue);
+      expect(await prefs.restoreFaceBackup('card', backup), isFalse);
+      expect((await FileGalleryFaceStore().read('card'))!.image, [3]);
+    });
+  }
+
+  test('撤回补回旧卡面缺失一半的文件并保留未知字段', () async {
+    final store = FileGalleryFaceStore();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final crop = {'scale': 2, 'x': 0, 'y': 0, 'rotation': 0};
+    final header = jsonEncode({
+      'width': 1,
+      'height': 1,
+      'detail': crop,
+      'list': crop,
+      'extra': '原始值',
+    });
+    final image = File('$base.img');
+    final metadata = File('$base.json');
+    await image.writeAsBytes([3, 4]);
+    await metadata.writeAsString(header);
+    final backup = (await prefs.snapshotForUndo('card'))!;
+    await metadata.delete();
+    expect(await prefs.restoreFaceBackup('card', backup), isTrue);
+    expect(await metadata.readAsString(), header);
+    expect((await store.read('card'))!.detail.scale, 2);
+    expect(await image.readAsBytes(), [3, 4]);
+    await prefs.clearFaceImage('card');
+    final blocked = await Directory('$base.img.tmp').create();
+    expect(await prefs.restoreFaceBackup('card', backup), isFalse);
+    expect(await image.exists(), isFalse);
+    expect(await metadata.exists(), isFalse);
+    await blocked.delete();
+    expect(await prefs.restoreFaceBackup('card', backup), isTrue);
+    expect((await store.read('card'))!.image, [3, 4]);
+  });
+
   test('failed replacement leaves a readable, complete legacy face', () async {
     final crop = {'scale': 1, 'x': 0, 'y': 0, 'rotation': 0};
     await File('$base.img').writeAsBytes([1]);

@@ -195,6 +195,49 @@ void main() {
       expect(app.qrError, contains('二维码'));
     });
 
+    for (final fail in [false, true]) {
+      test('冷启动清理旧现场失败时，换码仍会更新残留现场 写入失败=$fail', () async {
+        final memory = _DelayedQrRestore()
+          ..failedClears = 2
+          ..failReplacement = fail
+          ..release.complete();
+        final original = RecoveryState(
+          savedAt: DateTime.now(),
+          tab: 0,
+          route: '/qr',
+          qrBytes: sampleQr(),
+        );
+        final saved = jsonDecode(original.encode()) as Map;
+        saved['futureField'] = '保留';
+        memory.text = jsonEncode(saved);
+        final app = _newApp(memory: memory);
+        final restore = app.init();
+        await memory.readStarted.future;
+        final replacement = sampleQr()..[131] = 0x42;
+        await app.runQrAcquisition((_) async {
+          expect(app.parseQrBytes(replacement), isTrue);
+        });
+        expect(app.qrRaw, replacement);
+        memory.continueRead.complete();
+        await restore;
+        expect(await app.qrCheckpointSaved, !fail);
+        expect(app.qrRaw, replacement);
+        if (fail) {
+          expect(jsonDecode(memory.text!), saved);
+          return;
+        }
+        expect(jsonDecode(memory.text!), {
+          ...saved,
+          'qrBytes': replacement,
+          'qrCapturedAt': app.qr.capturedAt!.toUtc().toIso8601String(),
+        });
+        final reopened = _newApp(memory: memory);
+        await reopened.init();
+        expect(reopened.qrRaw, replacement);
+        expect(reopened.recoveryRoute, '/qr');
+      });
+    }
+
     for (final action in ['cancel', 'replace', 'clear']) {
       test('冷启动期间二维码操作保留最终选择 $action', () async {
         final memory = _DelayedQrRestore()
@@ -232,6 +275,104 @@ void main() {
         });
       });
     }
+
+    for (final cancel in [false, true]) {
+      test('保存现场时点击获取乘车码，等待写入后仅执行仍有效的那次请求 cancel=$cancel', () async {
+        final memory = _QrMemory();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        expect(app.parseQrBytes(sampleQr()), isTrue);
+        final saving = app.handleMemoryPressure(true);
+        await memory.entered.future;
+        var calls = 0;
+        final next = sampleQr()..[120] = 0x42;
+        final acquisition = app.runQrAcquisition((active) async {
+          expect(active(), isTrue);
+          calls++;
+          app.parseQrBytes(next);
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(calls, 0);
+        expect(app.qrAcquiring, isTrue);
+        expect(await app.runQrAcquisition((_) async => fail('重复启动')), isFalse);
+        final clear = cancel ? app.clearQr() : null;
+        memory.release.complete();
+        expect(await saving, isTrue);
+        if (clear != null) expect(await clear, isTrue);
+        expect(await acquisition, !cancel);
+        expect(calls, cancel ? 0 : 1);
+        expect(app.qrAcquiring, isFalse);
+        expect(app.qrRaw, cancel ? null : next);
+        expect(
+          RecoveryState.decode(memory.text!).qrBytes,
+          cancel ? null : next,
+        );
+      });
+    }
+
+    for (final action in ['during', 'after', 'clear']) {
+      test('保存现场后应用继续运行，正在采集的乘车码尊重最终选择 $action', () async {
+        final memory = _QrMemory();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        expect(app.parseQrBytes(sampleQr()), isTrue);
+        final opened = Completer<void>();
+        final camera = Completer<List<int>>();
+        final handled = Completer<void>();
+        final next = sampleQr()..[120] = 0x42;
+        final acquisition = app.runQrAcquisition((isCurrent) async {
+          final result = await const QrAcquisition().scan(
+            openCamera: () {
+              opened.complete();
+              return camera.future;
+            },
+          );
+          if (isCurrent() && result is AcquiredQrPayload) {
+            app.parseQrBytes(result.bytes);
+          }
+          handled.complete();
+        });
+        await opened.future;
+        final checkpoint = app.handleMemoryPressure(true);
+        await memory.entered.future;
+        if (action != 'during') {
+          memory.release.complete();
+          expect(await checkpoint, isTrue);
+        }
+        if (action == 'clear') expect(await app.clearQr(), isTrue);
+        camera.complete(next);
+        await handled.future;
+        if (action == 'during') memory.release.complete();
+        expect(await checkpoint, isTrue);
+        await acquisition;
+        final expected = action == 'clear' ? null : next;
+        expect(app.qrRaw, expected);
+        expect(app.qrAcquiring, isFalse);
+        final restored = _newApp(memory: memory);
+        await restored.init();
+        expect(restored.qrRaw, expected);
+        expect(restored.recoveryRoute, '/qr');
+      });
+    }
+
+    test('保存现场期间新码写入失败，保留当前结果且不确认旧现场已同步', () async {
+      final memory = _QrMemory()..failReplacement = true;
+      final app = _newApp(memory: memory);
+      await app.init();
+      final old = sampleQr();
+      final next = sampleQr()..[120] = 0x42;
+      expect(app.parseQrBytes(old), isTrue);
+      final checkpoint = app.handleMemoryPressure(true);
+      await memory.entered.future;
+      expect(app.parseQrBytes(next), isTrue);
+      memory.release.complete();
+      expect(await checkpoint, isFalse);
+      expect(await app.qrCheckpointSaved, isFalse);
+      expect(app.qrRaw, next);
+      expect(RecoveryState.decode(memory.text!).qrBytes, old);
+    });
 
     for (final asText in [false, true]) {
       test('更换乘车码后冷启动恢复新码并保留其他现场字段 asText=$asText', () async {
@@ -319,6 +460,32 @@ void main() {
       });
     }
 
+    for (final fail in [true, false]) {
+      test('清除乘车码时保存现场必须等待清除或回滚完成 fail=$fail', () async {
+        final memory = _QrMemory()..release.complete();
+        final app = _newApp(memory: memory);
+        await app.init();
+        app.recoveryRoute = '/qr';
+        final time = DateTime.utc(2026, 12, 11, 12, 34, 56);
+        expect(app.parseQrBytes(sampleQr(), capturedAt: time), isTrue);
+        expect(await app.handleMemoryPressure(true), isTrue);
+        memory.failNextRead = fail;
+
+        final clear = app.clearQr();
+        final checkpoint = app.handleMemoryPressure(true);
+        expect(await clear, !fail);
+        expect(await checkpoint, isTrue);
+        final expected = fail ? sampleQr() : null;
+        expect(app.qrRaw, expected);
+        expect(RecoveryState.decode(memory.text!).qrBytes, expected);
+        final restarted = _newApp(memory: memory);
+        await restarted.init();
+        expect(restarted.qrRaw, expected);
+        expect(restarted.qr.capturedAt, fail ? time : null);
+        expect(restarted.recoveryRoute, '/qr');
+      });
+    }
+
     test('现场写入失败时保留乘车码以便重试，重试只清除二维码', () async {
       final memory = _QrMemory()..release.complete();
       final app = _newApp(memory: memory);
@@ -353,6 +520,16 @@ void main() {
 class _DelayedQrRestore extends _QrMemory {
   final readStarted = Completer<void>();
   final continueRead = Completer<void>();
+  int failedClears = 0;
+
+  @override
+  Future<void> clearRecovery() async {
+    if (failedClears > 0) {
+      failedClears--;
+      throw PlatformException(code: 'RECOVERY_IO_FAILED');
+    }
+    await super.clearRecovery();
+  }
 
   @override
   Future<String?> readRecovery() async {
@@ -367,9 +544,17 @@ class _QrMemory extends NoopMemoryPlatform {
   final release = Completer<void>();
   String? text;
   bool failWrite = false;
+  bool failReplacement = false;
+  bool failNextRead = false;
 
   @override
-  Future<String?> readRecovery() async => text;
+  Future<String?> readRecovery() async {
+    if (failNextRead) {
+      failNextRead = false;
+      throw StateError('recovery read failed');
+    }
+    return text;
+  }
 
   @override
   Future<void> clearRecovery() async => text = null;
@@ -379,6 +564,7 @@ class _QrMemory extends NoopMemoryPlatform {
     if (!entered.isCompleted) entered.complete();
     await release.future;
     if (failWrite) throw StateError('recovery write failed');
+    if (failReplacement && text != null) throw StateError('replace failed');
     text = content;
   }
 }

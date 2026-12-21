@@ -772,7 +772,7 @@ class _FakeNfcChannel implements NfcChannel {
 
 late Uint8List _stationDatabaseBytes;
 
-/// 最小 TU SQLite 夹具：完整 source_key 与随包资产的福州苏洋条目一致。
+/// 最小 TU SQLite 样例，用完整 source_key 验证行程中的站点匹配。
 /// 不添加旧版短键 0231 / 02 别名，否则会掩盖终端查询未迁移的问题。
 Uint8List _stationDatabaseFixture(Directory directory) {
   final file = File('${directory.path}/fixture.sqlite');

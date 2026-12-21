@@ -11,6 +11,7 @@ import 'package:transit_card_analyzer/features/reference_data/data/reference_cac
 import 'package:transit_card_analyzer/features/updates/update_service.dart';
 
 import 'support/published_reference_fixture.dart';
+import 'support/online_reference_fixture.dart';
 
 class _AssetOverrides extends CachingAssetBundle {
   _AssetOverrides(this.assets);
@@ -32,8 +33,10 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory support;
+  late StationFixtureBundle source;
 
   setUp(() async {
+    source = StationFixtureBundle();
     support = await Directory.systemTemp.createTemp('trafarch-cache-cleanup-');
     messenger.setMockMethodCallHandler(paths, (_) async => support.path);
   });
@@ -87,7 +90,9 @@ void main() {
       await first.initialize();
       expect(first.knowledge!.loadIssues, isEmpty);
       builtin = first.knowledge!.packageHashes;
-      final fixture = publishTuFixture(null, {});
+      final fixture = publishTuFixture(null, const {
+        'assets/data/tunion_card_prefixes.json': '{"entries":[]}',
+      });
       final manifest = jsonDecode(
         utf8.decode(fixture['assets/data/reference_manifest.json']!),
       ) as Map;
@@ -119,9 +124,7 @@ void main() {
     }
 
     final retainedHashes = {
-      'trafarch_reference/tu-${builtin['TU']}.sqlite': builtin['TU'],
       'trafarch_reference/tu-$activeTu.sqlite': activeTu,
-      'trafarch_reference/cu-${builtin['CU']}.sqlite': builtin['CU'],
       'trafarch_suica_reference/${builtin['SUICA']}.db': builtin['SUICA'],
       'trafarch_reference_updates/$activeTu.sqlite': activeTu,
     };
@@ -172,10 +175,7 @@ void main() {
     try {
       await controller.initialize();
       expect(controller.knowledge!.loadIssues.keys, ['SUICA']);
-      expect(
-        controller.knowledge!.packageHashes.keys,
-        unorderedEquals(['TU', 'CU']),
-      );
+      expect(controller.knowledge!.packageHashes.keys, isEmpty);
       for (final path in obsolete) {
         expect(await file(path).readAsString(), marker, reason: path);
       }
@@ -188,23 +188,25 @@ void main() {
     'another controller can reopen its old TU package until disposed',
     () async {
       const manifestKey = 'assets/data/reference_manifest.json';
-      final fixture = publishTuFixture(null, {});
+      final fixture = publishTuFixture(null, const {
+        'assets/data/tunion_card_prefixes.json': '{"entries":[]}',
+      });
       final oldSpec =
           (jsonDecode(utf8.decode(fixture[manifestKey]!))
                   as Map)['packages']['TU']
               as Map;
-      final manifest =
-          jsonDecode(await rootBundle.loadString(manifestKey)) as Map;
+      final manifest = jsonDecode(await source.loadString(manifestKey)) as Map;
       final currentHash = manifest['packages']['TU']['sha256'];
       expect(oldSpec['sha256'], isNot(currentHash));
       manifest['packages']['TU'] = oldSpec;
       final old = ReferenceDataController(
         _AssetOverrides({
+          ...source.files,
           ...fixture,
           manifestKey: utf8.encode(jsonEncode(manifest)),
         }),
       );
-      final current = ReferenceDataController(rootBundle);
+      final current = ReferenceDataController(source);
       late File oldFile;
       try {
         await old.initialize();
@@ -233,7 +235,7 @@ void main() {
         old.dispose();
       }
 
-      final restart = ReferenceDataController(rootBundle);
+      final restart = ReferenceDataController(source);
       try {
         await restart.initialize();
         expect(restart.knowledge!.loadIssues, isEmpty);
@@ -246,7 +248,7 @@ void main() {
   );
 
   test(
-    'corrupt update record preserves old copies after built-in fallback',
+    'corrupt update record preserves old copies on an empty install',
     () async {
       final record = file('trafarch_reference_updates/TU.json');
       await record.parent.create(recursive: true);
@@ -259,10 +261,7 @@ void main() {
         await controller.initialize();
         expect(controller.error, isNull);
         expect(controller.knowledge!.loadIssues, isEmpty);
-        expect(
-          controller.knowledge!.packageHashes.keys,
-          unorderedEquals(['TU', 'CU', 'SUICA']),
-        );
+        expect(controller.knowledge!.packageHashes.keys, ['SUICA']);
         for (final path in obsolete) {
           expect(await file(path).readAsString(), marker, reason: path);
         }
@@ -276,15 +275,14 @@ void main() {
   test(
     'background reader protects both paths and releases them on error',
     () async {
-      // Model an app upgrade with two distinct, valid bundled databases.
+      // Model two generations of validated packages during an update.
       const manifestKey = 'assets/data/reference_manifest.json';
-      final manifest =
-          jsonDecode(await rootBundle.loadString(manifestKey)) as Map;
+      final manifest = jsonDecode(await source.loadString(manifestKey)) as Map;
       final assets = <String, Uint8List>{};
       for (final protocol in ['TU', 'CU']) {
         final spec = manifest['packages'][protocol] as Map;
         final key = 'assets/data/${spec['file']}';
-        final original = await rootBundle.load(key);
+        final original = await source.load(key);
         final copy = file('$protocol-fixture.sqlite');
         await copy.writeAsBytes(Uint8List.sublistView(original));
         final database = sqlite3.open(copy.path);
@@ -312,7 +310,7 @@ void main() {
         }
       }
 
-      final old = ReferenceDataController(rootBundle);
+      final old = ReferenceDataController(source);
       late Map<String, String> oldPaths;
       final enteredRead = Completer<void>();
       final allowOpen = Completer<void>();

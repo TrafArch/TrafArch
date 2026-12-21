@@ -4,8 +4,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
@@ -84,6 +87,275 @@ void main() {
       }
     }
   });
+  for (final bus in [false, true]) {
+    test('异日同终端的进站不能覆盖同秒同额的出站扣款 公交=$bus', () async {
+      const pos = '0000300089000340';
+      final entry = moment.subtract(const Duration(hours: 1));
+      final cycle = TUnionTripRecord(
+        typeCode: 3,
+        terminalId: pos,
+        appTypeCode: bus ? 2 : 1,
+        lineStationCode: '90020031000000',
+        amountFen: 0,
+        balanceFen: 5340,
+        time: moment.subtract(const Duration(days: 1)),
+        cityCode: '3910',
+      );
+      final railExit = TransitRecord(
+        statusCode: 2,
+        entryTime: entry,
+        exitTime: moment,
+        exitCityCode: '3910',
+        exitTerminalId: pos,
+        exitAmountFen: 300,
+        rawHex: applicationRaw,
+      );
+      final busExit = BusTransitRecord(
+        statusCode: 2,
+        entryTime: entry,
+        exitTime: moment,
+        exitCityCode: '3910',
+        exitTerminalId: pos,
+        transactionAmountFen: 300,
+        rawHex: applicationRaw,
+      );
+      final parsed = ParsedCard(
+        parserName: 'TU',
+        info: const TUnionCardInfo(),
+        transactions: [
+          TUnionTransaction(
+            sequence: 1,
+            rawType: 9,
+            time: moment,
+            terminalId: '300089000340',
+            amountFen: 300,
+            overdraftLimitFen: 0,
+          ),
+        ],
+        transitProcessRecords: [
+          TUnionProcessRecord(
+            sfi: 0x1E,
+            recordNumber: 1,
+            recordName: '循环记录',
+            raw: const [],
+            trip: cycle,
+          ),
+          TUnionProcessRecord(
+            sfi: 0x1A,
+            recordNumber: bus ? 2 : 1,
+            recordName: '应用记录',
+            raw: const [],
+            railTransit: bus ? null : railExit,
+            busTransit: bus ? busExit : null,
+          ),
+        ],
+        selectedAidHex: 'A000000632010105',
+      );
+      final trip = AnalysisEngine(KnowledgeBase.empty())
+          .analyze(parsed)
+          .trips
+          .single;
+      final capture = CardSessionSnapshot(
+        context: const ArchiveContext(
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+          systemId: 'tunion',
+          applicationId: 'A000000632010105',
+        ),
+        trips: [trip],
+        processTrips: [cycle],
+        rails: [if (!bus) railExit],
+        buses: [if (bus) busExit],
+      ).encode();
+      ArchiveHistoryResult project(String payload) {
+        final batches = [
+          ArchiveBatchEvidence(
+            id: 'test',
+            readAt: 1,
+            storedParseVersion: 1,
+            origin: 'test',
+            timeSource: 'captured',
+            decoded: CardSessionSnapshot.decodeResult(payload),
+            issues: const [],
+          ),
+        ];
+        return ArchiveHistoryResult(
+          card: null,
+          batches: batches,
+          records: ArchiveHistory.projectRecords(batches),
+        );
+      }
+
+      final original = project(capture);
+      expect(projectGalleryArchiveSpending(original).total, 300);
+      expect(trip.isEntry, isFalse);
+      expect(trip.rideStatusName, bus ? '下车' : '出站');
+      expect(trip.matchedProcessTrip, isNull);
+      expect(trip.displayProcessKey, isNull);
+      expect(trip.displayApplicationKey, isNotNull);
+      final restored = await reimportArchiveFields(capture);
+      expect(projectGalleryArchiveSpending(restored).total, 300);
+
+      // Older versions kept the POS-only direction on the wallet operation.
+      final old = jsonDecode(capture);
+      final wallet = old['trips'][0];
+      wallet['isEntry'] = true;
+      wallet['rideStatusName'] = bus ? '上车' : '进站';
+      wallet['displayProcessKey'] = cycleDisplayKey(cycle);
+      final legacy = jsonEncode(old);
+      final saved = project(legacy);
+      expect(projectGalleryArchiveSpending(saved).total, 300);
+      final transaction = saved.records.singleWhere(
+        (r) => r.kind == ArchiveRecordKind.transaction,
+      );
+      expect(transaction.fields['isEntry'], isFalse);
+      expect(transaction.fields['rideStatusName'], bus ? '下车' : '出站');
+      expect(saved.batches.single.decoded.rawJson, legacy);
+      expect(
+        saved.batches.single.decoded.snapshot!.trips.single.isEntry,
+        isTrue,
+      );
+      final reimported = await reimportArchiveFields(legacy);
+      expect(projectGalleryArchiveSpending(reimported).total, 300);
+      final again = await reimportArchiveFields(
+        capture,
+        previousSnapshots: [legacy],
+      );
+      expect(projectGalleryArchiveSpending(again).total, 300);
+
+      void expectUnchanged() {
+        final record = project(jsonEncode(old)).records
+            .singleWhere((r) => r.kind == ArchiveRecordKind.transaction);
+        expect(record.fields['isEntry'], isTrue);
+      }
+
+      for (final missing in [
+        'displayProcessKey',
+        'displayApplicationKey',
+        'capturedTimes',
+      ]) {
+        final savedValue = wallet.remove(missing);
+        expectUnchanged();
+        wallet[missing] = savedValue;
+      }
+      old['cycle'].add(old['cycle'].first);
+      expectUnchanged();
+      old['cycle'].removeLast();
+      wallet['terminalId'] = '999999999999';
+      expectUnchanged();
+      wallet['terminalId'] = '300089000340';
+      wallet['amountFen'] = 301;
+      expectUnchanged();
+    });
+  }
+
+  for (final price in [200, 300]) {
+    test('同终端跨日的 1E 独立扣款不被钱包展示关联吞掉，钱包 $price 分', () async {
+      final cycle = TUnionTripRecord(
+        typeCode: 6,
+        terminalId: '0000300089000340',
+        appTypeCode: 2,
+        lineStationCode: '00010002000300',
+        amountFen: 200,
+        balanceFen: 9000,
+        time: moment.subtract(const Duration(days: 1)),
+      );
+      final wallet = TransitTrip(
+        sequence: 2,
+        time: moment,
+        terminalId: '300089000340',
+        amountFen: price,
+        overdraftLimitFen: 0,
+        isConsume: true,
+        typeName: '消费',
+        appTypeName: '公共汽电车',
+        rideStatusName: '单次消费',
+        displayProcessKey: cycleDisplayKey(cycle),
+      );
+      String capture(bool hasWallet) {
+        final payload = CardSessionSnapshot(
+          context: const ArchiveContext(
+            currencyCode: 'CNY',
+            minorUnitDigits: 2,
+            systemId: 'tunion',
+            applicationId: 'A000000632010105',
+          ),
+          processTrips: [cycle],
+          trips: [if (hasWallet) wallet],
+        ).encode();
+        if (price == 200) return payload;
+        // Same UTC day, different dates on the card.
+        final data = jsonDecode(payload);
+        void offsetClock(Map row, String civil) {
+          row['time'] = DateTime.parse(civil).millisecondsSinceEpoch;
+          row['capturedTimes']['time'] = {
+            'civil': civil,
+            'conversionOffsetMinutes': 480,
+          };
+        }
+
+        offsetClock(data['cycle'][0], '2026-10-01T16:00:00+08:00');
+        if (hasWallet) {
+          offsetClock(data['trips'][0], '2026-10-02T01:00:00+08:00');
+        }
+        return jsonEncode(data);
+      }
+
+      for (final reread in [false, true]) {
+        final batches = [
+          for (final (i, payload) in [
+            if (reread) capture(false),
+            capture(true),
+          ].indexed)
+            ArchiveBatchEvidence(
+              id: 'capture-$i',
+              readAt: 2 - i,
+              storedParseVersion: 1,
+              origin: 'test',
+              timeSource: 'captured',
+              decoded: CardSessionSnapshot.decodeResult(payload),
+              issues: const [],
+            ),
+        ];
+        final original = ArchiveHistoryResult(
+          card: null,
+          batches: batches,
+          records: ArchiveHistory.projectRecords(batches),
+        );
+        final restored = await reimportArchiveFields(
+          capture(!reread),
+          previousSnapshots: [if (reread) capture(true)],
+        );
+        for (final history in [original, restored]) {
+          final stats = projectGalleryArchiveSpending(history);
+          expect(
+            stats.total,
+            price + 200,
+            reason: 'reread=$reread, restored=${history == restored}',
+          );
+          expect(
+            stats.entries.map((e) => (e.date?.day, e.amount)),
+            unorderedEquals([(1, 200), (2, price)]),
+          );
+          // Field-only "单次消费" preserves the debit, not a verified mode.
+          expect(stats.rideCount, history == original ? 2 : 0);
+        }
+        expect(
+          restored.importedRecords.map((row) => row['record_type']),
+          everyElement('单次消费'),
+        );
+        expect(
+          restored.importedRecords.map((row) => row['source']),
+          unorderedEquals(['TU 0x18', 'TU 0x1E']),
+        );
+      }
+      expect(
+        buildTripStream(trips: [wallet], processTrips: [cycle]),
+        hasLength(2),
+      );
+    });
+  }
+
   test('同终端跨日的展示关联不能抵消另一天的出站扣款', () async {
     final older = jsonDecode(snapshot(1, true));
     final trip = older['trips'][0];

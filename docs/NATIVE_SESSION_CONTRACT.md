@@ -33,6 +33,9 @@ the NFC close barrier. A successful memory reply means the continuation file and
 accepted persistence completed; it does not acknowledge physical NFC closure.
 Restored data never reconnects an old session. See `ARCHITECTURE.md` for the
 memory channel and private recovery-file lifecycle.
+If a cold start cannot read the existing checkpoint, waiting for a tag alone
+does not discard it. Until a new tag is discovered Dart preserves the unread
+file and cannot acknowledge a successful replacement checkpoint.
 
 Channel: **`transit_card_analyzer/nfc`**. All existing method names remain unchanged.
 
@@ -81,10 +84,18 @@ joins its physical close. On delivery Dart promotes the connected session to
 one logical read, starting diagnostics and the ordinary application probes.
 Idle waiting preserves the last displayed result.
 
-Dart arms discovery on the visible home page and, with `read_anytime_enabled`,
-on other eligible pages after startup. Backgrounding, import, card editing,
-new-card confirmation and QR acquisition suspend passive discovery. The
-normal scan and directed probe channels share the same retirement barrier.
+Dart arms discovery on the visible home page after a manual read request.
+Backgrounding suspends waiting. If the physical close fails, the home page
+exits the waiting prompt and offers a manual retry. The retry must confirm
+retirement of the same session before starting a fresh passive wait. As on
+the first attempt, no new card evidence is staged until a tag arrives. The normal
+scan and directed probe channels share the same retirement barrier.
+The UI's discovery guard ends when a tag is promoted to a read. Once the
+native close has succeeded, a cancelled exchange's late callback can finish
+its original diagnostics without delaying or resetting a new discovery.
+Keep a successful release acknowledgement for each outstanding scan until
+its final callback returns, even if a later scan has also closed. A failed
+close remains eligible for retry.
 
 Reader reactivation can immediately rediscover a card still in range.
 `NfcTapGuard` remembers the most recent capture's radio IDs in memory and
@@ -98,6 +109,10 @@ the captured callback identity so a late callback cannot clear a newer tap.
 The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. Active discovery allows Android's normal tag feedback. The first connected interface determines where the application probes start. An ISO-DEP card is read on its live connection before the optional NFC-F probe. When NFC-F is available first, the Octopus application can read its purse before the transit applications.
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
+
+If the adapter rejects a directed probe before registering its physical ID,
+the previous radio has already closed. That rejection leaves no live handle.
+A registered probe still requires its own close acknowledgement.
 
 ### Legacy dedicated NFC-F entry point
 
@@ -205,11 +220,17 @@ values are `enabled`, `disabled` (including transitions), and `unavailable`
 (no adapter). Resume reconciles the current state after background changes.
 Only a fully enabled adapter can start a read.
 
-If `scanOnce` rejects an attempt before registration with `NFC_DISABLED` or
-`NFC_UNAVAILABLE`, there is no session to close. If power is lost after
+If `scanOnce` or `waitForTag` rejects an attempt before registration with
+`NFC_DISABLED` or `NFC_UNAVAILABLE` and no details, there is no session to
+close. A concurrent stop of that same ID can receive `STALE_SESSION` first.
+Once rejection is known, the unregistered ID no longer blocks a fresh attempt.
+If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
 and its ID-scoped close barrier.
+When foreground discovery fails after registration, stopping again joins the
+pending close even after the listening flag clears. Manual reads and QR acquisition
+wait for that reply. A failed release blocks both until a successful retry.
 
 Native states are `WAITING`, `DISCOVERING`, `CONNECTED`, `METADATA_ONLY`, `CLOSED`.
 Reader callbacks capture the registering session. The main looper claims only the
@@ -326,13 +347,43 @@ belong to the parent Dart integration.
 | Channel | Methods | Preserved results |
 |---|---|---|
 | `transit_card_analyzer/qr_image` | `pickImage` | Cached absolute image path; null on user cancellation |
-| `transit_card_analyzer/export` | `saveToDownloads` with `fileName`, `content` | `Download/<actual name>` on API 29+; absolute path on older Android |
+| `transit_card_analyzer/export` | `saveToDownloads` with `fileName`, `content` | `Download/<actual name>` on API 29+ or `Download/` if the name cannot be queried after publication. Older Android returns an absolute path. |
+
+On API 29+, writing the stream alone does not complete the export. Clearing
+`IS_PENDING` must update the inserted item. A failed write or publication
+returns `EXPORT_FAILED` and attempts to discard only that pending item.
+Check cancellation before opening the stream and again after closing it,
+before clearing `IS_PENDING`. Disposal or interruption before that final
+check discards the pending item. Publication already in progress remains
+subject to the system I/O boundary below.
 
 Permission request codes remain storage **1001**, image picker **1002**. API 29+
 uses MediaStore Downloads; older supported Android requests the existing
 `WRITE_EXTERNAL_STORAGE` permission. Photo picker/GET_CONTENT fallback is retained.
+On API 26–28 the export is staged in a hidden temporary file in the same
+directory. The worker checks cancellation, reserves an unused name, then
+moves the complete file into place. On cancellation or a failed move it
+attempts to remove its own temporary file and empty reservation only.
 Exports whose file name ends in `.json` use the `application/json` MIME type;
 other text exports retain `text/plain`. The method name and argument keys are unchanged.
+After the Dart picker times out, a late success is used only to release that
+request's private cached copy. A late failure cannot alter a later selection.
+Once the picker result arrives, an unfinished copy is retired at the original
+five-minute deadline, on a retry after that deadline, or on handler disposal.
+The worker registers its own path before opening the provider. Cancellation
+also removes that undelivered path off the UI thread without waiting for the
+provider to close. The worker checks cancellation between blocks. A second worker lets
+one retry proceed if a provider is still blocked. Further work fails promptly
+if both are blocked. A system chooser still awaiting its result keeps code
+1002 until that result arrives, and an expired result starts no copy.
+If Android disposes the handler before a worker can return its copy, the
+worker's completion discards that file without sending another channel reply.
+The picker closes the input stream and its descriptor before returning a path.
+If either close fails after copying, it removes the undelivered private copy.
+Each request reserves its own `picked_<digits>.img` under `qr_picked`.
+Only the first request per process sweeps leftover copies from a previous
+process. Further picks leave paths still used by the QR or card-face decoder
+alone. Each consumer releases its own path after use.
 Camera scanning uses the in-app scanner; the Google Code Scanner channel and module
 warm-up have been removed.
 
@@ -340,14 +391,23 @@ Both UI shells use a shared acquisition owner. Before opening the camera or
 photo picker it awaits the ordinary and Octopus NFC close acknowledgements;
 NFC cannot restart while acquisition or camera teardown is pending. The
 scanner serializes camera start/stop around permission and foreground changes.
+The scanner uses the root navigator so a rail selection cannot bypass its
+close confirmation. The QR result page itself keeps ordinary navigation.
+If the scanner mounts while the app is inactive, hidden, paused or detached,
+it waits for the resumed lifecycle event before requesting camera startup.
+Frames delivered while the app is inactive are ignored, including callbacks
+already queued before camera stop. They cannot dismiss the scan page.
 Back or barcode detection waits for camera stop before popping; a failed stop
 keeps the camera screen open for retry. On Android the retry uses the installed
 `mobile_scanner` 7.5 channel's existing forced stop, because both the Dart
 controller and the plugin cache can already report stopped after a failed
 call. No TrafArch NFC or file method names or arguments change.
 Cancellation/failure codes/messages at these boundaries are:
-`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `PICK_CANCELLED`,
+`PICK_IN_PROGRESS`, `PICKER_UNAVAILABLE`, `IMAGE_READ_FAILED`, `IMAGE_READ_BUSY`,
+`IMAGE_TOO_LARGE`, `PICK_CANCELLED`, `PICK_TIMEOUT`,
 `BAD_ARGUMENT`, `PERMISSION_DENIED`, `EXPORT_FAILED`, `EXPORT_CANCELLED`.
+The image picker maps provider failures to fixed messages. It does not log
+provider exception messages or include a user's URI in error replies.
 
 `EXPORT_IN_PROGRESS` / `导出正在等待存储权限` is additive: a second permission-waiting
 export is rejected instead of overwriting the first pending result. Image selection

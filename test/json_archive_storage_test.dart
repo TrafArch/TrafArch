@@ -10,6 +10,28 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  test('确认改名时原卡已删除不能报成功，撤回后仍可改名', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repository = CardRepository(db);
+    await repository.saveIdentity(
+      fingerprint: 'tu:00123',
+      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+      cardNumber: '00123',
+    );
+    final card = (await repository.getAllCards()).single;
+    final deletion = await repository.deleteCardWithUndo(card.id);
+    await expectLater(
+      repository.renameCard(card.id, '迟到的改名'),
+      throwsStateError,
+    );
+    expect(await repository.getAllCards(), isEmpty);
+    expect(await repository.undoCardDeletion(deletion!), isTrue);
+    expect((await repository.getAllCards()).single, card);
+    await repository.renameCard(card.id, '新的名字');
+    expect((await repository.getAllCards()).single.customName, '新的名字');
+  });
+
   test('saving and renaming keep a versioned persisted JSON archive', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../gallery/gallery_feedback.dart';
 import '../../../gallery/gallery_popup.dart';
 
 import '../../../app/app_dependencies.dart';
@@ -28,11 +29,28 @@ Future<void> showDiagnosticExportDialog(
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
     presenting = true;
-    await showGalleryDialog<void>(
+    final saved = await showGalleryDialog<String>(
       context: context,
       builder: (_) =>
           _DiagnosticExportDialog(app: app, sessions: sessions, pruned: pruned),
     );
+    // Opening this dialog changes the navigation revision in canPresent.
+    // After it closes, check that the originating page is still current.
+    if (saved == null ||
+        !context.mounted ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    if (context.findAncestorWidgetOfExactType<GalleryFeedbackHost>() != null) {
+      GalleryFeedbackHost.show(
+        context,
+        saved,
+        type: GalleryFeedbackType.success,
+      );
+    } else {
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(saved)));
+    }
   } catch (_) {
     if (context.mounted && canPresent?.call() != false) {
       ScaffoldMessenger.of(context)
@@ -63,11 +81,13 @@ class _DiagnosticExportDialog extends StatefulWidget {
 class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   late List<DiagnosticSession> sessions = widget.sessions;
   late final Set<String> selected = {
-    if (sessions.isNotEmpty)
-      sessions.where((s) => s.isScan).firstOrNull?.id ?? sessions.first.id,
+    ?(sessions.where((s) => s.hasExportContent && s.isScan).firstOrNull ??
+            sessions.where((s) => s.hasExportContent).firstOrNull)
+        ?.id,
   };
   bool busy = false;
   String? error;
+  String? _saved;
 
   final _refreshing = <String>{};
 
@@ -102,7 +122,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     if (ended.isNotEmpty) _reload(ended);
   }
 
-  Future<void> _reload(Set<String> ids) async {
+  Future<void> _reload(Set<String> ids, {bool afterDelete = false}) async {
     _refreshing.addAll(ids);
     try {
       final latest = {
@@ -120,7 +140,30 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
         );
       });
     } catch (_) {
-      if (mounted) setState(() => error = '日志状态刷新失败，请重新打开日志管理器。');
+      if (!mounted) return;
+      setState(() {
+        if (!afterDelete) {
+          error = '日志状态刷新失败，请重新打开日志管理器。';
+          return;
+        }
+        // Some segments may already be gone. A stale snapshot cannot
+        // describe what a subsequent export would contain.
+        sessions = [
+          for (final s in sessions)
+            if (ids.contains(s.id))
+              DiagnosticSession(
+                id: s.id,
+                raw: '',
+                events: const [],
+                bytes: 0,
+                legacy: s.legacy,
+                readFailed: true,
+              )
+            else
+              s,
+        ];
+        error = '无法确认清理结果，请重试读取。';
+      });
     } finally {
       _refreshing.removeAll(ids);
     }
@@ -132,20 +175,33 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     super.dispose();
   }
 
+  Future<void> _retryRead(Set<String> ids) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    await _reload(ids);
+    if (!mounted) return;
+    setState(() => busy = false);
+    // The retry snapshot can still contain an active session whose end
+    // notification was coalesced while that file was already refreshing.
+    _refreshEndedSessions();
+  }
+
   Future<void> _export() async {
     setState(() {
       busy = true;
       error = null;
     });
-    await widget.app.exportLog(sessionIds: Set.of(selected));
+    final result = await widget.app.exportLog(sessionIds: Set.of(selected));
     if (!mounted) return;
-    if (widget.app.logExportFailed) {
+    if (result == null || result.failed) {
       setState(() {
         busy = false;
-        error = widget.app.logExportMessage;
+        error = result?.message ?? '当前无法导出，请稍后重试。';
       });
     } else {
-      Navigator.of(context).pop();
+      setState(() => _saved = result.message);
     }
   }
 
@@ -172,23 +228,49 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       busy = true;
       error = null;
     });
+    final requested = Set.of(selected);
+    final originalSizes = {
+      for (final s in sessions)
+        if (requested.contains(s.id)) s.id: s.bytes,
+    };
     try {
-      await widget.app.diagnostics.deleteSessions(Set.of(selected));
-      final remaining = await widget.app.diagnostics.sessions();
-      if (!mounted) return;
-      setState(() {
-        sessions = remaining;
-        selected.clear();
-        busy = false;
-      });
+      await widget.app.diagnostics.deleteSessions(requested);
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          error = '日志清理失败，请稍后重试。';
-        });
-      }
+      if (!mounted) return;
+      await _reload(requested, afterDelete: true);
+      if (!mounted) return;
+      final partial =
+          !selected.containsAll(requested) ||
+          sessions.any((s) => s.bytes < (originalSizes[s.id] ?? 0));
+      setState(() {
+        busy = false;
+        error ??= selected.isEmpty
+            ? '所选日志已不在列表中。'
+            : partial
+            ? '已清理部分日志，未清理的记录仍保留选中，可重试。'
+            : '日志清理失败，请稍后重试。';
+      });
+      return;
     }
+    if (!mounted) return;
+    List<DiagnosticSession>? remaining;
+    try {
+      remaining = await widget.app.diagnostics.sessions();
+    } catch (_) {
+      // The files were removed even if the refreshed listing is unavailable.
+    }
+    if (!mounted) return;
+    setState(() {
+      sessions =
+          remaining ??
+          [
+            for (final session in sessions)
+              if (!requested.contains(session.id)) session,
+          ];
+      selected.clear();
+      busy = false;
+      if (remaining == null) error = '所选日志已清理，列表刷新失败，请重新打开日志管理器。';
+    });
   }
 
   Widget _sessionTile(DiagnosticSession session) {
@@ -200,6 +282,8 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       title: Text(
         session.legacy
             ? '旧版日志'
+            : session.readFailed && session.modifiedAt != null
+            ? '日志文件 · 最后修改 ${AppLogger.formatTimestamp(session.modifiedAt!.toLocal())}'
             : '${session.isScan
                   ? '读卡'
                   : session.isQr
@@ -207,8 +291,10 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                   : '类型未知'} · ${time == null ? '时间未知' : AppLogger.formatTimestamp(time.toLocal())}',
       ),
       subtitle: Text(
-        '${session.statusText} · ${(session.bytes / 1024).toStringAsFixed(1)} KiB'
-        '${card == null ? '' : '\n${card['cardName'] ?? '卡片名称未知'} · ${card['cardTypeLabel'] ?? card['cardType'] ?? '卡种未知'}\n卡号：${card['cardNumber'] ?? '未读取'}'}',
+        session.readFailed
+            ? session.statusText
+            : '${session.statusText} · ${(session.bytes / 1024).toStringAsFixed(1)} KiB'
+                  '${card == null ? '' : '\n${card['cardName'] ?? '卡片名称未知'} · ${card['cardTypeLabel'] ?? card['cardType'] ?? '卡种未知'}\n卡号：${card['cardNumber'] ?? '未读取'}'}',
       ),
       onChanged: busy
           ? null
@@ -224,6 +310,29 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // A newer modal may cover us while the system is writing the file.
+    // Deliver the path only when this manager can close its own route.
+    if (_saved != null && ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _saved == null ||
+            ModalRoute.isCurrentOf(context) != true) {
+          return;
+        }
+        final message = _saved;
+        _saved = null;
+        Navigator.of(context).pop(message);
+      });
+    }
+    final unreadable = {
+      for (final s in sessions)
+        if (s.readFailed) s.id,
+    };
+    final canExport =
+        selected.isNotEmpty &&
+        sessions
+            .where((s) => selected.contains(s.id))
+            .every((s) => s.hasExportContent);
     final canDelete =
         selected.isNotEmpty &&
         sessions.where((s) => selected.contains(s.id)).every((s) => !s.running);
@@ -245,22 +354,29 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
               const SizedBox(height: 12),
               const Text('导出所选读卡及二维码记录中已支持解析器的当次解析字段与原始响应，保存在本机下载目录。'),
               if (sessions.isNotEmpty)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => setState(() {
-                            if (selected.length == sessions.length) {
-                              selected.clear();
-                            } else {
-                              selected.addAll(sessions.map((s) => s.id));
-                            }
-                          }),
-                    child: Text(
-                      selected.length == sessions.length ? '取消全选' : '全选记录',
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (unreadable.isNotEmpty)
+                      TextButton(
+                        onPressed: busy ? null : () => _retryRead(unreadable),
+                        child: const Text('重试读取'),
+                      ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => setState(() {
+                              if (selected.length == sessions.length) {
+                                selected.clear();
+                              } else {
+                                selected.addAll(sessions.map((s) => s.id));
+                              }
+                            }),
+                      child: Text(
+                        selected.length == sessions.length ? '取消全选' : '全选记录',
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               const Divider(),
               if (sessions.isEmpty)
@@ -289,7 +405,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: busy || selected.isEmpty ? null : _export,
+                onPressed: busy || !canExport ? null : _export,
                 child: Text(busy ? '正在处理…' : '导出'),
               ),
             ],

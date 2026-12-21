@@ -144,7 +144,7 @@ class AppDependencies extends OwnedNotifier {
       diagnostics: _logger,
     );
     scan.onStarted = () {
-      if (recoveryReady) _discardRecoveryFile();
+      if (recoveryReady && !_unreadRecovery) _discardRecoveryFile();
       _view = null;
       _completedScanRequest = null;
       _deferredCaptureId = null;
@@ -152,8 +152,8 @@ class AppDependencies extends OwnedNotifier {
       archive.clearSession();
     };
     scan.onTagDiscovered = (tag) {
-      if (!recoveryReady) {
-        _tagDiscoveredDuringStartup = true;
+      if (!recoveryReady || _unreadRecovery) {
+        if (!recoveryReady) _tagDiscoveredDuringStartup = true;
         _discardRecoveryFile();
       }
       recoveredCapture = null;
@@ -216,6 +216,7 @@ class AppDependencies extends OwnedNotifier {
   int _qrAcquisitionRevision = 0;
   int _qrContentRevision = 0;
   Future<bool> _qrCheckpointSaved = Future.value(true);
+  Future<bool>? _pendingQrClear;
   Future<bool> get qrCheckpointSaved => _qrCheckpointSaved;
   String? _deferredCaptureId;
   Future<void>? _ordinaryStop;
@@ -226,6 +227,8 @@ class AppDependencies extends OwnedNotifier {
   RecoveryCapture? recoveredCapture;
   String? recoveryNotice;
   bool recoveryReady = false;
+  bool _unreadRecovery = false;
+  String? get unreadRecoveryNotice => _unreadRecovery ? recoveryNotice : null;
   // A request owns navigation immediately; only discovering a new tag supersedes the capture.
   bool _startupNavigationClaimed = false;
   bool _tagDiscoveredDuringStartup = false;
@@ -253,14 +256,17 @@ class AppDependencies extends OwnedNotifier {
   }
 
   void _discardRecoveryFile() {
+    _unreadRecovery = false;
     unawaited(
-      _withRecoveryStore(_memory.clearRecovery).catchError((Object _) {}),
+      _withRecoveryStore(() => _retryRecoveryIo(_memory.clearRecovery))
+          .catchError((Object _) {}),
     );
   }
 
   Future<ArchiveSaveResult> saveRecoveredCapture({
     ArchiveConflictPolicy? conflictPolicy,
     String? initialCustomName,
+    String? expectedCardId,
   }) async {
     final capture = recoveredCapture;
     final item = capture?.pending;
@@ -282,6 +288,7 @@ class AppDependencies extends OwnedNotifier {
             : CardSessionSnapshot.decode(capture.snapshotJson!)?.parseVersion,
         conflictPolicy: conflictPolicy ?? settings.archiveConflictPolicy,
         initialCustomName: initialCustomName,
+        expectedCardId: expectedCardId,
         onClaim: _discardRecoveryFile,
       );
       if (identical(capture, recoveredCapture)) {
@@ -290,6 +297,7 @@ class AppDependencies extends OwnedNotifier {
             result == ArchiveSaveResult.skipped
                 ? CaptureSaveDisposition.skipped
                 : CaptureSaveDisposition.saved,
+            savedBatchId: archive.committedBatchFor(item.pendingSaveId),
           );
         }
         recoveryNotice = switch (result) {
@@ -349,14 +357,42 @@ class AppDependencies extends OwnedNotifier {
     recoveryFilters.clear();
   }
 
-  Future<void> _restoreRecovery() async {
+  Future<T> _retryRecoveryIo<T>(Future<T> Function() operation) async {
     try {
-      final text = await _withRecoveryStore(() async {
-        final saved = await _memory.readRecovery();
-        if (saved != null && !disposed) await _memory.clearRecovery();
+      return await operation();
+    } on PlatformException catch (error) {
+      if (disposed || error.code != 'RECOVERY_IO_FAILED') rethrow;
+      return operation();
+    }
+  }
+
+  Future<void> _restoreRecovery() async {
+    final String? text;
+    try {
+      text = await _withRecoveryStore(() async {
+        final saved = await _retryRecoveryIo(_memory.readRecovery);
+        if (saved != null && !disposed) {
+          try {
+            await _retryRecoveryIo(_memory.clearRecovery);
+          } catch (_) {
+            // The bytes were read successfully. Cleanup cannot invalidate them.
+          }
+        }
         return saved;
       });
-      if (text == null || disposed) return;
+    } on MissingPluginException {
+      return;
+    } catch (_) {
+      // The file may still contain the only copy of a pending read. Never
+      // clear it or write an empty checkpoint over it on a storage failure.
+      if (!disposed && !_tagDiscoveredDuringStartup) {
+        _unreadRecovery = true;
+        recoveryNotice = '暂时无法读取上次现场。请重启应用重试，再次贴卡会替换上次现场。';
+      }
+      return;
+    }
+    if (text == null || disposed) return;
+    try {
       final state = RecoveryState.decode(text);
       if (state.qrBytes case final bytes? when _qrContentRevision == 0) {
         qr.restoreQrBytes(bytes, state.qrCapturedAt);
@@ -371,17 +407,15 @@ class AppDependencies extends OwnedNotifier {
         recoveryFilters.addAll(state.filters);
       }
       scan.autoScanConsumed = true;
-      recoveryNotice = state.capture?.interrupted == true
-          ? '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
+      final capture = state.capture;
+      recoveryNotice = capture != null && capture.interrupted
+          ? capture.frames.isEmpty
+                ? '上次读取已中断，请重新贴卡读取。'
+                : '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
           : _startupNavigationClaimed
           ? null
           : '已恢复上次页面与读取结果。';
-    } on MissingPluginException {
-      // Non-Android hosts and unit tests have no native recovery store.
     } catch (_) {
-      try {
-        await _withRecoveryStore(_memory.clearRecovery);
-      } catch (_) {}
       if (!disposed && !_tagDiscoveredDuringStartup) {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
@@ -412,18 +446,24 @@ class AppDependencies extends OwnedNotifier {
     if (!recoveryReady) return false;
     _preparingRecovery = true;
     if (scan.listening) unawaited(stopListening());
-    _qrAcquisitionRevision++;
+    // A checkpoint request does not dismiss an open scanner or picker. If
+    // the process survives, an active route may still publish its result.
     const budget = Duration(milliseconds: 1800);
     final elapsed = Stopwatch()..start();
     final logIssueBeforeRecovery = _logger.issueRevision;
+    // A choice can already fail while waiting for a save or a QR clear.
+    final consentFailures = settings.consentFailureRevision?.call();
     try {
       // The save may clear the old checkpoint when it claims the pending read.
       // Only encode the retry flag once the transaction has settled.
       if (_recoveredSave case final save?) {
         await save.future.timeout(budget);
       }
-      final interrupted =
+      final active =
           scan.scanning || (_gallerySave && !hasCompletedRead && scanning);
+      // A stopped session keeps its tag and received frames. Only a read
+      // accepted after the close barrier can be restored as a result.
+      final interrupted = active || (!hasCompletedRead && scan.tag != null);
       // Only a completed capture can regain a save action. An active radio
       // session must stop immediately even while an older archive write settles.
       final captureId = _completedCapture?.pendingSaveId;
@@ -477,14 +517,21 @@ class AppDependencies extends OwnedNotifier {
                   saveDisposition: archive.pending == null && !interrupted
                       ? archive.saveDisposition
                       : null,
+                  savedBatchId: archive.committedBatchFor(captureId),
                   interrupted: interrupted,
                 )
               : null);
       // Synchronous invalidation prevents any late result from publishing or
       // issuing another APDU. Do not await the native ten-second close barrier.
-      if (interrupted || _unifiedScanRequest != null) {
+      if (active || _unifiedScanRequest != null) {
         unawaited(stop());
       }
+      // The UI hides the code immediately. A failed clear can still roll it
+      // back, so never persist that transient empty state as a full checkpoint.
+      while (_pendingQrClear != null) {
+        await _pendingQrClear!.timeout(budget - elapsed.elapsed);
+      }
+      var savedQrRevision = _qrContentRevision;
       final state = RecoveryState(
         savedAt: DateTime.now(),
         tab: recoveryTab,
@@ -494,13 +541,36 @@ class AppDependencies extends OwnedNotifier {
         qrCapturedAt: qr.capturedAt,
         filters: Map.of(recoveryFilters),
       );
-      await Future.wait([
-        _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
-        flushDiagnostics(),
-        archive.finishWrites(),
-        archiveTransfer.finishWrites(),
-      ]).timeout(budget - elapsed.elapsed);
-      return _logger.issueRevision == logIssueBeforeRecovery;
+      var consentSaved = await settings
+          .finishWrites(
+            waitingFor: [
+              if (!_unreadRecovery)
+                _withRecoveryStore(() => _memory.writeRecovery(state.encode())),
+              flushDiagnostics(),
+              archive.finishWrites(),
+              archiveTransfer.finishWrites(),
+            ],
+          )
+          .timeout(budget - elapsed.elapsed);
+      // Changes accepted during the initial write are serialized behind it.
+      // Never acknowledge an obsolete checkpoint as the final result.
+      while (savedQrRevision != _qrContentRevision) {
+        savedQrRevision = _qrContentRevision;
+        final replacement = _qrCheckpointSaved;
+        // The user can change a preference during this extra write as well.
+        // Include the replacement in the settings queue's final recheck.
+        final (replaced, preferencesSaved) = await (
+          replacement,
+          settings.finishWrites(waitingFor: [replacement]),
+        ).wait.timeout(budget - elapsed.elapsed);
+        if (!replaced) return false;
+        if (!preferencesSaved) consentSaved = false;
+      }
+      return !_unreadRecovery &&
+          consentSaved &&
+          consentFailures == settings.consentFailureRevision?.call() &&
+          !settings.hasUnsavedSettings &&
+          _logger.issueRevision == logIssueBeforeRecovery;
     } catch (_) {
       return false;
     } finally {
@@ -644,12 +714,8 @@ class AppDependencies extends OwnedNotifier {
     _nfcAdapterState = state;
     if (state == NfcAdapterState.enabled) {
       scan.adapterEnabled();
-    } else if (scan.listening ||
-        scan.scanning ||
-        (_unifiedScanRequest != null &&
-            _unifiedScanRequest != _completedScanRequest)) {
+    } else if (!finishingReadLocally && (scan.listening || scanning)) {
       // Invalidate the attempt now; a quick retry still joins its physical close.
-      // After the read commits, an outstanding archive write needs no NFC.
       unawaited(stop());
     }
     notifyListeners();
@@ -657,6 +723,15 @@ class AppDependencies extends OwnedNotifier {
 
   bool get nfcReleaseFailed => scan.releaseError != null;
   bool get scanning => _unifiedScanRequest != null || scan.scanning;
+
+  // The physical close precedes processing. Neither local analysis nor the
+  // ensuing archive write needs a tag or an enabled adapter.
+  bool get finishingReadLocally =>
+      !nfcReleaseFailed &&
+      (scan.phase == ScanPhase.processing ||
+          (_unifiedScanRequest != null &&
+              _unifiedScanRequest == _completedScanRequest));
+
   bool get isOctopusCard =>
       (parsedCard != null &&
           BalanceInterpretation.fromParsedCard(parsedCard!).isOctopusTunion) ||
@@ -760,7 +835,7 @@ class AppDependencies extends OwnedNotifier {
   }
 
   Future<void> stopListening() async {
-    if (scan.listening) await _stopOrdinaryScan();
+    if (scan.listening || scan.releasing) await _stopOrdinaryScan();
     if (_ordinaryStop case final closing?) await closing;
   }
 
@@ -804,7 +879,9 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> runQrAcquisition(
     Future<void> Function(bool Function()) acquire,
   ) async {
-    if (disposed || _qrAcquiring || _preparingRecovery) return false;
+    // Reserve the user's tap while a checkpoint is in flight. The wait
+    // below still precedes opening the camera or picker and is cancellable.
+    if (disposed || _qrAcquiring) return false;
     _qrAcquiring = true;
     final revision = ++_qrAcquisitionRevision;
     final contentBeforeAcquisition = _qrContentRevision;
@@ -812,9 +889,14 @@ class AppDependencies extends OwnedNotifier {
     notifyListeners();
     try {
       await stop();
+      if (_killPreparation case final preparing?) await preparing;
       if (!isCurrent() || nfcReleaseFailed) return false;
       await acquire(isCurrent);
-      if (isCurrent() && contentBeforeAcquisition != _qrContentRevision) {
+      // Startup may still own the recovery queue. A caller that only
+      // acquires the bytes must not hold the scanner open until restore ends.
+      if (recoveryReady &&
+          isCurrent() &&
+          contentBeforeAcquisition != _qrContentRevision) {
         await _qrCheckpointSaved;
       }
       return true;
@@ -844,15 +926,16 @@ class AppDependencies extends OwnedNotifier {
   bool _parseQr(bool Function() parse) {
     _qrContentRevision++;
     final parsed = parse();
-    // Cold-start restore consumes the existing checkpoint and already gives
-    // the newly acquired payload precedence, even if parsing failed.
-    if (recoveryReady) {
+    // Startup may read a checkpoint but fail to remove it. Queue behind
+    // that read and update any surviving copy, just as for a later scan.
+    if (recoveryReady || _initializing != null) {
       _qrCheckpointSaved = _replaceCheckpointQr(qr.qrRaw, qr.capturedAt);
     }
     return parsed;
   }
 
-  bool parseQrBytes(List<int> bytes) => _parseQr(() => qr.parseQrBytes(bytes));
+  bool parseQrBytes(List<int> bytes, {DateTime? capturedAt}) =>
+      _parseQr(() => qr.parseQrBytes(bytes, capturedAt: capturedAt));
   bool parseQrText(String input) => _parseQr(() => qr.parseQrText(input));
 
   Future<bool> _replaceCheckpointQr(
@@ -879,20 +962,21 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  Future<bool> clearQr() async {
+  Future<bool> clearQr({void Function()? onFailure}) async {
     final previous = qr.qrRaw;
     final capturedAt = qr.capturedAt;
     _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
-    qr.clearQr();
     final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
+    _pendingQrClear = write;
+    qr.clearQr();
     final saved = await write;
-    if (!saved &&
-        !disposed &&
-        revision == _qrContentRevision &&
-        previous != null &&
-        qr.qrRaw == null) {
-      qr.restoreQrBytes(previous, capturedAt);
+    if (identical(_pendingQrClear, write)) _pendingQrClear = null;
+    if (!saved && !disposed && revision == _qrContentRevision) {
+      if (previous != null && qr.qrRaw == null) {
+        qr.restoreQrBytes(previous, capturedAt);
+      }
+      onFailure?.call();
     }
     return saved;
   }
@@ -918,7 +1002,7 @@ class AppDependencies extends OwnedNotifier {
   Future<bool> openFeedbackEmail(String address) =>
       settings.openFeedbackEmail(address);
   Future<void> openWebLink(Uri url) => settings.openWebLink(url);
-  Future<void> exportLog({Set<String>? sessionIds}) =>
+  Future<LogExportResult?> exportLog({Set<String>? sessionIds}) =>
       diagnostics.exportLog(sessionIds: sessionIds);
   Future<void> scanOnce() => _scanOnce();
   Future<void> scanOnceForGallery({NfcScanResult? discovered}) =>
@@ -942,7 +1026,7 @@ class AppDependencies extends OwnedNotifier {
     _unifiedScanRequest = request;
     notifyListeners();
     try {
-      if (supersedesRead || scan.releaseError != null) {
+      if (supersedesRead || scan.releasing || scan.releaseError != null) {
         await _stopOrdinaryScan();
       }
       if (_ordinaryStop case final closing?) await closing;
@@ -1047,8 +1131,11 @@ class AppDependencies extends OwnedNotifier {
   Future<void> setReadAnytimeEnabled(bool enabled) =>
       settings.setReadAnytimeEnabled(enabled);
 
-  Future<bool> archiveCardExists(String fingerprint) =>
-      archive.cardExists(fingerprint);
+  /// Keep the ordinary recovery check lightweight. Imported cards may still
+  /// have their original identity until the first confirmed NFC overwrite.
+  Future<bool> hasArchiveSaveTarget(PendingCardSave capture) async =>
+      await archive.cardExists(capture.fingerprint) ||
+      await archive.repository.matchImportedRead(capture) != null;
 
   // A claimed capture temporarily disappears from pending while the write can
   // still fail and restore it. Observe the completed write before deciding.
@@ -1068,27 +1155,39 @@ class AppDependencies extends OwnedNotifier {
     }
 
     checkActivity();
+    final bool confirmed;
     try {
-      await Future.wait([
-        archive.finishWrites(),
-        archiveTransfer.finishWrites(),
-        if (_recoveredSave case final saving?) saving.future,
-      ]).timeout(const Duration(seconds: 5));
+      confirmed = await settings
+          .finishWrites(
+            waitingFor: [
+              archive.finishWrites(),
+              archiveTransfer.finishWrites(),
+              if (_recoveredSave case final saving?) saving.future,
+            ],
+          )
+          .timeout(const Duration(seconds: 5));
     } on TimeoutException {
       throw const UpdateFailure('正在保存，完成后可继续安装');
     } catch (_) {
       throw const UpdateFailure('保存未完成，请先检查读卡结果');
     }
     checkActivity();
+    if (!confirmed) {
+      throw const UpdateFailure('隐私设置尚未保存，请先检查 Firebase 分析开关');
+    }
     if (savingRecoveredCapture ||
         pendingCardSave != null ||
         recoveredCapture?.canSave == true) {
       throw const UpdateFailure('请先处理未保存的读卡结果');
     }
+    if (settings.hasUnsavedSettings) {
+      throw const UpdateFailure('部分设置尚未保存，请先到设置页点「重试保存」');
+    }
   }
 
   Future<void> _closeStorage() async {
     await scan.finishPending();
+    await settings.finishWrites();
     await archive.finishWrites();
     await archiveTransfer.finishWrites();
     await _archiveIndexPreparation;

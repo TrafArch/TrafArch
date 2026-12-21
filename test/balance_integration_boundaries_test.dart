@@ -232,6 +232,72 @@ void main() {
     expect(history.batches, hasLength(3));
   });
 
+  test('合入同额但来源不同的余额后，卡包和详情以余额的观察时间为准', () async {
+    final repo = CardRepository(testDatabase());
+    final controller = _controller(repo);
+    final first = _stage(controller, _card(4225), 100);
+    await _save(repo, first, 100, payload: _verifiedPayload(first));
+    final partial = _stage(controller, _card(null), 300);
+    expect(await controller.accept(partial.pendingSaveId), isTrue);
+    final original = (await repo.getAllCards()).single;
+    expect(original.balanceText, r'HK$50.00');
+
+    final other = CardRepository(testDatabase());
+    final second = _stage(_controller(other), _card(4225), 200);
+    await _save(other, second, 200);
+    await repo.importDocuments(await other.exportDocuments());
+    final history = await ArchiveHistory(repo).load(original.id);
+    expect(history.balanceSource!.observedAt, 200);
+    expect(history.balanceText, '港币余额未读取');
+    expect(history.card!.lastReadAt, 300);
+    expect(buildArchiveHistoryExport([history]), isNot(contains(r'HK$50.00')));
+
+    final doc = (await repo.exportDocuments()).single;
+    final preloaded = await repo.walletDetailInput(original.id);
+    final rows = [
+      ArchiveRows.fromDocument(doc),
+      preloaded!.decodeInto(ArchiveDetailCache()),
+      await repo.getArchiveRows(original.id),
+      (await repo.watchAllArchiveRows().first).single,
+      (await repo.watchArchiveRowsForDetail(original.id).first).single,
+    ];
+    // Legacy index writes mark the document dirty. Until refresh, the
+    // indexed observation clock must accompany the indexed balance.
+    await repo.db.update(repo.db.savedCards).replace(doc.card);
+    rows.add((await repo.watchAllArchiveRows().first).single);
+    for (final row in rows) {
+      final projected = ArchiveHistory.project(row);
+      expect(projected.balanceText, history.balanceText);
+      expect(projected.balanceSource!.observedAt, 200);
+      expect(
+        ArchiveHistory.project(row, includeRecords: false).balanceText,
+        history.balanceText,
+      );
+    }
+  });
+
+  test('部分读取只更新了余额来源时，再保存不产生额外旧版读取批次', () async {
+    final repo = CardRepository(testDatabase());
+    final controller = _controller(repo);
+    for (final (time, amount) in [
+      (100, 3000),
+      (300, null),
+      (200, 4225),
+      (400, 5300),
+    ]) {
+      final capture = _stage(controller, _card(amount), time);
+      expect(await controller.accept(capture.pendingSaveId), isTrue);
+    }
+    final doc = (await repo.exportDocuments()).single;
+    expect(
+      doc.batches.map((b) => b.readAt),
+      unorderedEquals([100, 200, 300, 400]),
+    );
+    final history = await ArchiveHistory(repo).load(doc.card.id);
+    expect(history.batches, hasLength(4));
+    expect(history.balanceSource!.observedAt, 400);
+  });
+
   test('晚到的同金额观察可更新部分读取的来源，但不能借用旧 verified 解释', () async {
     final repository = CardRepository(testDatabase());
     final controller = _controller(repository);

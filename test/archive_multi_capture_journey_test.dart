@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
@@ -16,6 +18,7 @@ import 'package:transit_card_analyzer/features/transit_analysis/balance_interpre
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
@@ -23,6 +26,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_pa
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
+import 'support/archive_field_round_trip.dart';
 import 'support/test_database.dart';
 
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
@@ -122,7 +126,7 @@ void main() {
     expect(fields.map((map) => map.reads), everyElement(greaterThan(0)));
   });
 
-  test('重庆设施的1A两侧分别计次，同一乘坐的1E和重复读取不增加次数', () {
+  (BusTransitRecord, List<TUnionTripRecord>) facilityRides() {
     // Synthetic direction-tagged evidence for two rides eight minutes apart.
     final raw = List.filled(88, 0);
     raw[0] = 2;
@@ -151,6 +155,91 @@ void main() {
           balanceFen: entry ? 9000 : 8800,
         ),
     ];
+    return (bus, cycles);
+  }
+
+  test('一票制设施的应用扣款导回后保留分类，不能按普通公交汇总', () async {
+    final (bus, cycles) = facilityRides();
+    for (final withCycle in [false, true]) {
+      final snapshot = CardSessionSnapshot(
+        context: _context,
+        buses: [bus],
+        processTrips: [if (withCycle) cycles.last],
+      ).encode();
+      final source = projectGalleryArchiveSpending(_history([snapshot]));
+      expect(source.total, 200);
+      expect(source.rideCount, 1);
+      expect(source.categories, {'其他': 200});
+      final imported = await reimportArchiveFields(snapshot);
+      final restored = projectGalleryArchiveSpending(imported);
+      expect(restored.total, source.total);
+      expect(restored.rideCount, source.rideCount);
+      expect(restored.categories, source.categories);
+      final row = imported.importedRecords.singleWhere(
+        (r) => r['source'] == 'TU 0x1A',
+      );
+      expect(row['record_type'], '一票制设施 · 消费');
+      expect(row['amount'], '-2.00');
+      expect(archiveFieldDebit({...row, 'exit_time': null}), isNull);
+      expect(
+        archiveFieldDebit({...row, 'exit_time': '2025-07-10T01:00:00'}),
+        isNull,
+      );
+    }
+  });
+
+  test('一票制设施钱包只关联一次乘坐时，导回不重复计费也不合并另一趟', () async {
+    final (bus, cycles) = facilityRides();
+    for (final first in [false, true]) {
+      final paid = first ? cycles.first : cycles.last;
+      final expected = first ? 400 : 200;
+      final snapshot = CardSessionSnapshot(
+        context: _context,
+        buses: [bus],
+        processTrips: [paid],
+        trips: [
+          TransitTrip(
+            time: paid.time,
+            amountFen: 200,
+            isConsume: true,
+            typeName: '消费',
+            overdraftLimitFen: 0,
+            sequence: 12,
+            terminalId: first ? '000000000011' : '000000000012',
+            cityCode: '6900',
+            appTypeName: '公共汽电车',
+            lineLabel: '704',
+            matchedProcessTrip: paid,
+          ),
+        ],
+      ).encode();
+      final source = projectGalleryArchiveSpending(_history([snapshot]));
+      expect(source.total, expected);
+      expect(source.rideCount, first ? 2 : 1);
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(snapshot, fields: fields);
+        expect(projectGalleryArchiveSpending(imported).total, expected);
+        if (fields == ArchiveExportOptions.defaultFields) {
+          expect(
+            projectGalleryArchiveSpending(imported).rideCount,
+            source.rideCount,
+          );
+          expect(
+            imported.importedRecords
+                .where((row) => row['amount'] != null)
+                .map((row) => row['source']),
+            unorderedEquals(['TU 0x18 + 0x1E', if (first) 'TU 0x1A']),
+          );
+        }
+      }
+    }
+  });
+
+  test('重庆设施的1A两侧分别计次，同一乘坐的1E和重复读取不增加次数', () {
+    final (bus, cycles) = facilityRides();
     final history = _history([
       for (final withCycles in [true, false])
         CardSessionSnapshot(
@@ -340,6 +429,254 @@ void main() {
     });
     _expectUnchanged(history, payloads, before);
   });
+
+  test('重读补齐站名时同一笔1A扣款导回一次，保留各批原始金额', () async {
+    final raw = _snapshot(rails: [_rail()], marker: 'old');
+    final updated = jsonDecode(_snapshot(rails: [_rail()], marker: 'named'));
+    updated['rails'].single['exitStationName'] = '新站名';
+    final named = jsonEncode(updated);
+    for (final captures in [
+      [raw, named],
+      [named, raw],
+      [raw, raw, named],
+    ]) {
+      final history = _history(captures);
+      expect(history.records, hasLength(2));
+      expect(_journeys(history), hasLength(1));
+      expect(projectGalleryArchiveSpending(history).total, 300);
+      final restored = await reimportArchiveFields(
+        captures.last,
+        previousSnapshots: captures.sublist(0, captures.length - 1),
+      );
+      final stats = projectGalleryArchiveSpending(restored);
+      expect(stats.total, 300);
+      expect(stats.rideCount, 1);
+      expect(restored.importedRecords.map((r) => r['amount_raw']), [
+        '300',
+        '300',
+      ]);
+      expect(
+        restored.importedRecords.map((r) => r['amount']),
+        unorderedEquals(['-3.00', null]),
+      );
+    }
+  });
+
+  test('同一时间同额的不同1A出站不能因导出合并扣款而漏算', () async {
+    final first = _snapshot(rails: [_rail(destination: 2)], marker: 'two');
+    final next = _snapshot(rails: [_rail(destination: 3)], marker: 'three');
+    expect(projectGalleryArchiveSpending(_history([first, next])).total, 600);
+    for (final fields in [
+      ArchiveExportOptions.defaultFields,
+      {ArchiveExportField.amount, ArchiveExportField.currency},
+    ]) {
+      final history = await reimportArchiveFields(
+        next,
+        previousSnapshots: [first],
+        fields: fields,
+      );
+      expect(history.importedRecords.map((r) => r['amount']), [
+        '-3.00',
+        '-3.00',
+      ]);
+      expect(projectGalleryArchiveSpending(history).total, 600);
+    }
+  });
+
+  void setOffset(Map row, int offset, {int drift = 0}) {
+    final times = row['capturedTimes'] as Map;
+    for (final key in times.keys) {
+      final clock = times[key] as Map;
+      final civil = (clock['civil'] as String).replaceFirst('Z', '');
+      clock['civil'] = civil;
+      clock['basis'] = 'parser-local-unverified';
+      clock['conversionOffsetMinutes'] = offset;
+      row[key] =
+          DateTime.parse('${civil}Z').millisecondsSinceEpoch -
+          offset * Duration.millisecondsPerMinute +
+          drift;
+    }
+  }
+
+  for (final bus in [true, false]) {
+    final status = bus ? '单次消费' : '补票';
+    test('跨时区重读后钱包流水滚出，$status 字段回导只计一次', () async {
+      final raw = _hexBytes(_cycle(entry: false).rawHex!)
+        ..[0] = bus ? 6 : 8
+        ..[9] = bus ? 2 : 1;
+      final cycle = const TUnionProcessParser().parseCycleTrip(raw)!;
+      final wallet = TransitTrip(
+        time: cycle.time,
+        amountFen: 300,
+        overdraftLimitFen: 0,
+        isConsume: true,
+        isCompositeConsume: true,
+        typeName: '复合消费',
+        sequence: 41,
+        terminalId: '003000010002',
+        cityCode: '1000',
+        appTypeName: bus ? '公共汽电车' : '城市轨道交通',
+        rideStatusName: status,
+        matchedProcessTrip: cycle,
+        rawHex: _trip(entry: false).rawHex,
+      );
+      String capture(int offset, {bool withWallet = false}) {
+        final payload = _snapshot(
+          marker: 'device-$offset',
+          trips: [if (withWallet) wallet],
+          processes: [cycle],
+        );
+        final data = jsonDecode(payload) as Map;
+        data['context'].remove('timeZoneOffsetMinutes');
+        setOffset(data['cycle'].single, offset);
+        if (withWallet) {
+          final trip = data['trips'].single;
+          setOffset(trip, offset);
+          setOffset(trip['matchedProcess'], offset);
+        }
+        return jsonEncode(data);
+      }
+
+      final first = capture(480, withWallet: true);
+      final next = capture(540);
+      for (final pair in [
+        [first, next],
+        [next, first],
+      ]) {
+        final history = _history(pair);
+        expect(projectGalleryArchiveSpending(history).total, 300);
+        final restored = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+        );
+        expect(projectGalleryArchiveSpending(restored).total, 300);
+        final signed = restored.importedRecords.where(
+          (row) => row['amount'] == '-3.00',
+        );
+        expect(signed.single['source'], 'TU 0x18 + 0x1E');
+        final reread = restored.importedRecords.singleWhere(
+          (row) => row['source'] == 'TU 0x1E',
+        );
+        expect(reread['amount_raw'], '300');
+        expect(reread['amount'], isNull);
+        final minimal = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+          fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+        );
+        expect(projectGalleryArchiveSpending(minimal).total, 300);
+      }
+      final shifted = jsonDecode(next);
+      shifted['cycle'].single['time'] += 1000;
+      final independent = await reimportArchiveFields(
+        jsonEncode(shifted),
+        previousSnapshots: [first],
+      );
+      expect(projectGalleryArchiveSpending(independent).total, 600);
+    });
+  }
+
+  for (final kind in ['cycle', 'rails', 'buses', 'facility']) {
+    final section = kind == 'facility' ? 'buses' : kind;
+    test('跨时区重读同一条 $kind 独立扣款只计一次，原记录和时区证据保留', () async {
+      BusTransitRecord busRide() {
+        final facility = facilityRides().$1;
+        if (kind == 'facility') return facility;
+        final raw = _hexBytes(facility.rawHex!);
+        for (final index in [0x01, 0x2C]) {
+          _putHex(raw, index, '1000');
+        }
+        return const TUnionProcessParser().parseBusTransit(2, raw)!;
+      }
+
+      String capture(
+        int offset, {
+        int drift = 0,
+        bool fixed = false,
+        bool duplicate = false,
+        String? aid,
+        bool differentClock = false,
+        bool wrongBytes = false,
+      }) {
+        final payload = section == 'buses'
+            ? CardSessionSnapshot(
+                context: _context,
+                buses: [busRide()],
+              ).encode()
+            : _snapshot(
+                marker: 'device-$offset',
+                rails: [if (section == 'rails') _rail()],
+                processes: [if (section == 'cycle') _cycle(entry: false)],
+              );
+        final data = jsonDecode(payload) as Map;
+        final context = data['context'] as Map;
+        if (!fixed) context.remove('timeZoneOffsetMinutes');
+        if (aid != null) context['applicationId'] = aid;
+        if (differentClock) context['clockBasis'] = 'different-captured-clock';
+        final rows = data[section] as List;
+        final row = rows.single as Map;
+        if (wrongBytes) {
+          row['rawHex'] = (row['rawHex'] as String)
+              .replaceFirst('20261031143029', '20261031143030')
+              .replaceFirst('20250712100800', '20250712100801');
+        }
+        setOffset(row, offset, drift: drift);
+        if (duplicate) rows.add(row);
+        return jsonEncode(data);
+      }
+
+      final first = capture(480);
+      final next = capture(540);
+      final fare = section == 'buses' ? 200 : 300;
+      for (final pair in [
+        [first, next],
+        [next, first],
+      ]) {
+        final history = _history(pair);
+        final stats = projectGalleryArchiveSpending(history);
+        expect(stats.total, fare);
+        expect(stats.rideCount, 1);
+        final journeys = _journeys(history);
+        expect(journeys, hasLength(kind == 'facility' ? 2 : 1));
+        for (final journey in journeys) {
+          expect(journey.events.expand((e) => e.sourceIds).toSet(), {
+            'read-0',
+            'read-1',
+          });
+        }
+        expect(
+          history.batches.map((b) => b.decoded.rawJson),
+          unorderedEquals(pair),
+        );
+        final restored = await reimportArchiveFields(
+          pair.last,
+          previousSnapshots: [pair.first],
+        );
+        expect(restored.importedRecords.map((r) => r['amount_raw']), [
+          '$fare',
+          '$fare',
+        ]);
+        expect(projectGalleryArchiveSpending(restored).total, fare);
+      }
+      // Even two identical raw bodies cannot explain conflicting clocks.
+      final mismatch = _history([
+        capture(480, wrongBytes: true),
+        capture(540, wrongBytes: true),
+      ]);
+      expect(projectGalleryArchiveSpending(mismatch).total, fare * 2);
+      for (final (other, count) in [
+        (capture(540, drift: 1), 2),
+        (capture(540, fixed: true), 2),
+        (capture(540, aid: 'other'), 2),
+        (capture(540, differentClock: true), 2),
+        (capture(1441), 2),
+        (capture(540, duplicate: true), 3),
+      ]) {
+        final history = _history([first, other]);
+        expect(projectGalleryArchiveSpending(history).total, fare * count);
+      }
+    });
+  }
 
   test('八次相同完整读取只显示一段行程并保留全部原批次及十六侧详情', () {
     final payloads = [

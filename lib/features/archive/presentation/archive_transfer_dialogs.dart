@@ -18,6 +18,7 @@ Future<void> exportArchiveJson(
   AppDependencies app, {
   SavedCard? card,
   ArchiveTransferNotice? onNotice,
+  Object Function()? navigationRevision,
 }) async {
   if (app.archiveTransfer.busy) return;
   final options = await showArchiveExportDialog(
@@ -25,15 +26,19 @@ Future<void> exportArchiveJson(
     cardName: card?.displayName,
   );
   if (!context.mounted || options == null) return;
+  // Popping the options dialog itself advances the navigator revision.
+  final revision = navigationRevision?.call();
+  bool stillCurrent() => navigationRevision?.call() == revision;
   try {
     final name = await app.archiveTransfer.export(
       options: options,
       cardIds: card == null ? null : {card.id},
+      canPresent: () => context.mounted && stillCurrent(),
     );
-    if (!context.mounted || name == null) return;
+    if (!context.mounted || !stillCurrent() || name == null) return;
     _showNotice(context, onNotice, '已保存：$name');
   } catch (error) {
-    if (context.mounted) {
+    if (context.mounted && stillCurrent()) {
       _showNotice(context, onNotice, '导出失败：${_errorText(error)}', failed: true);
     }
   }

@@ -9,9 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
 import 'support/gallery_back_gesture.dart';
+import 'support/picked_image_fixture.dart';
 
 class _FaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
@@ -119,6 +121,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('裁切会话持有已解码图片，选图完成不残留私有缓存副本', (tester) async {
+    final cache = pickedImageCache();
+    final picked = File(imagePath)
+        .copySync(File.fromUri(cache.uri.resolve('picked_42.img')).path);
+    mockPicker(() async => picked.path);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    expect(c.faceCrop?.editing, isTrue);
+    expect(picked.existsSync(), isFalse);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(c.faceCrop?.editing, isNot(true));
+    expect(tester.takeException(), isNull);
+  });
 
   for (final delayed in [false, true]) {
     testWidgets('卡面保存失败通过窗口播报错误（延迟 $delayed）', (tester) async {
@@ -392,6 +409,44 @@ void main() {
     expect(store.values, isEmpty);
   });
 
+  for (final action in ['调整图片', '暖铜']) {
+    testWidgets('外层选图迟到不覆盖随后选择的$action', (tester) async {
+      await mountFace(tester);
+      if (action == '调整图片') {
+        mockPicker(() async => imagePath);
+        await pickAndFinish(tester);
+        await tester.tap(find.byTooltip('返回更换卡面'));
+        await tester.pumpAndSettle();
+      }
+      final original = c.faceCrop;
+      final pick = Completer<String?>();
+      mockPicker(() => pick.future);
+      final choose = find.text('从相册选择图片');
+      await tester.ensureVisible(choose);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(choose);
+        await tester.pumpAndSettle();
+        expect(find.text(picking), findsOneWidget);
+        final next = find.text(action);
+        await tester.ensureVisible(next);
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        if (action == '调整图片') {
+          expect(original!.editing, isTrue);
+        } else {
+          expect(c.current.face, 'amber');
+        }
+        pick.complete(otherImagePath);
+        await waitForPicker(tester);
+      });
+      await tester.pumpAndSettle();
+      expect(c.faceCrop, same(original));
+      expect(c.current.image, isNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('leaving and reopening the editor ignores a late replacement', (
     tester,
   ) async {
@@ -476,6 +531,50 @@ void main() {
     expect(c.faceCrop!.list.offsetY, 0);
     expect(tester.takeException(), isNull);
   });
+
+  for (final leave in ['换图', '关闭', '排队时结束裁切']) {
+    testWidgets('重置全部只作用于发起确认的裁切，$leave 后失效', (tester) async {
+      mockPicker(() async => imagePath);
+      await mountFace(tester);
+      await pickAndFinish(tester);
+      final reset = find.text('重置全部');
+      final first = c.faceCrop!;
+      if (leave == '排队时结束裁切') {
+        GalleryFeedbackHost.show(tester.element(reset), '保留这一条提示');
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      final action = find.byKey(const ValueKey('gallery-feedback-action'));
+      final oldAction = leave == '排队时结束裁切'
+          ? null
+          : tester.widget<TextButton>(action).onPressed;
+      if (leave == '换图') {
+        await pickAndFinish(tester, label: '换一张');
+        expect(c.faceCrop, isNot(same(first)));
+        c.updateFaceCrop(detail: const GalleryFaceCrop(scale: 2));
+        // The real image decoder initiated the dismissal outside fake time.
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      } else {
+        c.back();
+        if (leave == '关闭') c.back();
+      }
+      await tester.pumpAndSettle();
+      if (leave == '排队时结束裁切') {
+        expect(find.text('保留这一条提示'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('gallery-feedback-dismiss')),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(action, findsNothing);
+      expect(find.text('重置两个区域的裁切？'), findsNothing);
+      oldAction?.call();
+      await tester.pump();
+      if (leave == '换图') expect(c.faceCrop!.detail.scale, 2);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('back keeps the session; the outer 完成 commits both crops', (
     tester,

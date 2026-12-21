@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/gallery/gallery_calendar.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/archive_field_round_trip.dart';
@@ -76,9 +77,21 @@ void main() {
           statusCode: 0,
           entryTime: DateTime.utc(2026, 10, 2, 10),
           exitTime: DateTime.utc(2026, 10, 1, 18),
+          entryStationCode: '11',
+          exitStationCode: '22',
+          entryLineCode: '0010',
+          exitLineCode: '0020',
           transactionAmountFen: 560,
         ),
       ],
+      recordProvenance: {
+        'buses[0]': {
+          'capturedDisplay': {
+            'entry': {'station': '本次上车', 'line': '10路'},
+            'exit': {'station': '上趟下车', 'line': '20路'},
+          },
+        },
+      },
     ).encode();
     for (final omitted in [
       <ArchiveExportField>{},
@@ -88,11 +101,30 @@ void main() {
     ]) {
       final imported = await reimportArchiveFields(
         snapshot,
-        fields: ArchiveExportOptions.defaultFields.difference(omitted),
+        fields: ArchiveExportField.values.toSet().difference(omitted),
       );
       final row = imported.importedRecords.single;
       expect(row['amount_raw'], '560');
       expect(row['amount'], isNull);
+      expect(row['entry_station'], '本次上车');
+      expect(row['entry_line'], '10路');
+      expect(row['entry_station_code'], '11');
+      expect(row['entry_line_code'], '0010');
+      expect(
+        galleryFieldRecordTime(row),
+        omitted.contains(ArchiveExportField.entryTime)
+            ? isNull
+            : startsWith('2026-10-02'),
+      );
+      for (final field in [
+        'time',
+        'station',
+        'station_code',
+        'line',
+        'line_code',
+      ]) {
+        expect(row['exit_$field'], isNull);
+      }
       expect(projectGalleryArchiveSpending(imported).total, 0);
     }
   });
@@ -229,6 +261,44 @@ void main() {
       isFalse,
     );
   });
+  test('轨道出闸时间缺失或倒序时精简字段不应多计票价', () async {
+    final start = DateTime.utc(2026, 10, 2);
+    for (final end in [null, start.subtract(const Duration(days: 1))]) {
+      final snapshot = CardSessionSnapshot(
+        context: _wallet,
+        rails: [
+          TransitRecord(
+            statusCode: 2,
+            entryTime: start,
+            exitTime: end,
+            entryStationName: '本次进站',
+            exitStationName: '旧出站',
+            exitAmountFen: 300,
+          ),
+        ],
+      ).encode();
+      for (final fields in [
+        ArchiveExportOptions.defaultFields,
+        ArchiveExportOptions.defaultFields.difference({
+          ArchiveExportField.exitTime,
+        }),
+        {ArchiveExportField.amount, ArchiveExportField.currency},
+      ]) {
+        final imported = await reimportArchiveFields(snapshot, fields: fields);
+        final row = imported.importedRecords.single;
+        expect(projectGalleryArchiveSpending(imported).total, 0);
+        if (row.containsKey('amount_raw')) expect(row['amount_raw'], '300');
+        expect(row['amount'], isNull);
+        if (end != null && fields.contains(ArchiveExportField.entryTime)) {
+          expect(galleryFieldRecordTime(row), startsWith('2026-10-02'));
+          expect(row['entry_station'], '本次进站');
+          expect(row['exit_station'], isNull);
+          expect(row['exit_time'], isNull);
+        }
+      }
+    }
+  });
+
   test('轨道已出站记录的本地钟与旧毫秒时间在默认字段回导后仍可比较', () async {
     final start = DateTime.utc(2026, 10, 2);
     final data = jsonDecode(
@@ -516,6 +586,162 @@ void main() {
     final stats = projectGalleryArchiveSpending(history);
     expect(stats.undatedCount, 8);
     expect(stats.daily, {epoch: 400, DateTime.utc(1969, 12, 31): 200});
+  });
+
+  test('独立过程扣款保留一票制设施乘行，其他城市同号公交仍是普通消费', () async {
+    for (final (city, line, rides) in [
+      ('6900', '0703', 1),
+      ('6900', '0704', 1),
+      ('6900', '0702', 0),
+      ('3100', '0703', 0),
+    ]) {
+      final snapshot = CardSessionSnapshot(
+        context: _wallet,
+        cardCityCode: '4401',
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 2,
+            cityCode: city,
+            terminalId: '0000000000000073',
+            lineStationCode: '${line}0000000000',
+            time: DateTime(2025, 7, 12, 10, 34),
+            amountFen: 100,
+            balanceFen: 5000,
+          ),
+        ],
+      ).encode();
+      final imported = await reimportArchiveFields(snapshot);
+      final summary = projectGalleryArchiveSpending(imported);
+      expect(summary.total, 100);
+      expect(summary.rideCount, rides, reason: '$city $line');
+      expect(
+        imported.importedRecords.single['record_type'],
+        rides == 1 ? '一票制设施 · 消费' : '单次消费',
+      );
+    }
+  });
+
+  test('未另标上车的一票制设施在字段导回后仍按实际乘行计数', () async {
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, amount, line) in [
+          (1, 100, '703'),
+          (2, 200, '704'),
+          (3, 200, '704'),
+        ])
+          TransitTrip(
+            sequence: sequence,
+            time: DateTime.utc(2025, 7, 12, 10, sequence),
+            terminalId: '000102030405',
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            isEntry: false,
+            typeName: '消费',
+            cityCode: '6900',
+            lineLabel: line,
+            appTypeName: '公共汽电车',
+          ),
+      ],
+    ).encode();
+    final imported = await reimportArchiveFields(snapshot);
+    final summary = projectGalleryArchiveSpending(imported);
+    expect(summary.total, 500);
+    expect(summary.rideCount, 3);
+    expect(
+      summary.entries.map((entry) => entry.record['kind']),
+      everyElement('facility'),
+    );
+    expect(
+      imported.importedRecords.map((row) => row['line']),
+      unorderedEquals(['703', '704', '704']),
+    );
+  });
+
+  test('独立进站交易不计消费，已核实一票制设施仍保留实际扣款', () async {
+    final snapshot = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final (sequence, amount, line) in [
+          (1, 999, null),
+          (2, 160, '702'),
+          (3, 150, '701'),
+        ])
+          TransitTrip(
+            sequence: sequence,
+            time: DateTime.utc(2026, 11, 30, sequence),
+            terminalId: '000102030405',
+            amountFen: amount,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            isEntry: true,
+            typeName: '消费',
+            cityCode: '6900',
+            lineLabel: line,
+            appTypeName: line == null ? '轨道交通' : '公共汽电车',
+            rideStatusName: line == null ? null : '上车',
+          ),
+      ],
+    ).encode();
+    final full = await reimportArchiveFields(snapshot);
+    expect(
+      {
+        for (final row in full.importedRecords)
+          row['amount_raw']: row['amount'],
+      },
+      {'999': null, '160': '-1.60', '150': '-1.50'},
+    );
+    expect(
+      full.importedRecords.singleWhere(
+        (r) => r['amount_raw'] == '160',
+      )['record_type'],
+      '上车',
+    );
+    final summary = projectGalleryArchiveSpending(full);
+    expect(summary.total, 150);
+    expect(summary.entries.single.record['kind'], 'facility');
+    final minimal = await reimportArchiveFields(
+      snapshot,
+      fields: {ArchiveExportField.amount, ArchiveExportField.currency},
+    );
+    expect(projectGalleryArchiveSpending(minimal).total, 150);
+  });
+
+  test('旧 TU 时间戳字段导回保留 UTC 原值，消费不借用 UTC 日期', () async {
+    final time = DateTime.utc(2026, 11, 30, 16, 30);
+    final raw = CardSessionSnapshot(
+      context: _wallet,
+      trips: [
+        for (final sequence in [1, 2])
+          TransitTrip(
+            sequence: sequence,
+            time: time,
+            terminalId: '000102030405',
+            amountFen: sequence * 100,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            typeName: '消费',
+          ),
+      ],
+    ).encode();
+    final data = jsonDecode(raw) as Map;
+    data['trips'][0].remove('capturedTimes');
+    final history = await reimportArchiveFields(jsonEncode(data));
+    final rows = history.importedRecords;
+    expect(
+      rows.map((row) => row['time']),
+      everyElement(time.toIso8601String()),
+    );
+    expect(
+      rows.map((row) => row['time_basis']),
+      unorderedEquals(['stored_epoch_unverified', 'UTC+00:00']),
+    );
+    final summary = projectGalleryArchiveSpending(history);
+    expect(summary.total, 300);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, {DateTime.utc(2026, 11, 30): 200});
   });
 
   test('仅进站的轨道和公交应用记录不导出扣款，保留已完成票价', () async {

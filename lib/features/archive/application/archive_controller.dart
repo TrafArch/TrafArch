@@ -61,6 +61,12 @@ class ArchiveController extends OwnedNotifier {
   bool savingCapture(String id) => _writes.containsValue(id);
 
   SavedCard? matchedCard;
+  ({String attemptId, String batchId})? _committedBatch;
+  String? committedBatchFor(String? attemptId) {
+    final batch = _committedBatch;
+    return batch != null && batch.attemptId == attemptId ? batch.batchId : null;
+  }
+
   ArchiveSaveResult? readDecision;
 
   void Function() preserveSession() {
@@ -70,6 +76,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint: fingerprint,
       saveDisposition: saveDisposition,
       matchedCard: matchedCard,
+      committedBatch: _committedBatch,
       readDecision: readDecision,
       autoSaveNotice: autoSaveNotice,
     );
@@ -80,6 +87,7 @@ class ArchiveController extends OwnedNotifier {
       fingerprint = previous.fingerprint;
       saveDisposition = previous.saveDisposition;
       matchedCard = previous.matchedCard;
+      _committedBatch = previous.committedBatch;
       readDecision = previous.readDecision;
       autoSaveNotice = previous.autoSaveNotice;
     };
@@ -92,6 +100,7 @@ class ArchiveController extends OwnedNotifier {
     fingerprint = null;
     autoSaveNotice = null;
     matchedCard = null;
+    _committedBatch = null;
     readDecision = null;
     saveDisposition = null;
     notifyListeners();
@@ -200,8 +209,11 @@ class ArchiveController extends OwnedNotifier {
       final rails = <TransitRecord>[];
       final busSources = <TUnionProcessRecord>[];
       final buses = <BusTransitRecord>[];
+      var hasRailSlot = false;
       for (final record in parsed.transitProcessRecords) {
-        if (record.sfi != 0x1A || record.isBlank) continue;
+        if (record.sfi != 0x1A) continue;
+        if (record.recordNumber == 1) hasRailSlot = true;
+        if (record.isBlank) continue;
         final rail = record.railTransit;
         final bus = record.busTransit;
         if (rail != null) {
@@ -213,7 +225,9 @@ class ArchiveController extends OwnedNotifier {
           busSources.add(record);
         }
       }
-      if (rails.isEmpty) {
+      // An explicit slot (even a blank one) takes precedence over the
+      // original bulk response retained for an incomplete suffix.
+      if (rails.isEmpty && !hasRailSlot) {
         for (final record in parsed.transitProcessRecords) {
           if (record.sfi != 0x1A ||
               record.recordNumber != 0 ||
@@ -555,6 +569,7 @@ class ArchiveController extends OwnedNotifier {
     }
     final generation = _generation;
     PendingCardSave? claimed;
+    ArchiveReadWrite? written;
     final done = Completer<void>();
     _writes[done.future] = id;
     try {
@@ -581,12 +596,24 @@ class ArchiveController extends OwnedNotifier {
         if (existing != null && conflictPolicy == ArchiveConflictPolicy.skip) {
           return ArchiveSaveResult.skipped;
         }
-        await _save(item, existing, capturedParseVersion, initialCustomName);
+        written = await _save(
+          item,
+          existing,
+          capturedParseVersion,
+          initialCustomName,
+        );
         return existing == null
             ? ArchiveSaveResult.created
             : ArchiveSaveResult.updated;
       });
       if (claimed != null && !disposed && generation == _generation) {
+        // Publish the transaction's final card only after commit. A failed
+        // write must not leave an apparent match for a newly created card.
+        final commit = written;
+        if (commit != null) matchedCard = commit.card;
+        _committedBatch = commit == null
+            ? null
+            : (attemptId: id, batchId: commit.batchId);
         saveDisposition = result == ArchiveSaveResult.skipped
             ? CaptureSaveDisposition.skipped
             : automatic
@@ -629,11 +656,11 @@ class ArchiveController extends OwnedNotifier {
       return match != null;
     } catch (e) {
       log('卡片档案存在性检查失败：$e');
-      return false;
+      rethrow;
     }
   }
 
-  Future<void> _save(
+  Future<ArchiveReadWrite> _save(
     PendingCardSave item,
     SavedCard? existing,
     int? parseVersion,
@@ -653,7 +680,7 @@ class ArchiveController extends OwnedNotifier {
         (at != null &&
             existing?.lastReadAt != null &&
             at < existing!.lastReadAt!);
-    await repository.writeReadInTransaction(
+    return repository.writeReadInTransaction(
       item,
       existing: existing,
       payloadWithRetainedBalance: payload,

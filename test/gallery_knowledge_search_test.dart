@@ -1,8 +1,4 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
@@ -10,136 +6,47 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
-import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
+import 'support/gallery_knowledge_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late GalleryKnowledgeIndex index;
   setUpAll(() {
-    index = GalleryKnowledgeIndex.fromPaths({
-      for (final system in ['TU', 'CU'])
-        system: File('assets/data/TrafArch_Database_$system.sqlite')
-            .absolute
-            .path,
-    });
+    index = gallerySearchFixture();
   });
 
-  test('published search spans both systems and retains exact source keys', () {
-    final cities = index.search(' 上海 ')[GalleryKnowledgeKind.city]!;
-    expect(cities.map((result) => result.city.system), ['TU', 'CU']);
-    expect(cities.every((result) => result.city.codeCount > 0), isTrue);
-    final lines = index.search('１号线')[GalleryKnowledgeKind.line]!;
-    expect(lines.first.title, '1号线');
-    expect(lines.any((result) => result.city.system == 'CU'), isTrue);
-    final stations = index.search('航中路')[GalleryKnowledgeKind.station]!;
+  test('search keeps full keys, leading zeros, TU and CU isolated', () {
+    final stations = index.search('示例终点')[GalleryKnowledgeKind.station]!;
+    expect(stations.single.city.system, 'TU');
+    expect(index.search('１号线')[GalleryKnowledgeKind.line], isNotEmpty);
     expect(
-      stations.map((result) => result.city.system),
-      containsAll(['TU', 'CU']),
-    );
-    final codes = index.search('290000100018')[GalleryKnowledgeKind.code]!;
-    expect(codes.first.code, '290000100018');
-    expect(codes.first.station!.name, '航中路');
-    expect(codes.first.line!.name, '10号线');
-    expect(codes.first.source, 'M0.i0.a');
-    expect(index.search('29000010001')[GalleryKnowledgeKind.code], isNotEmpty);
-    expect(index.search('00100018')[GalleryKnowledgeKind.code], isNull);
-  });
-
-  test('福州滨海中央商务区按线路保留两个站码', () {
-    final hits = index.search('滨海中央商务区')[GalleryKnowledgeKind.station]!;
-    expect(
-      {
-        for (final hit in hits)
-          if (hit.city.system == 'TU' && hit.city.code == '3910')
-            for (final (code, _) in hit.station!.codes) (hit.line!.name, code),
-      },
-      {('6号线', '39100648'), ('滨海快线', '39101543')},
-    );
-  });
-
-  test('line codes resolve to their own line with original spelling', () {
-    for (final (system, city, line, code) in [
-      ('TU', '2900', '10号线', '29000010'),
-      ('TU', '2900', '10号线', '0010'),
-      ('TU', '3910', '1号线', '01'),
-      ('TU', '3030', '6号线', '0006'),
-      ('TU', '1000', '昌平线', '5E'),
-      ('TU', '2900', '朱泾7', '1657'),
-      ('TU', '5810', '广清城际', '0070'),
-      ('TU', '5810', '广州东环城际', '0071'),
-      ('TU', '5810', '广肇城际', '0072'),
-      ('TU', '5810', '广惠城际', '0073'),
-      ('TU', '5810', '琶莲城际', '0074'),
-      ('TU', '5810', '广州东环城际', '0075'),
-      ('TU', '5810', '广州东环城际', '0076'),
-      ('TU', '5810', '新白广城际', '0077'),
-      ('TU', '5810', '穗深城际', '0078'),
-      ('TU', '6110', '1号线', '611000000001'),
-      ('CU', '2000', '10号线', '1110'),
-      ('CU', '2150', '1号线', '03000003'),
-      ('CU', '2500', '4号线', '04'),
-      ('CU', '2500', '4号线', '00000000000004'),
-      ('CU', '5180', '1号线', '518068'),
-      ('CU', '5180', '2号线', '518060'),
-      ('CU', '5180', '3号线', '518061'),
-      ('CU', '5180', '5号线', '518063'),
-      ('CU', '5180', '7号线', '518065'),
-      ('CU', '5180', '8号线', '518066'),
-      ('CU', '5180', '9号线', '518067'),
-      ('CU', '5180', '11号线', '518041'),
-    ]) {
-      final hits = index.search(code)[GalleryKnowledgeKind.code] ?? [];
-      expect(
-        hits.where(
-          (hit) =>
-              hit.code == code &&
-              hit.city.system == system &&
-              hit.city.code == city &&
-              hit.line?.name == line &&
-              hit.station == null &&
-              hit.line!.codes.contains(code),
-        ),
-        hasLength(1),
-        reason: '$system $city $line $code',
-      );
-    }
-  });
-
-  test('station and terminal keys stay separate from line codes', () {
-    GalleryKnowledgeLine line(String system, String cityCode, String name) =>
-        index.cities
-            .singleWhere(
-              (city) => city.system == system && city.code == cityCode,
-            )
-            .lines
-            .singleWhere((line) => line.name == name);
-    expect(line('TU', '2900', '10号线').codes, isNot(contains('290000100018')));
-    expect(line('TU', '1610', '2').codes, isEmpty);
-    expect(line('CU', '2000', '浦江线').codes, isNot(contains('1108')));
-    expect(line('CU', '2000', '8号线').codes, contains('1108'));
-  });
-
-  test('default loader validates the bundled packages and builds the index off-isolate', () async {
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    final support = await Directory.systemTemp.createTemp(
-      'trafarch-gallery-search-',
-    );
-    addTearDown(() => support.delete(recursive: true));
-    messenger.setMockMethodCallHandler(paths, (_) async => support.path);
-    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
-    final loaded = await GalleryKnowledgeIndex.load();
-    expect(
-      loaded
-          .search('2000111018')[GalleryKnowledgeKind.code]!
+      index
+          .search('290000100018')[GalleryKnowledgeKind.code]!
           .first
           .station!
           .name,
-      '航中路',
+      '示例终点',
     );
+    expect(
+      index
+          .search('200011023400')[GalleryKnowledgeKind.code]!
+          .first
+          .city
+          .system,
+      'CU',
+    );
+    expect(index.search('00100018')[GalleryKnowledgeKind.code], isNull);
   });
+
+  test(
+    'a fresh installation without station packages has an empty index',
+    () async {
+      final loaded = await GalleryKnowledgeIndex.load();
+      expect(loaded.cities, isEmpty);
+      expect(loaded.search('1号线'), isEmpty);
+    },
+  );
 
   Future<GalleryController> openKnowledge(
     WidgetTester tester,
@@ -148,12 +55,8 @@ void main() {
     tester.view.physicalSize = const Size(412, 892);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..navigate(GalleryPage.knowledge);
+    final controller = GalleryController(GalleryData(galleryKnowledgeFixture()))
+      ..navigate(GalleryPage.knowledge);
     addTearDown(controller.dispose);
     await tester.pumpWidget(
       GalleryApp(controller: controller, loadKnowledgeIndex: load),
@@ -323,17 +226,17 @@ void main() {
       // US-008：编码结果并入二级城市页，不再有站点详情页（spec §2.1/§12）。
       expect(controller.page, GalleryPage.knowledgeCity);
       expect(controller.knowledgeCityLine, '10号线');
-      expect(controller.knowledgeCityStation, '航中路');
+      expect(controller.knowledgeCityStation, '示例终点');
       expect(controller.knowledgeCityCode, '290000100018');
       expect(find.text('匹配编码 290000100018'), findsOneWidget);
       expect(find.text('来源字段 M0.i0.a'), findsOneWidget);
-      expect(find.text('航中路'), findsOneWidget);
+      expect(find.text('示例终点'), findsOneWidget);
       final city = controller.selectedKnowledgeCity!;
       final lineIndex = city.lines.indexWhere(
         (line) => line.name == controller.knowledgeCityLine,
       );
       final stationIndex = city.lines[lineIndex].stations.indexWhere(
-        (station) => station.name == '航中路',
+        (station) => station.name == '示例终点',
       );
       expect(stationIndex, greaterThanOrEqualTo(0));
       final row = find.byKey(
@@ -439,79 +342,18 @@ void main() {
     },
   );
 
-  testWidgets(
-    'declared line counts agree across the card, city page and both entries',
-    (tester) async {
-      final controller = await openKnowledge(tester, () async => index);
-      final list = find.byKey(
-        PageStorageKey('gallery-${controller.generation}-knowledge'),
-      );
-      // TU 上海的样例快照：声明 25 条线路，浏览列表有 26 条（含未标注线路）。
-      final cityLabel = find.text('上海');
-      await tester.scrollUntilVisible(
-        cityLabel,
-        300,
-        scrollable: galleryVerticalScroll(within: list),
-      );
-      await tester.ensureVisible(cityLabel);
-      await tester.pumpAndSettle();
-      final card = find
-          .ancestor(of: cityLabel, matching: find.byType(InkWell))
-          .first;
-      expect(
-        find.descendant(of: card, matching: find.textContaining('收录 25 条线路')),
-        findsOneWidget,
-      );
-
-      await tester.tap(cityLabel);
-      await tester.pumpAndSettle();
-      expect(controller.page, GalleryPage.knowledgeCity);
-      final fromRegion = controller.selectedKnowledgeCity!;
-      expect(fromRegion.name, '上海');
-      expect(fromRegion.lineCount, 25);
-      expect(fromRegion.lines, hasLength(26));
-      expect(find.text('25'), findsOneWidget);
-      expect(find.text('收录 25 条线路'), findsOneWidget);
-
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await tester.tap(entry);
-      await tester.pumpAndSettle();
-      await tester.enterText(input, '上海');
-      await tester.pump(const Duration(milliseconds: 280));
-      await tester.pumpAndSettle();
-      // 搜索结果摘要也走声明值（两个体系的上海快照都是 25）。
-      expect(find.textContaining('25 条线路 ·'), findsWidgets);
-      await tester.tap(find.widgetWithText(ListTile, '上海').first);
-      await tester.pumpAndSettle();
-      expect(controller.page, GalleryPage.knowledgeCity);
-      final fromCityView = controller.selectedKnowledgeCity!;
-      expect(fromCityView.system, 'TU');
-      expect(fromCityView.lineCount, 25);
-      // 发布包另有公交线路和只有前缀、尚无站点的线路，样例概况仍取声明值。
-      expect(
-        fromCityView.lines.map((line) => line.name),
-        containsAll(['朱泾7', '19号线']),
-      );
-      expect(find.text('25'), findsOneWidget);
-      expect(find.text('收录 25 条线路'), findsOneWidget);
-
-      final city = index.cities.firstWhere(
-        (city) => city.system == 'TU' && city.name == '上海',
-      );
-      expect(fromCityView.lines.length, city.lines.length);
-      expect(GalleryKnowledgeCityView.fromCity(city).lineCount, 25);
-      final root = jsonDecode(
-        File('assets/gallery/fixtures.json').readAsStringSync(),
-      ) as GalleryRecord;
-      final regions =
-          (((root['knowledge'] as Map)['systems'] as Map)['tu']
-                  as Map)['regions']
-              as List;
-      final region = regions.cast<GalleryRecord>().firstWhere(
-        (region) => region['name'] == '上海',
-      );
-      expect(GalleryKnowledgeCityView.fromRegion('TU', region).lineCount, 25);
-    },
-  );
+  test('declared counts only affect the matching system and city', () {
+    final index = gallerySearchFixture();
+    final city = index.cities.firstWhere((c) => c.code == '2900');
+    index.applyDeclaredLineCounts({
+      'tu': {'2900': 42},
+    });
+    expect(GalleryKnowledgeCityView.fromCity(city).lineCount, 42);
+    expect(
+      index.cities
+          .where((c) => c.system == 'CU')
+          .every((c) => c.declaredLineCount == null),
+      isTrue,
+    );
+  });
 }

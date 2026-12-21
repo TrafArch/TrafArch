@@ -5,10 +5,13 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart' show Variable;
 
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
+import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
 import '../../../protocols/transit/tunion/tunion_models.dart'
     show TUnionTripRecord;
+import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
+import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
@@ -18,6 +21,7 @@ import '../../transit_analysis/balance_interpretation.dart';
 import '../domain/captured_transaction_balance.dart';
 import 'archive_card_expiry.dart';
 import 'macau_pass_archive_record.dart';
+import 'tft_archive_mirrors.dart';
 
 enum ArchiveRecordKind { transaction, rail, bus, process }
 
@@ -71,6 +75,25 @@ class ArchiveHistoryRecord {
     this.cardCityCode,
     required this.sources,
   });
+
+  /// Count identical slots in one capture, but not a second observation of
+  /// the same slot. A journey can also prove repeats across distinct rows.
+  int occurrenceCount({Set<(String, String)>? excluding}) {
+    if (sources.isEmpty) return 1;
+    if (sources.length == 1) {
+      final source = sources.single;
+      return excluding?.contains((source.batchId, source.path)) == true ? 0 : 1;
+    }
+    final byBatch = <String, int>{};
+    var count = 0;
+    for (final source in sources) {
+      if (excluding?.contains((source.batchId, source.path)) == true) continue;
+      final n = (byBatch[source.batchId] ?? 0) + 1;
+      byBatch[source.batchId] = n;
+      if (n > count) count = n;
+    }
+    return count;
+  }
 
   int? get _timeMillis {
     final millis = fields['time'] ?? fields['exitTime'] ?? fields['entryTime'];
@@ -164,6 +187,9 @@ class ArchiveHistoryResult {
   final List<ArchiveHistoryRecord> records;
   final List<LocalCardHistoryRecord> localCardRecords;
   final List<Map<String, dynamic>> importedRecords;
+  // A linked TU-Reader archive may itself be a field import. Its records
+  // follow the native archive's rows in the combined, in-memory ledger.
+  final int? linkedFieldOffset;
   final Map<String, dynamic> cardExtensions;
   final SnapshotDecodeResult? latestCapture;
   final int? balanceObservedAt;
@@ -175,6 +201,7 @@ class ArchiveHistoryResult {
     this.records = const [],
     this.localCardRecords = const [],
     this.importedRecords = const [],
+    this.linkedFieldOffset,
     this.cardExtensions = const {},
     this.latestCapture,
     this.balanceObservedAt,
@@ -182,6 +209,29 @@ class ArchiveHistoryResult {
   });
 
   bool get missing => card == null;
+
+  int? get fieldOffset =>
+      card?.cardType == CardTypes.importedJson ? 0 : linkedFieldOffset;
+
+  bool isFieldRecord(int index) {
+    final first = fieldOffset;
+    if (first == null || index < first) return false;
+    final row = importedRecords[index];
+    return !row.containsKey('tu_reader_originals') &&
+        !row.containsKey('tu_reader_wallet_transaction');
+  }
+
+  /// An empty projection is conclusive only when every retained Macau Pass
+  /// capture observed the history file, including initialized legacy slots.
+  bool get hasUnobservedMacauPassHistory {
+    final type =
+        card?.cardType ?? latestCapture?.snapshot?.context.displayCardType;
+    if (type != CardTypes.macauPass) return false;
+    if (batches.isEmpty) return card?.transactionCount != 0;
+    return batches.any(
+      (batch) => !macauPassHistoryObserved(batch.decoded.snapshot),
+    );
+  }
 
   DateTime? get expiryDate {
     // Batches include the saved summary and are ordered newest first.
@@ -468,7 +518,9 @@ class ArchiveHistory {
             : CardSessionSnapshot.decodeResult(batch.payloadJson),
       );
     }
-    if (latest != null && !hasScalarBatch) {
+    if (latest != null &&
+        !hasScalarBatch &&
+        !isDerivedBalanceSummary(card, rows.batches)) {
       add(
         'surviving-scalar:${card.id}',
         card.lastReadAt ?? card.updatedAt,
@@ -523,20 +575,91 @@ class ArchiveHistory {
       importedRecords: rows.importedRecords,
       cardExtensions: rows.cardExtensions,
       latestCapture: latest,
-      balanceObservedAt: balanceObservedAt,
+      balanceObservedAt: balanceObservedAt ?? rows.balanceObservedAt,
       documentReadIssue: rows.documentReadIssue,
     );
+  }
+
+  // A short basic file can leave the secondary wallet number unknown while
+  // its 23-byte transactions are intact. Only use an unambiguous wallet in
+  // this TU archive for equality. Never fill in the captured number.
+  static String? _uniqueShenzhenWallet(Iterable<ArchiveBatchEvidence> batches) {
+    String? number;
+    final serialBytes = <int, int>{};
+    for (final batch in batches) {
+      final snapshot = batch.decoded.snapshot;
+      if (snapshot?.context.systemId != CardParserIds.shenzhenTunion) continue;
+      final wallet = snapshot!.extensions['shenzhenTong'];
+      if (wallet is! Map) continue;
+      final value = wallet['cardNumber'];
+      if (value != null && value != '') {
+        if (value is! String || (number != null && number != value)) {
+          return null;
+        }
+        number = value;
+      }
+      // Even an incomplete file may contradict a previously seen serial.
+      final raw = wallet['rawInfo'];
+      if (raw is! List) continue;
+      for (var i = 16; i < 20 && i < raw.length; i++) {
+        final byte = raw[i];
+        if (byte is! int || byte < 0 || byte > 255) return null;
+        if ((serialBytes[i] ??= byte) != byte) return null;
+      }
+    }
+    return number;
+  }
+
+  // DF 1001 is also used by BMAC. A directory alone is not a wallet.
+  static bool _beijingWallet(Object? id, Object? payload) =>
+      switch ((id, payload)) {
+        ('beijing', _) || ('df1001', {'profiles': ['beijing']}) => true,
+        _ => false,
+      };
+
+  // Old primary sections have no number. Only bridge them to a single
+  // unambiguous wallet when the complete record also matches.
+  static String? _uniqueBeijingWallet(Iterable<ArchiveBatchEvidence> batches) {
+    final numbers = <String>{};
+    for (final batch in batches) {
+      final data = batch.decoded.snapshot?.extensions;
+      final primary = data?['localCardTrips'];
+      if (primary is Map && primary['cardKindLabel'] == '北京互通卡') {
+        if (primary['cardNumber'] case final String n when n.isNotEmpty) {
+          numbers.add(n);
+        }
+      }
+      final apps = data?['applicationEvidence'];
+      if (apps is! List) continue;
+      for (final app in apps.whereType<Map>()) {
+        final payload = app['payload'];
+        if (app['confirmed'] != true ||
+            payload is! Map ||
+            !_beijingWallet(app['appId'], payload)) {
+          continue;
+        }
+        for (final n in [payload['cardNumber'], app['cardNumber']]) {
+          if (n is String && n.isNotEmpty) numbers.add(n);
+        }
+      }
+    }
+    return numbers.singleOrNull;
   }
 
   static List<LocalCardHistoryRecord> projectLocalCardRecords(
     Iterable<ArchiveBatchEvidence> batches,
   ) {
     final unique = <String, LocalCardHistoryRecord>{};
+    late final shenzhenWallet = _uniqueShenzhenWallet(batches);
+    late final beijingWallet = _uniqueBeijingWallet(batches);
+    late final tftMirrors = TftArchiveMirrors(
+      batches.map((b) => b.decoded.snapshot?.extensions['applicationEvidence']),
+    );
     final walletCurrencies = <String, Set<String>>{};
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
-      final lingnanSlots = <String, Map<int, int>>{};
+      final rotatingSlots = <String, Map<int, int>>{};
       void add(
         String section,
         Map<String, dynamic> fields, {
@@ -557,21 +680,59 @@ class ArchiveHistory {
         final tft = fields['profile'] == 'tft';
         final wuhanLog = fields['profile'] == 'wuhan' &&
             fields['fileSelector'] == 0xC4;
-        final lingnanLog = section == 'lingnanTong' || fields['profile'] == 'lingnan';
-        final hasFullLog = (tft || wuhanLog || lingnanLog) &&
+        final lingnanLog =
+            section == 'lingnanTong' || fields['profile'] == 'lingnan';
+        final shenzhenLog =
+            (section == 'shenzhenTong' || fields['profile'] == 'shenzhen') &&
+            fields['fileSelector'] == 0xC4;
+        final suzhouLog =
+            (fields['profile'] == 'suzhou_suxin' ||
+                fields['profile'] == 'suzhou_cika') &&
+            fields['fileSelector'] == 0xC4;
+        final beijingLog =
+            fields['profile'] == 'beijing' && fields['fileSelector'] == 0xC4;
+        final rotates = lingnanLog || shenzhenLog || suzhouLog || beijingLog;
+        final hasFullLog =
+            (tft || wuhanLog || rotates) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
+        if (lingnanLog &&
+            hasFullLog &&
+            LingnanTong.isBlankFare(raw.cast<int>())) {
+          return;
+        }
         final directory = fields['directory'];
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
-        } else if (lingnanLog && hasFullLog && fields['recordNumber'] is int) {
+        } else if (rotates && hasFullLog && fields['recordNumber'] is int) {
+          if (section == 'shenzhenTong' &&
+              snapshot.context.systemId == CardParserIds.shenzhenTunion &&
+              (walletNumber == null || walletNumber == '')) {
+            walletNumber = shenzhenWallet ?? walletNumber;
+          }
+          if (beijingLog && (walletNumber == null || walletNumber == '')) {
+            walletNumber = beijingWallet;
+          }
           // Slots rotate on reread. Keep the maximum multiplicity witnessed
           // in one scan if several physical slots contain identical bytes.
-          final identity = jsonEncode(['lingnan', walletNumber, raw]);
-          final slots = lingnanSlots.putIfAbsent(identity, () => {});
-          final occurrence = slots.putIfAbsent(fields['recordNumber'] as int, () => slots.length);
+          final identity = jsonEncode([
+            if (suzhouLog) ...[
+              fields['profile'],
+              directory,
+            ] else if (beijingLog)
+              'beijing'
+            else
+              lingnanLog ? 'lingnan' : 'shenzhen',
+            walletNumber,
+            raw,
+          ]);
+          final slots = rotatingSlots.putIfAbsent(identity, () => {});
+          final occurrence = slots.putIfAbsent(
+            fields['recordNumber'] as int,
+            () => slots.length,
+          );
           key = '$identity:$occurrence';
         } else if (wuhanLog && hasFullLog) {
           // A card's WHCTC log rotates slots; the full body includes its sequence.
@@ -583,7 +744,13 @@ class ArchiveHistory {
             hasFullLog) {
           // Keep the sequence in the full body, even for otherwise identical
           // purchases in the same second. A physical slot can move on reread.
-          key = jsonEncode(['tft', walletNumber, directory, raw]);
+          final identity = tftMirrors.identity(
+            walletNumber,
+            directory as String,
+            fields['fileSelector'],
+            raw.cast<int>(),
+          );
+          key = jsonEncode(['tft', walletNumber, directory, identity]);
         } else {
           key = jsonEncode(
             canonicalArchiveJson({
@@ -600,7 +767,9 @@ class ArchiveHistory {
             }),
           );
         }
-        if (tft && walletCurrency is String && walletCurrency.isNotEmpty) {
+        if ((tft || fields['profile'] == 'suzhou_suxin') &&
+            walletCurrency is String &&
+            walletCurrency.isNotEmpty) {
           (walletCurrencies[key] ??= {}).add(walletCurrency);
         }
         final currency = walletCurrencies[key]?.singleOrNull;
@@ -618,6 +787,7 @@ class ArchiveHistory {
       final evidence = snapshot.extensions['applicationEvidence'];
       final projected = <String>{};
       final legacyPrimary = snapshot.extensions['localCardTrips'];
+      Object? beijingNumber;
       final primaryLabel = legacyPrimary is Map
           ? currentLocalCardLabel(legacyPrimary['cardKindLabel'])
           : null;
@@ -625,6 +795,13 @@ class ArchiveHistory {
         for (final app in evidence.whereType<Map>()) {
           final id = app['appId'];
           if (app['confirmed'] != true || id is! String) continue;
+          final payload = app['payload'];
+          final profile = _beijingWallet(id, payload) ? 'beijing' : id;
+          if (profile == 'beijing' && payload is Map) {
+            // The primary section holds the trips. Its application holds
+            // the wallet ID, shared with secondary captures of this purse.
+            beijingNumber = payload['cardNumber'] ?? app['cardNumber'];
+          }
           // Prefer historical, application-specific projections when present.
           if (switch (id) {
             'lingnan' => snapshot.extensions['lingnanTong'] is Map,
@@ -637,7 +814,6 @@ class ArchiveHistory {
           }) {
             continue;
           }
-          final payload = app['payload'];
           if (payload is! Map ||
               payload['kind'] != 'read_result' ||
               payload['records'] is! List) {
@@ -656,7 +832,7 @@ class ArchiveHistory {
             } else if (row['type'] == 2) {
               add(
                 'localCardTrips',
-                {...Map<String, dynamic>.from(row), 'profile': id},
+                {...Map<String, dynamic>.from(row), 'profile': profile},
                 walletNumber: payload['cardNumber'] ?? app['cardNumber'],
                 walletCurrency: payload['currencyCode'],
               );
@@ -697,6 +873,8 @@ class ArchiveHistory {
                 fields['profile'] = 'shenzhen';
               case '武汉通':
                 fields['profile'] = 'wuhan';
+              case '北京互通卡':
+                fields['profile'] = 'beijing';
               case '天府通':
                 fields['profile'] = 'tft';
             }
@@ -711,7 +889,9 @@ class ArchiveHistory {
           add(
             section,
             fields,
-            walletNumber: payload['cardNumber'],
+            walletNumber:
+                payload['cardNumber'] ??
+                (fields['profile'] == 'beijing' ? beijingNumber : null),
             walletCurrency: primaryTft ? snapshot.context.currencyCode : null,
           );
         }
@@ -779,12 +959,15 @@ class ArchiveHistory {
         final items = name == 'rail' || name == 'bus' ? [raw] : raw;
         if (items is! List) continue;
         for (var i = 0; i < items.length; i++) {
-          final fields = items[i];
+          final original = items[i];
           final path = name == 'rail' || name == 'bus' ? name : '$name[$i]';
-          if (fields is! Map<String, dynamic> ||
-              !validateSnapshotRecord(fields, section.key, path, [])) {
+          if (original is! Map<String, dynamic> ||
+              !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
           }
+          final fields = section.value == ArchiveRecordKind.transaction
+              ? _projectWalletDirection(original, snapshot, cycle)
+              : original;
           final captured = snapshot.context;
           final currency =
               fields['currency'] as String? ?? captured.currencyCode;
@@ -899,6 +1082,81 @@ class ArchiveHistory {
     });
     return List.unmodifiable(sorted);
   }
+}
+
+// Older display matching could attach yesterday's entry to a paid exit at
+// the same POS. Only correct the projection, leaving the snapshot intact.
+Map<String, dynamic> _projectWalletDirection(
+  Map<String, dynamic> fields,
+  CardSessionSnapshot snapshot,
+  Object? cycles,
+) {
+  final amount = fields['amountFen'];
+  final process = fields['displayProcessKey'];
+  final application = fields['displayApplicationKey'];
+  final clock = fields['capturedTimes'];
+  if (fields['isEntry'] != true ||
+      fields['consume'] != true ||
+      fields['matchedProcess'] != null ||
+      amount is! int ||
+      amount <= 0 ||
+      process is! String ||
+      application is! String ||
+      fields['terminalId'] is! String ||
+      clock is! Map ||
+      cycles is! List ||
+      cycles.length != snapshot.processTrips.length ||
+      !CardParserIds.isTUnionFamily(snapshot.context.systemId) ||
+      snapshot.context.currencyCode == null ||
+      fields['currency'] != snapshot.context.currencyCode) {
+    return fields;
+  }
+
+  final exit = [
+    for (final rail in snapshot.rails)
+      TunionApplicationSide(rail: rail, isEntry: false),
+    for (final bus in snapshot.buses)
+      TunionApplicationSide(bus: bus, isEntry: false),
+  ].where((side) => side.key == application).singleOrNull;
+  if (exit == null ||
+      exit.time == null ||
+      exit.time!.millisecondsSinceEpoch != fields['time'] ||
+      (exit.rail?.exitAmountFen ?? exit.bus?.transactionAmountFen) != amount) {
+    return fields;
+  }
+  final entry = snapshot.processTrips.indexed
+      .where((item) => item.$2.isEntry && cycleDisplayKey(item.$2) == process)
+      .singleOrNull;
+  if (entry == null ||
+      !matchesTunionDisplay(
+        basicTime: null,
+        basicPos: fields['terminalId'] as String?,
+        extendedTime: null,
+        extendedPos: entry.$2.terminalId,
+      )) {
+    return fields;
+  }
+  final original = cycles[entry.$1];
+  if (original is! Map || original['capturedTimes'] is! Map) return fields;
+  final transaction = readCapturedArchiveTime(clock['time'], fields['time']);
+  final boarding = readCapturedArchiveTime(
+    original['capturedTimes']['time'],
+    original['time'],
+  );
+  if (transaction == null ||
+      boarding == null ||
+      transaction.basis != boarding.basis ||
+      transaction.text.substring(0, 10) == boarding.text.substring(0, 10)) {
+    return fields;
+  }
+  return {
+    ...fields,
+    'isEntry': false,
+    'displayProcessKey': null,
+    'rideStatusName': fields['composite'] == true
+        ? (exit.bus != null ? '下车' : '出站')
+        : null,
+  };
 }
 
 typedef _PhysicalProcessSlot = ({
