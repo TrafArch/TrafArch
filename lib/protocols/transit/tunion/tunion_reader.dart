@@ -619,11 +619,15 @@ class CommonUnitTu {
         }
         pos = end;
       }
+      // Validate the complete file once. A single bad clock in an otherwise
+      // well-framed child must not invalidate its siblings or lose their raw data.
+      if (depth == 0 && out.isNotEmpty && out.every((r) => r.trip == null)) {
+        return null;
+      }
       return out;
     }
     if (blob.length % _cycleRecordSize != 0) return null;
     final out = <TUnionProcessRecord>[];
-    var validated = false;
     for (
       var offset = 0;
       offset + _cycleRecordSize <= blob.length;
@@ -632,10 +636,7 @@ class CommonUnitTu {
       final data = blob.sublist(offset, offset + _cycleRecordSize);
       if (_isBlankRecord(data)) continue;
       final trip = _processParser.parseCycleTrip(data);
-      if (!validated) {
-        if (trip == null) return null;
-        validated = true;
-      }
+      if (depth == 0 && out.isEmpty && trip == null) return null;
       out.add(
         TUnionProcessRecord(
           sfi: _processCycleFileSfi,

@@ -394,6 +394,53 @@ void main() {
     }
   });
 
+  Future<ParsedCard> probeCycleFile(String hex) async {
+    final link = _ChipLink();
+    var files = 0;
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu' && _hex(command) == '00B201F500') {
+        files++;
+        return _ChipLink._ok(hex);
+      }
+      return link.call(command);
+    }).read())!;
+    expect(files, 1);
+    expect(
+      result.applications.where((app) => app.confirmed).map((a) => a.appId),
+      contains('tu'),
+    );
+    return result.parsedCard;
+  }
+
+  String cycleRecord(String second) =>
+      '0400003000890003400108001900300000000001F400000E01'
+      '202412291417${second}100001011000FFFFFFFF000000000000';
+
+  for (final badFirst in [false, true]) {
+    test('TU 0x1E 连续模板独立校验时钟 badFirst=$badFirst', () async {
+      final good = '7030${cycleRecord('40')}';
+      final bad = '7030${cycleRecord('99')}';
+      final last = '7030${cycleRecord('41')}';
+      final raw = [if (badFirst) bad, good, if (!badFirst) bad, last];
+      final card = await probeCycleFile(raw.join());
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1E);
+      expect(records.map((r) => _hex(r.raw)), raw);
+      expect(records.where((r) => r.recordNumberIsReliable), isEmpty);
+      final trips = records.where((r) => r.trip != null);
+      expect(trips.map((r) => r.trip!.time.second), [40, 41]);
+      expect(trips.map((r) => r.trip!.amountFen), [500, 500]);
+    });
+  }
+
+  test('TU 0x1E 连续模板时钟全部无效时保留整份原文', () async {
+    final raw = '7030${cycleRecord('99')}7030${cycleRecord('97')}';
+    final card = await probeCycleFile(raw);
+    final record = card.transitProcessRecords.singleWhere((r) => r.sfi == 0x1E);
+    expect(record.trip, isNull);
+    expect(record.recordNumber, 0);
+    expect(_hex(record.raw), raw);
+  });
+
   Future<ParsedCard> probeWholeApplications(String hex) async {
     final link = _ChipLink();
     var files = 0;
