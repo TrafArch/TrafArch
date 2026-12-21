@@ -154,6 +154,49 @@ void main() {
     expect(sessions.single['sessionId'], 'current');
   });
 
+  for (final listFails in [false, true]) {
+    testWidgets('同一会话清理部分分段失败后按剩余内容刷新，可重试 listFails=$listFails', (
+      tester,
+    ) async {
+      final store = _SegmentDeleteFailure(listFails);
+      final logger = AppLogger(store: store)..enabled = true;
+      logger.startSession('segmented').end(DiagnosticOutcome.success);
+      await logger.flush();
+      await _showManagerButton(tester, logger);
+      await tester.tap(find.text('打开日志'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('读取完成'), findsOneWidget);
+
+      Future<void> removeSelected() async {
+        await tester.tap(find.widgetWithText(TextButton, '清理所选'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, '清理'));
+        await tester.pumpAndSettle();
+      }
+
+      await removeSelected();
+      expect(find.textContaining('读取完成'), findsNothing);
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      if (listFails) {
+        final export = find.widgetWithText(FilledButton, '导出');
+        expect(tester.widget<FilledButton>(export).onPressed, isNull);
+        await tester.tap(find.text('重试读取'));
+        await tester.pumpAndSettle();
+      } else {
+        expect(find.textContaining('部分日志'), findsOneWidget);
+      }
+      final remaining = utf8.encode(store.sessions.values.single).length;
+      final size = (remaining / 1024).toStringAsFixed(1);
+      expect(find.textContaining('日志未完整记录 · $size KiB'), findsOneWidget);
+      await removeSelected();
+      expect(store.sessions, isEmpty);
+      expect(find.byType(CheckboxListTile), findsNothing);
+    });
+  }
+
   testWidgets('清理第二条日志失败后仅保留并导出尚未删除的所选会话', (tester) async {
     final store = _PartialDelete();
     final logger = AppLogger(store: store)..enabled = true;
@@ -505,6 +548,33 @@ class _UnreadableLog extends MemoryLogStore {
   Future<String?> readLegacy() async {
     if (blocked && legacyBlocked) throw StateError('busy');
     return super.readLegacy();
+  }
+}
+
+class _SegmentDeleteFailure extends MemoryLogStore {
+  _SegmentDeleteFailure(this.listFails);
+
+  final bool listFails;
+  bool didRemovePrefix = false;
+  bool failRefresh = false;
+
+  @override
+  Future<void> delete(String id) async {
+    if (didRemovePrefix) return super.delete(id);
+    didRemovePrefix = true;
+    final original = sessions[id]!;
+    sessions[id] = original.substring(original.indexOf('\n') + 1);
+    failRefresh = listFails;
+    throw StateError('second segment is busy');
+  }
+
+  @override
+  Future<List<LogStoreEntry>> entries() async {
+    if (failRefresh) {
+      failRefresh = false;
+      throw StateError('listing failed');
+    }
+    return super.entries();
   }
 }
 

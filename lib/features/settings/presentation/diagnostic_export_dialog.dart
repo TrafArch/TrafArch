@@ -122,7 +122,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     if (ended.isNotEmpty) _reload(ended);
   }
 
-  Future<void> _reload(Set<String> ids) async {
+  Future<void> _reload(Set<String> ids, {bool afterDelete = false}) async {
     _refreshing.addAll(ids);
     try {
       final latest = {
@@ -140,7 +140,30 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
         );
       });
     } catch (_) {
-      if (mounted) setState(() => error = '日志状态刷新失败，请重新打开日志管理器。');
+      if (!mounted) return;
+      setState(() {
+        if (!afterDelete) {
+          error = '日志状态刷新失败，请重新打开日志管理器。';
+          return;
+        }
+        // Some segments may already be gone. A stale snapshot cannot
+        // describe what a subsequent export would contain.
+        sessions = [
+          for (final s in sessions)
+            if (ids.contains(s.id))
+              DiagnosticSession(
+                id: s.id,
+                raw: '',
+                events: const [],
+                bytes: 0,
+                legacy: s.legacy,
+                readFailed: true,
+              )
+            else
+              s,
+        ];
+        error = '无法确认清理结果，请重试读取。';
+      });
     } finally {
       _refreshing.removeAll(ids);
     }
@@ -206,17 +229,27 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       error = null;
     });
     final requested = Set.of(selected);
+    final originalSizes = {
+      for (final s in sessions)
+        if (requested.contains(s.id)) s.id: s.bytes,
+    };
     try {
       await widget.app.diagnostics.deleteSessions(requested);
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          error = selected.isNotEmpty && !selected.containsAll(requested)
-              ? '已清理部分日志，未清理的记录仍保留选中，可重试。'
-              : '日志清理失败，请稍后重试。';
-        });
-      }
+      if (!mounted) return;
+      await _reload(requested, afterDelete: true);
+      if (!mounted) return;
+      final partial =
+          !selected.containsAll(requested) ||
+          sessions.any((s) => s.bytes < (originalSizes[s.id] ?? 0));
+      setState(() {
+        busy = false;
+        error ??= selected.isEmpty
+            ? '所选日志已不在列表中。'
+            : partial
+            ? '已清理部分日志，未清理的记录仍保留选中，可重试。'
+            : '日志清理失败，请稍后重试。';
+      });
       return;
     }
     if (!mounted) return;
