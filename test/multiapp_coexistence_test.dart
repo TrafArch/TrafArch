@@ -500,6 +500,52 @@ void main() {
     }
   });
 
+  test('TU 0x1A 模板内的应用按明确记录号读取，单独公交和合装轨道都不丢失', () async {
+    final rail = railApplication();
+    final bus = busApplication();
+    final wrappedBus = '708180$bus';
+    final wrappedRail = '708180$rail';
+    for (final (raw, slots) in [
+      (wrappedBus, [2]),
+      ('$wrappedBus$wrappedRail', [2, 1]),
+      ('70820100$rail$bus', [1, 2]),
+      ('70820100$bus$rail', [2, 1]),
+      ('708183$wrappedBus', [2]),
+      ('70820106$wrappedRail$wrappedBus', [1, 2]),
+      ('7066${bus.substring(0, 102 * 2)}', [2]),
+    ]) {
+      final card = await probeWholeApplications(raw);
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1A);
+      final split = records.where((r) => r.recordNumber > 0);
+      expect(split.map((r) => r.recordNumber), slots);
+      expect(
+        split
+            .where((r) => r.busTransit != null)
+            .single
+            .busTransit!
+            .transactionAmountFen,
+        200,
+      );
+      if (slots.contains(1)) {
+        expect(
+          split
+              .where((r) => r.railTransit != null)
+              .single
+              .railTransit!
+              .exitAmountFen,
+          300,
+        );
+      }
+      final retained = records.where((r) => r.recordNumber == 0);
+      expect(
+        retained.isEmpty
+            ? split.map((r) => _hex(r.raw)).join()
+            : _hex(retained.single.raw),
+        raw,
+      );
+    }
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;

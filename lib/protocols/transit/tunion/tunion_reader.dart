@@ -371,7 +371,11 @@ class CommonUnitTu {
     busTransit: _processParser.parseBusTransit(number, data),
   );
 
-  static List<TUnionProcessRecord>? _splitVarProcessBlob(List<int> blob) {
+  static List<TUnionProcessRecord>? _splitVarProcessBlob(
+    List<int> blob, {
+    int depth = 0,
+    int firstSlot = 1,
+  }) {
     if (blob.isNotEmpty && blob[0] == 0x27) {
       return _splitRecordHeaderBlob(blob);
     }
@@ -384,7 +388,33 @@ class CommonUnitTu {
       if (contentLen < 0x10) break;
       final end = pos + headerLen + contentLen;
       if (end > blob.length) break;
-      out.add(_buildVarProcessRecord(out.length + 1, blob.sublist(pos, end)));
+      final start = pos + headerLen;
+      final slot = firstSlot + out.length;
+      final numbered = blob[start] == 0x27;
+      // A template can contain one numbered application, multiple complete
+      // applications, or another template. Match the parser's three layers.
+      final inner =
+          (numbered && blob[start + 2] + 3 < contentLen) ||
+              (blob[start] == 0x70 && depth < 2)
+          ? _splitVarProcessBlob(
+              blob.sublist(start, end),
+              depth: depth + 1,
+              firstSlot: slot,
+            )
+          : null;
+      if (inner == null ||
+          (inner.length == 1 && inner.single.raw.length == contentLen)) {
+        // A single application keeps its physical wrapper in raw evidence.
+        out.add(
+          _buildVarProcessRecord(
+            inner?.single.recordNumber ?? (numbered ? blob[start + 1] : slot),
+            blob.sublist(pos, end),
+          ),
+        );
+      } else {
+        // The caller retains the original response alongside these slices.
+        out.addAll(inner);
+      }
       pos = end;
     }
     return out.isEmpty ? null : out;
