@@ -57,6 +57,7 @@ void main() {
   String? confirmationError;
   String? stateAfterSubmitError;
   bool statusUnavailable = false;
+  bool cancelFails = false;
   String? verificationError;
   String? cacheError;
   bool discardFails = false;
@@ -71,6 +72,7 @@ void main() {
     confirmationError = null;
     stateAfterSubmitError = null;
     statusUnavailable = false;
+    cancelFails = false;
     verificationError = null;
     cacheError = null;
     discardFails = false;
@@ -156,6 +158,10 @@ void main() {
           return 40;
         case 'cancelInstall':
           expect(call.arguments, 40);
+          if (cancelFails) {
+            state = 'incomplete';
+            throw PlatformException(code: 'busy');
+          }
           return null;
         case 'submit':
           expect(call.arguments, 40);
@@ -177,8 +183,10 @@ void main() {
           return null;
         case 'status':
           if (statusUnavailable) throw PlatformException(code: 'busy');
+          final recorded = state;
+          if (recorded == 'incomplete') state = 'idle';
           return {
-            'state': state,
+            'state': recorded,
             'build': 2338,
             'sessionId': 40,
             'canAbandon': state == 'lost' || state == 'confirm',
@@ -646,6 +654,40 @@ void main() {
         expect(calls.where((call) => call == 'submit'), hasLength(1));
         expect(calls, isNot(contains('confirm')));
       }
+    });
+  }
+
+  for (final dismiss in [true, false]) {
+    test('备用安装复制期间中断后撤销失败，立即核对并释放未提交会话 dismiss=$dismiss', () async {
+      cached = true;
+      allowed = true;
+      installerError = 'installer_unavailable';
+      await controller.check();
+      controller.setDialogVisible(true);
+      await controller.install();
+      calls.clear();
+      cancelFails = true;
+      writing = Completer<void>();
+      final pending = controller.installFallback();
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, contains('stageInstall'));
+      if (dismiss) {
+        controller.setDialogVisible(false);
+      } else {
+        controller.setForeground(false);
+      }
+      writing!.complete();
+      await pending;
+      expect(
+        calls,
+        containsAllInOrder(['stageInstall', 'cancelInstall', 'status']),
+      );
+      expect(state, 'idle');
+      expect(controller.stage, UpdateStage.ready);
+      expect(controller.message, isNull);
+      expect(controller.working, isFalse);
+      expect(calls, isNot(contains('submit')));
+      expect(calls, isNot(contains('discard')));
     });
   }
 

@@ -528,6 +528,9 @@ class UpdateController extends OwnedNotifier {
           // Query the recorded session before allowing another attempt.
           _refreshAgain = true;
         }
+        // An interruption returns from the try block. Reconcile the
+        // unfinished copy here, before releasing the installation guard.
+        if (!submitting && _refreshAgain) await refreshInstall();
       }
       _installing = false;
       notifyListeners();
@@ -619,6 +622,9 @@ class UpdateController extends OwnedNotifier {
         sessionBuild = result.build;
         canAbandon = result.canAbandon;
         switch (result.state) {
+          case 'incomplete' when _installing && stage == UpdateStage.ready:
+            // The user interrupted the copy and status finished the cleanup.
+            continue;
           case 'confirm':
             _set(UpdateStage.confirm);
             if (matched && _launchOnReceipt && _foreground && _visible) {
