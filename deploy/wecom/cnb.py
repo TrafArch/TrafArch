@@ -18,6 +18,10 @@ def build_notification(data):
     build_id = data["CNB_BUILD_ID"]
     branch = data["CNB_BRANCH"]
     actor = data["CNB_BUILD_USER"]
+    if event == "push":
+        committer = data.get("CNB_COMMITTER")
+        if isinstance(committer, str) and committer.strip():
+            actor = committer.strip()
     if any(not isinstance(value, str) or not value.strip() or len(value) > 256
            for value in (build_id, branch, actor)):
         raise ValueError("Missing CNB notification context")

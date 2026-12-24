@@ -6,7 +6,9 @@ CNB 的独立通知流水线通过 `cnbcool/webhook` 向
 `https://api.trafarch.top/hooks/cnb/trafarch` 发送默认 JSON 上下文。
 处理 `push`、`branch.delete` 和 `web_trigger_notify`。卡片标题为
 `CNB · 代码推送`，正文按「分支、操作人、内容」排列，按钮为「查看改动」。
-操作人为 `CNB_BUILD_USER`，镜像同步时会显示执行同步的 CNB 账号。
+代码推送的操作人优先显示 `CNB_COMMITTER`，缺失时显示 `CNB_BUILD_USER`。
+前者是最新提交的 Git 提交者，可能与实际推送者不同，也不一定是 GitHub 用户名。
+删除分支和手动测试仍显示 `CNB_BUILD_USER`。
 普通推送链接使用 `/-/compare/{before}..{sha}`，新分支和手动测试打开提交页。
 手动测试的标题带「（测试）」。CNB 构建号仅用于去重，标题不追加 GitHub Actions 运行号。
 

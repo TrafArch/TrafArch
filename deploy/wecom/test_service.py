@@ -239,3 +239,15 @@ class WebhookTest(unittest.TestCase):
         self.assertEqual(deletion["title"], "CNB · 删除分支")
         _, test = service.cnb.build_notification({**data, "CNB_EVENT": "web_trigger_notify"})
         self.assertEqual(test["title"], "CNB · 代码推送（测试）")
+
+    def test_cnb_push_prefers_committer_over_sync_account(self):
+        data = {"CNB_EVENT": "push", "CNB_REPO_SLUG": "TrafArch/TrafArch",
+                "CNB_BRANCH": "main", "CNB_BUILD_USER": "BI3TKL",
+                "CNB_COMMITTER": "kajolno", "CNB_COMMIT": "b" * 40,
+                "CNB_BUILD_ID": "build-3", "CNB_COMMIT_MESSAGE_TITLE": "测试"}
+        _, card = service.cnb.build_notification(data)
+        self.assertIn("操作人：kajolno", card["description"])
+        _, fallback = service.cnb.build_notification({**data, "CNB_COMMITTER": " "})
+        self.assertIn("操作人：BI3TKL", fallback["description"])
+        _, deletion = service.cnb.build_notification({**data, "CNB_EVENT": "branch.delete"})
+        self.assertIn("操作人：BI3TKL", deletion["description"])
