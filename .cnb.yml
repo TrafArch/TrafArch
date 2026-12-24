@@ -1,4 +1,25 @@
 "**":
+  push:
+    - &wecomNotification
+      name: 企微代码推送通知
+      git:
+        enable: false
+      stages:
+        - name: 发送企微通知
+          image: cnbcool/webhook@sha256:c156bd76d4daf4677dfdb6ecd2727ded1fe1480549cf5c7d3c64999a5068e040
+          settingsFrom:
+            - https://cnb.cool/TrafArch/taKeystore/-/blob/main/wecomWebhook.yml
+          settings:
+            method: POST
+            content_type: application/json
+            signature_header: X-CNB-Signature
+            valid_response_codes: [202, 204]
+            skip_verify: false
+            debug: false
+  branch.delete:
+    - *wecomNotification
+  web_trigger_notify:
+    - *wecomNotification
   web_trigger_apk:
     - name: 构建 Android 安装包
       runner: &androidRunner
