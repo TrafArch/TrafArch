@@ -25,7 +25,9 @@ class WebhookTest(unittest.TestCase):
         self.conn = service.open_queue()
         self.addCleanup(self.conn.close)
         service.initialize(self.conn)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), service.make_handler(b"unit-test", b"survey-token"))
+        self.cnb_config = {"token": "cnb-token", "signature_secret": "cnb-secret"}
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), service.make_handler(
+            b"unit-test", b"survey-token", self.cnb_config))
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -186,3 +188,66 @@ class WebhookTest(unittest.TestCase):
         self.assertTrue(blank["description"].endswith("\n提交人QQ号：未填写"))
         self.assertIn("2026/12/08 22:15", blank["description"])
         self.assertEqual(service.survey.submission_time("1704067200000"), "2024-01-01 08:00（北京时间）")
+
+    def cnb_post(self, data, token="cnb-token", key=b"cnb-secret"):
+        raw = json.dumps(data, ensure_ascii=False).encode()
+        signature = "sha256=" + hmac.new(key, raw, hashlib.sha256).hexdigest()
+        http = HTTPConnection(*self.server.server_address, timeout=3)
+        try:
+            http.request("POST", service.CNB_PATH, raw, {
+                "Authorization": "Bearer " + token, "Content-Type": "application/json",
+                "X-CNB-Signature": signature,
+            })
+            return http.getresponse().status
+        finally:
+            http.close()
+
+    def test_cnb_card_auth_and_deduplication(self):
+        data = {"CNB_EVENT": "push", "CNB_REPO_SLUG": "trafarch/trafarch",
+                "CNB_BRANCH": "feature/test", "CNB_BUILD_USER": "tester",
+                "CNB_COMMIT": "b" * 40, "CNB_BEFORE_SHA": "a" * 40,
+                "CNB_BUILD_ID": "build-1", "CNB_COMMIT_MESSAGE_TITLE": '修复 "页面" <&> \\ 示例'}
+        self.assertEqual(self.cnb_post(data, token="wrong"), 401)
+        self.assertEqual(self.cnb_post(data, key=b"wrong"), 403)
+        self.assertEqual(self.cnb_post({**data, "CNB_REPO_SLUG": "other/repo"}), 400)
+        self.assertEqual(self.cnb_post(data), 202)
+        self.assertEqual(self.cnb_post(data), 202)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM deliveries").fetchone(), (1,))
+        sender = Mock()
+        self.assertTrue(service.deliver_next(self.conn, sender))
+        card = sender.send.call_args.args[0]
+        self.assertEqual(card["title"], "CNB · 代码推送")
+        self.assertEqual(card["description"], '分支：feature/test\n操作人：tester\n内容：修复 "页面" &lt;&amp;&gt; \\ 示例')
+        self.assertEqual(card["url"], service.cnb.REPO_URL + "/-/compare/" + "a" * 40 + ".." + "b" * 40)
+        self.assertEqual(card["btntxt"], "查看改动")
+        with self.conn:
+            self.conn.execute("DELETE FROM deliveries")
+        self.assertEqual(self.cnb_post(data), 202)
+        self.assertFalse(service.deliver_next(self.conn, sender))
+
+    def test_cnb_events_and_limits(self):
+        data = {"CNB_EVENT": "push", "CNB_REPO_SLUG": "TrafArch/TrafArch",
+                "CNB_BRANCH": "<&" * 100, "CNB_BUILD_USER": "<&" * 100,
+                "CNB_COMMIT": "b" * 40, "CNB_BEFORE_SHA": "0" * 40,
+                "CNB_BUILD_ID": "build-2", "CNB_COMMIT_MESSAGE_TITLE": "<&" * 1000}
+        _, card = service.cnb.build_notification(data)
+        self.assertLessEqual(len(card["description"].encode()), 512)
+        self.assertEqual(card["url"], service.cnb.REPO_URL + "/-/commit/" + "b" * 40)
+        self.assertEqual(self.cnb_post({**data, "CNB_EVENT": "tag_push"}), 204)
+        self.assertEqual(self.cnb_post({**data, "CNB_COMMIT": "invalid"}), 400)
+        _, deletion = service.cnb.build_notification({**data, "CNB_EVENT": "branch.delete"})
+        self.assertEqual(deletion["title"], "CNB · 删除分支")
+        _, test = service.cnb.build_notification({**data, "CNB_EVENT": "web_trigger_notify"})
+        self.assertEqual(test["title"], "CNB · 代码推送（测试）")
+
+    def test_cnb_push_prefers_committer_over_sync_account(self):
+        data = {"CNB_EVENT": "push", "CNB_REPO_SLUG": "TrafArch/TrafArch",
+                "CNB_BRANCH": "main", "CNB_BUILD_USER": "BI3TKL",
+                "CNB_COMMITTER": "kajolno", "CNB_COMMIT": "b" * 40,
+                "CNB_BUILD_ID": "build-3", "CNB_COMMIT_MESSAGE_TITLE": "测试"}
+        _, card = service.cnb.build_notification(data)
+        self.assertIn("操作人：kajolno", card["description"])
+        _, fallback = service.cnb.build_notification({**data, "CNB_COMMITTER": " "})
+        self.assertIn("操作人：BI3TKL", fallback["description"])
+        _, deletion = service.cnb.build_notification({**data, "CNB_EVENT": "branch.delete"})
+        self.assertIn("操作人：BI3TKL", deletion["description"])

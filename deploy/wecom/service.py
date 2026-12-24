@@ -17,11 +17,13 @@ from uuid import UUID
 import feishu_run
 
 import survey
+import cnb
 
 REPO = "TrafArch/TrafArch"
 REPO_URL = "https://github.com/" + REPO
 HOOK_PATH = "/hooks/github/trafarch"
 SURVEY_PATH = "/hooks/feishu/survey"
+CNB_PATH = "/hooks/cnb/trafarch"
 MAX_BODY = 25 * 1024 * 1024
 DB = "deliveries.sqlite3"
 
@@ -93,7 +95,7 @@ def enqueue(conn, delivery, card, *, number_push):
                      (delivery, json.dumps(card, ensure_ascii=False)))
 
 
-def make_handler(secret, survey_token):
+def make_handler(secret, survey_token, cnb_config=None):
     class Webhook(BaseHTTPRequestHandler):
         def survey_status(self, *, body):
             if self.path != SURVEY_PATH:
@@ -114,13 +116,15 @@ def make_handler(secret, survey_token):
             self.survey_status(body=False)
 
         def do_POST(self):
-            if self.path not in (HOOK_PATH, SURVEY_PATH):
+            if self.path not in (HOOK_PATH, SURVEY_PATH, CNB_PATH):
                 self.send_error(404)
                 return
             is_survey = self.path == SURVEY_PATH
-            if is_survey:
+            is_cnb = self.path == CNB_PATH
+            if is_survey or is_cnb:
+                token = (cnb_config or {}).get("token", "").encode() if is_cnb else survey_token
                 authorization = self.headers.get("Authorization", "").encode("latin-1")
-                if not survey_token or not hmac.compare_digest(authorization, b"Bearer " + survey_token):
+                if not token or not hmac.compare_digest(authorization, b"Bearer " + token):
                     self.send_error(401)
                     return
                 if self.headers.get_content_type() != "application/json":
@@ -131,10 +135,24 @@ def make_handler(secret, survey_token):
             except ValueError:
                 self.send_error(411)
                 return
-            if not 0 < size <= (256 * 1024 if is_survey else MAX_BODY):
+            if not 0 < size <= (256 * 1024 if is_survey or is_cnb else MAX_BODY):
                 self.send_error(413)
                 return
             raw = self.rfile.read(size)
+            if is_cnb:
+                signing_key = cnb_config["signature_secret"].encode()
+                expected = "sha256=" + hmac.new(signing_key, raw, hashlib.sha256).hexdigest()
+                signature = self.headers.get("X-CNB-Signature", "")
+                if not signature.isascii() or not hmac.compare_digest(expected, signature):
+                    self.send_error(403)
+                    return
+                try:
+                    delivery, card = cnb.build_notification(json.loads(raw))
+                except (KeyError, AttributeError, ValueError, TypeError, IndexError):
+                    self.send_error(400, "Invalid CNB context")
+                    return
+                self.queue_response(delivery, card, number_push=card is not None)
+                return
             if is_survey:
                 try:
                     delivery, card = survey.build_notification(json.loads(raw))
@@ -273,7 +291,9 @@ def main():
     initialize(conn)
     conn.close()
     survey_token = (credentials / "survey.token").read_bytes().strip()
-    server = ThreadingHTTPServer(("127.0.0.1", 8765), make_handler(secret, survey_token))
+    cnb_path = credentials / "cnb.json"
+    cnb_config = json.loads(cnb_path.read_text()) if cnb_path.exists() else None
+    server = ThreadingHTTPServer(("127.0.0.1", 8765), make_handler(secret, survey_token, cnb_config))
     if not config:
         logging.info("Waiting for WeCom application settings. Webhooks will be queued.")
         server.serve_forever()
