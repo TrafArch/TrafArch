@@ -330,13 +330,26 @@ ArchiveTripProjection presentArchiveTrips(
   bool includeShanghaiOverdraft = true,
   String? cardType,
 }) {
+  final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
   final aggregate = _presentArchiveRecords(
     records,
     onDiagnostics: onDiagnostics,
     includeShanghaiOverdraft: includeShanghaiOverdraft,
     cardType: cardType,
+    onEvent: (entry, witnesses) => linked[entry] = witnesses,
   );
-  if (batches.isEmpty) return aggregate;
+  if (batches.isEmpty) {
+    return ArchiveTripProjection(
+      entries: aggregate.entries,
+      transactionCount: aggregate.transactionCount,
+      processRecordCount: aggregate.processRecordCount,
+      mergedRecordCount: aggregate.mergedRecordCount,
+      observations: aggregate._observations,
+      fareEvidence: aggregate._fareEvidence,
+      walletFareSources: aggregate._walletFareSources,
+      journeys: _journeysWithLinkedSides(aggregate.journeys, linked),
+    );
+  }
   final captured = presentArchiveJourneys(
     records,
     batches: batches,
@@ -366,11 +379,19 @@ ArchiveJourneyProjection presentArchiveJourneys(
   String? cardType,
 }) {
   if (batches.isEmpty) {
-    return _presentArchiveRecords(
+    final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
+    final projection = _presentArchiveRecords(
       records,
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
+      onEvent: (entry, witnesses) => linked[entry] = witnesses,
+    );
+    return ArchiveJourneyProjection(
+      observations: projection._observations,
+      fareEvidence: projection._fareEvidence,
+      walletFareSources: projection._walletFareSources,
+      journeys: _journeysWithLinkedSides(projection.journeys, linked),
     );
   }
   final keys = <ArchiveJourneyEntry, Set<String>>{};
@@ -378,6 +399,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
   final captures = <ArchiveJourney>[];
   final fareEvidence = <ArchiveJourneyEntry, _FareEvidence>{};
   final walletFareSources = <(String, String)>{};
+  final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
   final clockVariants = archiveApplicationClockVariants(records);
   // A single-batch event keeps its own identity and fare evidence. Only its
   // endpoint display labels may draw on identical bus records from other reads.
@@ -414,6 +436,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
         }
       },
       onEvent: (entry, sources) {
+        linked[entry] = sources;
         if (entry.source == ArchiveRecordKind.transaction) {
           transactions[entry] = sources.first.record;
         }
@@ -450,12 +473,168 @@ ArchiveJourneyProjection presentArchiveJourneys(
     observations: transactionObservations,
     fareEvidence: fareEvidence,
     walletFareSources: walletFareSources,
-    journeys: mergeArchiveJourneys(
-      captures,
-      keys,
-      transactionObservations: transactionObservations,
+    journeys: _journeysWithLinkedSides(
+      mergeArchiveJourneys(
+        captures,
+        keys,
+        transactionObservations: transactionObservations,
+      ),
+      linked,
     ),
   );
+}
+
+/// Keep pairing and spending on the original events. After merge, restore the
+/// consumed 1E/1A sides so one trip card can show every valid source.
+List<ArchiveJourney> _journeysWithLinkedSides(
+  List<ArchiveJourney> journeys,
+  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
+) => [for (final journey in journeys) _journeyWithLinkedSides(journey, linked)];
+
+ArchiveJourney _journeyWithLinkedSides(
+  ArchiveJourney journey,
+  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
+) {
+  final seen = <(ArchiveRecordKind, JourneyEventRole, String?, String?)>{
+    for (final event in journey.events)
+      (
+        event.payload.source,
+        event.role,
+        event.payload.info.rawHex,
+        event.payload.info.timeText,
+      ),
+  };
+  final extra = <JourneyEvent<ArchiveJourneyEntry>>[];
+  for (final event in journey.events) {
+    for (final witness in linked[event.payload] ?? const <_ArchiveEvent>[]) {
+      if (witness.record.kind == ArchiveRecordKind.transaction) continue;
+      final presented = witness.present(null);
+      final candidate = presented.journeyEvent;
+      if (candidate == null) continue;
+      final key = (
+        presented.source,
+        candidate.role,
+        presented.info.rawHex,
+        presented.info.timeText,
+      );
+      if (!seen.add(key)) continue;
+      extra.add(candidate.withPayload(presented));
+    }
+  }
+  extra.sort((left, right) {
+    final source = _linkedSideRank(
+      left.payload.source,
+    ).compareTo(_linkedSideRank(right.payload.source));
+    if (source != 0) return source;
+    return left.role.index.compareTo(right.role.index);
+  });
+  final events = extra.isEmpty
+      ? journey.events
+      : <JourneyEvent<ArchiveJourneyEntry>>[...journey.events, ...extra];
+  final start = _filledJourneyEndpoint(
+    journey.start,
+    events,
+    JourneyEventRole.entry,
+  );
+  final end = _filledJourneyEndpoint(
+    journey.end,
+    events,
+    JourneyEventRole.exit,
+  );
+  if (identical(events, journey.events) &&
+      identical(start, journey.start) &&
+      identical(end, journey.end)) {
+    return journey;
+  }
+  return JourneyPresentation(
+    events: events,
+    mode: journey.mode,
+    state: journey.state,
+    cityLabel: journey.cityLabel,
+    start: start,
+    end: end,
+    duration: journey.duration ?? _endpointDuration(start, end),
+    amountText: journey.amountText,
+    fareAdjustmentAmountText: journey.fareAdjustmentAmountText,
+    balanceAfterText: journey.balanceAfterText,
+    seatLabel: journey.seatLabel,
+  );
+}
+
+int _linkedSideRank(ArchiveRecordKind source) => switch (source) {
+  ArchiveRecordKind.transaction => 0,
+  ArchiveRecordKind.process => 1,
+  ArchiveRecordKind.rail || ArchiveRecordKind.bus => 2,
+};
+
+JourneyEndpoint? _filledJourneyEndpoint(
+  JourneyEndpoint? current,
+  List<JourneyEvent<ArchiveJourneyEntry>> events,
+  JourneyEventRole role,
+) {
+  final sides = [
+    for (final event in events)
+      if (event.role == role) event.endpoint,
+  ];
+  if (sides.isEmpty) return current;
+  if (current == null) return _bestJourneyEndpoint(sides);
+  final station = _betterJourneyLabel(
+    current.station,
+    sides.map((side) => side.station),
+  );
+  final line = _betterJourneyLabel(current.line, sides.map((side) => side.line));
+  if (station == current.station && line == current.line) return current;
+  for (final side in sides) {
+    if (side.station == station && side.line == line) return side;
+  }
+  return JourneyEndpoint(
+    line: line,
+    station: station,
+    time: current.time ?? sides.first.time,
+    timeText: current.timeText ?? sides.first.timeText,
+    locationCityCode: current.locationCityCode ?? sides.first.locationCityCode,
+    locationCityLabel:
+        current.locationCityLabel ?? sides.first.locationCityLabel,
+  );
+}
+
+JourneyEndpoint _bestJourneyEndpoint(List<JourneyEndpoint> sides) {
+  for (final side in sides) {
+    if (_decodedJourneyLabel(side.station) && _decodedJourneyLabel(side.line)) {
+      return side;
+    }
+  }
+  for (final side in sides) {
+    if (_decodedJourneyLabel(side.station) || _decodedJourneyLabel(side.line)) {
+      return side;
+    }
+  }
+  return sides.first;
+}
+
+String? _betterJourneyLabel(String? current, Iterable<String?> candidates) {
+  if (_decodedJourneyLabel(current)) return current;
+  for (final candidate in candidates) {
+    if (_decodedJourneyLabel(candidate)) return candidate;
+  }
+  if (current != null && current.trim().isNotEmpty) return current;
+  for (final candidate in candidates) {
+    if (candidate != null && candidate.trim().isNotEmpty) return candidate;
+  }
+  return current;
+}
+
+bool _decodedJourneyLabel(String? value) {
+  final label = value?.trim();
+  if (label == null || label.isEmpty) return false;
+  return !RegExp(r'^[0-9A-Fa-f]{6,}$').hasMatch(label);
+}
+
+Duration? _endpointDuration(JourneyEndpoint? start, JourneyEndpoint? end) {
+  final from = start?.time;
+  final to = end?.time;
+  if (from == null || to == null || to.isBefore(from)) return null;
+  return to.difference(from);
 }
 
 ArchiveTripProjection _presentArchiveRecords(

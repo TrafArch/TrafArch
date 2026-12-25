@@ -547,6 +547,27 @@ void main() {
           batches: batches,
         );
 
+    test('钱包出站合并后仍保留同一趟的1E和1A出站信息', () {
+      final paid = project([batch('paid', paid: true)]);
+      expect(paid.journeys, hasLength(1));
+      final ride = paid.journeys.single;
+      expect(ride.state, JourneyState.completed);
+      expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
+      expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
+      expect(ride.amountText, '-¥ 5.00');
+      expect(
+        ride.events.map((event) => event.payload.info.sourceLabel).toSet(),
+        containsAll(['0x18 交易明细', '0x1E 过程记录', '0x1A 轨道记录']),
+      );
+      expect(
+        ride.events
+            .where((event) => event.role == JourneyEventRole.exit)
+            .map((event) => event.payload.info.sourceLabel)
+            .toSet(),
+        containsAll(['0x18 交易明细', '0x1E 过程记录', '0x1A 轨道记录']),
+      );
+    });
+
     test('一批里的四侧组成一趟，分批缺少依据时保持分开', () {
       final together = project([batch('together')]);
       expect(together.journeys, hasLength(1));

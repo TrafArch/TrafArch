@@ -105,13 +105,13 @@ void main() {
     expect(repeated.end?.station, '铁西广场');
     expect(repeated.end?.time, DateTime.utc(2026, 10, 25, 12, 25, 25));
     expect(repeated.amountText, '-¥ 4.50');
-    expect(repeated.events, hasLength(8));
+    expect(repeated.events, hasLength(9));
     expect(repeated.events.expand((event) => event.sourceIds).toSet(), {
       for (var i = 0; i < 8; i++) 'read-$i',
     });
     expect(
       projection.journeys.expand((journey) => journey.events),
-      hasLength(9),
+      hasLength(11),
     );
     expect(
       history.batches.map((batch) => batch.decoded.rawJson),
