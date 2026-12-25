@@ -132,6 +132,7 @@ class _GalleryBackGesture {
     this.crop,
     this.editing = false,
     this.preview,
+    this.rootPreview,
   });
 
   final Route<dynamic> target;
@@ -141,6 +142,7 @@ class _GalleryBackGesture {
   final GalleryFaceCropSession? crop;
   final bool editing;
   final _GalleryPredictiveRoute? preview;
+  final ModalRoute<dynamic>? rootPreview;
 }
 
 class _GalleryNavigator extends StatefulWidget {
@@ -215,7 +217,8 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     final gesture = _gesture;
     if (gesture != null &&
         (!_isGestureCurrent(gesture) ||
-            gesture.preview != null && !_predictiveMotion)) {
+            (gesture.preview != null || gesture.rootPreview != null) &&
+                !_predictiveMotion)) {
       handleCancelBackGesture();
     }
   }
@@ -244,15 +247,26 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     handleCancelBackGesture();
     final root = widget.rootBackStack;
     if (_hostRoute?.isCurrent != true) {
-      // Root business popups have no Gallery transition. Pin the gesture to
-      // that popup and use Flutter's normal, veto-aware pop on commit. Simply
-      // returning false would let Flutter retarget to Gallery if it disappeared.
+      // Root popups sit above Gallery. Pin the gesture to that popup so a
+      // disappearing dialog cannot retarget the inner page. Drive the popup
+      // route itself when predictive motion is on, matching inner overlays.
       final route = root.top;
       if (route is! PopupRoute<dynamic> || !route.isCurrent) return false;
+      final previewRoot =
+          _predictiveMotion &&
+          route is GalleryDialogRoute &&
+          route.popGestureEnabled &&
+          !route.popGestureInProgress;
       _gesture = _GalleryBackGesture(
         target: route,
         rootRevision: root.revision,
+        rootPreview: previewRoot ? route : null,
       );
+      if (previewRoot) {
+        route.handleStartBackGesture(
+          progress: 1 - event.progress.clamp(0.0, 1.0),
+        );
+      }
       return true;
     }
 
@@ -294,16 +308,17 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       handleCancelBackGesture();
       return;
     }
-    gesture.preview?.handleUpdateBackGestureProgress(
-      progress: 1 - event.progress.clamp(0, 1),
-    );
+    final progress = 1 - event.progress.clamp(0.0, 1.0);
+    gesture.preview?.handleUpdateBackGestureProgress(progress: progress);
+    gesture.rootPreview?.handleUpdateBackGestureProgress(progress: progress);
   }
 
   @override
   void handleCancelBackGesture() {
-    final preview = _gesture?.preview;
+    final gesture = _gesture;
     _gesture = null;
-    preview?.handleCancelBackGesture();
+    gesture?.preview?.handleCancelBackGesture();
+    gesture?.rootPreview?.handleCancelBackGesture();
   }
 
   @override
@@ -312,8 +327,10 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     _gesture = null;
     if (gesture == null) return;
     final preview = gesture.preview;
+    final rootPreview = gesture.rootPreview;
     if (!_isGestureCurrent(gesture)) {
       preview?.handleCancelBackGesture();
+      rootPreview?.handleCancelBackGesture();
       return;
     }
     if (preview != null) {
@@ -325,6 +342,14 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
         return;
       }
       preview.handleCommitBackGesture();
+    } else if (rootPreview != null) {
+      if (!_predictiveMotion ||
+          rootPreview.popDisposition != RoutePopDisposition.pop ||
+          rootPreview.willHandlePopInternally) {
+        rootPreview.handleCancelBackGesture();
+        return;
+      }
+      rootPreview.handleCommitBackGesture();
     } else if (gesture.innerRevision != null) {
       _popGalleryTop();
     } else {

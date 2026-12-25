@@ -861,7 +861,7 @@ void main() {
   );
 
   for (final acrossDays in [false, true]) {
-    testWidgets('long detail ledgers only lay out nearby transactions and retain swipe navigation '
+    testWidgets('long detail ledgers only lay out nearby transactions and ignore horizontal swipes '
         '(${acrossDays ? "150 days" : "same day"})', (tester) async {
       final sample = c.ledger(c.current).first;
       final firstDay = DateTime.utc(2026, 11, 21);
@@ -897,6 +897,10 @@ void main() {
         findsNothing,
       );
       await tester.fling(find.text('测试站点 0'), const Offset(-240, 0), 1200);
+      await tester.pumpAndSettle();
+      expect(c.detailTab, 0);
+      expect(find.text('测试站点 0'), findsOneWidget);
+      await tester.tap(find.text('消费统计'));
       await tester.pumpAndSettle();
       expect(c.detailTab, 1);
       expect(find.text('测试站点 0'), findsNothing);

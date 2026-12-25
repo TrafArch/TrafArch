@@ -1846,7 +1846,10 @@ extension _GalleryPages on _GalleryViewState {
                       child: Semantics(
                         selected: c.palette == palette.id,
                         child: TextButton(
-                          onPressed: () => c.setManualPalette(palette.id),
+                          onPressed: () {
+                            if (c.palette != palette.id) _selectionClick();
+                            c.setManualPalette(palette.id);
+                          },
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             minimumSize: Size.zero,
@@ -1897,7 +1900,7 @@ extension _GalleryPages on _GalleryViewState {
               '震动',
               c.hapticEnabled,
               c.setHaptic,
-              subtitle: '控制开关点击与底栏切换的系统触感反馈',
+              subtitle: '控制开关点击、底栏切换与选择器的系统触感反馈',
             ),
             const Divider(),
             _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),

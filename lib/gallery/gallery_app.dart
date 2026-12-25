@@ -613,6 +613,10 @@ class _GalleryViewState extends State<_GalleryView>
     }
   }
 
+  void _selectionClick() {
+    if (c.hapticEnabled) HapticFeedback.selectionClick();
+  }
+
   bool get _isMain => _entry.kind == GalleryRouteKind.main;
   GalleryCard get _selectedCard => c.cards.firstWhere(
     (card) => card.id == _entry.cardId,

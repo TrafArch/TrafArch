@@ -93,7 +93,7 @@ void main() {
       findsOneWidget,
       reason: '震动开关必须在界面与外观区存在',
     );
-    expect(find.text('控制开关点击与底栏切换的系统触感反馈'), findsOneWidget);
+    expect(find.text('控制开关点击、底栏切换与选择器的系统触感反馈'), findsOneWidget);
     expect(c.hapticEnabled, isTrue);
 
     // 点击时仍开启：这一次点击振一次，随后开关关闭。
@@ -134,6 +134,55 @@ void main() {
     await tester.pumpAndSettle();
     expect(c.mainPage, GalleryPage.cards);
     expect(haptics, ['HapticFeedbackType.selectionClick']);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('选择器切换的震动受震动开关控制', (tester) async {
+    final haptics = interceptHaptics(tester);
+    await mount(tester, page: GalleryPage.settings);
+    await reveal(tester, '外观主题');
+
+    await tester.tap(find.text('浅色'));
+    await tester.pumpAndSettle();
+    expect(c.themeMode, ThemeMode.light);
+    expect(haptics, ['HapticFeedbackType.selectionClick']);
+
+    await tester.tap(find.text('浅色'));
+    await tester.pumpAndSettle();
+    expect(haptics, hasLength(1), reason: '点当前选项不得振动');
+
+    c.setHaptic(false);
+    await tester.pump();
+    await tester.tap(find.text('深色'));
+    await tester.pumpAndSettle();
+    expect(c.themeMode, ThemeMode.dark);
+    expect(haptics, hasLength(1), reason: '关闭震动后选择器不得振动');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('卡片详情分段与消费时段选择会触发震动', (tester) async {
+    final haptics = interceptHaptics(tester);
+    await mount(tester);
+    c.openCard(c.current);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    expect(c.detailTab, 1);
+    expect(haptics, ['HapticFeedbackType.selectionClick']);
+
+    await tester.tap(find.text('本周'));
+    await tester.pumpAndSettle();
+    expect(haptics, [
+      'HapticFeedbackType.selectionClick',
+      'HapticFeedbackType.selectionClick',
+    ]);
+
+    await tester.tap(find.text('本周'));
+    await tester.pumpAndSettle();
+    expect(haptics, hasLength(2), reason: '点当前时段不得振动');
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

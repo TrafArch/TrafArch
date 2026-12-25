@@ -3,8 +3,8 @@ part of 'gallery_app.dart';
 /// Match the two red channel values in app_mark.svg to the animated colours.
 /// Applying the filter at paint time keeps a single cached SVG picture.
 ColorFilter _galleryBrandFilter(Color foreground, Color background) {
-  const ink = 78.0;
-  const paper = 213.0;
+  const ink = 255.0;
+  const paper = 198.0;
   List<double> row(double foreground, double background) {
     final gain = (background - foreground) * 255 / (paper - ink);
     return [gain, 0, 0, 0, foreground * 255 - gain * ink];
@@ -501,7 +501,10 @@ extension _GalleryComponents on _GalleryViewState {
       child: Semantics(
         selected: selected == i,
         child: TextButton(
-          onPressed: () => onSelected(i),
+          onPressed: () {
+            if (selected != i) _selectionClick();
+            onSelected(i);
+          },
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 42),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -567,6 +570,7 @@ extension _GalleryComponents on _GalleryViewState {
             ? labels.length - 1
             : null;
         if (next == null) return KeyEventResult.ignored;
+        if (next != selected) _selectionClick();
         onSelected(next);
         return KeyEventResult.handled;
       },

@@ -53,6 +53,11 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
   bool get reducePopupMotion => _reduceMotion;
   final _dragProgress = ValueNotifier(0.0);
   AnimationStatusListener? _settleListener;
+  AnimationStatusListener? _cancelListener;
+  bool _predictiveBack = false;
+
+  @override
+  bool get popGestureInProgress => _predictiveBack || super.popGestureInProgress;
 
   @override
   Duration get transitionDuration =>
@@ -64,7 +69,59 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
 
   @override
   bool get popGestureEnabled =>
-      _dragProgress.value == 0 && super.popGestureEnabled;
+      _dragProgress.value == 0 && !_predictiveBack && super.popGestureEnabled;
+
+  @override
+  void handleStartBackGesture({double progress = 0.0}) {
+    // Drive this dialog only. Starting a navigator user gesture would rebuild
+    // the Gallery host and drop the page scroll position underneath.
+    _predictiveBack = true;
+    controller?.value = progress;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress({required double progress}) {
+    if (!isCurrent || !_predictiveBack) return;
+    controller?.value = progress;
+  }
+
+  void _stopPredictiveBack() {
+    _predictiveBack = false;
+  }
+
+  @override
+  void handleCancelBackGesture() {
+    if (!_predictiveBack) return;
+    final motion = controller;
+    if (motion == null || !isActive) {
+      _stopPredictiveBack();
+      return;
+    }
+    if (motion.isCompleted) {
+      _stopPredictiveBack();
+      return;
+    }
+    motion.animateTo(
+      1,
+      duration: transitionDuration * (1 - motion.value),
+      curve: GalleryMotion.popupEnterCurve,
+    );
+    void settle(AnimationStatus status) {
+      if (status != AnimationStatus.completed &&
+          status != AnimationStatus.dismissed) {
+        return;
+      }
+      motion.removeStatusListener(settle);
+      _cancelListener = null;
+      _stopPredictiveBack();
+    }
+
+    if (_cancelListener case final previous?) {
+      motion.removeStatusListener(previous);
+    }
+    _cancelListener = settle;
+    motion.addStatusListener(settle);
+  }
 
   @override
   void handleCommitBackGesture() {
@@ -77,7 +134,8 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
       return;
     }
     if (!isCurrent) {
-      owner.didStopUserGesture();
+      _stopPredictiveBack();
+      if (owner.userGestureInProgress) owner.didStopUserGesture();
       return;
     }
     final progress = motion.value;
@@ -90,13 +148,17 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
         if (status != AnimationStatus.dismissed) return;
         motion.removeStatusListener(settle);
         _settleListener = null;
-        if (owner.mounted) owner.didStopUserGesture();
+        _stopPredictiveBack();
+        if (owner.mounted && owner.userGestureInProgress) {
+          owner.didStopUserGesture();
+        }
       }
 
       _settleListener = settle;
       motion.addStatusListener(settle);
     } else {
-      owner.didStopUserGesture();
+      _stopPredictiveBack();
+      if (owner.userGestureInProgress) owner.didStopUserGesture();
     }
   }
 
@@ -146,6 +208,10 @@ class GalleryDialogRoute<T> extends DialogRoute<T>
     if (_settleListener case final listener?) {
       controller?.removeStatusListener(listener);
     }
+    if (_cancelListener case final listener?) {
+      controller?.removeStatusListener(listener);
+    }
+    _predictiveBack = false;
     _dragProgress.dispose();
     super.dispose();
   }

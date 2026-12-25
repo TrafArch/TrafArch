@@ -1,20 +1,6 @@
 part of 'gallery_app.dart';
 
 extension _GalleryDetail on _GalleryViewState {
-  Widget _detailSwipe(Widget child) => GestureDetector(
-    behavior: HitTestBehavior.translucent,
-    onHorizontalDragEnd: (details) {
-      final velocity = details.primaryVelocity ?? 0;
-      if (velocity.abs() > 100) {
-        c.update(
-          () =>
-              c.detailTab = (c.detailTab + (velocity < 0 ? 1 : -1)).clamp(0, 2),
-        );
-      }
-    },
-    child: child,
-  );
-
   Widget _detail() {
     final live = _GalleryLiveScope.of(context);
     final target = c.cards
@@ -126,7 +112,7 @@ extension _GalleryDetail on _GalleryViewState {
                   id: 'detail-tabs',
                 ),
         );
-        final pinnedPeriods = pinPeriods ? _detailSwipe(periods) : null;
+        final pinnedPeriods = pinPeriods ? periods : null;
         return CustomScrollView(
           key: loading
               ? ValueKey('opening-detail-${card.id}')
@@ -179,11 +165,9 @@ extension _GalleryDetail on _GalleryViewState {
               ),
               sliver: SliverList.builder(
                 itemCount: section.length + tripRows.length,
-                itemBuilder: (_, index) => _detailSwipe(
-                  index < section.length
-                      ? section[index]
-                      : _tripGroupItem(tripRows[index - section.length]),
-                ),
+                itemBuilder: (_, index) => index < section.length
+                    ? section[index]
+                    : _tripGroupItem(tripRows[index - section.length]),
               ),
             ),
             SliverLayoutBuilder(
@@ -553,7 +537,10 @@ extension _GalleryDetail on _GalleryViewState {
           type: MaterialType.transparency,
           child: InkWell(
             borderRadius: BorderRadius.circular(20),
-            onTap: () => _selectSpendingPeriod(period, now),
+            onTap: () {
+              if (!selected) _selectionClick();
+              _selectSpendingPeriod(period, now);
+            },
             child: Center(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
