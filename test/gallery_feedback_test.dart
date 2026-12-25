@@ -511,6 +511,42 @@ void main() {
     });
   }
 
+  testWidgets('顶部提示右滑划走，未到阈值松手回到原位，左滑不关闭', (tester) async {
+    await mount(tester, reduced: true);
+    await show(tester, '已保存到卡包');
+    final origin = tester.getTopLeft(surface);
+    await tester.drag(surface, const Offset(-80, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(surface), origin);
+    expect(find.text('已保存到卡包'), findsOneWidget);
+    final gesture = await tester.startGesture(origin + const Offset(40, 12));
+    await gesture.moveBy(const Offset(40, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(surface).dx, greaterThan(origin.dx));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(surface).dx, closeTo(origin.dx, .5));
+    await tester.drag(surface, const Offset(160, 0));
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('读卡中的顶部提示不能右滑划走', (tester) async {
+    await mount(tester, reduced: true);
+    final read = Object();
+    GalleryFeedbackHost.readStatus(pageContext, read, '正在读卡', loading: true);
+    await tester.pump();
+    final origin = tester.getTopLeft(surface);
+    await tester.drag(surface, const Offset(180, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(surface).dx, closeTo(origin.dx, .5));
+    expect(find.text('正在读卡'), findsOneWidget);
+    GalleryFeedbackHost.readStatus(pageContext, read, null);
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+  });
+
   testWidgets('warning slides in from the top and can be dismissed', (
     tester,
   ) async {

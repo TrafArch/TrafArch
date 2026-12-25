@@ -193,6 +193,9 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   Timer? _timer;
   Duration? _actionTimeout;
   bool _dismissing = false;
+  double _swipe = 0;
+  bool _swipeDragging = false;
+  AnimationController? _swipeAway;
 
   bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
 
@@ -273,8 +276,13 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _timer?.cancel();
     _actionTimeout = null;
     _remaining.stop();
+    _swipeAway?.dispose();
+    _swipeAway = null;
     _dismissing = false;
-    setState(() => _current = message);
+    setState(() {
+      _current = message;
+      _swipe = 0;
+    });
     _curve.reverseCurve = GalleryMotion.decelerate.flipped;
     if (entering) {
       if (_reduceMotion) {
@@ -370,9 +378,42 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
         });
   }
 
-  void _dismiss({bool action = false}) {
+  void _beginSwipe() {
+    if (_current == null || _dismissing || _current!.loading) return;
+    _swipeDragging = true;
+    _timer?.cancel();
+    _remaining.stop();
+  }
+
+  void _updateSwipe(double delta) {
+    if (!_swipeDragging || _dismissing) return;
+    setState(() => _swipe = math.max(0, _swipe + delta));
+  }
+
+  void _endSwipe(double velocity) {
+    if (!_swipeDragging || _dismissing) return;
+    _swipeDragging = false;
+    final width = context.size?.width ?? 360;
+    final commit = _swipe >= math.min(96, width * .28) || velocity >= 700;
+    if (commit) {
+      _dismiss(swipe: true);
+      return;
+    }
+    setState(() => _swipe = 0);
+    final message = _current;
+    if (message != null && !message.loading) {
+      if (message.type == GalleryFeedbackType.updateSuccess) {
+        _startUpdateCountdown(message, entering: false);
+      } else {
+        _scheduleDismiss(message, entering: false);
+      }
+    }
+  }
+
+  void _dismiss({bool action = false, bool swipe = false}) {
     if (_current == null || _dismissing) return;
     _dismissing = true;
+    _swipeDragging = false;
     _actionTimeout = null;
     final outgoing = _current;
     if (!action) outgoing?.onClosed?.call();
@@ -382,6 +423,34 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       context,
       GalleryMotion.updateBannerOut,
     );
+    if (swipe) {
+      final width = context.size?.width ?? 360;
+      final controller = _swipeAway = AnimationController(
+        vsync: this,
+        duration: GalleryMotion.duration(context, GalleryMotion.swipe),
+      );
+      final animation = Tween<double>(begin: _swipe, end: width).animate(
+        CurvedAnimation(parent: controller, curve: GalleryMotion.decelerate),
+      );
+      animation.addListener(() {
+        if (mounted && _swipeAway == controller) {
+          setState(() => _swipe = animation.value);
+        }
+      });
+      controller.forward().whenCompleteOrCancel(() {
+        if (!mounted || _swipeAway != controller) return;
+        _swipeAway = null;
+        controller.dispose();
+        if (!_dismissing || _current != outgoing) return;
+        setState(() {
+          _current = null;
+          _swipe = 0;
+        });
+        _showNext();
+      });
+      return;
+    }
+    setState(() => _swipe = 0);
     _animation.reverse().whenCompleteOrCancel(() {
       if (!mounted || !_dismissing || _current != outgoing) return;
       setState(() => _current = null);
@@ -406,6 +475,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _curve.dispose();
     _animation.dispose();
     _remaining.dispose();
+    _swipeAway?.dispose();
     super.dispose();
   }
 
@@ -458,13 +528,36 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                     maxWidth: 560,
                     maxHeight: math.max(0, media.size.height - top - bottom),
                   ),
-                  child: _FeedbackBanner(
-                    remaining: _remaining,
-                    message: message,
-                    onAction: message.onAction == null
-                        ? null
-                        : () => _performAction(message),
-                    onDismiss: _dismiss,
+                  child: Transform.translate(
+                    offset: Offset(_swipe, 0),
+                    child: Opacity(
+                      opacity: _swipe == 0
+                          ? 1
+                          : (1 - (_swipe / 280).clamp(0, .55)).toDouble(),
+                      child: GestureDetector(
+                        onHorizontalDragStart: message.loading
+                            ? null
+                            : (_) => _beginSwipe(),
+                        onHorizontalDragUpdate: message.loading
+                            ? null
+                            : (details) => _updateSwipe(details.delta.dx),
+                        onHorizontalDragEnd: message.loading
+                            ? null
+                            : (details) =>
+                                  _endSwipe(details.primaryVelocity ?? 0),
+                        onHorizontalDragCancel: message.loading
+                            ? null
+                            : () => _endSwipe(0),
+                        child: _FeedbackBanner(
+                          remaining: _remaining,
+                          message: message,
+                          onAction: message.onAction == null
+                              ? null
+                              : () => _performAction(message),
+                          onDismiss: _dismiss,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
