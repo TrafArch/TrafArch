@@ -396,7 +396,7 @@ void main() {
     final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
     expect(
       find.descendant(of: sheet, matching: find.text('−¥2.47')),
-      findsOneWidget,
+      findsWidgets,
     );
     expect(
       find.descendant(of: sheet, matching: find.text('¥61.39')),
@@ -482,7 +482,7 @@ void main() {
           of: drawer,
           matching: find.byKey(const ValueKey('trip-endpoints')),
         ),
-        findsNothing,
+        findsOneWidget,
       );
       expect(
         find.descendant(of: drawer, matching: find.text('0x18 交易 / 0x1E 过程')),

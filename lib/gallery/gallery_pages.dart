@@ -76,7 +76,8 @@ extension _GalleryPages on _GalleryViewState {
                       !failed &&
                       !reading &&
                       nfcMessage == null &&
-                      (continuous || live?.promptStage == _ReadPromptStage.waiting),
+                      (continuous ||
+                          live?.promptStage == _ReadPromptStage.waiting),
                   failed: failed && nfcMessage == null,
                   compact: _compactHeight,
                   nfcMessage: nfcMessage,
@@ -640,7 +641,11 @@ extension _GalleryPages on _GalleryViewState {
     ),
   );
 
-  Widget _trip(GalleryRecord trip, {GalleryCard? card}) {
+  Widget _trip(
+    GalleryRecord trip, {
+    GalleryCard? card,
+    bool summaryOnly = false,
+  }) {
     final rail = trip['kind'] == 'rail';
     final bus = trip['kind'] == 'bus';
     final facility = trip['facility'] as TuTransitFacility?;
@@ -753,6 +758,10 @@ extension _GalleryPages on _GalleryViewState {
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (summaryOnly) ...[
+            _text(label, role: GalleryTypography.caption, color: t.muted),
+            _gap(6),
+          ],
           if (rail)
             Wrap(
               spacing: 8,
@@ -866,78 +875,80 @@ extension _GalleryPages on _GalleryViewState {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _tripTransportIcon(trip),
-                        _text(
-                          facility?.modeLabel ??
-                              (trip['mode'] == '快速公交（BRT）'
-                                  ? '快速公交（BRT）'
-                                  : rail
-                                  ? '轨道交通'
-                                  : '公交'),
-                          role: GalleryJourneyTypography.mode,
-                        ),
-                        if (city.isNotEmpty) ...[
-                          SizedBox(
-                            height: 14,
-                            child: VerticalDivider(width: 1, color: t.muted),
-                          ),
-                          _text(
-                            city,
-                            role: GalleryJourneyTypography.city,
-                            color: t.muted,
-                          ),
-                        ],
-                        if (trip['foreign'] == true)
-                          _chip('异地用卡', weight: FontWeight.w400),
-                        if (dateRange != null)
-                          _text(
-                            '跨日',
-                            role: GalleryTypography.caption,
-                            color: t.muted,
-                          ),
-                      ],
-                    ),
-                    if (entryOnly)
-                      _text(
-                        summary,
-                        role: GalleryTypography.label,
-                        color: t.muted,
-                      )
-                    else if (adjustmentAmount != null)
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
+                if (!summaryOnly)
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
+                          _tripTransportIcon(trip),
                           _text(
-                            '出站 $amount',
-                            role: GalleryJourneyTypography.amount,
+                            facility?.modeLabel ??
+                                (trip['mode'] == '快速公交（BRT）'
+                                    ? '快速公交（BRT）'
+                                    : rail
+                                    ? '轨道交通'
+                                    : '公交'),
+                            role: GalleryJourneyTypography.mode,
                           ),
-                          _text(
-                            '补票 $adjustmentAmount',
-                            role: GalleryTypography.label,
-                            color: t.muted,
-                          ),
+                          if (city.isNotEmpty) ...[
+                            SizedBox(
+                              height: 14,
+                              child: VerticalDivider(width: 1, color: t.muted),
+                            ),
+                            _text(
+                              city,
+                              role: GalleryJourneyTypography.city,
+                              color: t.muted,
+                            ),
+                          ],
+                          if (trip['foreign'] == true)
+                            _chip('异地用卡', weight: FontWeight.w400),
+                          if (dateRange != null)
+                            _text(
+                              '跨日',
+                              role: GalleryTypography.caption,
+                              color: t.muted,
+                            ),
                         ],
-                      )
-                    else
-                      _text(amount, role: GalleryJourneyTypography.amount),
-                  ],
-                ),
-                _gap(12),
+                      ),
+                      if (entryOnly)
+                        _text(
+                          summary,
+                          role: GalleryTypography.label,
+                          color: t.muted,
+                        )
+                      else if (adjustmentAmount != null)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            _text(
+                              '出站 $amount',
+                              role: GalleryJourneyTypography.amount,
+                            ),
+                            _text(
+                              '补票 $adjustmentAmount',
+                              role: GalleryTypography.label,
+                              color: t.muted,
+                            ),
+                          ],
+                        )
+                      else
+                        _text(amount, role: GalleryJourneyTypography.amount),
+                    ],
+                  ),
+                if (!summaryOnly) _gap(12),
                 journeyPath(),
               ],
             ),
     );
+    if (summaryOnly) return body;
     return Semantics(
       button: true,
       label: facility != null

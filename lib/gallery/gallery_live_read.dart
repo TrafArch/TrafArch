@@ -3228,25 +3228,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   final processEvidence = _capturedProcessEvidence(
     events: [
       if (events.isEmpty)
-        (
-          info: info,
-          role: event?.role,
-          mode: event?.mode ?? entry.mode,
-          line: _processEvidenceLine(info, event?.endpoint.line),
-          station: _processEvidenceStation(info, event?.endpoint.station),
-        )
+        (info: info, role: event?.role, mode: event?.mode ?? entry.mode)
       else
         for (final item in events)
-          (
-            info: item.payload.info,
-            role: item.role,
-            mode: item.mode,
-            line: _processEvidenceLine(item.payload.info, item.endpoint.line),
-            station: _processEvidenceStation(
-              item.payload.info,
-              item.endpoint.station,
-            ),
-          ),
+          (info: item.payload.info, role: item.role, mode: item.mode),
     ],
   );
   final applicationEvidence = _capturedRailApplicationEvidence(
@@ -3405,8 +3390,6 @@ typedef _GalleryTripSideView = ({
   TripEntryInfo info,
   JourneyEventRole? role,
   TripModeFilter mode,
-  String? line,
-  String? station,
 });
 
 typedef _GalleryRailSideView = ({
@@ -3416,14 +3399,13 @@ typedef _GalleryRailSideView = ({
   String? line,
 });
 
-String? _processEvidenceLine(TripEntryInfo info, String? endpointLine) {
-  // Facility rides put the stop name on the endpoint line and leave station empty.
-  if (info.facility != null) return info.line;
-  return endpointLine ?? info.line;
+String? _processEvidenceCode(TripEntryInfo info, {required bool station}) {
+  final raw = _tripInfoField(info, '线路站点字段（原始）');
+  // Follow TUnionTripRecord's fixed-width fields without resolving names or
+  // converting to integers, which would discard leading zeroes.
+  if (raw == null || raw.length < 12) return null;
+  return station ? raw.substring(4, 8) : raw.substring(0, 4);
 }
-
-String? _processEvidenceStation(TripEntryInfo info, String? endpointStation) =>
-    endpointStation ?? info.facility?.nameLabel ?? _tripInfoField(info, '站点');
 
 List<_GalleryTripProcessSide> _capturedProcessEvidence({
   required List<_GalleryTripSideView> events,
@@ -3434,8 +3416,8 @@ List<_GalleryTripProcessSide> _capturedProcessEvidence({
         side.info.sourceLabel,
         _tripSideOperation(side.role, side.mode),
         _tripInfoField(side.info, '过程类型') ?? side.info.title.split(' · ').first,
-        side.line,
-        side.station ?? _tripInfoField(side.info, '站点'),
+        _processEvidenceCode(side.info, station: false),
+        _processEvidenceCode(side.info, station: true),
       ),
 ];
 

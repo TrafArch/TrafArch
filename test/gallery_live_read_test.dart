@@ -2882,7 +2882,63 @@ void main() {
     });
   }
 
-  testWidgets('重庆一票制设施在最近交易展示设施与编号，详情只列字段', (tester) async {
+  for (final (raw, line, station) in [
+    ('00080036000000', '0008', '0036'),
+    ('000A003B000000', '000A', '003B'),
+    ('0008', null, null),
+  ]) {
+    testWidgets('档案1E详情保留线路站点原码且缺失时不借用名称 $raw', (tester) async {
+      final fixture = await _showGallery(tester, _CardKind.tu);
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        cardCityCode: '4401',
+        recordProvenance: const {
+          'cycle[0]': {
+            'capturedDisplay': {'line': '10号线', 'station': '测试站'},
+          },
+        },
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 3,
+            cityCode: '2500',
+            terminalId: '0000000000000073',
+            lineStationCode: raw,
+            time: DateTime(2025, 7, 12, 10, 34),
+            amountFen: 100,
+            balanceFen: 5000,
+          ),
+        ],
+      );
+      await tester.runAsync(
+        () => fixture.app.cardRepository.saveIdentity(
+          fingerprint: 'test-process-codes',
+          identity: const CardArchiveIdentity(
+            cardType: 'china_tunion',
+            officialName: '原码测试卡',
+          ),
+          sessionDataJson: snapshot.encode(),
+          readAt: _readAt,
+        ),
+      );
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      await tester.tap(find.text('原码测试卡'));
+      await _settleIo(tester);
+      final controller = _liveAdapter(tester).controller;
+      final record = controller
+          .ledger(controller.cards.singleWhere((card) => card.name == '原码测试卡'))
+          .single;
+      final evidence =
+          record['processEvidence']
+              as List<(String, String?, String, String?, String?)>;
+      expect(evidence.single.$4, line);
+      expect(evidence.single.$5, station);
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('重庆一票制设施详情保留票面名称并以原始编码展示1E线路站点', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final snapshot = CardSessionSnapshot(
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -2920,6 +2976,13 @@ void main() {
     await _settleIo(tester);
     await tester.tap(find.text('重庆行程测试卡'));
     await _settleIo(tester);
+    final records = _liveAdapter(tester).controller.ledger(
+      _liveAdapter(tester).controller.cards
+          .singleWhere((card) => card.name == '重庆行程测试卡'),
+    );
+    expect(records.single['processEvidence'], [
+      ('0x1E 过程记录', null, 'EP 单次消费', '0703', '0000'),
+    ]);
     final ticket = find.byKey(const ValueKey('trip-one-way'));
     expect(ticket, findsOneWidget);
     for (final value in ['703', '凯旋路电梯', '10:34']) {
@@ -2946,31 +3009,33 @@ void main() {
     final surface = find.byKey(const ValueKey('gallery-modal-surface'));
     Finder detail(String value) =>
         find.descendant(of: surface, matching: find.text(value));
-    expect(detail('电梯'), findsOneWidget);
+    expect(detail('电梯'), findsNWidgets(2));
     expect(detail('0x1E 过程记录 · 类型'), findsOneWidget);
     expect(detail('EP 单次消费'), findsOneWidget);
     expect(detail('0x1E 过程记录 · 线路'), findsOneWidget);
-    expect(detail('703路'), findsOneWidget);
+    expect(detail('0703'), findsOneWidget);
     expect(detail('0x1E 过程记录 · 站点'), findsOneWidget);
+    expect(detail('0000'), findsOneWidget);
     expect(detail('凯旋路电梯'), findsOneWidget);
-    expect(detail('-¥ 1.00'), findsOneWidget);
+    expect(detail('-¥ 1.00'), findsWidgets);
     tester.view.physicalSize = const Size(1200, 900);
     await tester.pumpAndSettle();
-    expect(detail('电梯'), findsOneWidget);
+    expect(detail('电梯'), findsNWidgets(2));
     expect(detail('0x1E 过程记录 · 线路'), findsOneWidget);
-    expect(detail('703路'), findsOneWidget);
+    expect(detail('0703'), findsOneWidget);
     expect(detail('0x1E 过程记录 · 站点'), findsOneWidget);
+    expect(detail('0000'), findsOneWidget);
     expect(detail('凯旋路电梯'), findsOneWidget);
-    expect(detail('703'), findsNothing);
-    expect(detail('-¥ 1.00'), findsOneWidget);
+    expect(detail('703'), findsOneWidget);
+    expect(detail('-¥ 1.00'), findsWidgets);
     expect(
       find.descendant(
         of: surface,
         matching: find.byIcon(Icons.elevator_outlined),
       ),
-      findsNothing,
+      findsOneWidget,
     );
-    expect(find.descendant(of: surface, matching: ticket), findsNothing);
+    expect(find.descendant(of: surface, matching: ticket), findsOneWidget);
     await _unmount(tester);
   });
 

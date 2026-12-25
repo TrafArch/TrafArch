@@ -54,7 +54,7 @@ void main() {
   Finder inDetail(String value) =>
       find.descendant(of: surface, matching: find.text(value));
 
-  testWidgets('行程与卡包列表保留票面；两处详情首次打开与跨断点均只显示明细', (tester) async {
+  testWidgets('行程与卡包列表保留票面，手机和宽屏详情均显示摘要与明细', (tester) async {
     final output = Platform.environment['GALLERY_TRIP_CAPTURE_DIR'];
     final boundary = GlobalKey();
     if (output != null) {
@@ -76,10 +76,10 @@ void main() {
 
     final trip = <String, dynamic>{
       ...controller.trips.first,
-      'sources': ['交易明细', '过程记录'],
+      'sources': ['0x1E 过程记录', '0x18'],
       'terminalNumbers': const <(String, String?, String)>[
-        ('过程记录', '进站', '000001234501'),
-        ('交易明细', '出站', '0000AB345602'),
+        ('0x1E 过程记录', '进站', '000001234501'),
+        ('0x18', '出站', '0000AB345602'),
       ],
       'rawHex': '0000DEADBEEF',
       'events': [
@@ -119,8 +119,7 @@ void main() {
       '交易金额',
       '交易后余额',
       '终端编号',
-      '过程记录 · 进站',
-      '交易明细 · 出站',
+      '0x18 · 出站',
     ];
     List<String>? first;
     for (final archived in [false, true]) {
@@ -159,16 +158,8 @@ void main() {
         }
       }
 
-      void expectFieldsOnly() {
-        for (final label in [
-          '轨道交通',
-          card.type,
-          '徐家汇',
-          '陆家嘴',
-          '08:07',
-          '08:42',
-          '未记录换乘站',
-        ]) {
+      void expectSummaryAndFields() {
+        for (final label in ['未记录换乘站']) {
           expect(inDetail(label), findsNothing, reason: label);
         }
         for (final key in [
@@ -176,16 +167,25 @@ void main() {
           'trip-direction-arrow',
           'trip-entry-line-badge',
           'trip-exit-line-badge',
-          'trip-one-way',
         ]) {
           expect(
             find.descendant(of: surface, matching: find.byKey(ValueKey(key))),
-            findsNothing,
+            findsOneWidget,
             reason: key,
           );
         }
-        for (final label in ['−¥4.00', '上海', '¥86.50', '城市轨道交通']) {
-          expect(inDetail(label), findsOneWidget, reason: label);
+        for (final label in [
+          '−¥4.00',
+          '上海',
+          '¥86.50',
+          '城市轨道交通',
+          card.type,
+          '徐家汇',
+          '陆家嘴',
+          '08:07',
+          '08:42',
+        ]) {
+          expect(inDetail(label), findsWidgets, reason: label);
         }
         final divider = find.descendant(
           of: surface,
@@ -198,7 +198,7 @@ void main() {
         );
         expect(
           tester.getTopLeft(firstRow).dy - tester.getBottomLeft(divider).dy,
-          inInclusiveRange(0.0, 16.0),
+          greaterThan(16.0),
         );
         expect(tester.widget<Container>(firstRow).decoration, isNull);
         final texts = tester
@@ -209,7 +209,8 @@ void main() {
             .whereType<String>()
             .toList();
         expect(texts.where(labels.contains), orderedEquals(labels));
-        expect(texts, containsAllInOrder(['000001234501', '0000AB345602']));
+        expect(texts, isNot(contains('000001234501')));
+        expect(texts, contains('0000AB345602'));
         for (final extra in [
           '交易信息',
           '技术信息',
@@ -256,7 +257,7 @@ void main() {
             expect(tester.getRect(surface).right, size.width);
             expect(tester.getRect(surface).width, lessThan(size.width));
           }
-          expectFieldsOnly();
+          expectSummaryAndFields();
           expect(tester.takeException(), isNull);
         }
         await capture('$source-$layout', surface);
@@ -435,9 +436,7 @@ void main() {
     expect(style['systemNavigationBarColor'], fill.toARGB32());
   });
 
-  testWidgets('行程详情半模态按内容定高，短明细不留大片空白，长明细到上限才滚动', (
-    tester,
-  ) async {
+  testWidgets('行程详情半模态按内容定高，短明细不留大片空白，长明细到上限才滚动', (tester) async {
     const screen = Size(412, 892);
     await pumpSheet(tester);
     final short = tester.getRect(surface);

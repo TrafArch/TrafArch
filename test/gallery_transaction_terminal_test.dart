@@ -101,7 +101,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('合并不同来源时每个编号与自己的来源同列展示', (tester) async {
+  testWidgets('合并来源时保留钱包终端并隐藏1E进出站终端', (tester) async {
     _size(tester);
     final controller = GalleryController(
       GalleryData(
@@ -134,7 +134,8 @@ void main() {
     await _openTicket(tester, find.text('陆家嘴'));
     expect(_sheetText('终端编号'), findsOneWidget);
     _expectField('0x18 交易明细 · 进站', '000012343001');
-    _expectField('0x1E 过程记录 · 出站', '000000AF12343002');
+    expect(_sheetText('0x1E 过程记录 · 出站'), findsNothing);
+    expect(_sheetText('000000AF12343002'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -164,8 +165,8 @@ void main() {
           ],
           'processEvidence':
               const <(String, String?, String, String?, String?)>[
-                ('0x1E 过程记录', '进站', 'EP进站', '2号线', '陆家嘴'),
-                ('0x1E 过程记录', '出站', 'EP出站', '2号线', '徐家汇'),
+                ('0x1E 过程记录', '进站', 'EP进站', '0008', '0036'),
+                ('0x1E 过程记录', '出站', 'EP出站', '0008', '0037'),
               ],
         },
       ]
@@ -176,11 +177,11 @@ void main() {
     expect(_sheetText('0x18 交易明细 / 0x1E 过程记录'), findsOneWidget);
     expect(_sheetText('0x1A 轨道记录'), findsNothing);
     _expectField('0x1E 过程记录 · 进站 · 类型', 'EP进站');
-    _expectField('0x1E 过程记录 · 进站 · 线路', '2号线');
-    _expectField('0x1E 过程记录 · 进站 · 站点', '陆家嘴');
+    _expectField('0x1E 过程记录 · 进站 · 线路', '0008');
+    _expectField('0x1E 过程记录 · 进站 · 站点', '0036');
     _expectField('0x1E 过程记录 · 出站 · 类型', 'EP出站');
-    _expectField('0x1E 过程记录 · 出站 · 线路', '2号线');
-    _expectField('0x1E 过程记录 · 出站 · 站点', '徐家汇');
+    _expectField('0x1E 过程记录 · 出站 · 线路', '0008');
+    _expectField('0x1E 过程记录 · 出站 · 站点', '0037');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
