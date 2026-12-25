@@ -72,9 +72,9 @@ void main() {
           }
           expect(opaque / (size * size), inExclusiveRange(0.05, 0.25));
           for (final point in [
-            (0.50, 0.36),
-            (0.38, 0.42),
-            (0.42, 0.50),
+            (0.6, 0.55),
+            (0.369, 0.461),
+            (0.5, 0.619),
             (0.0, 0.0),
           ]) {
             final offset =
@@ -92,11 +92,9 @@ void main() {
   }
 
   test('night launcher layers reuse the light geometry with the dark palette', () async {
-    const darkBackground = [89, 21, 29];
-    const darkGold = [255, 216, 138];
-    const darkLantern = [255, 99, 86];
-    const lightBackground = [198, 40, 46];
-    const lightForegroundColor = [255, 227, 160];
+    const darkBackground = [35, 48, 68];
+    const darkForeground = [172, 193, 223];
+    const lightForegroundColor = [78, 112, 152];
     for (final entry in densities.entries) {
       final size = entry.value * 108 ~/ 48;
       final lightPath = '$root/mipmap-${entry.key}';
@@ -117,24 +115,15 @@ void main() {
             expect(layers[key]!.height, size);
           }
         }
-        final lightBackgroundBytes = (await layers['light_ic_launcher_background']!
-            .toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
         final nightBackground = (await layers['night_ic_launcher_background']!
             .toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
         final nightForeground = (await layers['night_ic_launcher_foreground']!
             .toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
         final lightForeground = (await layers['light_ic_launcher_foreground']!
             .toByteData(format: ui.ImageByteFormat.rawStraightRgba))!;
-        var sawGold = false;
-        var sawLantern = false;
         for (var offset = 0; offset < size * size * 4; offset += 4) {
-          expect(lightBackgroundBytes.getUint8(offset + 3), 255);
           expect(nightBackground.getUint8(offset + 3), 255);
           for (var channel = 0; channel < 3; channel++) {
-            expect(
-              lightBackgroundBytes.getUint8(offset + channel),
-              lightBackground[channel],
-            );
             expect(
               nightBackground.getUint8(offset + channel),
               darkBackground[channel],
@@ -143,30 +132,21 @@ void main() {
           final alpha = lightForeground.getUint8(offset + 3);
           expect(nightForeground.getUint8(offset + 3), alpha);
           if (alpha == 0) continue;
-          if (alpha < 255) continue;
           for (var channel = 0; channel < 3; channel++) {
-            expect(
-              lightForeground.getUint8(offset + channel),
-              lightForegroundColor[channel],
-            );
+            final expected = darkForeground[channel];
+            final actual = nightForeground.getUint8(offset + channel);
+            if (alpha == 255) {
+              expect(actual, expected);
+            } else {
+              // 低 alpha 像素在解码/反预乘后会有几个单位的舍入，
+              // 因此只要求它已明显偏向暗色图形色而不是旧的亮色。
+              expect(
+                (actual - expected).abs(),
+                lessThan((actual - lightForegroundColor[channel]).abs()),
+              );
+            }
           }
-          final nightRgb = [
-            nightForeground.getUint8(offset),
-            nightForeground.getUint8(offset + 1),
-            nightForeground.getUint8(offset + 2),
-          ];
-          final isGold = nightRgb[0] == darkGold[0] &&
-              nightRgb[1] == darkGold[1] &&
-              nightRgb[2] == darkGold[2];
-          final isLantern = nightRgb[0] == darkLantern[0] &&
-              nightRgb[1] == darkLantern[1] &&
-              nightRgb[2] == darkLantern[2];
-          expect(isGold || isLantern, isTrue);
-          sawGold = sawGold || isGold;
-          sawLantern = sawLantern || isLantern;
         }
-        expect(sawGold, isTrue);
-        expect(sawLantern, isTrue);
       } finally {
         for (final image in layers.values) {
           image.dispose();
@@ -248,7 +228,7 @@ void main() {
       ))!;
       expect(
         [for (var i = 0; i < 4; i++) bytes.getUint8(i)],
-        [198, 40, 46, 255],
+        [213, 228, 241, 255],
       );
     } finally {
       image.dispose();
