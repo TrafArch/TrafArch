@@ -2947,12 +2947,20 @@ void main() {
     Finder detail(String value) =>
         find.descendant(of: surface, matching: find.text(value));
     expect(detail('电梯'), findsOneWidget);
-    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('0x1E 过程记录 · 类型'), findsOneWidget);
+    expect(detail('EP 单次消费'), findsOneWidget);
+    expect(detail('0x1E 过程记录 · 线路'), findsOneWidget);
+    expect(detail('703路'), findsOneWidget);
+    expect(detail('0x1E 过程记录 · 站点'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsOneWidget);
     expect(detail('-¥ 1.00'), findsOneWidget);
     tester.view.physicalSize = const Size(1200, 900);
     await tester.pumpAndSettle();
     expect(detail('电梯'), findsOneWidget);
-    expect(detail('凯旋路电梯'), findsNothing);
+    expect(detail('0x1E 过程记录 · 线路'), findsOneWidget);
+    expect(detail('703路'), findsOneWidget);
+    expect(detail('0x1E 过程记录 · 站点'), findsOneWidget);
+    expect(detail('凯旋路电梯'), findsOneWidget);
     expect(detail('703'), findsNothing);
     expect(detail('-¥ 1.00'), findsOneWidget);
     expect(

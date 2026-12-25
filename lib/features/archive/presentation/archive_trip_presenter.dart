@@ -257,7 +257,10 @@ class ArchiveJourneyProjection {
         };
         final currency = record.context.currencyCode;
         final digits = record.context.minorUnitDigits;
-        if (amount is! int || amount <= 0 || currency == null || digits == null) {
+        if (amount is! int ||
+            amount <= 0 ||
+            currency == null ||
+            digits == null) {
           continue;
         }
         sources.addAll(witnesses);
@@ -485,7 +488,8 @@ ArchiveJourneyProjection presentArchiveJourneys(
 }
 
 /// Keep pairing and spending on the original events. After merge, restore the
-/// consumed 1E/1A sides so one trip card can show every valid source.
+/// consumed 1E/1A sides so one trip card can show the remaining valid source.
+/// Metro rides that already have 1E hide 1A; 1A remains when 1E is absent.
 List<ArchiveJourney> _journeysWithLinkedSides(
   List<ArchiveJourney> journeys,
   Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
@@ -522,9 +526,8 @@ ArchiveJourney _journeyWithLinkedSides(
     }
   }
   extra.sort((left, right) {
-    final source = _linkedSideRank(
-      left.payload.source,
-    ).compareTo(_linkedSideRank(right.payload.source));
+    final source = _linkedSideRank(left.payload.source)
+        .compareTo(_linkedSideRank(right.payload.source));
     if (source != 0) return source;
     return left.role.index.compareTo(right.role.index);
   });
@@ -567,6 +570,31 @@ int _linkedSideRank(ArchiveRecordKind source) => switch (source) {
   ArchiveRecordKind.rail || ArchiveRecordKind.bus => 2,
 };
 
+/// City-rail rides keep 1E as the process source shown on the card. 1A stays
+/// on the accounting events and is shown only when that ride has no 1E side.
+/// Intercity and suburban rail keep their own 1A sides on screen.
+List<JourneyEvent<ArchiveJourneyEntry>> displayedArchiveJourneyEvents(
+  ArchiveJourney journey,
+) {
+  if (!_hideMetroApplicationSides(journey)) return journey.events;
+  return [
+    for (final event in journey.events)
+      if (event.payload.source != ArchiveRecordKind.rail) event,
+  ];
+}
+
+bool _hideMetroApplicationSides(ArchiveJourney journey) {
+  if (journey.mode != TripModeFilter.rail) return false;
+  if (!journey.events.any(
+    (event) => event.payload.source == ArchiveRecordKind.process,
+  )) {
+    return false;
+  }
+  return !journey.events.any(
+    (event) => event.railAppTypeCode == 0x0A || event.railAppTypeCode == 0x0E,
+  );
+}
+
 JourneyEndpoint? _filledJourneyEndpoint(
   JourneyEndpoint? current,
   List<JourneyEvent<ArchiveJourneyEntry>> events,
@@ -582,7 +610,10 @@ JourneyEndpoint? _filledJourneyEndpoint(
     current.station,
     sides.map((side) => side.station),
   );
-  final line = _betterJourneyLabel(current.line, sides.map((side) => side.line));
+  final line = _betterJourneyLabel(
+    current.line,
+    sides.map((side) => side.line),
+  );
   if (station == current.station && line == current.line) return current;
   for (final side in sides) {
     if (side.station == station && side.line == line) return side;
@@ -819,9 +850,10 @@ ArchiveTripProjection _presentArchiveRecords(
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
-        final exitAmount = record.fields[
-          record.kind == ArchiveRecordKind.rail ? 'exitAmountFen' : 'amountFen'
-        ];
+        final exitAmount =
+            record.fields[record.kind == ArchiveRecordKind.rail
+                ? 'exitAmountFen'
+                : 'amountFen'];
         final visible = sides.where((side) {
           if (intercityAliases.contains((record, side))) return false;
           if (!consume(
@@ -1495,7 +1527,8 @@ class _ArchiveEvent {
   }
 
   String? capturedDisplay(String key) =>
-      record.capturedDisplay(key, side: side) ?? matchingBusLabels?[(side, key)];
+      record.capturedDisplay(key, side: side) ??
+      matchingBusLabels?[(side, key)];
 
   /// Journey headings and record details share the captured accepting city.
   /// Application records use their own entry/exit side, never the station

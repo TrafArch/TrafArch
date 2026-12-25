@@ -139,6 +139,92 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets('行程详情展示1E类型线路站点，地铁有1E时不显示1A', (tester) async {
+    _size(tester);
+    final controller = GalleryController(
+      GalleryData(
+        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
+            as GalleryRecord,
+      ),
+    );
+    addTearDown(controller.dispose);
+    final sample = controller.trips.first;
+    controller
+      ..hasRead = true
+      ..monet = false
+      ..trips = [
+        {
+          ...sample,
+          'source': '0x18 交易明细',
+          'sources': ['0x18 交易明细', '0x1E 过程记录'],
+          'terminalNumbers': const <(String, String?, String)>[
+            ('0x18 交易明细', '进站', '000012343001'),
+            ('0x1E 过程记录', '出站', '000000AF12343002'),
+          ],
+          'processEvidence':
+              const <(String, String?, String, String?, String?)>[
+                ('0x1E 过程记录', '进站', 'EP进站', '2号线', '陆家嘴'),
+                ('0x1E 过程记录', '出站', 'EP出站', '2号线', '徐家汇'),
+              ],
+        },
+      ]
+      ..navigate(GalleryPage.trips);
+    await tester.pumpWidget(GalleryApp(controller: controller));
+    await tester.pumpAndSettle();
+    await _openTicket(tester, find.text('陆家嘴'));
+    expect(_sheetText('0x18 交易明细 / 0x1E 过程记录'), findsOneWidget);
+    expect(_sheetText('0x1A 轨道记录'), findsNothing);
+    _expectField('0x1E 过程记录 · 进站 · 类型', 'EP进站');
+    _expectField('0x1E 过程记录 · 进站 · 线路', '2号线');
+    _expectField('0x1E 过程记录 · 进站 · 站点', '陆家嘴');
+    _expectField('0x1E 过程记录 · 出站 · 类型', 'EP出站');
+    _expectField('0x1E 过程记录 · 出站 · 线路', '2号线');
+    _expectField('0x1E 过程记录 · 出站 · 站点', '徐家汇');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('地铁没有1E时详情只展示1A进出闸站点和出入站线路号', (tester) async {
+    _size(tester);
+    final controller = GalleryController(
+      GalleryData(
+        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
+            as GalleryRecord,
+      ),
+    );
+    addTearDown(controller.dispose);
+    final sample = controller.trips.first;
+    controller
+      ..hasRead = true
+      ..monet = false
+      ..trips = [
+        {
+          ...sample,
+          'source': '0x1A 轨道记录',
+          'sources': ['0x1A 轨道记录'],
+          'applicationEvidence': const <(String, String)>[
+            ('进闸站点', '陆家嘴'),
+            ('出闸站点', '徐家汇'),
+            ('入站线路号', '02'),
+            ('出站线路号', '02'),
+          ],
+        },
+      ]
+      ..navigate(GalleryPage.trips);
+    await tester.pumpWidget(GalleryApp(controller: controller));
+    await tester.pumpAndSettle();
+    await _openTicket(tester, find.text('陆家嘴'));
+    _expectField('进闸站点', '陆家嘴');
+    _expectField('出闸站点', '徐家汇');
+    _expectField('入站线路号', '02');
+    _expectField('出站线路号', '02');
+    expect(_sheetText('0x1E 过程记录'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }
 
 final _sheet = find.byKey(const ValueKey('gallery-modal-surface'));

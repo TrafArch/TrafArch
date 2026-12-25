@@ -736,6 +736,11 @@ void main() {
         ArchiveRecordKind.transaction,
       },
     );
+    expect(
+      displayedArchiveJourneyEvents(journeys.single)
+          .map((event) => event.payload.source),
+      isNot(contains(ArchiveRecordKind.rail)),
+    );
     expect(journeys.single.events.expand((event) => event.sourceIds).toSet(), {
       'read-0',
       'read-1',

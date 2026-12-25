@@ -29,6 +29,10 @@ extension _GalleryTripDetail on _GalleryViewState {
     final amount = _recordedTripValue(trip['amount']);
     final terminals =
         trip['terminalNumbers'] as List<_GalleryTripTerminal>? ?? const [];
+    final processEvidence =
+        trip['processEvidence'] as List<_GalleryTripProcessSide>? ?? const [];
+    final applicationEvidence =
+        trip['applicationEvidence'] as List<(String, String)>? ?? const [];
     final attributeTerminals =
         (sources?.length ?? 0) > 1 ||
         terminals.length > 1 ||
@@ -94,6 +98,18 @@ extension _GalleryTripDetail on _GalleryViewState {
               for (final (source, operation, number) in terminals)
                 ([source, ?operation].join(' · '), number),
             ],
+            if (processEvidence.isNotEmpty) ...[
+              ('0x1E 过程记录', ''),
+              for (final (source, operation, type, line, station)
+                  in processEvidence) ...[
+                ([source, ?operation, '类型'].join(' · '), type),
+                if (line != null && line.trim().isNotEmpty)
+                  ([source, ?operation, '线路'].join(' · '), line),
+                if (station != null && station.trim().isNotEmpty)
+                  ([source, ?operation, '站点'].join(' · '), station),
+              ],
+            ],
+            for (final (label, value) in applicationEvidence) (label, value),
             if (trip['tuReaderDetails']
                 case final List<(String, String)> fields) ...[
               ...fields,
