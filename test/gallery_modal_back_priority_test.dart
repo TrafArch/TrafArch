@@ -162,10 +162,13 @@ void main() {
     final draftDecoration = dayDecoration();
     expect(draftDecoration, isNot(initialDecoration));
 
+    final pickerRoute = ModalRoute.of(tester.element(picker))!;
     await _startSwipe(tester);
+    expect(pickerRoute.animation!.value, closeTo(.45, .01));
     await sendBackGesture(tester, 'cancelBackGesture');
     await _settle(tester);
     expect(picker, findsOneWidget);
+    expect(pickerRoute.animation!.value, 1);
     expect(tester.widget<Text>(month).data, draftMonth);
     expect(dayDecoration(), draftDecoration);
 

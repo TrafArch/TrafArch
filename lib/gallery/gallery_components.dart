@@ -501,7 +501,10 @@ extension _GalleryComponents on _GalleryViewState {
       child: Semantics(
         selected: selected == i,
         child: TextButton(
-          onPressed: () => onSelected(i),
+          onPressed: () {
+            if (selected != i) _selectionClick();
+            onSelected(i);
+          },
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 42),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -567,6 +570,7 @@ extension _GalleryComponents on _GalleryViewState {
             ? labels.length - 1
             : null;
         if (next == null) return KeyEventResult.ignored;
+        if (next != selected) _selectionClick();
         onSelected(next);
         return KeyEventResult.handled;
       },
