@@ -149,11 +149,21 @@ void main() {
       final gate = store.failingWrite = Completer<void>();
       if (!delayed) gate.complete();
       await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(c.overlay, isNull);
       if (delayed) {
         gate.complete();
-        await tester.pumpAndSettle();
+        await tester.pump();
+        for (var i = 0; i < 20; i++) {
+          if (find
+              .bySemanticsLabel('操作失败，卡面图片未能保存到本机。')
+              .evaluate()
+              .isNotEmpty) {
+            break;
+          }
+          await tester.pump(const Duration(milliseconds: 50));
+        }
       }
       expect(find.bySemanticsLabel('操作失败，卡面图片未能保存到本机。'), findsOneWidget);
     });
@@ -541,10 +551,12 @@ void main() {
       final first = c.faceCrop!;
       if (leave == '排队时结束裁切') {
         GalleryFeedbackHost.show(tester.element(reset), '保留这一条提示');
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
       }
       await tester.tap(reset);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       final action = find.byKey(const ValueKey('gallery-feedback-action'));
       final oldAction = leave == '排队时结束裁切'
           ? null
@@ -559,13 +571,15 @@ void main() {
         c.back();
         if (leave == '关闭') c.back();
       }
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       if (leave == '排队时结束裁切') {
         expect(find.text('保留这一条提示'), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('gallery-feedback-dismiss')),
         );
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
       }
       expect(action, findsNothing);
       expect(find.text('重置两个区域的裁切？'), findsNothing);

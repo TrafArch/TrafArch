@@ -367,7 +367,10 @@ void main() {
       await tester.tap(find.text('打开日志'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, '导出'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      for (var i = 0; i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       expect(find.byType(AlertDialog), findsNothing);
       final message = find.text('已导出到下载目录：$path');
       expect(message, findsOneWidget);
@@ -391,7 +394,8 @@ void main() {
     await tester.pumpAndSettle();
     final export = find.widgetWithText(FilledButton, '导出');
     await tester.tap(export);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('导出失败'), findsOneWidget);
     expect(find.textContaining('已导出到下载目录'), findsNothing);
     expect(export, findsOneWidget);
@@ -399,7 +403,8 @@ void main() {
       ..fail = false
       ..path = 'Download/second.json';
     await tester.tap(export);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('已导出到下载目录：Download/second.json'), findsOneWidget);
   });
 
@@ -429,11 +434,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     pending.complete('Download/later.json');
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(seconds: 12));
     expect(find.text('后来的窗口'), findsOneWidget);
     await tester.tap(find.text('我知道了'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    for (var i = 0; i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     expect(await next, 'closed');
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('已导出到下载目录：Download/later.json'), findsOneWidget);

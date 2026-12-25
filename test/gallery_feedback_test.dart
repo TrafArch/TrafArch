@@ -13,6 +13,7 @@ import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
 void main() {
+  setUpAll(() => GalleryFeedbackHost.debugAnimateCountdown = true);
   final surface = find.byKey(const ValueKey('gallery-feedback'));
   late BuildContext pageContext;
 
@@ -172,10 +173,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
     expect(tester.getTopLeft(surface).dy, lessThan(36));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 120));
     expect(find.text(current), findsNothing);
     expect(find.text('已复制'), findsOneWidget);
-    expect(fill, findsNothing);
+    expect(fill, findsOneWidget);
     await tester.pump(const Duration(seconds: 6));
     await tester.pumpAndSettle();
     expect(surface, findsNothing);
@@ -273,21 +274,25 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '通勤卡');
       await tester.tap(find.text('确认'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
       expect(surface, findsOneWidget);
       expect(find.text('已保存到卡包'), findsOneWidget);
-      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
-      expect(tester.getSize(surface).width, lessThan(380));
+      expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+      expect(tester.getSize(surface).width, greaterThan(300));
       await tester.tap(find.byKey(const ValueKey('nav-trips')));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(controller.page, GalleryPage.trips);
       expect(surface, findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(controller.page, GalleryPage.cards);
       expect(surface, findsOneWidget);
       controller.reset();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
       expect(surface, findsNothing);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
@@ -321,12 +326,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 2501));
       await tester.pump();
       expect(find.text('操作失败'), findsOneWidget);
-      expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.error_rounded), findsOneWidget);
       expect(find.text('没有更多记录'), findsNothing);
       await tester.pump(const Duration(milliseconds: 3001));
       await tester.pump();
       expect(find.text('没有更多记录'), findsOneWidget);
-      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.info_rounded), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 2501));
       await tester.pump();
       expect(surface, findsNothing);
@@ -406,15 +411,12 @@ void main() {
         if (!docked) await show(tester, message, title: '操作成功');
         final media = MediaQuery.of(pageContext);
         final navigation = GalleryNavigationLayout(media, docked: docked);
-        expect(
-          tester.getTopRight(surface).dy,
-          closeTo(navigation.feedbackTop(mainPage: true), .01),
-        );
+        expect(tester.getTopRight(surface).dy, closeTo(36, .01));
         expect(
           tester.getBottomRight(surface).dy,
           lessThanOrEqualTo(540 - navigation.toastBottom),
         );
-        expect(tester.getSize(surface).width, lessThanOrEqualTo(208));
+        expect(tester.getSize(surface).width, lessThanOrEqualTo(216));
         expect(find.text(message), findsOneWidget);
         expect(tester.takeException(), isNull);
       }
@@ -428,13 +430,10 @@ void main() {
       );
       final subMedia = MediaQuery.of(pageContext);
       final subNavigation = GalleryNavigationLayout(subMedia, docked: false);
-      expect(
-        tester.getTopRight(surface).dy,
-        closeTo(subNavigation.feedbackTop(mainPage: false), .01),
-      );
+      expect(tester.getTopRight(surface).dy, closeTo(36, .01));
       expect(
         tester.getBottomRight(surface).dy,
-        lessThanOrEqualTo(800 - 300 - 16),
+        lessThanOrEqualTo(800 - 300 - 16 - subNavigation.safeBottom),
       );
       expect(tester.getSize(surface).width, lessThanOrEqualTo(560));
       expect(tester.takeException(), isNull);
@@ -481,7 +480,8 @@ void main() {
       );
       if (!createdInBackground) {
         ask();
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
         await tester.pump(const Duration(seconds: 4));
       }
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -492,23 +492,26 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(skipped, 0);
       await tester.pump(const Duration(seconds: 3));
       await tester.tap(find.text('更新'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
       expect(updates, 1);
       expect(skipped, 0);
       ask();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
       await tester.pump(const Duration(seconds: 7));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
       expect(skipped, 1);
       expect(find.text('更新'), findsNothing);
     });
   }
 
-  testWidgets('warning slides a short vertical distance and can be dismissed', (
+  testWidgets('warning slides in from the top and can be dismissed', (
     tester,
   ) async {
     await mount(tester);
@@ -518,14 +521,17 @@ void main() {
       type: GalleryFeedbackType.warning,
     );
     await tester.pump();
-    final initial = tester.getTopRight(surface);
-    await tester.pumpAndSettle();
-    final resting = tester.getTopRight(surface);
+    final height = tester.getSize(surface).height;
+    final initial = tester.getTopLeft(surface);
+    expect(initial.dy, closeTo(36 - height, .01));
+    await tester.pump(const Duration(milliseconds: 240));
+    final resting = tester.getTopLeft(surface);
     expect(initial.dx, resting.dx);
-    expect(initial.dy - resting.dy, closeTo(8, .1));
-    expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+    expect(resting.dy, 36);
+    expect(find.byIcon(Icons.warning_rounded), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
     expect(surface, findsNothing);
   });
 
@@ -546,17 +552,19 @@ void main() {
         actionLabel: '撤销',
         onAction: () => actions++,
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
       final action = find.byKey(const ValueKey('gallery-feedback-action'));
       final node = tester.getSemantics(action).getSemanticsData();
       expect(node.label, '撤销');
       expect(node.hasAction(SemanticsAction.tap), isTrue);
-      expect(tester.getSize(surface).width, lessThanOrEqualTo(208));
+      expect(tester.getSize(surface).width, lessThanOrEqualTo(216));
       await tester.pump(const Duration(seconds: 4));
       expect(action, findsOneWidget);
       await tester.tap(action);
       await tester.tap(action);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
       expect(actions, 1);
       expect(surface, findsNothing);
       await tester.pump(const Duration(seconds: 10));

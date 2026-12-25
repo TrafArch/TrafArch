@@ -164,7 +164,8 @@ void main() {
     expect(native.closes, 1);
     expect(find.text('乘车码解析'), findsNothing);
     closing.complete();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('NFC 尚未关闭，无法进入扫码。请重试。'), findsOneWidget);
     expect(pickCalls, 0);
 
@@ -562,13 +563,17 @@ void main() {
       expect(exporter.content, isNull);
       expect(links, isEmpty);
       await tester.tap(find.widgetWithText(FilledButton, '导出'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(
         (jsonDecode(exporter.content!)['sessions'] as List).single['sessionId'],
         'local-test',
       );
       expect(find.text('已导出到下载目录：Download/log (1).json'), findsOneWidget);
       expect(links, isEmpty);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
+      await tester.pumpAndSettle();
       final feedback = find.text('问题反馈');
       await tester.scrollUntilVisible(
         feedback,

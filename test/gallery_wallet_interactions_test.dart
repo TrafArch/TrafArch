@@ -156,7 +156,8 @@ void main() {
       Offset(row.center.dx, row.top + 24),
       const Offset(-280, 0),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(
       find.byKey(ValueKey('wallet-delete-$id')).hitTestable(),
       findsOneWidget,
@@ -279,11 +280,11 @@ void main() {
       );
       expect(fade.opacity.value, inExclusiveRange(0, 1));
       expect(tester.getTopLeft(next).dy, lessThan(nextY));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(departure, findsNothing);
       expect(c.savedCards, hasLength(2));
       expect(find.byKey(const ValueKey('gallery-feedback')), findsOneWidget);
-      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.info_rounded), findsOneWidget);
       expect(find.text('已删除“${card.name}”'), findsOneWidget);
       await tester.tap(find.text('撤回'));
       await tester.pump();
@@ -318,9 +319,11 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('wallet-delete-shenzhen')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除卡片'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       c.navigate(GalleryPage.trips);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('撤回'));
       await tester.pumpAndSettle();
       expect(c.savedCards.first.id, 'shenzhen');
@@ -337,13 +340,18 @@ void main() {
       for (final id in ['shenzhen', 'suica']) {
         await reveal(tester, id);
         await tester.tap(find.byKey(ValueKey('wallet-delete-$id')));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
         await tester.tap(find.text('删除卡片'));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
       }
       expect(c.savedCards.map((card) => card.id), ['octopus']);
       await tester.tap(find.text('撤回'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
       expect(c.savedCards.map((card) => card.id), ['shenzhen', 'octopus']);
       expect(find.text('撤回'), findsOneWidget);
       await tester.tap(find.text('撤回'));
