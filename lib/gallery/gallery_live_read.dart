@@ -3255,8 +3255,8 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'amount': amount,
       'balanceAfter': ?balanceAfter,
     },
-    'source': sourceLabels.first,
-    'sources': sourceLabels.toList(growable: false),
+    'source': _orderedTripSources(sourceLabels).first,
+    'sources': _orderedTripSources(sourceLabels),
     'mode': switch (kind) {
       'rail' => '城市轨道交通',
       'bus' => '公共汽电车',
@@ -3336,6 +3336,23 @@ bool _isRecordedTripTerminal(String value) {
   return checked.isNotEmpty &&
       !const {'未知', '未记录', '—'}.contains(checked) &&
       !RegExp(r'^(?:0+|[Ff]+)$').hasMatch(checked);
+}
+
+List<String> _orderedTripSources(Iterable<String> labels) {
+  int rank(String label) {
+    if (label.startsWith('0x18')) return 0;
+    if (label.startsWith('0x1E')) return 1;
+    if (label.startsWith('0x1A')) return 2;
+    return 3;
+  }
+
+  final ordered = labels.toList();
+  final indexed = ordered.indexed.toList()
+    ..sort((left, right) {
+      final ranked = rank(left.$2).compareTo(rank(right.$2));
+      return ranked != 0 ? ranked : left.$1.compareTo(right.$1);
+    });
+  return [for (final item in indexed) item.$2];
 }
 
 JourneyEndpoint _singleEndpoint(JourneyEvent<TripEntryInfo> event) =>

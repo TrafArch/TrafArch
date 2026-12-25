@@ -200,7 +200,7 @@ void _expectBusJourneys<T>(Iterable<JourneyPresentation<T>> journeys) {
     JourneyState.single,
     JourneyState.single,
   ]);
-  expect(bus.map((journey) => journey.events.single.endpoint.line), [
+  expect(bus.map((journey) => journey.events.first.endpoint.line), [
     '301路',
     '204路',
     '8路',

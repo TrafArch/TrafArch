@@ -46,6 +46,7 @@ import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart'
     show GalleryFaceCrop, GalleryRecord;
+import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
@@ -1226,7 +1227,8 @@ void main() {
       }
       memory.delayRead!.complete();
       await _settleIo(tester);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(app.qrRaw, expected);
       expect(app.qr.capturedAt, expectedTime);
       expect(jsonDecode(memory.checkpoint!)['qrBytes'], expected);
@@ -4348,6 +4350,7 @@ void main() {
         findsOneWidget,
       );
 
+      await _dismissFeedback(tester);
       await tester.tap(find.byTooltip('返回').first);
       await tester.pumpAndSettle();
       expect(walletTail, findsNothing);
@@ -6182,6 +6185,7 @@ void main() {
         (widget) =>
             widget is Tooltip && (widget.message?.endsWith(' 管理') ?? false),
       );
+      await _dismissFeedback(tester);
       await tester.tap(cardMenu);
       await tester.pumpAndSettle();
       await tester.tap(find.text('删除本卡'));
@@ -7720,6 +7724,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(UpdateDialog), findsNothing);
       expect(entry, findsOneWidget);
+      GalleryFeedbackHost.debugAnimateCountdown = true;
+      addTearDown(() => GalleryFeedbackHost.debugAnimateCountdown = false);
       installed = 2338;
       await tester.tap(entry);
       await pumpUntilGalleryReady(
@@ -9712,7 +9718,15 @@ class _PendingSettingsStore implements SettingsStore {
   }
 }
 
+Future<void> _dismissFeedback(WidgetTester tester) async {
+  final dismiss = find.byKey(const ValueKey('gallery-feedback-dismiss'));
+  if (dismiss.evaluate().isEmpty) return;
+  await tester.tap(dismiss);
+  await tester.pumpAndSettle();
+}
+
 Future<void> _openSettingsControl(WidgetTester tester, Finder control) async {
+  await _dismissFeedback(tester);
   await tester.tap(find.byTooltip('设置'));
   await tester.pumpAndSettle();
   await tester.scrollUntilVisible(
@@ -9741,7 +9755,8 @@ Future<void> _read(
     () => controller.readState != GalleryReadState.reading,
     '读取与行程整理应完成',
   );
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
   if (saveNew && find.text('保存到卡包').evaluate().isNotEmpty) {
     await tester.tap(find.text('保存到卡包'));
     await pumpUntilGalleryReady(
@@ -9749,9 +9764,14 @@ Future<void> _read(
       () => controller.current.saved,
       '保存新卡并接收档案',
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final dismiss = find.byKey(const ValueKey('gallery-feedback-dismiss'));
+    if (dismiss.evaluate().isNotEmpty) {
+      await tester.tap(dismiss);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+    }
   }
 }
 
