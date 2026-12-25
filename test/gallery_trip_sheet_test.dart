@@ -54,6 +54,57 @@ void main() {
   Finder inDetail(String value) =>
       find.descendant(of: surface, matching: find.text(value));
 
+  testWidgets('行程详情可从拖动条和顶部内容下滑收起，短拖动回弹', (tester) async {
+    await pumpSheet(tester);
+    final initialTop = tester.getTopLeft(surface).dy;
+    await tester.drag(
+      find.byKey(const ValueKey('gallery-sheet-handle')),
+      const Offset(0, 25),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.overlay, GalleryOverlay.trip);
+    expect(tester.getTopLeft(surface).dy, closeTo(initialTop, 1));
+    await tester.drag(
+      find.byKey(const ValueKey('gallery-sheet-handle')),
+      const Offset(0, 240),
+    );
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+
+    controller.showOverlay(GalleryOverlay.trip, trip: controller.trips.first);
+    await tester.pumpAndSettle();
+    final start = tester.getTopLeft(surface) + const Offset(150, 150);
+    await tester.dragFrom(start, const Offset(0, 260));
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('行程长详情先滚回顶部，下一次下拉才收起', (tester) async {
+    await pumpSheet(tester, {
+      ...controller.trips.first,
+      'terminalNumbers': <(String, String?, String)>[
+        for (var index = 0; index < 30; index++)
+          ('0x18', null, index.toString().padLeft(12, '0')),
+      ],
+    });
+    final scrollable = find
+        .descendant(of: surface, matching: find.byType(Scrollable))
+        .first;
+    final position = tester.state<ScrollableState>(scrollable).position;
+    position.jumpTo(180);
+    await tester.pump();
+    final start = tester.getTopLeft(surface) + const Offset(150, 200);
+    await tester.dragFrom(start, const Offset(0, 260));
+    await tester.pumpAndSettle();
+    expect(surface, findsOneWidget);
+    expect(position.pixels, closeTo(position.minScrollExtent, 1));
+    await tester.dragFrom(start, const Offset(0, 260));
+    await tester.pumpAndSettle();
+    expect(surface, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('行程与卡包列表保留票面，手机和宽屏详情均显示摘要与明细', (tester) async {
     final output = Platform.environment['GALLERY_TRIP_CAPTURE_DIR'];
     final boundary = GlobalKey();
