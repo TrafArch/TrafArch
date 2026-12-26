@@ -709,11 +709,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 children: [
                   Row(
                     children: [
-                      _CardFlightPart(
-                        _CardFlightField.brand,
-                        flightChild: _cardBadge(card, null, id: 'flight'),
-                        child: _cardBadge(card, ink, id: id),
-                      ),
+                      _cardBadge(card, ink, id: id),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -722,25 +718,19 @@ extension _GalleryFaceCropper on _GalleryViewState {
                             _faceRegion(
                               ink,
                               _FaceField.title,
-                              _CardFlightPart(
-                                _CardFlightField.title,
-                                child: _text(
-                                  card.name,
-                                  role: GalleryTypography.card,
-                                  size: 18,
-                                  height: 24 / 18,
-                                  color: ink?.primary ?? t.cardTextPrimary,
-                                ),
+                              _text(
+                                card.name,
+                                role: GalleryTypography.card,
+                                size: 18,
+                                height: 24 / 18,
+                                color: ink?.primary ?? t.cardTextPrimary,
                               ),
                             ),
                             _gap(1),
                             _faceRegion(
                               ink,
                               _FaceField.amount,
-                              _CardFlightPart(
-                                _CardFlightField.balance,
-                                child: _walletAmount(card, ink),
-                              ),
+                              _walletAmount(card, ink),
                             ),
                           ],
                         ),
@@ -755,11 +745,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                       ],
                     ],
                   ),
-                  _CardFlightPart(
-                    _CardFlightField.extra,
-                    flightChild: _cardMetadata(card, null, id: 'flight'),
-                    child: _cardMetadata(card, ink, id: id),
-                  ),
+                  _cardMetadata(card, ink, id: id),
                 ],
               ),
             ),

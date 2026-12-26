@@ -56,19 +56,26 @@ void main() {
       final before = tester.getRect(source(card.id));
       await tester.tap(source(card.id));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      expect(tester.getRect(flight(card.id)), before);
+      await tester.pump(const Duration(milliseconds: 60));
       expect(flight(card.id), findsOneWidget);
       final intermediate = tester.getRect(flight(card.id));
       expect(intermediate.height, greaterThan(before.height));
       expect(intermediate.top, lessThan(before.top));
       final row = find.byKey(const ValueKey('wallet-flight-row'));
       final detail = find.byKey(const ValueKey('wallet-flight-detail'));
-      expect(tester.widget<Opacity>(row).opacity, 1);
-      expect(tester.widget<Opacity>(detail).opacity, 0);
-      await tester.pump(const Duration(milliseconds: 155));
+      expect(tester.widget<Opacity>(row).opacity, inExclusiveRange(0, 1));
       expect(tester.widget<Opacity>(detail).opacity, inExclusiveRange(0, 1));
+      expect(intermediate.height, greaterThan(300));
+      await tester.pump(const Duration(milliseconds: 155));
+      expect(tester.widget<Opacity>(detail).opacity, 1);
+      expect(tester.getRect(flight(card.id)).height, greaterThan(800));
       await tester.pumpAndSettle();
-      expect(flight(card.id), findsNothing);
+      expect(
+        tester.getRect(flight(card.id)),
+        const Rect.fromLTWH(0, 0, 412, 892),
+      );
+      expect(row, findsNothing);
       expect(controller.page, GalleryPage.detail);
       controller.back();
       await tester.pump();
@@ -94,7 +101,11 @@ void main() {
     await sendBackGesture(tester, 'cancelBackGesture');
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.detail);
-    expect(flight(card.id), findsNothing);
+    expect(
+      tester.getRect(flight(card.id)),
+      const Rect.fromLTWH(0, 0, 412, 892),
+    );
+    expect(find.byKey(const ValueKey('wallet-flight-scrim')), findsNothing);
     await sendBackGesture(tester, 'startBackGesture');
     await sendBackGesture(tester, 'updateBackGestureProgress', .6);
     await sendBackGesture(tester, 'commitBackGesture');

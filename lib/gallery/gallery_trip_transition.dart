@@ -87,7 +87,7 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
 }
 
 /// Layout is unchanged throughout the flight. Only the background rectangle,
-/// its clip and content translation move. Text is never scaled.
+/// its clip and proportional content scale move; text never reflows mid-flight.
 class _GalleryTripSurface extends StatefulWidget {
   const _GalleryTripSurface({required this.child});
   final Widget child;
@@ -155,35 +155,54 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
           drawer: drawer,
           color: Color.lerp(tokens.surface, tokens.raised, reveal)!,
           border: tokens.line,
-          child: Stack(
-            clipBehavior: Clip.none,
-            fit: StackFit.passthrough,
-            children: [
-              Opacity(
-                key: const ValueKey('trip-flight-detail'),
-                opacity: reveal,
-                child: widget.child,
-              ),
-              if (_snapshot != null)
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  width: _lastAnchor!.width,
-                  height: _lastAnchor!.height,
-                  child: IgnorePointer(
-                    child: ExcludeSemantics(
-                      child: Opacity(
-                        key: const ValueKey('trip-flight-ticket'),
-                        opacity: 1 - reveal,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: _snapshot!,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final anchorWidth = _lastAnchor!.width;
+              final currentWidth = lerpDouble(anchorWidth, width, progress)!;
+              return Stack(
+                clipBehavior: Clip.none,
+                fit: StackFit.passthrough,
+                children: [
+                  Opacity(
+                    key: const ValueKey('trip-flight-detail'),
+                    opacity: reveal,
+                    child: Transform.scale(
+                      alignment: Alignment.topLeft,
+                      scale: width > 0 && width.isFinite
+                          ? currentWidth / width
+                          : 1,
+                      child: widget.child,
+                    ),
+                  ),
+                  if (_snapshot != null && reveal < 1)
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      width: _lastAnchor!.width,
+                      height: _lastAnchor!.height,
+                      child: IgnorePointer(
+                        child: ExcludeSemantics(
+                          child: Opacity(
+                            key: const ValueKey('trip-flight-ticket'),
+                            opacity: 1 - reveal,
+                            child: Material(
+                              type: MaterialType.transparency,
+                              child: Transform.scale(
+                                alignment: Alignment.topLeft,
+                                scale: anchorWidth > 0 && width.isFinite
+                                    ? currentWidth / anchorWidth
+                                    : 1,
+                                child: _snapshot!,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         );
       },

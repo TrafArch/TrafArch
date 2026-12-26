@@ -172,13 +172,8 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   final _innerBackStack = _GalleryBackStack();
-  final _cardHeroController = _GalleryCardHeroController();
-  final _cardSources = <String, BuildContext>{};
-  final _cardFlightEntries = <String>{};
-  late final _innerObservers = <NavigatorObserver>[
-    _innerBackStack,
-    _cardHeroController,
-  ];
+  final _cardFlightEntries = <String, _WalletOrigin>{};
+  late final _innerObservers = <NavigatorObserver>[_innerBackStack];
   final _anchors = _GalleryAnchorRegistry();
   final Map<String, ModalRoute<void>> _routes = {};
   ModalRoute<dynamic>? _hostRoute;
@@ -189,18 +184,17 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       !widget.preferences.loading &&
       !_reduceMotion;
 
-  void _openWalletCard(GalleryCard card) {
+  void _openWalletCard(GalleryCard card, BuildContext source, Widget preview) {
     final controller = widget.controller;
-    final eligible =
-        !_reduceMotion &&
-        controller.page == GalleryPage.cards &&
-        _visibleCardBounds(_cardSources[card.id]) != null;
+    final bounds = !_reduceMotion && controller.page == GalleryPage.cards
+        ? _WalletOrigin.measure(source)
+        : null;
     controller.openCard(card);
     final entry = controller.navigationStack.last;
-    if (eligible &&
+    if (bounds != null &&
         entry.page == GalleryPage.detail &&
         entry.cardId == card.id) {
-      _cardFlightEntries.add(entry.id);
+      _cardFlightEntries[entry.id] = _WalletOrigin(bounds, preview, source);
     }
   }
 
@@ -409,8 +403,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     widget.preferences.removeListener(_navigationChanged);
     _gesture = null;
     _anchors.dispose();
-    _cardHeroController.dispose();
-    _cardSources.clear();
+    _cardFlightEntries.clear();
     super.dispose();
   }
 
@@ -444,52 +437,48 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
         child: _GalleryAdaptiveNavigation(
           controller: widget.controller,
           preferences: widget.preferences,
-          child: _CardFlightScope(
-            sources: _cardSources,
-            openCard: _openWalletCard,
-            child: Navigator(
-              key: _navigator,
-              observers: _innerObservers,
-              onDidRemovePage: (page) => widget.controller.didPopRoute(
-                (page as _GalleryRoutePage).entry.id,
-              ),
-              pages: [
-                for (final entry in widget.controller.navigationStack)
-                  _GalleryRoutePage(
-                    entry: entry,
-                    controller: widget.controller,
-                    cardTransition: _cardFlightEntries.contains(entry.id),
-                    reduceMotion: _reduceMotion,
-                    onCreated: (route) => _routes[entry.id] = route,
-                    onDisposed: () {
-                      _routes.remove(entry.id);
-                      _cardFlightEntries.remove(entry.id);
-                    },
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([
-                        widget.controller,
-                        widget.preferences,
-                        if (entry.overlay != null) _anchors,
-                      ]),
-                      builder: (context, _) => _GalleryView(
-                        key: ValueKey('route-${entry.id}'),
-                        entry: entry,
-                        controller: widget.controller,
-                        preferences: widget.preferences,
-                        navigationRevision: () => (
-                          widget.rootBackStack.revision,
-                          _innerBackStack.revision,
-                        ),
-                        loadKnowledge: widget.loadKnowledge,
-                        anchors: _anchors,
-                        visible: _isVisible(entry),
-                        openWebLink: widget.openWebLink,
-                        openEmail: widget.openEmail,
+          child: Navigator(
+            key: _navigator,
+            observers: _innerObservers,
+            onDidRemovePage: (page) => widget.controller.didPopRoute(
+              (page as _GalleryRoutePage).entry.id,
+            ),
+            pages: [
+              for (final entry in widget.controller.navigationStack)
+                _GalleryRoutePage(
+                  entry: entry,
+                  controller: widget.controller,
+                  cardOrigin: _cardFlightEntries[entry.id],
+                  reduceMotion: _reduceMotion,
+                  onCreated: (route) => _routes[entry.id] = route,
+                  onDisposed: () {
+                    _routes.remove(entry.id);
+                    _cardFlightEntries.remove(entry.id);
+                  },
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([
+                      widget.controller,
+                      widget.preferences,
+                      if (entry.overlay != null) _anchors,
+                    ]),
+                    builder: (context, _) => _GalleryView(
+                      key: ValueKey('route-${entry.id}'),
+                      entry: entry,
+                      controller: widget.controller,
+                      preferences: widget.preferences,
+                      navigationRevision: () => (
+                        widget.rootBackStack.revision,
+                        _innerBackStack.revision,
                       ),
+                      loadKnowledge: widget.loadKnowledge,
+                      anchors: _anchors,
+                      visible: _isVisible(entry),
+                      openWebLink: widget.openWebLink,
+                      openEmail: widget.openEmail,
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       );
@@ -505,7 +494,7 @@ class _GalleryRoutePage extends Page<void> {
     required this.reduceMotion,
     required this.onCreated,
     required this.onDisposed,
-    this.cardTransition = false,
+    this.cardOrigin,
   }) : super(
          key: ValueKey(entry.id),
          name: entry.overlay?.name ?? entry.page.name,
@@ -515,7 +504,7 @@ class _GalleryRoutePage extends Page<void> {
   final GalleryController controller;
   final Widget child;
   final bool reduceMotion;
-  final bool cardTransition;
+  final _WalletOrigin? cardOrigin;
   final ValueChanged<ModalRoute<void>> onCreated;
   final VoidCallback onDisposed;
 
@@ -642,19 +631,10 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
   bool _coveredByCard = false;
 
   @override
-  set offstage(bool value) {
-    // Hero normally lays the incoming route out offstage to bypass its
-    // translation. This route already uses its final geometry at progress 0;
-    // keep its loading UI and async layout mounted on the visible route.
-    if (value && configuration.cardTransition) return;
-    super.offstage = value;
-  }
-
-  @override
   void didChangeNext(Route<dynamic>? nextRoute) {
     _coveredByCard =
         nextRoute is _GalleryPageRoute &&
-        nextRoute.configuration.cardTransition;
+        nextRoute.configuration.cardOrigin != null;
     super.didChangeNext(nextRoute);
   }
 
@@ -689,10 +669,15 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
     if (configuration.reduceMotion) return interactive(child);
     final primary = motionProgress(animation);
     final secondary = motionProgress(secondaryAnimation);
-    if (configuration.cardTransition) {
-      return Opacity(
-        opacity: GalleryMotion.sharedDetailReveal(animation.value),
-        child: RepaintBoundary(child: interactive(child)),
+    if (configuration.cardOrigin case final origin?) {
+      if (animation.status == AnimationStatus.reverse || popGestureInProgress) {
+        origin.refreshAfterLayout();
+      }
+      return _WalletPageExpansion(
+        origin: origin,
+        progress: primary,
+        cardId: configuration.entry.cardId,
+        child: interactive(child),
       );
     }
     return FractionalTranslation(

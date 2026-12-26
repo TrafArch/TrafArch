@@ -1294,10 +1294,8 @@ extension _GalleryPages on _GalleryViewState {
                                   borderRadius: BorderRadius.circular(24),
                                   boxShadow: t.shadows(GalleryElevation.card),
                                 ),
-                                child: _GalleryCardHero(
-                                  card: card,
-                                  detail: false,
-                                  child: _walletCardSurface(
+                                child: Builder(
+                                  builder: (source) => _walletCardSurface(
                                     card,
                                     id: 'wallet',
                                     trailing: (color) => canReorder
@@ -1313,11 +1311,30 @@ extension _GalleryPages on _GalleryViewState {
                                             ? card
                                             : null;
                                       }
-                                      final scope = context
-                                          .getInheritedWidgetOfExactType<
-                                            _CardFlightScope
+                                      final host = source
+                                          .findAncestorStateOfType<
+                                            _GalleryNavigatorState
                                           >();
-                                      (scope?.openCard ?? c.openCard)(card);
+                                      if (host == null) {
+                                        c.openCard(card);
+                                        return;
+                                      }
+                                      host._openWalletCard(
+                                        card,
+                                        source,
+                                        _walletCardSurface(
+                                          GalleryCard.preview(card),
+                                          id: 'transition',
+                                          trailing: (color) => SizedBox(
+                                            width: 44,
+                                            height: 48,
+                                            child: Icon(
+                                              Icons.drag_indicator_rounded,
+                                              color: color,
+                                            ),
+                                          ),
+                                        ),
+                                      );
                                     },
                                   ),
                                 ),

@@ -60,10 +60,10 @@ abstract final class GalleryMotion {
   static const sheet = Duration(milliseconds: 320);
   static const sheetBack = feedbackIn;
 
-  /// Keep the clicked surface recognizable until the container has opened.
-  /// The same interval runs in reverse so the original content returns first.
+  /// Exchange the two layouts while the window is still growing, not after
+  /// it has already reached its final bounds.
   static double sharedDetailReveal(double progress) =>
-      const Interval(.58, .92, curve: standard).transform(progress);
+      const Interval(.14, .75, curve: standard).transform(progress);
 
   static const drawerResize = normal;
   static const railResize = medium;
