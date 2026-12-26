@@ -1,0 +1,143 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
+import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
+
+import 'support/gallery_back_gesture.dart';
+import 'support/gallery_knowledge_fixture.dart';
+
+class _Faces implements GalleryFaceStore {
+  @override
+  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
+  @override
+  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
+  @override
+  Future<void> delete(String cardId) async {}
+}
+
+void main() {
+  late GalleryController controller;
+  late GalleryPreferences preferences;
+
+  setUp(() {
+    controller = GalleryController(GalleryData(galleryKnowledgeFixture()));
+    preferences = GalleryPreferences(faceStore: _Faces());
+    controller.navigate(GalleryPage.cards);
+  });
+  tearDown(() {
+    controller.dispose();
+    preferences.dispose();
+  });
+
+  Future<void> mount(WidgetTester tester, {bool reduce = false}) async {
+    tester.view.physicalSize = const Size(412, 892);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: reduce);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      GalleryApp(controller: controller, preferences: preferences),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Finder source(String id) => find.byKey(ValueKey('wallet-card-$id'));
+  Finder flight(String id) => find.byKey(ValueKey('wallet-card-flight-$id'));
+
+  testWidgets(
+    'wallet card flies between measured endpoints in both directions',
+    (tester) async {
+      await mount(tester);
+      final card = controller.savedCards.first;
+      final before = tester.getRect(source(card.id));
+      await tester.tap(source(card.id));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(flight(card.id), findsOneWidget);
+      final intermediate = tester.getRect(flight(card.id));
+      expect(intermediate.height, greaterThan(before.height));
+      expect(intermediate.top, lessThan(before.top));
+      await tester.pumpAndSettle();
+      expect(flight(card.id), findsNothing);
+      expect(controller.page, GalleryPage.detail);
+      controller.back();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(flight(card.id), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(controller.page, GalleryPage.cards);
+      expect(tester.getRect(source(card.id)), before);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('predictive return cancels then commits a single card flight', (
+    tester,
+  ) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+    expect(flight(card.id), findsOneWidget);
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.detail);
+    expect(flight(card.id), findsNothing);
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .6);
+    await sendBackGesture(tester, 'commitBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.cards);
+    expect(controller.navigationStack.length, 1);
+    expect(flight(card.id), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('rapid reverse cleans the flight and allows reopening', (
+    tester,
+  ) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(flight(card.id), findsNothing);
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.detail);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('reduced motion opens the detail with no flight', (tester) async {
+    await mount(tester, reduce: true);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    expect(flight(card.id), findsNothing);
+    expect(controller.page, GalleryPage.detail);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('direct navigation from the wallet does not start a flight', (
+    tester,
+  ) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    expect(source(card.id).hitTestable(), findsOneWidget);
+    controller.openCard(card);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(flight(card.id), findsNothing);
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.detail);
+    expect(tester.takeException(), isNull);
+  });
+}

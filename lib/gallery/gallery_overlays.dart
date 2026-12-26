@@ -889,63 +889,65 @@ class _GallerySheetState extends State<_GallerySheet> {
           constraints: BoxConstraints(
             maxHeight: constraints.maxHeight * expanded,
           ),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: corners,
-              boxShadow: t.shadows(GalleryElevation.modal),
-            ),
-            child: Material(
-              key: const ValueKey('gallery-modal-surface'),
-              color: t.raised,
-              shape: RoundedRectangleBorder(
+          child: _tripSurface(
+            DecoratedBox(
+              decoration: BoxDecoration(
                 borderRadius: corners,
-                side: BorderSide(color: t.line),
+                boxShadow: t.shadows(GalleryElevation.modal),
               ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10, bottom: 8),
-                    child: Center(
-                      child: Container(
-                        key: const ValueKey('gallery-sheet-handle'),
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: t.mutedText,
-                          borderRadius: BorderRadius.circular(2),
+              child: Material(
+                key: const ValueKey('gallery-modal-surface'),
+                color: t.raised,
+                shape: RoundedRectangleBorder(
+                  borderRadius: corners,
+                  side: BorderSide(color: t.line),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10, bottom: 8),
+                      child: Center(
+                        child: Container(
+                          key: const ValueKey('gallery-sheet-handle'),
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: t.mutedText,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            widget.title,
-                            style: GalleryTypography.section.copyWith(
-                              color: t.text,
-                              fontWeight: FontWeight.w600,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              widget.title,
+                              style: GalleryTypography.section.copyWith(
+                                color: t.text,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: widget.onClose,
-                          icon: const Icon(Icons.close_rounded, size: 21),
-                        ),
-                      ],
+                          IconButton(
+                            tooltip: '关闭',
+                            onPressed: widget.onClose,
+                            icon: const Icon(Icons.close_rounded, size: 21),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Divider(height: 1, color: t.line),
-                  Flexible(
-                    fit: FlexFit.loose,
-                    child: widget.content(_sizedScroll),
-                  ),
-                ],
+                    Divider(height: 1, color: t.line),
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: widget.content(_sizedScroll),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -953,6 +955,9 @@ class _GallerySheetState extends State<_GallerySheet> {
       ),
     );
   }
+
+  Widget _tripSurface(Widget child) =>
+      widget.trip ? _GalleryTripSurface(child: child) : child;
 
   @override
   void dispose() {
@@ -1021,83 +1026,85 @@ class _GallerySheetState extends State<_GallerySheet> {
                           initialChildSize: drawer ? 1 : _initial,
                           minChildSize: drawer ? 1 : minimum,
                           maxChildSize: drawer ? 1 : expanded,
-                          builder: (context, scrollController) => DecoratedBox(
-                            decoration: BoxDecoration(
-                              borderRadius: corners,
-                              boxShadow: t.shadows(GalleryElevation.modal),
-                            ),
-                            child: Material(
-                              key: const ValueKey('gallery-modal-surface'),
-                              color: t.raised,
-                              shape: RoundedRectangleBorder(
+                          builder: (context, scrollController) => _tripSurface(
+                            DecoratedBox(
+                              decoration: BoxDecoration(
                                 borderRadius: corners,
-                                side: BorderSide(color: t.line),
+                                boxShadow: t.shadows(GalleryElevation.modal),
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child: Column(
-                                children: [
-                                  if (drawer)
-                                    const SizedBox.shrink()
-                                  else
-                                    GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onVerticalDragUpdate: _dragHandle,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          top: 10,
-                                          bottom: 8,
-                                        ),
-                                        child: Center(
-                                          child: Container(
-                                            key: const ValueKey(
-                                              'gallery-sheet-handle',
-                                            ),
-                                            width: 40,
-                                            height: 4,
-                                            decoration: BoxDecoration(
-                                              color: t.mutedText,
-                                              borderRadius:
-                                                  BorderRadius.circular(2),
+                              child: Material(
+                                key: const ValueKey('gallery-modal-surface'),
+                                color: t.raised,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: corners,
+                                  side: BorderSide(color: t.line),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Column(
+                                  children: [
+                                    if (drawer)
+                                      const SizedBox.shrink()
+                                    else
+                                      GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onVerticalDragUpdate: _dragHandle,
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 10,
+                                            bottom: 8,
+                                          ),
+                                          child: Center(
+                                            child: Container(
+                                              key: const ValueKey(
+                                                'gallery-sheet-handle',
+                                              ),
+                                              width: 40,
+                                              height: 4,
+                                              decoration: BoxDecoration(
+                                                color: t.mutedText,
+                                                borderRadius:
+                                                    BorderRadius.circular(2),
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  Padding(
-                                    padding: EdgeInsets.fromLTRB(
-                                      18,
-                                      drawer ? 8 : 0,
-                                      8,
-                                      6,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            widget.title,
-                                            style: GalleryTypography.section
-                                                .copyWith(
-                                                  color: t.text,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
+                                    Padding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        18,
+                                        drawer ? 8 : 0,
+                                        8,
+                                        6,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              widget.title,
+                                              style: GalleryTypography.section
+                                                  .copyWith(
+                                                    color: t.text,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                            ),
                                           ),
-                                        ),
-                                        IconButton(
-                                          tooltip: '关闭',
-                                          onPressed: widget.onClose,
-                                          icon: const Icon(
-                                            Icons.close_rounded,
-                                            size: 21,
+                                          IconButton(
+                                            tooltip: '关闭',
+                                            onPressed: widget.onClose,
+                                            icon: const Icon(
+                                              Icons.close_rounded,
+                                              size: 21,
+                                            ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                  Divider(height: 1, color: t.line),
-                                  Expanded(
-                                    child: widget.content(scrollController),
-                                  ),
-                                ],
+                                    Divider(height: 1, color: t.line),
+                                    Expanded(
+                                      child: widget.content(scrollController),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),

@@ -17,6 +17,8 @@
 | Centered Dialog | 淡入时上移 18dp，淡出时下移 12dp，缩放 0.985–1 | 支持按钮、遮罩、系统返回及可关闭弹窗的下拉。删除确认的正文按可见高度裁切 |
 | Drawer 动态宽度 | 以共享曲线重算并平滑调整 | 保留滚动、焦点和选中项，内容随宽度重排。手势中优先跟手，避免背景横移、文字及图片闪烁 |
 
+从可测量的行程票据打开详情时，Bottom Sheet 和 End Drawer 改从票据处展开并收回。面板背景和裁切边界随路由进度改变，摘要保持原字号，技术字段渐显。没有源锚点时保持上表的默认转场。卡包卡片的共享转场仅由点按列表卡片触发，程序直达详情不触发。见 [卡片与行程共享转场](../TrafArch_motion_system.md#310-卡片与行程共享转场)。
+
 转场控制与业务内容解耦。可参考原 spec 的 `ModalMotionController`、`ModalTransition` 及 Sheet、Drawer、Dialog、Dynamic Sizing 转场职责，沿用实际 Gallery 路由、Token 与可逆进度。
 
 ## 导航、网格和窗口重排

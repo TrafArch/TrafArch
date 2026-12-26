@@ -94,10 +94,14 @@ extension _GalleryDetail on _GalleryViewState {
           minHeight: layout.expandedHeight,
           maxHeight: layout.expandedHeight,
           child: RepaintBoundary(
-            child: _GalleryDetailFace(
+            child: _GalleryCardHero(
               card: card,
-              balance: balance,
-              layout: layout,
+              detail: true,
+              child: _GalleryDetailFace(
+                card: card,
+                balance: balance,
+                layout: layout,
+              ),
             ),
           ),
         );
@@ -139,10 +143,13 @@ extension _GalleryDetail on _GalleryViewState {
                             0,
                             progress,
                           ),
-                          child: ClipRect(
-                            child: Opacity(
-                              opacity: (1 - progress).clamp(0.0, 1.0),
-                              child: face,
+                          child: HeroMode(
+                            enabled: progress < .01,
+                            child: ClipRect(
+                              child: Opacity(
+                                opacity: (1 - progress).clamp(0.0, 1.0),
+                                child: face,
+                              ),
                             ),
                           ),
                         ),
@@ -1267,10 +1274,13 @@ class _GalleryDetailFace extends StatelessWidget {
                 child: _faceRegion(
                   ink,
                   _FaceField.title,
-                  Text(
-                    card.name,
-                    key: ValueKey('face-title-${card.id}'),
-                    style: nameStyle,
+                  _CardFlightPart(
+                    _CardFlightField.title,
+                    child: Text(
+                      card.name,
+                      key: ValueKey('face-title-${card.id}'),
+                      style: nameStyle,
+                    ),
                   ),
                 ),
               ),
@@ -1282,18 +1292,25 @@ class _GalleryDetailFace extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _faceRegion(ink, _FaceField.amount, amount),
+                    _faceRegion(
+                      ink,
+                      _FaceField.amount,
+                      _CardFlightPart(_CardFlightField.balance, child: amount),
+                    ),
                     const SizedBox(height: 4),
                     _faceRegion(
                       ink,
                       _FaceField.number,
-                      Container(
-                        key: ValueKey('face-card-number-${card.id}'),
-                        child: Text(
-                          cardNumber,
-                          semanticsLabel: '卡号，$cardNumber',
-                          textAlign: TextAlign.left,
-                          style: cardNumberStyle,
+                      _CardFlightPart(
+                        _CardFlightField.extra,
+                        child: Container(
+                          key: ValueKey('face-card-number-${card.id}'),
+                          child: Text(
+                            cardNumber,
+                            semanticsLabel: '卡号，$cardNumber',
+                            textAlign: TextAlign.left,
+                            style: cardNumberStyle,
+                          ),
                         ),
                       ),
                     ),
@@ -1304,7 +1321,10 @@ class _GalleryDetailFace extends StatelessWidget {
                 Positioned(
                   right: 20,
                   bottom: 20,
-                  child: _FaceBrandMark(card: card, id: 'detail-face'),
+                  child: _CardFlightPart(
+                    _CardFlightField.brand,
+                    child: _FaceBrandMark(card: card, id: 'detail-face'),
+                  ),
                 ),
             ],
           ),

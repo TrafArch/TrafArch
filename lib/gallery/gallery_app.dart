@@ -15,7 +15,8 @@ import 'dart:ui'
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderProxyBox, BoxHitTestResult;
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -125,8 +126,10 @@ part 'gallery_knowledge_search.dart';
 part 'gallery_overlays.dart';
 part 'gallery_modal.dart';
 part 'gallery_trip_detail.dart';
+part 'gallery_trip_transition.dart';
 part 'gallery_information.dart';
 part 'gallery_navigation.dart';
+part 'gallery_card_transition.dart';
 part 'gallery_adaptive_navigation.dart';
 part 'gallery_sidebar_glance.dart';
 part 'gallery_navigation_item.dart';
@@ -643,6 +646,7 @@ class _GalleryViewState extends State<_GalleryView>
   }
 
   PageStorageBucket _bucket = PageStorageBucket();
+  final GlobalKey _walletHeaderKey = GlobalKey();
   int _generation = -1;
   final _menuRoot = GlobalKey();
   Size _bodySize = Size.zero;

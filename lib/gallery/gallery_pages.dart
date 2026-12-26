@@ -256,7 +256,7 @@ extension _GalleryPages on _GalleryViewState {
                     ],
                   ),
                   _gap(8),
-                  _trip(recent, card: card),
+                  _trip(recent, card: card, transitionId: 'recent'),
                 ],
               ),
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
@@ -416,25 +416,30 @@ extension _GalleryPages on _GalleryViewState {
     );
   }
 
-  List<({String? heading, GalleryRecord trip, bool last})> _tripGroupRows(
-    Iterable<GalleryRecord> trips,
-  ) => [
-    for (final day in _tripsByDate(trips).entries)
+  List<({String? heading, GalleryRecord trip, bool last, String transitionId})>
+  _tripGroupRows(Iterable<GalleryRecord> trips) => [
+    for (final (dayIndex, day) in _tripsByDate(trips).entries.indexed)
       for (final (index, trip) in day.value.indexed)
         (
           heading: index == 0 ? day.key : null,
           trip: trip,
           last: index == day.value.length - 1,
+          transitionId: '$dayIndex-$index',
         ),
   ];
 
   Widget _tripGroupItem(
-    ({String? heading, GalleryRecord trip, bool last}) row,
+    ({String? heading, GalleryRecord trip, bool last, String transitionId}) row,
   ) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (row.heading case final heading?) _tripDateHeading(heading),
-      _tripGroupRow(row.trip, first: row.heading != null, last: row.last),
+      _tripGroupRow(
+        row.trip,
+        first: row.heading != null,
+        last: row.last,
+        transitionId: row.transitionId,
+      ),
     ],
   );
 
@@ -442,9 +447,16 @@ extension _GalleryPages on _GalleryViewState {
     GalleryRecord trip, {
     required bool first,
     required bool last,
+    required String transitionId,
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
-    if (first && last) return _panel(_trip(trip), padding: padding, radius: 24);
+    if (first && last) {
+      return _panel(
+        _trip(trip, transitionId: transitionId),
+        padding: padding,
+        radius: 24,
+      );
+    }
     const radius = Radius.circular(24);
     // The background extends past adjoining rows so only the ends of the
     // date group paint a rounded edge and an end shadow.
@@ -480,7 +492,7 @@ extension _GalleryPages on _GalleryViewState {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!first) Divider(height: 1, color: t.line),
-                  _trip(trip),
+                  _trip(trip, transitionId: transitionId),
                 ],
               ),
             ),
@@ -645,6 +657,7 @@ extension _GalleryPages on _GalleryViewState {
     GalleryRecord trip, {
     GalleryCard? card,
     bool summaryOnly = false,
+    String? transitionId,
   }) {
     final rail = trip['kind'] == 'rail';
     final bus = trip['kind'] == 'bus';
@@ -949,29 +962,39 @@ extension _GalleryPages on _GalleryViewState {
             ),
     );
     if (summaryOnly) return body;
-    return Semantics(
-      button: true,
-      label: facility != null
-          ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
-          : pairedAdjustment
-          ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount$days'
-          : adjustment
-          ? '$entry 补票 $amount'
-          : bus || rail
-          ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
-          : '${trip['title']}，${trip['sub']}，$summary',
-      child: InkWell(
-        onTap: () => c.showOverlay(
-          GalleryOverlay.trip,
-          trip: trip,
-          card:
-              card ??
-              (_entry.kind == GalleryRouteKind.page &&
-                      _entry.page == GalleryPage.detail
-                  ? _selectedCard
-                  : c.current),
+    final anchorId =
+        'trip-${_entry.id}-${identityHashCode(trip)}-${transitionId ?? 'single'}';
+    return _GalleryTripSource(
+      key: ValueKey('trip-source-$anchorId'),
+      registry: widget.anchors,
+      controller: c,
+      id: anchorId,
+      child: Semantics(
+        button: true,
+        label: facility != null
+            ? '${facility.modeLabel}，${facility.routeNumber}，${facility.nameLabel}，${_tripClock(boarding)}，$amount'
+            : pairedAdjustment
+            ? '$entry 补票 $adjustmentAmount，$exit 出站 $amount$days'
+            : adjustment
+            ? '$entry 补票 $amount'
+            : bus || rail
+            ? '${trip['title']}，$entry${oneWay ? '' : ' → $exit'}，$summary$days'
+            : '${trip['title']}，${trip['sub']}，$summary',
+        child: InkWell(
+          onTap: () => c.showOverlay(
+            GalleryOverlay.trip,
+            trip: trip,
+            anchorId: anchorId,
+            anchor: widget.anchors.boundsOf(anchorId),
+            card:
+                card ??
+                (_entry.kind == GalleryRouteKind.page &&
+                        _entry.page == GalleryPage.detail
+                    ? _selectedCard
+                    : c.current),
+          ),
+          child: body,
         ),
-        child: body,
       ),
     );
   }
@@ -1179,8 +1202,11 @@ extension _GalleryPages on _GalleryViewState {
                         ? compactHeight
                         : math.max(expandedHeight, compactHeight),
                     compactHeight: compactHeight,
-                    builder: (progress) =>
-                        _walletSummary(progress, cards.length),
+                    builder: (progress) => _walletSummary(
+                      progress,
+                      cards.length,
+                      key: _walletHeaderKey,
+                    ),
                   ),
                 ),
               ),
@@ -1268,24 +1294,32 @@ extension _GalleryPages on _GalleryViewState {
                                   borderRadius: BorderRadius.circular(24),
                                   boxShadow: t.shadows(GalleryElevation.card),
                                 ),
-                                child: _walletCardSurface(
-                                  card,
-                                  id: 'wallet',
-                                  trailing: (color) => canReorder
-                                      ? handle(card, index, color)
-                                      : const SizedBox(width: 44, height: 48),
-                                  onTap: () {
-                                    if (live is _GalleryLiveRead) {
-                                      // The first tappable frame may still be
-                                      // showing the wallet index and artwork.
-                                      // Keep exactly that card during the check.
-                                      live._detailPreview =
-                                          card.id != live._current?.card.id
-                                          ? card
-                                          : null;
-                                    }
-                                    c.openCard(card);
-                                  },
+                                child: _GalleryCardHero(
+                                  card: card,
+                                  detail: false,
+                                  child: _walletCardSurface(
+                                    card,
+                                    id: 'wallet',
+                                    trailing: (color) => canReorder
+                                        ? handle(card, index, color)
+                                        : const SizedBox(width: 44, height: 48),
+                                    onTap: () {
+                                      if (live is _GalleryLiveRead) {
+                                        // The first tappable frame may still be
+                                        // showing the wallet index and artwork.
+                                        // Keep exactly that card during the check.
+                                        live._detailPreview =
+                                            card.id != live._current?.card.id
+                                            ? card
+                                            : null;
+                                      }
+                                      final scope = context
+                                          .getInheritedWidgetOfExactType<
+                                            _CardFlightScope
+                                          >();
+                                      (scope?.openCard ?? c.openCard)(card);
+                                    },
+                                  ),
                                 ),
                               ),
                             );
@@ -1376,7 +1410,10 @@ extension _GalleryPages on _GalleryViewState {
 
   /// The wallet summary contracts into a pinned capsule while scrolling,
   /// mirroring the trips summary animation.
-  Widget _walletSummary(double progress, int count) => Container(
+  Widget _walletSummary(double progress, int count, {Key? key}) =>
+      KeyedSubtree(key: key, child: _walletSummaryContent(progress, count));
+
+  Widget _walletSummaryContent(double progress, int count) => Container(
     key: const ValueKey('wallet-summary'),
     padding: EdgeInsets.symmetric(
       horizontal: 16 + 2 * progress,
