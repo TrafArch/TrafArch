@@ -14,7 +14,13 @@ internal class ApkVerifier(private val context: Context) {
 
     @Suppress("DEPRECATION")
     private fun info(apk: File?): ApkIdentity {
-        val flags = if (sdk >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        // Some archive parsers only collect certificates with the legacy flag.
+        // On API 28+ never trust the legacy result: it may be a retired key.
+        val flags = when {
+            sdk < 28 -> PackageManager.GET_SIGNATURES
+            apk == null -> PackageManager.GET_SIGNING_CERTIFICATES
+            else -> PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        }
         val info: PackageInfo = if (sdk >= 33) {
             val longFlags = PackageManager.PackageInfoFlags.of(flags.toLong())
             if (apk == null) pm.getPackageInfo(context.packageName, longFlags)
@@ -25,14 +31,14 @@ internal class ApkVerifier(private val context: Context) {
         } ?: throw UpdateRejected("invalid")
         val app = info.applicationInfo ?: throw UpdateRejected("invalid")
         val signer = if (sdk >= 28) {
-            info.signingInfo?.takeUnless { it.hasMultipleSigners() }
-                ?.signingCertificateHistory?.lastOrNull()
+            val signing = info.signingInfo ?: throw UpdateRejected("certificate_unavailable")
+            currentSigner(signing.hasMultipleSigners(), signing.apkContentsSigners) {
+                signing.signingCertificateHistory
+            }
         } else {
-            info.signatures?.singleOrNull()
+            currentSigner(false, info.signatures) { null }
         }
-        val digest = signer?.let {
-            MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).hexDigest()
-        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).hexDigest()
         return ApkIdentity(
             info.packageName,
             if (sdk >= 28) info.longVersionCode else info.versionCode.toLong(),

@@ -18,6 +18,32 @@ class UpdatePolicyTest {
     private val installed = candidate.copy(code = 2337)
     private val target = ApkTarget.parse(args)
 
+    @Test fun currentCertificateDoesNotRequireHistoryOrAcceptRetiredKeys() {
+        val actual = currentSigner(false, arrayOf(certificate)) { fail("unexpected history read"); null }
+        checkIdentity(target, installed, candidate.copy(signer = actual), 28, listOf("arm64-v8a"))
+        assertEquals(certificate, currentSigner(false, emptyArray()) { arrayOf("old", certificate) })
+        for (key in listOf(
+            currentSigner(false, arrayOf("different")) { arrayOf(certificate) },
+            currentSigner(false, null) { arrayOf(certificate, "different") },
+        )) {
+            val error = assertThrows(UpdateRejected::class.java) {
+                checkIdentity(target, installed, candidate.copy(signer = key), 37, listOf("arm64-v8a"))
+            }
+            assertEquals("signer", error.code)
+        }
+    }
+
+    @Test fun unavailableAndMultipleCertificatesFailClosed() {
+        assertEquals("certificate_unavailable", assertThrows(UpdateRejected::class.java) {
+            currentSigner<String>(false, null) { null }
+        }.code)
+        for ((multiple, keys) in listOf(true to arrayOf(certificate), false to arrayOf(certificate, "other"))) {
+            assertEquals("multiple_signers", assertThrows(UpdateRejected::class.java) {
+                currentSigner(multiple, keys) { arrayOf(certificate) }
+            }.code)
+        }
+    }
+
     @Test fun onlyTheExpectedNewerOriginalPackageCanBeInstalled() {
         checkIdentity(target, installed, candidate, 37, listOf("arm64-v8a"))
         val bad = listOf(

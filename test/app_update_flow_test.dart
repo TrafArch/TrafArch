@@ -1331,17 +1331,29 @@ void main() {
     expect(calls, isNot(contains('submit')));
   });
 
-  test('校验失败丢弃文件，无法请求安装', () async {
-    await controller.check();
-    final download = controller.startDownload();
-    await Future<void>.delayed(Duration.zero);
-    transfer.done.complete();
-    await Future<void>.delayed(Duration.zero);
-    verified.completeError(PlatformException(code: 'hash'));
-    await download;
-    expect(controller.stage, UpdateStage.failed);
-    await controller.install();
-    expect(calls, isNot(contains('submit')));
-    expect(calls, contains('cancelDownload'));
-  });
+  for (final (code, detail) in [
+    ('hash', '校验失败'),
+    ('certificate_unavailable', '未能读取签名证书'),
+    ('multiple_signers', '多个签名'),
+    ('installed_signer', '当前应用签名'),
+    ('signer', '下载的安装包签名'),
+    ('package_name', '包名不匹配'),
+  ]) {
+    test('下载完成后提示$detail，丢弃文件且无法请求安装', () async {
+      await controller.check();
+      final download = controller.startDownload();
+      await Future<void>.delayed(Duration.zero);
+      transfer.done.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.stage, UpdateStage.verifying);
+      verified.completeError(PlatformException(code: code));
+      await download;
+      expect(controller.stage, UpdateStage.failed);
+      expect(controller.message, contains(detail));
+      await controller.install();
+      expect(calls, isNot(contains('openInstaller')));
+      expect(calls, isNot(contains('submit')));
+      expect(calls, contains('cancelDownload'));
+    });
+  }
 }
