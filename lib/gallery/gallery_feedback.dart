@@ -22,6 +22,12 @@ class GalleryFeedbackHost extends StatefulWidget {
   final bool mainPage, docked;
   final Widget child;
 
+  /// Widget tests call [WidgetTester.pumpAndSettle] while a message is still
+  /// on screen. A running countdown ticker never lets that settle, so tests
+  /// turn the fill animation off and keep the same expiry timer.
+  @visibleForTesting
+  static bool debugAnimateCountdown = true;
+
   /// Capture the window host before an async action that may close its route.
   static GalleryFeedbackMessenger messengerOf(BuildContext context) {
     final host = context.findAncestorStateOfType<_GalleryFeedbackHostState>()!;
@@ -187,15 +193,9 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   Timer? _timer;
   Duration? _actionTimeout;
   bool _dismissing = false;
-  double _exitProgress = 1;
-  double _exitOffset = 0;
-
-  double get _offset => _dismissing
-      ? _exitOffset +
-            (GalleryMotion.small - _exitOffset) *
-                (1 - (_exitProgress == 0 ? 0 : _curve.value / _exitProgress))
-                    .clamp(0, 1)
-      : GalleryMotion.distance * (1 - _curve.value);
+  double _swipe = 0;
+  bool _swipeDragging = false;
+  AnimationController? _swipeAway;
 
   bool get _reduceMotion => MediaQuery.disableAnimationsOf(context);
 
@@ -208,12 +208,16 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final timeout = _actionTimeout;
-    if (timeout == null) return;
+    final message = _current;
+    if (timeout == null || message == null) return;
     // Give the user a full opportunity to act after unlocking or switching
     // back. An ordinary status message keeps its original expiry time.
     _timer?.cancel();
+    _remaining.stop();
     if (state == AppLifecycleState.resumed) {
-      _timer = Timer(timeout, _dismiss);
+      _startCountdown(message, entering: false, lifetime: timeout);
+    } else {
+      _remaining.value = 1;
     }
   }
 
@@ -272,11 +276,14 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _timer?.cancel();
     _actionTimeout = null;
     _remaining.stop();
+    _swipeAway?.dispose();
+    _swipeAway = null;
     _dismissing = false;
-    setState(() => _current = message);
-    final latest = message.type == GalleryFeedbackType.updateSuccess;
-    _curve.reverseCurve =
-        (latest ? GalleryMotion.decelerate : GalleryMotion.accelerate).flipped;
+    setState(() {
+      _current = message;
+      _swipe = 0;
+    });
+    _curve.reverseCurve = GalleryMotion.decelerate.flipped;
     if (entering) {
       if (_reduceMotion) {
         _animation.value = 1;
@@ -284,8 +291,11 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
         _animation.forward(from: 0);
       }
     }
-    if (message.loading) return;
-    if (latest) {
+    if (message.loading) {
+      _remaining.value = 1;
+      return;
+    }
+    if (message.type == GalleryFeedbackType.updateSuccess) {
       _startUpdateCountdown(message, entering: entering);
     } else {
       _scheduleDismiss(message, entering: entering);
@@ -297,7 +307,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     final lifetime = MediaQuery.accessibleNavigationOf(context)
         ? const Duration(seconds: 10)
         : GalleryMotion.updateCountdown;
-    if (_reduceMotion) {
+    if (_reduceMotion || !GalleryFeedbackHost.debugAnimateCountdown) {
       _timer = Timer(lifetime, _dismiss);
       return;
     }
@@ -331,22 +341,79 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
             textLength * 100,
           );
     // 展示时长按文案长度计算，属消息调度；只有进入/退出动效取 Token。
-    final timeout =
-        (message.lifetime ?? Duration(milliseconds: duration)) +
-        (_reduceMotion || !entering ? Duration.zero : GalleryMotion.feedbackIn);
+    final timeout = message.lifetime ?? Duration(milliseconds: duration);
     if (message.onAction != null) {
       _actionTimeout = timeout;
       final state = WidgetsBinding.instance.lifecycleState;
-      if (state != null && state != AppLifecycleState.resumed) return;
+      if (state != null && state != AppLifecycleState.resumed) {
+        _remaining.value = 1;
+        return;
+      }
     }
-    _timer = Timer(timeout, _dismiss);
+    _startCountdown(message, entering: entering, lifetime: timeout);
   }
 
-  void _dismiss({bool action = false}) {
+  void _startCountdown(
+    _Message message, {
+    required bool entering,
+    required Duration lifetime,
+  }) {
+    _remaining.value = 1;
+    if (_reduceMotion || !GalleryFeedbackHost.debugAnimateCountdown) {
+      _timer = Timer(lifetime, _dismiss);
+      return;
+    }
+    final delay = entering ? GalleryMotion.feedbackIn : Duration.zero;
+    final total = delay + lifetime;
+    _remaining
+        .animateBack(
+          0,
+          duration: total,
+          curve: Interval(delay.inMicroseconds / total.inMicroseconds, 1),
+        )
+        .then((_) {
+          if (mounted && _current == message && _remaining.isDismissed) {
+            _dismiss();
+          }
+        });
+  }
+
+  void _beginSwipe() {
+    if (_current == null || _dismissing || _current!.loading) return;
+    _swipeDragging = true;
+    _timer?.cancel();
+    _remaining.stop();
+  }
+
+  void _updateSwipe(double delta) {
+    if (!_swipeDragging || _dismissing) return;
+    setState(() => _swipe = math.max(0, _swipe + delta));
+  }
+
+  void _endSwipe(double velocity) {
+    if (!_swipeDragging || _dismissing) return;
+    _swipeDragging = false;
+    final width = context.size?.width ?? 360;
+    final commit = _swipe >= math.min(96, width * .28) || velocity >= 700;
+    if (commit) {
+      _dismiss(swipe: true);
+      return;
+    }
+    setState(() => _swipe = 0);
+    final message = _current;
+    if (message != null && !message.loading) {
+      if (message.type == GalleryFeedbackType.updateSuccess) {
+        _startUpdateCountdown(message, entering: false);
+      } else {
+        _scheduleDismiss(message, entering: false);
+      }
+    }
+  }
+
+  void _dismiss({bool action = false, bool swipe = false}) {
     if (_current == null || _dismissing) return;
-    _exitOffset = _offset;
-    _exitProgress = _curve.value;
     _dismissing = true;
+    _swipeDragging = false;
     _actionTimeout = null;
     final outgoing = _current;
     if (!action) outgoing?.onClosed?.call();
@@ -354,10 +421,36 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _remaining.stop();
     _animation.reverseDuration = GalleryMotion.duration(
       context,
-      outgoing?.type == GalleryFeedbackType.updateSuccess
-          ? GalleryMotion.updateBannerOut
-          : GalleryMotion.feedbackOut,
+      GalleryMotion.updateBannerOut,
     );
+    if (swipe) {
+      final width = context.size?.width ?? 360;
+      final controller = _swipeAway = AnimationController(
+        vsync: this,
+        duration: GalleryMotion.duration(context, GalleryMotion.swipe),
+      );
+      final animation = Tween<double>(begin: _swipe, end: width).animate(
+        CurvedAnimation(parent: controller, curve: GalleryMotion.decelerate),
+      );
+      animation.addListener(() {
+        if (mounted && _swipeAway == controller) {
+          setState(() => _swipe = animation.value);
+        }
+      });
+      controller.forward().whenCompleteOrCancel(() {
+        if (!mounted || _swipeAway != controller) return;
+        _swipeAway = null;
+        controller.dispose();
+        if (!_dismissing || _current != outgoing) return;
+        setState(() {
+          _current = null;
+          _swipe = 0;
+        });
+        _showNext();
+      });
+      return;
+    }
+    setState(() => _swipe = 0);
     _animation.reverse().whenCompleteOrCancel(() {
       if (!mounted || !_dismissing || _current != outgoing) return;
       setState(() => _current = null);
@@ -382,6 +475,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _curve.dispose();
     _animation.dispose();
     _remaining.dispose();
+    _swipeAway?.dispose();
     super.dispose();
   }
 
@@ -393,11 +487,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       docked: widget.docked,
       sideRail: GalleryNavigationLayout.showsRail(media),
     );
-    final latest = _current?.type == GalleryFeedbackType.updateSuccess;
-    final inset = latest ? 12.0 : 16.0;
-    final top = latest
-        ? media.padding.top + 12
-        : navigation.feedbackTop(mainPage: widget.mainPage);
+    const inset = 12.0;
+    final top = media.padding.top + 12;
     final bottom =
         media.viewInsets.bottom +
         (widget.mainPage ? navigation.toastBottom : 16 + navigation.safeBottom);
@@ -411,30 +502,25 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
             right: media.padding.right + inset,
             top: top,
             child: Align(
-              alignment: latest ? Alignment.topCenter : Alignment.topRight,
+              alignment: Alignment.topCenter,
               child: AnimatedBuilder(
                 animation: _curve,
                 builder: (context, child) => IgnorePointer(
                   ignoring: _dismissing || !_reduceMotion && _curve.value == 0,
                   child: Opacity(
                     opacity: _reduceMotion ? 1 : _curve.value,
-                    child: latest
-                        ? ClipRect(
-                            clipBehavior: _reduceMotion || _curve.value == 1
-                                ? Clip.none
-                                : Clip.hardEdge,
-                            child: FractionalTranslation(
-                              translation: Offset(
-                                0,
-                                _reduceMotion ? 0 : _curve.value - 1,
-                              ),
-                              child: child,
-                            ),
-                          )
-                        : Transform.translate(
-                            offset: Offset(0, _reduceMotion ? 0 : _offset),
-                            child: child,
-                          ),
+                    child: ClipRect(
+                      clipBehavior: _reduceMotion || _curve.value == 1
+                          ? Clip.none
+                          : Clip.hardEdge,
+                      child: FractionalTranslation(
+                        translation: Offset(
+                          0,
+                          _reduceMotion ? 0 : _curve.value - 1,
+                        ),
+                        child: child,
+                      ),
+                    ),
                   ),
                 ),
                 child: ConstrainedBox(
@@ -442,19 +528,37 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                     maxWidth: 560,
                     maxHeight: math.max(0, media.size.height - top - bottom),
                   ),
-                  child: latest
-                      ? _LatestVersionBanner(
+                  child: Transform.translate(
+                    offset: Offset(_swipe, 0),
+                    child: Opacity(
+                      opacity: _swipe == 0
+                          ? 1
+                          : (1 - (_swipe / 280).clamp(0, .55)).toDouble(),
+                      child: GestureDetector(
+                        onHorizontalDragStart: message.loading
+                            ? null
+                            : (_) => _beginSwipe(),
+                        onHorizontalDragUpdate: message.loading
+                            ? null
+                            : (details) => _updateSwipe(details.delta.dx),
+                        onHorizontalDragEnd: message.loading
+                            ? null
+                            : (details) =>
+                                  _endSwipe(details.primaryVelocity ?? 0),
+                        onHorizontalDragCancel: message.loading
+                            ? null
+                            : () => _endSwipe(0),
+                        child: _FeedbackBanner(
                           remaining: _remaining,
-                          message: message.message,
-                          onDismiss: _dismiss,
-                        )
-                      : _FeedbackSurface(
                           message: message,
                           onAction: message.onAction == null
                               ? null
                               : () => _performAction(message),
                           onDismiss: _dismiss,
                         ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -464,31 +568,47 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   }
 }
 
-class _LatestVersionBanner extends StatelessWidget {
-  const _LatestVersionBanner({
+class _FeedbackBanner extends StatelessWidget {
+  const _FeedbackBanner({
     required this.remaining,
     required this.message,
     required this.onDismiss,
+    this.onAction,
   });
 
   final Animation<double> remaining;
-  final String message;
+  final _Message message;
   final VoidCallback onDismiss;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
     final radius = BorderRadius.circular(16);
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final (icon, color, status) = switch (message.type) {
+      GalleryFeedbackType.success || GalleryFeedbackType.updateSuccess => (
+        Icons.check_circle_rounded,
+        tokens.ok,
+        '操作成功',
+      ),
+      GalleryFeedbackType.error => (Icons.error_rounded, tokens.danger, '操作失败'),
+      GalleryFeedbackType.info => (Icons.info_rounded, tokens.info, '提示'),
+      GalleryFeedbackType.warning => (Icons.warning_rounded, tokens.warn, '警告'),
+    };
+    final title = message.title;
     return Semantics(
       container: true,
       liveRegion: true,
       explicitChildNodes: true,
-      onDismiss: onDismiss,
-      label: message,
+      onDismiss: message.loading ? null : onDismiss,
+      label: message.type == GalleryFeedbackType.updateSuccess
+          ? message.message
+          : '${title ?? status}，${message.message}',
       child: DecoratedBox(
         key: const ValueKey('gallery-feedback'),
         decoration: BoxDecoration(
+          color: tokens.feedbackSurface,
           borderRadius: radius,
           boxShadow: tokens.shadows(GalleryElevation.card),
         ),
@@ -502,22 +622,23 @@ class _LatestVersionBanner extends StatelessWidget {
           ),
           child: Stack(
             children: [
-              Positioned.fill(
-                child: RepaintBoundary(
-                  child: AnimatedBuilder(
-                    animation: remaining,
-                    builder: (context, child) => FractionallySizedBox(
-                      alignment: Alignment.centerLeft,
-                      widthFactor: reduced ? 1 : remaining.value,
-                      child: child,
-                    ),
-                    child: ColoredBox(
-                      key: const ValueKey('update-countdown-fill'),
-                      color: tokens.updateCountdownFill,
+              if (!message.loading)
+                Positioned.fill(
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: remaining,
+                      builder: (context, child) => FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: reduced ? 1 : remaining.value,
+                        child: child,
+                      ),
+                      child: ColoredBox(
+                        key: const ValueKey('update-countdown-fill'),
+                        color: tokens.updateCountdownFill,
+                      ),
                     ),
                   ),
                 ),
-              ),
               SingleChildScrollView(
                 child: IntrinsicHeight(
                   child: Row(
@@ -525,211 +646,90 @@ class _LatestVersionBanner extends StatelessWidget {
                     children: [
                       const SizedBox(width: 12),
                       ExcludeSemantics(
-                        child: Icon(
-                          Icons.check_circle_rounded,
-                          color: tokens.ok,
-                          size: 26,
-                        ),
+                        child: message.loading
+                            ? Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 20,
+                                ),
+                                child: SizedBox.square(
+                                  dimension: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: tokens.action,
+                                  ),
+                                ),
+                              )
+                            : Icon(icon, color: color, size: 26),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 20),
                           child: ExcludeSemantics(
-                            child: Text(
-                              message,
-                              style: GalleryTypography.feedback.copyWith(
-                                color: tokens.text,
-                              ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (title != null && title != message.message)
+                                  Text(
+                                    title,
+                                    style: GalleryTypography.feedback.copyWith(
+                                      color: tokens.text,
+                                    ),
+                                  ),
+                                Text(
+                                  message.message,
+                                  style: GalleryTypography.feedback.copyWith(
+                                    color: tokens.text,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
                       ),
-                      SizedBox(
-                        width: 56,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: Semantics(
-                            label: '关闭提示',
-                            child: IconButton(
-                              key: const ValueKey('gallery-feedback-dismiss'),
-                              onPressed: onDismiss,
-                              icon: Icon(
-                                Icons.close_rounded,
-                                color: tokens.muted,
-                                size: 20,
+                      if (message.actionLabel != null)
+                        Center(
+                          child: TextButton(
+                            key: const ValueKey('gallery-feedback-action'),
+                            onPressed: onAction,
+                            style: TextButton.styleFrom(
+                              foregroundColor: tokens.action,
+                              minimumSize: const Size(48, 44),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              shape: GalleryGeometry.buttonShape,
+                              textStyle: GalleryTypography.feedback,
+                            ),
+                            child: Text(message.actionLabel!),
+                          ),
+                        ),
+                      if (!message.loading)
+                        SizedBox(
+                          width: 56,
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: Semantics(
+                              label: '关闭提示',
+                              child: IconButton(
+                                key: const ValueKey('gallery-feedback-dismiss'),
+                                onPressed: onDismiss,
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  color: tokens.muted,
+                                  size: 20,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
               ),
             ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _FeedbackSurface extends StatelessWidget {
-  const _FeedbackSurface({
-    required this.message,
-    this.onAction,
-    required this.onDismiss,
-  });
-  final _Message message;
-  final VoidCallback? onAction;
-  final VoidCallback onDismiss;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = Theme.of(context).extension<GalleryTokens>()!;
-    final (icon, background, foreground, status) = switch (message.type) {
-      GalleryFeedbackType.success || GalleryFeedbackType.updateSuccess => (
-        Icons.check_rounded,
-        tokens.successContainer,
-        tokens.onSuccessContainer,
-        '操作成功',
-      ),
-      GalleryFeedbackType.error => (
-        Icons.close_rounded,
-        tokens.dangerContainer,
-        tokens.onDangerContainer,
-        '操作失败',
-      ),
-      GalleryFeedbackType.info => (
-        Icons.info_outline_rounded,
-        tokens.infoContainer,
-        tokens.onInfoContainer,
-        '提示',
-      ),
-      GalleryFeedbackType.warning => (
-        Icons.warning_amber_rounded,
-        tokens.warningContainer,
-        tokens.onWarningContainer,
-        '警告',
-      ),
-    };
-    final title = message.title;
-    return Semantics(
-      container: true,
-      liveRegion: true,
-      explicitChildNodes: true,
-      onDismiss: message.loading ? null : onDismiss,
-      label: '${title ?? status}，${message.message}',
-      child: DefaultTextStyle(
-        style: Theme.of(context).textTheme.bodyMedium!,
-        child: IntrinsicWidth(
-          child: DecoratedBox(
-            key: const ValueKey('gallery-feedback'),
-            decoration: BoxDecoration(
-              color: tokens.feedbackSurface,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: tokens.line.withValues(alpha: .5),
-                width: .5,
-              ),
-              boxShadow: tokens.shadows(GalleryElevation.card),
-            ),
-            child: SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 44),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: message.actionLabel == null ? 6 : 2,
-                  ),
-                  child: Row(
-                    children: [
-                      ExcludeSemantics(
-                        child: Container(
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: background,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          alignment: Alignment.center,
-                          child: message.loading
-                              ? SizedBox.square(
-                                  dimension: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: foreground,
-                                  ),
-                                )
-                              : Icon(icon, color: foreground, size: 18),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: ExcludeSemantics(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (title != null)
-                                Text(
-                                  title,
-                                  style: GalleryTypography.feedback.copyWith(
-                                    color: tokens.text,
-                                  ),
-                                ),
-                              Text(
-                                message.message,
-                                style:
-                                    (title == null
-                                            ? GalleryTypography.feedback
-                                            : GalleryTypography.caption)
-                                        .copyWith(
-                                          color: title == null
-                                              ? tokens.text
-                                              : tokens.muted,
-                                        ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (message.actionLabel != null) ...[
-                        const SizedBox(width: 4),
-                        TextButton(
-                          key: const ValueKey('gallery-feedback-action'),
-                          onPressed: onAction,
-                          style: TextButton.styleFrom(
-                            foregroundColor: tokens.action,
-                            minimumSize: const Size(48, 44),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            shape: GalleryGeometry.buttonShape,
-                            textStyle: GalleryTypography.feedback,
-                          ),
-                          child: Text(message.actionLabel!),
-                        ),
-                      ],
-                      if (!message.loading)
-                        Semantics(
-                          label: '关闭提示',
-                          child: IconButton(
-                            key: const ValueKey('gallery-feedback-dismiss'),
-                            onPressed: onDismiss,
-                            visualDensity: VisualDensity.compact,
-                            icon: Icon(
-                              Icons.close,
-                              size: 18,
-                              color: tokens.muted,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           ),
         ),
       ),

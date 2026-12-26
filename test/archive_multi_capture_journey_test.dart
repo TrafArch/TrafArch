@@ -727,10 +727,19 @@ void main() {
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
-    expect(journeys.single.events, hasLength(3));
+    expect(journeys.single.events, hasLength(7));
     expect(
       journeys.single.events.map((event) => event.payload.source).toSet(),
-      {ArchiveRecordKind.rail, ArchiveRecordKind.transaction},
+      {
+        ArchiveRecordKind.rail,
+        ArchiveRecordKind.process,
+        ArchiveRecordKind.transaction,
+      },
+    );
+    expect(
+      displayedArchiveJourneyEvents(journeys.single)
+          .map((event) => event.payload.source),
+      isNot(contains(ArchiveRecordKind.rail)),
     );
     expect(journeys.single.events.expand((event) => event.sourceIds).toSet(), {
       'read-0',
@@ -820,7 +829,7 @@ void main() {
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
-    expect(journeys.single.events, hasLength(4));
+    expect(journeys.single.events, hasLength(8));
     expect(journeys.single.events.expand((event) => event.sourceIds).toSet(), {
       'read-0',
       'read-1',

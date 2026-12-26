@@ -57,7 +57,8 @@ void main() {
     await tester.tap(find.text(AppSupport.eulaLabel));
     await tester.pumpAndSettle();
     await tester.tap(find.text('隐私政策'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(opened, [
       'https://www.trafarch.top/eula.html',
       'https://www.trafarch.top/privacy.html',

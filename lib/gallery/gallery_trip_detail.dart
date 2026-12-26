@@ -24,18 +24,28 @@ extension _GalleryTripDetail on _GalleryViewState {
       );
     }
 
+    final ticket = _tripSummary(trip);
     final kind = trip['kind'];
     final sources = (trip['sources'] as List?)?.whereType<String>();
     final amount = _recordedTripValue(trip['amount']);
     final terminals =
         trip['terminalNumbers'] as List<_GalleryTripTerminal>? ?? const [];
+    final processEvidence =
+        trip['processEvidence'] as List<_GalleryTripProcessSide>? ?? const [];
+    final applicationEvidence =
+        trip['applicationEvidence'] as List<(String, String)>? ?? const [];
+    final visibleTerminals = [
+      for (final terminal in terminals)
+        if (terminal.$1 != '0x1E 过程记录') terminal,
+    ];
     final attributeTerminals =
         (sources?.length ?? 0) > 1 ||
-        terminals.length > 1 ||
+        visibleTerminals.length > 1 ||
         trip['oneWay'] == false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ticket,
         _tripDetailFields([
           if (trip['dateRange'] case final String range)
             ('起止日期', range)
@@ -85,15 +95,27 @@ extension _GalleryTripDetail on _GalleryViewState {
         // Keep terminal evidence selectable without expanding expert fields.
         SelectionArea(
           child: _tripDetailFields([
-            if (terminals.isEmpty)
+            if (visibleTerminals.isEmpty && terminals.isEmpty)
               ('终端编号', '未记录')
-            else if (!attributeTerminals)
-              ('终端编号', terminals.single.$3)
-            else ...[
+            else if (visibleTerminals.isNotEmpty && !attributeTerminals)
+              ('终端编号', visibleTerminals.single.$3)
+            else if (visibleTerminals.isNotEmpty) ...[
               ('终端编号', ''),
-              for (final (source, operation, number) in terminals)
+              for (final (source, operation, number) in visibleTerminals)
                 ([source, ?operation].join(' · '), number),
             ],
+            if (processEvidence.isNotEmpty) ...[
+              ('0x1E 过程记录', ''),
+              for (final (source, operation, type, line, station)
+                  in processEvidence) ...[
+                ([source, ?operation, '类型'].join(' · '), type),
+                if (line != null && line.trim().isNotEmpty)
+                  ([source, ?operation, '线路'].join(' · '), line),
+                if (station != null && station.trim().isNotEmpty)
+                  ([source, ?operation, '站点'].join(' · '), station),
+              ],
+            ],
+            for (final (label, value) in applicationEvidence) (label, value),
             if (trip['tuReaderDetails']
                 case final List<(String, String)> fields) ...[
               ...fields,
@@ -104,6 +126,125 @@ extension _GalleryTripDetail on _GalleryViewState {
       ],
     );
   }
+
+  // Keep the trip summary and route above transaction fields.
+  Widget _tripSummary(GalleryRecord trip) {
+    final kind = trip['kind'];
+    final city = _recordedTripValue(trip['city']);
+    final mode =
+        (trip['facility'] as TuTransitFacility?)?.modeLabel ??
+        _recordedTripValue(trip['mode']) ??
+        switch (kind) {
+          'rail' => '城市轨道交通',
+          'bus' => '公共汽电车',
+          _ => null,
+        };
+    final amount = _recordedTripValue(trip['amount']);
+    final displayAmount = amount == null || trip['entryOnly'] == true
+        ? null
+        : galleryDisplayAmount(amount);
+    final cardType = _recordedTripValue(
+      c.cards.where((card) => card.id == _entry.cardId).firstOrNull?.type,
+    );
+    final ride = kind == 'rail' || kind == 'bus';
+    final path = ride ? trip : null;
+    final operation = switch (kind) {
+      'recharge' || 'event' || 'other' => _recordedTripValue(trip['title']),
+      _ => null,
+    };
+    final summaryTitle = operation ?? mode ?? city;
+    final metadata = [
+      if (city != null && city != summaryTitle) city,
+      ?cardType,
+    ];
+    final subtitle = _recordedTripValue(trip['sub']);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (ride)
+              _tripTransportIcon(trip)
+            else
+              Padding(
+                padding: const EdgeInsets.all(5),
+                child: Icon(
+                  switch (kind) {
+                    'recharge' => Icons.account_balance_wallet_outlined,
+                    'event' => Icons.login_rounded,
+                    _ => Icons.receipt_long_outlined,
+                  },
+                  size: 24,
+                  color: t.onTone,
+                ),
+              ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 16,
+                runSpacing: 8,
+                children: [
+                  if (summaryTitle != null || metadata.isNotEmpty)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (summaryTitle != null)
+                          _text(summaryTitle, role: GalleryTypography.card),
+                        if (metadata.isNotEmpty)
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 2,
+                            children: [
+                              for (final item in metadata)
+                                _text(
+                                  item,
+                                  role: GalleryTypography.caption,
+                                  color: t.muted,
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  if (displayAmount != null)
+                    _text(displayAmount, role: GalleryTypography.balance),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (path != null) ...[
+          _gap(16),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border.all(color: t.line),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: _tripSummaryPath(path),
+            ),
+          ),
+          if (trip['foreign'] == true) ...[
+            _gap(8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _chip('异地用卡'),
+            ),
+          ],
+        ] else if (subtitle != null && subtitle != operation) ...[
+          _gap(8),
+          _text(subtitle, color: t.muted),
+        ],
+        _gap(16),
+      ],
+    );
+  }
+
+  Widget _tripSummaryPath(GalleryRecord trip) => _trip(trip, summaryOnly: true);
 
   Widget _tripDetailFields(
     List<(String, String?)> fields, {

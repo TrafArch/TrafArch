@@ -59,6 +59,12 @@ abstract final class GalleryMotion {
   static const back = Duration(milliseconds: 260);
   static const sheet = Duration(milliseconds: 320);
   static const sheetBack = feedbackIn;
+
+  /// Exchange the two layouts while the window is still growing, not after
+  /// it has already reached its final bounds.
+  static double sharedDetailReveal(double progress) =>
+      const Interval(.14, .75, curve: standard).transform(progress);
+
   static const drawerResize = normal;
   static const railResize = medium;
   static const glanceHighlight = Duration(milliseconds: 850);

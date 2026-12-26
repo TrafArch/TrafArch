@@ -6,6 +6,7 @@ part of 'gallery_app.dart';
 class _GalleryAnchorRegistry extends ChangeNotifier {
   final Map<String, BuildContext> _contexts = {};
   final Map<String, Rect?> _measured = {};
+  final tripSources = <String, _GalleryTripSourceState>{};
   bool _scheduled = false;
   bool _disposed = false;
   String? _activeId;
@@ -67,6 +68,7 @@ class _GalleryAnchorRegistry extends ChangeNotifier {
     _disposed = true;
     _contexts.clear();
     _measured.clear();
+    tripSources.clear();
     super.dispose();
   }
 }
@@ -132,6 +134,7 @@ class _GalleryBackGesture {
     this.crop,
     this.editing = false,
     this.preview,
+    this.rootPreview,
   });
 
   final Route<dynamic> target;
@@ -141,6 +144,7 @@ class _GalleryBackGesture {
   final GalleryFaceCropSession? crop;
   final bool editing;
   final _GalleryPredictiveRoute? preview;
+  final ModalRoute<dynamic>? rootPreview;
 }
 
 class _GalleryNavigator extends StatefulWidget {
@@ -168,6 +172,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   final _innerBackStack = _GalleryBackStack();
+  final _cardFlightEntries = <String, _WalletOrigin>{};
   late final _innerObservers = <NavigatorObserver>[_innerBackStack];
   final _anchors = _GalleryAnchorRegistry();
   final Map<String, ModalRoute<void>> _routes = {};
@@ -178,6 +183,20 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       widget.preferences.enabled &&
       !widget.preferences.loading &&
       !_reduceMotion;
+
+  void _openWalletCard(GalleryCard card, BuildContext source, Widget preview) {
+    final controller = widget.controller;
+    final bounds = !_reduceMotion && controller.page == GalleryPage.cards
+        ? _WalletOrigin.measure(source)
+        : null;
+    controller.openCard(card);
+    final entry = controller.navigationStack.last;
+    if (bounds != null &&
+        entry.page == GalleryPage.detail &&
+        entry.cardId == card.id) {
+      _cardFlightEntries[entry.id] = _WalletOrigin(bounds, preview, source);
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -203,6 +222,8 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
 
   void _anchorChanged() {
     final entry = widget.controller.navigationStack.last;
+    // A ticket may leave the list while its frozen detail is still open.
+    if (entry.overlay == GalleryOverlay.trip) return;
     final id = entry.anchorId;
     if (id != null && _anchors.boundsOf(id) == null) widget.controller.back();
   }
@@ -215,7 +236,8 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     final gesture = _gesture;
     if (gesture != null &&
         (!_isGestureCurrent(gesture) ||
-            gesture.preview != null && !_predictiveMotion)) {
+            (gesture.preview != null || gesture.rootPreview != null) &&
+                !_predictiveMotion)) {
       handleCancelBackGesture();
     }
   }
@@ -244,15 +266,26 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     handleCancelBackGesture();
     final root = widget.rootBackStack;
     if (_hostRoute?.isCurrent != true) {
-      // Root business popups have no Gallery transition. Pin the gesture to
-      // that popup and use Flutter's normal, veto-aware pop on commit. Simply
-      // returning false would let Flutter retarget to Gallery if it disappeared.
+      // Root popups sit above Gallery. Pin the gesture to that popup so a
+      // disappearing dialog cannot retarget the inner page. Drive the popup
+      // route itself when predictive motion is on, matching inner overlays.
       final route = root.top;
       if (route is! PopupRoute<dynamic> || !route.isCurrent) return false;
+      final previewRoot =
+          _predictiveMotion &&
+          route is GalleryDialogRoute &&
+          route.popGestureEnabled &&
+          !route.popGestureInProgress;
       _gesture = _GalleryBackGesture(
         target: route,
         rootRevision: root.revision,
+        rootPreview: previewRoot ? route : null,
       );
+      if (previewRoot) {
+        route.handleStartBackGesture(
+          progress: 1 - event.progress.clamp(0.0, 1.0),
+        );
+      }
       return true;
     }
 
@@ -294,16 +327,17 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       handleCancelBackGesture();
       return;
     }
-    gesture.preview?.handleUpdateBackGestureProgress(
-      progress: 1 - event.progress.clamp(0, 1),
-    );
+    final progress = 1 - event.progress.clamp(0.0, 1.0);
+    gesture.preview?.handleUpdateBackGestureProgress(progress: progress);
+    gesture.rootPreview?.handleUpdateBackGestureProgress(progress: progress);
   }
 
   @override
   void handleCancelBackGesture() {
-    final preview = _gesture?.preview;
+    final gesture = _gesture;
     _gesture = null;
-    preview?.handleCancelBackGesture();
+    gesture?.preview?.handleCancelBackGesture();
+    gesture?.rootPreview?.handleCancelBackGesture();
   }
 
   @override
@@ -312,8 +346,10 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     _gesture = null;
     if (gesture == null) return;
     final preview = gesture.preview;
+    final rootPreview = gesture.rootPreview;
     if (!_isGestureCurrent(gesture)) {
       preview?.handleCancelBackGesture();
+      rootPreview?.handleCancelBackGesture();
       return;
     }
     if (preview != null) {
@@ -325,6 +361,14 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
         return;
       }
       preview.handleCommitBackGesture();
+    } else if (rootPreview != null) {
+      if (!_predictiveMotion ||
+          rootPreview.popDisposition != RoutePopDisposition.pop ||
+          rootPreview.willHandlePopInternally) {
+        rootPreview.handleCancelBackGesture();
+        return;
+      }
+      rootPreview.handleCommitBackGesture();
     } else if (gesture.innerRevision != null) {
       _popGalleryTop();
     } else {
@@ -359,6 +403,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     widget.preferences.removeListener(_navigationChanged);
     _gesture = null;
     _anchors.dispose();
+    _cardFlightEntries.clear();
     super.dispose();
   }
 
@@ -403,9 +448,13 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
                 _GalleryRoutePage(
                   entry: entry,
                   controller: widget.controller,
+                  cardOrigin: _cardFlightEntries[entry.id],
                   reduceMotion: _reduceMotion,
                   onCreated: (route) => _routes[entry.id] = route,
-                  onDisposed: () => _routes.remove(entry.id),
+                  onDisposed: () {
+                    _routes.remove(entry.id);
+                    _cardFlightEntries.remove(entry.id);
+                  },
                   child: AnimatedBuilder(
                     animation: Listenable.merge([
                       widget.controller,
@@ -445,6 +494,7 @@ class _GalleryRoutePage extends Page<void> {
     required this.reduceMotion,
     required this.onCreated,
     required this.onDisposed,
+    this.cardOrigin,
   }) : super(
          key: ValueKey(entry.id),
          name: entry.overlay?.name ?? entry.page.name,
@@ -454,6 +504,7 @@ class _GalleryRoutePage extends Page<void> {
   final GalleryController controller;
   final Widget child;
   final bool reduceMotion;
+  final _WalletOrigin? cardOrigin;
   final ValueChanged<ModalRoute<void>> onCreated;
   final VoidCallback onDisposed;
 
@@ -577,6 +628,16 @@ mixin _GalleryPredictiveRoute on ModalRoute<void> {
 
 class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
   _GalleryPageRoute(_GalleryRoutePage page) : super(settings: page);
+  bool _coveredByCard = false;
+
+  @override
+  void didChangeNext(Route<dynamic>? nextRoute) {
+    _coveredByCard =
+        nextRoute is _GalleryPageRoute &&
+        nextRoute.configuration.cardOrigin != null;
+    super.didChangeNext(nextRoute);
+  }
+
   @override
   bool get maintainState => true;
   @override
@@ -608,8 +669,22 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
     if (configuration.reduceMotion) return interactive(child);
     final primary = motionProgress(animation);
     final secondary = motionProgress(secondaryAnimation);
+    if (configuration.cardOrigin case final origin?) {
+      if (animation.status == AnimationStatus.reverse || popGestureInProgress) {
+        origin.refreshAfterLayout();
+      }
+      return _WalletPageExpansion(
+        origin: origin,
+        progress: primary,
+        cardId: configuration.entry.cardId,
+        child: interactive(child),
+      );
+    }
     return FractionalTranslation(
-      translation: Offset((isFirst ? 0 : 1 - primary) - .06 * secondary, 0),
+      translation: Offset(
+        (isFirst ? 0 : 1 - primary) - (_coveredByCard ? 0 : .06 * secondary),
+        0,
+      ),
       child: RepaintBoundary(child: interactive(child)),
     );
   }
@@ -708,6 +783,10 @@ class _GalleryPopupRoute extends PopupRoute<void>
         ? 1.0
         : motionProgress(animation);
     final content = interactive(child);
+    if (configuration.entry.overlay == GalleryOverlay.trip &&
+        configuration.entry.anchor != null) {
+      return content;
+    }
     final layout = _GalleryModalLayout.resolve(
       context,
       configuration.entry.overlay!,

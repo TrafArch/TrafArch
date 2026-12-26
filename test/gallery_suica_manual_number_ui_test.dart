@@ -233,7 +233,8 @@ void main() {
     expect(button, findsOneWidget);
     await tester.ensureVisible(button);
     await tester.tap(button);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(copies, ['JE000123456789012']);
     expect(find.textContaining('卡面编号已复制'), findsOneWidget);
     await tester.pump(const Duration(seconds: 6));

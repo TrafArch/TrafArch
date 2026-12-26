@@ -257,7 +257,10 @@ class ArchiveJourneyProjection {
         };
         final currency = record.context.currencyCode;
         final digits = record.context.minorUnitDigits;
-        if (amount is! int || amount <= 0 || currency == null || digits == null) {
+        if (amount is! int ||
+            amount <= 0 ||
+            currency == null ||
+            digits == null) {
           continue;
         }
         sources.addAll(witnesses);
@@ -330,13 +333,26 @@ ArchiveTripProjection presentArchiveTrips(
   bool includeShanghaiOverdraft = true,
   String? cardType,
 }) {
+  final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
   final aggregate = _presentArchiveRecords(
     records,
     onDiagnostics: onDiagnostics,
     includeShanghaiOverdraft: includeShanghaiOverdraft,
     cardType: cardType,
+    onEvent: (entry, witnesses) => linked[entry] = witnesses,
   );
-  if (batches.isEmpty) return aggregate;
+  if (batches.isEmpty) {
+    return ArchiveTripProjection(
+      entries: aggregate.entries,
+      transactionCount: aggregate.transactionCount,
+      processRecordCount: aggregate.processRecordCount,
+      mergedRecordCount: aggregate.mergedRecordCount,
+      observations: aggregate._observations,
+      fareEvidence: aggregate._fareEvidence,
+      walletFareSources: aggregate._walletFareSources,
+      journeys: _journeysWithLinkedSides(aggregate.journeys, linked),
+    );
+  }
   final captured = presentArchiveJourneys(
     records,
     batches: batches,
@@ -366,11 +382,19 @@ ArchiveJourneyProjection presentArchiveJourneys(
   String? cardType,
 }) {
   if (batches.isEmpty) {
-    return _presentArchiveRecords(
+    final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
+    final projection = _presentArchiveRecords(
       records,
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
+      onEvent: (entry, witnesses) => linked[entry] = witnesses,
+    );
+    return ArchiveJourneyProjection(
+      observations: projection._observations,
+      fareEvidence: projection._fareEvidence,
+      walletFareSources: projection._walletFareSources,
+      journeys: _journeysWithLinkedSides(projection.journeys, linked),
     );
   }
   final keys = <ArchiveJourneyEntry, Set<String>>{};
@@ -378,6 +402,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
   final captures = <ArchiveJourney>[];
   final fareEvidence = <ArchiveJourneyEntry, _FareEvidence>{};
   final walletFareSources = <(String, String)>{};
+  final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
   final clockVariants = archiveApplicationClockVariants(records);
   // A single-batch event keeps its own identity and fare evidence. Only its
   // endpoint display labels may draw on identical bus records from other reads.
@@ -414,6 +439,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
         }
       },
       onEvent: (entry, sources) {
+        linked[entry] = sources;
         if (entry.source == ArchiveRecordKind.transaction) {
           transactions[entry] = sources.first.record;
         }
@@ -450,12 +476,196 @@ ArchiveJourneyProjection presentArchiveJourneys(
     observations: transactionObservations,
     fareEvidence: fareEvidence,
     walletFareSources: walletFareSources,
-    journeys: mergeArchiveJourneys(
-      captures,
-      keys,
-      transactionObservations: transactionObservations,
+    journeys: _journeysWithLinkedSides(
+      mergeArchiveJourneys(
+        captures,
+        keys,
+        transactionObservations: transactionObservations,
+      ),
+      linked,
     ),
   );
+}
+
+/// Keep pairing and spending on the original events. After merge, restore the
+/// consumed 1E/1A sides so one trip card can show the remaining valid source.
+/// Metro rides that already have 1E hide 1A; 1A remains when 1E is absent.
+List<ArchiveJourney> _journeysWithLinkedSides(
+  List<ArchiveJourney> journeys,
+  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
+) => [for (final journey in journeys) _journeyWithLinkedSides(journey, linked)];
+
+ArchiveJourney _journeyWithLinkedSides(
+  ArchiveJourney journey,
+  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
+) {
+  final seen = <(ArchiveRecordKind, JourneyEventRole, String?, String?)>{
+    for (final event in journey.events)
+      (
+        event.payload.source,
+        event.role,
+        event.payload.info.rawHex,
+        event.payload.info.timeText,
+      ),
+  };
+  final extra = <JourneyEvent<ArchiveJourneyEntry>>[];
+  for (final event in journey.events) {
+    for (final witness in linked[event.payload] ?? const <_ArchiveEvent>[]) {
+      if (witness.record.kind == ArchiveRecordKind.transaction) continue;
+      final presented = witness.present(null);
+      final candidate = presented.journeyEvent;
+      if (candidate == null) continue;
+      final key = (
+        presented.source,
+        candidate.role,
+        presented.info.rawHex,
+        presented.info.timeText,
+      );
+      if (!seen.add(key)) continue;
+      extra.add(candidate.withPayload(presented));
+    }
+  }
+  extra.sort((left, right) {
+    final source = _linkedSideRank(left.payload.source)
+        .compareTo(_linkedSideRank(right.payload.source));
+    if (source != 0) return source;
+    return left.role.index.compareTo(right.role.index);
+  });
+  final events = extra.isEmpty
+      ? journey.events
+      : <JourneyEvent<ArchiveJourneyEntry>>[...journey.events, ...extra];
+  final start = _filledJourneyEndpoint(
+    journey.start,
+    events,
+    JourneyEventRole.entry,
+  );
+  final end = _filledJourneyEndpoint(
+    journey.end,
+    events,
+    JourneyEventRole.exit,
+  );
+  if (identical(events, journey.events) &&
+      identical(start, journey.start) &&
+      identical(end, journey.end)) {
+    return journey;
+  }
+  return JourneyPresentation(
+    events: events,
+    mode: journey.mode,
+    state: journey.state,
+    cityLabel: journey.cityLabel,
+    start: start,
+    end: end,
+    duration: journey.duration ?? _endpointDuration(start, end),
+    amountText: journey.amountText,
+    fareAdjustmentAmountText: journey.fareAdjustmentAmountText,
+    balanceAfterText: journey.balanceAfterText,
+    seatLabel: journey.seatLabel,
+  );
+}
+
+int _linkedSideRank(ArchiveRecordKind source) => switch (source) {
+  ArchiveRecordKind.transaction => 0,
+  ArchiveRecordKind.process => 1,
+  ArchiveRecordKind.rail || ArchiveRecordKind.bus => 2,
+};
+
+/// City-rail rides keep 1E as the process source shown on the card. 1A stays
+/// on the accounting events and is shown only when that ride has no 1E side.
+/// Intercity and suburban rail keep their own 1A sides on screen.
+List<JourneyEvent<ArchiveJourneyEntry>> displayedArchiveJourneyEvents(
+  ArchiveJourney journey,
+) {
+  if (!_hideMetroApplicationSides(journey)) return journey.events;
+  return [
+    for (final event in journey.events)
+      if (event.payload.source != ArchiveRecordKind.rail) event,
+  ];
+}
+
+bool _hideMetroApplicationSides(ArchiveJourney journey) {
+  if (journey.mode != TripModeFilter.rail) return false;
+  if (!journey.events.any(
+    (event) => event.payload.source == ArchiveRecordKind.process,
+  )) {
+    return false;
+  }
+  return !journey.events.any(
+    (event) => event.railAppTypeCode == 0x0A || event.railAppTypeCode == 0x0E,
+  );
+}
+
+JourneyEndpoint? _filledJourneyEndpoint(
+  JourneyEndpoint? current,
+  List<JourneyEvent<ArchiveJourneyEntry>> events,
+  JourneyEventRole role,
+) {
+  final sides = [
+    for (final event in events)
+      if (event.role == role) event.endpoint,
+  ];
+  if (sides.isEmpty) return current;
+  if (current == null) return _bestJourneyEndpoint(sides);
+  final station = _betterJourneyLabel(
+    current.station,
+    sides.map((side) => side.station),
+  );
+  final line = _betterJourneyLabel(
+    current.line,
+    sides.map((side) => side.line),
+  );
+  if (station == current.station && line == current.line) return current;
+  for (final side in sides) {
+    if (side.station == station && side.line == line) return side;
+  }
+  return JourneyEndpoint(
+    line: line,
+    station: station,
+    time: current.time ?? sides.first.time,
+    timeText: current.timeText ?? sides.first.timeText,
+    locationCityCode: current.locationCityCode ?? sides.first.locationCityCode,
+    locationCityLabel:
+        current.locationCityLabel ?? sides.first.locationCityLabel,
+  );
+}
+
+JourneyEndpoint _bestJourneyEndpoint(List<JourneyEndpoint> sides) {
+  for (final side in sides) {
+    if (_decodedJourneyLabel(side.station) && _decodedJourneyLabel(side.line)) {
+      return side;
+    }
+  }
+  for (final side in sides) {
+    if (_decodedJourneyLabel(side.station) || _decodedJourneyLabel(side.line)) {
+      return side;
+    }
+  }
+  return sides.first;
+}
+
+String? _betterJourneyLabel(String? current, Iterable<String?> candidates) {
+  if (_decodedJourneyLabel(current)) return current;
+  for (final candidate in candidates) {
+    if (_decodedJourneyLabel(candidate)) return candidate;
+  }
+  if (current != null && current.trim().isNotEmpty) return current;
+  for (final candidate in candidates) {
+    if (candidate != null && candidate.trim().isNotEmpty) return candidate;
+  }
+  return current;
+}
+
+bool _decodedJourneyLabel(String? value) {
+  final label = value?.trim();
+  if (label == null || label.isEmpty) return false;
+  return !RegExp(r'^[0-9A-Fa-f]{6,}$').hasMatch(label);
+}
+
+Duration? _endpointDuration(JourneyEndpoint? start, JourneyEndpoint? end) {
+  final from = start?.time;
+  final to = end?.time;
+  if (from == null || to == null || to.isBefore(from)) return null;
+  return to.difference(from);
 }
 
 ArchiveTripProjection _presentArchiveRecords(
@@ -640,9 +850,10 @@ ArchiveTripProjection _presentArchiveRecords(
       if (sides.isEmpty) {
         events.add(eventFor(record));
       } else {
-        final exitAmount = record.fields[
-          record.kind == ArchiveRecordKind.rail ? 'exitAmountFen' : 'amountFen'
-        ];
+        final exitAmount =
+            record.fields[record.kind == ArchiveRecordKind.rail
+                ? 'exitAmountFen'
+                : 'amountFen'];
         final visible = sides.where((side) {
           if (intercityAliases.contains((record, side))) return false;
           if (!consume(
@@ -1316,7 +1527,8 @@ class _ArchiveEvent {
   }
 
   String? capturedDisplay(String key) =>
-      record.capturedDisplay(key, side: side) ?? matchingBusLabels?[(side, key)];
+      record.capturedDisplay(key, side: side) ??
+      matchingBusLabels?[(side, key)];
 
   /// Journey headings and record details share the captured accepting city.
   /// Application records use their own entry/exit side, never the station

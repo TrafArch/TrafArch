@@ -3107,9 +3107,14 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   String? citySystem,
 }) {
   final info = entry.info;
-  final events = journey?.events ?? const [];
+  final storedEvents = journey?.events ?? const [];
+  final events = _displayedTripEvents(storedEvents, entry.mode);
+  final visibleInfos = journey == null
+      ? infos
+      : [for (final item in events) item.payload.info];
   final facility =
-      info.facility ?? infos.map((item) => item.facility).nonNulls.firstOrNull;
+      info.facility ??
+      visibleInfos.map((item) => item.facility).nonNulls.firstOrNull;
   final start =
       journey?.start ?? (event == null ? null : _singleEndpoint(event));
   final end = journey?.end;
@@ -3118,9 +3123,10 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       ? events.firstOrNull?.endpoint
       : null;
   final sourceLabels = <String>{
-    info.sourceLabel,
+    if (journey == null || events.isEmpty) info.sourceLabel,
     for (final item in events) item.payload.info.sourceLabel,
-    for (final item in infos) item.sourceLabel,
+    if (journey == null)
+      for (final item in visibleInfos) item.sourceLabel,
   };
   // A standalone operation has an event clock even without ride endpoints.
   final clock = _clockFor(
@@ -3216,8 +3222,37 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       ?_capturedTripTerminal(info, event?.role, entry.mode)
     else
       for (final item in events)
-        ?_capturedTripTerminal(item.payload.info, item.role, item.mode),
+        if (item.payload.info.sourceLabel != '0x1A 轨道记录')
+          ?_capturedTripTerminal(item.payload.info, item.role, item.mode),
   };
+  final processEvidence = _capturedProcessEvidence(
+    events: [
+      if (events.isEmpty)
+        (info: info, role: event?.role, mode: event?.mode ?? entry.mode)
+      else
+        for (final item in events)
+          (info: item.payload.info, role: item.role, mode: item.mode),
+    ],
+  );
+  final applicationEvidence = _capturedRailApplicationEvidence(
+    events: [
+      if (events.isEmpty && event != null)
+        (
+          info: event.payload,
+          role: event.role,
+          station: event.endpoint.station,
+          line: event.endpoint.line,
+        )
+      else
+        for (final item in events)
+          (
+            info: item.payload.info,
+            role: item.role,
+            station: item.endpoint.station,
+            line: item.endpoint.line,
+          ),
+    ],
+  );
 
   return <String, dynamic>{
     'kind': kind,
@@ -3255,8 +3290,8 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       'amount': amount,
       'balanceAfter': ?balanceAfter,
     },
-    'source': sourceLabels.first,
-    'sources': sourceLabels.toList(growable: false),
+    'source': _orderedTripSources(sourceLabels).first,
+    'sources': _orderedTripSources(sourceLabels),
     'mode': switch (kind) {
       'rail' => '城市轨道交通',
       'bus' => '公共汽电车',
@@ -3276,11 +3311,19 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
       },
     if (terminals.isNotEmpty)
       'terminalNumbers': List<_GalleryTripTerminal>.unmodifiable(terminals),
+    if (processEvidence.isNotEmpty)
+      'processEvidence': List<_GalleryTripProcessSide>.unmodifiable(
+        processEvidence,
+      ),
+    if (applicationEvidence.isNotEmpty)
+      'applicationEvidence': List<(String, String)>.unmodifiable(
+        applicationEvidence,
+      ),
     'infoFields': [
       for (final field in info.fields) [field.$1, field.$2],
     ],
     'events': [
-      for (final item in infos)
+      for (final item in visibleInfos)
         {
           'title': item.title,
           'source': item.sourceLabel,
@@ -3294,11 +3337,158 @@ GalleryRecord _recordFromPresentation<T extends Enum>(
   };
 }
 
+/// City-rail cards keep 1E and hide 1A when that ride already has a process
+/// side. Accounting still uses the full journey events.
+List<JourneyEvent<TripCardPresentation<T>>> _displayedTripEvents<
+  T extends Enum
+>(List<JourneyEvent<TripCardPresentation<T>>> events, TripModeFilter mode) {
+  if (mode != TripModeFilter.rail) return events;
+  if (!events.any((event) => event.payload.info.sourceLabel == '0x1E 过程记录')) {
+    return events;
+  }
+  if (events.any(
+    (event) => event.railAppTypeCode == 0x0A || event.railAppTypeCode == 0x0E,
+  )) {
+    return events;
+  }
+  return [
+    for (final event in events)
+      if (event.payload.info.sourceLabel != '0x1A 轨道记录') event,
+  ];
+}
+
 typedef _GalleryTripTerminal = (
   String source,
   String? operation,
   String number,
 );
+
+typedef _GalleryTripProcessSide = (
+  String source,
+  String? operation,
+  String type,
+  String? line,
+  String? station,
+);
+
+String? _tripInfoField(TripEntryInfo info, String label) {
+  for (final (name, value) in info.fields) {
+    if (name == label && value.trim().isNotEmpty) return value.trim();
+  }
+  return null;
+}
+
+String? _tripSideOperation(JourneyEventRole? role, TripModeFilter mode) =>
+    switch (role) {
+      JourneyEventRole.entry => mode == TripModeFilter.bus ? '上车' : '进站',
+      JourneyEventRole.exit => mode == TripModeFilter.bus ? '下车' : '出站',
+      JourneyEventRole.fareAdjustment => '补票',
+      _ => null,
+    };
+
+typedef _GalleryTripSideView = ({
+  TripEntryInfo info,
+  JourneyEventRole? role,
+  TripModeFilter mode,
+});
+
+typedef _GalleryRailSideView = ({
+  TripEntryInfo info,
+  JourneyEventRole? role,
+  String? station,
+  String? line,
+});
+
+String? _processEvidenceCode(TripEntryInfo info, {required bool station}) {
+  final raw = _tripInfoField(info, '线路站点字段（原始）');
+  // Follow TUnionTripRecord's fixed-width fields without resolving names or
+  // converting to integers, which would discard leading zeroes.
+  if (raw == null || raw.length < 12) return null;
+  return station ? raw.substring(4, 8) : raw.substring(0, 4);
+}
+
+List<_GalleryTripProcessSide> _capturedProcessEvidence({
+  required List<_GalleryTripSideView> events,
+}) => [
+  for (final side in events)
+    if (side.info.sourceLabel == '0x1E 过程记录')
+      (
+        side.info.sourceLabel,
+        _tripSideOperation(side.role, side.mode),
+        _tripInfoField(side.info, '过程类型') ?? side.info.title.split(' · ').first,
+        _processEvidenceCode(side.info, station: false),
+        _processEvidenceCode(side.info, station: true),
+      ),
+];
+
+List<(String, String)> _capturedRailApplicationEvidence({
+  required List<_GalleryRailSideView> events,
+}) {
+  final rails = [
+    for (final item in events)
+      if (item.info.sourceLabel == '0x1A 轨道记录') item,
+  ];
+  if (rails.isEmpty) return const [];
+
+  String? field(_GalleryRailSideView item, List<String> labels) {
+    for (final label in labels) {
+      final value = _tripInfoField(item.info, label);
+      if (value != null) return value;
+    }
+    return null;
+  }
+
+  String? pick(
+    JourneyEventRole role,
+    String? Function(_GalleryRailSideView item) read,
+  ) {
+    for (final item in rails) {
+      if (item.role != role) continue;
+      final value = read(item)?.trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    for (final item in rails) {
+      final value = read(item)?.trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
+  return [
+    if (pick(
+          JourneyEventRole.entry,
+          (item) =>
+              field(item, const ['进入站点', '进闸站点（原始）']) ??
+              (item.role == JourneyEventRole.entry ? item.station : null),
+        )
+        case final station?)
+      ('进闸站点', station),
+    if (pick(
+          JourneyEventRole.exit,
+          (item) =>
+              field(item, const ['离开站点', '出闸站点（原始）']) ??
+              (item.role == JourneyEventRole.exit ? item.station : null),
+        )
+        case final station?)
+      ('出闸站点', station),
+    if (pick(
+          JourneyEventRole.entry,
+          (item) =>
+              field(item, const ['进入线路（原始）']) ??
+              (item.role == JourneyEventRole.entry ? item.line : null),
+        )
+        case final line?)
+      ('入站线路号', line),
+    if (pick(
+          JourneyEventRole.exit,
+          (item) =>
+              field(item, const ['离开线路（原始）']) ??
+              (item.role == JourneyEventRole.exit ? item.line : null),
+        )
+        case final line?)
+      ('出站线路号', line),
+  ];
+}
 
 _GalleryTripTerminal? _capturedTripTerminal(
   TripEntryInfo info,
@@ -3336,6 +3526,23 @@ bool _isRecordedTripTerminal(String value) {
   return checked.isNotEmpty &&
       !const {'未知', '未记录', '—'}.contains(checked) &&
       !RegExp(r'^(?:0+|[Ff]+)$').hasMatch(checked);
+}
+
+List<String> _orderedTripSources(Iterable<String> labels) {
+  int rank(String label) {
+    if (label.startsWith('0x18')) return 0;
+    if (label.startsWith('0x1E')) return 1;
+    if (label.startsWith('0x1A')) return 2;
+    return 3;
+  }
+
+  final ordered = labels.toList();
+  final indexed = ordered.indexed.toList()
+    ..sort((left, right) {
+      final ranked = rank(left.$2).compareTo(rank(right.$2));
+      return ranked != 0 ? ranked : left.$1.compareTo(right.$1);
+    });
+  return [for (final item in indexed) item.$2];
 }
 
 JourneyEndpoint _singleEndpoint(JourneyEvent<TripEntryInfo> event) =>

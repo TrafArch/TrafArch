@@ -295,7 +295,8 @@ void main() {
     final button = find.byTooltip('复制社区项目地址');
     await tester.ensureVisible(button);
     await tester.tap(button);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(copied, isEmpty);
     expect(find.textContaining('复制失败'), findsOneWidget);

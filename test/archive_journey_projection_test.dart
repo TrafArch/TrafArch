@@ -43,9 +43,10 @@ void main() {
         'amountFen': 560,
       });
       final projection = presentArchiveTrips([record]);
-      final fares = projection.independentFares([record]).values.expand(
-        (values) => values,
-      );
+      final fares = projection
+          .independentFares([record])
+          .values
+          .expand((values) => values);
       if (end < start) {
         expect(fares, isEmpty);
         expect(_events(projection.entries).single.role, JourneyEventRole.entry);
@@ -547,6 +548,67 @@ void main() {
           batches: batches,
         );
 
+    test('钱包出站合并后保留同一趟的1E类型线路站点，地铁有1E时不展示1A', () {
+      final paid = project([batch('paid', paid: true)]);
+      expect(paid.journeys, hasLength(1));
+      final ride = paid.journeys.single;
+      expect(ride.state, JourneyState.completed);
+      expect((ride.start!.line, ride.start!.station), ('14号线', '九龙山'));
+      expect((ride.end!.line, ride.end!.station), ('16号线', '丰台站'));
+      expect(ride.amountText, '-¥ 5.00');
+      final shown = displayedArchiveJourneyEvents(ride);
+      expect(
+        shown.map((event) => event.payload.info.sourceLabel).toSet(),
+        containsAll(['0x18 交易明细', '0x1E 过程记录']),
+      );
+      expect(
+        shown.map((event) => event.payload.info.sourceLabel),
+        isNot(contains('0x1A 轨道记录')),
+      );
+      expect(
+        ride.events.map((event) => event.payload.info.sourceLabel),
+        contains('0x1A 轨道记录'),
+      );
+      final process = shown
+          .where((event) => event.payload.info.sourceLabel == '0x1E 过程记录')
+          .toList();
+      expect(process, isNotEmpty);
+      for (final event in process) {
+        expect(
+          event.payload.info.fields.map((field) => field.$1),
+          contains('过程类型'),
+        );
+        expect(event.endpoint.line, isNotNull);
+        expect(event.endpoint.station, isNotNull);
+      }
+    });
+
+    test('地铁没有1E时行程仍保留1A进出闸站点和线路号', () {
+      final railOnly = project([batch('rail-only', hasCycles: false)]);
+      expect(railOnly.journeys, hasLength(1));
+      final ride = railOnly.journeys.single;
+      expect(
+        displayedArchiveJourneyEvents(ride)
+            .map((event) => event.payload.info.sourceLabel)
+            .toSet(),
+        contains('0x1A 轨道记录'),
+      );
+      expect(
+        ride.events.map((event) => event.payload.info.sourceLabel),
+        isNot(contains('0x1E 过程记录')),
+      );
+      final rail = ride.events.where(
+        (event) => event.payload.info.sourceLabel == '0x1A 轨道记录',
+      );
+      expect(rail, isNotEmpty);
+      expect(
+        rail.expand(
+          (event) => event.payload.info.fields.map((field) => field.$1),
+        ),
+        containsAll(['进闸站点（原始）', '出闸站点（原始）', '进入线路（原始）', '离开线路（原始）']),
+      );
+    });
+
     test('一批里的四侧组成一趟，分批缺少依据时保持分开', () {
       final together = project([batch('together')]);
       expect(together.journeys, hasLength(1));
@@ -564,6 +626,11 @@ void main() {
           ArchiveRecordKind.process,
           ArchiveRecordKind.process,
         ]),
+      );
+      expect(
+        displayedArchiveJourneyEvents(ride)
+            .map((event) => event.payload.source),
+        unorderedEquals([ArchiveRecordKind.process, ArchiveRecordKind.process]),
       );
 
       final apart = project([

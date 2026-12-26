@@ -1,0 +1,150 @@
+part of 'gallery_app.dart';
+
+/// The source is the wallet row, but the destination is the entire route.
+/// Both are measured in the inner navigator, not the physical screen (rail,
+/// insets and split screens may all change the navigator's origin).
+class _WalletOrigin {
+  _WalletOrigin(this.bounds, this.preview, this.source);
+  Rect bounds;
+  final Widget preview;
+  final BuildContext source;
+  bool _scheduled = false;
+
+  void refreshAfterLayout() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      // The covered list can be reattached on pop. Its ancestors may not
+      // have a size yet during buildTransitions, even if the row still does.
+      bounds = measure(source) ?? bounds;
+    });
+  }
+
+  static Rect? measure(BuildContext context) {
+    if (!context.mounted) return null;
+    final box = context.findRenderObject();
+    final host = Navigator.of(context).context.findRenderObject();
+    if (box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize ||
+        box.size.isEmpty ||
+        host is! RenderBox ||
+        !host.hasSize) {
+      return null;
+    }
+    final rect = box.localToGlobal(Offset.zero, ancestor: host) & box.size;
+    if (!rect.isFinite || !(Offset.zero & host.size).overlaps(rect)) {
+      return null;
+    }
+    final header = context
+        .findAncestorStateOfType<_GalleryViewState>()
+        ?._walletHeaderKey
+        .currentContext
+        ?.findRenderObject();
+    if (header is RenderBox &&
+        header.attached &&
+        header.hasSize &&
+        rect.top <
+            header.localToGlobal(Offset.zero, ancestor: host).dy +
+                header.size.height) {
+      return null;
+    }
+    return rect;
+  }
+}
+
+class _WalletPageExpansion extends StatelessWidget {
+  const _WalletPageExpansion({
+    required this.origin,
+    required this.progress,
+    required this.cardId,
+    required this.child,
+  });
+  final _WalletOrigin origin;
+  final double progress;
+  final String cardId;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final size = constraints.biggest;
+      if (size.isEmpty) return child;
+      final p = progress.clamp(0.0, 1.0);
+      final source = origin.bounds;
+      final rect = Rect.lerp(source, Offset.zero & size, p)!;
+      final reveal = GalleryMotion.sharedDetailReveal(p);
+      final tokens = Theme.of(context).extension<GalleryTokens>()!;
+      // A single mask, never an independently moving card over a fading page.
+      // The detail always lays out at full size, including its scroll viewport.
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (p < 1)
+            Positioned.fill(
+              key: const ValueKey('wallet-flight-scrim'),
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: .34 * p),
+                ),
+              ),
+            ),
+          Positioned.fromRect(
+            key: ValueKey('wallet-card-flight-$cardId'),
+            rect: rect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(
+                lerpDouble(24, 0, const Interval(.82, 1).transform(p))!,
+              ),
+              child: ColoredBox(
+                color: Color.lerp(tokens.cardSurface, tokens.canvas, reveal)!,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    OverflowBox(
+                      key: const ValueKey('wallet-page-layout'),
+                      alignment: Alignment.topCenter,
+                      minWidth: size.width,
+                      maxWidth: size.width,
+                      minHeight: size.height,
+                      maxHeight: size.height,
+                      child: Transform.scale(
+                        alignment: Alignment.topCenter,
+                        scale: rect.width / size.width,
+                        child: Opacity(
+                          key: const ValueKey('wallet-flight-detail'),
+                          opacity: reveal,
+                          child: RepaintBoundary(child: child),
+                        ),
+                      ),
+                    ),
+                    if (p < 1 && reveal < 1)
+                      IgnorePointer(
+                        child: ExcludeSemantics(
+                          child: ExcludeFocus(
+                            child: Opacity(
+                              key: const ValueKey('wallet-flight-row'),
+                              opacity: 1 - reveal,
+                              child: FittedBox(
+                                fit: BoxFit.fitWidth,
+                                alignment: Alignment.topCenter,
+                                child: SizedBox.fromSize(
+                                  size: source.size,
+                                  child: origin.preview,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}

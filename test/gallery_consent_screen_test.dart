@@ -192,7 +192,8 @@ void main() {
     await tester.tap(find.text(AppSupport.eulaLabel));
     await tester.pumpAndSettle();
     await tester.tap(find.text('隐私政策'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(urls, [AppSupport.eula, AppSupport.privacy]);
     expect(copied, AppSupport.privacy);
     expect(find.text('链接已复制到剪贴板，请前往浏览器打开'), findsOneWidget);
