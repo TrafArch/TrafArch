@@ -147,19 +147,23 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
         );
         if (anchor != null) _lastAnchor = anchor;
         final progress = route.motionProgress(route.animation!).clamp(0.0, 1.0);
-        final reveal = const Interval(.12, .7).transform(progress);
+        final reveal = GalleryMotion.sharedDetailReveal(progress);
         return _GalleryTripPaintSurface(
           key: const ValueKey('gallery-trip-transform'),
           anchor: _lastAnchor!,
           progress: progress,
           drawer: drawer,
-          color: Color.lerp(tokens.canvas, tokens.raised, progress)!,
-          border: tokens.line.withValues(alpha: progress),
+          color: Color.lerp(tokens.surface, tokens.raised, reveal)!,
+          border: tokens.line,
           child: Stack(
             clipBehavior: Clip.none,
             fit: StackFit.passthrough,
             children: [
-              Opacity(opacity: reveal, child: widget.child),
+              Opacity(
+                key: const ValueKey('trip-flight-detail'),
+                opacity: reveal,
+                child: widget.child,
+              ),
               if (_snapshot != null)
                 Positioned(
                   left: 0,
@@ -169,13 +173,11 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
                   child: IgnorePointer(
                     child: ExcludeSemantics(
                       child: Opacity(
+                        key: const ValueKey('trip-flight-ticket'),
                         opacity: 1 - reveal,
                         child: Material(
                           type: MaterialType.transparency,
-                          child: _GalleryTripSnapshot(
-                            progress: progress,
-                            child: _snapshot!,
-                          ),
+                          child: _snapshot!,
                         ),
                       ),
                     ),
@@ -300,88 +302,4 @@ class _GalleryTripRenderSurface extends RenderProxyBox {
         hitTest: (result, position) =>
             super.hitTestChildren(result, position: position),
       );
-}
-
-class _GalleryTripSummaryTarget extends SingleChildRenderObjectWidget {
-  const _GalleryTripSummaryTarget({required super.child});
-  @override
-  RenderProxyBox createRenderObject(BuildContext context) =>
-      _GalleryTripSummaryRenderTarget();
-}
-
-class _GalleryTripSummaryRenderTarget extends RenderProxyBox {}
-
-class _GalleryTripSnapshot extends SingleChildRenderObjectWidget {
-  const _GalleryTripSnapshot({required this.progress, required super.child});
-  final double progress;
-  @override
-  RenderProxyBox createRenderObject(BuildContext context) =>
-      _GalleryTripRenderSnapshot(progress);
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _GalleryTripRenderSnapshot renderObject,
-  ) {
-    renderObject.progress = progress;
-    renderObject.markNeedsPaint();
-  }
-}
-
-class _GalleryTripRenderSnapshot extends RenderProxyBox {
-  _GalleryTripRenderSnapshot(this.progress);
-  double progress;
-
-  Offset get _destination {
-    RenderObject? surface = parent;
-    while (surface != null && surface is! _GalleryTripRenderSurface) {
-      surface = surface.parent;
-    }
-    if (surface == null) return Offset.zero;
-    _GalleryTripSummaryRenderTarget? target;
-    void visit(RenderObject node) {
-      if (node is _GalleryTripSummaryRenderTarget) {
-        target = node;
-      } else {
-        node.visitChildren(visit);
-      }
-    }
-
-    surface.visitChildren(visit);
-    if (target == null) return Offset.zero;
-    // Measure within the final layout, excluding the outer flight translation.
-    final matrix = target!.getTransformTo(surface);
-    return MatrixUtils.transformPoint(matrix, Offset.zero);
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    if (child == null) return;
-    context.paintChild(child!, offset + _destination * progress);
-  }
-}
-
-class _GalleryTripFieldsReveal extends StatelessWidget {
-  const _GalleryTripFieldsReveal({required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final route = ModalRoute.of(context);
-    if (route is! _GalleryPopupRoute ||
-        route.configuration.entry.anchor == null ||
-        route.configuration.reduceMotion) {
-      return child;
-    }
-    return AnimatedBuilder(
-      animation: route.animation!,
-      child: child,
-      builder: (context, child) => Opacity(
-        opacity: const Interval(
-          .2,
-          .85,
-        ).transform(route.motionProgress(route.animation!).clamp(0.0, 1.0)),
-        child: child,
-      ),
-    );
-  }
 }

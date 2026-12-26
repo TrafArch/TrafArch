@@ -59,6 +59,12 @@ abstract final class GalleryMotion {
   static const back = Duration(milliseconds: 260);
   static const sheet = Duration(milliseconds: 320);
   static const sheetBack = feedbackIn;
+
+  /// Keep the clicked surface recognizable until the container has opened.
+  /// The same interval runs in reverse so the original content returns first.
+  static double sharedDetailReveal(double progress) =>
+      const Interval(.58, .92, curve: standard).transform(progress);
+
   static const drawerResize = normal;
   static const railResize = medium;
   static const glanceHighlight = Duration(milliseconds: 850);

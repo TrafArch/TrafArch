@@ -691,7 +691,7 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
     final secondary = motionProgress(secondaryAnimation);
     if (configuration.cardTransition) {
       return Opacity(
-        opacity: primary,
+        opacity: GalleryMotion.sharedDetailReveal(animation.value),
         child: RepaintBoundary(child: interactive(child)),
       );
     }

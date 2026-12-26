@@ -24,7 +24,7 @@ extension _GalleryTripDetail on _GalleryViewState {
       );
     }
 
-    final ticket = _GalleryTripSummaryTarget(child: _tripSummary(trip));
+    final ticket = _tripSummary(trip);
     final kind = trip['kind'];
     final sources = (trip['sources'] as List?)?.whereType<String>();
     final amount = _recordedTripValue(trip['amount']);
@@ -249,53 +249,51 @@ extension _GalleryTripDetail on _GalleryViewState {
   Widget _tripDetailFields(
     List<(String, String?)> fields, {
     bool technical = false,
-  }) => _GalleryTripFieldsReveal(
-    child: LayoutBuilder(
-      builder: (_, constraints) {
-        final labelWidth = math.min(
-          constraints.maxWidth * .45,
-          112 + 44 * _extraTextScale,
-        );
-        return Column(
-          children: [
-            for (final (index, (label, value)) in fields.indexed)
-              Container(
-                key: technical ? null : ValueKey('trip-detail-field-$label'),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: technical || index > 0
-                    ? BoxDecoration(
-                        border: Border(top: BorderSide(color: t.line)),
-                      )
-                    : null,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: labelWidth,
-                      child: _text(
-                        label,
-                        role: GalleryTypography.label,
-                        color: t.muted,
-                      ),
+  }) => LayoutBuilder(
+    builder: (_, constraints) {
+      final labelWidth = math.min(
+        constraints.maxWidth * .45,
+        112 + 44 * _extraTextScale,
+      );
+      return Column(
+        children: [
+          for (final (index, (label, value)) in fields.indexed)
+            Container(
+              key: technical ? null : ValueKey('trip-detail-field-$label'),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: technical || index > 0
+                  ? BoxDecoration(
+                      border: Border(top: BorderSide(color: t.line)),
+                    )
+                  : null,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: labelWidth,
+                    child: _text(
+                      label,
+                      role: GalleryTypography.label,
+                      color: t.muted,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _text(
-                        value ?? '未知',
-                        role: technical
-                            ? GalleryTypography.caption
-                            : GalleryTypography.field,
-                        align: TextAlign.right,
-                        mono: technical,
-                      ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _text(
+                      value ?? '未知',
+                      role: technical
+                          ? GalleryTypography.caption
+                          : GalleryTypography.field,
+                      align: TextAlign.right,
+                      mono: technical,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-          ],
-        );
-      },
-    ),
+            ),
+        ],
+      );
+    },
   );
 }
 

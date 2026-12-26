@@ -61,6 +61,12 @@ void main() {
       final intermediate = tester.getRect(flight(card.id));
       expect(intermediate.height, greaterThan(before.height));
       expect(intermediate.top, lessThan(before.top));
+      final row = find.byKey(const ValueKey('wallet-flight-row'));
+      final detail = find.byKey(const ValueKey('wallet-flight-detail'));
+      expect(tester.widget<Opacity>(row).opacity, 1);
+      expect(tester.widget<Opacity>(detail).opacity, 0);
+      await tester.pump(const Duration(milliseconds: 155));
+      expect(tester.widget<Opacity>(detail).opacity, inExclusiveRange(0, 1));
       await tester.pumpAndSettle();
       expect(flight(card.id), findsNothing);
       expect(controller.page, GalleryPage.detail);

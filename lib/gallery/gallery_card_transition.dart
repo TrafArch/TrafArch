@@ -244,7 +244,8 @@ class _CardFlightSnapshot {
 }
 
 /// The Navigator owns the flight and its placeholders, including reversals.
-/// Only the background stretches. Text is laid out at native endpoint sizes.
+/// The card travels as one surface. Its two endpoint layouts are kept intact
+/// and handed off together, rather than flying individual labels.
 class _GalleryCardFlight extends StatelessWidget {
   const _GalleryCardFlight({
     required this.animation,
@@ -264,12 +265,16 @@ class _GalleryCardFlight extends StatelessWidget {
         0.0,
         1.0,
       );
-      final face = GalleryCardFace.byId(from.card.face);
+      final opened = returning ? 1 - p : p;
+      final detailReveal = GalleryMotion.sharedDetailReveal(opened);
+      final sourceOpacity = returning ? detailReveal : 1 - detailReveal;
+      final sourceFace = GalleryCardFace.byId(from.card.face);
+      final targetFace = GalleryCardFace.byId(to.card.face);
       final a = from.detail
-          ? [face.start, face.end]
+          ? [sourceFace.start, sourceFace.end]
           : [from.tokens.cardSurface, from.tokens.cardSurface];
       final b = to.detail
-          ? [face.start, face.end]
+          ? [targetFace.start, targetFace.end]
           : [to.tokens.cardSurface, to.tokens.cardSurface];
       final cropA = from.detail ? from.card.detailCrop : from.card.listCrop;
       final cropB = to.detail ? to.card.detailCrop : to.card.listCrop;
@@ -331,8 +336,12 @@ class _GalleryCardFlight extends StatelessWidget {
                       ),
                     ),
                 ],
-                for (final field in _CardFlightField.values)
-                  ..._field(field, p),
+                if (identical(from, to))
+                  _faceContents(from, 1)
+                else ...[
+                  _faceContents(from, sourceOpacity),
+                  _faceContents(to, 1 - sourceOpacity),
+                ],
               ],
             ),
           ),
@@ -341,25 +350,21 @@ class _GalleryCardFlight extends StatelessWidget {
     },
   );
 
-  List<Widget> _field(_CardFlightField field, double p) {
-    final a = from.parts[field];
-    final b = to.parts[field];
-    if (a == null && b == null) return const [];
-    final rect = Rect.lerp(a?.rect ?? b!.rect, b?.rect ?? a!.rect, p)!;
-    Widget layer(({Rect rect, Widget child}) part, double opacity) =>
-        Positioned.fromRect(
-          rect: rect,
-          child: ClipRect(
-            child: OverflowBox(
-              alignment: Alignment.topLeft,
-              minWidth: part.rect.width,
-              maxWidth: part.rect.width,
-              minHeight: part.rect.height,
-              maxHeight: part.rect.height,
-              child: Opacity(opacity: opacity, child: part.child),
-            ),
-          ),
-        );
-    return [if (a != null) layer(a, 1 - p), if (b != null) layer(b, p)];
-  }
+  Widget _faceContents(_CardFlightSnapshot face, double opacity) => Opacity(
+    key: ValueKey(face.detail ? 'wallet-flight-detail' : 'wallet-flight-row'),
+    opacity: opacity,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.topLeft,
+      child: SizedBox.fromSize(
+        size: face.size,
+        child: Stack(
+          children: [
+            for (final part in face.parts.values)
+              Positioned.fromRect(rect: part.rect, child: part.child),
+          ],
+        ),
+      ),
+    ),
+  );
 }

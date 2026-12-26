@@ -63,6 +63,10 @@ void main() {
       expect(first.width, closeTo(anchor.width, .1));
       expect(first.height, closeTo(anchor.height, .1));
       expect(transform, findsOneWidget);
+      final ticket = find.byKey(const ValueKey('trip-flight-ticket'));
+      final detail = find.byKey(const ValueKey('trip-flight-detail'));
+      expect(tester.widget<Opacity>(ticket).opacity, 1);
+      expect(tester.widget<Opacity>(detail).opacity, 0);
 
       await tester.pump(const Duration(milliseconds: 90));
       final middle = paintedSurface(tester);
