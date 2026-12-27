@@ -39,6 +39,19 @@ void main() {
     String kind = 'rail',
   }) => {'isoDate': ?day, 'kind': kind, 'amount': amount};
 
+  test('日均以整数最小单位四舍五入，大额记录不会丢失最后一分', () {
+    final day = DateTime.utc(2026, 11, 1);
+    const fen = 9007199254740993;
+    final all = GallerySpendingSummary.fromEntries(GalleryCurrency.cny, [
+      GallerySpendingEntry(const {'kind': 'bus'}, day, fen, 0),
+    ]);
+    expect(all.dailyAverage, fen);
+    final both = all.inRange(
+      GallerySpendingSelection.between(day, DateTime.utc(2026, 11, 2)),
+    );
+    expect(both.dailyAverage, 4503599627370497);
+  });
+
   test('all history includes undated spending without inventing dates', () {
     final rows = [
       debit('2026-10-01'),

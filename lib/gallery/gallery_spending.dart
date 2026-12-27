@@ -300,9 +300,13 @@ class GallerySpendingSummary {
   int total = 0, datedTotal = 0, rideCount = 0, undatedCount = 0;
   late final DateTime? firstDay, lastDay;
 
-  int? get dailyAverage => firstDay == null
-      ? null
-      : (datedTotal / (lastDay!.difference(firstDay!).inDays + 1)).round();
+  int? get dailyAverage {
+    if (firstDay == null || currency == null) return null;
+    final days = lastDay!.difference(firstDay!).inDays + 1;
+    // Round the remainder to avoid both double precision loss and adding
+    // half a day to a total that may be near the integer limit.
+    return datedTotal ~/ days + (datedTotal % days * 2 >= days ? 1 : 0);
+  }
 
   String format(int value) => currency?.format(value) ?? '暂不可用';
 
