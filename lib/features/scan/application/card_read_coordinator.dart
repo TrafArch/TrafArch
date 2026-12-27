@@ -99,16 +99,20 @@ class CardReadCoordinator {
       return FelicaReadOutcome(fCard, applications: [octopus]);
     }
     final apps = [
-      if (!octopus.confirmed || paired)
-        octopus
-      else
-        const ApplicationEvidence(
+      // A failed directed probe can include a different card's IDm in its
+      // error text. Keep the probe status, but only log its original frames.
+      if (!paired && octopus.probed && (!sameDiscovery || octopus.confirmed))
+        ApplicationEvidence(
           appId: 'octopus',
           displayName: '八达通 FeliCa',
           probed: true,
-          state: ApplicationProbeState.partial,
-          notes: ['跨接口身份未确认'],
-        ),
+          state: octopus.confirmed
+              ? ApplicationProbeState.partial
+              : octopus.state,
+          notes: const ['跨接口身份未确认'],
+        )
+      else
+        octopus,
       ...?aScan?.applications,
     ];
     return transit == null

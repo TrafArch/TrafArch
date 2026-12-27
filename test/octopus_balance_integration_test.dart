@@ -357,6 +357,36 @@ void main() {
       expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
     });
   }
+  test('定向 NFC-F 应答换卡时，错误中的 IDm 不混入原卡的应用证据和快照', () async {
+    final radio = _Radio(NfcProbeRadio.isoDep)
+      ..systemReplyIdm = [1, 1, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFE];
+    final app = radio.app();
+    await app.settings.initialize();
+    await app.setLoggingEnabled(true);
+    await app.scanOnceForGallery();
+    expect(radio.fCommands, [0, 12]);
+    expect(radio.activeId, isNull);
+    expect(app.hasCompletedRead, isTrue, reason: app.error);
+    expect(app.pendingCardSave?.balanceFen, 4205);
+    expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
+    final session = (await app.diagnostics.sessions()).single;
+    final last = session.events.lastWhere((e) => e.type == 'physical_frame');
+    expect(last.data['response'], [
+      13,
+      13,
+      ...radio.systemReplyIdm,
+      1,
+      0x80,
+      8,
+    ]);
+    final evidence = app.applications.first;
+    expect(evidence.probed, isTrue);
+    expect(evidence.confirmed, isFalse);
+    final snapshot = app.pendingCardSave!.sessionDataJson!;
+    expect(snapshot.contains('0101AABBCCDDEEFE'), isFalse);
+    expect(evidence.readError, isNull);
+  });
+
   test('二次发现回传其他会话编号时拒绝合并并关闭本次句柄', () async {
     final radio = _Radio(NfcProbeRadio.nfcF)..staleDiscovery = true;
     final app = radio.app();
@@ -531,6 +561,7 @@ class _Radio implements NfcProbeChannel {
   int ic = 0x043b;
   String metadataSystem = '8008';
   final fCommands = <int>[];
+  List<int> systemReplyIdm = idm;
   int? lostAtFCommand;
   bool failCompanion = false;
   bool tuPresent = true;
@@ -688,7 +719,7 @@ class _F implements SessionFelicaChannel {
         0x80,
         8,
       ],
-      12 => [13, 13, ..._Radio.idm, 1, 0x80, 8],
+      12 => [13, 13, ...radio.systemReplyIdm, 1, 0x80, 8],
       6 => [
         29,
         7,

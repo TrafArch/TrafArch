@@ -166,6 +166,9 @@ While the UID recheck is pending, the live card trace and memory checkpoint
 contain only the starting radio's frames. A successful match appends the
 companion frames in exchange order. Opt-in diagnostics still record every
 attempted exchange even if a cancellation prevents the recheck.
+An unbound NFC-F probe may report an IDm mismatch in its error text. Only
+its probe status and a generic association note enter the starting card's
+application evidence. The original reply remains in opt-in diagnostics.
 
 ### Legacy dedicated NFC-F entry point
 
