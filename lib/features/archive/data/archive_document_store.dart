@@ -877,8 +877,8 @@ _SummaryMerge _mergeCard(
   );
 }
 
-// The field clock can be later than the original batch timestamp. Require
-// the winning document to identify one exact batch, never just an equal sum.
+// A first observation shares its batch timestamp. A replay may have a later
+// field clock. Both require one exact batch, never just an equal sum.
 ArchiveBalanceSource? _balanceReplay(
   CardArchiveDocument owner,
   int? observedAt,
@@ -910,7 +910,7 @@ ArchiveBalanceSource? _balanceReplay(
         (source.batchId == null || source.batchId == batch.id) &&
         source.payloadJson == batch.payloadJson,
   );
-  if (matches.length != 1 || matches.single.readAt >= observedAt) return null;
+  if (matches.length != 1 || matches.single.readAt > observedAt) return null;
   return ArchiveBalanceSource(
     payloadJson: source.payloadJson,
     observedAt: observedAt,

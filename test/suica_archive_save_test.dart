@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/application/suica_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
@@ -106,6 +107,49 @@ Future<void> _complete(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('合并独立备份时较新一次漏读余额，摘要与详情都保留原日元精度', () async {
+    final app = _app(testDatabase());
+    final repo = app.cardRepository;
+    await app.init();
+    Future<CardArchiveDocument> capture(int ms, int? amount) async {
+      await _complete(
+        app,
+        _read(balance: amount),
+        'independent-$ms',
+        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      );
+      expect(await app.acceptPendingSave('independent-$ms'), isTrue);
+      final doc = (await repo.exportDocuments()).single;
+      await repo.deleteCard(doc.card.id);
+      return doc;
+    }
+
+    final measured = await capture(100, 900);
+    final latest = await capture(200, null);
+    for (final (first, incoming) in [(measured, latest), (latest, measured)]) {
+      await repo.importDocuments([first]);
+      await repo.importDocuments([incoming]);
+      final doc = (await repo.exportDocuments()).single;
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      expect(history.latestObservedFields['balanceFen'], isFalse);
+      expect(history.balanceText, 'JP￥900');
+      expect(doc.card.balanceText, history.balanceText);
+      expect(doc.card.lastReadAt, 200);
+      expect(history.balanceSource!.observedAt, 100);
+      expect(history.balanceSource!.batchId, measured.batches.single.id);
+      expect(
+        doc.batches.map((b) => b.payloadJson),
+        unorderedEquals([
+          measured.batches.single.payloadJson,
+          latest.batches.single.payloadJson,
+        ]),
+      );
+      await repo.importDocuments([incoming]);
+      expect((await repo.exportDocuments()).single.toJson(), doc.toJson());
+      await repo.deleteCard(doc.card.id);
+    }
+  });
+
   test('晚保存的同内容重读按余额观察时间更新日元来源，较早一笔不会回退', () async {
     final app = _app(testDatabase());
     await app.init();
