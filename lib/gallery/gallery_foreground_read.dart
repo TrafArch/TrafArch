@@ -313,12 +313,12 @@ extension _ForegroundReading on _GalleryLiveRead {
         if (away || continuous) {
           _readError(token, '读取中断，请重新贴卡');
         } else if (app.scan.failedForNfcAdapter) {
-          _error = _adapterInterruption;
+          _error = _ReadFailure.adapterInterrupted;
         } else if (app.error != null) {
-          _error = '读取未完成，请重新贴卡。';
+          _error = _ReadFailure.incomplete;
           if (discovered != null) _retryInitialConnection();
         } else if (app.scan.phase != ScanPhase.cancelled) {
-          _error = '未获取到卡片，请重新贴卡。';
+          _error = _ReadFailure.noCard;
         }
         return;
       }

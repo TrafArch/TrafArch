@@ -1,5 +1,14 @@
 part of 'gallery_app.dart';
 
+enum _ReadFailure {
+  adapterInterrupted('本次读取已中断，请重新读取。'),
+  incomplete('读取未完成，请重新贴卡。'),
+  noCard('未获取到卡片，请重新贴卡。');
+
+  const _ReadFailure(this.message);
+  final String message;
+}
+
 enum ExpertReadTab {
   information('信息获取', 'expert-info-get'),
   transit('交通数据解析', 'expert-parsed'),
@@ -144,7 +153,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _disposed = false;
   bool openingQr = false;
   bool _routesRestored = false;
-  String? _error;
+  _ReadFailure? _error;
 
   GalleryCard get currentCard => _current?.card ?? _placeholderCard;
   List<GalleryCard> get savedCards => [for (final item in _archive) item.card];
@@ -353,10 +362,6 @@ class _GalleryLiveRead extends ChangeNotifier
       app.lastResult != null &&
       (_attempt == null || _readStamp(app) != _attemptStartedWith);
 
-  // A failed repeat may show the last card only as a previous result.
-  String? get _adapterInterruption =>
-      _current == null ? null : '本次读取已中断，请重新读取。';
-
   void _refreshReadUi() {
     _syncController();
     notifyListeners();
@@ -378,7 +383,7 @@ class _GalleryLiveRead extends ChangeNotifier
       // Manual reads share the same interruption state, whether the adapter
       // goes away during discovery or an exchange with a foreground tag.
       _attempt = null;
-      _error = _adapterInterruption;
+      _error = _ReadFailure.adapterInterrupted;
     }
     _restoreRoutes();
     _syncController();
@@ -1042,7 +1047,12 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!busy && app.recoveredCapture?.interrupted == true) {
       return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
     }
-    return _error;
+    // A cold-start capture may arrive before or after the adapter rejects
+    // discovery. Only show a failed repeat when there is a result to keep.
+    if (_error == _ReadFailure.adapterInterrupted && _current == null) {
+      return null;
+    }
+    return _error?.message;
   }
 
   void _navigationChanged() {

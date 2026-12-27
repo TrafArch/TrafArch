@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
 import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
@@ -1686,7 +1687,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
-  testWidgets('冷启动旧现场先恢复时，NFC 拒绝后可从首页保存旧卡', (tester) async {
+
+  Future<void> checkAdapterRejection(
+    WidgetTester tester, {
+    required bool recoverFirst,
+  }) async {
+    // The fallback registry is loaded by the real app in this fake clock.
+    // Don't reuse the previous widget test's pending asset future.
+    rootBundle.evict(CardProviderRegistryAsset.path);
+    addTearDown(() => rootBundle.evict(CardProviderRegistryAsset.path));
     final memory = _Memory()
       ..text = _state().encode()
       ..blockRead = Completer<void>();
@@ -1701,15 +1710,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('开始读取'));
     await pumpUntilGalleryReady(tester, () => nfc.scans == 1, '原生读卡应已开始');
-    memory.blockRead!.complete();
-    await pumpUntilGalleryReady(
-      tester,
-      () => app.recoveryReady,
-      '旧卡应在 NFC 返回前恢复',
-    );
-    expect(app.recoveredCapture?.canSave, isTrue);
+    Future<void> restore() async {
+      memory.blockRead!.complete();
+      await pumpUntilGalleryReady(tester, () => app.recoveryReady, '应恢复旧卡');
+      expect(app.recoveredCapture?.canSave, isTrue);
+    }
+
+    if (recoverFirst) await restore();
     nfc.discovery.completeError(PlatformException(code: 'NFC_DISABLED'));
     await pumpUntilGalleryReady(tester, () => !app.scanning, '读卡应已结束');
+    if (!recoverFirst) {
+      expect(find.text('读取失败，保留上次结果'), findsNothing);
+      await restore();
+    }
     await tester.pumpAndSettle();
     expect(find.text('读取失败，保留上次结果'), findsOneWidget);
     expect(find.text('重新读取'), findsOneWidget);
@@ -1733,8 +1746,15 @@ void main() {
     expect(saved.cardFingerprint, 'TU::001234');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  }
+
+  testWidgets('冷启动旧现场先恢复时，NFC 拒绝后可从首页保存旧卡', (tester) async {
+    await checkAdapterRejection(tester, recoverFirst: true);
   });
 
+  testWidgets('冷启动先收到 NFC 拒绝，旧现场稍后恢复也要说明本次失败并允许保存', (tester) async {
+    await checkAdapterRejection(tester, recoverFirst: false);
+  });
 }
 
 RecoveryState _state({DateTime? savedAt}) {
