@@ -252,10 +252,13 @@ class AnalysisEngine {
           : annotation?.match == null || annotation!.match.isUnmatched
           ? fallback?.stationMatch ?? annotation?.match
           : annotation.match;
+      // Resolve the full terminal and its layout slices in the same city.
+      // A process record takes precedence over an embedded terminal city.
+      final terminalLookupCity = recordCity ?? loc?.cityCode ?? knownCity;
       // 原 m761o：0x1E / 0x1A 均未命中时，按 0x18 基础终端查本地映射。
       final localTerminalMatch =
           !isBus && (processMatch == null || processMatch.isUnmatched)
-          ? _lookupBasicTerminal(txn.terminalId, knownCity, txn.time)
+          ? _lookupBasicTerminal(txn.terminalId, terminalLookupCity, txn.time)
           : null;
       final tuStationMatch =
           shanghaiLocal?.match ??
@@ -279,9 +282,6 @@ class AnalysisEngine {
           ? _CuTerminal.fromLookup(mirror!.carrier!, mirror.location)
           : null;
       final stationMatch = mirrorTerminal?.match ?? tuStationMatch;
-      // A layout may omit cityCode entirely. Keep the accepting city that
-      // selected the rule when resolving both the stop and the line.
-      final terminalLookupCity = recordCity ?? loc?.cityCode ?? knownCity;
       final terminalEntry = isBus || isIntercity
           ? null
           : _lookupStationEntry(loc, terminalLookupCity);

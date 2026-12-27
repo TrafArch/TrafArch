@@ -2,8 +2,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
@@ -16,6 +18,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.d
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
 import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
@@ -454,6 +457,71 @@ void main() {
   String cycleRecord(String second) =>
       '0400003000890003400108001900300000000001F400000E01'
       '202412291417${second}100001011000FFFFFFFF000000000000';
+
+  for (final (withRule, covered, line, station) in [
+    (true, true, '受理地线', '受理地站'),
+    (true, false, null, null),
+    (false, true, '发卡地线', '发卡地站'),
+  ]) {
+    test('TU 无过程记录时完整终端按已核实城市查表 规则=$withRule 受理地资料=$covered', () async {
+      const terminal = '651012345678';
+      const raw = '0001000000000000C809${terminal}20240501083000';
+      final link = _ChipLink();
+      final result = (await LocalCardReader((cmd) async {
+        if (link.selected == 'tu') {
+          if (_hex(cmd) == '00B0970000') {
+            return _ChipLink._ok("${'00' * 6}1610${'00' * 52}");
+          }
+          if (_hex(cmd) == '00B201C500') return _ChipLink._ok(raw);
+        }
+        return link.call(cmd);
+      }).read())!;
+      final db = tuScenario((data) {
+        data.add('1610', terminal, 'M0.n0.a', '发卡地线', '发卡地站');
+        if (covered) {
+          data.add('6510', terminal, 'M0.b.a', '受理地线', '受理地站');
+        }
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1610', name: '发卡地'),
+          CityInfo(code: '6510', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson([
+          if (withRule)
+            {
+              'id': 'explicit-city',
+              'match': {'terminalPrefix': '6510'},
+              'layout': {'cityCode': [0, 4]},
+            },
+        ]),
+        tuLookup: TuLookupService(TuStationRepository(db)),
+      );
+      final view = ScanPresentation(
+        TransitReadOutcome(result.parsedCard, applications: result.applications),
+        knowledge,
+      );
+      expect(view.cardCityCode, '1610');
+      expect(view.transitProcessRecords, isEmpty);
+      final archive = ArchiveController(
+        CardRepository(testDatabase()),
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(archive.dispose);
+      archive.stage(view, 'tu-basic', DateTime.utc(2026, 12, 27), const []);
+      final saved = CardSessionSnapshot.decode(archive.pending!.sessionDataJson!)!;
+      for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
+        expect(trip.cityCode, withRule ? '6510' : null);
+        expect(trip.lineLabel, line);
+        expect(trip.stationLabel, station);
+        expect(trip.terminalId, terminal);
+        expect(trip.rawHex, raw);
+      }
+    });
+  }
 
   for (final withStation in [false, true]) {
     test('TU 终端未含城市字段时按本次受理城市查表，不借发卡城市的同码地点 $withStation', () async {
