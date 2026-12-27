@@ -486,6 +486,31 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('卡面拖到边界后反向移动立即跟手，不用先移回越界的距离', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final drag = await tester.startGesture(tester.getCenter(canvas));
+      await drag.moveBy(const Offset(0, 180));
+      await tester.pumpAndSettle();
+      final atEdge = tester.getTopLeft(image).dy;
+      expect(atEdge, closeTo(tester.getTopLeft(canvas).dy, .1));
+      await drag.moveBy(const Offset(0, -20));
+      await tester.pump();
+      expect(tester.getTopLeft(image).dy, closeTo(atEdge - 20, .1));
+      await drag.up();
+      await tester.pumpAndSettle();
+    }
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('regions crop independently and never uncover the window', (
     tester,
   ) async {

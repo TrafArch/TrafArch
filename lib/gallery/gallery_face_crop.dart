@@ -131,8 +131,8 @@ class _FaceCropRegion extends StatefulWidget {
 
 class _FaceCropRegionState extends State<_FaceCropRegion> {
   final _surfaceKey = GlobalKey();
-  GalleryFaceCrop? _start;
-  Offset _drag = Offset.zero;
+  GalleryFaceCrop? _current;
+  double _startScale = 1;
   bool _active = false;
 
   Size get _window {
@@ -141,39 +141,39 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
   }
 
   void _onStart(ScaleStartDetails details) {
-    _start = widget.crop;
-    _drag = Offset.zero;
+    _current = widget.crop;
+    _startScale = widget.crop.scale;
     setState(() => _active = true);
   }
 
   void _onUpdate(ScaleUpdateDetails details) {
-    final start = _start;
+    final current = _current;
     final window = _window;
-    if (start == null || window.isEmpty) return;
-    _drag += details.focalPointDelta;
-    final scale = (start.scale * details.scale).clamp(1.0, 4.0);
+    if (current == null || window.isEmpty) return;
+    final scale = (_startScale * details.scale).clamp(1.0, 4.0);
     final scaled = _faceCropLayout(
       window,
       widget.source,
-      start.copyWith(scale: scale),
+      current.copyWith(scale: scale),
     );
-    final base = _faceCropLayout(window, widget.source, start);
+    final base = _faceCropLayout(window, widget.source, current);
     final overX = math.max(0.0, (scaled.width - window.width) / 2);
     final overY = math.max(0.0, (scaled.height - window.height) / 2);
-    final startOverX = math.max(0.0, (base.width - window.width) / 2);
-    final startOverY = math.max(0.0, (base.height - window.height) / 2);
-    final px = (start.offsetX * startOverX + _drag.dx).clamp(-overX, overX);
-    final py = (start.offsetY * startOverY + _drag.dy).clamp(-overY, overY);
-    widget.onChanged(
-      widget.crop.copyWith(
-        scale: scale,
-        offsetX: overX > 0 ? px / overX : 0,
-        offsetY: overY > 0 ? py / overY : 0,
-      ),
+    final px = (base.dx + details.focalPointDelta.dx).clamp(-overX, overX);
+    final py = (base.dy + details.focalPointDelta.dy).clamp(-overY, overY);
+    // Store only the movement the cover bounds allowed. Pointer updates may
+    // arrive before the widget rebuilds, and the active ring resizes the crop.
+    final next = current.copyWith(
+      scale: scale,
+      offsetX: overX > 0 ? px / overX : 0,
+      offsetY: overY > 0 ? py / overY : 0,
     );
+    _current = next;
+    widget.onChanged(next);
   }
 
   void _onEnd(ScaleEndDetails details) {
+    _current = null;
     setState(() => _active = false);
   }
 
