@@ -496,9 +496,18 @@ class CommonUnitCu {
 
   /// "YYYY-MM-DD" / "HH:MM:SS" 组合解析；任一非法返回 null（不猜测）。
   static DateTime? _dateTimeOf(String? date, String? time) {
-    if (date == null || date.isEmpty) return null;
-    final iso = (time == null || time.isEmpty) ? date : '${date}T$time';
-    return DateTime.tryParse(iso);
+    // Invalid BCD fields retain compact digits for diagnostics. Accept only
+    // the parser's validated, formatted values and reject calendar rollover.
+    if (date == null ||
+        date.length != 10 ||
+        (time != null && time.length != 8)) {
+      return null;
+    }
+    final iso = time == null ? date : '${date}T$time';
+    final parsed = DateTime.tryParse(iso);
+    return parsed != null && parsed.toIso8601String().startsWith(iso)
+        ? parsed
+        : null;
   }
 
   /// 读取电子钱包余额（GET BALANCE，相对当前选中的住建部 CU 应用）。

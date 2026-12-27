@@ -38,6 +38,69 @@ void main() {
     });
   });
 
+  for (final (command, type, start, clock) in [
+    ('00B2018417', '02', '20260231', '20240229235959'),
+    ('00B2018417', '02', '20240229', '20260231083000'),
+    ('00B201D417', '09', '20240229', '20260228256000'),
+    ('00B201D417', '09', '20240229', '20240229235959'),
+  ]) {
+    test('CU 兼容结果的非法日期与时刻不进位 $command $start $clock', () async {
+      final public =
+          '8698200001260000010220001122334455667788${start}203012310000';
+      final record = '0001000000000000C8${type}200011023400$clock';
+      var selected = false;
+      final result = (await LocalCardReader((apdu) async {
+        final cmd = LocalHex.bytesToHex(apdu);
+        if (apdu[1] == 0xA4) {
+          selected = cmd == '00A4040009A0000000038698070100';
+          return selected ? [0x90, 0] : [0x6A, 0x82];
+        }
+        if (!selected) return [0x6A, 0x82];
+        if (cmd == command) return LocalHex.hexToBytes('${record}9000');
+        return LocalHex.hexToBytes(switch (cmd) {
+          '00B095001E' => '${public}9000',
+          '805C000204' => '000027109000',
+          _ => '6A83',
+        });
+      }).read())!;
+      final view = ScanPresentation(
+        TransitReadOutcome(
+          result.parsedCard,
+          applications: result.applications,
+        ),
+        KnowledgeBase.empty(),
+      );
+      final validStart = start == '20240229';
+      final validTime = clock == '20240229235959';
+      final info = result.readResult.info;
+      expect(info.issueDate, validStart ? DateTime(2024, 2, 29) : null);
+      expect(info.expiryDate, DateTime(2030, 12, 31));
+      expect(info.observedBalance, 10000);
+      expect(view.cityUnionPublicInfo!.rawHex.replaceAll(' ', ''), public);
+      expect(
+        view.cityUnionPublicInfo!.applicationStartDate,
+        validStart ? '2024-02-29' : start,
+      );
+      final row = result.readResult.trips.single;
+      expect(
+        row.timestamp,
+        validTime
+            ? DateTime(2024, 2, 29, 23, 59, 59)
+            : DateTime.fromMillisecondsSinceEpoch(0),
+      );
+      expect(row.response, LocalHex.hexToBytes('${record}9000'));
+      for (final tx in await _liveAndArchived(view)) {
+        expect(tx.record.rawHex.replaceAll(' ', ''), record);
+        expect(
+          tx.transactionTime,
+          validTime ? DateTime.utc(2024, 2, 29, 15, 59, 59) : null,
+        );
+        expect(tx.interpretedAmountFen, type == '02' ? 200 : -200);
+        expect(tx.record.errors.isEmpty, validTime);
+      }
+    });
+  }
+
   for (final (clock, station) in [
     ('010000', '徐泾东'),
     ('035959', '徐泾东'),
@@ -71,8 +134,9 @@ void main() {
             '00A4040008A00000063201010500' => 'tu',
             _ => '',
           };
-          if (selected == 'cu')
+          if (selected == 'cu') {
             return LocalHex.hexToBytes('6F0B8409A000000003869807019000');
+          }
           return selected == 'tu' ? [0x90, 0] : [0x6A, 0x82];
         }
         return LocalHex.hexToBytes(switch ((selected, hex)) {
@@ -281,6 +345,15 @@ Future<List<CuTransactionView>> _scan(
     TransitReadOutcome(result.parsedCard, applications: result.applications),
     knowledge,
   );
+  final rows = await _liveAndArchived(view);
+  for (final tx in rows) {
+    expect(tx.record.rawHex.replaceAll(' ', ''), record);
+    expect(tx.interpretedAmountFen, -200);
+  }
+  return rows;
+}
+
+Future<List<CuTransactionView>> _liveAndArchived(ScanPresentation view) async {
   final database = testDatabase();
   final repository = CardRepository(database);
   final archive = ArchiveController(
@@ -294,13 +367,8 @@ Future<List<CuTransactionView>> _scan(
   final saved = (await repository.getAllCards()).single;
   final history = await ArchiveHistory(repository).load(saved.id);
   await database.close();
-  final rows = [
+  return [
     view.cityUnionTransactions.single,
     projectCuArchive(history).transactions.single,
   ];
-  for (final tx in rows) {
-    expect(tx.record.rawHex.replaceAll(' ', ''), record);
-    expect(tx.interpretedAmountFen, -200);
-  }
-  return rows;
 }
