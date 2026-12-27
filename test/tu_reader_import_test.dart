@@ -152,6 +152,63 @@ void main() {
     });
   }
 
+  for (final (tu, days) in [
+    for (final tu in [false, true]) ...[
+      (tu, [null, '20240828']),
+      (tu, ['20240828', null]),
+    ],
+  ]) {
+    test('行旅录同一钱包行的归档日期补齐前后不重复计费 TU=$tu $days', () async {
+      Future<CardArchiveDocument> add(String? day) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          firstDay: day,
+          tuWallet: tu,
+        );
+        await transfer.pickImport();
+        final preview = await transfer.previewTuReader(excluded: {'unselected'});
+        await transfer.confirmImport(preview);
+        return (await repository.exportDocuments()).single;
+      }
+
+      final first = await add(days.first);
+      final second = await add(days.last);
+      final history = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(second.importedRecords, hasLength(3));
+      final observations = tuReaderOriginals(second.importedRecords.first);
+      expect(observations.map((r) => r['data']['resolved_date']), days);
+      expect(observations.map((r) => r['data']['row_id']), [1, 1]);
+      expect(tuReaderOriginals(second.importedRecords[1]), hasLength(1));
+      expect((await repository.importDocuments([first])).addedRecords, 0);
+      expect((await add(days.first)).importedRecords, second.importedRecords);
+      final conflict = await add('20240829');
+      expect(conflict.importedRecords, hasLength(4));
+    });
+  }
+
+  test('截断流水无法核实原始日期，不把另一份带日期的归档直接并入', () async {
+    for (final day in [null, '20240828']) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        firstDay: day,
+        truncatedFirst: true,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+    }
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.importedRecords, hasLength(4));
+    expect(
+      stored.importedRecords.where(
+        (row) => tuReaderOriginals(row).first['hex'] == '01',
+      ),
+      hasLength(2),
+    );
+  });
+
   Future<CardArchiveDocument> linkPhysicalCard() async {
     await repository.saveIdentity(
       fingerprint: 'physical-fixture',
@@ -1557,6 +1614,8 @@ PickedArchiveFile _createFixture(
   String? publicHex,
   int appReadAt = 2,
   int firstLastSeen = 2,
+  String? firstDay = '20240828',
+  bool tuWallet = false,
   bool truncatedFirst = false,
   bool secondTransaction = false,
   bool zeroFare = false,
@@ -1571,18 +1630,25 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO transactions_archive VALUES
-        (1,1,'0x18','${truncatedFirst ? "01" : _debit}','20240828','test-hash',1,$firstLastSeen),
         (2,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
     source.execute(
-      "INSERT INTO cards VALUES (?,'测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
-      [sourceId],
+      "INSERT INTO transactions_archive VALUES (1,1,'0x18',?,?,'test-hash',1,?)",
+      [truncatedFirst ? '01' : _debit, firstDay, firstLastSeen],
     );
     source.execute(
-      "INSERT INTO card_app VALUES (1,?,'A00000000386980701',?,NULL,0,NULL,0)",
-      [sourceId, applicationNumber],
+      "INSERT INTO cards VALUES (?,'测试卡',?,NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
+      [sourceId, tuWallet ? 'TU' : 'CU'],
+    );
+    source.execute(
+      'INSERT INTO card_app VALUES (1,?,?,?,NULL,0,NULL,0)',
+      [
+        sourceId,
+        tuWallet ? 'A000000632010105' : 'A00000000386980701',
+        applicationNumber,
+      ],
     );
     if (zeroFare) {
       source.execute(

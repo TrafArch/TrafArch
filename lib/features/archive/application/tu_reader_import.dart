@@ -304,10 +304,18 @@ Object? _sourceRowKey(TuReaderFields source) {
   final app = data['app_id'];
   final row = data['row_id'];
   if (app is! int || row is! int) return null;
-  return (source['cardId'], row, _recordKey(source, number: null));
+  return (
+    source['cardId'],
+    row,
+    _recordKey(source, number: null, sameSourceRow: true),
+  );
 }
 
-Object _recordKey(TuReaderFields source, {required String? number}) {
+Object _recordKey(
+  TuReaderFields source, {
+  required String? number,
+  bool sameSourceRow = false,
+}) {
   final data = source['data'] as Map;
   final aid = tuReaderHex(source['selectedAid']);
   final hex = tuReaderHex(source['hex']);
@@ -319,7 +327,7 @@ Object _recordKey(TuReaderFields source, {required String? number}) {
     number == null ? data['app_id'] : null,
     sfi,
     hex,
-    data['resolved_date'],
+    sameSourceRow ? tuReaderSourceDay(source) : data['resolved_date'],
   );
 }
 

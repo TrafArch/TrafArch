@@ -764,6 +764,8 @@ Set<String>? _backupObservations(TuReaderFields row) {
   final raw = <String>{};
   final identities = <Object>{};
   final numbers = <String>{};
+  final rows = <(int, int)>{};
+  final dates = <Object?>{};
   for (final source in sources) {
     final data = source['data'] as Map;
     final aid = tuReaderHex(source['selectedAid']);
@@ -780,7 +782,10 @@ Set<String>? _backupObservations(TuReaderFields row) {
         !raw.add(jsonEncode(source))) {
       return null;
     }
-    identities.add((source['cardId'], aid, sfi, hex, data['resolved_date']));
+    rows.add((data['app_id'] as int, data['row_id'] as int));
+    dates.add(data['resolved_date']);
+    if (dates.length > 1 && rows.length > 1) return null;
+    identities.add((source['cardId'], aid, sfi, hex, tuReaderSourceDay(source)));
     if (tuReaderText(source['applicationNumber']) case final number?) {
       numbers.add(number);
     }
