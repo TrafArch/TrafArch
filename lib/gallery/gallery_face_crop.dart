@@ -108,7 +108,7 @@ class _FaceCropRegion extends StatefulWidget {
   const _FaceCropRegion({
     super.key,
     required this.title,
-    required this.crop,
+    required this.readCrop,
     required this.source,
     required this.onChanged,
     required this.child,
@@ -116,7 +116,7 @@ class _FaceCropRegion extends StatefulWidget {
   });
 
   final String title;
-  final GalleryFaceCrop crop;
+  final ValueGetter<GalleryFaceCrop> readCrop;
   final Size source;
   final ValueChanged<GalleryFaceCrop> onChanged;
   final Widget child;
@@ -131,7 +131,6 @@ class _FaceCropRegion extends StatefulWidget {
 
 class _FaceCropRegionState extends State<_FaceCropRegion> {
   final _surfaceKey = GlobalKey();
-  GalleryFaceCrop? _current;
   double _startScale = 1;
   bool _active = false;
 
@@ -141,15 +140,16 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
   }
 
   void _onStart(ScaleStartDetails details) {
-    _current = widget.crop;
-    _startScale = widget.crop.scale;
+    // Adding or lifting a finger restarts the recognizer, sometimes before
+    // the preview has rebuilt. The draft already contains the last update.
+    _startScale = widget.readCrop().scale;
     setState(() => _active = true);
   }
 
   void _onUpdate(ScaleUpdateDetails details) {
-    final current = _current;
     final window = _window;
-    if (current == null || window.isEmpty) return;
+    if (!_active || window.isEmpty) return;
+    final current = widget.readCrop();
     final scale = (_startScale * details.scale).clamp(1.0, 4.0);
     final scaled = _faceCropLayout(
       window,
@@ -167,19 +167,17 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
     final moved = focus + (center - previousFocus) * (scale / current.scale);
     final px = moved.dx.clamp(-overX, overX);
     final py = moved.dy.clamp(-overY, overY);
-    // Store only the movement the cover bounds allowed. Pointer updates may
-    // arrive before the widget rebuilds, and the active ring resizes the crop.
-    final next = current.copyWith(
-      scale: scale,
-      offsetX: overX > 0 ? px / overX : 0,
-      offsetY: overY > 0 ? py / overY : 0,
+    // Store only the movement the cover bounds allowed.
+    widget.onChanged(
+      current.copyWith(
+        scale: scale,
+        offsetX: overX > 0 ? px / overX : 0,
+        offsetY: overY > 0 ? py / overY : 0,
+      ),
     );
-    _current = next;
-    widget.onChanged(next);
   }
 
   void _onEnd(ScaleEndDetails details) {
-    _current = null;
     setState(() => _active = false);
   }
 
@@ -493,7 +491,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 final detail = _FaceCropRegion(
                   key: const ValueKey('face-crop-region-detail'),
                   title: '卡片详情页',
-                  crop: session.detail,
+                  readCrop: () => session.detail,
                   source: session.sourceSize,
                   onChanged: (crop) => c.updateFaceCrop(detail: crop),
                   child: _GalleryDetailFace(
@@ -505,7 +503,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 final list = _FaceCropRegion(
                   key: const ValueKey('face-crop-region-list'),
                   title: '卡包列表页',
-                  crop: session.list,
+                  readCrop: () => session.list,
                   source: session.sourceSize,
                   radius: 24,
                   onChanged: (crop) => c.updateFaceCrop(list: crop),

@@ -550,6 +550,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('双指缩放后立即单指拖动，下一帧保留刚完成的放大和位移', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final center = tester.getCenter(canvas);
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final before = tester.getRect(image);
+      final first = await tester.startGesture(center - const Offset(30, 0));
+      final second = await tester.startGesture(center + const Offset(30, 0));
+      await tester.pump();
+      await first.moveBy(const Offset(-30, 0));
+      await second.moveBy(const Offset(30, 0));
+      await second.up();
+      const delta = Offset(12, 9);
+      await first.moveBy(delta);
+      await first.up();
+      await tester.pumpAndSettle();
+      final after = tester.getRect(image);
+      expect(after.width, closeTo(before.width * 2, .1));
+      expect(after.center.dx, closeTo(before.center.dx + delta.dx, .1));
+      expect(after.center.dy, closeTo(before.center.dy + delta.dy, .1));
+    }
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('regions crop independently and never uncover the window', (
     tester,
   ) async {
