@@ -195,7 +195,7 @@ void main() {
         await tester.drag(scrollable.first, const Offset(0, -400));
         await tester.pumpAndSettle();
       }
-      final last = find.text('全栈开发者，为2.0界面设计提供大量帮助');
+      final last = find.text('全能开发者，2.0界面设计顾问');
       expect(last, findsOneWidget);
       expect(
         tester.getRect(last).bottom,

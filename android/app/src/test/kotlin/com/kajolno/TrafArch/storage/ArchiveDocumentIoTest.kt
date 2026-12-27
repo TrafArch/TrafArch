@@ -181,4 +181,11 @@ class ArchiveDocumentIoTest {
             ArchiveDocumentIo.encodeUtf8("\uD800")
         }
     }
+
+    @Test fun pngFileNameMustUsePngExtensionAndSafeCharacters() {
+        assertEquals("TrafArch-2026-Day.png", ArchiveDocumentIo.validatePngFileName("TrafArch-2026-Day.png"))
+        for (name in listOf("archive.json", "TrafArch-2026-Day", "a/b.png", "a:b.png")) {
+            assertThrows(IllegalArgumentException::class.java) { ArchiveDocumentIo.validatePngFileName(name) }
+        }
+    }
 }

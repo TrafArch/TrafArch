@@ -175,6 +175,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
   final _navigator = GlobalKey<NavigatorState>();
   final _innerBackStack = _GalleryBackStack();
   final _cardFlightEntries = <String, _WalletOrigin>{};
+  final _annualFlightEntries = <String, _AnnualOrigin>{};
   late final _innerObservers = <NavigatorObserver>[_innerBackStack];
   final _anchors = _GalleryAnchorRegistry();
   final Map<String, ModalRoute<void>> _routes = {};
@@ -206,6 +207,18 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
         card,
         preview,
       );
+    }
+  }
+
+  void _openAnnual(BuildContext source, Widget preview) {
+    final controller = widget.controller;
+    final bounds = !_reduceMotion && controller.page == GalleryPage.home
+        ? _AnnualOrigin.measure(source)
+        : null;
+    controller.navigate(GalleryPage.annual);
+    final entry = controller.navigationStack.last;
+    if (bounds != null && entry.page == GalleryPage.annual) {
+      _annualFlightEntries[entry.id] = _AnnualOrigin(bounds, source, preview);
     }
   }
 
@@ -404,6 +417,15 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       controller.exitFaceCrop();
       return;
     }
+    if (identical(route, _routes[entry.id]) &&
+        entry.overlay == GalleryOverlay.annualLetter &&
+        (controller.annualLetterCardMode ||
+            controller.annualLetterNicknameEditing) &&
+        route.popDisposition == RoutePopDisposition.pop &&
+        !route.willHandlePopInternally) {
+      controller.back();
+      return;
+    }
     unawaited(route.navigator?.maybePop());
   }
 
@@ -415,6 +437,7 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     _gesture = null;
     _anchors.dispose();
     _cardFlightEntries.clear();
+    _annualFlightEntries.clear();
     super.dispose();
   }
 
@@ -460,11 +483,13 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
                   entry: entry,
                   controller: widget.controller,
                   cardOrigin: _cardFlightEntries[entry.id],
+                  annualOrigin: _annualFlightEntries[entry.id],
                   reduceMotion: _reduceMotion,
                   onCreated: (route) => _routes[entry.id] = route,
                   onDisposed: () {
                     _routes.remove(entry.id);
                     _cardFlightEntries.remove(entry.id);
+                    _annualFlightEntries.remove(entry.id);
                   },
                   child: AnimatedBuilder(
                     animation: Listenable.merge([
@@ -506,6 +531,7 @@ class _GalleryRoutePage extends Page<void> {
     required this.onCreated,
     required this.onDisposed,
     this.cardOrigin,
+    this.annualOrigin,
   }) : super(
          key: ValueKey(entry.id),
          name: entry.overlay?.name ?? entry.page.name,
@@ -516,6 +542,7 @@ class _GalleryRoutePage extends Page<void> {
   final Widget child;
   final bool reduceMotion;
   final _WalletOrigin? cardOrigin;
+  final _AnnualOrigin? annualOrigin;
   final ValueChanged<ModalRoute<void>> onCreated;
   final VoidCallback onDisposed;
 
@@ -639,13 +666,14 @@ mixin _GalleryPredictiveRoute on ModalRoute<void> {
 
 class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
   _GalleryPageRoute(_GalleryRoutePage page) : super(settings: page);
-  bool _coveredByCard = false;
+  bool _coveredByFlight = false;
 
   @override
   void didChangeNext(Route<dynamic>? nextRoute) {
-    _coveredByCard =
+    _coveredByFlight =
         nextRoute is _GalleryPageRoute &&
-        nextRoute.configuration.cardOrigin != null;
+        (nextRoute.configuration.cardOrigin != null ||
+            nextRoute.configuration.annualOrigin != null);
     super.didChangeNext(nextRoute);
   }
 
@@ -690,9 +718,18 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
         child: interactive(child),
       );
     }
+    if (configuration.annualOrigin case final origin?) {
+      return _AnnualPageExpansion(
+        origin: origin,
+        progress: primary,
+        returning:
+            animation.status == AnimationStatus.reverse || popGestureInProgress,
+        child: interactive(child),
+      );
+    }
     return FractionalTranslation(
       translation: Offset(
-        (isFirst ? 0 : 1 - primary) - (_coveredByCard ? 0 : .06 * secondary),
+        (isFirst ? 0 : 1 - primary) - (_coveredByFlight ? 0 : .06 * secondary),
         0,
       ),
       child: RepaintBoundary(child: interactive(child)),
@@ -710,6 +747,7 @@ class _GalleryPopupRoute extends PopupRoute<void>
     GalleryOverlay.cardMenu,
     GalleryOverlay.source,
     GalleryOverlay.mode,
+    GalleryOverlay.annualYear,
   ].contains(configuration.entry.overlay);
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
   bool get _popup => !_menu && !_sheet;
@@ -723,6 +761,8 @@ class _GalleryPopupRoute extends PopupRoute<void>
   @override
   Color get barrierColor => _menu
       ? Colors.transparent
+      : configuration.entry.overlay == GalleryOverlay.annualLetter
+      ? _letterScrim
       : _sheet
       ? GalleryMotion.sheetScrim
       : const Color(0x99000000);
@@ -834,10 +874,16 @@ class _GalleryPopupRoute extends PopupRoute<void>
       configuration.entry.overlay == GalleryOverlay.face &&
       configuration.controller.faceCrop?.editing == true;
 
+  bool get _letterInner =>
+      configuration.entry.overlay == GalleryOverlay.annualLetter &&
+      (configuration.controller.annualLetterCardMode ||
+          configuration.controller.annualLetterNicknameEditing);
+
   /// True from the start of a predictive gesture that began in crop mode
   /// until the route animation settles, so committing the gesture (which
   /// exits crop mode) never switches mid-flight to the sheet slide.
   bool _cropGesture = false;
+  bool _letterGesture = false;
 
   void _cropGestureSettled(AnimationStatus status) {
     if (status == AnimationStatus.completed ||
@@ -853,11 +899,26 @@ class _GalleryPopupRoute extends PopupRoute<void>
       _cropGesture = true;
       controller?.addStatusListener(_cropGestureSettled);
     }
+    if (_letterInner) {
+      _letterGesture = true;
+    }
     super.handleStartBackGesture(progress: progress);
   }
 
   @override
   void handleCommitBackGesture() {
+    if (_letterGesture && _letterInner) {
+      configuration.controller.back();
+      if (isCurrent) {
+        controller?.animateTo(
+          1,
+          duration: transitionDuration * (1 - controller!.value),
+          curve: _GalleryMotion.curve,
+        );
+      }
+      _settleGesture();
+      return;
+    }
     if (_cropGesture && _faceCropping) {
       configuration.controller.exitFaceCrop();
       if (isCurrent) {

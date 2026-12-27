@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart'
     show LicenseEntry, LicenseParagraph, Uint8List;
 import 'package:flutter/material.dart';
 
+import 'annual_letter.dart';
 import 'gallery_data.dart';
 import 'gallery_knowledge_index.dart';
 
@@ -63,10 +64,12 @@ enum GalleryOverlay {
   delete,
   source,
   mode,
+  annualYear,
   export,
   importPreview,
   contributors,
   licenseDetail,
+  annualLetter,
 }
 
 extension GalleryOverlaySurface on GalleryOverlay {
@@ -76,7 +79,8 @@ extension GalleryOverlaySurface on GalleryOverlay {
     GalleryOverlay.export ||
     GalleryOverlay.importPreview ||
     GalleryOverlay.contributors ||
-    GalleryOverlay.licenseDetail => true,
+    GalleryOverlay.licenseDetail ||
+    GalleryOverlay.annualLetter => true,
     _ => false,
   };
 }
@@ -195,6 +199,13 @@ class GalleryController extends ChangeNotifier {
   late List<GalleryRecord> footprints;
   int? annualYear;
   AnnualTripFilter? _annualFilter;
+  AnnualLetterSnapshot? annualLetterSnapshot;
+  bool annualLetterCardMode = false;
+  bool annualLetterNicknameEditing = false;
+  String annualLetterNickname = '';
+  bool? annualLetterNight;
+  int? annualLetterDraftYear;
+  final Set<int> annualLetterOpenedYears = {};
   GalleryPage page = GalleryPage.home;
   final _history = <({GalleryPage page, int detailTab})>[];
   List<GalleryRouteEntry> _routes = [];
@@ -404,6 +415,11 @@ class GalleryController extends ChangeNotifier {
     // The crop session belongs to the face overlay alone; leaving the overlay
     // by any path cancels the uncommitted edit.
     if (overlay != GalleryOverlay.face && faceCrop != null) faceCrop = null;
+    if (page != GalleryPage.annual &&
+        page != GalleryPage.annualRanks &&
+        page != GalleryPage.annualList) {
+      _clearAnnualLetterSession();
+    }
     _syncNavigation();
     super.notifyListeners();
   }
@@ -536,12 +552,60 @@ class GalleryController extends ChangeNotifier {
   void selectAnnualYear(int year) {
     if (annualYear == year) return;
     annualYear = year;
+    if (overlay == GalleryOverlay.annualLetter) overlay = null;
+    annualLetterCardMode = false;
+    annualLetterNicknameEditing = false;
     notifyListeners();
+  }
+
+  void openAnnualLetter(AnnualLetterSnapshot snapshot) {
+    annualLetterSnapshot = snapshot;
+    if (annualLetterDraftYear != snapshot.year) {
+      annualLetterDraftYear = snapshot.year;
+      annualLetterNickname = '';
+      annualLetterNight = null;
+    }
+    annualLetterCardMode = false;
+    annualLetterNicknameEditing = false;
+    annualLetterOpenedYears.add(snapshot.year);
+    showOverlay(GalleryOverlay.annualLetter);
+  }
+
+  void enterAnnualLetterCard() {
+    annualLetterCardMode = true;
+    annualLetterNicknameEditing = false;
+    notifyListeners();
+  }
+
+  void exitAnnualLetterCard() {
+    annualLetterCardMode = false;
+    annualLetterNicknameEditing = false;
+    notifyListeners();
+  }
+
+  void _clearAnnualLetterSession() {
+    annualLetterSnapshot = null;
+    annualLetterCardMode = false;
+    annualLetterNicknameEditing = false;
+    annualLetterNickname = '';
+    annualLetterNight = null;
+    annualLetterDraftYear = null;
+    annualLetterOpenedYears.clear();
+    if (overlay == GalleryOverlay.annualLetter) overlay = null;
   }
 
   void back() {
     if (overlay == GalleryOverlay.face && faceCrop?.editing == true) {
       exitFaceCrop();
+      return;
+    }
+    if (overlay == GalleryOverlay.annualLetter && annualLetterNicknameEditing) {
+      annualLetterNicknameEditing = false;
+      notifyListeners();
+      return;
+    }
+    if (overlay == GalleryOverlay.annualLetter && annualLetterCardMode) {
+      exitAnnualLetterCard();
       return;
     }
     if (overlay != null) {

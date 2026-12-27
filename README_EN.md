@@ -121,7 +121,7 @@ This license grant excludes project documentation, transit databases, logos, ava
 | <img src="assets/contributors/mitkimi.jpg" width="56" alt="mitkimi's avatar"> | [mitkimi](https://www.mitkimi.com/) | Diamond sponsor · Developer of the Macau Pass and Lingnan Tong modules |
 | <img src="assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA's avatar"> | 倒是哥哥BG7LLA | Diamond sponsor — sponsored Tencent Cloud EdgeOne (EO) |
 | <img src="assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝's avatar"> | 鳄鱼宝宝 | Community contributor · 2.0 UI design consultant |
-| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa's avatar"> | [DearVa](https://github.com/DearVa) | Full-stack developer · provided lots of help with the 2.0 UI design |
+| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa's avatar"> | [DearVa](https://github.com/DearVa) | Versatile developer · 2.0 UI design consultant |
 
 ## Credits
 

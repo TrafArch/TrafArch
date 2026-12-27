@@ -30,7 +30,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
     init {
         channel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            if (call.method !in setOf("openImport", "openJson", "saveJson")) {
+            if (call.method !in setOf("openImport", "openJson", "saveJson", "savePng")) {
                 result.notImplemented()
             } else if (disposed) {
                 result.success(null)
@@ -38,27 +38,48 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
                 result.error("DOCUMENT_IN_PROGRESS", "已有文件操作正在进行", null)
             } else {
                 try {
-                    if (call.method != "saveJson") {
-                        launch(Request(result, binary = call.method == "openImport"), null)
-                    } else {
-                        val arguments = call.arguments as? Map<*, *>
-                        val name = arguments?.get("fileName") as? String
-                            ?: throw IllegalArgumentException("缺少文件名")
-                        val content = arguments.get("content") as? String
-                            ?: throw IllegalArgumentException("缺少文件内容")
-                        ArchiveDocumentIo.validateFileName(name)
-                        launch(Request(result, ArchiveDocumentIo.encodeUtf8(content)), name)
+                    when (call.method) {
+                        "saveJson" -> {
+                            val arguments = call.arguments as? Map<*, *>
+                            val name = arguments?.get("fileName") as? String
+                                ?: throw IllegalArgumentException("缺少文件名")
+                            val content = arguments.get("content") as? String
+                                ?: throw IllegalArgumentException("缺少文件内容")
+                            ArchiveDocumentIo.validateFileName(name)
+                            launch(Request(result, ArchiveDocumentIo.encodeUtf8(content)), name)
+                        }
+                        "savePng" -> {
+                            val arguments = call.arguments as? Map<*, *>
+                            val name = arguments?.get("fileName") as? String
+                                ?: throw IllegalArgumentException("缺少文件名")
+                            val bytes = arguments.get("bytes") as? ByteArray
+                                ?: throw IllegalArgumentException("缺少图片内容")
+                            if (bytes.isEmpty() || bytes.size > ArchiveDocumentIo.MAX_BYTES) {
+                                throw ArchiveDocumentTooLarge()
+                            }
+                            ArchiveDocumentIo.validatePngFileName(name)
+                            launch(
+                                Request(result, bytes),
+                                name,
+                                mime = "image/png",
+                            )
+                        }
+                        else -> launch(Request(result, binary = call.method == "openImport"), null)
                     }
                 } catch (error: Exception) {
                     pending = null
-                    replyError(result, error, writing = call.method == "saveJson")
+                    replyError(
+                        result,
+                        error,
+                        writing = call.method == "saveJson" || call.method == "savePng",
+                    )
                 }
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun launch(request: Request, fileName: String?) {
+    private fun launch(request: Request, fileName: String?, mime: String = "application/json") {
         pending = request
         val intent = if (fileName == null) {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -70,7 +91,7 @@ internal class ArchiveDocumentHandler(private val activity: Activity, messenger:
             }
         } else {
             Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                type = "application/json"
+                type = mime
                 putExtra(Intent.EXTRA_TITLE, fileName)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }
