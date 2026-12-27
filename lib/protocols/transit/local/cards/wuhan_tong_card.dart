@@ -108,7 +108,7 @@ class WuhanTongCard {
     }
 
     final firstBulkLog = records.skip(logStart).firstOrNull?.response;
-    var singleSlotsOnly = whole == null || whole.isEmpty;
+    var singleSlotsOnly = nextRecord == 1;
     for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],

@@ -150,6 +150,36 @@ void main() {
       expect(projectArchiveRecords([history]).single['amount'], '-10.00');
     });
 
+    for (final length in [1, 22, 23, 46]) {
+      test('武汉通整包 $length 字节时按完整槽位区分逐槽回显与独立流水', () async {
+        final slots = <int>[];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500') {
+            return _ok([..._logRecord, ..._logRecord].take(length).toList());
+          }
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            slots.add(cmd[2]);
+            return _ok(_logRecord);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        final count = length == 46 ? 2 : 1;
+        expect(app.recordCount, count);
+        expect(result.readResult.trips.map((r) => r.balanceDelta), List.filled(count, -1000));
+        if (length < 23) {
+          expect(slots, [for (var i = 1; i <= 10; i++) i]);
+          expect(app.readError, contains('仅确认一笔'));
+          final raw = app.records.where((r) => r.fileSelector == 0xC4);
+          expect(raw.map((r) => r.response), List.filled(10, _logRecord));
+        } else {
+          expect(slots, [count + 1]);
+          expect(app.readError, isNull);
+        }
+      });
+    }
+
     for (final scenario in ['正常到达末尾', '中途移卡', '末槽序号不同', '整包明确返回十槽']) {
       test('武汉通相同原文有独立槽位或证据不足时保留全部流水 $scenario', () async {
         final next = List.of(_logRecord)..[1] = 2;
