@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_document_store.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 
@@ -67,6 +68,40 @@ void main() {
       await db.customSelect('SELECT * FROM archive_documents').get(),
       isEmpty,
     );
+  });
+
+  test('批次索引不完整时，改名和清除名称保留档案独有的批次、扩展和观察时间', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    await repo.saveIdentity(
+      fingerprint: 'test:old-index',
+      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+      readAt: DateTime.fromMillisecondsSinceEpoch(300),
+    );
+    final original = (await repo.exportDocuments()).single;
+    final older = original.batches.single.copyWith(
+      id: 'previous-capture',
+      payloadJson: '{"v":99,"data":"retained"}',
+      readAt: 100,
+    );
+    final complete = original.copyWith(
+      batches: [...original.batches, older],
+      batchExtensions: {
+        older.id: {'note': '保留原批次'},
+      },
+      fieldObservationTimes: {...original.fieldObservationTimes, 'future': 100},
+    );
+    // A clean canonical document can contain more than the legacy indexes.
+    await ArchiveDocumentStore(db).put(complete);
+    for (final name in ['通勤', null]) {
+      await repo.renameCard(original.card.id, name);
+      final saved = (await repo.exportDocuments()).single;
+      expect(saved.card.customName, name);
+      expect(saved.batches, complete.batches);
+      expect(saved.batchExtensions, complete.batchExtensions);
+      expect(saved.fieldObservationTimes, complete.fieldObservationTimes);
+    }
   });
 
   test(

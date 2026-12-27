@@ -427,15 +427,24 @@ class CardRepository {
     final name = customName?.trim();
 
     await db.transaction(() async {
+      // Rename the complete document. Rebuilding it from the legacy indexes
+      // can discard a capture (and its extensions) that exists only in JSON.
+      final store = ArchiveDocumentStore(db);
+      final document = await store.read(id);
+      if (document == null) throw StateError('卡片档案已不存在，无法保存名称');
+      final updated = document.card.copyWith(
+        customName: Value(name == null || name.isEmpty ? null : name),
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
       final update = db.update(db.savedCards)..where((t) => t.id.equals(id));
       final changed = await update.write(
         SavedCardsCompanion(
-          customName: Value(name == null || name.isEmpty ? null : name),
-          updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+          customName: Value(updated.customName),
+          updatedAt: Value(updated.updatedAt),
         ),
       );
       if (changed == 0) throw StateError('卡片档案已不存在，无法保存名称');
-      await ArchiveDocumentStore(db).refresh(id);
+      await store.put(document.copyWith(card: updated));
     });
   }
 
