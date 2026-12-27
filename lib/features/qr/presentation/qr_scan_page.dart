@@ -34,7 +34,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   bool _finishing = false;
   bool _stopFailed = false;
   List<int>? _pendingPayload;
-  Object? _cameraError;
+  String? _cameraError;
   Future<void> _cameraWork = Future<void>.value();
 
   @override
@@ -72,7 +72,13 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       } on Object catch (error) {
         // A lost camera may fail stop as well as start. Keep the operation queue
         // usable and provide a retry instead of leaving an unhandled Future.
-        if (mounted) setState(() => _cameraError = error);
+        if (mounted) {
+          setState(() {
+            _cameraError = _stopFailed
+                ? '相机尚未确认关闭，请重试。'
+                : _cameraFailureMessage(error);
+          });
+        }
       }
     });
   }
@@ -220,8 +226,10 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                   MobileScanner(
                     controller: _controller,
                     onDetect: _onDetect,
-                    errorBuilder: (context, error) =>
-                        _ScanErrorView(error: error, onRetry: _syncCamera),
+                    errorBuilder: (context, error) => _ScanErrorView(
+                      message: _cameraFailureMessage(error),
+                      onRetry: _syncCamera,
+                    ),
                     overlayBuilder: (context, constraints) =>
                         const _ScanOverlay(),
                   ),
@@ -229,7 +237,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                     ColoredBox(
                       color: Colors.black,
                       child: _ScanErrorView(
-                        error: error,
+                        message: error,
                         onRetry: _handled
                             ? () => _finish(_pendingPayload)
                             : _syncCamera,
@@ -287,11 +295,20 @@ class _ScanOverlay extends StatelessWidget {
   }
 }
 
+// Plugin messages can include operating system details and private paths.
+String _cameraFailureMessage(Object error) => switch (error) {
+  MobileScannerException(errorCode: MobileScannerErrorCode.permissionDenied) =>
+    '未获得相机权限，请在系统设置中允许访问相机后重试。',
+  MobileScannerException(errorCode: MobileScannerErrorCode.unsupported) =>
+    '当前设备没有可用的扫码相机。',
+  _ => '相机暂时不可用，请稍后重试。',
+};
+
 /// 相机 / 权限错误占位：提示从相册导入兜底。
 class _ScanErrorView extends StatelessWidget {
-  const _ScanErrorView({required this.error, required this.onRetry});
+  const _ScanErrorView({required this.message, required this.onRetry});
 
-  final Object error;
+  final String message;
   final VoidCallback onRetry;
 
   @override
@@ -310,15 +327,14 @@ class _ScanErrorView extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                '相机不可用：$error',
+                message,
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white70, fontSize: 12),
               ),
               const SizedBox(height: 8),
               TextButton(onPressed: onRetry, child: const Text('重试相机')),
               const Text(
-                '请检查相机权限后重试。也可用系统相机拍下二维码后，'
-                '返回扫码页点击「从相册导入」进行识别',
+                '也可返回扫码页，点击「从相册导入」选择二维码图片。',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white54, fontSize: 12),
               ),

@@ -17,6 +17,63 @@ import 'support/jt_t1179_sample.dart';
 import 'support/test_database.dart';
 
 void main() {
+  testWidgets('相机权限异常只显示授权提示，隐藏平台详情并允许重试', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera();
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await tester.pump();
+    camera.starting.completeError(
+      const MobileScannerException(
+        errorCode: MobileScannerErrorCode.permissionDenied,
+        errorDetails: MobileScannerErrorDetails(
+          message: 'Camera access denied in /data/user/0/private',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('/data/user'), findsNothing);
+    expect(find.textContaining('MobileScannerException'), findsNothing);
+    expect(find.textContaining('相机权限'), findsOneWidget);
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(camera.starts, 2);
+    expect(find.text('重试相机'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('相机暂停异常不显示原始错误，重新回到前台仍可扫码', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await tester.pumpAndSettle();
+    final stop = camera.stopping = Completer<void>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    stop.completeError(
+      PlatformException(code: 'STOP', message: 'content://private'),
+    );
+    await tester.pumpAndSettle();
+    final exposesError = find
+        .textContaining('content://private')
+        .evaluate()
+        .isNotEmpty;
+    final canRetry = find.text('重试相机').evaluate().isNotEmpty;
+    camera.stopping = null;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(exposesError, isFalse);
+    expect(canRetry, isTrue);
+    expect(camera.starts, 2);
+    expect(find.text('重试相机'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('相机初始化前禁用闪光灯，就绪后才允许操作', (t) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera();
