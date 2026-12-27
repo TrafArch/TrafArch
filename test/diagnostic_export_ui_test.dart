@@ -155,6 +155,42 @@ void main() {
   });
 
   for (final listFails in [false, true]) {
+    testWidgets('自动清理部分分段失败时管理器刷新勾选项 listFails=$listFails', (tester) async {
+      final store = _SegmentDeleteFailure(listFails);
+      final logger = AppLogger(store: store, maxSessions: 1)..enabled = true;
+      logger.startSession('older').end(DiagnosticOutcome.success);
+      await logger.flush();
+      final current = logger.startSession('current');
+      final exporter = _Exporter();
+      await _showManagerButton(tester, logger, exporter: exporter);
+      await tester.tap(find.text('打开日志'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全选记录'));
+      await tester.pumpAndSettle();
+
+      current.end(DiagnosticOutcome.success);
+      await tester.pumpAndSettle();
+      expect(store.didRemovePrefix, isTrue);
+      expect(find.textContaining('读取完成'), findsOneWidget);
+      expect(find.text('取消全选'), findsOneWidget);
+      final export = find.widgetWithText(FilledButton, '导出');
+      if (listFails) {
+        expect(tester.widget<FilledButton>(export).onPressed, isNull);
+        await tester.tap(find.text('重试读取'));
+        await tester.pumpAndSettle();
+      }
+      final remaining = utf8.encode(store.sessions['older']!).length;
+      final size = (remaining / 1024).toStringAsFixed(1);
+      expect(find.textContaining('日志未完整记录 · $size KiB'), findsOneWidget);
+      await tester.tap(export);
+      await tester.pumpAndSettle();
+      final sessions = jsonDecode(exporter.content!)['sessions'] as List;
+      expect(sessions, hasLength(2));
+      final older = sessions.singleWhere((s) => s['sessionId'] == 'older');
+      expect(older['incomplete'], isTrue);
+      expect(older['rawJsonl'], store.sessions['older']);
+    });
+
     testWidgets('同一会话清理部分分段失败后按剩余内容刷新，可重试 listFails=$listFails', (
       tester,
     ) async {
