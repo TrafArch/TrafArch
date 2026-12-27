@@ -3813,9 +3813,19 @@ void main() {
     expect(find.text('2026 年'), findsOneWidget);
     final annualTicket = find.byKey(const ValueKey('annual-ticket'));
     final annualScene = find.byKey(const ValueKey('annual-ticket-scene'));
-    for (final (mode, paper, sky) in [
-      (ThemeMode.light, const Color(0xffffffff), const Color(0xffd7e9fc)),
-      (ThemeMode.dark, const Color(0xff202b37), const Color(0xff223a56)),
+    for (final (mode, paper, artAsset, sky) in [
+      (
+        ThemeMode.light,
+        const Color(0xfff9fcff),
+        'assets/gallery/annual-ticket-day.svg',
+        const Color(0xffd7e9fc),
+      ),
+      (
+        ThemeMode.dark,
+        const Color(0xff202b37),
+        'assets/gallery/annual-ticket-night.svg',
+        const Color(0xff223a56),
+      ),
     ]) {
       controller.update(() => controller.themeMode = mode);
       await tester.pumpAndSettle();
@@ -3829,20 +3839,19 @@ void main() {
         matching: find.byType(SvgPicture),
       );
       expect(svg, findsOneWidget);
-      expect(tester.widget<SvgPicture>(svg).fit, BoxFit.fill);
+      final svgWidget = tester.widget<SvgPicture>(svg);
+      expect(svgWidget.fit, BoxFit.contain);
+      expect((svgWidget.bytesLoader as SvgAssetLoader).assetName, artAsset);
       expect(
         tester
-            .widgetList<DecoratedBox>(
+            .widgetList<ColoredBox>(
               find.descendant(
                 of: annualScene,
-                matching: find.byType(DecoratedBox),
+                matching: find.byType(ColoredBox),
               ),
             )
-            .map((box) => (box.decoration as BoxDecoration).gradient)
-            .whereType<LinearGradient>()
             .single
-            .colors
-            .first,
+            .color,
         sky,
       );
       expect(tester.takeException(), isNull);
