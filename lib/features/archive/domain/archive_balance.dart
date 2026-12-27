@@ -231,6 +231,13 @@ bool isOctopusArchiveCard(SavedCard card) {
 
 const unknownHistoricalOctopusBalance = '港币余额未读取（历史金额口径待核验）';
 
+CardSessionSnapshot? _octopusSource(
+  SavedCard card,
+  CardSessionSnapshot? latest,
+) => latest?.extensions['octopusPurse'] != null
+    ? latest
+    : retainedBalanceSnapshot(card, latest);
+
 /// Prefer the FeliCa observation from this read, including a partial read
 /// with an unknown issue type. Fall back only to the source of a retained balance.
 OctopusPurseValue? _archivedOctopusPurse(
@@ -243,9 +250,7 @@ OctopusPurseValue? _archivedOctopusPurse(
     final block = _legacyOctopusBlock(card, latest);
     if (block != null) return block;
   }
-  final snapshot = latest?.extensions['octopusPurse'] != null
-      ? latest
-      : retainedBalanceSnapshot(card, latest);
+  final snapshot = _octopusSource(card, latest);
   final entry = snapshot?.extensions['octopusPurse'];
   if (entry is! Map) {
     return standalone ? _legacyOctopusBlock(card, snapshot) : null;
@@ -257,6 +262,7 @@ OctopusPurseValue? _archivedOctopusPurse(
     return null;
   }
   if (entry['version'] == null && entry.containsKey('format')) {
+    if (hasBlankOctopusPurse(snapshot)) return null;
     final purse = _capturedOctopusRaw(entry);
     if (purse == null) return null;
     return standalone ? purse : purse.withIssueType(OctopusIssueType.sold);
@@ -270,14 +276,23 @@ OctopusPurseValue? _legacyOctopusBlock(
   SavedCard card,
   CardSessionSnapshot? snapshot,
 ) {
+  final block = _capturedOctopusBlock(snapshot);
+  if (block == null ||
+      card.cardFingerprint.toUpperCase() != 'FELICA:OCTOPUS:IDM:${block.idm}' ||
+      OctopusBalanceReader.isBlankBalanceBlock(block.bytes)) {
+    return null;
+  }
+  return OctopusBalanceReader.decodeBalanceBlock(block.bytes);
+}
+
+({String idm, List<int> bytes})? _capturedOctopusBlock(
+  CardSessionSnapshot? snapshot,
+) {
   final systems = snapshot?.extensions['felicaSystems'];
   final system = systems is Map ? systems['8008'] : null;
   if (system is! Map || system['idm'] is! String) return null;
   final idm = (system['idm'] as String).replaceAll(' ', '').toUpperCase();
-  if (!OctopusBalanceReader.isValidIdm(idm) ||
-      card.cardFingerprint.toUpperCase() != 'FELICA:OCTOPUS:IDM:$idm') {
-    return null;
-  }
+  if (!OctopusBalanceReader.isValidIdm(idm)) return null;
   final blocks = system['rawBlocks'];
   if (blocks is! List) return null;
   final block = blocks
@@ -290,9 +305,21 @@ OctopusPurseValue? _legacyOctopusBlock(
       !bytes.every((b) => b is int && b >= 0 && b <= 255)) {
     return null;
   }
-  final data = bytes.cast<int>();
-  if (OctopusBalanceReader.isBlankBalanceBlock(data)) return null;
-  return OctopusBalanceReader.decodeBalanceBlock(data);
+  return (idm: idm, bytes: bytes.cast<int>());
+}
+
+/// Older captures normalized an all-00 or all-FF block as an amount. Only
+/// reject it when the full block from this purse confirms the fill pattern.
+bool hasBlankOctopusPurse(CardSessionSnapshot? snapshot) {
+  final entry = snapshot?.extensions['octopusPurse'];
+  if (entry is! Map) return false;
+  final raw = entry['raw'];
+  if (raw is! int || (raw != 0 && raw != 0xFFFFFFFF)) return false;
+  final block = _capturedOctopusBlock(snapshot);
+  return block != null &&
+      block.idm == entry['idm'] &&
+      block.bytes.first == (raw & 0xFF) &&
+      OctopusBalanceReader.isBlankBalanceBlock(block.bytes);
 }
 
 OctopusPurseValue? _capturedOctopusRaw(Map entry) {
@@ -313,7 +340,7 @@ OctopusPurseValue? capturedOctopusPurse(CardSessionSnapshot? snapshot) {
   final entry = snapshot?.extensions['octopusPurse'];
   if (entry is! Map || entry['version'] != 2) return null;
   final purse = _capturedOctopusRaw(entry);
-  if (purse == null) return null;
+  if (purse == null || hasBlankOctopusPurse(snapshot)) return null;
   final type = OctopusIssueType.values
       .where((type) => type.name == entry['issueType'])
       .singleOrNull;
@@ -335,7 +362,13 @@ String? archivedOctopusNetBalanceText(
   CardSessionSnapshot? latest,
 ) {
   final purse = _archivedOctopusPurse(card, latest);
-  if (purse == null) return null;
+  if (purse == null) {
+    if ((card.cardType == CardTypes.octopus || isOctopusArchiveCard(card)) &&
+        hasBlankOctopusPurse(_octopusSource(card, latest))) {
+      return '港币余额未读取';
+    }
+    return null;
+  }
   final net = purse.balanceMinor;
   return net == null
       ? '港币净余额未知（额度未确认）'

@@ -9468,6 +9468,89 @@ void main() {
   );
 
   group('settings toggles after a completed read', () {
+    for (final fill in [0, 0xFF]) {
+      testWidgets('八达通旧现场和卡包不把整块 $fill 填充的历史读数当成港币余额', (tester) async {
+        final app = await recoverWallet(
+          tester,
+          _Reader(_CardKind.octopus),
+          '50.00',
+        );
+        final capture = app.recoveredCapture!;
+        final pending = capture.pending!;
+        final raw = fill == 0 ? 0 : 0xFFFFFFFF;
+        final amount = raw * 10 - 3500;
+        final old = jsonDecode(capture.snapshotJson!) as Map<String, dynamic>;
+        // Earlier readers recorded both the complete 0117 block and a
+        // normalized amount, even if all sixteen bytes were padding.
+        old['octopusPurse']['raw'] = raw;
+        old['octopusPurse']['amountMinor'] = amount;
+        final system = old['felicaSystems']['8008'];
+        final block = (system['rawBlocks'] as List).single;
+        expect(block['label'], '0117 / 0');
+        block['bytes'] = List.filled(16, fill);
+        final json = jsonEncode(old);
+        final legacyText = 'HK\$${(amount / 100).toStringAsFixed(2)}';
+        app.recoveredCapture = RecoveryCapture(
+          readAt: capture.readAt,
+          frames: capture.frames,
+          summary: {
+            ...capture.summary,
+            'balanceText': legacyText,
+            'octopusInclusiveBalanceMinor': raw * 10,
+          },
+          snapshotJson: json,
+        );
+        final controller = _liveAdapter(tester).controller;
+        for (final include in [true, false]) {
+          await app.setIncludeOctopusOverdraft(include);
+          await _settleIo(tester);
+          expect(controller.balanceFor(controller.current), '港币余额未读取');
+        }
+        await _navigate(tester, 'expert');
+        await tester.tap(find.text('交通数据解析'));
+        await tester.pumpAndSettle();
+        expect(find.text('港币余额未读取'), findsWidgets);
+        expect(find.text(legacyText), findsNothing);
+        final repo = app.cardRepository;
+        await tester.runAsync(
+          () => repo.saveIdentity(
+            fingerprint: pending.fingerprint,
+            identity: pending.identity,
+            currencyCode: 'HKD',
+            balanceFen: amount,
+            sessionDataJson: json,
+            readAt: capture.readAt,
+          ),
+        );
+        final card = (await tester.runAsync(repo.getAllCards))!.single;
+        expect(card.balanceFen, amount);
+        expect(card.balanceText, '港币余额未读取');
+        final preview = await tester.runAsync(
+          () => repo.walletPreview(card.id),
+        );
+        expect(preview!.card.balanceText, '港币余额未读取');
+        final history = await tester.runAsync(
+          () => ArchiveHistory(repo).load(card.id),
+        );
+        expect(history!.balanceText, '港币余额未读取');
+        await _unmount(tester);
+        final cold = await _showGallery(
+          tester,
+          _CardKind.tu,
+          database: repo.db,
+        );
+        await _navigate(tester, 'cards');
+        await _settleIo(tester);
+        expect(find.text('港币余额未读取'), findsWidgets);
+        await cold.app.setIncludeOctopusOverdraft(true);
+        await _settleIo(tester);
+        expect(find.text('港币余额未读取'), findsWidgets);
+        expect(find.byKey(ValueKey('wallet-number-${card.id}')), findsNothing);
+        expect((await tester.runAsync(repo.getAllCards))!.single, card);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('八达通全国版重启恢复后保留同次港币余额与人民币 TU 侧金额', (tester) async {
       final app = await recoverWallet(
         tester,

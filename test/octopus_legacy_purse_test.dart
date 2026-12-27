@@ -45,6 +45,28 @@ void main() {
       archivedOctopusInclusiveBalanceMinor(card, captured('0101010203040599')),
       isNull,
     );
+    CardSessionSnapshot normalized(CardSessionSnapshot evidence) =>
+        CardSessionSnapshot(
+          extensions: {
+            ...evidence.extensions,
+            'octopusPurse': {
+              'version': 2,
+              'idm': idm,
+              'raw': 0,
+              'issueType': 'sold',
+              'amountMinor': -3500,
+              'reserveMinor': 3500,
+            },
+          },
+        );
+    expect(capturedOctopusPurse(normalized(captured(idm, fill: 0))), isNull);
+    for (final evidence in [
+      const CardSessionSnapshot(),
+      captured(idm, fill: 0xFF),
+      captured('0101010203040599', fill: 0),
+    ]) {
+      expect(capturedOctopusPurse(normalized(evidence))?.raw, 0);
+    }
   });
   // Old captures interpreted the same raw 350 using the printed number length.
   // The archive must keep the bytes and never reuse that choice as a card type.

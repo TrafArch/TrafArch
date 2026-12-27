@@ -879,6 +879,17 @@ class CardRepository {
              json_object('format', j -> '$.octopusPurse.format',
                          'idm', j -> '$.octopusPurse.idm',
                          'raw', j -> '$.octopusPurse.raw') END,
+          'felicaSystems', CASE WHEN json_extract(j, '$.octopusPurse.raw') IN (0, 4294967295)
+              AND json_type(j, '$.felicaSystems."8008".rawBlocks')='array' THEN
+            json_object('8008', json_object(
+              'idm', j -> '$.felicaSystems."8008".idm',
+              'rawBlocks', json((SELECT CASE WHEN count(*)=1 THEN json_array(json_object(
+                'label', '0117 / 0', 'bytes', CASE WHEN json_array_length(b.value, '$.bytes')=16
+                  THEN b.value -> '$.bytes' END)) ELSE '[]' END
+                FROM json_each(j, '$.felicaSystems."8008".rawBlocks') b
+                WHERE b.type='object' AND json_extract(b.value, '$.label')='0117 / 0'
+                  AND json_extract(b.value, '$.error') IS NULL))
+            )) END,
           'recordProvenance', CASE
             WHEN json_type(j, '$.recordProvenance.rawApplicationSerial') IS NOT NULL
               THEN json_object('rawApplicationSerial', j -> '$.recordProvenance.rawApplicationSerial')

@@ -1423,9 +1423,9 @@ class _GalleryLiveRead extends ChangeNotifier
         capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
     final countWallet = recoveredCountWallet;
     final capturedBalance = tuReaderText(summary['balanceText']);
-    final purse = capturedOctopusPurse(
-      capturedHistory?.latestCapture?.snapshot,
-    );
+    final snapshot = capturedHistory?.latestCapture?.snapshot;
+    final purse = capturedOctopusPurse(snapshot);
+    final blankPurse = purse == null && hasBlankOctopusPurse(snapshot);
     final hkdText =
         capturedBalance?.startsWith(r'HK$') == true ||
         capturedBalance?.startsWith('港币') == true;
@@ -1433,6 +1433,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // Keep the card face bound to the Octopus HKD amount or its read status.
     final octopusBalance =
         purse != null ||
+        blankPurse ||
         summary['octopusInclusiveBalanceMinor'] is int ||
         capture.pending?.identity.cardType == CardTypes.octopusTunion ||
         capture.pending?.identity.cardType == CardTypes.octopus ||
@@ -1454,10 +1455,10 @@ class _GalleryLiveRead extends ChangeNotifier
         ? switch (purse?.balanceMinor) {
             final minor? => GalleryCurrency.hkd.format(minor),
             null when purse != null => '港币净余额未知（卡类未确认）',
+            null when blankPurse => '港币余额未读取',
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
-    final snapshot = capturedHistory?.latestCapture?.snapshot;
     final context = snapshot?.context;
     final sourceId = snapshot?.extensions['captureAttemptId'];
     final item = capture.pending;
@@ -1579,7 +1580,7 @@ class _GalleryLiveRead extends ChangeNotifier
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
           switch (summary['octopusInclusiveBalanceMinor']) {
-            final int minor => minor,
+            final int minor when !blankPurse => minor,
             _ => null,
           },
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
