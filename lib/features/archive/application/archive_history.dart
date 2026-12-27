@@ -691,9 +691,10 @@ class ArchiveHistory {
             fields['fileSelector'] == 0xC4;
         final beijingLog =
             fields['profile'] == 'beijing' && fields['fileSelector'] == 0xC4;
-        final rotates = lingnanLog || shenzhenLog || suzhouLog || beijingLog;
+        final rotates =
+            lingnanLog || shenzhenLog || suzhouLog || beijingLog || wuhanLog;
         final hasFullLog =
-            (tft || wuhanLog || rotates) &&
+            (tft || rotates) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
@@ -721,11 +722,14 @@ class ArchiveHistory {
             if (suzhouLog) ...[
               fields['profile'],
               directory,
-            ] else if (beijingLog)
+            ] else if (wuhanLog)
+              'wuhan'
+            else if (beijingLog)
               'beijing'
             else
               lingnanLog ? 'lingnan' : 'shenzhen',
-            walletNumber,
+            // The primary WHCTC section has no separate wallet number.
+            if (!wuhanLog) walletNumber,
             raw,
           ]);
           final slots = rotatingSlots.putIfAbsent(identity, () => {});
@@ -734,9 +738,6 @@ class ArchiveHistory {
             () => slots.length,
           );
           key = '$identity:$occurrence';
-        } else if (wuhanLog && hasFullLog) {
-          // A card's WHCTC log rotates slots; the full body includes its sequence.
-          key = jsonEncode(['wuhan', raw]);
         } else if (tft &&
             walletNumber is String &&
             walletNumber.isNotEmpty &&

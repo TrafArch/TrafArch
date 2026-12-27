@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
@@ -8,6 +9,7 @@ import 'package:transit_card_analyzer/features/scan/application/parser_diagnosti
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -84,52 +86,69 @@ void main() {
       expect(rows.single.containsKey('balanceAfter'), isFalse);
     });
 
-    test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
-      final db = testDatabase();
-      addTearDown(db.close);
-      final repository = CardRepository(db);
-      final controller = ArchiveController(
-        repository,
-        const MethodChannelLogExporter(),
-        (_) {},
+    for (final repeated in [false, true]) {
+      test(
+        repeated ? '武汉通同批不同槽的相同原文分别计入，重读换槽只新增一笔' : '新交易将旧流水推到下一槽时档案只保留两笔',
+        () async {
+          final db = testDatabase();
+          final repository = CardRepository(db);
+          final controller = ArchiveController(
+            repository,
+            const MethodChannelLogExporter(),
+            (_) {},
+          );
+          addTearDown(controller.dispose);
+          final next = List.of(_logRecord)..[1] = 2;
+          final old = [_logRecord, if (repeated) _logRecord];
+          for (final (day, records) in [
+            (1, old),
+            (2, [next, ...old]),
+            if (repeated) (3, [next, _logRecord]),
+          ]) {
+            final link = _CardLink(
+              (cmd) => _hex(cmd) == '00B201C500'
+                  ? _ok(records.expand((r) => r).toList())
+                  : _whctcResponse(cmd),
+            );
+            final result = (await LocalCardReader(link.call).read())!;
+            expect(result.readResult.trips, hasLength(records.length));
+            final view = ScanPresentation(
+              TransitReadOutcome(
+                result.parsedCard,
+                applications: result.applications,
+              ),
+              KnowledgeBase.empty(),
+            );
+            controller.stage(
+              view,
+              'wuhan-$day',
+              DateTime.utc(2026, 11, day),
+              const [],
+            );
+            expect(
+              await controller.accept(controller.pending!.pendingSaveId),
+              isTrue,
+            );
+            final card = (await repository.getAllCards()).single;
+            final history = await ArchiveHistory(repository).load(card.id);
+            final expected = [...old, if (day > 1) next];
+            expect(history.batches, hasLength(day));
+            expect(
+              history.localCardRecords.map((r) => r.fields['rawBody']),
+              unorderedEquals(expected),
+            );
+            expect(
+              projectGalleryArchiveSpending(history).total,
+              1000 * expected.length,
+            );
+            expect(
+              projectArchiveRecords([history]).map((r) => r['amount']),
+              List.filled(expected.length, '-10.00'),
+            );
+          }
+        },
       );
-      addTearDown(controller.dispose);
-      final next = List.of(_logRecord)..[1] = 2;
-      for (final (day, records) in [
-        (1, [_logRecord]),
-        (2, [next, _logRecord]),
-      ]) {
-        final link = _CardLink(
-          (cmd) => _hex(cmd) == '00B201C500'
-              ? _ok(records.expand((r) => r).toList())
-              : _whctcResponse(cmd),
-        );
-        final result = (await LocalCardReader(link.call).read())!;
-        final view = ScanPresentation(
-          TransitReadOutcome(
-            result.parsedCard,
-            applications: result.applications,
-          ),
-          KnowledgeBase.empty(),
-        );
-        controller.stage(
-          view,
-          'wuhan-$day',
-          DateTime.utc(2026, 11, day),
-          const [],
-        );
-        expect(
-          await controller.accept(controller.pending!.pendingSaveId),
-          isTrue,
-        );
-      }
-      final card = (await repository.getAllCards()).single;
-      final history = await ArchiveHistory(repository).load(card.id);
-      expect(
-        history.localCardRecords.map((r) => r.fields['rawBody']),
-        unorderedEquals([_logRecord, next]),
-      );
-    });
+    }
 
     test('AP1.WHCTC 确认后读取卡号 / 有效期 / 余额 / SFI 24 流水', () async {
       final link = _CardLink(_whctcResponse);
