@@ -979,11 +979,11 @@ bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
 // DateTime.tryParse accepts overflow in every component, including offsets.
 final _fieldIso = RegExp(
   r'^(\d{4})-?(\d\d)-?(\d\d)'
-  r'(?:[ T]([01]\d|2[0-3])(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
-  r'(?: ?([zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
+  r'(?:[ T]([01]\d|2[0-3])(?::?([0-5]\d)(?::?([0-5]\d(?:[.,]\d+)?))?)?'
+  r'(?: ?(?<zone>[zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
 );
 
-final _fieldDayPrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)');
+final _fieldDayPrefix = RegExp(r'^(\d{4})(-?)(\d\d)\2(\d\d)(?:[ T]|$)');
 final _clockWithoutDay = RegExp(
   r'^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?$',
 );
@@ -991,9 +991,16 @@ final _clockWithoutDay = RegExp(
 /// Keep the printed civil day when only the clock or offset is malformed.
 /// The ledger and spending projection validate the day before using it.
 String? archiveFieldDisplayTime(String text) {
-  final day = _fieldDayPrefix.firstMatch(text)?[1];
-  if (day == null) return _clockWithoutDay.hasMatch(text) ? text : null;
-  return _fieldIso.hasMatch(text) ? text : day;
+  final date = _fieldDayPrefix.firstMatch(text);
+  if (date == null) return _clockWithoutDay.hasMatch(text) ? text : null;
+  final day = '${date[1]}-${date[3]}-${date[4]}';
+  final clock = _fieldIso.firstMatch(text);
+  // Normalize only the presentation. An hour without minutes (e.g. 09+08:00)
+  // cannot supply an HH:mm clock from its zone suffix.
+  if (clock == null || clock[5] == null) return day;
+  final seconds = clock[6] == null ? '' : ':${clock[6]}';
+  final zone = clock.namedGroup('zone') ?? '';
+  return '${day}T${clock[4]}:${clock[5]}$seconds$zone';
 }
 
 ({DateTime time, bool zoned})? _fareClock(Object? text) {
@@ -1007,7 +1014,7 @@ String? archiveFieldDisplayTime(String text) {
   if (match[4] == null) return (time: date, zoned: false);
   // Compare wall clocks on a neutral timeline, even in the import device's
   // daylight-saving gap. Never compare one to an absolute instant.
-  final zoned = match[5] != null;
+  final zoned = match.namedGroup('zone') != null;
   final time = DateTime.tryParse(zoned ? text : '${text}Z');
   return time == null ? null : (time: time, zoned: zoned);
 }
