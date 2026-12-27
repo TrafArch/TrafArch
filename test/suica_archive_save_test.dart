@@ -208,6 +208,38 @@ void main() {
     }
   });
 
+  test('部分读取已复用旧批次时，晚到余额只更新摘要，不增加一次虚假读取', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    Future<void> save(int ms, int? balance) async {
+      await _complete(
+        app,
+        _read(balance: balance),
+        'capture-$ms',
+        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      );
+      expect(await app.acceptPendingSave('capture-$ms'), isTrue);
+    }
+
+    await save(100, 900);
+    await save(200, null);
+    await save(300, null);
+    final original = (await repo.exportDocuments()).single;
+    expect(original.batches.map((b) => b.readAt), [200, 100]);
+    await save(250, 900);
+    final history = await ArchiveHistory(repo).load(original.card.id);
+    expect(history.card!.lastReadAt, 300);
+    expect(history.balanceSource!.observedAt, 250);
+    expect(history.balanceText, 'JP￥900');
+    expect(history.batches.map((b) => b.readAt), [200, 100]);
+    await save(400, 850);
+    final updated = (await repo.exportDocuments()).single;
+    expect(updated.batches.map((b) => b.readAt), [400, 200, 100]);
+    expect(updated.batches[1], original.batches.first);
+    expect(updated.card.balanceText, 'JP￥850');
+  });
+
   for (final partial in [false, true]) {
     test('同一备份重读后双向合并保留整日元，重读后再部分读取=$partial', () async {
       final a = _app(testDatabase());

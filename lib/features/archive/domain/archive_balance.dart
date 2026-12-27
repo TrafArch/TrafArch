@@ -106,7 +106,9 @@ bool isDerivedBalanceSummary(SavedCard card, List<CardReadBatch> batches) {
   }
   return batches.any(
     (b) =>
-        b.readAt == at &&
+        // A partial reread reuses its batch's first timestamp. Its attempt
+        // and every field other than the source link must still match.
+        b.readAt <= at &&
         b.payloadJson != raw &&
         withRetainedBalanceSource(b.payloadJson, source) == raw,
   );
