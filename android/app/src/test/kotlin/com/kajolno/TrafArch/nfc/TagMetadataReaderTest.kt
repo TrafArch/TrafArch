@@ -54,4 +54,20 @@ class TagMetadataReaderTest {
         assertSame(failure, thrown)
         assertEquals(listOf("connect"), technology.events)
     }
+
+    @Test fun felicaSendsOnceAfterTheSessionCheckAndPreservesTheTransportFailure() {
+        val technology = Technology { true }
+        technology.connect()
+        val failure = IOException("synthetic exchange failure")
+        val frame = byteArrayOf(2, 1)
+        val bridge = FelicaNfcBridge(technology) {
+            technology.events.add("exchange")
+            assertSame(frame, it)
+            throw failure
+        }
+        assertEquals(true, bridge.isConnected)
+        val thrown = assertThrows(IOException::class.java) { bridge.transceive(frame) }
+        assertSame(failure, thrown)
+        assertEquals(listOf("connect", "check", "exchange"), technology.events)
+    }
 }

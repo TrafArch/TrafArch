@@ -82,6 +82,7 @@ void main() {
       expect(radio.activeId, isNull);
       expect(radio.fCommands, [0]);
       expect(app.hasCompletedRead, isFalse);
+      expect(app.scan.lostBeforeFirstResponse, isTrue);
       expect(app.pendingCardSave, isNull);
       expect(app.scan.error, contains('TRANSCEIVE_FAILED'));
       final frame = app.scan.frames.single;
@@ -109,6 +110,7 @@ void main() {
     expect(app.parsedCard?.info.balanceFen, 4205);
     expect(app.currentOctopusResult, isNull);
     expect(app.scan.frames[2].errorCode, 'TRANSCEIVE_FAILED');
+    expect(app.scan.lostBeforeFirstResponse, isFalse);
     expect(app.scan.frames[2].response, isNull);
     expect(app.scan.frames[3].transport, 'iso-dep');
   });

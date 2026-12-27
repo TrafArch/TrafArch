@@ -138,6 +138,11 @@ directions of a companion probe and the starting-radio UID recheck set
 filtering and the NFC-F presence-check delay are independent of this flag.
 The standalone NFC-F reader keeps its normal initial feedback.
 
+On each exchange the worker checks the captured connection once. A disconnected
+NFC-F handle returns `FELICA_NOT_CONNECTED`. If the link drops during the
+exchange, the bridge propagates the transport's original exception, including
+`TagLostException`, without a second presence check.
+
 After claiming a tag, the controller first queues connection work on the NFC
 worker. A slow reader-mode update cannot hold up submission of that work.
 In the same main-loop callback an audible reader then updates only
