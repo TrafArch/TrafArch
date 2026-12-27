@@ -33,6 +33,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   int? _startedRequest;
   bool _finishing = false;
   bool _stopFailed = false;
+  bool _frameFailed = false;
   List<int>? _pendingPayload;
   String? _cameraError;
   Future<void> _cameraWork = Future<void>.value();
@@ -56,6 +57,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     // Invalidate old frames synchronously. Keep a queued stop even if the
     // window regains focus before the next microtask runs.
     final request = ++_cameraRequest;
+    if (_frameFailed) setState(() => _frameFailed = false);
     final start = _cameraWanted;
     _cameraWork = _cameraWork.then((_) async {
       if (!mounted || _handled) return;
@@ -140,15 +142,22 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     }
   }
 
+  // Native detections and failures can both arrive after losing focus.
+  bool get _acceptingFrames =>
+      mounted &&
+      !_handled &&
+      _cameraWanted &&
+      _startedRequest == _cameraRequest;
+
+  void _onDetectError(Object error, StackTrace stackTrace) {
+    // A decoder error affects one frame. Keep the preview running and do
+    // not repeat the same warning or publish the native exception details.
+    if (!_acceptingFrames || _frameFailed) return;
+    setState(() => _frameFailed = true);
+  }
+
   void _onDetect(BarcodeCapture capture) {
-    // A frame queued before the lifecycle change can arrive while the native
-    // camera is stopping. It must not dismiss the page or replace the last QR.
-    if (!mounted ||
-        _handled ||
-        !_cameraWanted ||
-        _startedRequest != _cameraRequest) {
-      return;
-    }
+    if (!_acceptingFrames) return;
     final payload = qrPayloadOfBarcodes(capture.barcodes);
     if (payload != null && payload.isNotEmpty) {
       widget.onDetected?.call();
@@ -226,12 +235,37 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                   MobileScanner(
                     controller: _controller,
                     onDetect: _onDetect,
+                    onDetectError: _onDetectError,
                     errorBuilder: (context, error) => _ScanErrorView(
                       message: _cameraFailureMessage(error),
                       onRetry: _syncCamera,
                     ),
-                    overlayBuilder: (context, constraints) =>
+                    overlayBuilder: (context, constraints) => Stack(
+                      fit: StackFit.expand,
+                      children: [
                         const _ScanOverlay(),
+                        if (!_handled)
+                          Positioned(
+                            left: 24,
+                            right: 24,
+                            bottom: 48,
+                            child: Semantics(
+                              liveRegion: _frameFailed,
+                              child: Text(
+                                _frameFailed
+                                    ? '画面识别失败，请继续对准二维码，或返回后从相册导入。'
+                                    : '将乘车码二维码对准取景框',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  backgroundColor: Colors.black54,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                   if (_cameraError case final error?)
                     ColoredBox(
@@ -249,16 +283,6 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                         semanticsLabel: '正在关闭相机',
                       ),
                     ),
-                  const Positioned(
-                    left: 24,
-                    right: 24,
-                    bottom: 48,
-                    child: Text(
-                      '将乘车码二维码对准取景框',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
                 ],
               ),
             ),

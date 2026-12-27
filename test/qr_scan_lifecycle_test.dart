@@ -172,6 +172,40 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('相机画面识别异常时提示相册导入，后续正常帧仍可识别', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final frames = StreamController<BarcodeCapture?>.broadcast();
+    addTearDown(frames.close);
+    final camera = _Camera()
+      ..starting.complete(_Camera.attributes)
+      ..barcodesStream = frames.stream;
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final result = navigator.push<List<int>>(
+      MaterialPageRoute(builder: (_) => const QrScanPage()),
+    );
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      frames.addError(const MobileScannerBarcodeException('content://private'));
+    }
+    await tester.pumpAndSettle();
+    expect(find.textContaining('从相册导入'), findsOneWidget);
+    expect(find.textContaining('content://private'), findsNothing);
+    expect(find.byType(QrScanPage), findsOneWidget);
+    expect(camera.stops, 0);
+    final bytes = sampleQr();
+    frames.add(
+      BarcodeCapture(
+        barcodes: [Barcode(rawValue: String.fromCharCodes(bytes))],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(await result, bytes);
+    expect(camera.stops, 1);
+  });
+
   testWidgets('扫码失去焦点后忽略迟到的识别结果，恢复后可读取新码', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final camera = _Camera()..starting.complete(_Camera.attributes);
@@ -191,7 +225,14 @@ void main() {
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     detect('late');
+    tester
+        .widget<MobileScanner>(find.byType(MobileScanner))
+        .onDetectError(
+          const MobileScannerBarcodeException('late'),
+          StackTrace.current,
+        );
     await tester.pumpAndSettle();
+    expect(find.textContaining('从相册导入'), findsNothing);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.byType(QrScanPage), findsOneWidget);
@@ -465,7 +506,7 @@ class _Camera extends MobileScannerPlatform {
     size: Size(640, 480),
   );
   @override
-  Stream<BarcodeCapture?> get barcodesStream => const Stream.empty();
+  Stream<BarcodeCapture?> barcodesStream = const Stream.empty();
   @override
   Stream<TorchState> get torchStateStream => const Stream.empty();
   @override
