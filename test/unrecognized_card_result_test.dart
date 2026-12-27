@@ -28,6 +28,47 @@ void main() {
     expect(transitDisplayName(parserId: null), _unknownLabel);
   });
 
+  for (final (stage, code) in [
+    ('ISO-DEP', 'TAG_NOT_CONNECTED'),
+    ('NFC-F connect', 'FELICA_NOT_CONNECTED'),
+  ]) {
+    test('$stage 已发现标签但连接异常时保留标签并提示重试', () async {
+      final channel = _UnknownChannel(
+        isoDepConnected: false,
+        issue: NfcMetadataIssue(stage: stage, exception: 'java.io.IOException'),
+      );
+      final app = _createApp(channel);
+      await app.init();
+      await app.scanOnceForGallery();
+      expect(app.hasCompletedRead, isFalse);
+      expect(app.error, contains(code));
+      expect(app.lastResult?.metadataIssues.single, same(channel.issue));
+      expect(channel.commands, isEmpty);
+      expect(channel.stops, 1);
+      expect(app.pendingCardSave, isNull);
+    });
+  }
+
+  for (final connected in [true, false]) {
+    test('可选元数据异常不覆盖实际识别结果 connected=$connected', () async {
+      final channel = _UnknownChannel(
+        isoDepConnected: connected,
+        issue: NfcMetadataIssue(
+          stage: connected ? 'ISO-DEP' : 'read MIFARE manufacturer block',
+          exception: 'java.io.IOException',
+        ),
+      );
+      final app = _createApp(channel);
+      await app.init();
+      await app.scanOnceForGallery();
+      expect(app.hasCompletedRead, isTrue);
+      expect(app.error, isNull);
+      expect(app.scan.outcome, isA<UnsupportedReadOutcome>());
+      expect(channel.commands.isNotEmpty, connected);
+      expect(channel.stops, 1);
+    });
+  }
+
   for (final scenario in ['metadata', 'unsupported', 'transit-io']) {
     test('$scenario does not publish or save a parsed card', () async {
       final channel = _UnknownChannel(
@@ -115,11 +156,14 @@ List<int> _hexBytes(String hex) => [
 class _UnknownChannel implements NfcChannel {
   _UnknownChannel({
     this.isoDepConnected = true,
+    this.issue,
     this.failOnExchange = false,
     this.selectResponse,
   });
 
   final bool isoDepConnected;
+  final NfcMetadataIssue? issue;
+  int stops = 0;
   final bool failOnExchange;
   final List<int>? Function(String? name)? selectResponse;
   final List<List<int>> commands = [];
@@ -128,7 +172,8 @@ class _UnknownChannel implements NfcChannel {
   Future<NfcScanResult?> scanOnce() async => NfcScanResult(
     isoDepConnected: isoDepConnected,
     uid: '00112233',
-    technologies: const ['IsoDep'],
+    technologies: [issue?.stage == 'NFC-F connect' ? 'NfcF' : 'IsoDep'],
+    metadataIssues: [?issue],
     timestamp: DateTime.utc(2026, 11, 10),
   );
 
@@ -140,5 +185,7 @@ class _UnknownChannel implements NfcChannel {
   }
 
   @override
-  Future<void> stopScan() async {}
+  Future<void> stopScan() async {
+    stops++;
+  }
 }

@@ -1,4 +1,5 @@
 import '../../../platform/nfc/nfc_models.dart';
+import '../../../platform/nfc/transport_failure_mapper.dart';
 import '../../../protocols/felica/felica.dart';
 import '../../../protocols/octopus/octopus_balance.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
@@ -20,6 +21,8 @@ class CardReadCoordinator {
     required void Function(int) onProgress,
     Future<NfcScanResult?> Function(NfcProbeRadio)? selectRadio,
   }) async {
+    if (mapNfcConnectionFailure(tag) case final failure?) throw failure;
+
     Future<FelicaScanResult> readF(
       NfcScanResult active, {
       bool companion = false,

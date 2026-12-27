@@ -325,6 +325,12 @@ is **not** the full ATS. Existing uppercase spaced-hex encoding and card descrip
 are retained. Full reader mode prefers ISO-DEP and falls back to NFC-F. NFC-F-only discovery explicitly selects NFC-F. Timeouts remain ISO-DEP 5000 ms and NFC-F 3000 ms. The existing best-effort
 MIFARE block-0 read is preserved; no authentication or new card capability is added.
 
+If neither interface connected and Android reported an `ISO-DEP` or
+`NFC-F connect` issue, the application probes report a connection failure
+and retain the discovered tag for diagnostics. A connected fallback interface
+remains usable. Optional metadata errors alone do not turn an unsupported
+card into a failed read.
+
 ISO-DEP historical bytes and the higher-layer response are captured from Android's
 discovery metadata before `connect()`. A later connection or APDU failure therefore
 does not erase the activation evidence already supplied with the successful scan.
