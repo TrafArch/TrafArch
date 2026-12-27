@@ -7,6 +7,7 @@ class _GalleryAnchorRegistry extends ChangeNotifier {
   final Map<String, BuildContext> _contexts = {};
   final Map<String, Rect?> _measured = {};
   final tripSources = <String, _GalleryTripSourceState>{};
+  final tripFlights = <String, _GalleryTripSurfaceState>{};
   bool _scheduled = false;
   bool _disposed = false;
   String? _activeId;
@@ -69,6 +70,7 @@ class _GalleryAnchorRegistry extends ChangeNotifier {
     _contexts.clear();
     _measured.clear();
     tripSources.clear();
+    tripFlights.clear();
     super.dispose();
   }
 }

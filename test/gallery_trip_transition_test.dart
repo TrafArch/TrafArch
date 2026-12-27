@@ -215,6 +215,47 @@ void main() {
     });
   }
 
+  testWidgets('缩窗回收原票据再放大重建，详情收起前仍只显示一张票据', (tester) async {
+    const tall = Size(412, 1500);
+    final first = controller.trips.first;
+    controller.trips = [
+      for (var i = 0; i < 10; i++) {...first, 'exitStation': '终点$i'},
+    ];
+    await pumpTrips(tester, size: tall);
+    await tester.tap(find.text('终点6'));
+    await tester.pumpAndSettle();
+    final id = controller.navigationStack.last.anchorId;
+    final source = find.byKey(ValueKey('trip-source-$id'));
+    final original = tester.element(source);
+    tester.view.physicalSize = const Size(412, 440);
+    await tester.pumpAndSettle();
+    expect(source, findsNothing);
+    // The drawer takes over while the list no longer has this row.
+    tester.view.physicalSize = const Size(1200, 500);
+    await tester.pumpAndSettle();
+    expect(source, findsNothing);
+    tester.view.physicalSize = const Size(1200, 1500);
+    await tester.pumpAndSettle();
+    expect(tester.element(source), isNot(same(original)));
+    double opacity() => tester
+        .widget<Opacity>(
+          find.descendant(of: source, matching: find.byType(Opacity)).first,
+        )
+        .opacity;
+    expect(opacity(), 0);
+    await tester.tap(
+      find.descendant(of: surface, matching: find.byTooltip('关闭')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 190));
+    expect(find.byKey(const ValueKey('trip-flight-ticket')), findsOneWidget);
+    expect(opacity(), 0);
+    await tester.pumpAndSettle();
+    expect(opacity(), 1);
+    expect(source.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('wide drawer uses the same measured container flight', (
     tester,
   ) async {
