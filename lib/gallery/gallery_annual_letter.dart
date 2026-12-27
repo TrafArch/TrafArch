@@ -1,10 +1,48 @@
 part of 'gallery_app.dart';
 
-const _letterPaper = Color(0xFFF8F4EA);
-const _letterInk = Color(0xFF3B3832);
-const _letterMuted = Color(0xFF6F685C);
-const _letterSeal = Color(0xFFC44E4D);
 const _letterScrim = Color(0x47253E49);
+const _letterScrimDark = Color(0x99000000);
+const _letterLineHeight = 31.0;
+
+class _LetterPalette {
+  const _LetterPalette({
+    required this.paper,
+    required this.ink,
+    required this.muted,
+    required this.title,
+    required this.seal,
+    required this.rule,
+    required this.handle,
+    required this.signature,
+  });
+
+  factory _LetterPalette.of(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? dark : light;
+
+  static const light = _LetterPalette(
+    paper: Color(0xFFF8F4EA),
+    ink: Color(0xFF3B3832),
+    muted: Color(0xFF6F685C),
+    title: Color(0xFF2F2D28),
+    seal: Color(0xFFC44E4D),
+    rule: Color(0x337A6A52),
+    handle: Color(0xFFD8CDBB),
+    signature: Color(0xFF4A4640),
+  );
+
+  static const dark = _LetterPalette(
+    paper: Color(0xFF2A2722),
+    ink: Color(0xFFE8E0D2),
+    muted: Color(0xFFB7AFA2),
+    title: Color(0xFFF3EBDD),
+    seal: Color(0xFFE08A86),
+    rule: Color(0x33E8E0D2),
+    handle: Color(0xFF5C564C),
+    signature: Color(0xFFD9D0C2),
+  );
+
+  final Color paper, ink, muted, title, seal, rule, handle, signature;
+}
 
 class _AnnualLetterHost extends StatefulWidget {
   const _AnnualLetterHost({
@@ -111,12 +149,10 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
   void initState() {
     super.initState();
     _rebound =
-        AnimationController(
-          vsync: this,
-          duration: GalleryMotion.letterRebound,
-        )..addListener(() {
-          setState(() => _distance = _rebound.value * _reboundStart);
-        });
+        AnimationController(vsync: this, duration: GalleryMotion.letterRebound)
+          ..addListener(() {
+            setState(() => _distance = _rebound.value * _reboundStart);
+          });
   }
 
   double _reboundStart = 0;
@@ -372,6 +408,25 @@ class _LetterRingPainter extends CustomPainter {
       color != oldDelegate.color;
 }
 
+class _LetterRulePainter extends CustomPainter {
+  const _LetterRulePainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (var y = _letterLineHeight; y < size.height; y += _letterLineHeight) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LetterRulePainter oldDelegate) =>
+      color != oldDelegate.color;
+}
+
 class _DashedLinePainter extends CustomPainter {
   const _DashedLinePainter(this.color);
   final Color color;
@@ -573,6 +628,8 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
   bool _saving = false;
   int _saveSerial = 0;
   String? _nicknameError;
+  var _letterEndHaptic = false;
+  var _letterUserScroll = false;
 
   GalleryController get _c =>
       context.findAncestorStateOfType<_GalleryViewState>()!.c;
@@ -693,24 +750,25 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
     final radius = drawer
         ? const BorderRadius.horizontal(left: Radius.circular(28))
         : const BorderRadius.vertical(top: Radius.circular(28));
+    final letter = _LetterPalette.of(context);
     final sheet = Material(
       key: const ValueKey('annual-letter-sheet'),
-      color: card ? widget.tokens.raised : _letterPaper,
+      color: card ? widget.tokens.raised : letter.paper,
       shape: RoundedRectangleBorder(borderRadius: radius),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           if (!drawer)
-            const Padding(
-              padding: EdgeInsets.only(top: 10, bottom: 4),
+            Padding(
+              padding: const EdgeInsets.only(top: 10, bottom: 4),
               child: Center(
                 child: SizedBox(
                   width: 48,
                   height: 4,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: Color(0xFFD8CDBB),
-                      borderRadius: BorderRadius.all(Radius.circular(99)),
+                      color: card ? widget.tokens.line : letter.handle,
+                      borderRadius: const BorderRadius.all(Radius.circular(99)),
                     ),
                   ),
                 ),
@@ -732,7 +790,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
                   child: Text(
                     card ? '年度总结卡片' : '',
                     style: GalleryTypography.section.copyWith(
-                      color: card ? widget.tokens.text : _letterInk,
+                      color: card ? widget.tokens.text : letter.ink,
                     ),
                   ),
                 ),
@@ -748,7 +806,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
                   },
                   icon: Icon(
                     Icons.close_rounded,
-                    color: card ? widget.tokens.text : _letterMuted,
+                    color: card ? widget.tokens.text : letter.muted,
                   ),
                 ),
               ],
@@ -771,128 +829,169 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
     );
   }
 
+  bool _onLetterScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null) {
+      _letterUserScroll = true;
+    }
+    if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null) {
+      _letterUserScroll = true;
+    }
+    if (notification is OverscrollNotification &&
+        notification.dragDetails != null) {
+      _letterUserScroll = true;
+    }
+    final atEnd =
+        notification.metrics.pixels >=
+        notification.metrics.maxScrollExtent - 0.5;
+    if (_letterUserScroll && atEnd && !_letterEndHaptic) {
+      _letterEndHaptic = true;
+      if (_c.hapticEnabled) HapticFeedback.selectionClick();
+    } else if (!atEnd) {
+      _letterEndHaptic = false;
+    }
+    if (notification is ScrollEndNotification) {
+      _letterUserScroll = false;
+    }
+    return false;
+  }
+
   Widget _letterBody() {
     final snapshot = widget.snapshot;
+    final letter = _LetterPalette.of(context);
     final pad = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 26.0;
-    return ListView(
-      key: const ValueKey('annual-letter-scroll'),
-      controller: _letterScroll,
-      padding: EdgeInsets.fromLTRB(
-        pad,
-        8,
-        pad,
-        24 + MediaQuery.paddingOf(context).bottom,
-      ),
-      children: [
-        Text(
-          'TRAFARCH · ${snapshot.year}',
-          style: const TextStyle(
-            color: _letterMuted,
-            fontSize: 10,
-            letterSpacing: 1.8,
-          ),
+    final bodyStyle = TextStyle(
+      color: letter.ink,
+      fontSize: 15.5,
+      height: 2,
+      fontFamily: 'serif',
+    );
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onLetterScroll,
+      child: ListView(
+        key: const ValueKey('annual-letter-scroll'),
+        controller: _letterScroll,
+        padding: EdgeInsets.fromLTRB(
+          pad,
+          8,
+          pad,
+          24 + MediaQuery.paddingOf(context).bottom,
         ),
-        const SizedBox(height: 22),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Expanded(
-              child: Text(
-                '写给这一年\n仍在路上的你',
-                style: TextStyle(
-                  color: Color(0xFF2F2D28),
-                  fontSize: 28,
-                  height: 1.2,
-                  fontWeight: FontWeight.w600,
-                  fontFamily: 'serif',
-                ),
-              ),
+        children: [
+          Text(
+            'TRAFARCH · ${snapshot.year}',
+            style: TextStyle(
+              color: letter.muted,
+              fontSize: 10,
+              letterSpacing: 1.8,
             ),
-            Transform.rotate(
-              angle: 0.12,
-              child: Container(
-                width: 58,
-                height: 58,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: _letterSeal.withValues(alpha: 0.56),
-                  ),
-                ),
-                child: const Text(
-                  '年末\n见信',
-                  textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 22),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  '写给这一年\n仍在路上的你',
                   style: TextStyle(
-                    color: _letterSeal,
-                    fontSize: 13,
+                    color: letter.title,
+                    fontSize: 28,
                     height: 1.2,
+                    fontWeight: FontWeight.w600,
                     fontFamily: 'serif',
                   ),
                 ),
               ),
+              Transform.rotate(
+                angle: 0.12,
+                child: Container(
+                  width: 58,
+                  height: 58,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: letter.seal.withValues(alpha: 0.56),
+                    ),
+                  ),
+                  child: Text(
+                    '年末\n见信',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: letter.seal,
+                      fontSize: 13,
+                      height: 1.2,
+                      fontFamily: 'serif',
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 28),
+          CustomPaint(
+            key: const ValueKey('annual-letter-rules'),
+            painter: _LetterRulePainter(letter.rule),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  annualLetterSalutation,
+                  style: bodyStyle.copyWith(fontSize: 16),
+                ),
+                const SizedBox(height: 16),
+                for (final paragraph in [
+                  annualLetterFirstParagraph(snapshot),
+                  ...annualLetterBody,
+                ]) ...[
+                  Text(annualLetterIndented(paragraph), style: bodyStyle),
+                  const SizedBox(height: 18),
+                ],
+                Text(
+                  annualLetterIndented(annualLetterClosing),
+                  style: bodyStyle,
+                ),
+                Text(annualLetterClosingSalute, style: bodyStyle),
+                const SizedBox(height: 18),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '$annualLetterSignature\n$annualLetterSignatureHonorific\n${annualLetterDate(snapshot.year)}',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      color: letter.signature,
+                      fontSize: 18,
+                      height: 1.5,
+                      fontFamily: 'serif',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          SizedBox(
+            height: 48,
+            child: FilledButton(
+              key: const ValueKey('annual-letter-make-card'),
+              onPressed: () {
+                _c.enterAnnualLetterCard();
+                unawaited(_ensureArt());
+              },
+              child: const Text('生成卡片'),
+            ),
+          ),
+          if (snapshot.coverageNote != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              snapshot.coverageNote!,
+              style: TextStyle(color: letter.muted, fontSize: 13),
             ),
           ],
-        ),
-        const SizedBox(height: 28),
-        const Text(
-          '亲爱的朋友：',
-          style: TextStyle(
-            color: _letterInk,
-            fontSize: 16,
-            height: 2,
-            fontFamily: 'serif',
-          ),
-        ),
-        const SizedBox(height: 16),
-        for (final paragraph in [
-          annualLetterFirstParagraph(snapshot),
-          ...annualLetterBody,
-        ]) ...[
-          Text(
-            paragraph,
-            style: const TextStyle(
-              color: _letterInk,
-              fontSize: 15.5,
-              height: 2,
-              fontFamily: 'serif',
-            ),
-          ),
-          const SizedBox(height: 18),
         ],
-        const Align(
-          alignment: Alignment.centerRight,
-          child: Text(
-            'TrafArch 团队\n敬上',
-            textAlign: TextAlign.right,
-            style: TextStyle(
-              color: Color(0xFF4A4640),
-              fontSize: 18,
-              height: 1.5,
-              fontFamily: 'serif',
-            ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        SizedBox(
-          height: 48,
-          child: FilledButton(
-            key: const ValueKey('annual-letter-make-card'),
-            onPressed: () {
-              _c.enterAnnualLetterCard();
-              unawaited(_ensureArt());
-            },
-            child: const Text('生成卡片'),
-          ),
-        ),
-        if (snapshot.coverageNote != null) ...[
-          const SizedBox(height: 12),
-          Text(
-            snapshot.coverageNote!,
-            style: const TextStyle(color: _letterMuted, fontSize: 13),
-          ),
-        ],
-      ],
+      ),
     );
   }
 

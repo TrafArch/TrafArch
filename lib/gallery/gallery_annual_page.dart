@@ -36,29 +36,46 @@ extension _GalleryAnnualPage on _GalleryViewState {
           itemCount: stations ? summary.stations.length : summary.lines.length,
           itemBuilder: (_, index) {
             final item = (stations ? summary.stations : summary.lines)[index];
+            final subtitle = [
+              if (item.place.subtitle case final subtitle?
+                  when subtitle.trim().isNotEmpty)
+                subtitle,
+              '最近一次 ${_annualShortDate(item.latestDate)}',
+            ].join(' · ');
+            final kind = stations
+                ? AnnualTripFilterKind.station
+                : AnnualTripFilterKind.line;
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: _panel(
-                _annualRankRow(
-                  index: index,
-                  label: item.place.label,
-                  subtitle: [
-                    if (item.place.subtitle case final subtitle?
-                        when subtitle.trim().isNotEmpty)
-                      subtitle,
-                    '最近一次 ${_annualShortDate(item.latestDate)}',
-                  ].join(' · '),
-                  count: item.count,
-                  onTap: () => _annualOpenList(
-                    stations
-                        ? AnnualTripFilterKind.station
-                        : AnnualTripFilterKind.line,
-                    item.place.label,
-                    year,
-                    item.place.id,
+              child: _annualFlightSource(
+                id: _annualRankFlightId(kind, item.place.id),
+                preview: _panel(
+                  _annualRankRow(
+                    index: index,
+                    label: item.place.label,
+                    subtitle: subtitle,
+                    count: item.count,
+                    onTap: () {},
                   ),
+                  padding: EdgeInsets.zero,
                 ),
-                padding: EdgeInsets.zero,
+                destination: GalleryPage.annualList,
+                onOpen: () => _annualOpenList(
+                  kind,
+                  item.place.label,
+                  year,
+                  item.place.id,
+                ),
+                child: _panel(
+                  _annualRankRow(
+                    index: index,
+                    label: item.place.label,
+                    subtitle: subtitle,
+                    count: item.count,
+                    onTap: () {},
+                  ),
+                  padding: EdgeInsets.zero,
+                ),
               ),
             );
           },
@@ -134,6 +151,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
                 _annualSection(
                   '每月乘车',
                   action: '全部行程',
+                  flightId: 'annual-all-trips',
                   onTap: () =>
                       _annualOpenList(AnnualTripFilterKind.all, '全部行程', year),
                 ),
@@ -156,17 +174,33 @@ extension _GalleryAnnualPage on _GalleryViewState {
                       children: [
                         for (final (index, item) in summary.cities.indexed) ...[
                           if (index > 0) Divider(height: 1, color: t.line),
-                          _annualRankRow(
-                            index: index,
-                            label: item.place.label,
-                            subtitle:
-                                '${summary.stationCountsByCity[item.place.id] ?? 0} 个已识别站点',
-                            count: item.count,
-                            onTap: () => _annualOpenList(
+                          _annualFlightSource(
+                            id: _annualRankFlightId(
+                              AnnualTripFilterKind.city,
+                              item.place.id,
+                            ),
+                            preview: _annualRankRow(
+                              index: index,
+                              label: item.place.label,
+                              subtitle:
+                                  '${summary.stationCountsByCity[item.place.id] ?? 0} 个已识别站点',
+                              count: item.count,
+                              onTap: () {},
+                            ),
+                            destination: GalleryPage.annualList,
+                            onOpen: () => _annualOpenList(
                               AnnualTripFilterKind.city,
                               item.place.label,
                               year,
                               item.place.id,
+                            ),
+                            child: _annualRankRow(
+                              index: index,
+                              label: item.place.label,
+                              subtitle:
+                                  '${summary.stationCountsByCity[item.place.id] ?? 0} 个已识别站点',
+                              count: item.count,
+                              onTap: () {},
                             ),
                           ),
                         ],
@@ -528,6 +562,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
     String title, {
     String? action,
     VoidCallback? onTap,
+    String? flightId,
   }) => Padding(
     padding: const EdgeInsets.only(top: 14, bottom: 8),
     child: Row(
@@ -539,14 +574,31 @@ extension _GalleryAnnualPage on _GalleryViewState {
           ),
         ),
         if (action != null)
-          TextButton(
-            onPressed: onTap,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _text(action, role: GalleryTypography.label, color: t.action),
-                Icon(Icons.chevron_right_rounded, size: 17, color: t.action),
-              ],
+          _annualFlightSource(
+            id: flightId ?? 'annual-section-$title',
+            preview: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _text(action, role: GalleryTypography.label, color: t.action),
+                  Icon(Icons.chevron_right_rounded, size: 17, color: t.action),
+                ],
+              ),
+            ),
+            destination: flightId == 'annual-ranks'
+                ? GalleryPage.annualRanks
+                : GalleryPage.annualList,
+            onOpen: onTap ?? () {},
+            child: TextButton(
+              onPressed: () {},
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _text(action, role: GalleryTypography.label, color: t.action),
+                  Icon(Icons.chevron_right_rounded, size: 17, color: t.action),
+                ],
+              ),
             ),
           ),
       ],
@@ -634,14 +686,30 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     children: [
                       for (final (index, count) in counts.indexed)
                         Expanded(
-                          child: _annualMonthBar(index + 1, count, peak, () {
-                            _annualOpenList(
-                              AnnualTripFilterKind.month,
-                              '${index + 1} 月行程',
-                              year.year,
-                              '${index + 1}',
-                            );
-                          }),
+                          child: _annualFlightSource(
+                            id: 'annual-flight-month-${index + 1}',
+                            preview: _annualMonthBar(
+                              index + 1,
+                              count,
+                              peak,
+                              () {},
+                            ),
+                            destination: GalleryPage.annualList,
+                            onOpen: () {
+                              _annualOpenList(
+                                AnnualTripFilterKind.month,
+                                '${index + 1} 月行程',
+                                year.year,
+                                '${index + 1}',
+                              );
+                            },
+                            child: _annualMonthBar(
+                              index + 1,
+                              count,
+                              peak,
+                              () {},
+                            ),
+                          ),
                         ),
                     ],
                   ),
@@ -734,6 +802,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
               : items.length > limit
               ? '全部线路'
               : null,
+          flightId: 'annual-ranks',
           onTap: c.openAnnualRanks,
         ),
         _panel(
@@ -741,18 +810,35 @@ extension _GalleryAnnualPage on _GalleryViewState {
             children: [
               for (final (index, item) in items.take(limit).indexed) ...[
                 if (index > 0) Divider(height: 1, color: t.line),
-                _annualRankRow(
-                  index: index,
-                  label: item.place.label,
-                  subtitle: item.place.subtitle ?? '',
-                  count: item.count,
-                  onTap: () => _annualOpenList(
+                _annualFlightSource(
+                  id: _annualRankFlightId(
+                    stations
+                        ? AnnualTripFilterKind.station
+                        : AnnualTripFilterKind.line,
+                    item.place.id,
+                  ),
+                  preview: _annualRankRow(
+                    index: index,
+                    label: item.place.label,
+                    subtitle: item.place.subtitle ?? '',
+                    count: item.count,
+                    onTap: () {},
+                  ),
+                  destination: GalleryPage.annualList,
+                  onOpen: () => _annualOpenList(
                     stations
                         ? AnnualTripFilterKind.station
                         : AnnualTripFilterKind.line,
                     item.place.label,
                     year.year,
                     item.place.id,
+                  ),
+                  child: _annualRankRow(
+                    index: index,
+                    label: item.place.label,
+                    subtitle: item.place.subtitle ?? '',
+                    count: item.count,
+                    onTap: () {},
                   ),
                 ),
               ],
@@ -860,18 +946,24 @@ extension _GalleryAnnualPage on _GalleryViewState {
       ),
     );
     if (trip == null) {
-      return _panel(
-        InkWell(
-          key: const ValueKey('annual-milestone'),
-          onTap: () => _annualOpenList(
-            AnnualTripFilterKind.earliestDay,
-            _annualShortDate(date),
-            year.year,
-            _annualDateKey(date),
-          ),
-          child: content,
+      return _annualFlightSource(
+        id: 'annual-milestone-day',
+        preview: _panel(content, padding: EdgeInsets.zero),
+        destination: GalleryPage.annualList,
+        onOpen: () => _annualOpenList(
+          AnnualTripFilterKind.earliestDay,
+          _annualShortDate(date),
+          year.year,
+          _annualDateKey(date),
         ),
-        padding: EdgeInsets.zero,
+        child: _panel(
+          InkWell(
+            key: const ValueKey('annual-milestone'),
+            onTap: () {},
+            child: content,
+          ),
+          padding: EdgeInsets.zero,
+        ),
       );
     }
     final anchorId = 'trip-${_entry.id}-annual-earliest-${id ?? trip.hashCode}';
@@ -1003,6 +1095,42 @@ extension _GalleryAnnualPage on _GalleryViewState {
     int year, [
     String? key,
   ]) => c.openAnnualList((kind: kind, title: title, year: year, key: key));
+
+  String _annualRankFlightId(AnnualTripFilterKind kind, String placeId) =>
+      'annual-rank-${_entry.id}-${kind.name}-$placeId';
+
+  Widget _annualFlightSource({
+    required String id,
+    required Widget preview,
+    required GalleryPage destination,
+    required VoidCallback onOpen,
+    required Widget child,
+  }) => Builder(
+    builder: (source) {
+      final host = context.findAncestorStateOfType<_GalleryNavigatorState>();
+      if (host != null) {
+        for (final origin in host._annualFlightEntries.values) {
+          if (origin.id == id) origin.attach(source);
+        }
+      }
+      return KeyedSubtree(
+        key: ValueKey(id),
+        child: Semantics(
+          button: true,
+          child: InkWell(
+            onTap: () {
+              if (host == null) {
+                onOpen();
+                return;
+              }
+              host._openAnnualFrom(source, id, preview, onOpen, destination);
+            },
+            child: IgnorePointer(child: child),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 String _annualShortDate(DateTime value) => '${value.month} 月 ${value.day} 日';

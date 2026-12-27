@@ -139,7 +139,7 @@ extension _GalleryComponents on _GalleryViewState {
                         .findAncestorStateOfType<_GalleryNavigatorState>();
                     if (host != null) {
                       for (final origin in host._annualFlightEntries.values) {
-                        origin.attach(source);
+                        if (origin.id == 'annual-entry') origin.attach(source);
                       }
                     }
                     return KeyedSubtree(

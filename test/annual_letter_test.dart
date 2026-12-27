@@ -78,6 +78,11 @@ void main() {
     );
     expect(annualLetterAvailable(2026, snapshot.tripCount), isTrue);
     expect(annualLetterAvailable(2025, snapshot.tripCount), isFalse);
+    expect(annualLetterSalutation, '亲爱的朋友：');
+    expect(annualLetterIndented('正文'), '　　正文');
+    expect(annualLetterDate(2026), '2026 年 12 月 31 日');
+    expect(annualLetterClosing, '此致');
+    expect(annualLetterClosingSalute, '敬礼');
   });
 
   test('跨城一趟计入两座城市，列车只计一次', () {
