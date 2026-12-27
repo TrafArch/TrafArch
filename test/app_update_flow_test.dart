@@ -1116,6 +1116,99 @@ void main() {
     });
   }
 
+  for (final step in ['failed', 'installer_unavailable', 'permission']) {
+    testWidgets('旧包进入备用安装或授权页仍能主动改选新版 $step', (tester) async {
+      cached = true;
+      outcome = 'failed';
+      if (step == 'installer_unavailable') installerError = step;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('稍后安装')));
+      await tester.pumpAndSettle();
+      body = newerRelease();
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('安装')));
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.fallback);
+      if (step == 'permission') {
+        await tester.tap(inDialog(find.text('使用备用安装')));
+        await tester.pumpAndSettle();
+        expect(controller.stage, UpdateStage.permission);
+        expect(calls, isNot(contains('openSettings')));
+        settingsUnavailable = true;
+        await tester.tap(inDialog(find.text('去设置')));
+        await tester.pumpAndSettle();
+        expect(inDialog(find.textContaining('无法打开安装来源设置')), findsOneWidget);
+      } else {
+        expect(calls, isNot(contains('canInstall')));
+      }
+      final notice = inDialog(find.textContaining('发现更新的构建 2339'));
+      expect(notice, findsOneWidget);
+      expect(controller.target?.build, 2338);
+      expect(calls, isNot(contains('discard')));
+      expect(requests, 2);
+      final remove = inDialog(find.widgetWithText(TextButton, '删除安装包'));
+      await tester.ensureVisible(remove);
+      await tester.pumpAndSettle();
+      calls.clear();
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(calls, ['discard']);
+      expect(requests, 2);
+      expect(controller.target?.build, 2339);
+      expect(notice, findsNothing);
+      expect(inDialog(find.text('下载更新')), findsOneWidget);
+    });
+  }
+
+  testWidgets('旧包进入系统安装会话后不能用先前的删除操作切换新版', (tester) async {
+    cached = true;
+    allowed = true;
+    outcome = 'failed';
+    confirmationError = 'permission';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(inDialog(find.text('稍后安装')));
+    await tester.pumpAndSettle();
+    body = newerRelease();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    final remove = inDialog(find.widgetWithText(TextButton, '删除安装包'));
+    expect(remove, findsOneWidget);
+    final oldAction = tester.widget<TextButton>(remove).onPressed!;
+    await tester.tap(inDialog(find.text('安装')));
+    await tester.pumpAndSettle();
+    expect(remove, findsOneWidget);
+    writing = Completer<void>();
+    await tester.tap(inDialog(find.text('使用备用安装')));
+    await tester.pump();
+    expect(controller.stage, UpdateStage.preparing);
+    expect(remove, findsNothing);
+    oldAction();
+    writing!.complete();
+    await tester.pumpAndSettle();
+    expect(controller.stage, UpdateStage.confirm);
+    expect(remove, findsNothing);
+    expect(inDialog(find.textContaining('发现更新的构建')), findsNothing);
+    oldAction();
+    await tester.pumpAndSettle();
+    state = 'waiting';
+    await controller.refreshInstall();
+    await tester.pump();
+    expect(controller.stage, UpdateStage.waiting);
+    expect(controller.canAbandon, isFalse);
+    expect(remove, findsNothing);
+    oldAction();
+    controller.setForeground(false);
+    await tester.pump();
+    expect(controller.target?.build, 2338);
+    expect(calls, isNot(contains('discard')));
+    expect(calls, isNot(contains('abandon')));
+    expect(calls.where((call) => call == 'submit'), hasLength(1));
+    expect(requests, 2);
+  });
+
   test('有更新版本时保留已经下载的目标，删除旧包后展示新目标', () async {
     cached = true;
     await controller.check();

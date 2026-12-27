@@ -85,6 +85,14 @@ class UpdateController extends OwnedNotifier {
       stage == UpdateStage.ready ||
       stage == UpdateStage.fallback ||
       stage == UpdateStage.permission;
+  bool get canDiscard =>
+      !disposed &&
+      _foreground &&
+      !working &&
+      !checking &&
+      !submissionUncertain &&
+      target != null &&
+      (_hasVerifiedPackage || stage == UpdateStage.cleanupFailed);
   bool get hasSession =>
       stage == UpdateStage.waiting ||
       stage == UpdateStage.confirm ||
@@ -103,7 +111,7 @@ class UpdateController extends OwnedNotifier {
     stage = next;
     // Returning from the installer leaves the older candidate in place.
     // Keep the newer release visible alongside any installer result.
-    final notice = next == UpdateStage.ready ? _newerNotice : null;
+    final notice = newerNotice;
     message = notice == null ? detail : [?detail, notice].join('\n');
     notifyListeners();
   }
@@ -331,7 +339,7 @@ class UpdateController extends OwnedNotifier {
     notifyListeners();
   }
 
-  String? get _newerNotice => _newerRelease == null
+  String? get newerNotice => !_hasVerifiedPackage || _newerRelease == null
       ? null
       : '发现更新的构建 ${_newerRelease!.build}，删除此安装包后可查看新版本。';
 
@@ -357,13 +365,9 @@ class UpdateController extends OwnedNotifier {
   }
 
   Future<void> discard() async {
-    if (_installing ||
-        transferring ||
-        hasSession ||
-        checking ||
-        target == null) {
-      return;
-    }
+    // An old button can outlive the phase that displayed it. Never remove
+    // a candidate during handoff or while Android owns its installation.
+    if (!canDiscard) return;
     final previousFailure = stage == UpdateStage.cleanupFailed ? message : null;
     _installing = true;
     notifyListeners();
@@ -434,6 +438,7 @@ class UpdateController extends OwnedNotifier {
   Future<void> settings() async {
     if (!_foreground || _installing || stage != UpdateStage.permission) return;
     _installing = true;
+    notifyListeners();
     try {
       await platform.openSettings();
     } catch (error) {
