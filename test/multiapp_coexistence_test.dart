@@ -856,17 +856,27 @@ void main() {
     });
   }
 
+  Future<ScanPresentation> readTerminal(
+    String raw,
+    KnowledgeBase knowledge,
+  ) async {
+    final link = _ChipLink();
+    final result = (await LocalCardReader((cmd) async {
+      if (link.selected == 'tu' && _hex(cmd) == '00B201C500') {
+        return _ChipLink._ok(raw);
+      }
+      return link.call(cmd);
+    }).read())!;
+    return ScanPresentation(
+      TransitReadOutcome(result.parsedCard, applications: result.applications),
+      knowledge,
+    );
+  }
+
   for (final hasSlicedStation in [true, false]) {
     test('TU 异地终端整号和分段都命中时线路与车站使用同一条证据 $hasSlicedStation', () async {
       const terminal = '161012345678';
       const raw = '0001000000000000C809${terminal}20240501083000';
-      final link = _ChipLink();
-      final result = (await LocalCardReader((cmd) async {
-        if (link.selected == 'tu' && _hex(cmd) == '00B201C500') {
-          return _ChipLink._ok(raw);
-        }
-        return link.call(cmd);
-      }).read())!;
       final db = tuScenario((data) {
         data.add('1610', terminal, 'M0.n0.a', '完整终端线', '完整终端站');
         data.add(
@@ -901,10 +911,7 @@ void main() {
           TuRegionLiveSource(source),
         ),
       );
-      final view = ScanPresentation(
-        TransitReadOutcome(result.parsedCard, applications: result.applications),
-        knowledge,
-      );
+      final view = await readTerminal(raw, knowledge);
       final saved = snapshotOf(view);
       for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
         expect(trip.cityCode, '1610');
@@ -914,6 +921,74 @@ void main() {
         expect(trip.stationConfidence, StationMatchConfidence.exact);
         expect(trip.lineLabel, hasSlicedStation ? '分段线' : '完整终端线');
         expect(trip.stationLabel, hasSlicedStation ? '分段站' : '完整终端站');
+      }
+    });
+  }
+
+  for (final (alias, cutoff, previous) in [
+    (null, '2024-05-01T08:30:01', true),
+    ('00020001', '2024-05-01T08:30:01', true),
+    ('00020099', '2024-05-01T08:30:01', true),
+    ('00020001', '2024-05-01T08:30:00', false),
+    ('00020001', '2024-05-01T08:30:01Z', false),
+  ]) {
+    test('TU 终端分段精确命中的线路站名遵循卡内交易日期，整号别名=$alias 截点=$cutoff', () async {
+      const terminal = '331000020001';
+      const raw = '0001000000000000C809${terminal}20240501083000';
+      final db = tuScenario((data) {
+        data.add('3310', terminal, 'M0.W.a', '现线路', '现站名');
+        data.add('3310', '331000020099', 'M0.W.a', '别名线路', '别名站');
+        if (alias != null) {
+          data.aliases.add({
+            'source_field': 'M0.s.a',
+            'source_key': terminal,
+            'raw_value': alias,
+          });
+        }
+        data.history.add({
+          'source_field': 'M0.W.b',
+          'source_key': terminal,
+          'raw_value': [
+            [
+              {r'$date_literal': cutoff},
+              '*',
+              '原线路',
+              '原站名',
+            ],
+          ],
+        });
+      });
+      addTearDown(db.close);
+      final source = TuStationRepository(db);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '3310', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'city-line-station',
+            'match': {'terminalPrefix': '3310'},
+            'layout': {
+              'cityCode': [0, 4],
+              'lineCode': [4, 8],
+              'stationCode': [8, 12],
+            },
+          },
+        ]),
+        tuLookup: TuLookupService(source),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(source),
+        ),
+      );
+      final view = await readTerminal(raw, knowledge);
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.cityCode, '3310');
+        expect(trip.location?.stationCode, '0001');
+        expect(trip.rawHex, raw);
+        expect(trip.lineLabel, previous ? '原线路' : '现线路');
+        expect(trip.stationLabel, previous ? '原站名' : '现站名');
       }
     });
   }

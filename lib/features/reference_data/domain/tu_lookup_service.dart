@@ -102,6 +102,32 @@ class TuLookupService {
     );
   }
 
+  /// A terminal layout can find an exact station without using a terminal
+  /// alias. Apply history to that same row without searching other keys.
+  StationCodeEntry datedTerminalStation(
+    StationCodeEntry row, {
+    required String city,
+    required DateTime time,
+    required bool wallClockUsesUtcCarrier,
+  }) {
+    final key = row.sourceKey;
+    if (row.userOverride ||
+        !_validCity(city) ||
+        key == null ||
+        row.sourceField == null ||
+        row.sourceField!.isEmpty ||
+        StationCodeTable.longestTuRailCandidates(city, key, [row]).isEmpty) {
+      return row;
+    }
+    return _datedRailMatch(
+          [row],
+          key,
+          time,
+          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+        ).entry ??
+        row;
+  }
+
   StationMatch _datedRailMatch(
     List<StationCodeEntry> rows,
     String key,

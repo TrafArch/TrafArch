@@ -288,7 +288,7 @@ class AnalysisEngine {
       final stationMatch = mirrorTerminal?.match ?? tuStationMatch;
       final terminalEntry = isBus || isIntercity
           ? null
-          : _lookupStationEntry(loc, terminalLookupCity);
+          : _lookupStationEntry(loc, terminalLookupCity, txn);
       // Keep the line and station from one lookup. A line-only layout hit
       // must not hide a named stop verified by the complete terminal.
       final stationEntry =
@@ -466,13 +466,22 @@ class AnalysisEngine {
   StationCodeEntry? _lookupStationEntry(
     TerminalLocation? loc,
     String? cityCode,
+    TUnionTransaction transaction,
   ) {
     if (loc == null) return null;
     if (cityCode == null || cityCode.isEmpty) return null;
-    return knowledge.stationCodes.lookupLineStation(
+    final row = knowledge.stationCodes.lookupLineStation(
       lineCode: loc.lineCode,
       stationCode: loc.stationCode,
       cityCode: cityCode,
+    );
+    final lookup = knowledge.tuLookup;
+    if (row == null || lookup == null) return row;
+    return lookup.datedTerminalStation(
+      row,
+      city: cityCode,
+      time: transaction.time,
+      wallClockUsesUtcCarrier: transaction.wallClockUsesUtcCarrier,
     );
   }
 
