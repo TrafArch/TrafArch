@@ -738,7 +738,8 @@ extension _GalleryDetail on _GalleryViewState {
     final palette = t.cardChart;
     final rawMax = buckets.map((entry) => entry.amount).reduce(math.max);
     final axis = _niceAxisScale(rawMax);
-    final ticks = [for (var v = 0; v <= axis.max; v += axis.step) v];
+    final intervals = axis.max ~/ axis.step;
+    final ticks = [for (var i = 0; i <= intervals; i++) i * axis.step];
     final tickLabels = [for (final v in ticks) summary.format(v)];
     final axisWidth =
         tickLabels
@@ -1075,8 +1076,13 @@ double _detailLerp(double first, double last, double progress) =>
       ? 5.0
       : 10.0;
   final step = math.max(1, (nice * magnitude).round());
-  final max = ((rawMax + step - 1) ~/ step) * step;
-  return (max: max, step: step);
+  // Rounding up and advancing beyond the last tick can both overflow even
+  // when the imported debit fits. Use the exact peak if the next tick cannot.
+  final intervals = (rawMax - 1) ~/ step + 1;
+  if (intervals > 0x7fffffffffffffff ~/ step) {
+    return (max: rawMax, step: rawMax);
+  }
+  return (max: intervals * step, step: step);
 }
 
 Size _measureDetailText(

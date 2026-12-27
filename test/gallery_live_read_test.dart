@@ -5877,6 +5877,60 @@ void main() {
     await _unmount(tester);
   });
 
+  for (final (amount, expected) in [
+    ('80000000000000000.00', '¥80,000,000,000,000,000.00'),
+    ('92233720368547758.07', '¥92,233,720,368,547,758.07'),
+  ]) {
+    testWidgets('单笔可表示的大额字段记录不使消费趋势崩溃，金额 $amount', (tester) async {
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        now: () => DateTime(2026, 11, 30, 12),
+      );
+      const id = 'large-field-card';
+      await tester.runAsync(
+        () => fixture.app.cardRepository.importDocuments([
+          CardArchiveDocument(
+            card: const SavedCard(
+              id: id,
+              cardFingerprint: 'json-import:large-field-card',
+              cardType: CardTypes.importedJson,
+              identificationSource: 'fields',
+              createdAt: 1,
+              updatedAt: 1,
+            ),
+            batches: const [],
+            fieldObservationTimes: const {},
+            importedRecords: [
+              {
+                'time': '2026-11-30',
+                'record_type': '公交',
+                'amount': '-$amount',
+                'currency': 'CNY',
+              },
+            ],
+          ),
+        ]),
+      );
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+      await _settleIo(tester);
+      await tester.tap(find.text('消费统计'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('消费趋势'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('spending-overview')),
+          matching: find.text(expected),
+        ),
+        findsNWidgets(2),
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('混币时说明不能合计，切换月份区分可统计、暂不支持和没有扣款', (tester) async {
     final fixture = await _showGallery(
       tester,
