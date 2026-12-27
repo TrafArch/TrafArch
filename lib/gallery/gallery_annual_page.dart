@@ -853,6 +853,9 @@ extension _GalleryAnnualPage on _GalleryViewState {
             final showDay =
                 index == 0 ||
                 !DateUtils.isSameDay(date, trips[index - 1].clock.value);
+            final lastOfDay =
+                index == trips.length - 1 ||
+                !DateUtils.isSameDay(date, trips[index + 1].clock.value);
             final record = records[trip.id]!;
             final card = trip.cards.keys
                 .map((id) => cards[id])
@@ -864,36 +867,24 @@ extension _GalleryAnnualPage on _GalleryViewState {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (showDay)
-                  Padding(
-                    padding: EdgeInsets.only(
-                      top: index == 0 ? 0 : 10,
-                      bottom: 7,
-                    ),
-                    child: _text(
-                      _annualShortDate(date),
-                      role: GalleryTypography.section,
-                    ),
-                  ),
-                _panel(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _trip(record, card: card, transitionId: trip.id),
-                      if (labels.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 11),
+                if (showDay) _tripDateHeading('${date.month}月${date.day}日'),
+                _tripGroupRow(
+                  record,
+                  first: showDay,
+                  last: lastOfDay,
+                  transitionId: trip.id,
+                  card: card,
+                  footer: labels.isEmpty
+                      ? null
+                      : Padding(
+                          padding: const EdgeInsets.only(bottom: 11),
                           child: _text(
                             labels.join('、'),
                             role: GalleryTypography.caption,
                             color: t.muted,
                           ),
                         ),
-                    ],
-                  ),
-                  padding: EdgeInsets.zero,
                 ),
-                _gap(8),
               ],
             );
           },

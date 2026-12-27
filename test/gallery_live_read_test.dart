@@ -3814,6 +3814,23 @@ void main() {
     expect(find.text('7 月乘车最多，共 2 趟'), findsOneWidget);
     expect(find.text('统计说明'), findsNothing);
     expect(find.text('已确认的交通支出'), findsNothing);
+    final all = find.text('全部行程');
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    final dateHeading = find.byKey(const ValueKey('trip-date-7月12日'));
+    final tickets = find.byKey(const ValueKey('trip-one-way'));
+    expect(dateHeading, findsOneWidget);
+    expect(tickets, findsNWidgets(2));
+    expect(find.byType(Divider), findsOneWidget);
+    final footer = find.text('年度测试卡乙');
+    expect(tester.getRect(tickets.first).left, tester.getRect(footer).left);
+    expect(
+      tester.getRect(tickets.first).left - tester.getRect(dateHeading).left,
+      14,
+    );
+    controller.back();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('annual-year-selector')));
     await tester.pumpAndSettle();
     await tester.tap(
@@ -3823,7 +3840,6 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(controller.annualYear, 2025);
-    final all = find.text('全部行程');
     await tester.ensureVisible(all);
     await tester.tap(all);
     await tester.pumpAndSettle();
