@@ -48,12 +48,19 @@ extension _GalleryPages on _GalleryViewState {
         (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
     if (hasRead && !reading) _restorePageFace(card, GalleryPage.home);
-    final partial =
+    final applications =
         showResult &&
-        live != null &&
-        live.hasFreshCurrent &&
-        live.currentCard.id == card.id &&
-        live.currentApplications.any(
+            live != null &&
+            live.hasFreshCurrent &&
+            live.currentCard.id == card.id
+        ? live.currentApplications
+        : const <ApplicationEvidence>[];
+    final missingWallet =
+        applications.any((app) => app.listedWalletRejected) &&
+        applications.any((app) => app.appId == 'tuCash' && app.confirmed);
+    final partial =
+        missingWallet ||
+        applications.any(
           (app) => app.confirmed && app.state == ApplicationProbeState.partial,
         );
     final recent = c.trips.where((r) => r['kind'] != 'event').firstOrNull;
@@ -211,12 +218,12 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ],
             ),
-        if (showResult && nfcMessage != null) ...[
+        if (showResult && (nfcMessage != null || missingWallet)) ...[
           _gap(8),
           Semantics(
             liveRegion: true,
             child: _text(
-              nfcMessage,
+              nfcMessage ?? '未能读取电子钱包，请保持贴卡并点「再次读取」。',
               role: GalleryTypography.label,
               color: t.warn,
             ),

@@ -267,6 +267,9 @@ class CommonUnitTu {
       _fciDiscretionary = extractFciDiscretionary(fci);
       return true;
     }
+    // The directory can establish a missing wallet, never its balance or
+    // serial. Retain only the public wallet AID on a rejected selection.
+    if (listed) observations['PPSE 4F'] = compactHex(aid);
     return false;
   }
 

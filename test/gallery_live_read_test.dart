@@ -665,6 +665,45 @@ void main() {
       return fixture;
     }
 
+    for (final listed in [true, false]) {
+      testWidgets('现金日志为空时区分钱包未读到与单一现金应用，目录声明钱包=$listed', (tester) async {
+        final reader = _ForegroundReader(
+          replayApdu: (frame) async =>
+              LocalHex.hexToBytes(switch (LocalHex.bytesToHex(frame)) {
+                '00A40000023F0000' when listed =>
+                  '6F2D840E325041592E5359532E4444463031A51BBF0C18'
+                      '610A4F08A000000632010106610A4F08A0000006320101059000',
+                '00A4040008A00000063201010600' =>
+                  '6F148408A000000632010106A508BF0C059F4D020B0A9000',
+                '80CA9F4F00' => '9F4F0D9A039F21039F02065F2A029C019000',
+                '00B2015C00' => '6A83',
+                _ => '6A82',
+              }),
+        );
+        final fixture = await startForegroundRead(tester, reader);
+        expect(reader.tap(), isTrue);
+        await pumpUntilGalleryReady(
+          tester,
+          () => fixture.app.hasCompletedRead,
+          '现金应用已确认',
+        );
+        await tester.pumpAndSettle();
+        expect(fixture.app.parsedCard?.parserId, CardParserIds.tunionCash);
+        expect(fixture.app.pendingCardSave, isNull);
+        expect(
+          find.textContaining('部分读取'),
+          listed ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.textContaining('未能读取电子钱包'),
+          listed ? findsOneWidget : findsNothing,
+        );
+        expect(find.text('暂无行程记录'), listed ? findsNothing : findsOneWidget);
+        expect(find.text('再次读取').hitTestable(), findsOneWidget);
+        await _unmount(tester);
+      });
+    }
+
     for (final failedConnect in [true, false]) {
       testWidgets('首页首次${failedConnect ? "连接失败" : "收包前丢卡"}时自动重连一次并完成逐应用读取', (
         tester,

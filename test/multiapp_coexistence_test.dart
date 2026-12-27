@@ -351,9 +351,12 @@ void main() {
       expect(card.info.applicationSerial, isNull);
       expect(card.info.balanceFen, isNull);
       expect(card.transactions, isEmpty);
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.confirmed, isFalse);
+      expect(wallet.listedWalletRejected, isTrue);
       expect(
-        scan.applications.singleWhere((a) => a.appId == 'tu').confirmed,
-        isFalse,
+        ApplicationEvidence.tryParse(wallet.toJson())!.listedWalletRejected,
+        isTrue,
       );
       expect(
         scan.applications.singleWhere((a) => a.appId == 'tuCash').recordCount,

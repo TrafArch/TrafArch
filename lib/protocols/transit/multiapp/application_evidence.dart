@@ -75,6 +75,13 @@ class ApplicationEvidence {
   /// 补充诊断原文，仅供展示，不替代字段。
   final List<String> notes;
 
+  bool get listedWalletRejected =>
+      appId == 'tu' &&
+      probed &&
+      !confirmed &&
+      state == ApplicationProbeState.selectRejected &&
+      observations['PPSE 4F'] == 'A000000632010105';
+
   /// 取识别/余额可用的展示字段；未知保持 null。
   List<ApduRecord> get trips =>
       records.where((r) => r.type == 2).toList(growable: false);
