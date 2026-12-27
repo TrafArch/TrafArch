@@ -640,6 +640,51 @@ void main() {
     }
   });
 
+  test('岭南通非空短槽后继续读取，空响应、拒绝或第 30 槽结束文件', () async {
+    const fare = '0001000000000000640912345678901200001201083011';
+    for (final end in ['空响应', '拒绝', '满30槽']) {
+      final short = fare.substring(0, end == '空响应' ? 2 : 44);
+      final replay = _Replay([
+        ..._rejectAppy().take(2),
+        _Step(_ticl),
+        _Step.reject('00B2014416'),
+        _Step('805C000204', '0000012C'),
+        _Step('00B201C417', short),
+        _Step('00B202C417', fare),
+        if (end == '满30槽')
+          for (var n = 3; n <= 30; n++)
+            _Step(
+              '00B2${_hex([n])}C417',
+              n == 30 ? fare.replaceFirst('0001', '0002') : '00' * 23,
+            )
+        else if (end == '空响应')
+          _Step('00B203C417')
+        else
+          _Step.reject('00B203C417'),
+        ..._beforeTuWallet(),
+        ..._rejectTuWallet(),
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'lingnan');
+      expect(wallet.trips.map((r) => r.recordNumber), [
+        2,
+        if (end == '满30槽') 30,
+      ]);
+      replay.verify();
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.readError, contains('长度 ${short.length ~/ 2}'));
+      expect(
+        wallet.records.singleWhere((r) => r.hasError).rawBody,
+        _bytes(short),
+      );
+      expect(wallet.balanceFen, 300);
+      expect(
+        scan.result!.readResult.extras.slots['lnt.transactions'],
+        hasLength(wallet.recordCount),
+      );
+    }
+  });
+
   test('岭南通跳过全 FF 和全零空槽，原槽位的零额进站和真实扣款仍保留', () async {
     final replay = _Replay([
       ..._lnt(fare: 'FF' * 23).take(6),

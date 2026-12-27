@@ -240,10 +240,8 @@ class LingnanTong {
         0xC4,
         0x17,
       ], 'LNT transaction $n');
-      if (body == null || body.length < 23) break;
-      if (body.length > 23) {
-        // A single-slot reply can contain the whole file, including fares
-        // already counted. Do not turn its prefix into another debit.
+      if (body == null || body.isEmpty) break;
+      if (body.length != 23) {
         records.add(
           ApduRecord()
             ..directory = 'PAY.TICL'
@@ -255,7 +253,10 @@ class LingnanTong {
         );
         extras.slots['lingnan.recordIssue'] ??=
             '岭南通 0x18 第 $n 槽长度 ${body.length}，预期 23';
-        break;
+        // A short response affects only this slot. An oversized reply can
+        // repeat the whole file, including fares already counted.
+        if (body.length > 23) break;
+        continue;
       }
       if (isBlankFare(body)) continue;
       final type = body[9];

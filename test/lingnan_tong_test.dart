@@ -250,20 +250,6 @@ void main() {
     },
   );
 
-  test(
-    'short transaction and failed status end the read, maximum is 30',
-    () async {
-      final short = Fixture(fares: [realFares.first, '010203', realFares.last]);
-      await short.read();
-      expect(short.trips, hasLength(1));
-      expect(short.commands.last, '00B202C417');
-      final bounded = Fixture(fares: List.filled(31, realFares.first));
-      await bounded.read();
-      expect(bounded.trips, hasLength(30));
-      expect(bounded.commands.last, '00B21EC417');
-    },
-  );
-
   test('transport errors stop all subsequent I/O and preserve partial observations', () async {
     for (final cmd in [
       '00B0950046',
