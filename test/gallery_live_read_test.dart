@@ -9450,6 +9450,48 @@ void main() {
       await _unmount(tester);
     });
 
+    Future<void> checkColdOctopusBalance(
+      WidgetTester tester, {
+      required bool dual,
+    }) async {
+      final database = testDatabase();
+      final source = await _showGallery(
+        tester,
+        _CardKind.octopus,
+        reader: dual ? (_OctopusTunionReader()..balanceFen = 4205) : null,
+        database: database,
+      );
+      await _read(tester, '开始读取', saveNew: true);
+      final saved = (await tester.runAsync(
+        source.app.cardRepository.getAllCards,
+      ))!.single;
+      await _unmount(tester);
+      final restored = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: database,
+      );
+      await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      final number = find.byKey(ValueKey('wallet-number-${saved.id}'));
+      String? shown() =>
+          number.evaluate().isEmpty ? null : tester.widget<Text>(number).data;
+      expect(shown(), '50.00');
+      await restored.app.setIncludeOctopusOverdraft(true);
+      await _settleIo(tester);
+      expect(shown(), '85.00');
+      expect(restored.native.discoveries, 0);
+      final unchanged = await tester.runAsync(
+        restored.app.cardRepository.getAllCards,
+      );
+      expect(unchanged!.single, saved);
+      await _unmount(tester);
+    }
+
+    testWidgets('冷启动的卡包行保留八达通港币净额和含额度读数', (tester) async {
+      await checkColdOctopusBalance(tester, dual: false);
+    });
+
     testWidgets('冷启动后从 FeliCa 快照恢复两个金额和按卡类确定的额度', (tester) async {
       final database = testDatabase();
       final source = await _showGallery(

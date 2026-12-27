@@ -290,6 +290,47 @@ void main() {
     }
   });
 
+  test('卡包预览只取八达通金额核验字段，不携带整组系统响应', () async {
+    const id = 'octopus-wallet';
+    const purse = {
+      'version': 2,
+      'idm': '0101010203040506',
+      'issueType': 'sold',
+      'raw': 850,
+      'reserveMinor': 3500,
+      'amountMinor': 5000,
+    };
+    final payload = CardSessionSnapshot(
+      extensions: const {
+        'octopusPurse': {...purse, 'extra': 'unneeded-purse-data'},
+        'felicaSystems': {
+          '8008': {'frames': ['unneeded-frame-data']},
+        },
+      },
+    ).encode();
+    final doc = _document(id);
+    await repository.importDocuments([
+      doc.copyWith(
+        card: doc.card.copyWith(
+          cardType: CardTypes.octopus,
+          cardFingerprint: 'felica:octopus:idm:0101010203040506',
+          sessionDataJson: Value(payload),
+        ),
+      ),
+    ]);
+    read.values.clear();
+    read.selects = 0;
+    final preview = await repository.walletPreview(id);
+    expect(read.selects, 1);
+    final summary = CardSessionSnapshot.decode(preview!.card.sessionDataJson!)!;
+    expect(summary.extensions['octopusPurse'], purse);
+    expect(
+      read.values.whereType<String>().where((v) => v.contains('unneeded-')),
+      isEmpty,
+    );
+    expect((await repository.getArchiveRows(id)).card!.sessionDataJson, payload);
+  });
+
   // These fixtures deliberately give several cards the same source ID.
   Future<void> importSeparateOwners(List<CardArchiveDocument> cards) async {
     final preview = await repository.previewImportDocuments(cards);

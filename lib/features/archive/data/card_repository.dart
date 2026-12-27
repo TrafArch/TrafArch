@@ -844,6 +844,19 @@ class CardRepository {
           'context', j -> '$.context', 'observations', j -> '$.observations',
           'macauPass', CASE WHEN json_type(j, '$.macauPass')='object' THEN
              json_object('version', j -> '$.macauPass.version', 'balance', j -> '$.macauPass.balance') END,
+          'octopusPurse', CASE WHEN json_extract(j, '$.octopusPurse.version')=2 THEN
+             json_object(
+               'version', j -> '$.octopusPurse.version',
+               'idm', j -> '$.octopusPurse.idm',
+               'issueType', j -> '$.octopusPurse.issueType',
+               'raw', j -> '$.octopusPurse.raw',
+               'reserveMinor', j -> '$.octopusPurse.reserveMinor',
+               'amountMinor', j -> '$.octopusPurse.amountMinor')
+             WHEN json_type(j, '$.octopusPurse.version') IS NULL AND
+                  json_type(j, '$.octopusPurse.format')='text' THEN
+             json_object('format', j -> '$.octopusPurse.format',
+                         'idm', j -> '$.octopusPurse.idm',
+                         'raw', j -> '$.octopusPurse.raw') END,
           'recordProvenance', CASE
             WHEN json_type(j, '$.recordProvenance.rawApplicationSerial') IS NOT NULL
               THEN json_object('rawApplicationSerial', j -> '$.recordProvenance.rawApplicationSerial')
