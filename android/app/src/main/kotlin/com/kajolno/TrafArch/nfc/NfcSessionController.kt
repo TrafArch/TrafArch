@@ -27,6 +27,7 @@ internal class NfcSessionController(private val activity: Activity) {
         val passive: Boolean, val probe: Boolean,
     ) {
         val gate = Any()
+        val registration = NfcDiscoveryLifecycle.Registration()
         @Volatile var stopped = false
         var state = State.WAITING // Main looper only.
         var connection: NfcConnection? = null // Installed on the main looper only.
@@ -135,17 +136,17 @@ internal class NfcSessionController(private val activity: Activity) {
                 }
             } else null
             if (session.passive) taps.arm(SystemClock.elapsedRealtime())
+            val isCurrent = session.registration.begin {
+                !disposed && foreground && active === session &&
+                    !session.stopped && session.state == State.WAITING
+            }
             NfcDiscoveryLifecycle.activate(
                 flags = NfcDiscoveryLifecycle.readerFlags(session.felicaOnly, session.probe),
-                isCurrent = {
-                    !disposed && foreground && active === session &&
-                        !session.stopped && session.state == State.WAITING
-                },
+                isCurrent = isCurrent,
                 disable = { adapter?.disableReaderMode(activity) },
                 enable = { flags ->
-                    // Capture the registering session; never claim a newer pending reply.
                     adapter?.enableReaderMode(activity, { tag ->
-                        main.post { discovered(session, tag) }
+                        main.post { if (isCurrent()) discovered(session, tag) }
                     }, flags, options)
                 },
             )
@@ -164,7 +165,6 @@ internal class NfcSessionController(private val activity: Activity) {
     }
 
     private fun discovered(session: Session, tag: Tag) {
-        if (disposed || !foreground || active !== session || session.state != State.WAITING) return
         if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return
         val uid = tag.id ?: byteArrayOf()
         if (session.passive && taps.repeated(uid, SystemClock.elapsedRealtime())) {

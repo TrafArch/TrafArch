@@ -18,6 +18,16 @@ internal object NfcDiscoveryLifecycle {
     const val READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
         NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_V or FELICA_READER_FLAGS
 
+    /** A WAITING session can survive pause/resume, its old reader callback cannot. */
+    class Registration {
+        private var generation = 0L
+
+        fun begin(isWaiting: () -> Boolean): () -> Boolean {
+            val current = ++generation
+            return { current == generation && isWaiting() }
+        }
+    }
+
     fun readerFlags(felicaOnly: Boolean, probe: Boolean): Int {
         val flags = when {
             felicaOnly -> FELICA_READER_FLAGS

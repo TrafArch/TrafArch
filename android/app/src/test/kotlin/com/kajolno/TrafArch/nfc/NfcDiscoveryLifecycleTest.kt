@@ -128,6 +128,23 @@ class NfcDiscoveryLifecycleTest {
     }
 
     @Test
+    fun resumedSessionRejectsCallbacksQueuedByItsPreviousRegistration() {
+        val registration = NfcDiscoveryLifecycle.Registration()
+        var foreground = true
+        var waiting = true
+        val beforePause = registration.begin { foreground && waiting }
+        assertTrue(beforePause())
+        foreground = false
+        assertFalse(beforePause())
+        foreground = true
+        val afterResume = registration.begin { foreground && waiting }
+        assertFalse(beforePause())
+        assertTrue(afterResume())
+        waiting = false
+        assertFalse(afterResume())
+    }
+
+    @Test
     fun cancellationDuringResetDoesNotReenableDiscovery() {
         val reader = PresentTagReader()
         var current = true

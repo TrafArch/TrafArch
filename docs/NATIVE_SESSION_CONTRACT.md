@@ -251,8 +251,10 @@ pending close even after the listening flag clears. Manual reads and QR acquisit
 wait for that reply. A failed release blocks both until a successful retry.
 
 Native states are `WAITING`, `DISCOVERING`, `CONNECTED`, `METADATA_ONLY`, `CLOSED`.
-Reader callbacks capture the registering session. The main looper claims only the
-first discovery for that same active waiting session. The worker registers every
+Reader callbacks capture both the session and its reader registration. A resumed
+wait retains its session ID, but callbacks queued before the pause cannot claim
+the new registration. The main looper claims only the first eligible discovery
+for that same active waiting session. The worker registers every
 technology handle before connecting, including the existing optional MIFARE probe.
 Connection/metadata publication checks identity again on the main looper.
 
