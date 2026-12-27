@@ -28,15 +28,15 @@ internal object NfcDiscoveryLifecycle {
         }
     }
 
-    fun readerFlags(felicaOnly: Boolean, probe: Boolean): Int {
+    fun readerFlags(felicaOnly: Boolean, probe: Boolean, silentRetry: Boolean = false): Int {
         val flags = when {
             felicaOnly -> FELICA_READER_FLAGS
             probe -> ISO_DEP_READER_FLAGS
             else -> READER_FLAGS
         }
         // Android plays its discovery sound before delivering the callback.
-        // A companion or UID recheck belongs to the already acknowledged tap.
-        return if (probe) flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS else flags
+        // A retry, companion or UID recheck belongs to the acknowledged tap.
+        return if (probe || silentRetry) flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS else flags
     }
 
     fun activate(

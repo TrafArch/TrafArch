@@ -65,7 +65,7 @@ abstract interface class NfcProbeChannel implements SessionNfcChannel {
 /// Passive discovery owns a normal session, but does not start a logical read
 /// (or replace the displayed result) until a tag arrives.
 abstract interface class ForegroundNfcChannel implements SessionNfcChannel {
-  Future<NfcScanResult> waitForTag(String sessionId);
+  Future<NfcScanResult> waitForTag(String sessionId, {bool silentRetry = false});
 }
 
 class MethodChannelNfcChannel implements NfcProbeChannel, ForegroundNfcChannel {
@@ -74,10 +74,13 @@ class MethodChannelNfcChannel implements NfcProbeChannel, ForegroundNfcChannel {
   );
 
   @override
-  Future<NfcScanResult> waitForTag(String sessionId) async {
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  }) async {
     final raw = await _foreground.invokeMapMethod<Object?, Object?>(
       'waitForTag',
-      {'sessionId': sessionId},
+      {'sessionId': sessionId, if (silentRetry) 'silentRetry': true},
     );
     if (raw == null) throw PlatformException(code: 'NFC_SCAN_FAILED');
     return NfcScanResult.fromMap(raw);

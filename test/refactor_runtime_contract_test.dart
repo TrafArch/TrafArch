@@ -20,6 +20,34 @@ import 'support/online_reference_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('前台重连单独标记静音，正常等卡的通道参数保持不变', () async {
+    const channel = MethodChannel('transit_card_analyzer/nfc_foreground');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final requests = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'waitForTag');
+      requests.add(call.arguments);
+      return {
+        'sessionId': call.arguments['sessionId'],
+        'uid': '01020304',
+        'technologies': ['IsoDep'],
+        'isoDepConnected': true,
+        'timestamp': '2026-12-27T05:00:00Z',
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const nfc = MethodChannelNfcChannel();
+    await nfc.waitForTag('manual');
+    await nfc.waitForTag('retry', silentRetry: true);
+    await nfc.waitForTag('next');
+    expect(requests, [
+      {'sessionId': 'manual'},
+      {'sessionId': 'retry', 'silentRetry': true},
+      {'sessionId': 'next'},
+    ]);
+  });
+
   late Directory directory;
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() {
@@ -511,8 +539,10 @@ class _ForegroundSessions extends _Sessions implements ForegroundNfcChannel {
   final closeGate = Completer<void>();
 
   @override
-  Future<NfcScanResult> waitForTag(String sessionId) async =>
-      (await scanSession(sessionId))!;
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  }) async => (await scanSession(sessionId))!;
 
   @override
   Future<void> closeSession(String sessionId) async {

@@ -83,6 +83,24 @@ class NfcDiscoveryLifecycleTest {
     }
 
     @Test
+    fun automaticRetryIsSilentForTheWholeWaitAndNextUserReadCanSound() {
+        val reader = PresentTagReader()
+        val normal = NfcDiscoveryLifecycle.READER_FLAGS
+        for (retry in listOf(false, true, false)) {
+            val flags = NfcDiscoveryLifecycle.readerFlags(
+                felicaOnly = false, probe = false, silentRetry = retry,
+            )
+            assertEquals(normal, flags and NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS.inv())
+            NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable) {
+                reader.enable(it, NfcAdapter.FLAG_READER_NFC_A)
+            }
+            if (retry) assertEquals(1, reader.sounds)
+        }
+        assertEquals(3, reader.discoveries)
+        assertEquals(2, reader.sounds)
+    }
+
+    @Test
     fun companionDiscoveryAndUidRecheckOnlySoundOnTheInitialTap() {
         val iso = NfcAdapter.FLAG_READER_NFC_A
         val felica = NfcAdapter.FLAG_READER_NFC_F

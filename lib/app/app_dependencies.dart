@@ -821,11 +821,11 @@ class AppDependencies extends OwnedNotifier {
       _ordinaryStop == null &&
       !nfcReleaseFailed;
 
-  Future<NfcScanResult?> waitForTag() async {
+  Future<NfcScanResult?> waitForTag({bool silentRetry = false}) async {
     if (!canListen) return null;
     final adapterRevision = _nfcAdapterRevision;
     try {
-      return await scan.waitForTag();
+      return await scan.waitForTag(silentRetry: silentRetry);
     } on PlatformException catch (failure) {
       if (failure.code == 'NFC_DISABLED' || failure.code == 'NFC_UNAVAILABLE') {
         // Discovery errors may wait for a physical close. A newer power

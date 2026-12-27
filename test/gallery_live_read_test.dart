@@ -694,6 +694,9 @@ void main() {
         expect(reader.armed, isTrue);
         expect(reader.current, isNot(first));
         expect(fixture.app.pendingCardSave, isNull);
+        await tester.pump(const Duration(milliseconds: 900));
+        expect(reader.armed, isTrue);
+        expect(reader.silentWaits, [false, true]);
         final exchanging = reader.block = Completer<void>();
         expect(reader.tap(), isTrue);
         await tester.pump();
@@ -11055,6 +11058,7 @@ class _Reader implements NfcChannel, FelicaChannel {
 class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
   _ForegroundReader({super.replayApdu}) : super(_CardKind.tu);
   final closeRequests = <String>[];
+  final silentWaits = <bool>[];
   Completer<NfcScanResult>? waiting;
   String? current;
   final commands = <List<int>>[];
@@ -11062,8 +11066,12 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
   bool get armed => waiting != null;
 
   @override
-  Future<NfcScanResult> waitForTag(String sessionId) {
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  }) {
     expectSync(waiting, isNull);
+    silentWaits.add(silentRetry);
     current = sessionId;
     waiting = Completer<NfcScanResult>();
     return waiting!.future;

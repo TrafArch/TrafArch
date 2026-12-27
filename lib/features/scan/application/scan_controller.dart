@@ -104,7 +104,7 @@ class ScanController extends OwnedNotifier {
   bool get releasing =>
       _session == null && _pendingCloses.containsKey(_closing);
 
-  Future<NfcScanResult?> waitForTag() async {
+  Future<NfcScanResult?> waitForTag({bool silentRetry = false}) async {
     final native = channel;
     if (native is! ForegroundNfcChannel ||
         disposed ||
@@ -117,7 +117,7 @@ class ScanController extends OwnedNotifier {
     final id = nextNfcSessionId();
     _session = _listening = id;
     try {
-      final result = await native.waitForTag(id);
+      final result = await native.waitForTag(id, silentRetry: silentRetry);
       if (!_current(id)) return null;
       if (result.sessionId != id) {
         throw PlatformException(code: 'STALE_SESSION');

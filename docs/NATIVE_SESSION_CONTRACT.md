@@ -104,17 +104,13 @@ The retry requires a successful physical close and uses the existing
 at most two seconds. A received response or failed close prevents this
 automatic retry. A retry does not replay exchanges on the old connection.
 
-Reader reactivation can immediately rediscover a card still in range.
-After a foreground tag yields only metadata or its last transport exchange
-fails, `NfcTapGuard` starts a 550 ms quiet period upon successful physical
-release. A normal read clears this period, so another manual tap can sound
-immediately. A foreground wait started within the quiet period
-can connect immediately, including to the same card. Android suppresses the
-discovery sound during that short window for any card. If the same reader
-registration is still waiting at expiry, normal feedback resumes without a
-reader reset. Closing an empty wait or resuming it never extends the window.
-No previous UID is retained or passed to `NfcAdapter.ignore`. Each waiting
-session still claims just one discovery.
+Only the bounded rediscovery after an actual tag was lost uses the optional
+`silentRetry: true` argument of `nfc_foreground.waitForTag`. Android applies
+`FLAG_READER_NO_PLATFORM_SOUNDS` throughout that wait, including if the user
+needs more time to move the card. A new manual request sends only `sessionId`
+and has normal feedback immediately. No wall-clock guess, retained UID or
+`NfcAdapter.ignore` is involved. Each wait claims a single discovery. The
+main NFC channel, bytes, ownership and close acknowledgements are unchanged.
 
 ### Application probe discovery
 

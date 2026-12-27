@@ -117,7 +117,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     final guide = _guideRevision;
     var promoted = false;
     try {
-      final tag = await app.waitForTag();
+      final tag = await app.waitForTag(silentRetry: _reconnectWindow != null);
       if (tag == null) {
         // An unsolicited native stop must not spin up another discovery.
         if (guide == _guideRevision && _eligible) {
