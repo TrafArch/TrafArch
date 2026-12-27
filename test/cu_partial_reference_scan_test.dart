@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_contr
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
@@ -36,6 +37,83 @@ void main() {
       temp.deleteSync(recursive: true);
     });
   });
+
+  for (final (clock, station) in [
+    ('010000', '徐泾东'),
+    ('035959', '徐泾东'),
+    ('040000', '当前站名'),
+    ('050000', '当前站名'),
+  ]) {
+    test('上海 TU 与 CU 的同笔交易按受理地时钟核对历史站名 $clock', () async {
+      final knowledge = await _cuOnly(
+        cuFixture(
+          addRows: (db) {
+            db.execute('''
+          INSERT INTO station_lookup(
+            region_code, match_key, match_mode, required_transaction_type,
+            priority, station_id, transport_type, line_name, station_name,
+            source_field, source_key
+          ) VALUES (
+            '2000', '200011023400', 'exact', 2, 2, 2, 'metro', '2号线',
+            '当前站名', 'M0.B.b', '2000110234'
+          )
+        ''');
+          },
+        ),
+      );
+      final record = '0001000000000000C80920001102340020240921$clock';
+      var selected = '';
+      final result = (await LocalCardReader((cmd) async {
+        final hex = LocalHex.bytesToHex(cmd);
+        if (cmd[1] == 0xA4) {
+          selected = switch (hex) {
+            '00A4040009A0000000038698070100' => 'cu',
+            '00A4040008A00000063201010500' => 'tu',
+            _ => '',
+          };
+          if (selected == 'cu')
+            return LocalHex.hexToBytes('6F0B8409A000000003869807019000');
+          return selected == 'tu' ? [0x90, 0] : [0x6A, 0x82];
+        }
+        return LocalHex.hexToBytes(switch ((selected, hex)) {
+          ('cu', '00B095001E') =>
+            '8698200001260000010220001122334455667788202401012030123100009000',
+          ('tu', '00B0950000') =>
+            '02002900FFFFFFFF0201031047700000000000012024010120291231AABB9000',
+          ('cu' || 'tu', '805C000204') => '000027109000',
+          ('cu', '00B201C417') || ('tu', '00B201C500') => '${record}9000',
+          _ => '6A83',
+        });
+      }).read())!;
+      final view = ScanPresentation(
+        TransitReadOutcome(
+          result.parsedCard,
+          applications: result.applications,
+        ),
+        knowledge,
+      );
+      final cu = view.cityUnionTransactions.single;
+      expect(cu.location.value?.sourceKey, '2000110234');
+      expect(cu.location.value?.station, station);
+      final archive = ArchiveController(
+        CardRepository(testDatabase()),
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(archive.dispose);
+      archive.stage(view, 'shanghai', DateTime.utc(2026, 12, 27), const []);
+      final saved = CardSessionSnapshot.decode(
+        archive.pending!.sessionDataJson!,
+      )!;
+      for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
+        expect(trip.stationLabel, station);
+        expect(trip.lineLabel, '2号线');
+        expect(trip.rawHex, record);
+        expect(trip.amountFen, 200);
+        expect(trip.time, DateTime.parse('2024-09-21T$clock'));
+      }
+    });
+  }
 
   test('CU 缺包区别于真实未命中，不能套用已装 TU 库的同码站', () async {
     final fixture = stationScenario((data) {

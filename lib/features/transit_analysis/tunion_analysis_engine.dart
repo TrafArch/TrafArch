@@ -415,12 +415,23 @@ class AnalysisEngine {
     if (identity?.regionCode != '2000' || identity?.carrier == null) {
       return null;
     }
+    // Shanghai's local terminal uses the same civil clock in both purses.
+    // Convert only the CU lookup instant, retaining the original TU time.
+    final clock = transaction.time;
+    final lookupTime = DateTime.utc(
+      clock.year,
+      clock.month,
+      clock.day,
+      clock.hour,
+      clock.minute,
+      clock.second,
+    ).subtract(const Duration(hours: 8));
     final resolved = knowledge.cuTerminals.resolve(
       identity!.terminal,
       CuLookupContext(
         regionCode: '2000',
         decodedCarrierType: identity.carrier,
-        transactionTime: transaction.time,
+        transactionTime: lookupTime,
         busLookupEnabled: true,
       ),
     );
