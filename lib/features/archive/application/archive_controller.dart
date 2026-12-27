@@ -687,7 +687,7 @@ class ArchiveController extends OwnedNotifier {
       parseVersion: parseVersion ?? kTripParseVersion,
       initialCustomName: initialCustomName,
       beforeDocumentRefresh: mayKeepPartialEnvelope
-          ? (id) => _updateRetainedBalanceSource(id, item)
+          ? (id, replayId) => _updateRetainedBalanceSource(id, item, replayId)
           : null,
     );
   }
@@ -698,6 +698,7 @@ class ArchiveController extends OwnedNotifier {
   Future<void> _updateRetainedBalanceSource(
     String id,
     PendingCardSave item,
+    String? equalTimeReplayId,
   ) async {
     final db = repository.db;
     final saved = await (db.select(
@@ -741,10 +742,13 @@ class ArchiveController extends OwnedNotifier {
       );
       source = history.balanceSource;
       if (matchAttempt) {
+        // Equal-time retries keep the original attempt in the verified batch.
+        // A competing attempt in an imported summary still blocks the link.
         final captures = history.batches.where(
           (batch) =>
-              batch.decoded.snapshot?.extensions['captureAttemptId'] ==
-                  item.pendingSaveId &&
+              (batch.id == equalTimeReplayId ||
+                  batch.decoded.snapshot?.extensions['captureAttemptId'] ==
+                      item.pendingSaveId) &&
               snapshotBalanceMatches(saved, batch.decoded.snapshot),
         );
         final capture = captures.length == 1 ? captures.single : null;

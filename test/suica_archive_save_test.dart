@@ -109,6 +109,38 @@ Future<void> _complete(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('部分读取后重试原时刻的余额读取，保留原始批次和整日元来源', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    Future<void> save(String attempt, int ms, int? amount) async {
+      await _complete(
+        app,
+        _read(balance: amount),
+        attempt,
+        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      );
+      expect(await app.acceptPendingSave(attempt), isTrue);
+    }
+
+    await save('original', 100, 900);
+    await save('partial', 200, null);
+    final original = (await repo.exportDocuments()).single;
+    expect(original.card.balanceText, 'JP￥900');
+    await save('retry', 100, 900);
+    final retried = (await repo.exportDocuments()).single;
+    expect(retried.card.balanceText, 'JP￥900');
+    expect(retried.card.sessionDataJson, original.card.sessionDataJson);
+    expect(retried.batches, original.batches);
+    final history = await ArchiveHistory(repo).load(retried.card.id);
+    expect(history.balanceText, retried.card.balanceText);
+    expect(history.balanceSource!.batchId, original.batches.last.id);
+    expect(history.balanceSource!.observedAt, 100);
+    expect(history.batches, hasLength(2));
+    await save('next', 300, 800);
+    expect((await repo.exportDocuments()).single.batches, hasLength(3));
+  });
+
   test('合并独立备份时较新一次漏读余额，摘要与详情都保留原日元精度', () async {
     final app = _app(testDatabase());
     final repo = app.cardRepository;

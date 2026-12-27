@@ -114,7 +114,8 @@ class CardRepository {
     ArchiveContext? readContext,
     String? payloadWithRetainedBalance,
     String? initialCustomName,
-    Future<void> Function(String cardId)? beforeDocumentRefresh,
+    Future<void> Function(String cardId, String? equalTimeReplayId)?
+    beforeDocumentRefresh,
   }) async {
     final at = (capture.readAt ?? DateTime.now()).millisecondsSinceEpoch;
     final identity = capture.identity;
@@ -310,7 +311,12 @@ class CardRepository {
         );
       }
     }
-    if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
+    if (beforeDocumentRefresh != null) {
+      await beforeDocumentRefresh(
+        cardId,
+        matched?.readAt == at ? batchId : null,
+      );
+    }
     final document = await store.refresh(cardId, verifiedPrevious: previous);
     if (document == null) throw StateError('无法确认写入的卡片档案');
     return (card: document.card, batchId: batchId);
