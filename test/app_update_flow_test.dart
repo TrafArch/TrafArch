@@ -465,6 +465,39 @@ void main() {
     });
   }
 
+  testWidgets('取消下载并选择暂不更新后，旧检查失败不再提示下载或跳转发布页', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(inDialog(find.text('收起')));
+    await tester.pumpAndSettle();
+    fetch = Completer<void>();
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
+    await tester.tap(find.text('查看进度'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(inDialog(find.text('取消下载')));
+    await tester.pump();
+    await tester.tap(inDialog(find.text('暂不更新')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(UpdateDialog), findsNothing);
+    body = Uint8List.fromList(utf8.encode('{}'));
+    fetch.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检查更新失败'), findsNothing);
+    expect(find.text('查看发布页'), findsNothing);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检查更新失败'), findsOneWidget);
+    expect(find.text('查看发布页'), findsOneWidget);
+  });
+
   testWidgets('下载校验后优先交给外部安装器，取消后保留安装包且不申请权限', (tester) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
