@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart' show Value, Variable;
 
+import '../../../protocols/bytes.dart' show bytesEqual;
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
+import '../../../protocols/transit/local/card_aid.dart' show CardAid;
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
@@ -693,6 +695,7 @@ class ArchiveHistory {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
       final rotatingSlots = <String, Map<int, int>>{};
+      late final wuhanEcho = _legacyWuhanEcho(snapshot);
       void add(
         String section,
         Map<String, dynamic> fields, {
@@ -766,6 +769,12 @@ class ArchiveHistory {
             raw,
           ]);
           final slots = rotatingSlots.putIfAbsent(identity, () => {});
+          if (wuhanLog &&
+              slots.isNotEmpty &&
+              wuhanEcho != null &&
+              bytesEqual(raw.cast<int>(), wuhanEcho)) {
+            return;
+          }
           final occurrence = slots.putIfAbsent(
             fields['recordNumber'] as int,
             () => slots.length,
@@ -1202,6 +1211,79 @@ typedef _PhysicalProcessSlot = ({
   int frameIndex,
 });
 
+/// A missing physical frame could hide an application switch.
+List<Map<String, dynamic>> _completeFrameSequence(
+  CardSessionSnapshot snapshot,
+) {
+  final frames = snapshot.rawEvidence
+      .where((item) => item['kind'] == 'physical_frame')
+      .toList();
+  if (frames.isEmpty) return const [];
+  final session = frames.first['sessionId'];
+  final attempt = snapshot.extensions['captureAttemptId'];
+  if (session is! String ||
+      session.trim().isEmpty ||
+      (attempt != null && attempt != session)) {
+    return const [];
+  }
+  // ScanController records every exchange in one session, starting at index 0.
+  for (var index = 0; index < frames.length; index++) {
+    if (frames[index]['index'] is! int ||
+        frames[index]['index'] != index ||
+        frames[index]['sessionId'] != session) {
+      return const [];
+    }
+  }
+  return frames;
+}
+
+/// Older captures exposed every slot even when the card ignored P1. Only
+/// collapse the exact repeated body after verifying the full WHCTC exchange.
+List<int>? _legacyWuhanEcho(CardSessionSnapshot snapshot) {
+  final frames = _completeFrameSequence(snapshot);
+  var selected = false;
+  var nextSlot = 0;
+  List<int>? first;
+  for (final frame in frames) {
+    final command = _evidenceBytes(frame['command']);
+    final reply = _evidenceBytes(frame['response']);
+    if (frame['transport'] != 'iso-dep' ||
+        frame['errorCode'] != null ||
+        frame['error'] != null ||
+        command == null ||
+        command.length < 2 ||
+        reply == null ||
+        reply.length < 2) {
+      selected = false;
+      continue;
+    }
+    final ok = reply[reply.length - 2] == 0x90 && reply.last == 0;
+    if (command[1] == 0xA4) {
+      selected = ok && bytesEqual(command, CardAid.payWhctc);
+      nextSlot = 0;
+      first = null;
+      continue;
+    }
+    if (!selected) continue;
+    if (nextSlot == 0) {
+      if (!bytesEqual(command, const [0, 0xB2, 1, 0xC5, 0])) continue;
+      if (ok && reply.length >= 25) return null;
+      nextSlot = 1;
+      continue;
+    }
+    if (!ok ||
+        reply.length != 25 ||
+        !bytesEqual(command, [0, 0xB2, nextSlot, 0xC4, 0])) {
+      return null;
+    }
+    first ??= reply;
+    if (!bytesEqual(reply, first)) return null;
+    if (nextSlot == 10) return first.sublist(0, 23);
+    nextSlot++;
+  }
+  return null;
+}
+
 /// Old cycle[] arrays omitted physical coordinates. A complete captured SELECT
 /// and single-record exchange can recover them without modifying the snapshot.
 /// Decoded array positions and legacy tu_process_record indexes are not proof.
@@ -1217,26 +1299,9 @@ Map<String, _PhysicalProcessSlot> _recoverPhysicalProcessSlots(
       aid.length > 32) {
     return const {};
   }
-  final frames = snapshot.rawEvidence
-      .where((item) => item['kind'] == 'physical_frame')
-      .toList();
+  final frames = _completeFrameSequence(snapshot);
   if (frames.isEmpty) return const {};
-  final session = frames.first['sessionId'];
-  final attempt = snapshot.extensions['captureAttemptId'];
-  if (session is! String ||
-      session.trim().isEmpty ||
-      (attempt != null && attempt != session)) {
-    return const {};
-  }
-  // ScanController records every exchange in one session, starting at index 0.
-  // A missing frame may hide a SELECT; do not extend context across that gap.
-  for (var index = 0; index < frames.length; index++) {
-    if (frames[index]['index'] is! int ||
-        frames[index]['index'] != index ||
-        frames[index]['sessionId'] != session) {
-      return const {};
-    }
-  }
+  final session = frames.first['sessionId'] as String;
 
   var selected = false;
   final slotCounts = <int, int>{};

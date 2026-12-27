@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
@@ -7,6 +9,7 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
+import 'package:transit_card_analyzer/features/scan/domain/captured_frame.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
@@ -203,6 +206,95 @@ void main() {
           expect(app.transportFailure?.kind, TransportFailureKind.tagLost);
         } else {
           expect(app.readError, isNull);
+        }
+      });
+    }
+
+    for (final (scenario, count) in [
+      ('逐槽回显', 1),
+      ('整包首槽不全', 1),
+      ('完整批量', 10),
+      ('缺帧', 10),
+      ('其他应用', 10),
+      ('不同响应', 10),
+    ]) {
+      test('旧版武汉通十笔相同流水按本次物理响应核对 $scenario', () async {
+        final frames = <CapturedFrame>[];
+        final at = DateTime.utc(2026, 12, 27);
+        const attempt = 'legacy-whctc';
+        final result = (await LocalCardReader((command) async {
+          final response = switch (_hex(command)) {
+            '00B201C500' when scenario == '完整批量' =>
+              _ok([for (var i = 0; i < 10; i++) ..._logRecord]),
+            '00B201C500' when scenario == '整包首槽不全' => _ok([0, 1]),
+            _ when command[1] == 0xB2 && command[3] == 0xC4 => _ok(_logRecord),
+            _ => _whctcResponse(command),
+          };
+          frames.add(
+            CapturedFrame(
+              sessionId: attempt,
+              index: frames.length,
+              transport: 'iso-dep',
+              capturedAt: at,
+              command: command,
+              response: response,
+            ),
+          );
+          return response;
+        }).read())!;
+        final repo = CardRepository(testDatabase());
+        final controller = ArchiveController(
+          repo,
+          const MethodChannelLogExporter(),
+          (_) {},
+        );
+        addTearDown(controller.dispose);
+        final view = ScanPresentation(
+          TransitReadOutcome(result.parsedCard, applications: result.applications),
+          KnowledgeBase.empty(),
+        );
+        controller.stage(view, attempt, at, frames);
+        final item = controller.pending!;
+        final json = jsonDecode(item.sessionDataJson!) as Map;
+        // Older versions projected every successful slot as a separate trip.
+        final local = json['localCardTrips'] as Map;
+        final first = (local['records'] as List).first as Map;
+        local['records'] = [
+          for (var i = 1; i <= 10; i++) {...first, 'recordNumber': i},
+        ];
+        final physical = (json['rawEvidence'] as List)
+            .where((row) => row['kind'] == 'physical_frame');
+        for (final frame in physical) {
+          final cmd = _hex(List<int>.from(frame['command']));
+          if (scenario == '缺帧' && cmd == '00B205C400') frame['index'] = -1;
+          if (scenario == '其他应用' && cmd == _selectWhctc) {
+            frame['command'][5] = 0;
+          }
+          if (scenario == '不同响应' && cmd == '00B209C400') {
+            frame['response'][1] = 2;
+          }
+        }
+        await repo.saveIdentity(
+          fingerprint: item.fingerprint,
+          identity: item.identity,
+          sessionDataJson: jsonEncode(json),
+          readAt: at,
+        );
+        final doc = (await repo.exportDocuments()).single;
+        final history = await ArchiveHistory(repo).load(doc.card.id);
+        expect(history.localCardRecords, hasLength(count));
+        expect(projectGalleryArchiveSpending(history).total, 1000 * count);
+        expect(projectArchiveRecords([history]), hasLength(count));
+        final stored = jsonDecode(doc.batches.single.payloadJson);
+        expect(stored['rawEvidence'], json['rawEvidence']);
+        expect(stored['localCardTrips'], local);
+        if (count == 1) {
+          controller.clearSession();
+          controller.stage(view, 'new', at.add(const Duration(days: 1)), const []);
+          expect(await controller.accept('new'), isTrue);
+          final next = await ArchiveHistory(repo).load(doc.card.id);
+          expect(next.localCardRecords, hasLength(1));
+          expect(projectGalleryArchiveSpending(next).total, 1000);
         }
       });
     }
