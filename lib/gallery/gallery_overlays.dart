@@ -233,6 +233,9 @@ extension _GalleryOverlays on _GalleryViewState {
       left: false,
       right: false,
       child: SingleChildScrollView(
+        // The phone sheet and drawer use different scroll controllers. Keep
+        // the reading position in this trip's route when the shell changes.
+        key: const PageStorageKey('trip-detail-scroll'),
         controller: scrollController,
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
         child: _adaptiveTripDetail(),
