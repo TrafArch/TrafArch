@@ -78,7 +78,11 @@ class WuhanTongCard {
   }
 
   /// 读取 SFI 24 的完整前缀，再逐槽补读至文件末尾、回卷或第 10 槽。
-  Future<void> readLogs(CardInfo info, List<ApduRecord> records) async {
+  Future<void> readLogs(
+    CardInfo info,
+    List<ApduRecord> records, [
+    CardExtras? extras,
+  ]) async {
     final whole = await _apdu(
       const [0x00, 0xB2, 0x01, (_sfiLog << 3) | 0x05, 0x00],
       '0x18#WHCTC',
@@ -101,6 +105,7 @@ class WuhanTongCard {
     }
 
     final firstBulkLog = records.skip(logStart).firstOrNull?.response;
+    var singleSlotsOnly = whole == null || whole.isEmpty;
     for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],
@@ -108,9 +113,27 @@ class WuhanTongCard {
         records: records,
       );
       if (resp == null || resp.length < _recordLength) break;
+      if (resp.length != _recordLength) singleSlotsOnly = false;
       final raw = resp.sublist(0, _recordLength);
       if (firstBulkLog != null && bytesEqual(raw, firstBulkLog)) break;
       _appendLog(records, raw, recNo);
+    }
+
+    // Some cards can ignore P1. Only a full sweep of identical individual
+    // replies, including sequence and time, lacks independent slot evidence.
+    // Preserve all observations on a normal end, interruption or bulk read.
+    if (!singleSlotsOnly || records.length - logStart != _maxLogs) return;
+    final first = records[logStart].response!;
+    final rest = records.skip(logStart + 1);
+    if (rest.any((row) => !bytesEqual(first, row.response!))) return;
+    extras?.slots['wuhan.recordIssue'] =
+        '武汉通逐槽读取的 10 条流水原文完全相同，无法核实独立槽位，仅确认一笔。';
+    for (final row in rest) {
+      row
+        ..type = 0
+        ..balanceDelta = 0
+        ..hasError = true
+        ..label = '0x18#WHCTC（重复响应原文）';
     }
   }
 

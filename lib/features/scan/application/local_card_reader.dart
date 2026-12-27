@@ -192,8 +192,8 @@ class LocalCardReader {
           );
           return;
         }
-        error ??= extras.slots['macau.recordIssue'];
       }
+      error ??= extras.slots['$id.recordIssue'];
       if (identityOnly) {
         if (info.cardNumber.isEmpty) error ??= '应用卡号未读取';
       } else if (info.observedBalance == null) {
@@ -262,9 +262,9 @@ class LocalCardReader {
     await local('wuhan', (info, rows, _) => wuhan.probe(info, rows), (
       info,
       rows,
-      _,
+      extras,
     ) async {
-      await wuhan.readLogs(info, rows);
+      await wuhan.readLogs(info, rows, extras);
       await trips.reconstructBalances(info, rows);
       TripDeduper().process(info, rows);
     });

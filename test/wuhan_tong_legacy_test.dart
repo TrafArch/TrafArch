@@ -83,6 +83,73 @@ void main() {
       expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isFalse);
     });
 
+    test('整包被拒且逐读十槽完全相同时只核实一笔，原始响应仍全部可查', () async {
+      final link = _CardLink((cmd) {
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) return _ok(_logRecord);
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+      expect(result.readResult.trips.map((r) => r.balanceDelta), [-1000]);
+      expect(app.recordCount, 1);
+      expect(app.state, ApplicationProbeState.partial);
+      expect(app.readError, contains('仅确认一笔'));
+      expect(app.transportFailure, isNull);
+      expect(result.applications.last.probed, isTrue);
+      final restored = ApplicationEvidence.tryParse(app.toJson())!;
+      expect(restored.trips.single.recordNumber, 1);
+      expect(restored.readError, app.readError);
+      final raw = restored.records.where((r) => r.fileSelector == 0xC4);
+      expect(raw.map((r) => r.recordNumber), [for (var i = 1; i <= 10; i++) i]);
+      expect(raw.map((r) => r.response), everyElement(_logRecord));
+
+      final repository = CardRepository(testDatabase());
+      final controller = ArchiveController(
+        repository,
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(controller.dispose);
+      final view = ScanPresentation(
+        TransitReadOutcome(result.parsedCard, applications: result.applications),
+        KnowledgeBase.empty(),
+      );
+      controller.stage(view, 'wuhan-replay', DateTime.utc(2026, 12, 27), const []);
+      expect(await controller.accept(controller.pending!.pendingSaveId), isTrue);
+      final card = (await repository.getAllCards()).single;
+      final history = await ArchiveHistory(repository).load(card.id);
+      expect(history.localCardRecords.single.fields['rawBody'], _logRecord);
+      expect(projectGalleryArchiveSpending(history).total, 1000);
+      expect(projectArchiveRecords([history]).single['amount'], '-10.00');
+    });
+
+    for (final scenario in ['正常到达末尾', '中途移卡', '末槽序号不同', '整包明确返回十槽']) {
+      test('武汉通相同原文有独立槽位或证据不足时保留全部流水 $scenario', () async {
+        final next = List.of(_logRecord)..[1] = 2;
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500' && scenario == '整包明确返回十槽') {
+            return _ok([for (var i = 0; i < 10; i++) ..._logRecord]);
+          }
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            if (cmd[2] == 3 && scenario == '正常到达末尾') return [0x6A, 0x83];
+            if (cmd[2] == 3 && scenario == '中途移卡') throw _tagLost;
+            return _ok(cmd[2] == 10 ? next : _logRecord);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        final count = ['正常到达末尾', '中途移卡'].contains(scenario) ? 2 : 10;
+        expect(app.trips, hasLength(count));
+        expect(app.trips.last.response, scenario == '末槽序号不同' ? next : _logRecord);
+        if (scenario == '中途移卡') {
+          expect(app.transportFailure?.kind, TransportFailureKind.tagLost);
+        } else {
+          expect(app.readError, isNull);
+        }
+      });
+    }
+
     test('非法交易时间保留原始记录并标记时间未知', () async {
       for (final date in [[0x20,0x26,2,0x31], [0x20,0x26,0x0a,1]]) {
         final raw = List.of(_logRecord)..setRange(16,20,date);
