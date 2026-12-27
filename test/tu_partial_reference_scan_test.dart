@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
+import 'support/published_reference_fixture.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
 
@@ -20,6 +22,44 @@ const _cycle =
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final bad in <Map<String, Object>>[
+    {'priority': '未知'},
+    for (final bounds in [
+      [null, 4],
+      [0, '4'],
+      [0, 4.5],
+      [4, 4],
+      [0, 13],
+    ])
+      {
+        'layout': {'cityCode': bounds},
+      },
+  ]) {
+    test('TU 单条终端规则类型异常时仍加载有效规则及过程站名 $bad', () async {
+      const match = {'terminalPrefix': '1234'};
+      const layout = {
+        'lineCode': [0, 2],
+      };
+      final app = await _readWithTu(
+        (data) => data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站'),
+        terminalRules: [
+          {
+            'id': 'invalid',
+            'match': match,
+            'priority': 100,
+            'layout': layout,
+            ...bad,
+          },
+          {'id': 'valid', 'match': match, 'layout': layout},
+        ],
+      );
+      expect(app.knowledgeBase, isNotNull);
+      _expectRead(app);
+      expect(app.analysis!.trips.single.location?.ruleId, 'valid');
+      expect(app.knowledgeBase!.terminalRules.length, 1);
+    });
+  }
 
   for (final raw in [
     '{"broken":',
@@ -267,7 +307,10 @@ void _expectRead(AppDependencies app) {
   }
 }
 
-Future<AppDependencies> _readWithTu(TuSetup setup) async {
+Future<AppDependencies> _readWithTu(
+  TuSetup setup, {
+  List<Map<String, Object>>? terminalRules,
+}) async {
   final temp = Directory.systemTemp.createTempSync('trafarch-tu-lookup-');
   const channel = MethodChannel('plugins.flutter.io/path_provider');
   final messenger =
@@ -278,9 +321,14 @@ Future<AppDependencies> _readWithTu(TuSetup setup) async {
     temp.deleteSync(recursive: true);
   });
   final fixture = stationScenario(setup);
+  final package = terminalRules == null
+      ? fixture.packages['TU']!
+      : publishTuFixture(fixture.tu, {
+          'tunion_terminal_rules': jsonEncode(terminalRules),
+        });
   final app = AppDependencies(
     channel: _RailWallet(),
-    bundle: StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
+    bundle: StationPackageBundle(rootBundle, {'TU': package}),
     database: testDatabase(),
     settingsStore: MemorySettingsStore(),
   );
