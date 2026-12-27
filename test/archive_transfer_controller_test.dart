@@ -189,6 +189,10 @@ void main() {
       final selected = cards.singleWhere((d) => d.card.officialName == 'A');
       final other = cards.singleWhere((d) => d.card.officialName == 'B');
       final mixed = other.copyWith(
+        extensions: {
+          ...other.extensions,
+          if (mismatch == 'fingerprint') 'extra': 'x' * 65536,
+        },
         card: other.card.copyWith(
           id: mismatch == 'id' ? other.card.id : selected.card.id,
           cardFingerprint: mismatch == 'fingerprint'
@@ -207,6 +211,12 @@ void main() {
             options: ArchiveExportOptions(mode: mode),
             cardIds: {selected.card.id},
           ),
+          throwsFormatException,
+        );
+        // All-card exports carry the indexed owner to the decoder, including
+        // in a worker isolate. Validation must still precede the file picker.
+        await expectLater(
+          controller.export(options: ArchiveExportOptions(mode: mode)),
           throwsFormatException,
         );
         expect(store.saved, isNull);

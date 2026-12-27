@@ -556,6 +556,26 @@ void main() {
     expect(rows.single.importedRecords, document.importedRecords);
   });
 
+  test('整包解码时数据库只取一次每张卡的完整原文，仍核对索引身份', () async {
+    final cards = [
+      for (var i = 0; i < 4; i++)
+        _document('archive-$i', fingerprint: 'test:$i'),
+    ];
+    await repository.importDocuments(cards);
+    await db.customStatement('''
+      CREATE TEMP VIEW archive_documents AS
+      SELECT card_id, observe_archive_payload(payload_json) AS payload_json, dirty
+      FROM main.archive_documents
+    ''');
+    expect(await repository.exportDocuments(), hasLength(4));
+    expect(documentReads, cards.length);
+    await db.customStatement(
+      'UPDATE main.archive_documents SET payload_json=? WHERE card_id=?',
+      [cards.last.encode(), cards.first.card.id],
+    );
+    await expectLater(repository.exportDocuments(), throwsFormatException);
+  });
+
   for (final size in [301, 1000]) {
     test(
       'cold and repeated reads for new identities skip $size unrelated documents',

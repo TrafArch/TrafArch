@@ -16,6 +16,23 @@ import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/suica_manual_number.dart';
 
+/// The raw text stays private until the decoded card matches its index row.
+/// This value can travel to the existing export isolate without a DB handle.
+final class ArchiveDocumentInput {
+  const ArchiveDocumentInput._(this._id, this._fingerprint, this._json);
+
+  final String _id, _fingerprint, _json;
+  int get length => _json.length;
+
+  CardArchiveDocument decode() {
+    final doc = CardArchiveDocument.decode(_json);
+    if (doc.card.id != _id || doc.card.cardFingerprint != _fingerprint) {
+      throw const FormatException('卡片 JSON 档案与索引身份不一致');
+    }
+    return doc;
+  }
+}
+
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
 /// SQL triggers invalidate documents for older callers that write indexes.
@@ -97,28 +114,40 @@ class ArchiveDocumentStore {
     );
   }
 
-  CardArchiveDocument _decodeOwned(QueryRow row, String id, String fingerprint) {
-    final doc = CardArchiveDocument.decode(row.read<String>('payload_json'));
-    if (doc.card.id != id || doc.card.cardFingerprint != fingerprint) {
-      throw const FormatException('卡片 JSON 档案与索引身份不一致');
-    }
-    return doc;
+  CardArchiveDocument _decodeOwned(QueryRow row, String id, String fingerprint) =>
+      ArchiveDocumentInput._(id, fingerprint, row.read<String>('payload_json'))
+          .decode();
+
+  Future<Map<String, String>> readJsons({Set<String>? cardIds}) async {
+    final inputs = await _readInputs(cardIds, checkInSql: true);
+    return {for (final input in inputs) input._id: input._json};
   }
+
+  // A selection must not fetch an unrelated history. All-card exports can
+  // check identity during their mandatory decode instead of parsing twice.
+  Future<List<ArchiveDocumentInput>> readForExport({Set<String>? cardIds}) =>
+      _readInputs(cardIds, checkInSql: cardIds != null);
 
   /// Called inside the caller's transaction. Clean documents are the complete
   /// archive, so exporting them needs neither the scalar snapshot nor a second
   /// query per card. A legacy or dirty row still goes through normal repair.
-  Future<Map<String, String>> readJsons({Set<String>? cardIds}) async {
-    if (cardIds != null && cardIds.isEmpty) return const {};
+  Future<List<ArchiveDocumentInput>> _readInputs(
+    Set<String>? cardIds, {
+    required bool checkInSql,
+  }) async {
+    if (cardIds != null && cardIds.isEmpty) return const [];
+    const checked = r'''
+      CASE WHEN d.dirty=0 AND json_valid(d.payload_json) THEN
+        CASE WHEN json_extract(d.payload_json,'$.card.id')=s.id
+          AND json_extract(d.payload_json,'$.card.cardFingerprint')=s.card_fingerprint
+        THEN d.payload_json END
+      END
+    ''';
     final rows = await db
         .customSelect(
           '''
-      SELECT s.id, d.dirty,
-        CASE WHEN d.dirty=0 AND json_valid(d.payload_json) THEN
-          CASE WHEN json_extract(d.payload_json,'\$.card.id')=s.id
-            AND json_extract(d.payload_json,'\$.card.cardFingerprint')=s.card_fingerprint
-          THEN d.payload_json END
-        END AS payload_json
+      SELECT s.id, s.card_fingerprint, d.dirty,
+        ${checkInSql ? checked : 'CASE WHEN d.dirty=0 THEN d.payload_json END'} AS payload_json
       FROM saved_cards s
       LEFT JOIN archive_documents d ON d.card_id=s.id
       ${cardIds == null ? '' : 'WHERE s.id IN (SELECT value FROM json_each(?))'}
@@ -129,20 +158,19 @@ class ArchiveDocumentStore {
           ],
         )
         .get();
-    final payloads = <String, String>{};
+    final inputs = <ArchiveDocumentInput>[];
     for (final row in rows) {
       final id = row.read<String>('id');
-      if (row.readNullable<int>('dirty') == 0) {
-        // Never pass another card's private history on to an export worker.
-        payloads[id] =
-            row.readNullable<String>('payload_json') ??
-            (throw const FormatException('卡片 JSON 档案损坏或与索引身份不一致'));
-      } else {
-        final document = await refresh(id);
-        if (document != null) payloads[id] = document.encode();
-      }
+      final payload = row.readNullable<int>('dirty') == 0
+          ? row.readNullable<String>('payload_json') ??
+                (throw const FormatException('卡片 JSON 档案损坏或与索引身份不一致'))
+          : (await refresh(id))?.encode();
+      if (payload == null) continue;
+      inputs.add(
+        ArchiveDocumentInput._(id, row.read<String>('card_fingerprint'), payload),
+      );
     }
-    return payloads;
+    return List.unmodifiable(inputs);
   }
 
   Future<CardArchiveDocument?> refresh(

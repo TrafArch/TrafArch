@@ -1265,11 +1265,8 @@ class CardRepository {
   /// A partial wallet preview can need an earlier balance. Transfer just
   /// the selected document to the worker, retaining the store's dirty-row
   /// repair path and releasing the read transaction before decoding it.
-  Future<String?> readArchivePayload(String cardId) => db.transaction(() async {
-    final payloads = await ArchiveDocumentStore(db)
-        .readJsons(cardIds: {cardId});
-    return payloads[cardId];
-  });
+  Future<String?> readArchivePayload(String cardId) async =>
+      (await exportDocumentPayloads(cardIds: {cardId})).singleOrNull;
 
   Future<void> refreshDocument(String cardId) => db.transaction(() async {
     await ArchiveDocumentStore(db).refresh(cardId);
@@ -1282,11 +1279,17 @@ class CardRepository {
         return List.unmodifiable(documents.values);
       });
 
+  Future<List<ArchiveDocumentInput>> exportDocumentInputs({
+    Set<String>? cardIds,
+  }) => db.transaction(
+    () => ArchiveDocumentStore(db).readForExport(cardIds: cardIds),
+  );
+
   Future<List<CardArchiveDocument>> exportDocuments({
     Set<String>? cardIds,
   }) async {
-    final payloads = await exportDocumentPayloads(cardIds: cardIds);
-    return List.unmodifiable(payloads.map(CardArchiveDocument.decode));
+    final inputs = await exportDocumentInputs(cardIds: cardIds);
+    return List.unmodifiable(inputs.map((input) => input.decode()));
   }
 
   Future<ArchiveImportResult> previewImportDocuments(

@@ -9,6 +9,7 @@ import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
 import '../data/app_database.dart';
+import '../data/archive_document_store.dart' show ArchiveDocumentInput;
 import '../data/card_repository.dart';
 import '../domain/archive_export_options.dart';
 import '../domain/card_archive_document.dart';
@@ -290,7 +291,7 @@ class ArchiveTransferController extends OwnedNotifier {
     if (cardIds != null && cardIds.isEmpty) {
       throw const FormatException('请至少选择一张卡片');
     }
-    final payloads = await repository.exportDocumentPayloads(cardIds: cardIds);
+    final payloads = await repository.exportDocumentInputs(cardIds: cardIds);
     _ensureAlive();
     if (canPresent?.call() == false) return null;
     if (payloads.isEmpty) throw const FormatException('暂无卡片记录可导出');
@@ -389,9 +390,13 @@ _parseBackup(Uint8List bytes) {
 }
 
 String _encodeBackup(
-  ({List<String> payloads, ArchiveExportOptions options, DateTime time}) input,
+  ({
+    List<ArchiveDocumentInput> payloads,
+    ArchiveExportOptions options,
+    DateTime time,
+  }) input,
 ) {
-  final cards = input.payloads.map(CardArchiveDocument.decode);
+  final cards = input.payloads.map((source) => source.decode());
   if (input.options.mode == ArchiveExportMode.fullBackup) {
     final bundle = CardArchiveBundle(
       cards: cards.toList(),
