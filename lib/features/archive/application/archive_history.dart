@@ -2,7 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart' show Variable;
+import 'package:drift/drift.dart' show Value, Variable;
 
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
@@ -552,6 +552,31 @@ class ArchiveHistory {
       if (timeField.isEmpty) continue;
       final at = fields[timeField] as int;
       if (timeField == 'lastReadAt' && captures.contains((at, raw))) continue;
+      // Check the displaced summary's own balance and clock. The current
+      // card can already have a different balance from a later backup.
+      if (summary case {
+        'format': 'trafarch.card-summary',
+        'version': 1,
+        'card': {
+          'balanceFen': final int amount,
+          'currencyCode': final String? code,
+        },
+        'fieldObservationTimes': {'balanceFen': final int observedAt},
+      } when timeField == 'lastReadAt' && raw.contains('"retainedBalanceSource"')) {
+        final previous = card.copyWith(
+          sessionDataJson: Value(raw),
+          lastReadAt: Value(at),
+          balanceFen: Value(amount),
+          currencyCode: Value(code),
+        );
+        if (isDerivedBalanceSummary(
+          previous,
+          rows.batches,
+          balanceObservedAt: observedAt,
+        )) {
+          continue;
+        }
+      }
       final identity = sha256.convert(
         utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );

@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/application/suica_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -24,6 +25,7 @@ FelicaReadOutcome _read({
   int? balance = 900,
   bool history = true,
   bool complete = true,
+  bool truncatedBlock = false,
 }) => FelicaReadOutcome(
   FelicaScanResult(
     cardType: 'suica',
@@ -72,7 +74,7 @@ FelicaReadOutcome _read({
                     0,
                     0,
                     2,
-                    0,
+                    if (!truncatedBlock) 0,
                   ],
                 )
                 .toTransaction(),
@@ -238,6 +240,86 @@ void main() {
     expect(updated.batches.map((b) => b.readAt), [400, 200, 100]);
     expect(updated.batches[1], original.batches.first);
     expect(updated.card.balanceText, 'JP￥850');
+  });
+
+  test('余额来源更新过的摘要转入保留摘要后，不再重复展示和导出不完整块', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    Future<void> save(int at, int? amount) async {
+      await _complete(
+        app,
+        _read(balance: amount, truncatedBlock: true),
+        'capture-$at',
+        DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
+      );
+      expect(await app.acceptPendingSave('capture-$at'), isTrue);
+    }
+
+    await save(100, 900);
+    await save(300, null);
+    await save(200, 850);
+    final earlier = (await repo.exportDocuments()).single;
+    expect(earlier.card.balanceText, 'JP￥850');
+    expect(earlier.batches, hasLength(3));
+    await repo.deleteCard(earlier.card.id);
+    await save(400, 800);
+    final later = (await repo.exportDocuments()).single;
+    await repo.deleteCard(later.card.id);
+    for (final (first, second) in [(earlier, later), (later, earlier)]) {
+      await repo.importDocuments([first]);
+      await repo.importDocuments([second]);
+      final merged = (await repo.exportDocuments()).single;
+      final summary = merged.retainedSummaries.single;
+      final card = summary['card'] as Map<String, dynamic>;
+      expect(card['sessionDataJson'], earlier.card.sessionDataJson);
+      expect(
+        merged.batches.map((b) => b.payloadJson),
+        unorderedEquals([
+          ...earlier.batches.map((b) => b.payloadJson),
+          later.batches.single.payloadJson,
+        ]),
+      );
+      final history = await ArchiveHistory(repo).load(merged.card.id);
+      expect(history.balanceText, 'JP￥800');
+      expect(history.batches.map((b) => b.readAt), [400, 300, 200, 100]);
+      expect(projectArchiveRecords([history]), hasLength(4));
+      for (final uncertain in [
+        {
+          ...summary,
+          'fieldObservationTimes': {'balanceFen': 199},
+        },
+        {
+          ...summary,
+          'card': {...card, 'balanceFen': 900},
+        },
+        {
+          ...summary,
+          'card': {...card, 'currencyCode': 'CNY'},
+        },
+        {
+          ...summary,
+          'card': {
+            ...card,
+            'sessionDataJson': jsonEncode({
+              ...jsonDecode(earlier.card.sessionDataJson!) as Map,
+              'otherObservation': 1,
+            }),
+          },
+        },
+      ]) {
+        final projected = ArchiveHistory.project(
+          ArchiveRows(
+            card: merged.card,
+            batches: merged.batches,
+            retainedSummaries: [uncertain],
+          ),
+        );
+        expect(projected.batches, hasLength(5));
+      }
+      expect((await repo.exportDocuments()).single.encode(), merged.encode());
+      await repo.deleteCard(merged.card.id);
+    }
   });
 
   for (final partial in [false, true]) {
