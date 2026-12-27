@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_document_store.dart'
+    as archive;
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
@@ -105,6 +107,79 @@ void main() {
       }),
     );
     return (await controller.pickImport())!;
+  }
+
+  for (final large in [false, true]) {
+    test('跨卡批次 ID 冲突时禁止生成无法恢复的完整备份，大文件=$large', () async {
+      await controller.confirmImport(await previewRows([first, second]));
+      final cards = await repository.exportDocuments();
+      final a = cards.singleWhere((d) => d.card.officialName == 'A');
+      final b = cards.singleWhere((d) => d.card.officialName == 'B');
+      final batch = CardReadBatch(
+        id: 'same-id',
+        cardId: b.card.id,
+        cardFingerprint: b.card.cardFingerprint,
+        readAt: 100,
+        parseVersion: 1,
+        payloadJson: '{"v":99,"capture":"B"}',
+      );
+      await repository.importDocuments([b.copyWith(batches: [batch])]);
+      final full = ArchiveExportOptions(mode: ArchiveExportMode.fullBackup);
+      await controller.export(options: full);
+      expect(CardArchiveBundle.decode(store.saved!).cards, hasLength(2));
+      store.saved = null;
+      // The old index has B's batch only, but A's complete archive owns
+      // a separate capture under the same ID.
+      await archive.ArchiveDocumentStore(db).put(
+        a.copyWith(
+          batches: [
+            batch.copyWith(
+              cardId: a.card.id,
+              cardFingerprint: a.card.cardFingerprint,
+              payloadJson: '{"v":99,"capture":"A"}',
+            ),
+          ],
+          extensions: {...a.extensions, if (large) 'text': 'x' * 65536},
+        ),
+      );
+      await expectLater(
+        controller.export(options: full),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            '导出提示',
+            allOf(contains('批次'), contains('分卡')),
+          ),
+        ),
+      );
+      expect(store.saved, isNull);
+      expect(controller.busy, isFalse);
+
+      final originals = await repository.exportDocuments();
+      expect(originals, hasLength(2));
+      final files = <String>[];
+      for (final original in originals) {
+        await controller.export(options: full, cardIds: {original.card.id});
+        files.add(store.saved!);
+      }
+      await controller.export(options: ArchiveExportOptions(fields: fields));
+      expect(
+        (jsonDecode(store.saved!) as Map)['records'],
+        unorderedEquals([first, second]),
+      );
+
+      // Each backup must still restore its original evidence on its own.
+      for (final original in originals) {
+        await repository.deleteCard(original.card.id);
+      }
+      for (final (i, file) in files.indexed) {
+        store.next = PickedArchiveDocument(name: 'single.json', content: file);
+        await controller.confirmImport((await controller.pickImport())!);
+        final restored = (await repository.exportDocuments()).single;
+        expect(restored.encode(), originals[i].encode());
+        await repository.deleteCard(restored.card.id);
+      }
+    });
   }
 
   for (final mismatch in ['id', 'fingerprint']) {

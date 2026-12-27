@@ -393,10 +393,23 @@ String _encodeBackup(
 ) {
   final cards = input.payloads.map(CardArchiveDocument.decode);
   if (input.options.mode == ArchiveExportMode.fullBackup) {
-    final content = CardArchiveBundle(
+    final bundle = CardArchiveBundle(
       cards: cards.toList(),
       exportedAt: input.time,
-    ).encode();
+    );
+    // Individual documents validate their own batches. The restore format
+    // also requires each batch ID to have a single owner across the file.
+    if (bundle.cards.length > 1) {
+      final batchIds = <String>{};
+      for (final card in bundle.cards) {
+        for (final batch in card.batches) {
+          if (!batchIds.add(batch.id)) {
+            throw const FormatException('不同卡片的读取批次 ID 重复，无法合并备份。请分卡导出。');
+          }
+        }
+      }
+    }
+    final content = bundle.encode();
     if (utf8.encode(content).length > ArchiveTransferController.maxFileBytes) {
       throw const FormatException('JSON 文件超过 32 MiB，请分卡片导出');
     }
