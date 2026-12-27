@@ -153,6 +153,42 @@ void main() {
     expect(tu.confirmed, isTrue);
   });
 
+  test('CU 公共文件续帧中断只采用已核实归属的完整身份，保留全部前缀', () async {
+    const fci = '6F0B8409A00000000386980701';
+    for (final (selected, prefix, identified) in [
+      (fci, _validCuPublic, true),
+      (fci, '${_validCuPublic}AB', true),
+      (fci, _validCuPublic.substring(0, 58), false),
+      (fci, _tuPublicBytes, false),
+      (fci, _validCuPublic.replaceRange(24, 40, 'FF' * 8), false),
+      ('', _validCuPublic, false),
+    ]) {
+      final chip = _Chip(cuFci: selected, interruptAt: '00C0000001');
+      final scan = await LocalCardReader((apdu) async {
+        final response = await chip.call(apdu);
+        if (chip._selected != 'cu') return response;
+        return switch (chip.commands.last) {
+          _cuPublic => chip._hex('${prefix.substring(0, 20)}6120'),
+          '00C0000020' => chip._hex('${prefix.substring(20)}6101'),
+          _ => response,
+        };
+      }).scan();
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      final files = scan.result!.parsedCard.cityUnionFiles;
+      final info = files.whereType<CjT331PublicInfo>().singleOrNull;
+      expect(
+        info?.applicationSerialNumber,
+        identified ? '0198452000000001' : null,
+      );
+      expect(cu.cardNumber, info?.cityCardNumber);
+      expect(cu.observations['SFI 0x15（续帧中断）'], prefix);
+      expect(cu.balanceFen, isNull);
+      expect(cu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(chip.commands.last, '00C0000001');
+      expect(scan.applications.last.probed, isFalse);
+    }
+  });
+
   test('Qingdao CU journey survives a later TU process disconnect', () async {
     final chip = _Chip(
       metroPair: true,

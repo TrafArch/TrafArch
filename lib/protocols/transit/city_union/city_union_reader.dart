@@ -210,21 +210,21 @@ class CommonUnitCu {
     return raw.startsWith(issuer) && raw.substring(20, 40) == serial;
   }
 
+  bool _hasIndependentIdentity(CjT331PublicInfo? public) =>
+      _fciNamesWallet &&
+      public != null &&
+      public.issuerCode != null &&
+      public.industryCode != null &&
+      public.applicationSerialNumber != null &&
+      !public.fields.any((f) => f.key == 'applicationStartDate' && f.hasError);
+
   List<CityUnionFileView> _resolveMirrors(
     List<CityUnionFileView> files,
     CjT331PublicInfo? public,
     ParsedCard? tuWallet,
   ) {
     if (tuWallet == null || tuWallet.transactions.isEmpty) return files;
-    final independentIdentity =
-        _fciNamesWallet &&
-        public?.issuerCode != null &&
-        public?.industryCode != null &&
-        public?.applicationSerialNumber != null &&
-        !public!.fields.any(
-          (f) => f.key == 'applicationStartDate' && f.hasError,
-        );
-    if (independentIdentity) return files;
+    if (_hasIndependentIdentity(public)) return files;
     final mirrors = <String, int>{};
     for (final record in tuWallet.transactions) {
       final raw = record.rawHex?.replaceAll(' ', '').toUpperCase();
@@ -304,10 +304,29 @@ class CommonUnitCu {
 
   /// 读取当前 CU 应用的 0x15 公共信息并保留非标准长度。
   Future<void> _readPublicInfo(List<CityUnionFileView> out) async {
-    final public = await _readTransparentFile(
-      CityUnionFileIds.publicBasicInfo,
-      _publicFileSize,
-    );
+    final List<int>? public;
+    try {
+      public = await _readTransparentFile(
+        CityUnionFileIds.publicBasicInfo,
+        _publicFileSize,
+      );
+    } on ApduTransportException catch (error) {
+      if (error.interruptedPrefix case final prefix?) {
+        observations['SFI 0x15（续帧中断）'] = CityUnionCodec.hex(prefix);
+        // The interruption precludes a later TU comparison. Require the
+        // same independent CU ownership as for mirrored wallet records.
+        if (prefix.length >= _publicFileSize) {
+          final file = _parseSafely(
+            CityUnionFileIds.publicBasicInfo,
+            prefix.sublist(0, _publicFileSize),
+          );
+          if (file is CjT331PublicInfo && _hasIndependentIdentity(file)) {
+            out.add(file);
+          }
+        }
+      }
+      rethrow;
+    }
     if (public != null) {
       if (public.length > _publicFileSize) {
         out.add(
