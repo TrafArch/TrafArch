@@ -339,13 +339,19 @@ class LocalCardReader {
     };
     final tu = standard?.tu.card;
     final observedCu = standard?.cu.card;
-    // A raw fragment is still CU evidence, but cannot replace an identified
-    // local wallet as the only card available to save.
+    // CU may have only fragments or a public file without a serial. Keep
+    // the identified local wallet available to save in that case.
     final cu =
         tu == null &&
             observedCu != null &&
             observedCu.info.balanceFen == null &&
-            observedCu.cityUnionFiles.every((f) => f is CityUnionRawFileView) &&
+            observedCu.cityUnionFiles.every(
+              (file) =>
+                  file is CityUnionRawFileView ||
+                  (file is CjT331PublicInfo &&
+                      file.applicationSerialNumber == null &&
+                      file.cityCardNumber == null),
+            ) &&
             locals.values.firstOrNull?.info.cardNumber.isNotEmpty == true
         ? null
         : observedCu;

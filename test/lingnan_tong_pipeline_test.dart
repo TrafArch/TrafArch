@@ -243,6 +243,43 @@ void main() {
     expect(local.balanceFen, 3840);
   });
 
+  for (final balance in [null, 0]) {
+    test('CU 序列号未写入且没有钱包读数时保留可存档的地方卡，余额=$balance', () async {
+      const public = '869820000126000001022000FFFFFFFFFFFFFFFF20240101203012310000';
+      final replay = _Replay([
+        ..._lnt(),
+        ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+        _Step(_cuSelect),
+        _Step('00B095001E', public),
+        if (balance == null)
+          _Step.lost('805C000204')
+        else ...[
+          _Step('805C000204', '00000000'),
+          _Step.lost('805C000104'),
+        ],
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      replay.verify();
+      final result = scan.result!;
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      final files = (cu.payload! as ParsedCard).cityUnionFiles;
+      expect(files.single.rawHex.replaceAll(' ', ''), public);
+      expect(cu.transportFailure, same(_tagLost));
+      expect(cu.balanceFen, balance);
+      expect(result.readResult.transportFailure, same(_tagLost));
+      if (balance == null) {
+        expect(result.parsedCard.parserId, CardParserIds.lingnanTong);
+        _expectLnt(result.readResult);
+        final identity = CardIdentificationService(KnowledgeBase.empty())
+            .identify(result.parsedCard);
+        expect(identity?.cardNumber, '9534635882');
+      } else {
+        expect(result.parsedCard.parserId, CardParserIds.cityUnion);
+        expect(result.parsedCard.info.balanceFen, 0);
+      }
+    });
+  }
+
   test('CU 只返回公共文件碎片时保留已读出的地方卡和断场证据', () async {
     final replay = _Replay([
       ..._lnt(),
