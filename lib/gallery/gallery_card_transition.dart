@@ -4,10 +4,16 @@ part of 'gallery_app.dart';
 /// Both are measured in the inner navigator, not the physical screen (rail,
 /// insets and split screens may all change the navigator's origin).
 class _WalletOrigin {
-  _WalletOrigin(this.bounds, this.preview, this.source);
+  _WalletOrigin(this.bounds, this.source, this.card, this._buildPreview);
   Rect bounds;
-  final Widget preview;
   final BuildContext source;
+  GalleryCard card;
+  final Widget Function(GalleryCard) _buildPreview;
+  // Take one snapshot each time the row enters the flight. The verified
+  // detail may have changed since the wallet was last visible.
+  late final Widget preview = Builder(
+    builder: (_) => _buildPreview(GalleryCard.preview(card)),
+  );
   bool _scheduled = false;
 
   void refreshAfterLayout() {
@@ -129,8 +135,8 @@ class _WalletPageExpansion extends StatelessWidget {
                               child: FittedBox(
                                 fit: BoxFit.fitWidth,
                                 alignment: Alignment.topCenter,
-                                child: SizedBox.fromSize(
-                                  size: source.size,
+                                child: SizedBox(
+                                  width: source.width,
                                   child: origin.preview,
                                 ),
                               ),

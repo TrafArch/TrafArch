@@ -1322,8 +1322,8 @@ extension _GalleryPages on _GalleryViewState {
                                       host._openWalletCard(
                                         card,
                                         source,
-                                        _walletCardSurface(
-                                          GalleryCard.preview(card),
+                                        (preview) => _walletCardSurface(
+                                          preview,
                                           id: 'transition',
                                           trailing: (color) => SizedBox(
                                             width: 44,

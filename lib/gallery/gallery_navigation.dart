@@ -184,7 +184,11 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       !widget.preferences.loading &&
       !_reduceMotion;
 
-  void _openWalletCard(GalleryCard card, BuildContext source, Widget preview) {
+  void _openWalletCard(
+    GalleryCard card,
+    BuildContext source,
+    Widget Function(GalleryCard) preview,
+  ) {
     final controller = widget.controller;
     final bounds = !_reduceMotion && controller.page == GalleryPage.cards
         ? _WalletOrigin.measure(source)
@@ -194,7 +198,12 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     if (bounds != null &&
         entry.page == GalleryPage.detail &&
         entry.cardId == card.id) {
-      _cardFlightEntries[entry.id] = _WalletOrigin(bounds, preview, source);
+      _cardFlightEntries[entry.id] = _WalletOrigin(
+        bounds,
+        source,
+        card,
+        preview,
+      );
     }
   }
 

@@ -116,6 +116,71 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('长卡名缩短后，返回卡包的转场使用新卡名和最新行高', (tester) async {
+    final card = controller.savedCards.first;
+    final oldName = card.name = '工作日早高峰的公交和地铁通勤卡' * 3;
+    await mount(tester);
+    final before = tester.getRect(source(card.id));
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('${card.name} 管理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '通勤卡');
+    await tester.tap(find.text('确认'));
+    await tester.pumpAndSettle();
+    expect(card.name, '通勤卡');
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 230));
+    final row = find.byKey(const ValueKey('wallet-flight-row'));
+    expect(controller.page, GalleryPage.cards);
+    expect(row, findsOneWidget);
+    expect(tester.takeException(), isNull);
+    expect(
+      find.descendant(of: row, matching: find.text(oldName)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: row, matching: find.text('通勤卡')),
+      findsOneWidget,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(source(card.id)).height, lessThan(before.height));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同卡档案刷新后预测性返回展示最新卡面，取消后继续查看原详情', (tester) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+
+    final updated = GalleryCard.preview(card)
+      ..name = '地铁换乘公交工作日通勤卡' * 3
+      ..rawBalance = '88.01';
+    controller.update(() {
+      controller.cards[controller.cards.indexOf(card)] = updated;
+    });
+    await tester.pumpAndSettle();
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
+    final row = find.byKey(const ValueKey('wallet-flight-row'));
+    for (final text in [updated.name, '88.01']) {
+      expect(
+        find.descendant(of: row, matching: find.text(text)),
+        findsOneWidget,
+      );
+    }
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.detail);
+    expect(controller.selectedCard, same(updated));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('rapid reverse cleans the flight and allows reopening', (
     tester,
   ) async {
