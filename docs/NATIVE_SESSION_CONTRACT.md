@@ -110,6 +110,12 @@ The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. I
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
 
+Android permits normal platform feedback on the initial discovery. Both
+directions of a companion probe and the starting-radio UID recheck set
+`FLAG_READER_NO_PLATFORM_SOUNDS` before discovery. Radio selection, callback
+filtering and the NFC-F presence-check delay are independent of this flag.
+The standalone NFC-F reader keeps its normal initial feedback.
+
 If the adapter rejects a directed probe before registering its physical ID,
 the previous radio has already closed. That rejection leaves no live handle.
 A registered probe still requires its own close acknowledgement.

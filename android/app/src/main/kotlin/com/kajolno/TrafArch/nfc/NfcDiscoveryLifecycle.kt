@@ -11,17 +11,22 @@ internal enum class NfcDiscoveryPhase(val diagnosticValue: String) {
 /** Reader configuration and guarded activation on the main looper. */
 internal object NfcDiscoveryLifecycle {
     const val TIMEOUT_MS = 55_000L
-    const val ISO_DEP_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
+    private const val ISO_DEP_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
         NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
-    const val FELICA_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_F or
+    private const val FELICA_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_F or
         NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
     const val READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
         NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_V or FELICA_READER_FLAGS
 
-    fun readerFlags(felicaOnly: Boolean, probe: Boolean): Int = when {
-        felicaOnly -> FELICA_READER_FLAGS
-        probe -> ISO_DEP_READER_FLAGS
-        else -> READER_FLAGS
+    fun readerFlags(felicaOnly: Boolean, probe: Boolean): Int {
+        val flags = when {
+            felicaOnly -> FELICA_READER_FLAGS
+            probe -> ISO_DEP_READER_FLAGS
+            else -> READER_FLAGS
+        }
+        // Android plays its discovery sound before delivering the callback.
+        // A companion or UID recheck belongs to the already acknowledged tap.
+        return if (probe) flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS else flags
     }
 
     fun activate(
@@ -38,7 +43,11 @@ internal object NfcDiscoveryLifecycle {
         enable(flags)
     }
 
-    fun acceptsTag(felicaOnly: Boolean, hasFelica: Boolean): Boolean = !felicaOnly || hasFelica
+    fun acceptsTag(felicaOnly: Boolean, probe: Boolean, technologies: Array<String>?): Boolean = when {
+        felicaOnly -> technologies?.contains("android.nfc.tech.NfcF") == true
+        probe -> technologies?.contains("android.nfc.tech.IsoDep") == true
+        else -> true
+    }
 
     fun armTimeout(
         schedule: (Long, () -> Unit) -> Unit,

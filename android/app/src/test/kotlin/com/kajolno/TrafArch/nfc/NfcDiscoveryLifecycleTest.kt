@@ -11,6 +11,7 @@ class NfcDiscoveryLifecycleTest {
         val events = mutableListOf<String>()
         private var presenceLatched = false
         var discoveries = 0
+        var sounds = 0
 
         fun closeTechnology() {
             // Android BasicTagTechnology.close reconnects rather than removing the tag.
@@ -34,6 +35,7 @@ class NfcDiscoveryLifecycleTest {
             if (!presenceLatched && flags and tagTechnology != 0) {
                 presenceLatched = true
                 discoveries++
+                if (flags and NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS == 0) sounds++
             }
         }
     }
@@ -81,15 +83,37 @@ class NfcDiscoveryLifecycleTest {
     }
 
     @Test
+    fun companionDiscoveryAndUidRecheckOnlySoundOnTheInitialTap() {
+        val iso = NfcAdapter.FLAG_READER_NFC_A
+        val felica = NfcAdapter.FLAG_READER_NFC_F
+        for (radios in listOf(listOf(iso, felica, iso), listOf(felica, iso, felica))) {
+            val reader = PresentTagReader()
+            radios.forEachIndexed { index, technology ->
+                val probe = index > 0
+                val flags = NfcDiscoveryLifecycle.readerFlags(
+                    felicaOnly = probe && technology == felica, probe = probe,
+                )
+                reader.idle()
+                NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable) {
+                    reader.enable(it, technology)
+                }
+                assertEquals(index + 1, reader.discoveries)
+                assertEquals("radio sequence $radios, step $index", 1, reader.sounds)
+            }
+        }
+    }
+
+    @Test
     fun directedScansKeepTheirRadioFilter() {
         val skipNdef = NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+        val silent = NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
         assertEquals(
-            skipNdef or NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B,
+            silent or skipNdef or NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B,
             NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = true),
         )
         for (probe in listOf(false, true)) {
             assertEquals(
-                skipNdef or NfcAdapter.FLAG_READER_NFC_F,
+                skipNdef or NfcAdapter.FLAG_READER_NFC_F or (if (probe) silent else 0),
                 NfcDiscoveryLifecycle.readerFlags(felicaOnly = true, probe = probe),
             )
         }
@@ -132,11 +156,12 @@ class NfcDiscoveryLifecycleTest {
         assertFalse(enabled)
     }
 
-    private class WaitingDiscovery(private val felicaOnly: Boolean) {
+    private class WaitingDiscovery(private val felicaOnly: Boolean, private val probe: Boolean = false) {
         var connectedTechnology: String? = null
         fun onTagDiscovered(hasFelica: Boolean) {
             if (connectedTechnology != null) return
-            if (!NfcDiscoveryLifecycle.acceptsTag(felicaOnly, hasFelica)) return
+            val tech = if (hasFelica) "android.nfc.tech.NfcF" else "android.nfc.tech.IsoDep"
+            if (!NfcDiscoveryLifecycle.acceptsTag(felicaOnly, probe, arrayOf(tech))) return
             connectedTechnology = if (hasFelica) "NFC-F" else "ISO-DEP"
         }
     }
@@ -149,6 +174,16 @@ class NfcDiscoveryLifecycleTest {
         session.onTagDiscovered(hasFelica = false)
         session.onTagDiscovered(hasFelica = true)
         assertEquals("NFC-F", session.connectedTechnology)
+    }
+
+    @Test
+    fun silentProbesStillWaitForTheirOwnRadio() {
+        for (felica in listOf(false, true)) {
+            val session = WaitingDiscovery(felicaOnly = felica, probe = true)
+            session.onTagDiscovered(hasFelica = !felica)
+            session.onTagDiscovered(hasFelica = felica)
+            assertEquals(if (felica) "NFC-F" else "ISO-DEP", session.connectedTechnology)
+        }
     }
 
     @Test
