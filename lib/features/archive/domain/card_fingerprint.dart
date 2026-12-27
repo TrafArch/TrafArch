@@ -8,6 +8,13 @@
 ///   调用方跳过建档，不猜测）。
 /// - Suica 使用独立 [buildSuica] 的 FeliCa IDm 命名空间；不作为卡号展示。
 abstract final class CardFingerprint {
+  /// Check newly observed IDm values before associating a read with an
+  /// archive. Existing fingerprints and backup identity checks stay intact.
+  static bool isPlaceholderIdm(String? idm) {
+    final hex = idm?.replaceAll(RegExp(r'[ :\-]'), '').toUpperCase();
+    return hex == '0000000000000000' || hex == 'FFFFFFFFFFFFFFFF';
+  }
+
   /// Application identity is independent of the card's RF IDm. Keep this
   /// namespace separate from logical transit card numbers and Suica captures.
   static String? buildAmusementIc(String? accessCode) {

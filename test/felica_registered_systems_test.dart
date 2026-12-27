@@ -1,14 +1,87 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/features/scan/application/card_read_coordinator.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
+import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
+import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
+
+import 'support/test_database.dart';
 
 List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
 
 void main() {
+  for (final (system, product) in [(0x0003, 'suica'), (0x8008, 'octopus')]) {
+    test('$product 逐应用读取保留全 FF IDm 和钱包原文，拒绝用全 FF 合档', () async {
+      final repository = CardRepository(testDatabase());
+      final archive = ArchiveController(
+        repository,
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(archive.dispose);
+      final date = DateTime.utc(2026, 12, 27);
+      final systemBytes = [system >> 8, system & 255];
+      for (final hex in ['FF' * 8, '01FFFFFFFFFFFFFF', '00FF00FF00FF00FF']) {
+        final idm = FelicaHex.hexToBytes(hex);
+        final block = system == 3
+            ? FelicaHex.hexToBytes('12070000351600000000F40100000100')
+            : [0, 0, 1, 0x5E, ...List.filled(12, 0)];
+        final outcome = await const CardReadCoordinator().read(
+          NfcScanResult(
+            uid: '0102030405060708',
+            isoDepConnected: false,
+            felicaConnected: true,
+            technologies: const ['NfcF'],
+            nfcFSystemCode: FelicaHex.bytesToHex(systemBytes),
+            timestamp: date,
+          ),
+          apdu: (_) => fail('不应访问其他接口'),
+          felica: (cmd) async => _packet(switch (cmd[1]) {
+            0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...systemBytes],
+            12 => [13, ...idm, 1, ...systemBytes],
+            2 => [3, ...idm, 1, 0, 0],
+            6 => [
+              7, ...idm, 0, 0, cmd[13],
+              for (var i = 0; i < cmd[13]; i++)
+                ...(cmd[15 + i * 2] == 0 ? block : List.filled(16, 0)),
+            ],
+            _ => fail('非预期命令 $cmd'),
+          }),
+          onStage: (_) {},
+          onProgress: (_) {},
+        );
+        final view = ScanPresentation(outcome, KnowledgeBase.empty());
+        final card = view.felicaResult!;
+        expect(card.idm, hex);
+        expect(card.rawBlocks.first.bytes, block);
+        expect(card.frames.first.response!.sublist(2, 10), idm);
+        if (system == 3) {
+          expect(card.wallets.single.balanceMinorUnits, 500);
+        } else {
+          expect(card.wallets.single.octopusPurseValue!.raw, 350);
+        }
+        archive.clearSession();
+        archive.stage(view, hex, date, const []);
+        if (hex == 'FF' * 8) {
+          expect(archive.fingerprint, isNull);
+          expect(archive.pending, isNull);
+        } else {
+          expect(archive.fingerprint, 'felica:$product:idm:$hex');
+          expect(await archive.accept(hex), isTrue);
+        }
+      }
+      expect(await repository.getAllCards(), hasLength(2));
+    });
+  }
+
   test(
     'listed public systems select their own IDm and retain independent data',
     () async {

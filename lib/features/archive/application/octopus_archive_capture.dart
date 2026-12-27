@@ -6,6 +6,7 @@ import '../../scan/domain/captured_frame.dart';
 import '../../scan/domain/scan_presentation.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../domain/card_archive_identity.dart';
+import '../domain/card_fingerprint.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/pending_card_save.dart';
@@ -29,7 +30,7 @@ PendingCardSave? captureOctopusArchive(
   if (system == null) return null;
   final result = view.octopusBalance;
   final idm = _idm(system.idm);
-  if (idm == null) return null;
+  if (idm == null || CardFingerprint.isPlaceholderIdm(idm)) return null;
   return PendingCardSave(
     pendingSaveId: attemptId,
     readAt: readAt,

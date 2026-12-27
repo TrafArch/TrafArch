@@ -19,6 +19,7 @@ PendingCardSave? captureSuicaArchive(
 ) {
   final card = view.felicaResult;
   if (card == null || card.cardProductType != FelicaCardType.suica) return null;
+  if (CardFingerprint.isPlaceholderIdm(card.idm)) return null;
   final fingerprint = CardFingerprint.buildSuica(card.idm);
   if (fingerprint == null) return null;
   final wallets = card.wallets.where(
