@@ -258,6 +258,35 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('预测性返回停留时切换窗口，预览按当前卡包位置和手势进度对齐', (tester) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
+    final scrim = find.byKey(const ValueKey('wallet-flight-scrim'));
+    for (final size in const [Size(1200, 900), Size(412, 892)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final expected = Rect.lerp(
+        tester.getRect(source(card.id)),
+        tester.getRect(scrim),
+        .2,
+      )!;
+      final actual = tester.getRect(flight(card.id));
+      expect(actual.left, closeTo(expected.left, .1));
+      expect(actual.top, closeTo(expected.top, .1));
+      expect(actual.width, closeTo(expected.width, .1));
+      expect(actual.height, closeTo(expected.height, .1));
+    }
+    await sendBackGesture(tester, 'commitBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.cards);
+    expect(source(card.id).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('rapid reverse cleans the flight and allows reopening', (
     tester,
   ) async {

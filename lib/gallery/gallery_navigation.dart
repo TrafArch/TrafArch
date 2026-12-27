@@ -679,12 +679,11 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
     final primary = motionProgress(animation);
     final secondary = motionProgress(secondaryAnimation);
     if (configuration.cardOrigin case final origin?) {
-      if (animation.status == AnimationStatus.reverse || popGestureInProgress) {
-        origin.refreshAfterLayout();
-      }
       return _WalletPageExpansion(
         origin: origin,
         progress: primary,
+        returning:
+            animation.status == AnimationStatus.reverse || popGestureInProgress,
         cardId: configuration.entry.cardId,
         child: interactive(child),
       );

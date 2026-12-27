@@ -4,8 +4,9 @@ part of 'gallery_app.dart';
 /// Both are measured in the inner navigator, not the physical screen (rail,
 /// insets and split screens may all change the navigator's origin).
 class _WalletOrigin {
-  _WalletOrigin(this.bounds, this.source, this._latest, this._buildPreview);
-  Rect bounds;
+  _WalletOrigin(Rect bounds, this.source, this._latest, this._buildPreview)
+    : bounds = ValueNotifier(bounds);
+  final ValueNotifier<Rect> bounds;
   final BuildContext source;
   GalleryCard _latest;
   late final _snapshot = ValueNotifier(GalleryCard.preview(_latest));
@@ -50,7 +51,8 @@ class _WalletOrigin {
       _scheduled = false;
       // The covered list can be reattached on pop. Its ancestors may not
       // have a size yet during buildTransitions, even if the row still does.
-      bounds = measure(source) ?? bounds;
+      final measured = measure(source);
+      if (measured != null) bounds.value = measured;
     });
   }
 
@@ -91,21 +93,30 @@ class _WalletPageExpansion extends StatelessWidget {
   const _WalletPageExpansion({
     required this.origin,
     required this.progress,
+    required this.returning,
     required this.cardId,
     required this.child,
   });
   final _WalletOrigin origin;
   final double progress;
+  final bool returning;
   final String cardId;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => ValueListenableBuilder<Rect>(
+    valueListenable: origin.bounds,
+    builder: (_, source, _) => _layout(source),
+  );
+
+  Widget _layout(Rect source) => LayoutBuilder(
     builder: (context, constraints) {
       final size = constraints.biggest;
       if (size.isEmpty) return child;
+      // A paused predictive gesture has no animation ticks to pick up a
+      // resized viewport. Remeasure after both routes finish layout.
+      if (returning) origin.refreshAfterLayout();
       final p = progress.clamp(0.0, 1.0);
-      final source = origin.bounds;
       final rect = Rect.lerp(source, Offset.zero & size, p)!;
       final reveal = GalleryMotion.sharedDetailReveal(p);
       final tokens = Theme.of(context).extension<GalleryTokens>()!;
