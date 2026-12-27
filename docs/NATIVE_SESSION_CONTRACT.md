@@ -136,6 +136,14 @@ directions of a companion probe and the starting-radio UID recheck set
 filtering and the NFC-F presence-check delay are independent of this flag.
 The standalone NFC-F reader keeps its normal initial feedback.
 
+After claiming a tag, an audible reader updates only
+`FLAG_READER_NO_PLATFORM_SOUNDS` so another discovery during connect or
+exchange can stay quiet. The update uses the same callback, technology mask
+and presence-check options. It never disables reader mode or replaces the
+session. A rejected update leaves the first tag eligible for reading. Silent
+retries and directed probes require no additional registration. A new manual
+read starts with its own normal feedback flags.
+
 If the adapter rejects a directed probe before registering its physical ID,
 the previous radio has already closed. That rejection leaves no live handle.
 A registered probe still requires its own close acknowledgement.

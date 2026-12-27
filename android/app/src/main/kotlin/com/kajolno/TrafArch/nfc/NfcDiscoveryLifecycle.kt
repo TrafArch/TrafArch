@@ -53,6 +53,17 @@ internal object NfcDiscoveryLifecycle {
         enable(flags)
     }
 
+    /** Change feedback in place. Resetting reader mode here could lose the claimed tag. */
+    fun silenceAfterClaim(flags: Int, update: (Int) -> Unit) {
+        val silent = flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+        if (silent == flags) return
+        try {
+            update(silent)
+        } catch (_: Exception) {
+            // Some adapters may refuse a live update. Keep reading on the original registration.
+        }
+    }
+
     fun acceptsTag(felicaOnly: Boolean, probe: Boolean, technologies: Array<String>?): Boolean = when {
         felicaOnly -> technologies?.contains("android.nfc.tech.NfcF") == true
         probe -> technologies?.contains("android.nfc.tech.IsoDep") == true

@@ -12,6 +12,7 @@ class NfcDiscoveryLifecycleTest {
         private var presenceLatched = false
         var discoveries = 0
         var sounds = 0
+        var activeFlags = 0
 
         fun closeTechnology() {
             // Android BasicTagTechnology.close reconnects rather than removing the tag.
@@ -26,16 +27,27 @@ class NfcDiscoveryLifecycleTest {
 
         fun disable() {
             events.add("disable")
+            activeFlags = 0
             presenceLatched = false
         }
 
         fun enable(flags: Int, tagTechnology: Int = NfcAdapter.FLAG_READER_NFC_F) {
             events.add("enable")
+            activeFlags = flags
+            discover(tagTechnology)
+        }
+
+        fun returnToField(tagTechnology: Int) {
+            presenceLatched = false
+            discover(tagTechnology)
+        }
+
+        private fun discover(tagTechnology: Int) {
             // Changing nonzero reader flags does not retire a present old tag.
-            if (!presenceLatched && flags and tagTechnology != 0) {
+            if (!presenceLatched && activeFlags and tagTechnology != 0) {
                 presenceLatched = true
                 discoveries++
-                if (flags and NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS == 0) sounds++
+                if (activeFlags and NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS == 0) sounds++
             }
         }
     }
@@ -80,6 +92,53 @@ class NfcDiscoveryLifecycleTest {
             reader.enable(it, NfcAdapter.FLAG_READER_NFC_A)
         }
         assertEquals(1, reader.discoveries)
+    }
+
+    @Test
+    fun returningTagDuringReadIsQuietWithoutResettingTheConnectionOrMutingTheNextWait() {
+        for (felicaOnly in listOf(false, true)) {
+            val reader = PresentTagReader()
+            val technology = if (felicaOnly) NfcAdapter.FLAG_READER_NFC_F else NfcAdapter.FLAG_READER_NFC_A
+            val flags = NfcDiscoveryLifecycle.readerFlags(felicaOnly, probe = false)
+            val enable = { value: Int -> reader.enable(value, technology) }
+            NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable, enable)
+            assertEquals(1, reader.sounds)
+
+            NfcDiscoveryLifecycle.silenceAfterClaim(flags, enable)
+            assertEquals(listOf("disable", "enable", "enable"), reader.events)
+            assertEquals(flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS, reader.activeFlags)
+            assertEquals(1, reader.discoveries)
+            reader.returnToField(technology)
+            assertEquals(2, reader.discoveries)
+            assertEquals(1, reader.sounds)
+
+            NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable, enable)
+            assertEquals(2, reader.sounds)
+        }
+    }
+
+    @Test
+    fun alreadySilentRetriesAndCompanionsNeedNoReaderUpdate() {
+        val silentModes = listOf(
+            NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = false, silentRetry = true),
+            NfcDiscoveryLifecycle.readerFlags(felicaOnly = true, probe = true),
+            NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = true),
+        )
+        for (flags in silentModes) {
+            var updates = 0
+            NfcDiscoveryLifecycle.silenceAfterClaim(flags) { updates++ }
+            assertEquals(0, updates)
+        }
+    }
+
+    @Test
+    fun rejectedFeedbackUpdateDoesNotAbortDiscoveryOrRetryRegistration() {
+        var updates = 0
+        NfcDiscoveryLifecycle.silenceAfterClaim(NfcDiscoveryLifecycle.READER_FLAGS) {
+            updates++
+            throw IllegalStateException("synthetic reader update refusal")
+        }
+        assertEquals(1, updates)
     }
 
     @Test

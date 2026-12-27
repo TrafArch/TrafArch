@@ -137,14 +137,27 @@ internal class NfcSessionController(private val activity: Activity) {
                 !disposed && foreground && active === session &&
                     !session.stopped && session.state == State.WAITING
             }
-            val callback = NfcAdapter.ReaderCallback { tag ->
-                main.post { if (isCurrent()) discovered(session, tag) }
+            val flags = NfcDiscoveryLifecycle.readerFlags(session.felicaOnly, session.probe, session.silentRetry)
+            val callback = object : NfcAdapter.ReaderCallback {
+                fun register(readerFlags: Int) {
+                    adapter?.enableReaderMode(activity, this, readerFlags, options)
+                }
+
+                override fun onTagDiscovered(tag: Tag) {
+                    main.post {
+                        if (!isCurrent()) return@post
+                        if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return@post
+                        session.state = State.DISCOVERING
+                        NfcDiscoveryLifecycle.silenceAfterClaim(flags, ::register)
+                        connectTag(session, tag)
+                    }
+                }
             }
             NfcDiscoveryLifecycle.activate(
-                flags = NfcDiscoveryLifecycle.readerFlags(session.felicaOnly, session.probe, session.silentRetry),
+                flags = flags,
                 isCurrent = isCurrent,
                 disable = { adapter?.disableReaderMode(activity) },
-                enable = { flags -> adapter?.enableReaderMode(activity, callback, flags, options) },
+                enable = callback::register,
             )
         } catch (error: Exception) {
             session.discovery.error("NFC_SCAN_FAILED", error.message ?: "无法启动 NFC 扫描", details(session, error))
@@ -160,9 +173,7 @@ internal class NfcSessionController(private val activity: Activity) {
             NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS, null)
     }
 
-    private fun discovered(session: Session, tag: Tag) {
-        if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return
-        session.state = State.DISCOVERING
+    private fun connectTag(session: Session, tag: Tag) {
         io.execute(SessionWork(session) {
             try {
                 val discovery = metadata.read(tag, access(session), preferFelica = session.felicaOnly)
