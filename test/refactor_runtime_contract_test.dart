@@ -20,6 +20,34 @@ import 'support/online_reference_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('前台重连单独标记静音，正常等卡的通道参数保持不变', () async {
+    const channel = MethodChannel('transit_card_analyzer/nfc_foreground');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final requests = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'waitForTag');
+      requests.add(call.arguments);
+      return {
+        'sessionId': call.arguments['sessionId'],
+        'uid': '01020304',
+        'technologies': ['IsoDep'],
+        'isoDepConnected': true,
+        'timestamp': '2026-12-27T05:00:00Z',
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const nfc = MethodChannelNfcChannel();
+    await nfc.waitForTag('manual');
+    await nfc.waitForTag('retry', silentRetry: true);
+    await nfc.waitForTag('next');
+    expect(requests, [
+      {'sessionId': 'manual'},
+      {'sessionId': 'retry', 'silentRetry': true},
+      {'sessionId': 'next'},
+    ]);
+  });
+
   late Directory directory;
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   setUp(() {
@@ -292,6 +320,33 @@ void main() {
     );
   }
 
+  for (final foreground in [true, false]) {
+    test('会话 ID 登记失败不留下阻止下一次发现的关闭错误，前台=$foreground', () async {
+      final channel = _ForegroundSessions()
+        ..closeFailure = PlatformException(code: 'STALE_SESSION')
+        ..closeGate.complete();
+      final scan = _scan(channel, const CardReadCoordinator());
+      addTearDown(scan.dispose);
+      final attempt = foreground
+          ? expectLater(scan.waitForTag(), throwsA(isA<PlatformException>()))
+          : scan.scanOnce();
+      channel.pending.values.single.completeError(
+        PlatformException(code: 'NFC_SCAN_FAILED', message: '无法登记 NFC 会话，请重试'),
+      );
+      await attempt;
+      expect(scan.releaseError, isNull);
+      expect(channel.closed, isEmpty);
+      channel.closeFailure = null;
+      final next = scan.waitForTag();
+      expect(channel.pending, hasLength(2));
+      final id = channel.pending.keys.last;
+      channel.pending[id]!.complete(_tag(id));
+      await scan.scanOnce(discovered: await next);
+      expect(scan.phase, ScanPhase.complete);
+      expect(channel.closed, [id]);
+    });
+  }
+
   for (final closeFirst in [true, false]) {
     test('前台等卡被拒绝登记后可重新等卡 closeFirst=$closeFirst', () async {
       final channel = _ForegroundSessions()
@@ -466,7 +521,7 @@ void main() {
   );
 }
 
-ScanController _scan(_Sessions channel, _Coordinator coordinator) =>
+ScanController _scan(_Sessions channel, CardReadCoordinator coordinator) =>
     ScanController(
       channel: channel,
       felicaChannel: const MethodChannelFelicaChannel(),
@@ -511,8 +566,10 @@ class _ForegroundSessions extends _Sessions implements ForegroundNfcChannel {
   final closeGate = Completer<void>();
 
   @override
-  Future<NfcScanResult> waitForTag(String sessionId) async =>
-      (await scanSession(sessionId))!;
+  Future<NfcScanResult> waitForTag(
+    String sessionId, {
+    bool silentRetry = false,
+  }) async => (await scanSession(sessionId))!;
 
   @override
   Future<void> closeSession(String sessionId) async {

@@ -130,6 +130,13 @@ class FelicaReader {
         );
       }
 
+      // A one-entry system list does not bind the wildcard IDm or PMm to
+      // 8008. Confirm the system before accessing its public purse.
+      if (!octopusSelected &&
+          systemCodes.contains(FelicaKnownSystemCodes.octopus)) {
+        polling = await OctopusBalanceReader.poll(protocol);
+        idmHex = polling.idmHex;
+      }
       var context = FelicaCardContext(
         idm: idmHex,
         idmBytes: polling.idm,
@@ -202,6 +209,7 @@ class FelicaReader {
       final start = protocol.frames.length;
       String? selectedIdm;
       FelicaScanResult result;
+      var stopAfterSystem = false;
       try {
         onStage?.call(
           'FeliCa 系统 ${code.toRadixString(16).padLeft(4, '0').toUpperCase()}',
@@ -222,6 +230,9 @@ class FelicaReader {
         final adapter = await _registry.select(context);
         result = await adapter.read(context);
       } on FelicaProtocolException catch (error) {
+        // A system can reject a mismatched Polling response after the wire
+        // exchange has completed, outside protocol.terminalFailure.
+        stopAfterSystem = error.stopsSession;
         result = _failure(
           error.readState,
           error.stage,
@@ -241,7 +252,7 @@ class FelicaReader {
               result.cardType != FelicaCardProfiles.generic.cardType)) {
         primary = result;
       }
-      if (protocol.terminalFailure != null) break;
+      if (stopAfterSystem || protocol.terminalFailure != null) break;
     }
     onProgress?.call(95);
     return primary!.copyWith(

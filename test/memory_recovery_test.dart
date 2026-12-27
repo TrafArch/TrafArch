@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
 import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
@@ -543,6 +544,78 @@ void main() {
     );
   });
 
+  test('内存回收时同一份大快照只占一份空间，恢复后仍可保存完整原文', () async {
+    final original = _state();
+    final capture = original.capture!;
+    final item = capture.pending!;
+    final snapshot = jsonEncode({
+      ...jsonDecode(capture.snapshotJson!) as Map,
+      'futureEvidence': 'A' * (4 * 1024 * 1024),
+    });
+    final memory = _Memory();
+    final app = appFor(memory);
+    await app.init();
+    app.recoveredCapture = RecoveryCapture(
+      readAt: capture.readAt,
+      summary: capture.summary,
+      frames: capture.frames,
+      snapshotJson: snapshot,
+      canSave: true,
+      pending: PendingCardSave(
+        pendingSaveId: item.pendingSaveId,
+        readAt: item.readAt,
+        fingerprint: item.fingerprint,
+        identity: item.identity,
+        sessionDataJson: snapshot,
+      ),
+    );
+    expect(await app.handleMemoryPressure(true), isTrue);
+    final restored = RecoveryState.decode(memory.text!).capture!;
+    expect(restored.canSave, isTrue);
+    expect(restored.snapshotJson == snapshot, isTrue);
+    expect(restored.pending!.sessionDataJson == snapshot, isTrue);
+    expect(restored.frames, capture.frames);
+  });
+
+  test('去重后的唯一快照缺失时不把不完整读取当作旧现场保存', () async {
+    final wire = jsonDecode(_state().encode()) as Map;
+    (wire['capture'] as Map).remove('snapshotJson');
+    final reopened = appFor(_Memory()..text = jsonEncode(wire));
+    await reopened.init();
+    expect(await reopened.saveRecoveredCapture(), ArchiveSaveResult.stale);
+    expect(await reopened.cardRepository.getAllCards(), isEmpty);
+    expect(reopened.recoveryNotice, contains('无法恢复'));
+  });
+
+  test('旧版无快照的完整摘要和帧仍可恢复', () {
+    final original = _state().capture!;
+    final wire = original.toJson();
+    wire.remove('snapshotJson');
+    wire['pending'] = {
+      'id': 'legacy',
+      'fingerprint': 'TU::001234',
+      'snapshot': null,
+      'identity': {'cardType': 'tunion', 'source': 'legacy'},
+    };
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.summary, original.summary);
+    expect(restored.frames, original.frames);
+    expect(restored.canSave, isTrue);
+  });
+
+  test('去重后仍超过 8 MiB 的现场不截断原文，按 UTF-8 字节拒绝写入', () {
+    final state = RecoveryState(
+      savedAt: DateTime.now(),
+      tab: 0,
+      capture: RecoveryCapture(
+        readAt: DateTime.now(),
+        summary: {'cardName': '卡' * (3 * 1024 * 1024)},
+        frames: const [],
+      ),
+    );
+    expect(state.encode, throwsFormatException);
+  });
+
   for (final missing in ['snapshot', 'snapshotJson']) {
     test('现场缺少 $missing 时用另一份原始快照恢复和保存', () async {
       final original = _state();
@@ -550,6 +623,9 @@ void main() {
       final wire = jsonDecode(original.encode()) as Map;
       final capture = wire['capture'] as Map;
       final pending = capture['pending'] as Map;
+      // Legacy checkpoints put the same text on both sides.
+      pending.remove('usesSharedSnapshot');
+      pending['snapshot'] = text;
       (missing == 'snapshot' ? pending : capture).remove(missing);
       final memory = _Memory()..text = jsonEncode(wire);
       final app = appFor(memory);
@@ -857,6 +933,79 @@ void main() {
     });
   }
 
+  for (final badField in ['snapshotJson', 'pending', 'readAt']) {
+    test('读卡现场损坏时仍可恢复独立乘车码和获取时间 $badField', () async {
+      final original = sampleQr();
+      final time = DateTime.utc(2026, 11, 4, 7, 50);
+      final data = jsonDecode(_state().encode()) as Map;
+      data['qrBytes'] = original;
+      data['qrCapturedAt'] = time.toIso8601String();
+      data['route'] = '/qr';
+      final capture = data['capture'] as Map;
+      switch (badField) {
+        case 'snapshotJson':
+          capture['snapshotJson'] = 'invalid';
+        case 'pending':
+          capture['pending'] = false;
+        case 'readAt':
+          capture['readAt'] = '2026-11-31T12:00:00Z';
+          (capture['pending'] as Map).remove('readAt');
+      }
+      final memory = _Memory()..text = jsonEncode(data);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.qrRaw, original, reason: app.recoveryNotice);
+      expect(app.qr.capturedAt, time);
+      expect(app.pendingRecoveryRoute, '/qr');
+      expect(app.recoveredCapture, isNull);
+      expect(app.recoveryNotice, contains('读卡'));
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.stale);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final rewritten = RecoveryState.decode(memory.text!);
+      expect(rewritten.qrBytes, original);
+      expect(rewritten.qrCapturedAt, time);
+      expect(rewritten.capture, isNull);
+    });
+  }
+
+  for (final time in [
+    '2026-02-30T08:00:00Z',
+    '2026-11-04T25:00:00+08:00',
+    '2026-11-04T12:30:00+08:99',
+  ]) {
+    test('乘车码获取时间越界时不推断有效期，保留原码和同一现场的待保存卡片 $time', () async {
+      final data = jsonDecode(_state().encode());
+      data['qrBytes'] = sampleQr();
+      data['qrCapturedAt'] = time;
+      final memory = _Memory()..text = jsonEncode(data);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.qr.capturedAt, isNull, reason: time);
+      expect(app.qrRaw, sampleQr());
+      expect(app.hasQrData, isTrue);
+      expect(app.recoveredCapture?.canSave, isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      expect(jsonDecode(memory.text!).containsKey('qrCapturedAt'), isFalse);
+    });
+  }
+
+  test('现场的保存日期越界时不自动进位绕过有效期，正确的时区偏移仍可还原', () {
+    final now = DateTime.utc(2026, 3, 2, 9);
+    final data = jsonDecode(_state(savedAt: now).encode());
+    data['savedAt'] = '2026-02-30T09:00:00Z';
+    data['qrBytes'] = sampleQr();
+    expect(
+      () => RecoveryState.decode(jsonEncode(data), now: now),
+      throwsFormatException,
+    );
+    data['savedAt'] = '2026-03-02T17:00:00+08:00';
+    data['qrCapturedAt'] = '2026-03-02T16:59:00+08:00';
+    final valid = RecoveryState.decode(jsonEncode(data), now: now);
+    expect(valid.savedAt.toUtc(), now);
+    expect(valid.qrCapturedAt, DateTime.utc(2026, 3, 2, 8, 59));
+  });
+
   test('字节范围内但无法解析的二维码仍能与卡片一起恢复供查看原始数据', () async {
     final data = jsonDecode(_state().encode());
     data['qrBytes'] = [0, 255, 1];
@@ -1129,6 +1278,95 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+  }
+
+  for (final damaged in ['summary', 'frames', 'one-frame']) {
+    test('现场展示数据损坏时仍可显式保存完整快照和独立证据 $damaged', () async {
+      final state = _state();
+      final wire = jsonDecode(state.encode()) as Map;
+      final capture = wire['capture'] as Map;
+      switch (damaged) {
+        case 'summary':
+          capture['summary'] = 'unavailable';
+        case 'frames':
+          capture.remove('frames');
+        case 'one-frame':
+          (capture['frames'] as List).insert(0, null);
+      }
+      final app = appFor(_Memory()..text = jsonEncode(wire));
+      await app.init();
+      final restored = app.recoveredCapture;
+      expect(restored?.canSave, isTrue, reason: app.recoveryNotice);
+      expect(restored!.snapshotJson, state.capture!.snapshotJson);
+      expect(
+        restored.frames,
+        damaged == 'frames' ? isEmpty : state.capture!.frames,
+      );
+      expect(
+        restored.summary,
+        damaged == 'summary' ? isEmpty : state.capture!.summary,
+      );
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      final saved = (await app.cardRepository.exportDocuments()).single;
+      expect(saved.card.cardFingerprint, 'TU::001234');
+      final batch = saved.batches.single;
+      expect(batch.readAt, state.capture!.readAt.millisecondsSinceEpoch);
+      expect(jsonDecode(batch.payloadJson)['futureField'], 17);
+      expect(jsonDecode(batch.payloadJson)['rawEvidence'], [
+        {'raw': '0010'},
+      ]);
+    });
+  }
+
+  test('没有独立快照时不接受已损坏的展示帧', () {
+    final wire = jsonDecode(_state().encode()) as Map;
+    final capture = wire['capture'] as Map;
+    capture.remove('snapshotJson');
+    (capture['pending'] as Map).remove('usesSharedSnapshot');
+    (capture['pending'] as Map).remove('snapshot');
+    capture['frames'] = [false];
+    expect(() => RecoveryState.decode(jsonEncode(wire)), throwsFormatException);
+  });
+
+  for (final (currency, scale, observed, expected) in [
+    ('CNY', 2, true, '12.34'),
+    ('JPY', 0, true, '1,234'),
+    ('CNY', 2, false, '余额未知'),
+    ('CNY', null, true, '余额未知'),
+    ('HKD', 2, true, '余额未知'),
+    ('MOP', 2, true, '余额未知'),
+  ]) {
+    testWidgets('恢复摘要损坏时，仅展示同次读取已核实的信息 $currency/$scale/$observed', (
+      tester,
+    ) async {
+      final wire = jsonDecode(_state().encode()) as Map;
+      wire['tab'] = 0;
+      final capture = wire['capture'] as Map;
+      capture['summary'] = null;
+      final pending = capture['pending'] as Map;
+      pending['cardNumber'] = '00123456';
+      pending['currencyCode'] = currency == 'HKD' ? 'CNY' : currency;
+      pending['balanceFen'] = 1234;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      snapshot['context'] = {
+        'currencyCode': currency,
+        'minorUnitDigits': scale,
+        'observedFields': {'balanceFen': observed},
+      };
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      final app = appFor(_Memory()..text = jsonEncode(wire));
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      expect(find.text('测试交通卡'), findsWidgets);
+      expect(find.text('0012 3456'), findsOneWidget);
+      expect(find.text(expected), findsOneWidget);
+      expect(find.text('保存卡片'), findsOneWidget);
+      expect(app.recoveredCapture!.summary, isEmpty);
+      expect(app.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   }
 
@@ -1449,7 +1687,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
-  testWidgets('冷启动旧现场先恢复时，NFC 拒绝后可从首页保存旧卡', (tester) async {
+
+  Future<void> checkAdapterRejection(
+    WidgetTester tester, {
+    required bool recoverFirst,
+  }) async {
+    // The fallback registry is loaded by the real app in this fake clock.
+    // Don't reuse the previous widget test's pending asset future.
+    rootBundle.evict(CardProviderRegistryAsset.path);
+    addTearDown(() => rootBundle.evict(CardProviderRegistryAsset.path));
     final memory = _Memory()
       ..text = _state().encode()
       ..blockRead = Completer<void>();
@@ -1464,15 +1710,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('开始读取'));
     await pumpUntilGalleryReady(tester, () => nfc.scans == 1, '原生读卡应已开始');
-    memory.blockRead!.complete();
-    await pumpUntilGalleryReady(
-      tester,
-      () => app.recoveryReady,
-      '旧卡应在 NFC 返回前恢复',
-    );
-    expect(app.recoveredCapture?.canSave, isTrue);
+    Future<void> restore() async {
+      memory.blockRead!.complete();
+      await pumpUntilGalleryReady(tester, () => app.recoveryReady, '应恢复旧卡');
+      expect(app.recoveredCapture?.canSave, isTrue);
+    }
+
+    if (recoverFirst) await restore();
     nfc.discovery.completeError(PlatformException(code: 'NFC_DISABLED'));
     await pumpUntilGalleryReady(tester, () => !app.scanning, '读卡应已结束');
+    if (!recoverFirst) {
+      expect(find.text('读取失败，保留上次结果'), findsNothing);
+      await restore();
+    }
     await tester.pumpAndSettle();
     expect(find.text('读取失败，保留上次结果'), findsOneWidget);
     expect(find.text('重新读取'), findsOneWidget);
@@ -1496,8 +1746,15 @@ void main() {
     expect(saved.cardFingerprint, 'TU::001234');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  }
+
+  testWidgets('冷启动旧现场先恢复时，NFC 拒绝后可从首页保存旧卡', (tester) async {
+    await checkAdapterRejection(tester, recoverFirst: true);
   });
 
+  testWidgets('冷启动先收到 NFC 拒绝，旧现场稍后恢复也要说明本次失败并允许保存', (tester) async {
+    await checkAdapterRejection(tester, recoverFirst: false);
+  });
 }
 
 RecoveryState _state({DateTime? savedAt}) {

@@ -174,6 +174,10 @@ class GalleryController extends ChangeNotifier {
   ];
   late List<GalleryCard> cards;
   late List<GalleryRecord> trips;
+  // Only the Trips page includes this read's independent cash purchases.
+  List<GalleryRecord>? liveTripPageRecords;
+  List<GalleryRecord> get tripPageRecords => liveTripPageRecords ?? trips;
+  bool get hasCashPurchases => tripPageRecords.length > trips.length;
   late List<GalleryRecord> footprints;
   GalleryPage page = GalleryPage.home;
   final _history = <({GalleryPage page, int detailTab})>[];
@@ -430,6 +434,7 @@ class GalleryController extends ChangeNotifier {
     retainedSummary = null;
     cards = data.cards.map(GalleryCard.fromJson).toList();
     trips = data.trips.map((r) => Map<String, dynamic>.from(r)).toList();
+    liveTripPageRecords = null;
     footprints = data.footprints
         .map((r) => Map<String, dynamic>.from(r))
         .toList();
@@ -685,8 +690,18 @@ class GalleryController extends ChangeNotifier {
     if (oldIndex == newIndex) return;
     ordered.insert(newIndex, ordered.removeAt(oldIndex));
     if (live != null) {
+      // Keep temporarily absent cards in their manual slots. Two consecutive
+      // deletions can have the same visible index, so inserting just by index
+      // would reverse their order when the user undoes both.
+      final ids = [for (final card in ordered) card.id];
+      final visible = ids.toSet();
+      var next = 0;
       update(
-        () => _walletOrder = [for (final card in ordered) card.id],
+        () => _walletOrder = [
+          for (final id in _walletOrder)
+            visible.contains(id) ? ids[next++] : id,
+          ...ids.skip(next),
+        ],
         '调整卡包顺序',
       );
       return;
@@ -700,7 +715,7 @@ class GalleryController extends ChangeNotifier {
     }, '调整卡包顺序');
   }
 
-  /// Reordering the remaining cards can remove an in-flight undo's slot.
+  /// A card deleted before the first manual reorder has no reserved slot.
   /// Leave the natural archive order alone when no manual order is active.
   void restoreWalletPosition(String id, int index) {
     if (_disposed ||
@@ -872,7 +887,7 @@ class GalleryController extends ChangeNotifier {
 
   List<GalleryRecord> get filteredTrips {
     if (!hasRead) return [];
-    return trips.where((t) {
+    return tripPageRecords.where((t) {
       final sources = (t['sources'] as List?) ?? [t['source']];
       final matchesSource = source == '全部来源' || sources.contains(source);
       final matchesMode = mode == '全部方式' || t['mode'] == mode;

@@ -30,9 +30,11 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
   String? _analyticsError;
   bool _analyticsAvailable = false;
   bool _analyticsEnabled = false;
+  bool _disableUnconfirmed = false;
   static const _legalVersion = 'v3';
   static const _withAnalytics = '$_legalVersion:analytics-on';
   static const _withoutAnalytics = '$_legalVersion:analytics-off';
+  static const _stopError = '已保存关闭选择，但未能确认 Firebase 分析已停止。请重启后重试。';
 
   String _receipt(bool enabled) => enabled ? _withAnalytics : _withoutAnalytics;
 
@@ -77,7 +79,11 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
         _analyticsAvailable = false;
         _analyticsEnabled = false;
       }
-      await FirebaseCollection.setEnabled(false).catchError((Object _) {});
+      try {
+        await FirebaseCollection.setEnabled(false);
+      } catch (_) {
+        _disableUnconfirmed = true;
+      }
     }
     if (!accepted && mounted) {
       _consentMonet = await _loadConsentColors().timeout(
@@ -108,6 +114,16 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
     );
     if (!_analyticsAvailable) {
       _analyticsEnabled = false;
+      // Retry only if the startup query and fallback stop both failed.
+      // Builds that reported no analytics service stay offline.
+      if (_disableUnconfirmed) {
+        try {
+          await FirebaseCollection.setEnabled(false);
+          _disableUnconfirmed = false;
+        } catch (_) {
+          _analyticsError = _stopError;
+        }
+      }
       return;
     }
     // The local consent record has committed. Keep the switch in sync with
@@ -130,7 +146,7 @@ class _LegalConsentGateState extends State<LegalConsentGate> {
       } catch (_) {
         _analyticsError = _analyticsEnabled
             ? '未能确认分析状态，也未能保存关闭选择。请重新关闭。'
-            : '已保存关闭选择，但未能确认 Firebase 分析已停止。请重启后重试。';
+            : _stopError;
       }
     }
   }

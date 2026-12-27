@@ -24,15 +24,18 @@ Future<void> showDiagnosticExportDialog(
       presenting || (context.mounted && canPresent?.call() != false);
   _openManagers[origin] = ownsRequest;
   // A prune can finish between reading the snapshot and mounting the dialog.
-  final pruned = app.diagnostics.prunedSessions.listen(null)..pause();
+  final cleanup = app.diagnostics.cleanupResults.listen(null)..pause();
   try {
     final sessions = await app.diagnostics.sessions();
     if (!context.mounted || canPresent?.call() == false) return;
     presenting = true;
     final saved = await showGalleryDialog<String>(
       context: context,
-      builder: (_) =>
-          _DiagnosticExportDialog(app: app, sessions: sessions, pruned: pruned),
+      builder: (_) => _DiagnosticExportDialog(
+        app: app,
+        sessions: sessions,
+        cleanup: cleanup,
+      ),
     );
     // Opening this dialog changes the navigation revision in canPresent.
     // After it closes, check that the originating page is still current.
@@ -60,7 +63,7 @@ Future<void> showDiagnosticExportDialog(
     if (identical(_openManagers[origin], ownsRequest)) {
       _openManagers[origin] = null;
     }
-    await pruned.cancel();
+    await cleanup.cancel();
   }
 }
 
@@ -68,11 +71,11 @@ class _DiagnosticExportDialog extends StatefulWidget {
   const _DiagnosticExportDialog({
     required this.app,
     required this.sessions,
-    required this.pruned,
+    required this.cleanup,
   });
   final AppDependencies app;
   final List<DiagnosticSession> sessions;
-  final StreamSubscription<String> pruned;
+  final StreamSubscription<DiagnosticCleanup> cleanup;
   @override
   State<_DiagnosticExportDialog> createState() =>
       _DiagnosticExportDialogState();
@@ -94,8 +97,13 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   @override
   void initState() {
     super.initState();
-    widget.pruned.onData((id) {
+    widget.cleanup.onData((event) {
+      final id = event.id;
       if (!mounted || !sessions.any((session) => session.id == id)) return;
+      if (!event.deleted) {
+        unawaited(_reload({id}, afterDelete: true));
+        return;
+      }
       setState(() {
         sessions = [
           for (final session in sessions)
@@ -104,7 +112,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
         selected.remove(id);
       });
     });
-    widget.pruned.resume();
+    widget.cleanup.resume();
     widget.app.diagnostics.addListener(_refreshEndedSessions);
     // A session may have ended while the opening snapshot was being read.
     _refreshEndedSessions();

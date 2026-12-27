@@ -34,6 +34,10 @@ extension _GalleryDetail on _GalleryViewState {
     }
     final loading = preview != null;
     final card = preview ?? target ?? _selectedCard;
+    if (!loading && card.id == _entry.cardId) {
+      final route = ModalRoute.settingsOf(context);
+      if (route is _GalleryRoutePage) route.cardOrigin?.confirm(card);
+    }
     final ledger = loading ? const <GalleryRecord>[] : c.ledger(card);
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
     final tripRows = c.detailTab == 0 ? _tripGroupRows(ledger) : const [];
@@ -633,11 +637,27 @@ extension _GalleryDetail on _GalleryViewState {
           ],
         ),
       ),
-      if (summary.hasMixedCurrencies)
+      if (summary.amountOutOfRange)
+        _panel(
+          _empty(
+            '消费总额超出显示范围',
+            '请缩小统计时段，或在最近交易中查看明细。',
+            icon: Icons.receipt_long_outlined,
+          ),
+        )
+      else if (summary.hasMixedCurrencies)
         _panel(
           _empty(
             '币种或金额单位不同，无法合计',
             '请选择只包含一种币种和金额单位的时段，或在最近交易中查看明细。',
+            icon: Icons.currency_exchange_outlined,
+          ),
+        )
+      else if (summary.currency == null && summary.hasDebits)
+        _panel(
+          _empty(
+            '此币种或金额单位暂不支持合计',
+            '所选时段有扣款，请在最近交易中查看明细。',
             icon: Icons.currency_exchange_outlined,
           ),
         )
@@ -726,7 +746,8 @@ extension _GalleryDetail on _GalleryViewState {
     final palette = t.cardChart;
     final rawMax = buckets.map((entry) => entry.amount).reduce(math.max);
     final axis = _niceAxisScale(rawMax);
-    final ticks = [for (var v = 0; v <= axis.max; v += axis.step) v];
+    final intervals = axis.max ~/ axis.step;
+    final ticks = [for (var i = 0; i <= intervals; i++) i * axis.step];
     final tickLabels = [for (final v in ticks) summary.format(v)];
     final axisWidth =
         tickLabels
@@ -1063,8 +1084,13 @@ double _detailLerp(double first, double last, double progress) =>
       ? 5.0
       : 10.0;
   final step = math.max(1, (nice * magnitude).round());
-  final max = ((rawMax + step - 1) ~/ step) * step;
-  return (max: max, step: step);
+  // Rounding up and advancing beyond the last tick can both overflow even
+  // when the imported debit fits. Use the exact peak if the next tick cannot.
+  final intervals = (rawMax - 1) ~/ step + 1;
+  if (intervals > 0x7fffffffffffffff ~/ step) {
+    return (max: rawMax, step: rawMax);
+  }
+  return (max: intervals * step, step: step);
 }
 
 Size _measureDetailText(

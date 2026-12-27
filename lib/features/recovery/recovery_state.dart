@@ -68,7 +68,13 @@ class RecoveryCapture {
         'currencyCode': item.currencyCode,
         'transactionCount': item.transactionCount,
         'readAt': item.readAt?.toUtc().toIso8601String(),
-        'snapshot': item.sessionDataJson,
+        // Explicitly distinguish a shared snapshot from a legacy capture
+        // that never had one. Keep unequal copies to detect conflicts.
+        if (item.sessionDataJson != null &&
+            item.sessionDataJson == snapshotJson)
+          'usesSharedSnapshot': true
+        else if (item.sessionDataJson != null)
+          'snapshot': item.sessionDataJson,
         'identity': {
           'cardType': item.identity.cardType,
           'officialName': item.identity.officialName,
@@ -88,6 +94,9 @@ class RecoveryCapture {
       throw const FormatException('Mismatched recovery capture');
     }
     final snapshot = display ?? queued;
+    if (snapshot == null && p?['usesSharedSnapshot'] == true) {
+      throw const FormatException('Missing shared recovery snapshot');
+    }
     if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
       throw const FormatException('Invalid recovery snapshot');
     }
@@ -123,13 +132,24 @@ class RecoveryCapture {
     final disposition = CaptureSaveDisposition.values
         .where((value) => value.name == json['saveDisposition'])
         .firstOrNull;
+    // The summary and frame list are auxiliary views of a verified snapshot.
+    // Neither participates in the archive write. Keep valid frames in order,
+    // without relaxing the checks on a standalone legacy capture.
+    final summary = json['summary'];
+    final source = json['frames'];
+    final frames = [
+      if (source is List)
+        for (final frame in source.whereType<Map<String, dynamic>>())
+          Map<String, dynamic>.of(frame),
+    ];
+    if (snapshot == null &&
+        (summary is! Map || source is! List || source.length != frames.length)) {
+      throw const FormatException('Invalid recovery evidence');
+    }
     return RecoveryCapture(
       readAt: captureTime,
-      summary: Map<String, Object?>.from(json['summary'] as Map),
-      frames: [
-        for (final frame in json['frames'] as List)
-          Map<String, dynamic>.from(frame as Map),
-      ],
+      summary: summary is Map ? Map<String, Object?>.from(summary) : const {},
+      frames: frames,
       snapshotJson: snapshot,
       pending: pending,
       canSave:
@@ -153,6 +173,7 @@ class RecoveryState {
     required this.tab,
     this.route,
     this.capture,
+    this.captureRejected = false,
     this.qrBytes,
     this.qrCapturedAt,
     this.filters = const {},
@@ -163,6 +184,8 @@ class RecoveryState {
   final int tab;
   final String? route;
   final RecoveryCapture? capture;
+  // Describes this decode only. Do not carry a stale warning into a new file.
+  final bool captureRejected;
   final List<int>? qrBytes;
   final DateTime? qrCapturedAt;
   final Map<String, List<String>> filters;
@@ -191,7 +214,12 @@ class RecoveryState {
     }
     final data = jsonDecode(text) as Map<String, dynamic>;
     if (data['version'] != 1) throw const FormatException('Recovery version');
-    final savedAt = DateTime.parse(data['savedAt'] as String);
+    // Reject impossible dates before checking the checkpoint lifetime.
+    // DateTime.parse alone normalizes e.g. February 30 into March.
+    final savedAt = tryParseArchiveReadTime(data['savedAt'])?.toUtc();
+    if (savedAt == null) {
+      throw const FormatException('Invalid recovery save time');
+    }
     final age = (now ?? DateTime.now()).difference(savedAt);
     if (age > maxAge || age < const Duration(minutes: -5)) {
       throw const FormatException('Recovery expired');
@@ -215,17 +243,29 @@ class RecoveryState {
         rawQr is List && rawQr.every((b) => b is int && b >= 0 && b <= 255)
         ? rawQr.cast<int>()
         : null;
+    RecoveryCapture? capture;
+    final rawCapture = data['capture'];
+    if (rawCapture != null) {
+      // The envelope and lifetime have already been checked. Reject a bad
+      // card as a whole, without losing an independent QR in the same file.
+      try {
+        capture = RecoveryCapture.fromJson(rawCapture as Map<String, dynamic>);
+      } on FormatException {
+        if (qr == null || qr.isEmpty) rethrow;
+      } on TypeError {
+        if (qr == null || qr.isEmpty) rethrow;
+      }
+    }
     return RecoveryState(
       savedAt: savedAt,
       tab: tab is int && tab >= 0 && tab <= 3 ? tab : 0,
       route: _restoreRoute(data['route']),
-      capture: data['capture'] == null
-          ? null
-          : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
+      capture: capture,
+      captureRejected: rawCapture != null && capture == null,
       qrBytes: qr,
-      qrCapturedAt: qr != null && data['qrCapturedAt'] is String
-          ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
-          : null,
+      qrCapturedAt: qr == null
+          ? null
+          : tryParseArchiveReadTime(data['qrCapturedAt'])?.toUtc(),
       filters: filters,
     );
   }

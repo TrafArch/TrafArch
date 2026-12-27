@@ -7,7 +7,7 @@ import '../../../platform/nfc/nfc_models.dart';
 import '../../../platform/nfc/nfc_service.dart';
 import '../../../platform/nfc/nfc_session_id.dart';
 import '../../../platform/nfc/transport_failure_mapper.dart';
-import '../../../protocols/felica/felica.dart' show FelicaReadState;
+import '../../../protocols/felica/felica.dart' show FelicaReadStateInfo;
 import '../../../protocols/transport/transport_failure.dart';
 import '../domain/card_read_outcome.dart';
 import '../domain/captured_frame.dart';
@@ -76,7 +76,24 @@ class ScanController extends OwnedNotifier {
   static bool _adapterError(String? code) =>
       code == 'NFC_DISABLED' || code == 'NFC_UNAVAILABLE';
 
+  // Only Android's explicit registration rejection proves this ID never
+  // owned a handle. Older discovery failures can omit session details too.
+  bool _rejectedBeforeRegistration(PlatformException failure) =>
+      failure.details == null &&
+      (_adapterError(failure.code) ||
+          (channel is SessionNfcChannel &&
+              failure.code == 'NFC_SCAN_FAILED' &&
+              failure.message == '无法登记 NFC 会话，请重试'));
+
   bool get failedForNfcAdapter => _adapterError(_errorCode);
+
+  /// Only a failed connection or a lost first exchange can be retried without
+  /// replacing any received card evidence. Unknown I/O is not proof of loss.
+  bool get lostBeforeFirstResponse =>
+      tag != null &&
+      (_terminalFailure?.kind == TransportFailureKind.disconnected ||
+          _terminalFailure?.kind == TransportFailureKind.tagLost) &&
+      !_frames.any((frame) => frame.response != null);
 
   void adapterEnabled() {
     if (disposed || !failedForNfcAdapter) return;
@@ -96,7 +113,7 @@ class ScanController extends OwnedNotifier {
   bool get releasing =>
       _session == null && _pendingCloses.containsKey(_closing);
 
-  Future<NfcScanResult?> waitForTag() async {
+  Future<NfcScanResult?> waitForTag({bool silentRetry = false}) async {
     final native = channel;
     if (native is! ForegroundNfcChannel ||
         disposed ||
@@ -109,14 +126,14 @@ class ScanController extends OwnedNotifier {
     final id = nextNfcSessionId();
     _session = _listening = id;
     try {
-      final result = await native.waitForTag(id);
+      final result = await native.waitForTag(id, silentRetry: silentRetry);
       if (!_current(id)) return null;
       if (result.sessionId != id) {
         throw PlatformException(code: 'STALE_SESSION');
       }
       return result;
     } on PlatformException catch (failure) {
-      final rejected = _adapterError(failure.code) && failure.details == null;
+      final rejected = _rejectedBeforeRegistration(failure);
       if (!_current(id)) {
         if (rejected) _clearUnregisteredClose(id);
         return null;
@@ -135,7 +152,7 @@ class ScanController extends OwnedNotifier {
     }
   }
 
-  // A concurrent stop can receive STALE_SESSION before the adapter reports
+  // A concurrent stop can receive STALE_SESSION before discovery reports
   // that discovery never registered this ID. Never retire another attempt.
   void _clearUnregisteredClose(String id) {
     if (disposed || _closing != id || _session != null) return;
@@ -258,18 +275,17 @@ class ScanController extends OwnedNotifier {
       phase = ScanPhase.reading;
       onTagDiscovered?.call(found);
       notifyListeners();
-      int? primaryFrames;
-      TransportFailure? primaryFailure;
-      int? primaryTrace;
       final result = await coordinator.read(
         found,
         selectRadio: native is NfcProbeChannel
             ? (radio) {
-                if (primaryFrames == null) {
-                  primaryFrames = _frames.length;
-                  primaryTrace = _trace.length;
-                  primaryFailure = _terminalFailure;
-                }
+                // A checkpoint or cancellation can happen before the UID
+                // recheck. Only expose the second radio once it is bound.
+                recording.companion ??= (
+                  frames: <CapturedFrame>[],
+                  trace: <String>[],
+                  primaryFailure: _terminalFailure,
+                );
                 return _selectRadio(native, id, radio);
               }
             : null,
@@ -288,22 +304,25 @@ class ScanController extends OwnedNotifier {
         },
         onProgress: (value) {
           if (!_current(id) || !parsing) return;
-          if (progress != null && value <= progress!) return;
-          progress = value.clamp(0, 100);
+          // Finishing one interface can still leave a companion probe and
+          // UID recheck. The logical read owns the final 100%.
+          if (value >= 100 || (progress != null && value <= progress!)) return;
+          progress = value.clamp(0, 99);
           notifyListeners();
         },
       );
       if (!_current(id)) return;
-      if (primaryFrames case final count?
-          when result is! TransitReadOutcome || result.felica == null) {
-        // Frames from an unbound companion must never enter a card archive.
-        // The consented session trace retains the attempted probe as such.
-        _frames.removeRange(count, _frames.length);
-        _trace.removeRange(primaryTrace!, _trace.length);
-        if (recording.frames.length > count) {
-          recording.frames.removeRange(count, recording.frames.length);
+      if (recording.companion case final companion?) {
+        recording.companion = null;
+        if (result is TransitReadOutcome && result.felica != null) {
+          _frames.addAll(companion.frames);
+          _trace.addAll(companion.trace);
+        } else {
+          // Keep the physical probe in diagnostics without decoding it as
+          // part of the first card.
+          recording.frames.length = _frames.length;
+          _terminalFailure = companion.primaryFailure;
         }
-        _terminalFailure = primaryFailure;
       }
       // All physical frames have been copied. The attempt ID remains owned by
       // this scan for decoding/publication, independently of the radio handle.
@@ -375,13 +394,17 @@ class ScanController extends OwnedNotifier {
           'frames': recording.frameCount,
         },
       );
+      // Empty or unexpected Polling replies also leave us without an IDm.
+      // A platform failure keeps its own code and reconnect policy below.
       if (result case FelicaReadOutcome(:final card)
-          when card.idm == null && card.state == FelicaReadState.malformed) {
-        final status = card.statuses.firstWhere(
-          (s) => s.state == FelicaReadState.malformed,
-        );
+          when card.idm == null &&
+              _terminalFailure == null &&
+              card.state.isFailure) {
+        final status = card.statuses.firstWhere((s) => s.state.isFailure);
         error = '${status.stage}：${status.message}';
-        _errorCode = 'FELICA_MALFORMED';
+        _errorCode = status.rawResponse?.isEmpty == true
+            ? 'FELICA_NO_RESPONSE'
+            : 'FELICA_MALFORMED';
         recording.result = DiagnosticOutcome.failed;
         recording.sink?.event(
           'scan_error',
@@ -394,18 +417,22 @@ class ScanController extends OwnedNotifier {
       if (_terminalFailure case final failure?) {
         error = failure.toString();
         _errorCode = failure.code;
+        // A lost first exchange produced no data to process. Finish the
+        // foreground attempt as failed as soon as its close is confirmed.
+        if (discovered != null && lostBeforeFirstResponse) {
+          phase = ScanPhase.failed;
+          return;
+        }
       }
       phase = ScanPhase.processing;
       notifyListeners();
       await onCompleted?.call(result, id, found.timestamp, () => _current(id));
       if (!_current(id)) return;
       phase = error == null ? ScanPhase.complete : ScanPhase.failed;
-      progress = 100;
+      if (error == null && releaseError == null) progress = 100;
     } on PlatformException catch (e) {
-      // Native rejects an unavailable adapter before registering this ID.
-      // An adapter shut down after registration includes the session details.
       rejectedBeforeRegistration =
-          !discoveryReturned && _adapterError(e.code) && e.details == null;
+          !discoveryReturned && _rejectedBeforeRegistration(e);
       recording.failure(e.code, '$e', details: e.details);
       if (e.code == 'NFC_STOPPED') recording.cancelled = true;
       if (_current(id) && e.code != 'NFC_STOPPED') {
@@ -420,6 +447,7 @@ class ScanController extends OwnedNotifier {
       );
       if (_current(id)) {
         error = '$e';
+        if (e is TransportFailure) _terminalFailure ??= e;
         _errorCode = e is TransportFailure ? e.code : null;
         phase = ScanPhase.failed;
       }
@@ -453,7 +481,25 @@ class ScanController extends OwnedNotifier {
     }
 
     checkCurrent();
-    await native.closeSession(_probeSessions[id] ?? id);
+    try {
+      await native.closeSession(_probeSessions[id] ?? id);
+    } catch (failure) {
+      checkCurrent();
+      if (failure is! TimeoutException &&
+          !(failure is PlatformException &&
+              failure.code == 'NFC_CLOSE_FAILED')) {
+        rethrow;
+      }
+      // Abort the optional switch. The final close still owns this exact
+      // handle and must confirm retirement before the first read can be saved.
+      _recordings[id]?.sink?.event(
+        'probe_close_failed',
+        level: DiagnosticSeverity.warning,
+        phase: DiagnosticPhase.reading,
+        data: {'radio': radio.name, 'error': '$failure'},
+      );
+      return null;
+    }
     checkCurrent();
     final physicalId = nextNfcSessionId();
     _probeSessions[id] = physicalId;
@@ -464,8 +510,7 @@ class ScanController extends OwnedNotifier {
     try {
       next = await native.probeSession(physicalId, radio);
     } on PlatformException catch (failure) {
-      if (_adapterError(failure.code) &&
-          failure.details == null &&
+      if (_rejectedBeforeRegistration(failure) &&
           _probeSessions[id] == physicalId) {
         // The preceding radio has already acknowledged its close and the
         // replacement never registered. There is no remaining physical ID.
@@ -575,10 +620,10 @@ class ScanController extends OwnedNotifier {
         );
         throw PlatformException(code: 'STALE_SESSION');
       }
-      _frames.add(
+      (recording?.companion?.frames ?? _frames).add(
         CapturedFrame(
           sessionId: id,
-          index: _frames.length,
+          index: frameIndex,
           transport: isFelica ? 'nfc-f' : 'iso-dep',
           capturedAt: at,
           command: bytes,
@@ -607,10 +652,10 @@ class ScanController extends OwnedNotifier {
       }
       if (_current(id)) {
         if (failure.stopsSession) _terminalFailure = failure;
-        _frames.add(
+        (recording?.companion?.frames ?? _frames).add(
           CapturedFrame(
             sessionId: id,
-            index: _frames.length,
+            index: frameIndex,
             transport: isFelica ? 'nfc-f' : 'iso-dep',
             capturedAt: at,
             command: bytes,
@@ -628,14 +673,15 @@ class ScanController extends OwnedNotifier {
   }
 
   void _log(String message, {bool persist = true}) {
-    _trace.add(message);
+    final recording = _recordings[_session];
+    (recording?.companion?.trace ?? _trace).add(message);
     if (!persist && diagnostics == null) {
       logEvent(message);
     }
     // All frames remain available for the current read; persistent logging is
     // governed independently by SettingsController.
     if (persist) {
-      final sink = _recordings[_session]?.sink;
+      final sink = recording?.sink;
       if (sink != null) {
         sink.event(
           'message',
@@ -792,6 +838,12 @@ class _ScanRecording {
   String? stage;
   String? selectedApplication;
   String? selectedDirectory;
+  ({
+    List<CapturedFrame> frames,
+    List<String> trace,
+    TransportFailure? primaryFailure,
+  })?
+  companion;
   final frames = <Map<String, Object?>>[];
 
   void frame(

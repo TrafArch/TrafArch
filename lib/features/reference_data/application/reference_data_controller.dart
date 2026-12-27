@@ -35,7 +35,9 @@ class ReferenceDataController extends OwnedNotifier {
     try {
       var restored = false;
       try {
-        restored = await _updates.restore();
+        final result = await _updates.restore();
+        restored = result.complete;
+        storageUnavailable = result.retryStorage;
       } catch (_) {
         // Don't pin a transient path-provider failure for the whole session.
         // Reuse the fallback while offline storage itself is still unavailable.
@@ -43,30 +45,61 @@ class ReferenceDataController extends OwnedNotifier {
         if (_kb != null) return;
       }
       if (disposed) return;
-      var loaded = await KnowledgeBase.load(
+      // Repeated failure of one storage lookup must not replace the other
+      // protocol's live handles with another copy of the same partial result.
+      if (storageUnavailable &&
+          _kb != null &&
+          _updates.active.entries.every(
+            (entry) => _kb!.packageHashes[entry.key] == entry.value['sha256'],
+          )) {
+        return;
+      }
+      final interrupted = <String>{};
+      Future<KnowledgeBase> loadActive() async => KnowledgeBase.load(
         _updates.active.isEmpty
             ? bundle
-            : await _updates.bundleFor(_updates.active),
+            : await _updates.bundleFor(
+                _updates.active,
+                loadedHashes: _kb?.packageHashes ?? const {},
+              ),
+        onStationLoadError: (protocol, error) {
+          if (ReferenceUpdates.isTemporaryStorageError(error)) {
+            interrupted.add(protocol);
+            storageUnavailable = true;
+          }
+        },
       );
+      var loaded = await loadActive();
       final failed = _updates.active.keys
-          .where(loaded.loadIssues.containsKey)
+          .where(
+            (key) =>
+                loaded.loadIssues.containsKey(key) &&
+                !interrupted.contains(key),
+          )
           .toList();
       if (failed.isNotEmpty) {
         loaded.close();
         for (final protocol in failed) {
           _updates.active.remove(protocol);
         }
-        loaded = await KnowledgeBase.load(
-          _updates.active.isEmpty
-              ? bundle
-              : await _updates.bundleFor(_updates.active),
-        );
+        loaded = await loadActive();
       }
-      if (disposed) {
+      // Opening a verified package needs storage again. A temporary failure
+      // at this stage must not retire a working package from the last attempt.
+      final previous = _kb;
+      final keepPrevious =
+          interrupted.isNotEmpty &&
+          previous != null &&
+          (interrupted.any(previous.packagePaths.containsKey) ||
+              loaded.packagePaths.keys.every(
+                (key) =>
+                    loaded.packageHashes[key] == previous.packageHashes[key],
+              ));
+      if (disposed || keepPrevious) {
         loaded.close();
         return;
       }
-      if (_kb case final previous?) _retired.add(previous);
+      if (previous != null) _retired.add(previous);
       _kb = loaded;
       error = null;
       if (restored && failed.isEmpty && loaded.loadIssues.isEmpty) {
@@ -78,6 +111,9 @@ class ReferenceDataController extends OwnedNotifier {
         }
       }
     } catch (e) {
+      if (ReferenceUpdates.isTemporaryStorageError(e)) {
+        storageUnavailable = true;
+      }
       if (!disposed) error = '$e';
     } finally {
       _retryStorage = storageUnavailable;

@@ -43,6 +43,23 @@ class ApduTransportException implements Exception {
   const ApduTransportException(this.result);
   final ApduExchangeResult result;
   TransportFailure get failure => result.failure!;
+
+  /// Bytes assembled before a terminal GET RESPONSE failure. Neither the
+  /// status words nor the failed frame are part of this incomplete payload.
+  List<int>? get interruptedPrefix {
+    final response = result.response;
+    if (result.failure?.stopsSession != true ||
+        response == null ||
+        response.sw1 != 0x61 ||
+        response.data.isEmpty) {
+      return null;
+    }
+    return switch (result.frames.lastOrNull?.command) {
+      [_, 0xC0, 0, 0, _] => response.data,
+      _ => null,
+    };
+  }
+
   @override
   String toString() => 'APDU transport: $failure';
 }

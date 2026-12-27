@@ -48,12 +48,19 @@ extension _GalleryPages on _GalleryViewState {
         (nfcMessage != null && hasRead && live?.hasFreshCurrent == false);
     final showResult = hasRead && !reading && !failed;
     if (hasRead && !reading) _restorePageFace(card, GalleryPage.home);
-    final partial =
+    final applications =
         showResult &&
-        live != null &&
-        live.hasFreshCurrent &&
-        live.currentCard.id == card.id &&
-        live.currentApplications.any(
+            live != null &&
+            live.hasFreshCurrent &&
+            live.currentCard.id == card.id
+        ? live.currentApplications
+        : const <ApplicationEvidence>[];
+    final missingWallet =
+        applications.any((app) => app.listedWalletRejected) &&
+        applications.any((app) => app.appId == 'tuCash' && app.confirmed);
+    final partial =
+        missingWallet ||
+        applications.any(
           (app) => app.confirmed && app.state == ApplicationProbeState.partial,
         );
     final recent = c.trips.where((r) => r['kind'] != 'event').firstOrNull;
@@ -211,12 +218,12 @@ extension _GalleryPages on _GalleryViewState {
                 ),
               ],
             ),
-        if (showResult && nfcMessage != null) ...[
+        if (showResult && (nfcMessage != null || missingWallet)) ...[
           _gap(8),
           Semantics(
             liveRegion: true,
             child: _text(
-              nfcMessage,
+              nfcMessage ?? '未能读取电子钱包，请保持贴卡并点「再次读取」。',
               role: GalleryTypography.label,
               color: t.warn,
             ),
@@ -261,6 +268,12 @@ extension _GalleryPages on _GalleryViewState {
               ),
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
             )
+          else if (c.hasCashPurchases)
+            _empty(
+              '已读到电子现金消费',
+              '可在「行程」中查看消费时间与金额',
+              icon: Icons.receipt_long_outlined,
+            )
           else if (partial)
             _empty('本次未读到交易记录', '可在「专家」中查看本次读取详情', icon: Icons.route_outlined)
           else
@@ -296,6 +309,7 @@ extension _GalleryPages on _GalleryViewState {
     final hasResult = live?.hasTripResult ?? c.hasRead;
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
+    final empty = c.tripPageRecords.isEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth - 32;
@@ -389,12 +403,12 @@ extension _GalleryPages on _GalleryViewState {
                     _empty(
                       !hasResult
                           ? '暂无本次读取结果'
-                          : c.trips.isEmpty
+                          : empty
                           ? '暂无行程记录'
                           : '当前筛选下没有记录',
                       !hasResult
                           ? '请在首页重新读取卡片'
-                          : c.trips.isEmpty
+                          : empty
                           ? '卡内记录可能不完整'
                           : '试试其他来源或交通方式',
                       icon: Icons.route_outlined,
@@ -643,7 +657,7 @@ extension _GalleryPages on _GalleryViewState {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: GalleryTypography.caption),
+              Flexible(child: Text(label, style: GalleryTypography.caption)),
               const SizedBox(width: 7),
               const Icon(Icons.expand_more_rounded, size: 16),
             ],
@@ -1102,6 +1116,7 @@ extension _GalleryPages on _GalleryViewState {
       ]);
     }
     final cards = c.savedCards;
+    final host = context.findAncestorStateOfType<_GalleryNavigatorState>();
     final previous = _previousWalletCards;
     _previousWalletCards = cards;
     final rows = _walletRows(cards, previous);
@@ -1295,48 +1310,55 @@ extension _GalleryPages on _GalleryViewState {
                                   boxShadow: t.shadows(GalleryElevation.card),
                                 ),
                                 child: Builder(
-                                  builder: (source) => _walletCardSurface(
-                                    card,
-                                    id: 'wallet',
-                                    trailing: (color) => canReorder
-                                        ? handle(card, index, color)
-                                        : const SizedBox(width: 44, height: 48),
-                                    onTap: () {
-                                      if (live is _GalleryLiveRead) {
-                                        // The first tappable frame may still be
-                                        // showing the wallet index and artwork.
-                                        // Keep exactly that card during the check.
-                                        live._detailPreview =
-                                            card.id != live._current?.card.id
-                                            ? card
-                                            : null;
+                                  builder: (source) {
+                                    if (host != null) {
+                                      for (final origin
+                                          in host._cardFlightEntries.values) {
+                                        origin.attachRow(card.id, source);
                                       }
-                                      final host = source
-                                          .findAncestorStateOfType<
-                                            _GalleryNavigatorState
-                                          >();
-                                      if (host == null) {
-                                        c.openCard(card);
-                                        return;
-                                      }
-                                      host._openWalletCard(
-                                        card,
-                                        source,
-                                        _walletCardSurface(
-                                          GalleryCard.preview(card),
-                                          id: 'transition',
-                                          trailing: (color) => SizedBox(
-                                            width: 44,
-                                            height: 48,
-                                            child: Icon(
-                                              Icons.drag_indicator_rounded,
-                                              color: color,
+                                    }
+                                    return _walletCardSurface(
+                                      card,
+                                      id: 'wallet',
+                                      trailing: (color) => canReorder
+                                          ? handle(card, index, color)
+                                          : const SizedBox(
+                                              width: 44,
+                                              height: 48,
+                                            ),
+                                      onTap: () {
+                                        if (live is _GalleryLiveRead) {
+                                          // The first tappable frame may still be
+                                          // showing the wallet index and artwork.
+                                          // Keep exactly that card during the check.
+                                          live._detailPreview =
+                                              card.id != live._current?.card.id
+                                              ? card
+                                              : null;
+                                        }
+                                        if (host == null) {
+                                          c.openCard(card);
+                                          return;
+                                        }
+                                        host._openWalletCard(
+                                          card,
+                                          source,
+                                          (preview) => _walletCardSurface(
+                                            preview,
+                                            id: 'transition',
+                                            trailing: (color) => SizedBox(
+                                              width: 44,
+                                              height: 48,
+                                              child: Icon(
+                                                Icons.drag_indicator_rounded,
+                                                color: color,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      );
-                                    },
-                                  ),
+                                        );
+                                      },
+                                    );
+                                  },
                                 ),
                               ),
                             );
@@ -1511,6 +1533,8 @@ extension _GalleryPages on _GalleryViewState {
     final position = controller.savedCards.indexWhere((c) => c.id == cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
+    final faceRevision = preferences.faceRevision(cardId);
+    var deleting = false;
     final detailRouteId = controller.navigationStack
         .where(
           (route) =>
@@ -1537,6 +1561,13 @@ extension _GalleryPages on _GalleryViewState {
         feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
         return;
       }
+      // Artwork lives outside the archive transaction. A new edit during the
+      // backup supersedes this confirmation, even while its write is pending.
+      if (preferences.faceRevision(cardId) != faceRevision) {
+        throw const ArchiveDeletionChanged();
+      }
+      deleting = live._deletingCards.add(cardId);
+      if (!deleting) return;
       final deletion = await repository.deleteCardWithUndo(
         cardId,
         expected: target,
@@ -1601,6 +1632,7 @@ extension _GalleryPages on _GalleryViewState {
     } catch (_) {
       feedback('删除失败，请重试。', type: GalleryFeedbackType.error);
     } finally {
+      if (deleting) live._deletingCards.remove(cardId);
       _confirmingCardDeletion = false;
       live._holds--;
       live._scheduleListening();
@@ -2102,7 +2134,10 @@ extension _GalleryPages on _GalleryViewState {
                   color: t.muted,
                 ),
                 iconColor: t.onTone,
-                child: ReferenceUpdateTile(updates: live.app.referenceUpdates),
+                child: ReferenceUpdateTile(
+                  updates: live.app.referenceUpdates,
+                  hostVisible: live._hostVisible,
+                ),
               ),
               const Divider(),
             ],

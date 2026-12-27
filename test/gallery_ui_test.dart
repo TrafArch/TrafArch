@@ -52,8 +52,16 @@ void main() {
     await tester.tap(find.text('消费统计'));
     await tester.pumpAndSettle();
     expect(find.text('消费趋势'), findsOneWidget);
+    // The save banner survives navigation and can still cover the back button.
+    final dismiss = find.byKey(const ValueKey('gallery-feedback-dismiss'));
+    if (dismiss.evaluate().isNotEmpty) {
+      await tester.tap(dismiss);
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
+    expect(c.page, GalleryPage.cards);
+    expect(find.text('卡片详情'), findsNothing);
     c.navigate(GalleryPage.settings);
     await tester.pumpAndSettle();
     expect(find.textContaining('备用界面', skipOffstage: false), findsNothing);

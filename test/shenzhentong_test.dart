@@ -14,6 +14,33 @@ import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 
 void main() {
+  test('PAY.SZT 空白编号不转换为十进制档案号，余额高位仍按钱包布局解释', () async {
+    final service = CardIdentificationService(KnowledgeBase.empty());
+    for (final (serial, number) in [
+      ('FFFFFFFF', null),
+      ('00000000', null),
+      ('FEFFFFFF', '4294967294'),
+      ('00FF00FF', '4278255360'),
+    ]) {
+      final basic = _basic()..setRange(16, 20, LocalHex.hexToBytes(serial));
+      final result = (await LocalCardReader((command) async {
+        return switch (_hex(command)) {
+          '00B0950020' => _ok(basic),
+          '805C000204' => _ok(List.filled(4, 0xFF)),
+          _ => _respond(command),
+        };
+      }).read())!;
+      final wallet = result.applications.singleWhere((a) => a.appId == 'shenzhen');
+      final identity = service.identify(result.parsedCard);
+      expect(identity?.fingerprint, number == null ? null : 'local_card::$number');
+      expect(wallet.cardNumber, number);
+      expect(result.readResult.info.rawInfo, basic);
+      expect(result.readResult.info.expiryDate, DateTime(2030, 12, 31));
+      expect(wallet.balanceFen, -1);
+      expect(wallet.trips.map((r) => r.balanceDelta), [-300, 300]);
+    }
+  });
+
   test('深圳 TU 展示识别要求已确认应用和精确数字前缀', () {
     for (final serial in ['03104870400000000001', '00310487040000000001']) {
       expect(

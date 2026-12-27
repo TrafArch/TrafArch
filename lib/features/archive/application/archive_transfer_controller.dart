@@ -9,6 +9,7 @@ import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
 import '../data/app_database.dart';
+import '../data/archive_document_store.dart' show ArchiveDocumentInput;
 import '../data/card_repository.dart';
 import '../domain/archive_export_options.dart';
 import '../domain/card_archive_document.dart';
@@ -215,7 +216,7 @@ class ArchiveTransferController extends OwnedNotifier {
               ? row
               : matched;
           rows.add(next);
-          final status = (next['tu_reader_status'] as String?) ?? 'unknown';
+          final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
           locations.update(status, (count) => count + 1, ifAbsent: () => 1);
           if ([
             'city',
@@ -290,7 +291,7 @@ class ArchiveTransferController extends OwnedNotifier {
     if (cardIds != null && cardIds.isEmpty) {
       throw const FormatException('请至少选择一张卡片');
     }
-    final payloads = await repository.exportDocumentPayloads(cardIds: cardIds);
+    final payloads = await repository.exportDocumentInputs(cardIds: cardIds);
     _ensureAlive();
     if (canPresent?.call() == false) return null;
     if (payloads.isEmpty) throw const FormatException('暂无卡片记录可导出');
@@ -389,14 +390,31 @@ _parseBackup(Uint8List bytes) {
 }
 
 String _encodeBackup(
-  ({List<String> payloads, ArchiveExportOptions options, DateTime time}) input,
+  ({
+    List<ArchiveDocumentInput> payloads,
+    ArchiveExportOptions options,
+    DateTime time,
+  }) input,
 ) {
-  final cards = input.payloads.map(CardArchiveDocument.decode);
+  final cards = input.payloads.map((source) => source.decode());
   if (input.options.mode == ArchiveExportMode.fullBackup) {
-    final content = CardArchiveBundle(
+    final bundle = CardArchiveBundle(
       cards: cards.toList(),
       exportedAt: input.time,
-    ).encode();
+    );
+    // Individual documents validate their own batches. The restore format
+    // also requires each batch ID to have a single owner across the file.
+    if (bundle.cards.length > 1) {
+      final batchIds = <String>{};
+      for (final card in bundle.cards) {
+        for (final batch in card.batches) {
+          if (!batchIds.add(batch.id)) {
+            throw const FormatException('不同卡片的读取批次 ID 重复，无法合并备份。请分卡导出。');
+          }
+        }
+      }
+    }
+    final content = bundle.encode();
     if (utf8.encode(content).length > ArchiveTransferController.maxFileBytes) {
       throw const FormatException('JSON 文件超过 32 MiB，请分卡片导出');
     }

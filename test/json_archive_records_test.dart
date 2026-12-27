@@ -7,6 +7,7 @@ import 'package:transit_card_analyzer/features/archive/application/card_records_
 import 'package:transit_card_analyzer/features/archive/application/cu_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
@@ -132,6 +133,45 @@ void main() {
       );
     },
   );
+
+  for (final full in [false, true]) {
+    test('导出时刻必须落在实际的日历日和时区范围，完整备份=$full', () {
+      DateTime parse(String exportedAt) => full
+          ? CardArchiveBundle.fromJson({
+              'format': 'trafarch.archive',
+              'version': 1,
+              'exportedAt': exportedAt,
+              'cards': [],
+            }).exportedAt
+          : archiveRecordsFromJson({
+              'format': 'trafarch.records',
+              'version': 1,
+              'exportedAt': exportedAt,
+              'fields': ['card_number'],
+              'records': [],
+            }).exportedAt;
+      for (final stamp in [
+        '2026-02-29T23:59:00Z',
+        '2026-13-01T12:00:00Z',
+        '2026-01-01T25:00:00Z',
+        '2026-01-01T00:60:00Z',
+        '2026-01-01T00:00:60Z',
+        '2026-01-01T00:00:00+08:70',
+        '2026-01-01T00:00:00-14:01',
+      ]) {
+        expect(() => parse(stamp), throwsFormatException, reason: stamp);
+      }
+      for (final stamp in [
+        '2024-02-29T23:59:59.123456Z',
+        '20240229T0001+08:00',
+        '2024-02-29 23:59:59-14:00',
+        '2026-01-01T00:00:00+14:00',
+        '+010000-01-01T12:00:00Z',
+      ]) {
+        expect(parse(stamp), DateTime.parse(stamp), reason: stamp);
+      }
+    });
+  }
 
   test(
     'record import rejects unsupported versions, nested or undeclared values',

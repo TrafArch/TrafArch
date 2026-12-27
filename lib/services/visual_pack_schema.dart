@@ -22,7 +22,7 @@ const _foreignKeys = {
 Never _invalid(String field) =>
     throw FormatException('Invalid visual pack: $field');
 
-DownloadedVisualPack _readPack(File file, int revision) {
+DownloadedVisualPack _readPack(File file, int revision, String digest) {
   final db = sqlite3.open(
     '${file.uri}?immutable=1',
     uri: true,
@@ -149,6 +149,7 @@ DownloadedVisualPack _readPack(File file, int revision) {
     }
     return DownloadedVisualPack._(
       revision,
+      digest,
       _frozenMap(metadata),
       line,
       system,

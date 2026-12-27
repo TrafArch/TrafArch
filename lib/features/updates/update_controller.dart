@@ -85,6 +85,14 @@ class UpdateController extends OwnedNotifier {
       stage == UpdateStage.ready ||
       stage == UpdateStage.fallback ||
       stage == UpdateStage.permission;
+  bool get canDiscard =>
+      !disposed &&
+      _foreground &&
+      !working &&
+      !checking &&
+      !submissionUncertain &&
+      target != null &&
+      (_hasVerifiedPackage || stage == UpdateStage.cleanupFailed);
   bool get hasSession =>
       stage == UpdateStage.waiting ||
       stage == UpdateStage.confirm ||
@@ -101,7 +109,10 @@ class UpdateController extends OwnedNotifier {
   void _set(UpdateStage next, [String? detail]) {
     _permissionRevision++;
     stage = next;
-    message = detail;
+    // Returning from the installer leaves the older candidate in place.
+    // Keep the newer release visible alongside any installer result.
+    final notice = newerNotice;
+    message = notice == null ? detail : [?detail, notice].join('\n');
     notifyListeners();
   }
 
@@ -109,7 +120,14 @@ class UpdateController extends OwnedNotifier {
     if (_startup || disposed) return;
     _startup = true;
     try {
-      if (!await platform.claimColdStart() || disposed || _manual) return;
+      final first = await platform.claimColdStart();
+      if (disposed || _manual) return;
+      if (!first) {
+        // A replacement Flutter engine still owns the pending Android
+        // session. Only the automatic release fetch is once per process.
+        await _readLocalState();
+        return;
+      }
       final result = await _singleCheck();
       if (!disposed && !_manual && result == UpdateCheck.available) {
         automaticPending = true;
@@ -131,12 +149,20 @@ class UpdateController extends OwnedNotifier {
     notifyListeners();
   });
 
-  Future<UpdateCheck> _read() async {
+  Future<UpdateDevice> _readLocalState() async {
     final local = await platform.device();
     if (disposed) throw const UpdateFailure('更新检查已结束');
     device = local;
     if (!_installing && !transferring && local.trusted) await refreshInstall();
+    return local;
+  }
+
+  Future<UpdateCheck> _read() async {
+    final local = await _readLocalState();
     if (disposed) throw const UpdateFailure('更新检查已结束');
+    // A pending Android session takes priority over any release manifest.
+    // Its confirmation and cancellation are available even when offline.
+    if (hasSession) return UpdateCheck.task;
     final found = await service.checkNow();
     if (disposed || found == null || found.release == null) {
       throw const UpdateFailure('检查更新失败，请稍后重试');
@@ -177,7 +203,7 @@ class UpdateController extends OwnedNotifier {
       if (found.build > previous.build && _hasVerifiedPackage) {
         _newerRelease = found;
         resumedPermission = false;
-        _set(UpdateStage.ready, _newerNotice);
+        _set(UpdateStage.ready);
         return UpdateCheck.task;
       }
       await _clearCandidate();
@@ -268,7 +294,7 @@ class UpdateController extends OwnedNotifier {
       _set(UpdateStage.verifying);
       await platform.inspect(apk.toMap());
       published = true;
-      if (!_cancelled && !disposed) _set(UpdateStage.ready, _newerNotice);
+      if (!_cancelled && !disposed) _set(UpdateStage.ready);
     } catch (error) {
       if (!_cancelled && !disposed) {
         await _cleanUpDownload(published ? apk : null);
@@ -313,7 +339,7 @@ class UpdateController extends OwnedNotifier {
     notifyListeners();
   }
 
-  String? get _newerNotice => _newerRelease == null
+  String? get newerNotice => !_hasVerifiedPackage || _newerRelease == null
       ? null
       : '发现更新的构建 ${_newerRelease!.build}，删除此安装包后可查看新版本。';
 
@@ -339,13 +365,9 @@ class UpdateController extends OwnedNotifier {
   }
 
   Future<void> discard() async {
-    if (_installing ||
-        transferring ||
-        hasSession ||
-        checking ||
-        target == null) {
-      return;
-    }
+    // An old button can outlive the phase that displayed it. Never remove
+    // a candidate during handoff or while Android owns its installation.
+    if (!canDiscard) return;
     final previousFailure = stage == UpdateStage.cleanupFailed ? message : null;
     _installing = true;
     notifyListeners();
@@ -407,13 +429,16 @@ class UpdateController extends OwnedNotifier {
     } catch (_) {
       if (!current()) return;
       resumedPermission = false;
-      _set(stage, _permissionCheckError);
+      // An unavailable query cannot establish that the user denied access.
+      // Keep the verified package and let the user retry from the app.
+      _set(UpdateStage.fallback, _permissionCheckError);
     }
   }
 
   Future<void> settings() async {
     if (!_foreground || _installing || stage != UpdateStage.permission) return;
     _installing = true;
+    notifyListeners();
     try {
       await platform.openSettings();
     } catch (error) {

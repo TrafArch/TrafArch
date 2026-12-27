@@ -2,10 +2,13 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart' show Variable;
+import 'package:drift/drift.dart' show Value, Variable;
 
+import '../../../protocols/bytes.dart' show bytesEqual;
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
+import '../../../protocols/transit/local/card_aid.dart' show CardAid;
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
+import '../../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
 import '../../../protocols/transit/tunion/tunion_models.dart'
@@ -257,11 +260,10 @@ class ArchiveHistoryResult {
       final observed = capturedCardExpiryDate(snapshot);
       if (observed == null) continue;
       // Equivalent reads replace a batch's payload but keep its original readAt.
-      final capturedAt = snapshot.extensions['capturedAt'];
-      final at = capturedAt is String
-          ? DateTime.tryParse(capturedAt)?.millisecondsSinceEpoch ??
-                batch.readAt
-          : batch.readAt;
+      final capturedAt = tryParseArchiveReadTime(
+        snapshot.extensions['capturedAt'],
+      );
+      final at = capturedAt?.millisecondsSinceEpoch ?? batch.readAt;
       if (lastObservedAt == null || at > lastObservedAt) {
         lastObservedAt = at;
         lastDate = observed;
@@ -506,6 +508,7 @@ class ArchiveHistory {
       );
     }
 
+    final captures = <String, List<ArchiveBatchEvidence>>{};
     for (final batch in rows.batches) {
       final samePayload = latest != null && batch.payloadJson == scalar;
       if (samePayload) hasScalarBatch = true;
@@ -517,10 +520,17 @@ class ArchiveHistory {
             ? latest
             : CardSessionSnapshot.decodeResult(batch.payloadJson),
       );
+      if (rows.retainedSummaries.isNotEmpty) {
+        (captures[batch.payloadJson] ??= []).add(batches.last);
+      }
     }
+    late final projectedSummaries = <(int, String)>{};
     if (latest != null &&
         !hasScalarBatch &&
         !isDerivedBalanceSummary(card, rows.batches)) {
+      if (card.lastReadAt case final at? when rows.retainedSummaries.isNotEmpty) {
+        projectedSummaries.add((at, latest.rawJson));
+      }
       add(
         'surviving-scalar:${card.id}',
         card.lastReadAt ?? card.updatedAt,
@@ -530,6 +540,9 @@ class ArchiveHistory {
         timeSource: card.lastReadAt == null ? 'updated_at' : 'last_read_at',
       );
     }
+    // A displaced summary may copy a whole physical capture. Its metadata
+    // stays in the backup, but a second projection would duplicate rows that
+    // cannot be deduplicated on their own (e.g. a partial Suica block).
     for (final summary in rows.retainedSummaries) {
       final fields = summary['card'];
       if (fields is! Map<String, dynamic> ||
@@ -544,6 +557,45 @@ class ArchiveHistory {
         'createdAt',
       ].firstWhere((key) => fields[key] is int, orElse: () => '');
       if (timeField.isEmpty) continue;
+      final at = fields[timeField] as int;
+      final originals = captures[raw];
+      if (timeField == 'lastReadAt' &&
+          originals != null &&
+          (originals.any((b) => b.readAt == at) ||
+              (originals.length == 1 &&
+                  _isRetainedReplay(originals.single, summary, fields, at)))) {
+        continue;
+      }
+      // Check the displaced summary's own balance and clock. The current
+      // card can already have a different balance from a later backup.
+      if (summary case {
+        'format': 'trafarch.card-summary',
+        'version': 1,
+        'card': {
+          'balanceFen': final int amount,
+          'currencyCode': final String? code,
+        },
+        'fieldObservationTimes': {'balanceFen': final int observedAt},
+      } when timeField == 'lastReadAt' && raw.contains('"retainedBalanceSource"')) {
+        final previous = card.copyWith(
+          sessionDataJson: Value(raw),
+          lastReadAt: Value(at),
+          balanceFen: Value(amount),
+          currencyCode: Value(code),
+        );
+        if (isDerivedBalanceSummary(
+          previous,
+          rows.batches,
+          balanceObservedAt: observedAt,
+        )) {
+          continue;
+        }
+      }
+      // A returned backup can carry the surviving scalar or a second copy
+      // of a displaced summary under another card name. Neither is a batch.
+      if (timeField == 'lastReadAt' && !projectedSummaries.add((at, raw))) {
+        continue;
+      }
       final identity = sha256.convert(
         utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );
@@ -552,7 +604,7 @@ class ArchiveHistory {
           : CardSessionSnapshot.decodeResult(raw);
       add(
         'retained-summary:$identity',
-        fields[timeField] as int,
+        at,
         decoded.snapshot?.parseVersion ?? 1,
         decoded,
         origin: 'imported_summary',
@@ -578,6 +630,44 @@ class ArchiveHistory {
       balanceObservedAt: balanceObservedAt ?? rows.balanceObservedAt,
       documentReadIssue: rows.documentReadIssue,
     );
+  }
+
+  // Equivalent rereads replace the payload, but keep the first readAt.
+  // Require the exact identified capture and its own field clocks before
+  // treating a later summary as another copy of that batch.
+  static bool _isRetainedReplay(
+    ArchiveBatchEvidence batch,
+    Map<String, dynamic> summary,
+    Map<String, dynamic> fields,
+    int at,
+  ) {
+    if (batch.readAt >= at ||
+        batch.decoded.status != SnapshotDecodeStatus.supported ||
+        summary['format'] != 'trafarch.card-summary' ||
+        summary['version'] != 1) {
+      return false;
+    }
+    final extensions = batch.decoded.snapshot?.extensions;
+    final attempt = extensions?['captureAttemptId'];
+    final observed = extensions?['observations'];
+    final times = summary['fieldObservationTimes'];
+    if (attempt is! String ||
+        attempt.isEmpty ||
+        observed is! Map ||
+        times is! Map) {
+      return false;
+    }
+    if (observed['balanceFen'] != null &&
+        fields['currencyCode'] != observed['currencyCode']) {
+      return false;
+    }
+    var confirmed = false;
+    for (final key in const ['balanceFen', 'transactionCount', 'cardNumber']) {
+      if (observed[key] == null) continue;
+      if (times[key] != at || fields[key] != observed[key]) return false;
+      confirmed = true;
+    }
+    return confirmed;
   }
 
   // A short basic file can leave the secondary wallet number unknown while
@@ -660,6 +750,7 @@ class ArchiveHistory {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
       final rotatingSlots = <String, Map<int, int>>{};
+      late final wuhanEcho = _legacyWuhanEcho(snapshot);
       void add(
         String section,
         Map<String, dynamic> fields, {
@@ -691,9 +782,10 @@ class ArchiveHistory {
             fields['fileSelector'] == 0xC4;
         final beijingLog =
             fields['profile'] == 'beijing' && fields['fileSelector'] == 0xC4;
-        final rotates = lingnanLog || shenzhenLog || suzhouLog || beijingLog;
+        final rotates =
+            lingnanLog || shenzhenLog || suzhouLog || beijingLog || wuhanLog;
         final hasFullLog =
-            (tft || wuhanLog || rotates) &&
+            (tft || rotates) &&
             raw is List &&
             raw.length == 23 &&
             raw.every((b) => b is int && b >= 0 && b <= 255);
@@ -702,7 +794,14 @@ class ArchiveHistory {
             LingnanTong.isBlankFare(raw.cast<int>())) {
           return;
         }
-        final directory = fields['directory'];
+        final directory = fields['directory'] ??
+            (tft
+                ? TftLocalCard.legacyDirectory(
+                    fields['label'],
+                    fields['fileSelector'],
+                    fields['recordNumber'],
+                  )
+                : null);
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
@@ -721,22 +820,28 @@ class ArchiveHistory {
             if (suzhouLog) ...[
               fields['profile'],
               directory,
-            ] else if (beijingLog)
+            ] else if (wuhanLog)
+              'wuhan'
+            else if (beijingLog)
               'beijing'
             else
               lingnanLog ? 'lingnan' : 'shenzhen',
-            walletNumber,
+            // The primary WHCTC section has no separate wallet number.
+            if (!wuhanLog) walletNumber,
             raw,
           ]);
           final slots = rotatingSlots.putIfAbsent(identity, () => {});
+          if (wuhanLog &&
+              slots.isNotEmpty &&
+              wuhanEcho != null &&
+              bytesEqual(raw.cast<int>(), wuhanEcho)) {
+            return;
+          }
           final occurrence = slots.putIfAbsent(
             fields['recordNumber'] as int,
             () => slots.length,
           );
           key = '$identity:$occurrence';
-        } else if (wuhanLog && hasFullLog) {
-          // A card's WHCTC log rotates slots; the full body includes its sequence.
-          key = jsonEncode(['wuhan', raw]);
         } else if (tft &&
             walletNumber is String &&
             walletNumber.isNotEmpty &&
@@ -760,7 +865,8 @@ class ArchiveHistory {
               if (directory != null || tft)
                 'fileSelector': fields['fileSelector'],
               if (tft) 'walletCardNumber': walletNumber,
-              if (tft && directory == null) 'tripDelta': ?fields['tripDelta'],
+              if (tft && fields['directory'] == null)
+                'tripDelta': ?fields['tripDelta'],
               'recordNumber': fields['recordNumber'],
               'rawBody': raw,
               if (raw == null) 'timestamp': fields['timestamp'],
@@ -869,6 +975,8 @@ class ArchiveHistory {
             switch (primaryLabel) {
               case suzhouCitizenCardName:
                 fields['profile'] = 'suzhou_suxin';
+              case '苏州·计次卡':
+                fields['profile'] = 'suzhou_cika';
               case '深圳通':
                 fields['profile'] = 'shenzhen';
               case '武汉通':
@@ -1166,6 +1274,79 @@ typedef _PhysicalProcessSlot = ({
   int frameIndex,
 });
 
+/// A missing physical frame could hide an application switch.
+List<Map<String, dynamic>> _completeFrameSequence(
+  CardSessionSnapshot snapshot,
+) {
+  final frames = snapshot.rawEvidence
+      .where((item) => item['kind'] == 'physical_frame')
+      .toList();
+  if (frames.isEmpty) return const [];
+  final session = frames.first['sessionId'];
+  final attempt = snapshot.extensions['captureAttemptId'];
+  if (session is! String ||
+      session.trim().isEmpty ||
+      (attempt != null && attempt != session)) {
+    return const [];
+  }
+  // ScanController records every exchange in one session, starting at index 0.
+  for (var index = 0; index < frames.length; index++) {
+    if (frames[index]['index'] is! int ||
+        frames[index]['index'] != index ||
+        frames[index]['sessionId'] != session) {
+      return const [];
+    }
+  }
+  return frames;
+}
+
+/// Older captures exposed every slot even when the card ignored P1. Only
+/// collapse the exact repeated body after verifying the full WHCTC exchange.
+List<int>? _legacyWuhanEcho(CardSessionSnapshot snapshot) {
+  final frames = _completeFrameSequence(snapshot);
+  var selected = false;
+  var nextSlot = 0;
+  List<int>? first;
+  for (final frame in frames) {
+    final command = _evidenceBytes(frame['command']);
+    final reply = _evidenceBytes(frame['response']);
+    if (frame['transport'] != 'iso-dep' ||
+        frame['errorCode'] != null ||
+        frame['error'] != null ||
+        command == null ||
+        command.length < 2 ||
+        reply == null ||
+        reply.length < 2) {
+      selected = false;
+      continue;
+    }
+    final ok = reply[reply.length - 2] == 0x90 && reply.last == 0;
+    if (command[1] == 0xA4) {
+      selected = ok && bytesEqual(command, CardAid.payWhctc);
+      nextSlot = 0;
+      first = null;
+      continue;
+    }
+    if (!selected) continue;
+    if (nextSlot == 0) {
+      if (!bytesEqual(command, const [0, 0xB2, 1, 0xC5, 0])) continue;
+      if (ok && reply.length >= 25) return null;
+      nextSlot = 1;
+      continue;
+    }
+    if (!ok ||
+        reply.length != 25 ||
+        !bytesEqual(command, [0, 0xB2, nextSlot, 0xC4, 0])) {
+      return null;
+    }
+    first ??= reply;
+    if (!bytesEqual(reply, first)) return null;
+    if (nextSlot == 10) return first.sublist(0, 23);
+    nextSlot++;
+  }
+  return null;
+}
+
 /// Old cycle[] arrays omitted physical coordinates. A complete captured SELECT
 /// and single-record exchange can recover them without modifying the snapshot.
 /// Decoded array positions and legacy tu_process_record indexes are not proof.
@@ -1181,26 +1362,9 @@ Map<String, _PhysicalProcessSlot> _recoverPhysicalProcessSlots(
       aid.length > 32) {
     return const {};
   }
-  final frames = snapshot.rawEvidence
-      .where((item) => item['kind'] == 'physical_frame')
-      .toList();
+  final frames = _completeFrameSequence(snapshot);
   if (frames.isEmpty) return const {};
-  final session = frames.first['sessionId'];
-  final attempt = snapshot.extensions['captureAttemptId'];
-  if (session is! String ||
-      session.trim().isEmpty ||
-      (attempt != null && attempt != session)) {
-    return const {};
-  }
-  // ScanController records every exchange in one session, starting at index 0.
-  // A missing frame may hide a SELECT; do not extend context across that gap.
-  for (var index = 0; index < frames.length; index++) {
-    if (frames[index]['index'] is! int ||
-        frames[index]['index'] != index ||
-        frames[index]['sessionId'] != session) {
-      return const {};
-    }
-  }
+  final session = frames.first['sessionId'] as String;
 
   var selected = false;
   final slotCounts = <int, int>{};

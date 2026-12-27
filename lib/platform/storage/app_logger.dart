@@ -8,6 +8,8 @@ import 'diagnostic_log_store.dart';
 
 export 'diagnostic_log_store.dart';
 
+typedef DiagnosticCleanup = ({String id, bool deleted});
+
 /// Bounded, serial, batched local diagnostics. Logging never fails card I/O.
 class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   AppLogger({
@@ -34,8 +36,10 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   final _active = <String, _SessionSink>{};
   bool isRecording(String id) => _active.containsKey(id);
   final _incomplete = <String>{};
-  final _pruned = StreamController<String>.broadcast();
-  Stream<String> get prunedSessions => _pruned.stream;
+  final _cleanup = StreamController<DiagnosticCleanup>.broadcast();
+  Stream<DiagnosticCleanup> get cleanupResults => _cleanup.stream;
+  Stream<String> get prunedSessions =>
+      cleanupResults.where((event) => event.deleted).map((event) => event.id);
   final _pending = <(String, String, int)>[];
   final _writesBySession = <String, int>{};
   int _queuedBytes = 0;
@@ -186,9 +190,15 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
-        String raw;
+        final LogSnapshot snapshot;
         try {
-          raw = await _store.read(entry.id);
+          snapshot = _store is FileLogStore
+              ? await _store.readWithIntegrity(entry.id)
+              : (
+                  raw: await _store.read(entry.id),
+                  damaged: false,
+                  bytes: entry.bytes,
+                );
         } catch (_) {
           // Only the manager may substitute a placeholder. Export and raw
           // reads must fail instead of delivering an empty session.
@@ -209,7 +219,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         sessions.add(
           await _parseStoredSession(
             entry.id,
-            raw,
+            snapshot,
             active.contains(entry.id),
             _incomplete.contains(entry.id),
           ),
@@ -291,16 +301,23 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       try {
         await _store.delete(entry.id);
       } catch (error, stack) {
+        // Some segments may already be gone. Open managers need to reread
+        // the surviving files, but this is not a completed deletion.
+        _reportCleanup(entry.id, deleted: false);
         failure ??= (error, stack);
         continue;
       }
       _incomplete.remove(entry.id);
-      if (!_pruned.isClosed) _pruned.add(entry.id);
+      _reportCleanup(entry.id, deleted: true);
     }
     if (failure case (final error, final stack)) {
       Error.throwWithStackTrace(error, stack);
     }
   });
+
+  void _reportCleanup(String id, {required bool deleted}) {
+    if (!_cleanup.isClosed) _cleanup.add((id: id, deleted: deleted));
+  }
 
   Future<void> deleteSessions(Set<String> ids) {
     final selected = Set<String>.of(ids);
@@ -319,7 +336,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         _incomplete.remove(id);
         // A later file may fail. Publish each completed deletion so open
         // managers never keep a removed file in an export selection.
-        if (!_pruned.isClosed) _pruned.add(id);
+        _reportCleanup(id, deleted: true);
       }
     });
   }
@@ -330,7 +347,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     enabled = false;
     _accepting = false;
     await flush();
-    unawaited(_pruned.close());
+    unawaited(_cleanup.close());
     super.dispose();
   }
 
@@ -345,18 +362,20 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
 
 Future<DiagnosticSession> _parseStoredSession(
   String id,
-  String raw,
+  LogSnapshot snapshot,
   bool running,
   bool incomplete,
 ) async {
   DiagnosticSession parse() => DiagnosticSession.parse(
     id,
-    raw,
+    snapshot.raw,
     running: running,
     storageIncomplete: incomplete,
+    sourceDamaged: snapshot.damaged,
+    storedBytes: snapshot.bytes,
   );
   // A frozen text snapshot is safe to send without the logger or its file queue.
-  return raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
+  return snapshot.raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
 }
 
 class _SessionSink implements DiagnosticSessionSink {

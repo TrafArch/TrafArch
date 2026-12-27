@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/features/reference_data/visual_update_serv
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/test_database.dart' show MissingTestAssets;
 import 'support/tu_scenario.dart';
 
 class _ObservedAssets extends CachingAssetBundle {
@@ -21,6 +22,16 @@ class _ObservedAssets extends CachingAssetBundle {
   Future<ByteData> load(String key) {
     keys.add(key);
     return rootBundle.load(key);
+  }
+}
+
+class _InterruptedAssets extends MissingTestAssets {
+  VoidCallback? onLoad;
+
+  @override
+  Future<ByteData> load(String key) {
+    onLoad?.call();
+    return super.load(key);
   }
 }
 
@@ -120,6 +131,144 @@ void main() {
       restart.dispose();
     }
   });
+
+  test('恢复 TU 时目录短暂不可读，保持 CU 查询并在下次离线检查重试 TU', () async {
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+    var calls = 0;
+    var blocked = true;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      // Reading the update directory succeeds. Only the first package's
+      // access to local storage is interrupted.
+      if (blocked && ++calls == 2) {
+        throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      }
+      return support.path;
+    });
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final partial = controller.knowledge!;
+    expect(partial.packagePaths.keys, ['CU']);
+    calls = 0;
+    await controller.initialize();
+    expect(controller.knowledge, same(partial));
+    blocked = false;
+    final production = ReferenceUpdateCoordinator.production(controller);
+    addTearDown(production.dispose);
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: production.readCache,
+    );
+    addTearDown(offline.dispose);
+    final report = await offline.check();
+    expect(
+      controller.knowledge!.packagePaths.keys,
+      unorderedEquals(['TU', 'CU']),
+    );
+    expect(report.take(2).every((entry) => entry.available == true), isTrue);
+    final loaded = controller.knowledge;
+    await controller.initialize();
+    expect(controller.knowledge, same(loaded));
+  });
+
+  Future<void> installPair() async {
+    final first = ReferenceDataController(MissingTestAssets());
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+  }
+
+  test('离线补载 TU 时 CU 原件已丢失，保留本次会话已验证的 CU', () async {
+    await installPair();
+    var calls = 0;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (++calls == 2) throw PlatformException(code: 'TEMPORARY');
+      return support.path;
+    });
+    final controller = ReferenceDataController(MissingTestAssets());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final partial = controller.knowledge!;
+    expect(partial.packagePaths.keys, ['CU']);
+    await installed('${digest(cu)}.sqlite').delete();
+
+    await controller.initialize();
+    expect(controller.error, isNull);
+    expect(controller.knowledge!.packageHashes, {
+      'TU': digest(tu),
+      'CU': digest(cu),
+    });
+    expect(
+      controller.knowledge!.packagePaths['CU'],
+      partial.packagePaths['CU'],
+    );
+    expect((await controller.cachedStationReference('CU')).available, isFalse);
+    expect(
+      (await controller.cachedStationReference(
+        'CU',
+        verifyFile: false,
+      )).available,
+      isTrue,
+    );
+  });
+
+  for (final opening in [false, true]) {
+    test(
+      '离线补载 TU 已完成校验，${opening ? '打开库' : '组装资料'}时目录中断不撤下 CU，稍后仍可重试',
+      () async {
+        await installPair();
+        var calls = 0;
+        var blocked = false;
+        var retrying = false;
+        messenger.setMockMethodCallHandler(paths, (_) async {
+          ++calls;
+          if ((!retrying && calls == 2) ||
+              blocked ||
+              (retrying && !opening && calls == 6)) {
+            throw PlatformException(code: 'TEMPORARY');
+          }
+          return support.path;
+        });
+        final assets = _InterruptedAssets();
+        final controller = ReferenceDataController(assets);
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        final partial = controller.knowledge!;
+        expect(partial.packagePaths.keys, ['CU']);
+
+        // After the root and two calls per package, assembling the combined
+        // bundle is call six. The app assets are requested at the next stage.
+        calls = 0;
+        retrying = true;
+        if (opening) assets.onLoad = () => blocked = true;
+        await controller.initialize();
+        if (opening) expect(blocked, isTrue);
+        expect(controller.knowledge!.packagePaths.keys, ['CU']);
+        expect(controller.knowledge, same(partial));
+        assets.onLoad = null;
+        blocked = false;
+        await controller.initialize();
+        expect(
+          controller.knowledge!.packagePaths.keys,
+          unorderedEquals(['TU', 'CU']),
+        );
+        final recovered = controller.knowledge;
+        await controller.initialize();
+        expect(controller.knowledge, same(recovered));
+      },
+    );
+  }
 
   test('启动时支持目录暂不可读，离线检查时复用本地 TU 和 CU', () async {
     final first = ReferenceDataController(rootBundle);

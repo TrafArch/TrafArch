@@ -667,14 +667,16 @@ class ArchiveController extends OwnedNotifier {
     String? initialCustomName,
   ) async {
     var payload = item.sessionDataJson;
+    final at = item.readAt?.millisecondsSinceEpoch;
     if (item.balanceFen == null &&
         existing?.balanceFen != null &&
         payload != null) {
       final source = (await ArchiveHistory(repository).load(existing!.id))
           .balanceSource;
-      if (source != null) payload = withRetainedBalanceSource(payload, source);
+      if (source != null && (at == null || source.observedAt <= at)) {
+        payload = withRetainedBalanceSource(payload, source);
+      }
     }
-    final at = item.readAt?.millisecondsSinceEpoch;
     final mayKeepPartialEnvelope =
         item.balanceFen == null ||
         (at != null &&
@@ -687,7 +689,7 @@ class ArchiveController extends OwnedNotifier {
       parseVersion: parseVersion ?? kTripParseVersion,
       initialCustomName: initialCustomName,
       beforeDocumentRefresh: mayKeepPartialEnvelope
-          ? (id) => _updateRetainedBalanceSource(id, item)
+          ? (id, replayId) => _updateRetainedBalanceSource(id, item, replayId)
           : null,
     );
   }
@@ -698,6 +700,7 @@ class ArchiveController extends OwnedNotifier {
   Future<void> _updateRetainedBalanceSource(
     String id,
     PendingCardSave item,
+    String? equalTimeReplayId,
   ) async {
     final db = repository.db;
     final saved = await (db.select(
@@ -741,10 +744,13 @@ class ArchiveController extends OwnedNotifier {
       );
       source = history.balanceSource;
       if (matchAttempt) {
+        // Equal-time retries keep the original attempt in the verified batch.
+        // A competing attempt in an imported summary still blocks the link.
         final captures = history.batches.where(
           (batch) =>
-              batch.decoded.snapshot?.extensions['captureAttemptId'] ==
-                  item.pendingSaveId &&
+              (batch.id == equalTimeReplayId ||
+                  batch.decoded.snapshot?.extensions['captureAttemptId'] ==
+                      item.pendingSaveId) &&
               snapshotBalanceMatches(saved, batch.decoded.snapshot),
         );
         final capture = captures.length == 1 ? captures.single : null;

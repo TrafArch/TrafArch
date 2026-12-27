@@ -7,6 +7,7 @@ import 'tunion_apdu.dart';
 import 'tunion_codec.dart';
 import 'tunion_models.dart';
 import 'tunion_process_parser.dart';
+import 'tunion_selection.dart';
 import '../local/apdu_exchange.dart';
 import '../local/local_card_models.dart';
 
@@ -21,9 +22,10 @@ import '../local/local_card_models.dart';
 /// 读取遵循 JT/T 978.2，逐条 APDU 日志由注入的 transceive 承载，
 /// 保留 TU 文件读取顺序；异常时保留此前已观察到的数据。
 class CommonUnitTu {
-  CommonUnitTu(this._apdu, {this.onProgress});
+  CommonUnitTu(this._apdu, {this.onProgress, this.walletAdvertised = false});
 
   final ApduExchange _apdu;
+  final bool walletAdvertised;
 
   /// 模块内部识读进度（0.0–1.0）：供统一识读流程映射为整体百分比；可空。
   final void Function(double progress)? onProgress;
@@ -53,6 +55,43 @@ class CommonUnitTu {
     0x01,
     0x06,
   ];
+
+  /// Only consider direct application entries in an already returned PPSE.
+  /// This is a retry hint, never a substitute for the wallet SELECT or
+  /// for its identity file. No extra payment directory is selected.
+  static ({bool wallet, bool cash}) directoryEntries(List<int> directory) {
+    const none = (wallet: false, cash: false);
+    if (directory.isEmpty) return none;
+    final parsed = BerTlvParser.parse(directory);
+    final fci = parsed.roots.singleOrNull;
+    if (!parsed.accepted ||
+        parsed.diagnostics.isNotEmpty ||
+        fci == null ||
+        fci.tagHex != '6F') {
+      return none;
+    }
+    RawBerTlv? child(RawBerTlv? node, String tag) =>
+        node?.children.where((c) => c.tagHex == tag).singleOrNull;
+    final name = child(fci, '84');
+    if (name == null || !bytesEqual(name.value, '2PAY.SYS.DDF01'.codeUnits)) {
+      return none;
+    }
+    final entries = child(child(fci, 'A5'), 'BF0C');
+    if (entries == null) return none;
+    var wallet = false;
+    var cash = false;
+    for (final entry in entries.children) {
+      if (entry.tagHex != '61') continue;
+      final aid = child(entry, '4F');
+      if (aid == null) continue;
+      if (bytesEqual(aid.value, walletAid)) wallet = true;
+      if (bytesEqual(aid.value, cashAid)) cash = true;
+    }
+    return (wallet: wallet, cash: cash);
+  }
+
+  static bool directoryListsWallet(List<int> directory) =>
+      directoryEntries(directory).wallet;
 
   /// 电子钱包应用标准文件 SFI。
   static const _publicFileSfi = 0x15; // 公共应用信息文件
@@ -114,6 +153,7 @@ class CommonUnitTu {
   /// 已验证身份对应的完整或部分结果；读取异常仍由调用方独立处理。
   ParsedCard? parsedCard;
   final observations = <String, String>{};
+  String? transactionIssue;
   bool _transactionFileObserved = false;
 
   /// 最近一次读取到的交通联合卡信息（含应用序列号 / 发卡机构标识）。
@@ -126,13 +166,17 @@ class CommonUnitTu {
 
   List<int>? _selectedAid;
   List<int>? _fciDiscretionary;
+  bool _cashListed = false;
+  bool get cashListed => _cashListed;
 
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     _selectedAid = null;
     _fciDiscretionary = null;
+    _cashListed = false;
     _lastCardInfo = null;
     parsedCard = null;
     observations.clear();
+    transactionIssue = null;
     if (!await _selectApplication(walletAid)) return false;
     info.isTU = true;
     return true;
@@ -150,6 +194,7 @@ class CommonUnitTu {
     final variableRecords = <TUnionProcessRecord>[];
     final cycleRecords = <TUnionProcessRecord>[];
     _transactionFileObserved = false;
+    transactionIssue = null;
     try {
       merged = await _readCardInfo();
       if (!_isValidTUnionSerial(merged)) {
@@ -206,12 +251,23 @@ class CommonUnitTu {
 
   // ---- TU 应用与文件读取 ----
 
-  /// 应用选择：先复位选择主文件（MF），失败则忽略；
-  /// 然后选择本次钱包 AID（CLA 0x00 / 0x80）。
+  Future<List<int>> _selectFile(List<int> withLe, {bool listed = false}) async {
+    final result = await selectTUnionFile(_apdu, withLe, walletListed: listed);
+    return result.response?.raw ?? const [];
+  }
+
   Future<bool> _selectApplication(List<int> aid) async {
-    await _exchange(TUnionApdu.selectFile(const [0x3F, 0x00]));
+    final master = await _selectFile(TUnionApdu.selectFile(const [0x3F, 0x00]));
+    final entries = directoryEntries(
+      _isSuccess(master) ? _stripSw(master) : const [],
+    );
+    _cashListed = entries.cash;
+    final listed = walletAdvertised || entries.wallet;
     for (final cla in const [0x00, 0x80]) {
-      final resp = await _exchange(TUnionApdu.select(aid, cla: cla));
+      final resp = await _selectFile(
+        TUnionApdu.select(aid, cla: cla),
+        listed: listed,
+      );
       if (!_isSuccess(resp)) continue;
       final fci = _stripSw(resp);
       if (BerTlvParser.selectedAidMatches(fci, aid) == false) continue;
@@ -222,6 +278,9 @@ class CommonUnitTu {
       _fciDiscretionary = extractFciDiscretionary(fci);
       return true;
     }
+    // The directory can establish a missing wallet, never its balance or
+    // serial. Retain only the public wallet AID on a rejected selection.
+    if (listed) observations['PPSE 4F'] = compactHex(aid);
     return false;
   }
 
@@ -286,28 +345,79 @@ class CommonUnitTu {
   Future<void> _readTransactions(List<TUnionTransaction> records) async {
     _transactionFileObserved = false;
     var nextRecord = 1;
+    String? firstRaw;
+    String? firstIndividualRaw;
 
-    final bulk = await _exchange(
-      TUnionApdu.readRecord(_transactionFileSfi, 1, mode: 0x05, le: 0x00),
-    );
+    bool appendRows(List<int> payload, int number, {required bool bulk}) {
+      final decoded = _decodeRecords(payload, firstRecordNumber: number);
+      if (bulk) {
+        records.addAll(decoded);
+        firstRaw = records.firstOrNull?.rawHex;
+        return true;
+      }
+      for (final record in decoded) {
+        // Some cards wrap or ignore P1. Compare the complete record, never just
+        // its sequence, so distinct transactions with equal sequences survive.
+        if (record.rawHex == firstRaw || record.rawHex == firstIndividualRaw) {
+          return false;
+        }
+        firstIndividualRaw ??= record.rawHex;
+        records.add(record);
+      }
+      return true;
+    }
+
+    Future<List<int>> readAt(int number, {bool bulk = false}) async {
+      try {
+        return await _exchange(
+          TUnionApdu.readRecord(
+            _transactionFileSfi,
+            number,
+            mode: bulk ? 0x05 : 0x04,
+          ),
+        );
+      } on ApduTransportException catch (error) {
+        final prefix = error.interruptedPrefix;
+        if (prefix != null) {
+          final source = bulk ? '批量' : '#$number';
+          observations['SFI 0x18 $source（续帧中断）'] = TUnionCodec.hexBytes(
+            prefix,
+          )!;
+          // Complete slots are usable. The response as a whole never arrived,
+          // so it cannot establish an empty or successfully read file.
+          final payload = _transactionPayload(prefix);
+          if (payload != null) appendRows(payload, number, bulk: bulk);
+        }
+        rethrow;
+      }
+    }
+
+    final bulk = await readAt(1, bulk: true);
     if (_isSuccess(bulk)) {
       final payload = _transactionPayload(_stripSw(bulk));
       if (payload != null) {
         _transactionFileObserved = payload.length % _transactionRecordSize == 0;
-        records.addAll(_decodeRecords(payload));
+        appendRows(payload, 1, bulk: true);
         // Empty and invalid rows occupy slots; reread an incomplete tail.
         nextRecord = payload.length ~/ _transactionRecordSize + 1;
       }
     }
 
-    final firstRaw = records.firstOrNull?.rawHex;
-    String? firstIndividualRaw;
     for (var i = nextRecord; i <= _maxTransactionRecords;) {
-      final resp = await _exchange(
-        TUnionApdu.readRecord(_transactionFileSfi, i, le: 0x00),
-      );
+      final resp = await readAt(i);
       if (!_isSuccess(resp)) break;
-      final payload = _transactionPayload(_stripSw(resp));
+      final data = _stripSw(resp);
+      if (data.isEmpty) break;
+      final payload = _transactionPayload(data);
+      // A short slot or a clipped template is not an end-of-file signal.
+      // Count only this P1 and keep the original body, including any header.
+      final header = payload == null ? _templateLengthInfo(data, 0)?.$1 : null;
+      if (data.length - (header ?? 0) < _transactionRecordSize) {
+        observations['SFI 0x18 #$i'] = TUnionCodec.hexBytes(data)!;
+        transactionIssue ??= 'TU 0x18 第 $i 槽未取得完整交易';
+        i++;
+        continue;
+      }
       if (payload == null) break;
       final slots = payload.length ~/ _transactionRecordSize;
       if (slots == 0) break;
@@ -316,15 +426,7 @@ class CommonUnitTu {
       }
       // Keep the existing compatibility with cards returning several records
       // even for a single-record request, including their physical slot stride.
-      for (final record in _decodeRecords(payload, firstRecordNumber: i)) {
-        // Some cards wrap or ignore P1. Compare the complete record, never just
-        // its sequence, so distinct transactions with equal sequences survive.
-        if (record.rawHex == firstRaw || record.rawHex == firstIndividualRaw) {
-          return;
-        }
-        firstIndividualRaw ??= record.rawHex;
-        records.add(record);
-      }
+      if (!appendRows(payload, i, bulk: false)) return;
       i += slots;
     }
   }
@@ -731,6 +833,12 @@ class CommonUnitTu {
         out.addAll(chunk);
         if (chunk.length < want) break;
       }
+    } on ApduTransportException catch (error) {
+      final prefix = error.interruptedPrefix;
+      if (prefix != null && !_matchesFromStart(out, prefix)) {
+        out.addAll(prefix);
+      }
+      rethrow;
     } finally {
       if (out.isNotEmpty) {
         observations['SFI 0x${TUnionCodec.hexByte(sfi)}'] =
@@ -929,7 +1037,7 @@ class CommonUnitTu {
   }
 
   static List<int>? _transactionPayload(List<int> data) {
-    if (data.length <= _transactionRecordSize || data.first != 0x70) {
+    if (data.length < _transactionRecordSize || data.first != 0x70) {
       return data;
     }
     // Both a sequence number and a record template can start with 70.
@@ -948,13 +1056,27 @@ class CommonUnitTu {
       if (length % _transactionRecordSize != 0) break;
       final start = pos + header;
       final end = start + length;
-      final rawClock =
-          data.length - pos >= _transactionRecordSize && hasClock(pos);
       if (end > data.length) {
-        // A partial template after a complete one contributes body bytes only.
-        if (payload.isNotEmpty && !rawClock) pos = start;
-        break;
+        // A clipped file template may be the first response. Count slots from
+        // its body, including blanks, only if the alignment can be verified.
+        bool hasCompleteClock(int offset) {
+          while (offset + _transactionRecordSize <= data.length) {
+            if (hasClock(offset)) return true;
+            offset += _transactionRecordSize;
+          }
+          return false;
+        }
+
+        final wrapped = hasCompleteClock(start);
+        final flat = hasCompleteClock(pos);
+        if (flat && !wrapped) break;
+        if (flat || !wrapped && payload.isEmpty) {
+          return payload.isEmpty ? null : payload;
+        }
+        payload.addAll(data.getRange(start, data.length));
+        return payload;
       }
+      final rawClock = hasClock(pos);
       final wrappedClock = hasClock(start);
       if (rawClock) {
         // Two valid alignments need a separate physical-slot response. Retain

@@ -128,15 +128,15 @@ enum GallerySpendingBucketUnit { day, month, year }
 
 /// A read-only projection of retained debits. No inferred dates or currencies.
 class GallerySpendingSummary {
-  GallerySpendingSummary(
+  factory GallerySpendingSummary(
     GalleryCurrency? currency,
     Iterable<GalleryRecord> records, {
     GallerySpendingSelection selection = const GallerySpendingSelection.all(),
-  }) : this.fromEntries(
-         currency,
-         _sampleEntries(currency, records),
-         selection: selection,
-       );
+  }) => GallerySpendingSummary.fromEntries(
+    currency,
+    _sampleEntries(currency, records),
+    selection: selection,
+  );
 
   /// Keep incompatible amounts apart. A date range may select just one
   /// currency even when the complete history cannot be totalled.
@@ -152,8 +152,9 @@ class GallerySpendingSummary {
                 group.entries.any((entry) => selection.contains(entry.date)),
           );
     final selected = active.toList(growable: false);
-    if (selected.length > 1) {
-      return GallerySpendingSummary._mixed(selected, selection);
+    if (selected.length > 1 ||
+        (selected.isNotEmpty && selected.single.currency == null)) {
+      return GallerySpendingSummary._unavailable(selected, selection);
     }
     final group = selected.singleOrNull;
     return GallerySpendingSummary.fromEntries(
@@ -163,19 +164,39 @@ class GallerySpendingSummary {
     );
   }
 
-  GallerySpendingSummary._mixed(this._groups, this.selection)
-    : currency = null {
+  GallerySpendingSummary._unavailable(
+    this._groups,
+    this.selection, {
+    this.amountOutOfRange = false,
+  }) : currency = null {
     firstDay = selection.start;
     lastDay = selection.end;
   }
 
-  GallerySpendingSummary.fromEntries(
-    this.currency,
+  factory GallerySpendingSummary.fromEntries(
+    GalleryCurrency? currency,
     Iterable<GallerySpendingEntry> debits, {
-    this.selection = const GallerySpendingSelection.all(),
-  }) : _groups = const [] {
+    GallerySpendingSelection selection = const GallerySpendingSelection.all(),
+  }) {
+    final result = GallerySpendingSummary._single(currency, selection);
+    if (result._accumulate(debits)) return result;
+    // An in-range month or day can still be selected from the original
+    // debits. Never publish partial totals from an overflowing range.
+    return GallerySpendingSummary._unavailable(
+      [(currency: currency, entries: result._debits)],
+      selection,
+      amountOutOfRange: true,
+    );
+  }
+
+  GallerySpendingSummary._single(this.currency, this.selection)
+    : _groups = const [],
+      amountOutOfRange = false;
+
+  bool _accumulate(Iterable<GallerySpendingEntry> debits) {
     DateTime? earliest, latest;
     final countedRides = <int>{};
+    var overflow = false;
     for (final entry in debits) {
       final record = entry.record;
       final date = entry.date;
@@ -184,6 +205,10 @@ class GallerySpendingSummary {
       if (date == null) undatedCount++;
       if (!selection.contains(date)) continue;
       _debits.add(entry);
+      if (overflow || amount > 0x7fffffffffffffff - total) {
+        overflow = true;
+        continue;
+      }
       total += amount;
       if (const {'rail', 'bus', 'facility'}.contains(record['kind']) &&
           (entry.rideId == null || countedRides.add(entry.rideId!))) {
@@ -203,11 +228,20 @@ class GallerySpendingSummary {
     }
     firstDay = selection.start ?? earliest;
     lastDay = selection.end ?? latest;
+    return !overflow;
   }
 
   final List<GallerySpendingGroup> _groups;
+  final bool amountOutOfRange;
 
-  bool get hasMixedCurrencies => _groups.isNotEmpty;
+  bool get hasMixedCurrencies => _groups.length > 1;
+
+  // An unsupported unit still establishes activity in the selected period.
+  bool get hasDebits =>
+      _debits.isNotEmpty ||
+      _groups.any(
+        (group) => group.entries.any((entry) => selection.contains(entry.date)),
+      );
 
   final _debits = <GallerySpendingEntry>[];
   // Totals, charts and date filtering do not need a chronological list.
@@ -266,9 +300,13 @@ class GallerySpendingSummary {
   int total = 0, datedTotal = 0, rideCount = 0, undatedCount = 0;
   late final DateTime? firstDay, lastDay;
 
-  int? get dailyAverage => firstDay == null
-      ? null
-      : (datedTotal / (lastDay!.difference(firstDay!).inDays + 1)).round();
+  int? get dailyAverage {
+    if (firstDay == null || currency == null) return null;
+    final days = lastDay!.difference(firstDay!).inDays + 1;
+    // Round the remainder to avoid both double precision loss and adding
+    // half a day to a total that may be near the integer limit.
+    return datedTotal ~/ days + (datedTotal % days * 2 >= days ? 1 : 0);
+  }
 
   String format(int value) => currency?.format(value) ?? '暂不可用';
 

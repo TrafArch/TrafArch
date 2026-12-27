@@ -4,11 +4,53 @@ part of 'gallery_app.dart';
 /// Both are measured in the inner navigator, not the physical screen (rail,
 /// insets and split screens may all change the navigator's origin).
 class _WalletOrigin {
-  _WalletOrigin(this.bounds, this.preview, this.source);
-  Rect bounds;
-  final Widget preview;
-  final BuildContext source;
+  _WalletOrigin(Rect bounds, this.source, this._latest, this._buildPreview)
+    : bounds = ValueNotifier(bounds);
+  final ValueNotifier<Rect> bounds;
+  BuildContext source;
+  GalleryCard _latest;
+  late final _snapshot = ValueNotifier(GalleryCard.preview(_latest));
+  final Widget Function(GalleryCard) _buildPreview;
+  // A verified detail can arrive while predictive back is paused. Refresh
+  // the preview on data changes without rebuilding it on every gesture tick.
+  late final Widget preview = ValueListenableBuilder<GalleryCard>(
+    valueListenable: _snapshot,
+    builder: (_, card, _) => _buildPreview(card),
+  );
   bool _scheduled = false;
+  bool _snapshotScheduled = false;
+
+  void attachRow(String id, BuildContext row) {
+    // An archive refresh rebuilds the row around a new card object. Keep
+    // measuring the same ID even after the original element is unmounted.
+    if (id != _latest.id || identical(source, row)) return;
+    source = row;
+    refreshAfterLayout();
+  }
+
+  void confirm(GalleryCard card) {
+    // A face restore updates the existing card in place. Compare the mutable
+    // wallet fields with the snapshot already shown in the flight.
+    final shown = _snapshot.value;
+    if (identical(card, _latest) &&
+        card.name == shown.name &&
+        card.rawBalance == shown.rawBalance &&
+        card.face == shown.face &&
+        identical(card.image, shown.image) &&
+        card.imageSize == shown.imageSize &&
+        card.listCrop == shown.listCrop) {
+      return;
+    }
+    _latest = card;
+    if (_snapshotScheduled) return;
+    _snapshotScheduled = true;
+    // The detail confirms its card during layout. The row is a sibling and
+    // may already have built in this frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _snapshotScheduled = false;
+      _snapshot.value = GalleryCard.preview(_latest);
+    });
+  }
 
   void refreshAfterLayout() {
     if (_scheduled) return;
@@ -17,7 +59,8 @@ class _WalletOrigin {
       _scheduled = false;
       // The covered list can be reattached on pop. Its ancestors may not
       // have a size yet during buildTransitions, even if the row still does.
-      bounds = measure(source) ?? bounds;
+      final measured = measure(source);
+      if (measured != null) bounds.value = measured;
     });
   }
 
@@ -58,21 +101,30 @@ class _WalletPageExpansion extends StatelessWidget {
   const _WalletPageExpansion({
     required this.origin,
     required this.progress,
+    required this.returning,
     required this.cardId,
     required this.child,
   });
   final _WalletOrigin origin;
   final double progress;
+  final bool returning;
   final String cardId;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => ValueListenableBuilder<Rect>(
+    valueListenable: origin.bounds,
+    builder: (_, source, _) => _layout(source),
+  );
+
+  Widget _layout(Rect source) => LayoutBuilder(
     builder: (context, constraints) {
       final size = constraints.biggest;
       if (size.isEmpty) return child;
+      // A paused predictive gesture has no animation ticks to pick up a
+      // resized viewport. Remeasure after both routes finish layout.
+      if (returning) origin.refreshAfterLayout();
       final p = progress.clamp(0.0, 1.0);
-      final source = origin.bounds;
       final rect = Rect.lerp(source, Offset.zero & size, p)!;
       final reveal = GalleryMotion.sharedDetailReveal(p);
       final tokens = Theme.of(context).extension<GalleryTokens>()!;
@@ -129,8 +181,8 @@ class _WalletPageExpansion extends StatelessWidget {
                               child: FittedBox(
                                 fit: BoxFit.fitWidth,
                                 alignment: Alignment.topCenter,
-                                child: SizedBox.fromSize(
-                                  size: source.size,
+                                child: SizedBox(
+                                  width: source.width,
                                   child: origin.preview,
                                 ),
                               ),

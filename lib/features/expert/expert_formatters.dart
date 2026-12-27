@@ -65,9 +65,15 @@ String terminalDecodeText(TransitTrip? trip) {
   if (trip == null) return '未知';
   final loc = trip.location;
   if (loc == null) return '未匹配解码规则（终端 ${trip.terminalId}）';
-  final cityCode = loc.cityCode ?? '-';
-  final city = trip.cityName == null ? cityCode : '$cityCode（${trip.cityName}）';
-  return '城市 $city / 线路 ${trip.lineLabel ?? loc.lineCode ?? '-'} / '
+  final accepted = trip.cityCode;
+  final name = trip.cityName == null ? '' : '（${trip.cityName}）';
+  final city = accepted != null && accepted != loc.cityCode
+      ? [
+          '受理城市 $accepted$name',
+          if (loc.cityCode != null) '终端城市码 ${loc.cityCode}',
+        ].join(' / ')
+      : '城市 ${loc.cityCode ?? '-'}$name';
+  return '$city / 线路 ${trip.lineLabel ?? loc.lineCode ?? '-'} / '
       '站点 ${trip.stationLabel ?? loc.stationCode ?? '-'}（规则 ${loc.ruleId}）';
 }
 

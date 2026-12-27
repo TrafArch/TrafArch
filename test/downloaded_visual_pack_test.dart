@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
@@ -341,6 +342,79 @@ void main() {
     expect(_hash(await file.readAsBytes()), digest);
   });
 
+  test('目录暂时不可读时，离线提示仍识别本次已加载的站点和视觉资料', () async {
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var blocked = false;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      return work.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    final source = StationFixtureBundle();
+    final data = ReferenceDataController(rootBundle);
+    addTearDown(data.dispose);
+    for (final (protocol, revision, bytes) in [
+      ('TU', 9, source.tu),
+      ('CU', 7, source.cu),
+    ]) {
+      await data.activateVisualReference(
+        protocol,
+        revision: revision,
+        sha256: _hash(bytes),
+        sqliteBytes: bytes,
+      );
+    }
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    final visuals = DownloadedVisualPackStore(() async {
+      await getApplicationSupportDirectory();
+      return cache;
+    });
+    final production = ReferenceUpdateCoordinator.production(data);
+    addTearDown(production.dispose);
+    final restarted = ReferenceDataController(rootBundle);
+    addTearDown(restarted.dispose);
+    await restarted.initialize();
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: (stream) => stream == ReferenceUpdateStream.visuals
+          ? visuals.cachedRevision(verifyFile: false)
+          : production.readCache!(stream),
+    );
+    addTearDown(offline.dispose);
+    expect((await visuals.load())!.revision, 12);
+    blocked = true;
+    final report = await offline.check();
+    expect(data.knowledge!.packagePaths.keys, unorderedEquals(['TU', 'CU']));
+    expect((await visuals.load())!.systemSvg('下载城市'), isNotNull);
+    expect(report.map((entry) => entry.available), [true, true, true, false]);
+    expect((await offline.readCache!(ReferenceUpdateStream.tu)).revision, 9);
+    expect((await offline.readCache!(ReferenceUpdateStream.cu)).revision, 7);
+    expect(await restarted.cachedStationReference('TU', verifyFile: false), (
+      revision: 9,
+      sha256: _hash(source.tu),
+      available: true,
+    ));
+    expect(await visuals.cachedRevision(verifyFile: false), (
+      revision: 12,
+      sha256: _hash(bytes),
+      available: true,
+    ));
+    // Actual update checks still need to verify the stored activation.
+    await expectLater(
+      data.cachedStationReference('TU'),
+      throwsA(isA<PlatformException>()),
+    );
+    await expectLater(
+      visuals.cachedRevision(),
+      throwsA(isA<PlatformException>()),
+    );
+  });
+
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
     final bytes = visualFixture(work);
     await install(12, bytes);
@@ -361,6 +435,27 @@ void main() {
     expect(revisions, [12]);
     expect(await interrupted.load(), same(await retry));
     expect(requests, 2);
+  });
+
+  test('系统首次未返回应用支持目录，后续离线检查可重新载入本机视觉库', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var ready = false;
+    messenger.setMockMethodCallHandler(
+      pathChannel,
+      (_) async => ready ? cache.path : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final restarted = DownloadedVisualPackStore(getApplicationSupportDirectory);
+    expect(await restarted.load(), isNull);
+    ready = true;
+    final session = await restarted.cachedRevision(verifyFile: false);
+    expect(session, (revision: 12, sha256: _hash(bytes), available: true));
+    expect((await restarted.load())!.systemSvg('下载城市'), isNotNull);
+    expect(restarted.changes.value, 12);
   });
 
   test('迟到的视觉目录错误不撤下已成功启用的新版', () async {

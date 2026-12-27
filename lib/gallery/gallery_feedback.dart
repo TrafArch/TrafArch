@@ -192,6 +192,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   _Message? _current;
   Timer? _timer;
   Duration? _actionTimeout;
+  bool _accessibleNavigation = false;
   bool _dismissing = false;
   double _swipe = 0;
   bool _swipeDragging = false;
@@ -203,6 +204,19 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    if (_accessibleNavigation == accessible) return;
+    _accessibleNavigation = accessible;
+    // Starting a screen reader can take most of a short message's lifetime.
+    // Only extend an active countdown. A cancelled drag restarts its own.
+    if (accessible && !_swipeDragging && !_dismissing) {
+      _restartCountdown();
+    }
   }
 
   @override
@@ -278,6 +292,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _remaining.stop();
     _swipeAway?.dispose();
     _swipeAway = null;
+    _swipeDragging = false;
     _dismissing = false;
     setState(() {
       _current = message;
@@ -330,7 +345,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void _scheduleDismiss(_Message message, {required bool entering}) {
     final textLength =
         message.message.runes.length + (message.title?.runes.length ?? 0);
-    final duration = MediaQuery.accessibleNavigationOf(context)
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    final duration = accessible
         ? math.max(10000, textLength * 180)
         : math.max(
             message.onAction != null
@@ -341,7 +357,13 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
             textLength * 100,
           );
     // 展示时长按文案长度计算，属消息调度；只有进入/退出动效取 Token。
-    final timeout = message.lifetime ?? Duration(milliseconds: duration);
+    final readingTime = Duration(milliseconds: duration);
+    final requested = message.lifetime ?? readingTime;
+    // Short read errors may expire in two seconds, but a screen reader still
+    // needs enough time to announce the message. Keep longer custom lifetimes.
+    final timeout = accessible && requested < readingTime
+        ? readingTime
+        : requested;
     if (message.onAction != null) {
       _actionTimeout = timeout;
       final state = WidgetsBinding.instance.lifecycleState;
@@ -378,8 +400,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
         });
   }
 
-  void _beginSwipe() {
-    if (_current == null || _dismissing || _current!.loading) return;
+  void _beginSwipe(_Message message) {
+    if (_current != message || _dismissing || message.loading) return;
     _swipeDragging = true;
     _timer?.cancel();
     _remaining.stop();
@@ -390,23 +412,30 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     setState(() => _swipe = math.max(0, _swipe + delta));
   }
 
-  void _endSwipe(double velocity) {
+  void _endSwipe(double? velocity) {
     if (!_swipeDragging || _dismissing) return;
     _swipeDragging = false;
     final width = context.size?.width ?? 360;
-    final commit = _swipe >= math.min(96, width * .28) || velocity >= 700;
+    final commit =
+        velocity != null &&
+        (_swipe >= math.min(96, width * .28) || velocity >= 700);
     if (commit) {
       _dismiss(swipe: true);
       return;
     }
     setState(() => _swipe = 0);
+    _restartCountdown();
+  }
+
+  void _restartCountdown() {
     final message = _current;
-    if (message != null && !message.loading) {
-      if (message.type == GalleryFeedbackType.updateSuccess) {
-        _startUpdateCountdown(message, entering: false);
-      } else {
-        _scheduleDismiss(message, entering: false);
-      }
+    if (message == null || message.loading) return;
+    _timer?.cancel();
+    _remaining.stop();
+    if (message.type == GalleryFeedbackType.updateSuccess) {
+      _startUpdateCountdown(message, entering: false);
+    } else {
+      _scheduleDismiss(message, entering: false);
     }
   }
 
@@ -535,9 +564,12 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                           ? 1
                           : (1 - (_swipe / 280).clamp(0, .55)).toDouble(),
                       child: GestureDetector(
+                        // Replacing a banner must cancel outstanding button
+                        // presses as well as the drag recognizer it owns.
+                        key: ValueKey(message),
                         onHorizontalDragStart: message.loading
                             ? null
-                            : (_) => _beginSwipe(),
+                            : (_) => _beginSwipe(message),
                         onHorizontalDragUpdate: message.loading
                             ? null
                             : (details) => _updateSwipe(details.delta.dx),
@@ -547,14 +579,24 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                                   _endSwipe(details.primaryVelocity ?? 0),
                         onHorizontalDragCancel: message.loading
                             ? null
-                            : () => _endSwipe(0),
-                        child: _FeedbackBanner(
-                          remaining: _remaining,
-                          message: message,
-                          onAction: message.onAction == null
-                              ? null
-                              : () => _performAction(message),
-                          onDismiss: _dismiss,
+                            : () => _endSwipe(null),
+                        child: Listener(
+                          // Once the drag wins the arena, a platform cancel
+                          // can arrive as a normal drag end. Roll back first.
+                          onPointerCancel: (_) {
+                            if (_current == message) _endSwipe(null);
+                          },
+                          child: _FeedbackBanner(
+                            remaining: _remaining,
+                            message: message,
+                            onAction: message.onAction == null
+                                ? null
+                                : () => _performAction(message),
+                            onDismiss: () {
+                              // A pointer can lift before the next frame.
+                              if (_current == message) _dismiss();
+                            },
+                          ),
                         ),
                       ),
                     ),

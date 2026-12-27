@@ -67,6 +67,12 @@ abstract final class OctopusBalanceReader {
     blockListElements: const [blockListElement],
   );
 
+  // Only the entire 0117 block can be a fill pattern. A zero amount with
+  // other observations (e.g. the counter) is still a valid reading.
+  static bool isBlankBalanceBlock(List<int> block) =>
+      block.length == blockSize &&
+      (block.every((b) => b == 0) || block.every((b) => b == 0xFF));
+
   static OctopusPurseValue decodeBalanceBlock(
     List<int> block, {
     OctopusIssueType issueType = OctopusIssueType.unknown,
@@ -75,6 +81,13 @@ abstract final class OctopusBalanceReader {
       throw const FelicaProtocolException(
         '八达通港币余额',
         '八达通余额块长度无效。',
+        reason: FelicaFailureReason.malformed,
+      );
+    }
+    if (isBlankBalanceBlock(block)) {
+      throw const FelicaProtocolException(
+        '八达通港币余额',
+        '余额块全为 00 或 FF，无法确认余额。',
         reason: FelicaFailureReason.malformed,
       );
     }

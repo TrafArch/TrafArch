@@ -20,8 +20,6 @@ class _GalleryTripSource extends StatefulWidget {
 }
 
 class _GalleryTripSourceState extends State<_GalleryTripSource> {
-  bool flying = false;
-
   @override
   void initState() {
     super.initState();
@@ -44,7 +42,6 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
   }
 
   void restore() {
-    flying = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() {});
     });
@@ -66,7 +63,7 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
       builder: (context, child) {
         final hidden =
             !MediaQuery.disableAnimationsOf(context) &&
-            (flying ||
+            (widget.registry.tripFlights.containsKey(widget.id) ||
                 widget.controller.navigationStack.any(
                   (entry) =>
                       entry.anchorId == widget.id && entry.anchor != null,
@@ -97,7 +94,7 @@ class _GalleryTripSurface extends StatefulWidget {
 }
 
 class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
-  _GalleryTripSourceState? _source;
+  (_GalleryAnchorRegistry, String)? _flight;
   Widget? _snapshot;
   Rect? _lastAnchor;
 
@@ -111,17 +108,27 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     if (route is! _GalleryPopupRoute) return;
     _lastAnchor ??= route.configuration.entry.anchor;
     if (_lastAnchor == null || route.configuration.reduceMotion) return;
-    final source = _registry?.tripSources[route.configuration.entry.anchorId];
-    if (_source == null && source != null) {
-      _source = source;
-      _snapshot = source.widget.child;
-      source.flying = true;
-    }
+    final registry = _registry;
+    final id = route.configuration.entry.anchorId;
+    if (registry == null || id == null || _flight != null) return;
+    // A resized list may recycle this row while the detail stays open. Bind
+    // the flight to the ticket id and keep its snapshot across shell changes.
+    _flight = (registry, id);
+    _snapshot =
+        registry.tripSources[id]?.widget.child ??
+        registry.tripFlights[id]?._snapshot;
+    registry.tripFlights[id] = this;
   }
 
   @override
   void dispose() {
-    _source?.restore();
+    // A drawer can take over before its old sheet is disposed.
+    if (_flight case (final registry, final id)) {
+      if (identical(registry.tripFlights[id], this)) {
+        registry.tripFlights.remove(id);
+        registry.tripSources[id]?.restore();
+      }
+    }
     super.dispose();
   }
 

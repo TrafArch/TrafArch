@@ -186,24 +186,7 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
               _automaticReport = report;
             }
           } else if (_automaticReport case final previous?) {
-            // A later manual install can supersede an automatic result that
-            // is still waiting for a safe time to display. Retain the other
-            // streams, but never announce a version no longer in use.
-            final changed = {
-              for (final entry in report)
-                if (entry.status == ReferenceUpdateStatus.updated) entry.stream,
-            };
-            if (previous.any((entry) => changed.contains(entry.stream))) {
-              final remaining = previous.where(
-                (entry) => !changed.contains(entry.stream),
-              );
-              _automaticReport =
-                  remaining.any(
-                    (entry) => entry.status == ReferenceUpdateStatus.updated,
-                  )
-                  ? List.unmodifiable(remaining)
-                  : null;
-            }
+            _refreshAutomaticReport(previous, report);
           }
           return report;
         })
@@ -214,6 +197,38 @@ class ReferenceUpdateCoordinator extends OwnedNotifier {
           _current = null;
           notifyListeners();
         });
+  }
+
+  // A startup dialog may still be waiting for the app to become idle. Keep
+  // its release notes only for installs still in use. Refresh failure details
+  // even if a later check recovered the local copy without a new download.
+  void _refreshAutomaticReport(
+    List<ReferenceUpdateEntry> previous,
+    List<ReferenceUpdateEntry> report,
+  ) {
+    final latest = {for (final entry in report) entry.stream: entry};
+    final remaining = <ReferenceUpdateEntry>[];
+    var changed = false;
+    for (final entry in previous) {
+      final next = latest[entry.stream];
+      if (next?.status == ReferenceUpdateStatus.updated) {
+        changed = true;
+        continue;
+      }
+      final current =
+          next != null &&
+              (entry.status == ReferenceUpdateStatus.failed ||
+                  next.available == false)
+          ? next
+          : entry;
+      if (current != entry) changed = true;
+      remaining.add(current);
+    }
+    if (!changed) return;
+    _automaticReport =
+        remaining.any((entry) => entry.status == ReferenceUpdateStatus.updated)
+        ? List.unmodifiable(remaining)
+        : null;
   }
 
   Future<List<ReferenceUpdateEntry>> _run() async {

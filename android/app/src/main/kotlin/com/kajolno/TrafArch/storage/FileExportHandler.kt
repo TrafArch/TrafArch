@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
 import androidx.annotation.RequiresApi
 import com.kajolno.TrafArch.platform.OnceResult
 import io.flutter.plugin.common.BinaryMessenger
@@ -57,10 +56,10 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
             waitingPermission = request
             try {
                 activity.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_WRITE_STORAGE)
-            } catch (error: Exception) {
+            } catch (_: Exception) {
                 waitingPermission = null
                 replies.remove(result)
-                result.error("EXPORT_FAILED", error.message ?: "导出失败", null)
+                result.error("EXPORT_FAILED", "无法申请存储权限", null)
             }
         }
     }
@@ -89,11 +88,10 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
                     replies.remove(request.result)
                     request.result.success(path)
                 }
-            } catch (error: Exception) {
-                Log.w(TAG, "Export log failed: ${error.message}")
+            } catch (_: Exception) {
                 activity.runOnUiThread {
                     replies.remove(request.result)
-                    request.result.error("EXPORT_FAILED", error.message ?: "导出失败", null)
+                    request.result.error("EXPORT_FAILED", "无法保存到下载目录", null)
                 }
             }
         }
@@ -111,7 +109,6 @@ internal class FileExportHandler(private val activity: Activity, messenger: Bina
 
     companion object {
         private const val REQUEST_WRITE_STORAGE = 1001
-        private const val TAG = "NFC"
     }
 
     /**

@@ -185,23 +185,15 @@ class TerminalRuleSet {
     if (raw is List) {
       for (final e in raw) {
         if (e is! Map) continue;
-        final layout = <String, List<int>>{};
-        final layoutRaw = e['layout'];
-        if (layoutRaw is Map) {
-          layoutRaw.forEach((key, value) {
-            if (value is List && value.length >= 2) {
-              layout['$key'] = [
-                (value[0] as num).toInt(),
-                (value[1] as num).toInt(),
-              ];
-            }
-          });
-        }
+        // A partial rule could shadow a lower-priority, valid terminal layout.
+        final priority = _integer(e['priority'] ?? 0);
+        final layout = _layout(e['layout']);
+        if (priority == null || layout == null) continue;
         final match = e['match'];
         rules.add(
           TerminalRule(
             id: '${e['id'] ?? 'rule-${rules.length}'}',
-            priority: (e['priority'] as num?)?.toInt() ?? 0,
+            priority: priority,
             matchTerminalPrefix: match is Map
                 ? match['terminalPrefix']?.toString()
                 : null,
@@ -215,6 +207,32 @@ class TerminalRuleSet {
     }
     rules.sort((a, b) => b.priority.compareTo(a.priority));
     return TerminalRuleSet._(rules);
+  }
+
+  static int? _integer(Object? value) =>
+      value is num && value.isFinite && value == value.toInt()
+      ? value.toInt()
+      : null;
+
+  static Map<String, List<int>>? _layout(Object? raw) {
+    if (raw == null) return const {};
+    if (raw is! Map) return null;
+    final layout = <String, List<int>>{};
+    for (final field in raw.entries) {
+      final bounds = field.value;
+      if (bounds is! List || bounds.length != 2) return null;
+      final start = _integer(bounds.first);
+      final end = _integer(bounds.last);
+      if (start == null ||
+          end == null ||
+          start < 0 ||
+          start >= end ||
+          end > 12) {
+        return null;
+      }
+      layout['${field.key}'] = [start, end];
+    }
+    return layout;
   }
 
   int get length => _rules.length;

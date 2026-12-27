@@ -15,8 +15,18 @@ abstract interface class LocalWalletReader {
 /// Evidence from a single publicly selected local wallet. Physical frames
 /// retain their directory even when a command retries or the tag is lost.
 class LocalWalletSession {
-  LocalWalletSession(LocalTransceive transceive, this.directory) {
-    apdu = ApduExchange(transceive: transceive, onExchange: _recordFrames);
+  LocalWalletSession(
+    LocalTransceive transceive,
+    this.directory, {
+    void Function(ApduExchangeResult)? onExchange,
+  }) {
+    apdu = ApduExchange(
+      transceive: transceive,
+      onExchange: (result) {
+        _recordFrames(result);
+        onExchange?.call(result);
+      },
+    );
   }
   late final ApduExchange apdu;
   String directory;
@@ -66,11 +76,14 @@ class LocalWalletSession {
       return null;
     }
     final data = result.response!.data;
-    if (length != null && data.length != length) {
-      issues.add('$directory / $description · 长度 ${data.length}，预期 $length');
-      return null;
-    }
+    if (length != null && !_matchesLength(data, length)) return null;
     return data;
+  }
+
+  bool _matchesLength(List<int> data, int expected) {
+    if (data.length == expected) return true;
+    issues.add('$directory / $label · 长度 ${data.length}，预期 $expected');
+    return false;
   }
 
   Future<void> readPurse({required bool suxin}) async {
@@ -78,10 +91,16 @@ class LocalWalletSession {
     if (raw != null) {
       info.rawInfo = raw;
       info.issuerCode2 = LocalHex.bytesToHex(raw.sublist(0, 4));
-      info.cardNumber = LocalHex.bytesToHex(raw.sublist(10, 20));
-      info.displayCardNumber = suxin
-          ? LocalHex.bytesToHex(raw.sublist(0, 8))
-          : info.cardNumber;
+      final serial = raw.sublist(10, 20);
+      if (LocalHex.isUnwrittenIdentifier(serial)) {
+        issues.add('$directory / 0x15 · 应用序列号未写入');
+      } else {
+        info.cardNumber = LocalHex.bytesToHex(serial);
+      }
+      final display = suxin ? raw.sublist(0, 8) : serial;
+      if (!LocalHex.isUnwrittenIdentifier(display)) {
+        info.displayCardNumber = LocalHex.bytesToHex(display);
+      }
       if (suxin) {
         info.cityCode = 2150;
         info.issueDate = TUnionCodec.parseBcdDate(raw.sublist(20, 24));
@@ -119,10 +138,15 @@ class LocalWalletSession {
       final data = await read(
         [0, 0xB2, number, file.p2, 0x17],
         '0x$sfi #$number',
-        length: 23,
         optional: true,
       );
       if (data == null) break;
+      if (!_matchesLength(data, 23)) {
+        // A short body with SW 9000 belongs to this slot only. Keep the
+        // frame and warning, then try the next physical slot.
+        if (data.isEmpty || data.length > 23) break;
+        continue;
+      }
       final record = TripRecordReader.decode(
         info,
         data,

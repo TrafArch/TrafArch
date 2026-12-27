@@ -35,11 +35,15 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
         bind(octopusChannel, felicaOnly = true)
         foregroundChannel.setMethodCallHandler { call, rawResult ->
             val result = OnceResult(rawResult)
-            val id = (call.arguments as? Map<*, *>)?.get("sessionId") as? String
+            val args = call.arguments as? Map<*, *>
+            val id = args?.get("sessionId") as? String
             when {
                 call.method != "waitForTag" -> result.notImplemented()
                 id.isNullOrBlank() -> result.error("BAD_ARGUMENT", "无效的 NFC 会话", null)
-                else -> sessions.start(id, result, felicaOnly = false, passive = true)
+                else -> sessions.start(
+                    id, result, felicaOnly = false,
+                    silentRetry = args["silentRetry"] == true,
+                )
             }
         }
         probeChannel.setMethodCallHandler { call, rawResult ->

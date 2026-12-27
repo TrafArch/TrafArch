@@ -147,6 +147,76 @@ void main() {
     expect(report[3].message, '公交库：更新服务暂不可用，暂无可用资料');
   });
 
+  test('等待展示的启动报告在手动重试后移除已恢复的失败提示，保留有效更新说明', () async {
+    var startup = true;
+    final notes = ReferenceReleaseNotes(summary: '调整站点名称', items: const []);
+    final updates = ReferenceUpdateCoordinator.withDetails(
+      (stream) async {
+        if (stream == ReferenceUpdateStream.visuals ||
+            startup && stream == ReferenceUpdateStream.cu) {
+          throw const VisualUpdateException(VisualUpdateFailure.gateway);
+        }
+        final installed = startup && stream == ReferenceUpdateStream.tu;
+        return (
+          result: installed
+              ? VisualUpdateResult.updated
+              : VisualUpdateResult.upToDate,
+          revision: 7,
+          releaseNotes: installed ? notes : null,
+        );
+      },
+      readCache: (stream) async => (
+        revision: 7,
+        sha256: null,
+        available: startup && stream == ReferenceUpdateStream.visuals,
+      ),
+    );
+    addTearDown(updates.dispose);
+    await updates.checkAtStartup();
+    final original = updates.pendingAutomaticReport!;
+    expect(original[1].message, contains('暂无可用资料'));
+    expect(original[2].available, isTrue);
+    startup = false;
+    final owner = Object();
+    updates.beginManualPresentation(owner);
+    final manual = await updates.checkManually();
+    expect(manual[1].status, ReferenceUpdateStatus.upToDate);
+    updates.endManualPresentation(owner, displayed: manual);
+    final pending = updates.pendingAutomaticReport!;
+    expect(pending.first.releaseNotes, same(notes));
+    final failures = pending.where(
+      (entry) => entry.status == ReferenceUpdateStatus.failed,
+    );
+    expect(failures.map((entry) => entry.stream), [
+      ReferenceUpdateStream.visuals,
+    ]);
+    expect(failures.single.available, isFalse);
+    updates.acknowledgeAutomaticReport(original);
+    expect(updates.pendingAutomaticReport, same(pending));
+  });
+
+  test('等待展示的启动报告不再把手动复查时已无法使用的公交库报为已更新', () async {
+    var missing = false;
+    final updates = ReferenceUpdateCoordinator.withDetails((stream) async {
+      final bus = stream == ReferenceUpdateStream.busTu;
+      if (bus && missing) {
+        throw const VisualUpdateException(VisualUpdateFailure.gateway);
+      }
+      return (
+        result: bus ? VisualUpdateResult.updated : VisualUpdateResult.upToDate,
+        revision: 1,
+        releaseNotes: null,
+      );
+    }, readCache: (_) async => (revision: 1, sha256: null, available: false));
+    addTearDown(updates.dispose);
+    await updates.checkAtStartup();
+    expect(updates.pendingAutomaticReport, isNotNull);
+    missing = true;
+    final manual = await updates.checkManually();
+    expect(manual.last.available, isFalse);
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
   test('disposing the app stops remaining streams', () async {
     final entered = Completer<void>();
     final pending = Completer<VisualUpdateResult>();

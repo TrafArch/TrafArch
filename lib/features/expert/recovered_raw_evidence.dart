@@ -13,11 +13,14 @@ RecoveredRawEvidence recoveredRawEvidence(RecoveryCapture capture) {
   late final raw = snapshot == null
       ? const <Map<String, dynamic>>[]
       : CardSessionSnapshot.decode(snapshot)?.rawEvidence ?? const [];
-  final frames = capture.frames.isNotEmpty
-      ? capture.frames
-      : raw.where((row) => row['kind'] == 'physical_frame');
+  final frames = [for (final frame in capture.frames) ?_exchange(frame)];
   return (
-    log: [for (final frame in frames) ?_exchange(frame)],
+    log: frames.isNotEmpty
+        ? frames
+        : [
+            for (final row in raw)
+              if (row['kind'] == 'physical_frame') ?_exchange(row),
+          ],
     records: [
       for (final row in capturedProcessRows(process, () => raw))
         expertRawProcessRecord(
@@ -53,12 +56,32 @@ String? _exchange(Map frame) {
   return '>> $prefix$command\n<< $reply';
 }
 
+typedef RecoveredProcessRow = ({
+  int sfi,
+  int number,
+  String rawHex,
+  bool reliable,
+});
+
 /// Both expert tabs must agree about file, order and physical record numbers.
-Iterable<({int sfi, int number, String rawHex, bool reliable})>
-capturedProcessRows(Object? process, Iterable<Map> Function() raw) sync* {
-  final rows = process is List
-      ? process.whereType<Map>()
-      : raw().where((row) => row['kind'] == 'tu_process_record');
+Iterable<RecoveredProcessRow> capturedProcessRows(
+  Object? process,
+  Iterable<Map> Function() raw,
+) sync* {
+  if (process is List) {
+    var found = false;
+    for (final row in _validProcessRows(process.whereType<Map>())) {
+      found = true;
+      yield row;
+    }
+    if (found) return;
+  }
+  yield* _validProcessRows(
+    raw().where((row) => row['kind'] == 'tu_process_record'),
+  );
+}
+
+Iterable<RecoveredProcessRow> _validProcessRows(Iterable<Map> rows) sync* {
   for (final row in rows) {
     final sfi = row['sfi'];
     final number = row['recordNumber'];

@@ -121,6 +121,14 @@ class _UpdateDialogState extends State<UpdateDialog> {
               ),
             if (c.stage != UpdateStage.idle) const SizedBox(height: 14),
             ..._details(theme, tokens),
+            if (c.stage == UpdateStage.ready || c.newerNotice != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: c.canDiscard ? c.discard : null,
+                  child: const Text('删除安装包'),
+                ),
+              ),
             if (c.message case final message?)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
@@ -273,13 +281,6 @@ class _UpdateDialogState extends State<UpdateDialog> {
           ),
           const SizedBox(height: 8),
           Text('点击「安装」后，请在系统选择的安装器中确认更新。安装时 TrafArch 会关闭。', style: muted),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: c.working || c.checking ? null : c.discard,
-              child: const Text('删除安装包'),
-            ),
-          ),
         ];
       case UpdateStage.external:
         return const [Text('请在安装器中确认更新。返回后将核对已安装的版本。')];

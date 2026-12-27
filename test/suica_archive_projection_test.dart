@@ -6,9 +6,127 @@ import 'package:transit_card_analyzer/features/archive/application/card_records_
 import 'package:transit_card_analyzer/features/archive/application/suica_archive_projection.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 
+import 'support/test_database.dart';
+
 void main() {
+  test('旧快照没有读取标识时，合并首笔余额只补来源，后续保存不另造旧批次', () async {
+    final repo = CardRepository(testDatabase());
+    Future<void> save(int at, int? balance) => repo.saveIdentity(
+      fingerprint: 'felica:suica:idm:0102030405060708',
+      identity: const CardArchiveIdentity(cardType: 'suica'),
+      readAt: DateTime.fromMillisecondsSinceEpoch(at),
+      balanceFen: balance,
+      currencyCode: balance == null ? null : 'JPY',
+      sessionDataJson: _payload([
+        _unknownRecord(rawHex: '000000800000000000000000000000'),
+      ]),
+    );
+
+    await save(100, 900);
+    final measured = (await repo.exportDocuments()).single;
+    await repo.deleteCard(measured.card.id);
+    await save(200, null);
+    final partial = (await repo.exportDocuments()).single;
+    await repo.deleteCard(partial.card.id);
+    for (final (first, second) in [(measured, partial), (partial, measured)]) {
+      await repo.importDocuments([first]);
+      await repo.importDocuments([second]);
+      final doc = (await repo.exportDocuments()).single;
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      expect(history.balanceText, 'JP￥900');
+      expect(history.balanceSource!.batchId, measured.batches.single.id);
+      expect(history.batches.map((b) => b.readAt), [200, 100]);
+      expect(projectArchiveRecords([history]), hasLength(2));
+      final uncertain = ArchiveHistory.project(
+        ArchiveRows(
+          card: doc.card,
+          batches: [
+            for (final batch in doc.batches)
+              batch.readAt == 200 ? batch.copyWith(readAt: 150) : batch,
+          ],
+        ),
+      );
+      expect(uncertain.batches.map((b) => b.readAt), [200, 150, 100]);
+      await save(300, 800);
+      final updated = (await repo.exportDocuments()).single;
+      expect(updated.batches.map((b) => b.readAt), [300, 200, 100]);
+      expect(
+        updated.batches[1].payloadJson,
+        partial.batches.single.payloadJson,
+      );
+      await repo.deleteCard(doc.card.id);
+    }
+  });
+
+  test('恢复两次独立的 Suica 读取时，原样保留的摘要不会多算一条不完整记录', () async {
+    final repo = CardRepository(testDatabase());
+    Future<CardArchiveDocument> capture(int at) async {
+      await repo.saveIdentity(
+        fingerprint: 'felica:suica:idm:0102030405060708',
+        identity: const CardArchiveIdentity(cardType: 'suica'),
+        readAt: DateTime.fromMillisecondsSinceEpoch(at),
+        sessionDataJson: CardSessionSnapshot(
+          context: _context,
+          extensions: {
+            'captureAttemptId': 'read-$at',
+            'suica': {
+              'version': 1,
+              'records': [
+                _unknownRecord(rawHex: '000000800000000000000000000000'),
+              ],
+            },
+          },
+        ).encode(),
+      );
+      final doc = (await repo.exportDocuments()).single;
+      await repo.deleteCard(doc.card.id);
+      return doc;
+    }
+
+    final older = await capture(100);
+    final newer = await capture(200);
+    for (final (first, next) in [(older, newer), (newer, older)]) {
+      await repo.importDocuments([first]);
+      await repo.importDocuments([next]);
+      final doc = (await repo.exportDocuments()).single;
+      expect(doc.batches, hasLength(2));
+      expect(
+        doc.retainedSummaries.single['card']['sessionDataJson'],
+        older.card.sessionDataJson,
+      );
+      final history = await ArchiveHistory(repo).load(doc.card.id);
+      expect(projectArchiveRecords([history]).length, 2);
+      expect(ArchiveRecordCount.fromHistory(history).savedRecordCount, 2);
+      expect(history.batches.map((b) => b.id), [
+        newer.batches.single.id,
+        older.batches.single.id,
+      ]);
+      final original = doc.retainedSummaries.single;
+      final separate = ArchiveHistory.project(
+        ArchiveRows(
+          card: doc.card,
+          batches: doc.batches,
+          retainedSummaries: [
+            {
+              ...original,
+              'card': {
+                ...original['card'] as Map<String, dynamic>,
+                'lastReadAt': 150,
+              },
+            },
+          ],
+        ),
+      );
+      expect(separate.batches.map((b) => b.readAt), [200, 150, 100]);
+      expect(projectArchiveRecords([separate]).length, 3);
+      await repo.deleteCard(doc.card.id);
+    }
+  });
+
   test('new corrected station capture wins without rewriting old evidence', () {
     final old = _record();
     final corrected = _record();

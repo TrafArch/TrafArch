@@ -79,6 +79,116 @@ void main() {
     );
   }
 
+  test('CU 无 Le 选择、公共信息、余额和流水的续帧各自修正长度', () async {
+    final chip = _Chip(rejectTuSelection: true);
+    final pending = <int>[];
+    final scan = await LocalCardReader((apdu) async {
+      final response = await chip.call(apdu);
+      if (chip._selected != 'cu') return response;
+      if (apdu[1] == 0xC0) {
+        if (apdu.last == 0x40) return [0x6C, pending.length];
+        expect(apdu.last, pending.length);
+        final tail = [...pending, 0x90, 0];
+        pending.clear();
+        return tail;
+      }
+      final command = chip.commands.last;
+      if (!{_cuWithoutLe, _cuPublic, '805C000204', _cuFirstRecord}
+          .contains(command)) {
+        return response;
+      }
+      final body = command == _cuWithoutLe
+          ? chip._hex('6F0B8409A00000000386980701')
+          : response.sublist(0, response.length - 2);
+      pending.addAll(body.skip(2));
+      return [...body.take(2), 0x61, 0x40];
+    }).scan();
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    expect(cu.confirmed, isTrue);
+    expect(cu.observations['SELECT FCI'], '6F0B8409A00000000386980701');
+    expect(cu.cardNumber, isNotNull);
+    expect(cu.balanceFen, 520);
+    expect(cu.trips.first.recordNumber, 1);
+    expect(cu.trips.first.response, chip._hex('${_metroDebit}9000'));
+    final start = chip.commands.indexOf(_cuWithoutLe);
+    expect(chip.commands.skip(start).takeWhile((c) => c != '00B202C417'), [
+      _cuWithoutLe,
+      '00C0000040',
+      '00C000000B',
+      _cuPublic,
+      '00C0000040',
+      '00C000001C',
+      '805C000204',
+      '80C0000040',
+      '80C0000002',
+      '805C000104',
+      '005C000104',
+      _cuFirstRecord,
+      '00C0000040',
+      '00C0000015',
+    ]);
+    expect(chip.commands, contains(_tuSelect));
+  });
+
+  test('CU 选择续帧校正一次后仍被拒绝，保留无 Le 兼容选择', () async {
+    final chip = _Chip();
+    final scan = await LocalCardReader((apdu) async {
+      final response = await chip.call(apdu);
+      return switch (chip.commands.last) {
+        _cuWithLe => [0x6F, 0x61, 0x10],
+        '00C0000010' || '00C0000008' => [0x6C, 8],
+        _ => response,
+      };
+    }).scan();
+    final attempts = chip.commands.skipWhile((c) => c != _cuWithLe);
+    expect(attempts.takeWhile((c) => c != _cuPublic), [
+      _cuWithLe,
+      '00C0000010',
+      '00C0000008',
+      _cuWithoutLe,
+    ]);
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    final tu = scan.applications.singleWhere((a) => a.appId == 'tu');
+    expect(cu.balanceFen, 520);
+    expect(tu.confirmed, isTrue);
+  });
+
+  test('CU 公共文件续帧中断只采用已核实归属的完整身份，保留全部前缀', () async {
+    const fci = '6F0B8409A00000000386980701';
+    for (final (selected, prefix, identified) in [
+      (fci, _validCuPublic, true),
+      (fci, '${_validCuPublic}AB', true),
+      (fci, _validCuPublic.substring(0, 58), false),
+      (fci, _tuPublicBytes, false),
+      (fci, _validCuPublic.replaceRange(24, 40, 'FF' * 8), false),
+      ('', _validCuPublic, false),
+    ]) {
+      final chip = _Chip(cuFci: selected, interruptAt: '00C0000001');
+      final scan = await LocalCardReader((apdu) async {
+        final response = await chip.call(apdu);
+        if (chip._selected != 'cu') return response;
+        return switch (chip.commands.last) {
+          _cuPublic => chip._hex('${prefix.substring(0, 20)}6120'),
+          '00C0000020' => chip._hex('${prefix.substring(20)}6101'),
+          _ => response,
+        };
+      }).scan();
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      final files = scan.result!.parsedCard.cityUnionFiles;
+      final info = files.whereType<CjT331PublicInfo>().singleOrNull;
+      expect(
+        info?.applicationSerialNumber,
+        identified ? '0198452000000001' : null,
+      );
+      expect(cu.cardNumber, info?.cityCardNumber);
+      expect(cu.observations['SFI 0x15（续帧中断）'], prefix);
+      expect(cu.balanceFen, isNull);
+      expect(cu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(chip.commands.last, '00C0000001');
+      expect(scan.applications.last.probed, isFalse);
+    }
+  });
+
   test('Qingdao CU journey survives a later TU process disconnect', () async {
     final chip = _Chip(
       metroPair: true,
@@ -316,6 +426,50 @@ void main() {
       5,
     );
   });
+
+  for (final scenario in ['时钟齐全', '缺出站时钟', '后续中断']) {
+    test('CU 0x19 不重复请求已取得的时钟，$scenario', () async {
+      final interrupted = scenario == '后续中断';
+      final chip = _Chip(
+        metroPair: true,
+        interruptAt: interrupted ? '00B208CC00' : null,
+      );
+      final result = (await LocalCardReader((apdu) async {
+        final response = await chip.call(apdu);
+        if (chip._selected == 'cu' &&
+            apdu[1] == 0xB2 &&
+            apdu[3] == 0xCC &&
+            apdu[4] == 0) {
+          if (apdu[2] == 7 && scenario == '缺出站时钟') return [0x6A, 0x83];
+          if (apdu[2] == 3 || apdu[2] == 7) return [0x6C, 0x20];
+          if (apdu[2] < 8) return [...List.filled(32, 0), 0x90, 0];
+        }
+        return response;
+      }).read())!;
+      for (final slot in [3, 7]) {
+        final command = '00B20${slot}CC20';
+        expect(chip.commands.where((c) => c == command), hasLength(1));
+      }
+      final files = result.parsedCard.cityUnionFiles;
+      expect(files.where((f) => f.sfi == 0x19), hasLength(2));
+      final views = analyzeCuTransactions(files, KnowledgeBase.empty());
+      expect(completeQingdaoMetroLinks(views), hasLength(1));
+      expect(views.first.amountText(), '-¥1.80');
+      final archived = projectCuArchive(
+        ArchiveHistoryResult(card: null, batches: [_batch('read', views)]),
+      );
+      expect(completeQingdaoMetroLinks(archived.transactions), hasLength(1));
+      if (interrupted) {
+        expect(chip.commands.last, '00B208CC00');
+        expect(
+          result.readResult.transportFailure?.kind,
+          TransportFailureKind.tagLost,
+        );
+      } else {
+        expect(chip.commands, contains(_tuSelect));
+      }
+    });
+  }
 
   test(
     'Qingdao latest metro clocks pair only the matching wallet rows',

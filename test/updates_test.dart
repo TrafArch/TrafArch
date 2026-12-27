@@ -29,6 +29,181 @@ Map<String, dynamic> appManifest(int build) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('自定义更新提示等待读卡结束且应用回到前台后只展示一次', (tester) async {
+    final idle = ValueNotifier(false);
+    addTearDown(idle.dispose);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    final result = Completer<Uint8List>();
+    var requests = 0;
+    var presentations = 0;
+    final service = UpdateService(
+      currentBuild: 1,
+      manifestUrl: 'https://example.com/manifest',
+      fetch: (_, _) {
+        requests++;
+        return result.future;
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdatePrompt(
+          service: service,
+          readiness: idle,
+          canPresent: () => idle.value,
+          presenter: (show) async {
+            presentations++;
+            await show();
+            return true;
+          },
+          child: const Scaffold(),
+        ),
+      ),
+    );
+    result.complete(
+      Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(presentations, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本 next'), findsOneWidget);
+    await tester.tap(find.text('暂不更新'));
+    await tester.pumpAndSettle();
+    idle.value = false;
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(requests, 1);
+    expect(presentations, 1);
+  });
+
+  for (final waitingForPresenter in [false, true]) {
+    testWidgets('手动检查自定义源切到后台不弹窗，返回后可重新检查（已收到清单=$waitingForPresenter）', (
+      tester,
+    ) async {
+      final response = Completer<Uint8List>();
+      final resumePresentation = Completer<void>();
+      var requests = 0;
+      var presentations = 0;
+      final service = UpdateService(
+        currentBuild: 1,
+        manifestUrl: 'https://example.com/manifest',
+        fetch: (_, _) {
+          requests++;
+          return response.future;
+        },
+      );
+      void lifecycle(AppLifecycleState state) =>
+          tester.binding.handleAppLifecycleStateChanged(state);
+      lifecycle(AppLifecycleState.resumed);
+      addTearDown(() => lifecycle(AppLifecycleState.resumed));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UpdateCheckButton(
+              service: service,
+              presenter: (show) async {
+                presentations++;
+                await resumePresentation.future;
+                await show();
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('检查更新'));
+      await tester.pump();
+      if (!waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      response.complete(
+        Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+      );
+      await tester.pump();
+      if (waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      resumePresentation.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(presentations, waitingForPresenter ? 1 : 0);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(requests, 1);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('发现新版本 next'), findsOneWidget);
+      expect(requests, 2);
+      expect(presentations, waitingForPresenter ? 2 : 1);
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
+    });
+  }
+
+  for (final (delayed, failed) in [(false, false), (true, false), (false, true)]) {
+    testWidgets('仅成功的手动检查替代等待中的自定义清单，准备展示=$delayed 失败=$failed', (
+      tester,
+    ) async {
+      final idle = ValueNotifier(delayed);
+      addTearDown(idle.dispose);
+      final ready = Completer<void>();
+      var requests = 0;
+      final feedback = <String>[];
+      final service = UpdateService(
+        currentBuild: 1,
+        manifestUrl: 'https://example.com/manifest',
+        fetch: (_, _) async {
+          final version = ++requests == 1 ? 2 : 1;
+          if (requests > 1 && failed) throw const SocketException('offline');
+          return Uint8List.fromList(
+            utf8.encode(jsonEncode(appManifest(version))),
+          );
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UpdatePrompt(
+            service: service,
+            readiness: idle,
+            canPresent: () => idle.value,
+            presenter: (show) async {
+              await ready.future;
+              await show();
+              return true;
+            },
+            child: Scaffold(
+              body: UpdateCheckButton(
+                service: service,
+                onFeedback: (message, _) => feedback.add(message),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      expect(feedback, failed ? [contains('检查更新失败')] : [latestVersionMessage]);
+      ready.complete();
+      idle.value = true;
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), failed ? findsOneWidget : findsNothing);
+      expect(requests, 2);
+      if (failed) {
+        await tester.tap(find.text('暂不更新'));
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
   testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
     final response = Completer<Uint8List>();
     var requests = 0;
@@ -61,6 +236,58 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('发现新版本 next'), findsOneWidget);
     expect(requests, 2);
+  });
+
+  testWidgets('设置行已被回收时下载失败仍在原弹窗提示并可重试', (tester) async {
+    final service = UpdateService(
+      currentBuild: 1,
+      manifestUrl: 'https://example.com/manifest',
+      fetch: (_, _) async =>
+          Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+    );
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    final result = Completer<bool>();
+    final errors = <String>[];
+    var launches = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: active,
+            builder: (_, visible, _) => visible
+                ? UpdateCheckButton(
+                    service: service,
+                    openUrl: (_) async => ++launches == 1 ? result.future : true,
+                    onFeedback: (message, _) => errors.add(message),
+                  )
+                : const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    final settings = tester.element(find.byType(UpdateCheckButton));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('前往下载'));
+    active.value = false;
+    await tester.pumpAndSettle();
+    expect(settings.mounted, isFalse);
+    result.complete(false);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(errors, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('无法打开下载链接'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('前往下载'));
+    await tester.pumpAndSettle();
+    expect(launches, 2);
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
   test('manual checks bypass startup cache without replacing it', () async {

@@ -71,14 +71,22 @@ class TuStationRepository
             'rail_history',
           ]) {
             for (final raw in document[section] as List) {
-              final item = TuLookupValue(
-                raw['source_field'] as String,
-                raw['source_key'] as String,
-                raw['raw_value'],
-              );
+              // A missing index field affects only this optional row. Keep
+              // document-level failures and SQLite errors visible below.
+              if (raw is! Map) continue;
+              final field = raw['source_field'];
+              final key = raw['source_key'];
+              if (field is! String ||
+                  field.trim().isEmpty ||
+                  key is! String ||
+                  key.trim().isEmpty ||
+                  (section == 'rail_prefixes' && key.length < 5)) {
+                continue;
+              }
+              final item = TuLookupValue(field, key, raw['raw_value']);
               final index = section == 'rail_prefixes'
-                  ? '$section|${item.sourceKey.substring(0, 4)}'
-                  : '$section|${item.sourceKey}';
+                  ? '$section|${key.substring(0, 4)}'
+                  : '$section|$key';
               (values[index] ??= []).add(item);
             }
           }
@@ -109,7 +117,16 @@ class TuStationRepository
     }
     for (final value
         in _lookup['rail_prefixes|$city'] ?? const <TuLookupValue>[]) {
-      final raw = value.rawValue! as List;
+      // This optional prefix list is scanned city-wide, even for an
+      // unrelated terminal. Only complete labels are lookup candidates.
+      final raw = value.rawValue;
+      if (raw is! List ||
+          raw.length < 3 ||
+          raw[0] is! String ||
+          raw[1] is! String ||
+          raw[2] is! String) {
+        continue;
+      }
       yield StationCodeEntry(
         code: value.sourceKey,
         sourceKey: value.sourceKey,
@@ -270,13 +287,25 @@ class TuStationRepository
   List<TuLookupValue> processTerminalCandidates(String city, String terminal) {
     return [
       for (final row in findByKey(city, '$city$terminal'))
-        if (row.sourceField == 'M0.S.a')
-          TuLookupValue(
-            row.sourceField!,
-            row.sourceKey,
-            row.rawValueJson == null ? null : jsonDecode(row.rawValueJson!),
-          ),
+        if (row.sourceField == 'M0.S.a') _processTerminalValue(row),
     ];
+  }
+
+  static TuLookupValue _processTerminalValue(TuStationRecord row) {
+    Object? value;
+    if (row.rawValueJson case final json?) {
+      try {
+        value = jsonDecode(json);
+      } on FormatException {
+        // Keep the original bytes and independent labels for this exact key.
+      }
+    }
+    return TuLookupValue(
+      row.sourceField!,
+      row.sourceKey,
+      value,
+      sourceEntry: row.toEntry(),
+    );
   }
 
   @override

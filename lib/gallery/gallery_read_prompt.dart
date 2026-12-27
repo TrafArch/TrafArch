@@ -138,6 +138,7 @@ class _GalleryReadFlowState extends State<_GalleryReadFlow>
 
 enum _ReadPromptStage {
   waiting('把交通卡贴近手机背面', '正在等待 NFC 卡片', '正在等待 NFC 卡片'),
+  reconnecting('正在重新连接卡片', '请保持贴卡，稍微调整位置', '正在重新连接卡片'),
   reading('把交通卡贴近手机背面', '正在读取余额与行程\n请保持贴卡，直到读取完成', '正在读取卡片'),
   processing('正在整理读卡结果', '已读完卡片，可以移开', '正在整理读卡结果');
 

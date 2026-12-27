@@ -233,6 +233,9 @@ extension _GalleryOverlays on _GalleryViewState {
       left: false,
       right: false,
       child: SingleChildScrollView(
+        // The phone sheet and drawer use different scroll controllers. Keep
+        // the reading position in this trip's route when the shell changes.
+        key: const PageStorageKey('trip-detail-scroll'),
         controller: scrollController,
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
         child: _adaptiveTripDetail(),
@@ -578,9 +581,8 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _selectFacePreset(String preset) async {
-    final card = _activeFaceTarget;
+    final card = _faceForWrite();
     if (card == null) return;
-    final feedback = GalleryFeedbackHost.messengerOf(context);
     c.update(() {
       card.face = preset;
       card.image = null;
@@ -589,13 +591,14 @@ extension _GalleryOverlays on _GalleryViewState {
       card.listCrop = const GalleryFaceCrop();
       c.faceCrop = null;
     });
-    final saved = await _preferences.persistFaceSnapshot(
+    await _reportFaceWrite(
       card.id,
-      GalleryFaceSnapshot.preset(preset),
+      _preferences.persistFaceSnapshot(
+        card.id,
+        GalleryFaceSnapshot.preset(preset),
+      ),
+      '卡面预设未能保存到本机。',
     );
-    if (!saved) {
-      feedback('卡面预设未能保存到本机。', type: GalleryFeedbackType.error);
-    }
   }
 
   Widget _faceSheet() {
@@ -745,16 +748,30 @@ class _GallerySheetState extends State<_GallerySheet> {
 
   final _sheetController = DraggableScrollableController();
   final _sizedScroll = ScrollController();
+  ScrollController? _tripScroll;
   VelocityTracker? _velocity;
   int? _pointer;
   double? _target;
   bool _resized = false;
   bool _closing = false;
 
+  Widget _content(ScrollController controller) {
+    if (widget.trip) _tripScroll = controller;
+    return widget.content(controller);
+  }
+
   @override
   void didUpdateWidget(_GallerySheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.layout.isDrawer == oldWidget.layout.isDrawer) return;
+    // PageStorage normally records the offset at scroll end. The old
+    // scrollable is replaced before then when resizing during a drag/fling.
+    final scroll = _tripScroll;
+    if (scroll != null && scroll.hasClients) {
+      final position = scroll.position;
+      final storage = position.context.storageContext;
+      PageStorage.maybeOf(storage)?.writeState(storage, position.pixels);
+    }
     _pointer = null;
     _velocity = null;
     _target = null;
@@ -942,10 +959,7 @@ class _GallerySheetState extends State<_GallerySheet> {
                       ),
                     ),
                     Divider(height: 1, color: t.line),
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: widget.content(_sizedScroll),
-                    ),
+                    Flexible(fit: FlexFit.loose, child: _content(_sizedScroll)),
                   ],
                 ),
               ),
@@ -1100,9 +1114,7 @@ class _GallerySheetState extends State<_GallerySheet> {
                                       ),
                                     ),
                                     Divider(height: 1, color: t.line),
-                                    Expanded(
-                                      child: widget.content(scrollController),
-                                    ),
+                                    Expanded(child: _content(scrollController)),
                                   ],
                                 ),
                               ),

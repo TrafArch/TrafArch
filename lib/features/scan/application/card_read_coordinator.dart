@@ -1,4 +1,5 @@
 import '../../../platform/nfc/nfc_models.dart';
+import '../../../platform/nfc/transport_failure_mapper.dart';
 import '../../../protocols/felica/felica.dart';
 import '../../../protocols/octopus/octopus_balance.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
@@ -20,6 +21,8 @@ class CardReadCoordinator {
     required void Function(int) onProgress,
     Future<NfcScanResult?> Function(NfcProbeRadio)? selectRadio,
   }) async {
+    if (mapNfcConnectionFailure(tag) case final failure?) throw failure;
+
     Future<FelicaScanResult> readF(
       NfcScanResult active, {
       bool companion = false,
@@ -38,13 +41,17 @@ class CardReadCoordinator {
 
     FelicaScanResult? fCard;
     IsoDepScan? aScan;
+    // Check the starting side before changing radios. We can only use
+    // a second result when both sides satisfy these same binding rules.
+    final sameDiscovery = tag.isoDepConnected && tag.felicaConnected;
+    late final canBindA = _canBindIsoDep(aScan);
+    late final canBindF = _canBindFelica(fCard, sameDiscovery: sameDiscovery);
+    late final firstIdentity = _radioIdentity(tag);
     if (tag.felicaConnected) {
       fCard = await readF(tag);
       if (tag.isoDepConnected) {
         aScan = await readA();
-      } else if (selectRadio != null &&
-          (_octopusEvidence(fCard).confirmed ||
-              _discoverySystem(tag) == 0x8008)) {
+      } else if (selectRadio != null && canBindF && firstIdentity != null) {
         onStage('探测 ISO-DEP 应用');
         if ((await selectRadio(NfcProbeRadio.isoDep))?.isoDepConnected ==
             true) {
@@ -55,7 +62,10 @@ class CardReadCoordinator {
       // Read the first live connection before switching so a random UID, card
       // removal or absent second interface cannot erase the first result.
       aScan = await readA();
-      if (selectRadio != null && aScan.terminalError == null) {
+      if (selectRadio != null &&
+          aScan.terminalError == null &&
+          canBindA &&
+          firstIdentity != null) {
         onStage('八达通 FeliCa');
         final next = await selectRadio(NfcProbeRadio.nfcF);
         if (next?.felicaConnected == true) {
@@ -65,29 +75,14 @@ class CardReadCoordinator {
     }
     var octopus = _octopusEvidence(fCard);
     final transit = aScan?.result;
-    final sameDiscovery = tag.isoDepConnected && tag.felicaConnected;
-    final system = fCard?.systemResults[0x8008] ?? fCard;
-    final canPair =
-        system != null &&
-        fCard!.cardProductType.isOctopusFamily &&
-        !system.octopusPhysicalProfile.conflictsWithChinaTUnion &&
-        (system.cardProductType == FelicaCardType.octopusTUnion ||
-            (system.cardProductType == FelicaCardType.octopus &&
-                (sameDiscovery ||
-                    system.octopusPhysicalProfile ==
-                        OctopusPhysicalProfile.chinaTUnion)));
-    var paired =
-        transit != null &&
-        canPair &&
-        BalanceInterpretation.fromParsedCard(transit.parsedCard)
-            .isOctopusTunion;
+    var paired = canBindF && canBindA;
     if (paired && selectRadio != null && !sameDiscovery) {
       // A Type F IDm and a Type A UID are different identifiers. Compare only
       // like with like after re-discovering the starting interface.
-      final firstRadio = tag.felicaConnected
-          ? NfcProbeRadio.nfcF
-          : NfcProbeRadio.isoDep;
-      paired = _sameTag(tag, await selectRadio(firstRadio));
+      paired =
+          firstIdentity != null &&
+          firstIdentity ==
+              _radioIdentity(await selectRadio(firstIdentity.radio));
     }
     if (paired) {
       octopus = _octopusEvidence(
@@ -104,16 +99,20 @@ class CardReadCoordinator {
       return FelicaReadOutcome(fCard, applications: [octopus]);
     }
     final apps = [
-      if (!octopus.confirmed || paired)
-        octopus
-      else
-        const ApplicationEvidence(
+      // A failed directed probe can include a different card's IDm in its
+      // error text. Keep the probe status, but only log its original frames.
+      if (!paired && octopus.probed && (!sameDiscovery || octopus.confirmed))
+        ApplicationEvidence(
           appId: 'octopus',
           displayName: '八达通 FeliCa',
           probed: true,
-          state: ApplicationProbeState.partial,
-          notes: ['跨接口身份未确认'],
-        ),
+          state: octopus.confirmed
+              ? ApplicationProbeState.partial
+              : octopus.state,
+          notes: const ['跨接口身份未确认'],
+        )
+      else
+        octopus,
       ...?aScan?.applications,
     ];
     return transit == null
@@ -123,6 +122,25 @@ class CardReadCoordinator {
             felica: paired ? fCard : null,
             applications: apps,
           );
+  }
+
+  static bool _canBindIsoDep(IsoDepScan? scan) {
+    final card = scan?.result?.parsedCard;
+    return card != null &&
+        BalanceInterpretation.fromParsedCard(card).isOctopusTunion;
+  }
+
+  static bool _canBindFelica(
+    FelicaScanResult? card, {
+    required bool sameDiscovery,
+  }) {
+    if (card == null || !card.cardProductType.isOctopusFamily) return false;
+    final system = card.systemResults[FelicaKnownSystemCodes.octopus] ?? card;
+    final profile = system.octopusPhysicalProfile;
+    if (profile.conflictsWithChinaTUnion) return false;
+    return system.cardProductType == FelicaCardType.octopusTUnion ||
+        (system.cardProductType == FelicaCardType.octopus &&
+            (sameDiscovery || profile == OctopusPhysicalProfile.chinaTUnion));
   }
 
   static int? _discoverySystem(NfcScanResult tag) {
@@ -135,16 +153,22 @@ class CardReadCoordinator {
     return raw == 0x0880 ? 0x8008 : raw;
   }
 
-  static bool _sameTag(NfcScanResult first, NfcScanResult? last) {
-    if (last == null ||
-        first.isoDepConnected != last.isoDepConnected ||
-        first.felicaConnected != last.felicaConnected) {
-      return false;
+  static ({NfcProbeRadio radio, String uid})? _radioIdentity(
+    NfcScanResult? tag,
+  ) {
+    // Directed discovery must identify exactly the starting interface.
+    if (tag == null || tag.isoDepConnected == tag.felicaConnected) return null;
+    final uid = tag.uid.replaceAll(' ', '').toUpperCase();
+    // Repeated placeholder bytes are not evidence of the same physical tag.
+    if ((tag.felicaConnected && uid.length != 16) ||
+        !RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(uid) ||
+        RegExp(r'^(?:0+|F+)$').hasMatch(uid)) {
+      return null;
     }
-    final uid = first.uid.replaceAll(' ', '').toUpperCase();
-    return uid.isNotEmpty &&
-        !RegExp(r'^0+$').hasMatch(uid) &&
-        uid == last.uid.replaceAll(' ', '').toUpperCase();
+    return (
+      radio: tag.felicaConnected ? NfcProbeRadio.nfcF : NfcProbeRadio.isoDep,
+      uid: uid,
+    );
   }
 
   static ApplicationEvidence _octopusEvidence(
@@ -152,8 +176,13 @@ class CardReadCoordinator {
     String? binding,
   }) {
     const name = '八达通 FeliCa';
-    final system = card?.systemResults[0x8008] ?? card;
-    if (system == null) {
+    final system = card != null && card.systemResults.isNotEmpty
+        ? card.systemResults[FelicaKnownSystemCodes.octopus]
+        : card;
+    if (system == null ||
+        !system.frames.any(
+          (frame) => frame.pollingSystemCode == FelicaKnownSystemCodes.octopus,
+        )) {
       return const ApplicationEvidence(appId: 'octopus', displayName: name);
     }
     final confirmed = system.cardProductType.isOctopusFamily;

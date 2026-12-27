@@ -13,7 +13,34 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
+import 'support/test_database.dart';
+
 void main() {
+  test('只有旧摘要的备份往返合并时，同刻同原文不重复列出', () async {
+    final repo = CardRepository(testDatabase());
+    final a = _document('first', 100, 1);
+    final b = _document('second', 100, 2);
+    await repo.importDocuments([a]);
+    await repo.renameCard(a.card.id, '通勤');
+    await repo.importDocuments([b]);
+    final merged = (await repo.exportDocuments()).single;
+    await repo.deleteCard(merged.card.id);
+
+    await repo.importDocuments([b]);
+    await repo.importDocuments([merged]);
+    await repo.importDocuments([a]);
+    final returned = (await repo.exportDocuments()).single;
+    expect(returned.batches, isEmpty);
+    expect(returned.retainedSummaries, hasLength(3));
+    final history = await ArchiveHistory(repo).load(returned.card.id);
+    expect(history.batches, hasLength(2));
+    expect(
+      history.batches.map((b) => b.decoded.rawJson),
+      unorderedEquals([a.card.sessionDataJson, b.card.sessionDataJson]),
+    );
+    expect(history.records, hasLength(2));
+  });
+
   for (final incomingIsNewer in [false, true]) {
     test(
       'displaced scalar stays visible after merge and reopen (newer=$incomingIsNewer)',

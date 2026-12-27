@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/expert/recovered_process_evidence.dart';
+import 'package:transit_card_analyzer/features/expert/recovered_raw_evidence.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
 
 void main() {
   final cycle = {
@@ -41,6 +43,42 @@ void main() {
           ],
         }),
       )!;
+
+  test('辅助帧和过程列表均无有效行时，专家页仍展示同次快照里的原文', () {
+    final snapshot = capture([cycle]);
+    final data = jsonDecode(snapshot.encode()) as Map<String, dynamic>;
+    (data['rawEvidence'] as List).add({
+      'kind': 'physical_frame',
+      'command': [0, 164],
+      'response': [144, 0],
+    });
+    const decoded = {
+      'processRecords': [
+        {'sfi': 30, 'recordNumber': 1, 'rawHex': 'xx'},
+      ],
+    };
+    final restored = RecoveryCapture.fromJson({
+      'readAt': '2026-12-01T00:00:00Z',
+      'summary': {'decoded': decoded},
+      'frames': [
+        {
+          'command': [256],
+        },
+      ],
+      'snapshotJson': jsonEncode(data),
+    });
+    final raw = recoveredRawEvidence(restored);
+    expect(raw.log, ['>> 00 A4\n<< 90 00']);
+    expect(raw.records.single, contains('记录 5'));
+    final process = recoveredProcessEvidence(
+      CardSessionSnapshot.decode(restored.snapshotJson!),
+      decoded,
+      includeShanghaiOverdraft: false,
+    );
+    expect(process.records.single.recordNumber, 5);
+    expect(process.records.single.trip?.amountFen, 200);
+    expect(restored.snapshotJson, jsonEncode(data));
+  });
 
   test('恢复过程记录按本次载荷匹配模板、钟面与城市，跳过损坏行，不推测币种', () {
     final evidence = recoveredProcessEvidence(

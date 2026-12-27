@@ -81,14 +81,36 @@ class FileSettingsStore implements SettingsStore {
         damaged.isNotEmpty) {
       throw FileSystemException('无法确认已有的同意记录', file.path);
     }
+    if (key == SettingsKeys.archiveConflictPolicy &&
+        values[key] == null &&
+        _hasDamagedPolicy(damaged)) {
+      throw FileSystemException('无法读取已有卡片的保存策略', file.path);
+    }
     return values[key];
+  }
+
+  // A missing policy uses the default. A damaged choice must follow the
+  // existing read-error path instead. Never apply a lossy decoded value.
+  bool _hasDamagedPolicy(List<int> damaged) {
+    if (damaged.isEmpty) return false;
+    const key = SettingsKeys.archiveConflictPolicy;
+    final text = utf8.decode(damaged, allowMalformed: true);
+    for (final rawLine in const LineSplitter().convert(text)) {
+      final line = rawLine.trimLeft();
+      if (!line.startsWith(key)) continue;
+      // The malformed byte may have replaced the '=' itself. Do not
+      // mistake a longer, unrelated key with the same prefix for this one.
+      final suffix = line.substring(key.length).trimLeft();
+      if (suffix.startsWith('=') || suffix.startsWith('\uFFFD')) return true;
+    }
+    return false;
   }
 
   // Decode each setting independently so an interrupted multibyte line cannot
   // hide healthy preferences or prevent their next atomic write.
   Future<(Map<String, String>, List<int>)> _readValues(
     File file, {
-    bool recoveringConsent = false,
+    String? repairingKey,
   }) async {
     final bytes = await file.readAsBytes();
     final values = <String, String>{};
@@ -107,7 +129,11 @@ class FileSettingsStore implements SettingsStore {
       }
       start = end + 1;
     }
-    if (values.isEmpty && damaged.isNotEmpty && !recoveringConsent) {
+    if (values.isEmpty &&
+        damaged.isNotEmpty &&
+        repairingKey != SettingsKeys.legalConsent &&
+        !(repairingKey == SettingsKeys.archiveConflictPolicy &&
+            _hasDamagedPolicy(damaged))) {
       throw FileSystemException('无法解码设置文件', file.path);
     }
     return (values, damaged);
@@ -124,10 +150,7 @@ class FileSettingsStore implements SettingsStore {
   Future<void> _write(String key, String value) async {
     final file = await _file();
     final (values, damaged) = await file.exists()
-        ? await _readValues(
-            file,
-            recoveringConsent: key == SettingsKeys.legalConsent,
-          )
+        ? await _readValues(file, repairingKey: key)
         : (<String, String>{}, <int>[]);
     values[key] = value;
     final buffer = StringBuffer();

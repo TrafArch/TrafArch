@@ -114,7 +114,8 @@ class CardRepository {
     ArchiveContext? readContext,
     String? payloadWithRetainedBalance,
     String? initialCustomName,
-    Future<void> Function(String cardId)? beforeDocumentRefresh,
+    Future<void> Function(String cardId, String? equalTimeReplayId)?
+    beforeDocumentRefresh,
   }) async {
     final at = (capture.readAt ?? DateTime.now()).millisecondsSinceEpoch;
     final identity = capture.identity;
@@ -145,9 +146,13 @@ class CardRepository {
 
     final String cardId;
     final bool refreshReplay;
+    final CardReadBatch? matched;
+    final store = ArchiveDocumentStore(db);
+    CardArchiveDocument? previous;
     if (existing == null) {
       cardId = const Uuid().v4();
       refreshReplay = true;
+      matched = null;
       await db
           .into(db.savedCards)
           .insert(
@@ -173,21 +178,26 @@ class CardRepository {
           );
     } else {
       cardId = existing.id;
+      // Resolve dirty legacy writes first. A clean document can contain
+      // batches not yet present in the indexes used for replay detection.
+      previous = await store.read(cardId);
+      if (previous == null || previous.card != existing) {
+        throw const FormatException('卡片档案与索引摘要不一致，未覆盖已有记录');
+      }
       // Retained summary fields are ordered by their own observation times.
       // A newer partial capture does not erase the last known observation;
       // a delayed intermediate capture may improve it without replacing the
       // newest capture envelope or lastReadAt.
-      final previousBatches = await (db.select(
-        db.cardReadBatches,
-      )..where((t) => t.cardId.equals(cardId))).get();
+      final previousBatches = await _prepareReadBatches(previous);
       // Preserve every original scalar before replacement. An updated
       // balance link alone does not constitute another physical capture.
-      if (!previousBatches.any(
+      final backfill =
+          existing.sessionDataJson != null &&
+          !previousBatches.any(
             (b) => b.payloadJson == existing.sessionDataJson,
           ) &&
-          !isDerivedBalanceSummary(existing, previousBatches)) {
-        await db.backfillLegacySnapshots(cardId: cardId);
-      }
+          !isDerivedBalanceSummary(existing, previousBatches);
+      if (backfill) await db.backfillLegacySnapshots(cardId: cardId);
       final retainedTimes = await db
           .customSelect(
             'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
@@ -198,6 +208,7 @@ class CardRepository {
         existing,
         previousBatches,
         retainedTimes: {
+          ...previous.fieldObservationTimes,
           for (final row in retainedTimes)
             row.read<String>('field_name'): row.read<int>('observed_at'),
         },
@@ -212,6 +223,16 @@ class CardRepository {
       // A delayed capture can own the newest balance even when the latest
       // read is partial. Its attempt ID must remain available for the link.
       refreshReplay = latest || updateBalance;
+      matched = _newestEquivalentBatch(
+        backfill ? await _orderedReadBatches(cardId) : previousBatches,
+        payload,
+        latePartialAt: !latest && balanceFen == null ? at : null,
+      );
+      // Equal-time retries retain the original batch envelope. Keep the same
+      // envelope in the summary so it cannot be mistaken for a legacy read.
+      final summaryPayload = matched != null && matched.readAt == at
+          ? matched.payloadJson
+          : payload;
       await (db.update(db.savedCards)..where((t) => t.id.equals(cardId))).write(
         SavedCardsCompanion(
           cardFingerprint: existing.cardFingerprint == fingerprint
@@ -242,7 +263,7 @@ class CardRepository {
               ? Value(currencyCode)
               : const Value.absent(),
           transactionCount: field('transactionCount', transactionCount),
-          sessionDataJson: latest ? Value(payload) : const Value.absent(),
+          sessionDataJson: latest ? Value(summaryPayload) : const Value.absent(),
           lastReadAt: latest ? Value(at) : const Value.absent(),
           updatedAt: Value(at > existing.updatedAt ? at : existing.updatedAt),
         ),
@@ -261,7 +282,6 @@ class CardRepository {
     // 完整备份可能带来内容相同、ID 不同的批次。只更新最新匹配项，
     // 其他批次仍承载各自的原始证据、扩展字段与余额来源引用。
     {
-      final matched = await _newestEquivalentBatch(cardId, payload);
       batchId = matched?.id ?? const Uuid().v4();
       final parser =
           parseVersion ??
@@ -283,7 +303,7 @@ class CardRepository {
         // the newer observations without relabelling the batch chronology.
         await (db.update(
           db.cardReadBatches,
-        )..where((t) => t.id.equals(matched.id))).write(
+        )..where((t) => t.id.equals(batchId))).write(
           CardReadBatchesCompanion(
             cardFingerprint: Value(fingerprint),
             parseVersion: Value(parser),
@@ -292,10 +312,39 @@ class CardRepository {
         );
       }
     }
-    if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
-    final document = await ArchiveDocumentStore(db).refresh(cardId);
+    if (beforeDocumentRefresh != null) {
+      await beforeDocumentRefresh(
+        cardId,
+        matched?.readAt == at ? batchId : null,
+      );
+    }
+    final document = await store.refresh(cardId, verifiedPrevious: previous);
     if (document == null) throw StateError('无法确认写入的卡片档案');
     return (card: document.card, batchId: batchId);
+  }
+
+  Future<List<CardReadBatch>> _prepareReadBatches(
+    CardArchiveDocument previous,
+  ) async {
+    final indexed = await _orderedReadBatches(previous.card.id);
+    final byId = <String, CardReadBatch>{};
+    for (final batch in indexed) {
+      CardArchiveDocument.checkBatchOwner(previous.card, batch);
+      byId[batch.id] = batch;
+    }
+    final missing = <CardReadBatch>[];
+    for (final batch in previous.batches) {
+      final stored = byId[batch.id];
+      if (stored == null) {
+        missing.add(batch);
+      } else if (stored != batch) {
+        throw const FormatException('档案批次与索引内容不一致，未覆盖已有记录');
+      }
+    }
+    if (missing.isEmpty) return indexed;
+    // Plain inserts keep the transaction atomic if another card owns an ID.
+    await db.batch((batch) => batch.insertAll(db.cardReadBatches, missing));
+    return _orderedReadBatches(previous.card.id);
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported
@@ -359,25 +408,49 @@ class CardRepository {
     return matched?.card;
   }
 
-  Future<CardReadBatch?> _newestEquivalentBatch(
-    String cardId,
-    String payload,
-  ) async {
-    final incoming = CardSessionSnapshot.contentIdentity(payload);
-    final batches =
-        await (db.select(db.cardReadBatches)
-              ..where((t) => t.cardId.equals(cardId))
-              ..orderBy([
-                (t) => OrderingTerm.desc(t.readAt),
-                (t) => OrderingTerm.desc(t.id),
-              ]))
-            .get();
+  Future<List<CardReadBatch>> _orderedReadBatches(String cardId) =>
+      (db.select(db.cardReadBatches)
+            ..where((t) => t.cardId.equals(cardId))
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.readAt),
+              (t) => OrderingTerm.desc(t.id),
+            ]))
+          .get();
+
+  CardReadBatch? _newestEquivalentBatch(
+    List<CardReadBatch> batches,
+    String payload, {
+    int? latePartialAt,
+  }) {
+    // The ownership check already fetched these rows in replay priority.
+    // A byte-identical latest batch needs no extra snapshot decoding.
+    late final incoming = CardSessionSnapshot.contentIdentity(payload);
     for (final batch in batches) {
+      late final stored = CardSessionSnapshot.contentIdentity(batch.payloadJson);
       if (batch.payloadJson == payload ||
-          incoming != null &&
-              CardSessionSnapshot.contentIdentity(batch.payloadJson) ==
-                  incoming) {
+          incoming != null && stored == incoming) {
         return batch;
+      }
+      // Retrying a partial read after another balance arrived must not
+      // attach that future balance or duplicate the original observation.
+      // This path cannot refresh a batch or replace its original link.
+      if (batch.readAt == latePartialAt &&
+          batch.payloadJson.contains('"retainedBalanceSource"') &&
+          !payload.contains('"retainedBalanceSource"') &&
+          incoming != null &&
+          stored != null) {
+        final previous = CardSessionSnapshot.decode(batch.payloadJson);
+        final link = ArchiveBalanceSource.fromJson(
+          previous?.extensions['retainedBalanceSource'],
+        );
+        if (link != null &&
+            link.observedAt <= batch.readAt &&
+            CardSessionSnapshot.contentIdentity(
+                  withRetainedBalanceSource(payload, link),
+                ) ==
+                stored) {
+          return batch;
+        }
       }
     }
     return null;
@@ -422,15 +495,24 @@ class CardRepository {
     final name = customName?.trim();
 
     await db.transaction(() async {
+      // Rename the complete document. Rebuilding it from the legacy indexes
+      // can discard a capture (and its extensions) that exists only in JSON.
+      final store = ArchiveDocumentStore(db);
+      final document = await store.read(id);
+      if (document == null) throw StateError('卡片档案已不存在，无法保存名称');
+      final updated = document.card.copyWith(
+        customName: Value(name == null || name.isEmpty ? null : name),
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
       final update = db.update(db.savedCards)..where((t) => t.id.equals(id));
       final changed = await update.write(
         SavedCardsCompanion(
-          customName: Value(name == null || name.isEmpty ? null : name),
-          updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+          customName: Value(updated.customName),
+          updatedAt: Value(updated.updatedAt),
         ),
       );
       if (changed == 0) throw StateError('卡片档案已不存在，无法保存名称');
-      await ArchiveDocumentStore(db).refresh(id);
+      await store.put(document.copyWith(card: updated));
     });
   }
 
@@ -466,7 +548,8 @@ class CardRepository {
       }
       if (previous is Map && previous['value'] == normalized) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      final at = now > card.updatedAt ? now : card.updatedAt + 1;
+      // A restored timestamp may already be the last representable instant.
+      final at = (card.updatedAt + 1).clamp(now, 8640000000000000);
       final updated = document.copyWith(
         card: document.card.copyWith(updatedAt: at),
         cardExtensions: {
@@ -578,6 +661,16 @@ class CardRepository {
             ))
             .get();
     if (existing.isNotEmpty) return false;
+    final document = deletion._document;
+    if (document != null && document.read<int>('dirty') == 0) {
+      // A clean document can own more batches than the rows below. Check
+      // those IDs as well, leaving opaque and unsupported undo bytes intact.
+      if (await ArchiveDocumentStore(db).hasIndexedBatch(
+        document.read<String>('payload_json'),
+      )) {
+        throw const FormatException('读取批次已被其他卡片使用，未撤回删除');
+      }
+    }
     if (!keepBothSources && await _hasUndoSourceConflict(deletion)) {
       throw const ArchiveUndoSourceConflict();
     }
@@ -637,13 +730,16 @@ class CardRepository {
 
   /// 单张档案的读取批次流（新批次优先）：详情页历史累积与按批重解析入口。
   Stream<List<CardReadBatch>> watchBatches(String cardId) {
-    return (db.select(db.cardReadBatches)
-          ..where((t) => t.cardId.equals(cardId))
-          ..orderBy([
-            (t) => OrderingTerm.desc(t.readAt),
-            (t) => OrderingTerm.desc(t.id),
-          ]))
-        .watch();
+    return db
+        .customSelect(
+          'SELECT b.* FROM card_read_batches b JOIN saved_cards s '
+          'ON s.id=b.card_id AND s.card_fingerprint=b.card_fingerprint '
+          'WHERE b.card_id=? ORDER BY b.read_at DESC, b.id DESC',
+          variables: [Variable(cardId)],
+          readsFrom: {db.cardReadBatches, db.savedCards},
+        )
+        .watch()
+        .map((rows) => [for (final row in rows) db.cardReadBatches.map(row.data)]);
   }
 
   // Drift invalidates by table. Watching a constant avoids transferring card
@@ -718,8 +814,8 @@ class CardRepository {
     // Keep an absent serial distinct from an explicitly recorded null. The
     // per-transaction provenance belongs to the complete archive, not a row.
     // Imported snapshots are appended in import order, not observation order.
-    // Keep the last header for identity, plus only balance evidence from
-    // earlier headers so the detail and wallet use the same ordering rules.
+    // Keep earlier wallet numbers even when a balance read failed. They
+    // can rule out a balance that belongs to a different card.
     final summary = await db
         .customSelect(
           r'''
@@ -750,6 +846,7 @@ class CardRepository {
                WHERE a.type='object' AND json_type(h.value,'$.apps')='array'
                  AND json_type(h.value,'$.card')='object'
                  AND (json_type(a.value,'$.balance_fen')='integer'
+                      OR json_type(a.value,'$.app_card_number')='text'
                       OR json_type(a.value,'$.balance_resp')='text')
              ) ELSE '[]' END,
              '$[#]', json_object('card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps')
@@ -769,16 +866,40 @@ class CardRepository {
           'context', j -> '$.context', 'observations', j -> '$.observations',
           'macauPass', CASE WHEN json_type(j, '$.macauPass')='object' THEN
              json_object('version', j -> '$.macauPass.version', 'balance', j -> '$.macauPass.balance') END,
+          'octopusPurse', CASE WHEN json_extract(j, '$.octopusPurse.version')=2 THEN
+             json_object(
+               'version', j -> '$.octopusPurse.version',
+               'idm', j -> '$.octopusPurse.idm',
+               'issueType', j -> '$.octopusPurse.issueType',
+               'raw', j -> '$.octopusPurse.raw',
+               'reserveMinor', j -> '$.octopusPurse.reserveMinor',
+               'amountMinor', j -> '$.octopusPurse.amountMinor')
+             WHEN json_type(j, '$.octopusPurse.version') IS NULL AND
+                  json_type(j, '$.octopusPurse.format')='text' THEN
+             json_object('format', j -> '$.octopusPurse.format',
+                         'idm', j -> '$.octopusPurse.idm',
+                         'raw', j -> '$.octopusPurse.raw') END,
+          'felicaSystems', CASE WHEN json_extract(j, '$.octopusPurse.raw') IN (0, 4294967295)
+              AND json_type(j, '$.felicaSystems."8008".rawBlocks')='array' THEN
+            json_object('8008', json_object(
+              'idm', j -> '$.felicaSystems."8008".idm',
+              'rawBlocks', json((SELECT CASE WHEN count(*)=1 THEN json_array(json_object(
+                'label', '0117 / 0', 'bytes', CASE WHEN json_array_length(b.value, '$.bytes')=16
+                  THEN b.value -> '$.bytes' END)) ELSE '[]' END
+                FROM json_each(j, '$.felicaSystems."8008".rawBlocks') b
+                WHERE b.type='object' AND json_extract(b.value, '$.label')='0117 / 0'
+                  AND json_extract(b.value, '$.error') IS NULL))
+            )) END,
           'recordProvenance', CASE
             WHEN json_type(j, '$.recordProvenance.rawApplicationSerial') IS NOT NULL
               THEN json_object('rawApplicationSerial', j -> '$.recordProvenance.rawApplicationSerial')
             WHEN json_type(j, '$.recordProvenance')='object' THEN json('{}')
             ELSE j -> '$.recordProvenance' END,
           'applicationEvidence', CASE WHEN json_type(j, '$.applicationEvidence')='array'
-            THEN (SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
+            THEN json((SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
               'appId', e.value -> '$.appId', 'displayName', e.value -> '$.displayName',
               'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber'
-            ) END) FROM json_each(j,'$.applicationEvidence') e) END,
+            ) END) FROM json_each(j,'$.applicationEvidence') e)) END,
           'trips', json('[]'), 'rails', json('[]'), 'buses', json('[]'),
           'cycle', json('[]'), 'rawEvidence', json('[]')
         ) END END AS session_data_json
@@ -1153,14 +1274,17 @@ class CardRepository {
     final indexedCard = entry.card;
     final indexedBatches = entry.batches;
     final payload = entry.payload;
-    if (payload == null) {
-      return ArchiveRows(
-        card: indexedCard,
-        batches: indexedBatches,
-        balanceObservedAt: entry.indexedBalanceAt,
-      );
-    }
     try {
+      for (final batch in indexedBatches) {
+        CardArchiveDocument.checkBatchOwner(indexedCard, batch);
+      }
+      if (payload == null) {
+        return ArchiveRows(
+          card: indexedCard,
+          batches: indexedBatches,
+          balanceObservedAt: entry.indexedBalanceAt,
+        );
+      }
       final document = CardArchiveDocument.decode(payload);
       if (document.card.id != indexedCard.id ||
           document.card.cardFingerprint != indexedCard.cardFingerprint) {
@@ -1194,11 +1318,8 @@ class CardRepository {
   /// A partial wallet preview can need an earlier balance. Transfer just
   /// the selected document to the worker, retaining the store's dirty-row
   /// repair path and releasing the read transaction before decoding it.
-  Future<String?> readArchivePayload(String cardId) => db.transaction(() async {
-    final payloads = await ArchiveDocumentStore(db)
-        .readJsons(cardIds: {cardId});
-    return payloads[cardId];
-  });
+  Future<String?> readArchivePayload(String cardId) async =>
+      (await exportDocumentPayloads(cardIds: {cardId})).singleOrNull;
 
   Future<void> refreshDocument(String cardId) => db.transaction(() async {
     await ArchiveDocumentStore(db).refresh(cardId);
@@ -1211,11 +1332,17 @@ class CardRepository {
         return List.unmodifiable(documents.values);
       });
 
+  Future<List<ArchiveDocumentInput>> exportDocumentInputs({
+    Set<String>? cardIds,
+  }) => db.transaction(
+    () => ArchiveDocumentStore(db).readForExport(cardIds: cardIds),
+  );
+
   Future<List<CardArchiveDocument>> exportDocuments({
     Set<String>? cardIds,
   }) async {
-    final payloads = await exportDocumentPayloads(cardIds: cardIds);
-    return List.unmodifiable(payloads.map(CardArchiveDocument.decode));
+    final inputs = await exportDocumentInputs(cardIds: cardIds);
+    return List.unmodifiable(inputs.map((input) => input.decode()));
   }
 
   Future<ArchiveImportResult> previewImportDocuments(

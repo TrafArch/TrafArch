@@ -290,6 +290,47 @@ void main() {
     }
   });
 
+  test('卡包预览只取八达通金额核验字段，不携带整组系统响应', () async {
+    const id = 'octopus-wallet';
+    const purse = {
+      'version': 2,
+      'idm': '0101010203040506',
+      'issueType': 'sold',
+      'raw': 850,
+      'reserveMinor': 3500,
+      'amountMinor': 5000,
+    };
+    final payload = CardSessionSnapshot(
+      extensions: const {
+        'octopusPurse': {...purse, 'extra': 'unneeded-purse-data'},
+        'felicaSystems': {
+          '8008': {'frames': ['unneeded-frame-data']},
+        },
+      },
+    ).encode();
+    final doc = _document(id);
+    await repository.importDocuments([
+      doc.copyWith(
+        card: doc.card.copyWith(
+          cardType: CardTypes.octopus,
+          cardFingerprint: 'felica:octopus:idm:0101010203040506',
+          sessionDataJson: Value(payload),
+        ),
+      ),
+    ]);
+    read.values.clear();
+    read.selects = 0;
+    final preview = await repository.walletPreview(id);
+    expect(read.selects, 1);
+    final summary = CardSessionSnapshot.decode(preview!.card.sessionDataJson!)!;
+    expect(summary.extensions['octopusPurse'], purse);
+    expect(
+      read.values.whereType<String>().where((v) => v.contains('unneeded-')),
+      isEmpty,
+    );
+    expect((await repository.getArchiveRows(id)).card!.sessionDataJson, payload);
+  });
+
   // These fixtures deliberately give several cards the same source ID.
   Future<void> importSeparateOwners(List<CardArchiveDocument> cards) async {
     final preview = await repository.previewImportDocuments(cards);
@@ -554,6 +595,26 @@ void main() {
     final rows = await first.timeout(const Duration(seconds: 5));
     expect(rows.single.card?.customName, '更新后的卡名');
     expect(rows.single.importedRecords, document.importedRecords);
+  });
+
+  test('整包解码时数据库只取一次每张卡的完整原文，仍核对索引身份', () async {
+    final cards = [
+      for (var i = 0; i < 4; i++)
+        _document('archive-$i', fingerprint: 'test:$i'),
+    ];
+    await repository.importDocuments(cards);
+    await db.customStatement('''
+      CREATE TEMP VIEW archive_documents AS
+      SELECT card_id, observe_archive_payload(payload_json) AS payload_json, dirty
+      FROM main.archive_documents
+    ''');
+    expect(await repository.exportDocuments(), hasLength(4));
+    expect(documentReads, cards.length);
+    await db.customStatement(
+      'UPDATE main.archive_documents SET payload_json=? WHERE card_id=?',
+      [cards.last.encode(), cards.first.card.id],
+    );
+    await expectLater(repository.exportDocuments(), throwsFormatException);
   });
 
   for (final size in [301, 1000]) {

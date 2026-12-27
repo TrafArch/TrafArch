@@ -61,6 +61,8 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   final _spending = GalleryArchiveSpendingCache();
   (GalleryCurrency?, List<GalleryRecord>)? _directSpendingInput;
   GallerySpendingSummary? _directSpending;
+  (GallerySpendingSummary, DateTime)? _rangeInput;
+  final _rangeTotals = <GalleryGlanceType, _GlanceValue>{};
   List<GalleryRecord>? _countedTrips;
   DateTime? _countedDay;
   int _todayTrips = 0;
@@ -228,10 +230,34 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
             trips,
             const GallerySpendingSelection.all(),
           );
+    final today = _today;
+    final rangeInput = history != null && summary.currency == null
+        ? (summary, today)
+        : null;
+    if (_rangeInput != rangeInput) {
+      _rangeInput = rangeInput;
+      _rangeTotals.clear();
+    }
+    if (rangeInput != null) {
+      // An archive without a single supported currency may have only
+      // recharges, or its unsupported debits may fall outside this period.
+      // Filter once per period, including during the rail expansion animation.
+      return _rangeTotals.putIfAbsent(type, () {
+        final start = type == GalleryGlanceType.todaySpending
+            ? today
+            : DateTime.utc(today.year, today.month);
+        final range = summary.inRange(
+          GallerySpendingSelection.between(start, today),
+        );
+        if (!range.hasDebits) return _GlanceValue.empty;
+        return range.currency == null
+            ? _GlanceValue.unknown
+            : _GlanceValue(range.format(range.total));
+      });
+    }
     if (summary.currency == null) {
       return trips.isEmpty ? _GlanceValue.empty : _GlanceValue.unknown;
     }
-    final today = _today;
     final total = type == GalleryGlanceType.todaySpending
         ? summary.daily[today]
         : summary.daily.entries

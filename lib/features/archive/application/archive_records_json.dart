@@ -157,11 +157,23 @@ String encodeArchiveRecords(
 }) {
   if (fields.isEmpty) throw ArgumentError('请至少选择一个导出字段');
   final ordered = ArchiveExportField.values.where(fields.contains).toList();
+  // Without its basis, a legacy timestamp rendered as UTC is indistinguishable
+  // from a confirmed card clock. Treat it as an omitted column, not a missing
+  // exit in an otherwise verified fare.
+  final omitBasis = !fields.contains(ArchiveExportField.timeBasis);
+  const clocks = {
+    ArchiveExportField.time,
+    ArchiveExportField.entryTime,
+    ArchiveExportField.exitTime,
+  };
   final selected = [
     for (final record in records)
       {
         for (final field in ordered)
-          if (record.containsKey(field.key))
+          if (record.containsKey(field.key) &&
+              !(omitBasis &&
+                  record['time_basis'] == 'stored_epoch_unverified' &&
+                  clocks.contains(field)))
             field.key: field == ArchiveExportField.amount
                 ? _selectedAmount(record, fields)
                 : record[field.key],
@@ -177,6 +189,7 @@ String encodeArchiveRecords(
         ArchiveExportField.recordType,
         ArchiveExportField.entryTime,
         ArchiveExportField.exitTime,
+        ArchiveExportField.timeBasis,
         ArchiveExportField.amountUnit,
       })) {
     for (final (i, row) in selected.indexed) {
@@ -223,10 +236,8 @@ ArchiveRecordsDocument archiveRecordsFromJson(Object? decoded) {
   if (decoded.keys.any((key) => !keys.contains(key))) {
     throw const FormatException('记录 JSON 含有未声明的顶层字段');
   }
-  final exportedAt = decoded['exportedAt'];
-  final time = exportedAt is String ? DateTime.tryParse(exportedAt) : null;
-  if (time == null ||
-      !RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(exportedAt as String)) {
+  final time = tryParseArchiveExportTime(decoded['exportedAt']);
+  if (time == null) {
     throw const FormatException('导出时间应为带时区的 ISO 8601 时间');
   }
   final fields = decoded['fields'];
@@ -966,11 +977,11 @@ bool archiveExitSupportsFare(Object? entryText, Object? exitText) {
 // DateTime.tryParse accepts overflow in every component, including offsets.
 final _fieldIso = RegExp(
   r'^(\d{4})-?(\d\d)-?(\d\d)'
-  r'(?:[ T]([01]\d|2[0-3])(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
-  r'(?: ?([zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
+  r'(?:[ T]([01]\d|2[0-3])(?::?([0-5]\d)(?::?([0-5]\d(?:[.,]\d+)?))?)?'
+  r'(?: ?(?<zone>[zZ]|[+-](?:(?:0\d|1[0-3])(?::?[0-5]\d)?|14(?::?00)?)))?)?$',
 );
 
-final _fieldDayPrefix = RegExp(r'^(\d{4}-\d\d-\d\d)(?:[ T]|$)');
+final _fieldDayPrefix = RegExp(r'^(\d{4})(-?)(\d\d)\2(\d\d)(?:[ T]|$)');
 final _clockWithoutDay = RegExp(
   r'^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?$',
 );
@@ -978,9 +989,16 @@ final _clockWithoutDay = RegExp(
 /// Keep the printed civil day when only the clock or offset is malformed.
 /// The ledger and spending projection validate the day before using it.
 String? archiveFieldDisplayTime(String text) {
-  final day = _fieldDayPrefix.firstMatch(text)?[1];
-  if (day == null) return _clockWithoutDay.hasMatch(text) ? text : null;
-  return _fieldIso.hasMatch(text) ? text : day;
+  final date = _fieldDayPrefix.firstMatch(text);
+  if (date == null) return _clockWithoutDay.hasMatch(text) ? text : null;
+  final day = '${date[1]}-${date[3]}-${date[4]}';
+  final clock = _fieldIso.firstMatch(text);
+  // Normalize only the presentation. An hour without minutes (e.g. 09+08:00)
+  // cannot supply an HH:mm clock from its zone suffix.
+  if (clock == null || clock[5] == null) return day;
+  final seconds = clock[6] == null ? '' : ':${clock[6]}';
+  final zone = clock.namedGroup('zone') ?? '';
+  return '${day}T${clock[4]}:${clock[5]}$seconds$zone';
 }
 
 ({DateTime time, bool zoned})? _fareClock(Object? text) {
@@ -994,7 +1012,7 @@ String? archiveFieldDisplayTime(String text) {
   if (match[4] == null) return (time: date, zoned: false);
   // Compare wall clocks on a neutral timeline, even in the import device's
   // daylight-saving gap. Never compare one to an absolute instant.
-  final zoned = match[5] != null;
+  final zoned = match.namedGroup('zone') != null;
   final time = DateTime.tryParse(zoned ? text : '${text}Z');
   return time == null ? null : (time: time, zoned: zoned);
 }

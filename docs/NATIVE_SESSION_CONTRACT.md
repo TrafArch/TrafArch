@@ -97,22 +97,78 @@ Keep a successful release acknowledgement for each outstanding scan until
 its final callback returns, even if a later scan has also closed. A failed
 close remains eligible for retry.
 
-Reader reactivation can immediately rediscover a card still in range.
-`NfcTapGuard` remembers the most recent capture's radio IDs in memory and
-filters matching callbacks in the first 550 ms of passive reactivation.
-Android `NfcAdapter.ignore` requests 350 ms of removal before redispatch.
-A directed companion probe always has access to the held tag. Removal uses
-the captured callback identity so a late callback cannot clear a newer tap.
+For a manual home read, Dart can retry discovery once if ISO-DEP or NFC-F
+could not connect, or if the link was lost before any response arrived.
+The retry requires a successful physical close and uses the existing
+`waitForTag` method with a fresh session ID. The rediscovery window lasts
+at most two seconds. A received response or failed close prevents this
+automatic retry. A retry does not replay exchanges on the old connection.
+
+Only the bounded rediscovery after an actual tag was lost uses the optional
+`silentRetry: true` argument of `nfc_foreground.waitForTag`. Android applies
+`FLAG_READER_NO_PLATFORM_SOUNDS` throughout that wait, including if the user
+needs more time to move the card. A new manual request sends only `sessionId`
+and has normal feedback immediately. No wall-clock guess, retained UID or
+`NfcAdapter.ignore` is involved. Each wait claims a single discovery. The
+main NFC channel, bytes, ownership and close acknowledgements are unchanged.
 
 ### Application probe discovery
 
-The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. Active discovery allows Android's normal tag feedback. The first connected interface determines where the application probes start. An ISO-DEP card is read on its live connection before the optional NFC-F probe. When NFC-F is available first, the Octopus application can read its purse before the transit applications.
+The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. The first connected interface determines where the application probes start. ISO-DEP runs its full application pass on the live connection. Dart requests a separate NFC-F session only when the completed ISO-DEP result is eligible for cross-radio association. When NFC-F is available first, the Octopus application can read its purse before the transit applications.
+
+Dart checks eligibility for cross-radio association before leaving either
+starting interface. A system code in discovery metadata or an ordinary
+Octopus purse alone cannot trigger a directed ISO-DEP probe. A terminal
+failure during initial NFC-F Polling preserves the failed frame and original
+error. A later purse failure can still leave sufficient product evidence to
+associate the other interface. A single discovery with both interfaces
+connected still runs both application passes directly.
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
 
-If the adapter rejects a directed probe before registering its physical ID,
+Dart skips both directed discoveries if the starting UID is missing, is not
+a complete hex byte string, consists only of 00 or FF bytes, or is an NFC-F
+identifier of a length other than eight bytes. The starting interface still
+runs its application probes. A single discovery providing both connections
+requires no UID recheck.
+
+Android permits normal platform feedback on the initial discovery. Both
+directions of a companion probe and the starting-radio UID recheck set
+`FLAG_READER_NO_PLATFORM_SOUNDS` before discovery. Radio selection, callback
+filtering and the NFC-F presence-check delay are independent of this flag.
+The standalone NFC-F reader keeps its normal initial feedback.
+
+On each exchange the worker checks the captured connection once. A disconnected
+NFC-F handle returns `FELICA_NOT_CONNECTED`. If the link drops during the
+exchange, the bridge propagates the transport's original exception, including
+`TagLostException`, without a second presence check.
+
+After claiming a tag, the controller first queues connection work on the NFC
+worker. A slow reader-mode update cannot hold up submission of that work.
+In the same main-loop callback an audible reader then updates only
+`FLAG_READER_NO_PLATFORM_SOUNDS` so another discovery during connect or
+exchange can stay quiet. The update uses the same callback, technology mask
+and presence-check options. It never disables reader mode or replaces the
+session. A rejected update leaves the first tag eligible for reading. Silent
+retries and directed probes require no additional registration. A new manual
+read starts with its own normal feedback flags.
+
+If Android rejects a directed probe before registering its physical ID,
 the previous radio has already closed. That rejection leaves no live handle.
 A registered probe still requires its own close acknowledgement.
+
+If the close before an optional switch or UID recheck fails or times out,
+skip that switch. The final close retries the same physical ID. Only the
+starting radio's observations are eligible for saving, and only after a
+successful release. A failed retry keeps the release error visible.
+
+While the UID recheck is pending, the live card trace and memory checkpoint
+contain only the starting radio's frames. A successful match appends the
+companion frames in exchange order. Opt-in diagnostics still record every
+attempted exchange even if a cancellation prevents the recheck.
+An unbound NFC-F probe may report an IDm mismatch in its error text. Only
+its probe status and a generic association note enter the starting card's
+application evidence. The original reply remains in opt-in diagnostics.
 
 ### Legacy dedicated NFC-F entry point
 
@@ -141,8 +197,11 @@ ISO-DEP-specific probe likewise requires `android.nfc.tech.IsoDep`.
 
 The dedicated session has a **55-second native discovery deadline**, starting
 when the session is registered. Its callback acts only on that same active,
-unstopped session in `WAITING` or `DISCOVERING`; success, stop, replacement or
-disposal makes the callback inert. Expiry returns `NFC_DISCOVERY_TIMEOUT` with
+unstopped session in `WAITING` or `DISCOVERING`. Both this deadline and the
+900 ms directed probe deadline leave the main queue on discovery success or
+retirement, including replacement, power loss and engine disposal. They do
+not cancel the separate physical close timeout. A dedicated NFC-F session
+that expires returns `NFC_DISCOVERY_TIMEOUT` with
 `sessionId` and the fixed `details.discoveryPhase` value, then retires the session:
 
 | `discoveryPhase` | Native state | Meaning |
@@ -219,11 +278,18 @@ snapshot on subscription and tracks Android adapter-state broadcasts. Its string
 values are `enabled`, `disabled` (including transitions), and `unavailable`
 (no adapter). Resume reconciles the current state after background changes.
 Only a fully enabled adapter can start a read.
+If foreground discovery reports a power error after waiting for its close
+reply, it cannot replace a newer adapter state received during that wait.
 
 If `scanOnce` or `waitForTag` rejects an attempt before registration with
 `NFC_DISABLED` or `NFC_UNAVAILABLE` and no details, there is no session to
 close. A concurrent stop of that same ID can receive `STALE_SESSION` first.
 Once rejection is known, the unregistered ID no longer blocks a fresh attempt.
+The session-aware discovery calls also recognize the native ID history's
+specific registration rejection (`NFC_SCAN_FAILED`, message
+`无法登记 NFC 会话，请重试`, no details). An ordinary discovery failure,
+even one with no details or an empty foreground reply, still requires an
+acknowledged close. The same rules apply to directed probes and UID rechecks.
 If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
@@ -233,8 +299,10 @@ pending close even after the listening flag clears. Manual reads and QR acquisit
 wait for that reply. A failed release blocks both until a successful retry.
 
 Native states are `WAITING`, `DISCOVERING`, `CONNECTED`, `METADATA_ONLY`, `CLOSED`.
-Reader callbacks capture the registering session. The main looper claims only the
-first discovery for that same active waiting session. The worker registers every
+Reader callbacks capture both the session and its reader registration. A resumed
+wait retains its session ID, but callbacks queued before the pause cannot claim
+the new registration. The main looper claims only the first eligible discovery
+for that same active waiting session. The worker registers every
 technology handle before connecting, including the existing optional MIFARE probe.
 Connection/metadata publication checks identity again on the main looper.
 
@@ -250,8 +318,11 @@ main looper, completes its pending scan/commands with `NFC_STOPPED`, and removes
 its queued work. A separate background close worker can interrupt the exact old
 technology while its I/O is blocked; no monitor is held across that I/O. A FIFO
 retirement barrier waits off-main for abort and the old worker, then sweeps remaining
-handles. This second sweep is intentional: cancellation may have closed a handle
-just before an already-entered `connect()` completed. **A successor cannot connect
+handles. Once discovery has finished, an acknowledged close removes its handle
+from the sweep so a later rediscovery cannot turn that success into a failure.
+During discovery the sweep still covers an interrupted handle because an
+already-entered `connect()` can complete after abort. Failed closes remain
+eligible for the sweep and retry. **A successor cannot connect
 until this sweep finishes**, and background cleanup never disables successor reader
 mode or reads successor handles. No tag `connect`, `transceive`, `readBlock` or
 `close` runs on the main looper.
@@ -313,6 +384,14 @@ is **not** the full ATS. Existing uppercase spaced-hex encoding and card descrip
 are retained. Full reader mode prefers ISO-DEP and falls back to NFC-F. NFC-F-only discovery explicitly selects NFC-F. Timeouts remain ISO-DEP 5000 ms and NFC-F 3000 ms. The existing best-effort
 MIFARE block-0 read is preserved; no authentication or new card capability is added.
 
+If neither interface connected and Android reported an `ISO-DEP` or
+`NFC-F connect` issue, the application probes report a connection failure
+and retain the discovered tag for diagnostics. When `connect()` returns but
+`isConnected` is already false, the attempted interface reports the same
+stage with an `IOException` and releases its handle. A connected fallback
+interface remains usable. Missing technologies and optional metadata errors
+alone do not turn an unsupported card into a failed read.
+
 ISO-DEP historical bytes and the higher-layer response are captured from Android's
 discovery metadata before `connect()`. A later connection or APDU failure therefore
 does not erase the activation evidence already supplied with the successful scan.
@@ -333,7 +412,7 @@ transport does not consult the bundled provider registry or add a new MethodChan
 | `NFC_STOPPED` | `扫描已停止` | Cancelled/replaced/disposed scan or accepted outstanding command |
 | `STALE_SESSION` | `NFC 会话已失效`; `sessionId`, optional `activeSessionId` | Added: stale/unknown ID or reused scan ID; no current-session mutation |
 | `NFC_BUSY` | `NFC 指令队列已满`; `sessionId` | Added: bounded command queue full; command was not sent |
-| `NFC_SCAN_FAILED` | Exception message, fallback `无法启动 NFC 扫描`; session/exception details | Added: reader-mode setup or fatal discovery error |
+| `NFC_SCAN_FAILED` | `无法登记 NFC 会话，请重试` without details, or exception message with session/exception details | Rejected session registration, reader-mode setup or fatal discovery error |
 | `NFC_DISCOVERY_TIMEOUT` | `八达通 NFC-F 发现超时，请重新贴卡。`; `sessionId`, fixed `discoveryPhase` | Dedicated NFC-F discovery/connection deadline; retires the session, not a close-success acknowledgement |
 | `NFC_CLOSE_FAILED` | `NFC 连接关闭失败`; `sessionId`, `closing`, plus `errors` or timeout `reason` | Added: truthful incomplete/failed close acknowledgement |
 
@@ -341,6 +420,11 @@ Unknown methods remain `notImplemented`. Platform errors remain errors, never em
 successful frames. Native keeps exception class/message rather than guessing a
 protocol diagnosis. Full typed failure translation and partial archive retention
 belong to the parent Dart integration.
+
+Android NFC warnings in system logs use fixed operation names and optionally
+the exception class. The framework may include a tag identifier in an exception
+message. Original metadata issues and close errors remain in the private channel
+replies. This does not change the separate debug-only ISO-DEP trace.
 
 ## QR and file channels
 

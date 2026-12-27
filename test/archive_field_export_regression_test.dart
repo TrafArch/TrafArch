@@ -742,6 +742,45 @@ void main() {
     expect(summary.total, 300);
     expect(summary.undatedCount, 1);
     expect(summary.daily, {DateTime.utc(2026, 11, 30): 200});
+
+    final withoutBasis = ArchiveExportOptions.defaultFields.difference({
+      ArchiveExportField.timeBasis,
+    });
+    final selected = await reimportArchiveFields(
+      jsonEncode(data),
+      fields: withoutBasis,
+    );
+    final filtered = projectGalleryArchiveSpending(selected);
+    expect(filtered.daily, {DateTime.utc(2026, 11, 30): 200});
+    expect(filtered.total, 300);
+    expect(filtered.undatedCount, 1);
+    expect(
+      selected.importedRecords.any((row) => row.containsKey('time_basis')),
+      isFalse,
+    );
+  });
+
+  test('二次导出未选时间依据时，旧进出站时间戳不变成卡内日期，仍保留票价', () {
+    final encoded = encodeArchiveRecords(
+      [
+        for (final exit in ['2026-11-30T16:30:00Z', null])
+          {
+            'source': 'TU 0x1A',
+            'record_type': '轨道进出站',
+            'time_basis': 'stored_epoch_unverified',
+            'entry_time': '2026-11-30T16:10:00Z',
+            'exit_time': exit,
+            'amount': '-2.50',
+            'currency': 'CNY',
+          },
+      ],
+      fields: ArchiveExportOptions.defaultFields.difference({
+        ArchiveExportField.timeBasis,
+      }),
+    );
+    final rows = decodeArchiveRecords(encoded).records;
+    expect(rows.map(galleryFieldRecordTime), [null, null]);
+    expect(rows.map((row) => archiveFieldDebit(row)?.amount), [250, null]);
   });
 
   test('仅进站的轨道和公交应用记录不导出扣款，保留已完成票价', () async {

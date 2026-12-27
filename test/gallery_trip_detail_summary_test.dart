@@ -74,6 +74,44 @@ void main() {
     );
   });
 
+  for (final source in ['0x1E 过程记录', '0x1A 轨道记录']) {
+    testWidgets('只有 $source 时不把省略的终端显示成未记录', (tester) async {
+      await openTrip(tester, {
+        ...controller.trips.first,
+        'source': source,
+        'sources': [source],
+        if (source == '0x1E 过程记录')
+          'processEvidence':
+              const <(String, String?, String, String?, String?)>[
+                ('0x1E 过程记录', '进站', 'EP进站', '0008', '0036'),
+              ]
+        else
+          'applicationEvidence': const <(String, String)>[('入站线路号', '0008')],
+      });
+      expect(find.text('0008'), findsOneWidget);
+      expect(find.text('终端编号'), findsNothing);
+    });
+  }
+
+  testWidgets('钱包缺失终端时保留未记录提示，不显示同趟过程终端', (tester) async {
+    await openTrip(tester, {
+      ...controller.trips.first,
+      'sources': const ['0x18 交易明细', '0x1E 过程记录'],
+      'terminalNumbers': const <(String, String?, String)>[
+        ('0x1E 过程记录', '进站', '1E-ENTRY'),
+      ],
+    });
+    expect(find.text('1E-ENTRY'), findsNothing);
+    expect(find.text('终端编号'), findsOneWidget);
+    final row = find
+        .ancestor(of: find.text('终端编号'), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: row, matching: find.text('未记录')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('详情隐藏 0x1E 过程记录终端并保留其他来源终端', (tester) async {
     final trip = <String, dynamic>{
       ...controller.trips.first,

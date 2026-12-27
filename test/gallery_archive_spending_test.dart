@@ -18,6 +18,43 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'support/archive_field_round_trip.dart';
 
 void main() {
+  test('字段文件的紧凑日期和时钟按卡内日统计，不把时区当作交易时刻', () {
+    final history = _fieldHistory([
+      for (final time in [
+        '20261201T000102+0800',
+        '2026-12-01 235959Z',
+        '20261202T0815',
+        '2026-12-03T09+08:00',
+        '20261204',
+        '20260230T0859',
+      ])
+        {
+          'source': 'TU 0x18',
+          'amount': '-1.25',
+          'currency': 'CNY',
+          'time': time,
+        },
+    ]);
+    final summary = projectGalleryArchiveSpending(history);
+    expect(summary.total, 750);
+    expect(summary.undatedCount, 1);
+    expect(summary.daily, {
+      DateTime.utc(2026, 12, 1): 250,
+      DateTime.utc(2026, 12, 2): 125,
+      DateTime.utc(2026, 12, 3): 125,
+      DateTime.utc(2026, 12, 4): 125,
+    });
+    expect(summary.entries.map((e) => e.record['time']), [
+      null,
+      null,
+      '08:15',
+      '23:59',
+      '00:01',
+      null,
+    ]);
+    expect(history.importedRecords.first['time'], '20261201T000102+0800');
+  });
+
   test('字段中的越界钟点和时区不进入消费明细，独立有效的日期仍可统计', () {
     final summary = projectGalleryArchiveSpending(
       _fieldHistory([
@@ -1067,6 +1104,46 @@ void main() {
     }
   });
 
+  test('多笔消费合计溢出时不显示负数，选择其他月份仍可统计', () {
+    final history = _fieldHistory([
+      for (final time in ['2026-11-01', '2026-11-02', '2026-12-01'])
+        {
+          'time': time,
+          'record_type': '公交',
+          'amount': time == '2026-12-01' ? '-1.25' : '-50000000000000000.00',
+          'currency': 'CNY',
+        },
+    ]);
+    final all = projectGalleryArchiveSpending(history);
+    final november = GallerySpendingSelection.forPeriod(
+      GallerySpendingPeriod.month,
+      DateTime(2026, 11),
+    );
+    for (final summary in [
+      all,
+      all.inRange(november),
+      projectGalleryArchiveSpending(history, selection: november),
+    ]) {
+      expect(summary.total, greaterThanOrEqualTo(0));
+      expect(summary.amountOutOfRange, isTrue);
+      expect(summary.currency, isNull);
+      expect(summary.hasMixedCurrencies, isFalse);
+      expect(summary.hasDebits, isTrue);
+      expect(summary.daily, isEmpty);
+      expect(summary.categories, isEmpty);
+    }
+    final december = all.inRange(november.shift(1));
+    expect(december.amountOutOfRange, isFalse);
+    expect(december.total, 125);
+    expect(december.rideCount, 1);
+    expect(december.currency, GalleryCurrency.cny);
+    expect(december.buckets.first.amount, 125);
+    final firstDay = all.inRange(
+      GallerySpendingSelection.between(DateTime(2026, 11), DateTime(2026, 11)),
+    );
+    expect(firstDay.total, 5000000000000000000);
+  });
+
   test('混币档案切换到只有一种币种的月份时，直接统计和缓存均恢复该月消费', () {
     final history = _fieldHistory([
       {
@@ -1088,6 +1165,16 @@ void main() {
     final all = projectGalleryArchiveSpending(history);
     expect(all.currency, isNull);
     expect(all.entries, isEmpty);
+    for (final month in [1, 2]) {
+      final range = all.inRange(
+        GallerySpendingSelection.forPeriod(
+          GallerySpendingPeriod.month,
+          DateTime(2027, month),
+        ),
+      );
+      expect(range.currency, isNull);
+      expect(range.hasDebits, month == 1, reason: '一月有不支持的币种，二月没有扣款');
+    }
     const ledger = <GalleryRecord>[];
     for (final (month, currency, total) in [
       (11, GalleryCurrency.cny, 125),
@@ -1141,6 +1228,25 @@ void main() {
     expect(mixed.currency, isNull);
     expect(mixed.entries, isEmpty);
     expect(mixed.format(mixed.total), '暂不可用');
+  });
+
+  test('单独保留未支持的币种时也能区分有消费的月份和空月份', () {
+    final all = projectGalleryArchiveSpending(
+      _fieldHistory([
+        {'time': '2027-01-04', 'currency': 'USD', 'amount': '-1.05'},
+      ]),
+    );
+    for (final month in [1, 2]) {
+      final selected = all.inRange(
+        GallerySpendingSelection.forPeriod(
+          GallerySpendingPeriod.month,
+          DateTime(2027, month),
+        ),
+      );
+      expect(selected.hasDebits, month == 1);
+      expect(selected.hasMixedCurrencies, isFalse);
+      expect(selected.currency, isNull);
+    }
   });
 
   test('天府通原生导出的人民币扣款可裁剪来源与类型，扣次仍不产生金额', () {

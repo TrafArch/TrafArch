@@ -222,6 +222,7 @@ class AppDependencies extends OwnedNotifier {
   Future<void>? _ordinaryStop;
   late final StreamSubscription<NfcAdapterState> _nfcAdapterSubscription;
   NfcAdapterState? _nfcAdapterState;
+  int _nfcAdapterRevision = 0;
   late final MemoryPlatform _memory;
   PendingCardSave? _completedCapture;
   RecoveryCapture? recoveredCapture;
@@ -408,7 +409,9 @@ class AppDependencies extends OwnedNotifier {
       }
       scan.autoScanConsumed = true;
       final capture = state.capture;
-      recoveryNotice = capture != null && capture.interrupted
+      recoveryNotice = state.captureRejected
+          ? '上次读卡结果无法恢复，请重新贴卡读取。'
+          : capture != null && capture.interrupted
           ? capture.frames.isEmpty
                 ? '上次读取已中断，请重新贴卡读取。'
                 : '上次读取已中断，请重新贴卡读取。已获取的原始证据已保留。'
@@ -711,6 +714,7 @@ class AppDependencies extends OwnedNotifier {
 
   void _onNfcAdapterState(NfcAdapterState state) {
     if (disposed || _nfcAdapterState == state) return;
+    _nfcAdapterRevision++;
     _nfcAdapterState = state;
     if (state == NfcAdapterState.enabled) {
       scan.adapterEnabled();
@@ -817,12 +821,16 @@ class AppDependencies extends OwnedNotifier {
       _ordinaryStop == null &&
       !nfcReleaseFailed;
 
-  Future<NfcScanResult?> waitForTag() async {
+  Future<NfcScanResult?> waitForTag({bool silentRetry = false}) async {
     if (!canListen) return null;
+    final adapterRevision = _nfcAdapterRevision;
     try {
-      return await scan.waitForTag();
+      return await scan.waitForTag(silentRetry: silentRetry);
     } on PlatformException catch (failure) {
       if (failure.code == 'NFC_DISABLED' || failure.code == 'NFC_UNAVAILABLE') {
+        // Discovery errors may wait for a physical close. A newer power
+        // event can already have brought the reader back online.
+        if (adapterRevision != _nfcAdapterRevision) return null;
         _onNfcAdapterState(
           failure.code == 'NFC_DISABLED'
               ? NfcAdapterState.disabled
@@ -963,9 +971,15 @@ class AppDependencies extends OwnedNotifier {
   }
 
   Future<bool> clearQr({void Function()? onFailure}) async {
+    _qrAcquisitionRevision++;
+    // A second tap can arrive before the clear button disappears. Only the
+    // original operation owns the bytes needed to roll back a failed write.
+    final clearing = _pendingQrClear;
+    if (clearing != null && qr.qrRaw == null && qr.qrError == null) {
+      return clearing;
+    }
     final previous = qr.qrRaw;
     final capturedAt = qr.capturedAt;
-    _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
     final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
     _pendingQrClear = write;

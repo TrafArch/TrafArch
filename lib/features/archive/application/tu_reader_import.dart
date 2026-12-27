@@ -172,6 +172,7 @@ class TuReaderImport {
       final rows = document.importedRecords.toList();
       final incoming = <Object, List<TuReaderFields>>{};
       final existing = <Object, List<int>>{};
+      final mixedDates = <(Object, Object, int)>[];
       final bySource = <Object, Map<String?, int?>>{};
       final knownNumbers = <int, String>{};
       final sourceId = card.sourceId;
@@ -187,9 +188,24 @@ class TuReaderImport {
         if (numbers.length > 1) continue;
         if (numbers.isNotEmpty) knownNumbers[index] = numbers.single;
         final key = _recordKey(originals.first, number: knownNumbers[index]);
-        (existing[key] ??= []).add(index);
+        final day = originals.first['data']['resolved_date'];
+        final byRow =
+            originals.length > 1 &&
+                originals.any((s) => s['data']['resolved_date'] != day)
+            ? <Object, Object>{}
+            : null;
+        Object? alternate;
         for (final source in originals) {
           if (_sourceRowKey(source) case final sourceKey?) {
+            // The same verified row may have been seen with and without its
+            // archive date. A renumbered payment can use either actual form.
+            if (byRow != null && source['cardId'] == sourceId) {
+              final form = _recordKey(source, number: knownNumbers[index]);
+              final prior = byRow.putIfAbsent(sourceKey, () => form);
+              if (prior != form && (prior == key || form == key)) {
+                alternate = prior == key ? form : prior;
+              }
+            }
             final observed = bySource[sourceKey] ??= {};
             observed.update(
               tuReaderText(source['applicationNumber']),
@@ -198,6 +214,17 @@ class TuReaderImport {
             );
           }
         }
+        if (alternate == null) {
+          (existing[key] ??= []).add(index);
+        } else {
+          mixedDates.add((key, alternate, index));
+        }
+      }
+      // Match single-form occurrences first so a dated row does not consume
+      // the only occurrence that can also account for an undated row.
+      for (final (key, alternate, index) in mixedDates) {
+        (existing[key] ??= []).add(index);
+        (existing[alternate] ??= []).add(index);
       }
       // Reserve exact row identities first. A card number may be absent in
       // one export, but a different known number must never reuse that row.
@@ -233,6 +260,10 @@ class TuReaderImport {
         for (final row in group.value) {
           final previousIndex =
               exact[row] ?? (available.moveNext() ? available.current : null);
+          // An occurrence indexed by both date forms is still only one payment.
+          if (mixedDates.isNotEmpty && previousIndex != null) {
+            reserved.add(previousIndex);
+          }
           final old = previousIndex == null ? null : rows[previousIndex];
           final originals = {
             for (final source in [
@@ -249,7 +280,9 @@ class TuReaderImport {
               matched['tu_reader_status'] == 'unavailable' && old != null
               ? {...old, 'tu_reader_originals': matched['tu_reader_originals']}
               : matched;
-          final status = next['tu_reader_status'] as String;
+          // With no reference pack, the original row may carry a legacy
+          // non-text status. Count it as pending without rewriting that row.
+          final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
           locations.update(status, (count) => count + 1, ifAbsent: () => 1);
           if (previousIndex == null) {
             rows.add(next);
@@ -304,10 +337,18 @@ Object? _sourceRowKey(TuReaderFields source) {
   final app = data['app_id'];
   final row = data['row_id'];
   if (app is! int || row is! int) return null;
-  return (source['cardId'], row, _recordKey(source, number: null));
+  return (
+    source['cardId'],
+    row,
+    _recordKey(source, number: null, sameSourceRow: true),
+  );
 }
 
-Object _recordKey(TuReaderFields source, {required String? number}) {
+Object _recordKey(
+  TuReaderFields source, {
+  required String? number,
+  bool sameSourceRow = false,
+}) {
   final data = source['data'] as Map;
   final aid = tuReaderHex(source['selectedAid']);
   final hex = tuReaderHex(source['hex']);
@@ -319,7 +360,7 @@ Object _recordKey(TuReaderFields source, {required String? number}) {
     number == null ? data['app_id'] : null,
     sfi,
     hex,
-    data['resolved_date'],
+    sameSourceRow ? tuReaderSourceDay(source) : data['resolved_date'],
   );
 }
 

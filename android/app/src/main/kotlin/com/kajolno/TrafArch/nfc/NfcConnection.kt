@@ -17,11 +17,38 @@ internal class IsoDepConnection(private val technology: IsoDep) : NfcConnection 
     override fun transceive(bytes: ByteArray): ByteArray = technology.transceive(bytes)
 }
 
-/** Used only on the serial NFC worker; own() registers a handle BEFORE connect(). */
-internal interface SessionTagAccess {
-    fun checkActive()
-    fun own(technology: TagTechnology)
-    fun release(technology: TagTechnology)
+/** Register before connect. Only ownership changes run under the lock, never NFC I/O. */
+internal class SessionTagAccess {
+    private val technologies = linkedSetOf<TagTechnology>()
+    @Volatile var stopped = false
+        private set
+
+    fun checkActive() { if (stopped) throw NfcSessionClosed() }
+
+    @Synchronized fun own(technology: TagTechnology) {
+        checkActive()
+        technologies.add(technology)
+    }
+
+    fun release(technology: TagTechnology) {
+        technology.close()
+        synchronized(this) { technologies.remove(technology) }
+    }
+
+    @Synchronized fun stop(connecting: Boolean): NfcCloseActions {
+        stopped = true
+        return NfcCloseActions(technologies.map { technology ->
+            // An in-flight connect can reopen a handle after the abort.
+            { if (connecting) technology.close() else release(technology) }
+        })
+    }
+
+    /** Called after the connection worker and the abort have both finished. */
+    @Synchronized fun sweep(): NfcCloseActions {
+        val remaining = NfcCloseActions(technologies.map { technology -> { technology.close() } })
+        technologies.clear()
+        return remaining
+    }
 }
 
 internal class NfcSessionClosed : IOException("扫描已停止")

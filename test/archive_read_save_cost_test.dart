@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -13,6 +14,7 @@ import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart
 class _SaveTrace extends QueryInterceptor {
   int documentWrites = 0;
   int transactions = 0;
+  int batchRows = 0;
   bool failNextDocumentWrite = false;
   final selects = <String>[];
 
@@ -21,9 +23,15 @@ class _SaveTrace extends QueryInterceptor {
     QueryExecutor executor,
     String statement,
     List<Object?> args,
-  ) {
+  ) async {
     selects.add(statement);
-    return super.runSelect(executor, statement, args);
+    final rows = await super.runSelect(executor, statement, args);
+    batchRows += rows
+        .where(
+          (row) => row.containsKey('read_at') && row.containsKey('payload_json'),
+        )
+        .length;
+    return rows;
   }
 
   @override
@@ -109,6 +117,61 @@ void main() {
       expect(document.batches, hasLength(2));
     },
   );
+
+  test('时间相同的等价读取复用原批次及摘要，之后保存不补造旧批次', () async {
+    final archive = controller();
+    Future<void> save(String attempt, int amount) async {
+      archive.pending = PendingCardSave(
+        pendingSaveId: attempt,
+        readAt: DateTime.fromMillisecondsSinceEpoch(100),
+        fingerprint: 'test:shared-clock',
+        identity: const CardArchiveIdentity(cardType: 'test'),
+        balanceFen: amount,
+        currencyCode: 'CNY',
+        sessionDataJson: CardSessionSnapshot(
+          extensions: {'captureAttemptId': attempt},
+        ).encode(),
+      );
+      expect(await archive.accept(attempt), isTrue);
+    }
+
+    await save('original', 300);
+    final original = (await repository.exportDocuments()).single;
+    final batch = original.batches.single;
+    await save('retry', 300);
+    final saved = (await repository.exportDocuments()).single;
+    expect(archive.committedBatchFor('retry'), batch.id);
+    expect(saved.batches, [batch]);
+    final history = await ArchiveHistory(repository).load(saved.card.id);
+    expect(history.batches.length, 1);
+    expect(saved.card.sessionDataJson, batch.payloadJson);
+    expect(history.balanceSource!.batchId, batch.id);
+    await save('different', 250);
+    final changed = (await repository.exportDocuments()).single;
+    expect(changed.batches, hasLength(2));
+    expect(changed.batches, contains(batch));
+    expect(changed.card.balanceFen, 250);
+    expect(changed.card.sessionDataJson, contains('different'));
+  });
+
+  test('旧卡完整重读复用已核验的流水，匹配前不重复搬运历史批次', () async {
+    final archive = controller();
+    for (final balance in [100, 200, 300]) {
+      archive.pending = _read('auto-$balance', balance);
+      await archive.autoSave();
+    }
+    final before = (await repository.exportDocuments()).single;
+    expect(before.batches, hasLength(3));
+    trace.batchRows = 0;
+    archive.pending = _read('repeat', 300);
+    expect(await archive.accept('repeat'), isTrue);
+    // One pass to verify ownership and find a replay, one after the write
+    // to materialize the final document. A third pass needlessly copies JSON.
+    expect(trace.batchRows, lessThanOrEqualTo(6));
+    final after = (await repository.exportDocuments()).single;
+    expect(after.batches, before.batches);
+    expect(archive.committedBatchFor('repeat'), before.batches.first.id);
+  });
 
   test('concurrent skip decisions insert only the winning capture', () async {
     final first = controller()..pending = _read('first', 100);

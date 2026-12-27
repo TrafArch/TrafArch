@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tft_terminal_analysis.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
@@ -20,6 +21,51 @@ import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  for (final raw in ['["类型","线路"]', '["类型","线路",null]', '{"x":']) {
+    test('只安装 TU 时畸形终端附加值不影响读卡，保留独立站名列和余额 $raw', () async {
+      final temp = Directory.systemTemp.createTempSync('trafarch-tft-');
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        temp.deleteSync(recursive: true);
+      });
+      final fixture = stationScenario((data) {
+        data.add(
+          '6510', '000100212401', 'M0.b.a', '原始线路', '原始站名',
+          kind: 'bus',
+          rawValueJson: raw,
+        );
+      });
+      final app = AppDependencies(
+        channel: _TftReader(),
+        bundle: StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
+        database: testDatabase(),
+        settingsStore: MemorySettingsStore(),
+      );
+      addTearDown(app.dispose);
+      await app.scan.scanOnce();
+      final knowledge = app.knowledgeBase!;
+      expect(knowledge.packageHashes, contains('TU'));
+      expect(knowledge.packageHashes, isNot(contains('CU')));
+      expect(app.error, isNull);
+      final capture = app.completedCardCapture!;
+      expect(capture.balanceFen, 1000);
+      final snapshot = CardSessionSnapshot.decode(capture.sessionDataJson!)!;
+      final trips = (snapshot.extensions['localCardTrips'] as Map)['records'] as List;
+      expect(trips, hasLength(3));
+      expect(trips.first['terminalStation'], '原始站名');
+      expect(trips.first['balanceDelta'], -336);
+      final match = knowledge.tuLookup!.resolveBasic(
+        city: '6510', terminal: '000100212401',
+      );
+      expect(match.lineName, '原始线路');
+      expect(match.entry!.rawValueJson, raw);
+    });
+  }
+
   test(
     'an unavailable BRT dictionary preserves unknown count-purse terminals',
     () async {

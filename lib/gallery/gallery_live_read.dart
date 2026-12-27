@@ -1,5 +1,14 @@
 part of 'gallery_app.dart';
 
+enum _ReadFailure {
+  adapterInterrupted('本次读取已中断，请重新读取。'),
+  incomplete('读取未完成，请重新贴卡。'),
+  noCard('未获取到卡片，请重新贴卡。');
+
+  const _ReadFailure(this.message);
+  final String message;
+}
+
 enum ExpertReadTab {
   information('信息获取', 'expert-info-get'),
   transit('交通数据解析', 'expert-parsed'),
@@ -53,6 +62,7 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   final _facePending = Map<GalleryCard, Timer>.identity();
+  final _deletingCards = <String>{};
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
   final _walletPreparation = _FacePreparation(wallet: true);
@@ -127,6 +137,9 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _waiting = false;
   bool _guiding = false;
   int _guideRevision = 0;
+  bool _guideRetried = false;
+  Object? _guideErrorToken;
+  Timer? _reconnectWindow;
   bool _away = false;
   bool _deciding = false;
   int _holds = 0;
@@ -140,7 +153,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _disposed = false;
   bool openingQr = false;
   bool _routesRestored = false;
-  String? _error;
+  _ReadFailure? _error;
 
   GalleryCard get currentCard => _current?.card ?? _placeholderCard;
   List<GalleryCard> get savedCards => [for (final item in _archive) item.card];
@@ -274,7 +287,7 @@ class _GalleryLiveRead extends ChangeNotifier
   List<String> get sources => [
     '全部来源',
     for (final value in {
-      for (final record in trips)
+      for (final record in navigation.tripPageRecords)
         ...((record['sources'] as List?) ?? [record['source']])
             .whereType<String>(),
     })
@@ -283,7 +296,7 @@ class _GalleryLiveRead extends ChangeNotifier
   List<String> get modes => [
     '全部方式',
     for (final value in {
-      for (final record in trips)
+      for (final record in navigation.tripPageRecords)
         if (record['mode'] case final String mode) mode,
     })
       value,
@@ -326,6 +339,14 @@ class _GalleryLiveRead extends ChangeNotifier
       _preparingLedger;
   bool get closing => _closing;
 
+  // Navigation and focus changes stop radio work. Once close succeeded, the
+  // local result can finish without the card or a visible Home route.
+  bool get _needsNfcSession =>
+      _attempt != null &&
+      !_deciding &&
+      !app.finishingReadLocally &&
+      !app.hasCompletedRead;
+
   _ReadPromptStage promptStage = _ReadPromptStage.waiting;
 
   /// Reader percentage (0–100) of the attempt in flight, or null while the tag
@@ -341,10 +362,6 @@ class _GalleryLiveRead extends ChangeNotifier
       app.lastResult != null &&
       (_attempt == null || _readStamp(app) != _attemptStartedWith);
 
-  // A failed repeat may show the last card only as a previous result.
-  String? get _adapterInterruption =>
-      _current == null ? null : '本次读取已中断，请重新读取。';
-
   void _refreshReadUi() {
     _syncController();
     notifyListeners();
@@ -355,7 +372,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // A failed close blocks discovery until the user retries. Do not leave
     // the waiting prompt covering the retry action after a lifecycle change.
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
-      _guiding = false;
+      _endGuide();
     }
     if (!_away &&
         !continuous &&
@@ -366,7 +383,7 @@ class _GalleryLiveRead extends ChangeNotifier
       // Manual reads share the same interruption state, whether the adapter
       // goes away during discovery or an exchange with a foreground tag.
       _attempt = null;
-      _error = _adapterInterruption;
+      _error = _ReadFailure.adapterInterrupted;
     }
     _restoreRoutes();
     _syncController();
@@ -946,6 +963,7 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.selectedCardId = currentCard.id;
       }
       navigation.trips = fresh ? live.records : const [];
+      navigation.liveTripPageRecords = fresh ? live.tripPageRecords : null;
       navigation.hasRead = live != null;
       navigation.liveLedgers = {
         for (final item in [..._archive, ..._detail.values])
@@ -1029,7 +1047,12 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!busy && app.recoveredCapture?.interrupted == true) {
       return app.recoveryNotice ?? '上次读取已中断，请重新贴卡读取。';
     }
-    return _error;
+    // A cold-start capture may arrive before or after the adapter rejects
+    // discovery. Only show a failed repeat when there is a result to keep.
+    if (_error == _ReadFailure.adapterInterrupted && _current == null) {
+      return null;
+    }
+    return _error?.message;
   }
 
   void _navigationChanged() {
@@ -1064,12 +1087,10 @@ class _GalleryLiveRead extends ChangeNotifier
       };
     }
     if (navigation.page != GalleryPage.home && _guiding) {
-      _guiding = false;
+      _endGuide();
       _syncController();
     }
-    if (_attempt != null &&
-        !_deciding &&
-        !app.hasCompletedRead &&
+    if (_needsNfcSession &&
         (_sensitive || navigation.page != GalleryPage.home && !continuous)) {
       unawaited(cancel());
     }
@@ -1105,7 +1126,9 @@ class _GalleryLiveRead extends ChangeNotifier
 
   _LiveReadCard? _buildCurrent() {
     final recovery = app.recoveredCapture;
-    if (recovery != null) {
+    // Promoting a tag notifies the UI before onTagDiscovered drops recovery.
+    // Keep the old summary without republishing its trips as the new read.
+    if (recovery != null && _attempt == null) {
       if (recovery.interrupted &&
           recovery.summary.isEmpty &&
           recovery.frames.isEmpty &&
@@ -1400,9 +1423,9 @@ class _GalleryLiveRead extends ChangeNotifier
         capturedCardExpiryDate(capturedHistory?.latestCapture?.snapshot);
     final countWallet = recoveredCountWallet;
     final capturedBalance = tuReaderText(summary['balanceText']);
-    final purse = capturedOctopusPurse(
-      capturedHistory?.latestCapture?.snapshot,
-    );
+    final snapshot = capturedHistory?.latestCapture?.snapshot;
+    final purse = capturedOctopusPurse(snapshot);
+    final blankPurse = purse == null && hasBlankOctopusPurse(snapshot);
     final hkdText =
         capturedBalance?.startsWith(r'HK$') == true ||
         capturedBalance?.startsWith('港币') == true;
@@ -1410,6 +1433,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // Keep the card face bound to the Octopus HKD amount or its read status.
     final octopusBalance =
         purse != null ||
+        blankPurse ||
         summary['octopusInclusiveBalanceMinor'] is int ||
         capture.pending?.identity.cardType == CardTypes.octopusTunion ||
         capture.pending?.identity.cardType == CardTypes.octopus ||
@@ -1431,13 +1455,22 @@ class _GalleryLiveRead extends ChangeNotifier
         ? switch (purse?.balanceMinor) {
             final minor? => GalleryCurrency.hkd.format(minor),
             null when purse != null => '港币净余额未知（卡类未确认）',
+            null when blankPurse => '港币余额未读取',
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
-    final balanceFen = switch (summary['balanceFen']) {
-      final int amount => amount,
-      _ => null,
-    };
+    final context = snapshot?.context;
+    final sourceId = snapshot?.extensions['captureAttemptId'];
+    final item = capture.pending;
+    // A missing summary can be rebuilt only from this same capture, never
+    // from a newer wallet entry returned by the archive subscription.
+    final fallback =
+        !capture.interrupted &&
+            item != null &&
+            item.readAt?.isAtSameMomentAs(capture.readAt) == true &&
+            (sourceId == null || item.pendingSaveId == sourceId)
+        ? item
+        : null;
     final decodedCurrency = switch (decoded) {
       {'wallets': [{'currency': final String code}]} => tuReaderText(code),
       {'parserId': final String id, 'localCard': final Map wallet}
@@ -1454,8 +1487,19 @@ class _GalleryLiveRead extends ChangeNotifier
         : tuReaderText(summary['currencyCode']) ??
               tuReaderText(capture.pending?.currencyCode) ??
               decodedCurrency ??
-              capturedHistory?.latestCapture?.snapshot?.context.currencyCode;
-    final cardNumber = tuReaderText(summary['cardNumber']);
+              context?.currencyCode;
+    final cardNumber =
+        tuReaderText(summary['cardNumber']) ??
+        tuReaderText(fallback?.cardNumber);
+    final balanceFen = switch (summary['balanceFen']) {
+      final int amount => amount,
+      _ when rawBalance == null => _recoveredPendingBalance(
+        fallback,
+        snapshot,
+        currency,
+      ),
+      _ => null,
+    };
     final product = FelicaCardType.values
         .where((type) => type.name == summary['productType'])
         .firstOrNull;
@@ -1478,7 +1522,6 @@ class _GalleryLiveRead extends ChangeNotifier
         identity?.cardType ?? tuReaderText(summary['cardType']);
     // Apply the current display option to the captured TU wallet, never to
     // the CU companion, a separate observation or a previously adjusted text.
-    final context = capturedHistory?.latestCapture?.snapshot?.context;
     final display = ShanghaiBalanceDisplay.forCard(
       includeShanghaiOverdraft: app.includeShanghaiOverdraft,
       parserId: context?.systemId,
@@ -1516,7 +1559,8 @@ class _GalleryLiveRead extends ChangeNotifier
                   tuReaderText(summary['cardType']) ??
                       capture.pending?.identity.cardType ??
                       '',
-                  tuReaderText(summary['cardName']),
+                  tuReaderText(summary['cardName']) ??
+                      tuReaderText(fallback?.identity.officialName),
                 ) ??
                 saved?.card.name ??
                 '上次读取的交通卡',
@@ -1536,13 +1580,18 @@ class _GalleryLiveRead extends ChangeNotifier
       octopusInclusiveBalanceMinor:
           purse?.includingReserveMinor ??
           switch (summary['octopusInclusiveBalanceMinor']) {
-            final int minor => minor,
+            final int minor when !blankPurse => minor,
             _ => null,
           },
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
       type:
           saved?.card.type ??
-          (capturedType == null ? '交通卡' : cardTypeLabel(capturedType)),
+          switch (capturedType) {
+            null => '交通卡',
+            // Cash-only reads have a parser id and no archive card type.
+            CardParserIds.tunionCash => transitTypeLabel(capturedType),
+            _ => cardTypeLabel(capturedType),
+          },
       valid: expiryDate != null
           ? expertDate(expiryDate)
           : saved?.card.valid ?? '未知',
@@ -1762,23 +1811,21 @@ class _GalleryLiveRead extends ChangeNotifier
       if (app.nfcReleaseFailed) {
         // Retry the same retirement first. A fresh passive wait must not
         // consume the previous card's evidence before a tag is promoted.
+        final guide = _guideRevision;
         await cancel();
         if (_disposed ||
+            guide != _guideRevision ||
             app.nfcReleaseFailed ||
-            app.nfcUnavailableMessage != null ||
-            !_foreground ||
-            !_hostVisible ||
-            _sensitive ||
-            _presentingUpdate ||
-            navigation.page != GalleryPage.home) {
+            !_homeRetryVisible) {
           return;
         }
       }
+      // Foreground discovery waits for startup recovery. Claim only the page
+      // now, leaving the previous capture and QR intact until a tag arrives.
+      app.claimStartupNavigation();
+      _endGuide();
       _guideRevision++;
-      if (!continuous) {
-        _retry?.cancel();
-        _retry = null;
-      }
+      _guideRetried = false;
       _guiding = true;
       promptStage = _ReadPromptStage.waiting;
       // Waiting can end without a tap. Only _readCard starts a new attempt
@@ -1794,7 +1841,7 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   Future<void> cancel() async {
     if (_disposed || _closing) return;
-    _guiding = false;
+    _endGuide();
     final token = _attempt;
     final context = _host;
     if (token != null && context != null && context.mounted) {
@@ -1832,13 +1879,19 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    if (!_foreground && app.scan.listening) unawaited(_stopWaiting());
+    if (!_foreground && _guiding && _guideRetried) {
+      _endGuide();
+      _refreshReadUi();
+    }
+    // A failed discovery clears listening before its close reply. Invalidate
+    // that wait on suspension too, even if the app resumes before the reply.
+    if (!_foreground &&
+        (app.scan.listening || _guiding && app.scan.releasing)) {
+      unawaited(_stopWaiting());
+    }
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
-        _attempt != null &&
-        !_deciding &&
-        !app.finishingReadLocally &&
-        !app.hasCompletedRead) {
+        _needsNfcSession) {
       unawaited(cancel());
     }
     _scheduleListening();
@@ -1864,6 +1917,7 @@ class _GalleryLiveRead extends ChangeNotifier
     _lastDetail = null;
     _disposed = true;
     _retry?.cancel();
+    _reconnectWindow?.cancel();
     _declineConflict();
     _host = null;
     if (!app.disposed && app.scan.listening) unawaited(app.stopListening());
@@ -1913,6 +1967,30 @@ _ReadLedger _projectReadLedger(_ReadLedgerInput input) {
         ? const []
         : _galleryRecords(history, input.overdraft),
   );
+}
+
+int? _recoveredPendingBalance(
+  PendingCardSave? pending,
+  CardSessionSnapshot? snapshot,
+  String? currency,
+) {
+  if (pending == null || snapshot == null) return null;
+  final context = snapshot.context;
+  if (context.observedFields['balanceFen'] != true ||
+      context.extensions.containsKey('balanceInterpretation') ||
+      currency != context.currencyCode ||
+      currency != pending.currencyCode) {
+    return null;
+  }
+  // Older Macau Pass captures stored card units, not MOP minor units.
+  if (currency == 'MOP') {
+    final purse = snapshot.extensions['macauPass'];
+    if (purse is! Map || purse['version'] != 2) return null;
+  }
+  return switch ((currency, context.minorUnitDigits)) {
+    ('JPY', 0) || ('CNY' || 'HKD' || 'MOP', 2) => pending.balanceFen,
+    _ => null,
+  };
 }
 
 String _recoveredMacauBalance(Map wallet, ApplicationEvidence? application) {
@@ -2087,7 +2165,7 @@ class _LiveCardSummary {
 }
 
 class _LiveReadCard {
-  const _LiveReadCard({
+  _LiveReadCard({
     required this.card,
     required this.fingerprint,
     required this.expiryDate,
@@ -2110,6 +2188,71 @@ class _LiveReadCard {
   final CardSessionSnapshot? recoveredSnapshot;
   final List<GalleryRecord> records;
   final List<ApplicationEvidence> applications;
+
+  // Only this read's verified 0x0B purchases belong here. An archive may
+  // contain other observations of the same slots or a newer read of this card.
+  late final List<GalleryRecord> tripPageRecords = _withCashPurchases(
+    records,
+    applications,
+  );
+}
+
+List<GalleryRecord> _withCashPurchases(
+  List<GalleryRecord> ledger,
+  List<ApplicationEvidence> applications,
+) {
+  final cash = applications
+      .where(
+        (app) =>
+            app.appId == 'tuCash' &&
+            app.probed &&
+            app.confirmed &&
+            (app.state == ApplicationProbeState.readSucceeded ||
+                app.state == ApplicationProbeState.partial),
+      )
+      .singleOrNull
+      ?.payload;
+  if (cash is! TUnionCashLog || !cash.confirmed) return ledger;
+  final purchases = cash.records
+      .where((row) => row.time != null && (row.amountFen ?? 0) > 0)
+      .toList();
+  if (purchases.isEmpty) return ledger;
+  mergeSort(purchases, compare: (a, b) => b.time!.compareTo(a.time!));
+  const source = '交通联合电子现金 · 0x0B';
+  const cny = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
+  final rows = <GalleryRecord>[
+    for (final row in purchases)
+      {
+        'kind': 'other',
+        'title': '交通联合电子现金消费',
+        'sub': '此笔消费不计入钱包统计',
+        'mode': '其他',
+        'source': source,
+        'isoDate': _tripIsoDay(row.time!),
+        'time': row.time!.toIso8601String().substring(11, 19),
+        'amount': '-${cny.formatAmount(row.amountFen!)}',
+        'applicationEvidence': [
+          ('记录槽位', '${row.recordNumber}'),
+          ('交易原码', row.rawHex),
+        ],
+      },
+  ];
+  // Preserve the ledger's order, including day-only Suica entries. Wallet
+  // observations win ties and the combined list never feeds accounting.
+  final combined = <GalleryRecord>[];
+  var next = 0;
+  for (final item in ledger) {
+    if (next < rows.length) {
+      final key = _tripSortKey(item);
+      while (next < rows.length &&
+          _tripSortKey(rows[next]).compareTo(key) > 0) {
+        combined.add(rows[next++]);
+      }
+    }
+    combined.add(item);
+  }
+  combined.addAll(rows.skip(next));
+  return List.unmodifiable(combined);
 }
 
 /// Index rows allow scrolling and navigation immediately. Only mounted wallet
@@ -2417,6 +2560,10 @@ class _LiveArchiveCard {
     final balance = importedBalance == null
         ? capturedBalance ?? '余额未知'
         : GalleryCurrency.cny.format(importedBalance);
+    final octopusInclusive = archivedOctopusInclusiveBalanceMinor(
+      saved,
+      history.latestCapture?.snapshot ?? balanceSnapshot,
+    );
     return _liveCard(
       id: saved.id,
       saved: true,
@@ -2429,10 +2576,7 @@ class _LiveArchiveCard {
           if (entry.key != 'TU' && entry.key != 'CU') entry.key: entry.value,
       }),
       balance: balance,
-      octopusInclusiveBalanceMinor: archivedOctopusInclusiveBalanceMinor(
-        saved,
-        history.latestCapture?.snapshot ?? balanceSnapshot,
-      ),
+      octopusInclusiveBalanceMinor: octopusInclusive,
       currencyCode: importedBalance != null
           ? 'CNY'
           : saved.cardType == CardTypes.octopus ||
@@ -2457,8 +2601,11 @@ class _LiveArchiveCard {
         else
           for (final brand in const ['tu', 'cu', 'lingnan', 'shenzhen'])
             if (confirmedApplications.contains(brand)) brand,
+        // Without a downloaded registry the dual card can be archived as
+        // generic TU. Only a verified purse establishes the second account.
         if (saved.cardType == CardTypes.octopusTunion ||
-            saved.cardType == CardTypes.octopus)
+            saved.cardType == CardTypes.octopus ||
+            octopusInclusive != null)
           'octopus',
         ...tuReaderApplicationBrands(history.cardExtensions),
       }.toList(),
@@ -2754,6 +2901,13 @@ ArchiveHistoryResult _includeTuReaderHistory(
   );
 }
 
+final _tripClockPattern = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
+
+String _tripSortKey(GalleryRecord record) {
+  final time = _tripClockPattern.stringMatch(record['time'] as String? ?? '');
+  return '${record['isoDate'] ?? ''} ${time ?? ''}';
+}
+
 List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
   bool includeOverdraft,
@@ -2862,16 +3016,13 @@ List<GalleryRecord> _galleryRecords(
     });
   }
   _appendImportedRecords(records, suicaRecords, history);
-  final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
-  String sortKey(GalleryRecord record) {
-    final time = clockTime.stringMatch(record['time'] as String? ?? '');
-    return '${record['isoDate'] ?? ''} ${time ?? ''}';
-  }
 
   // Extract each clock once. Equal or absent clocks keep the existing
   // order from the card history, including at a Suica day boundary.
   if (records.length > 1) {
-    final timed = [for (final record in records) (record, sortKey(record))];
+    final timed = [
+      for (final record in records) (record, _tripSortKey(record)),
+    ];
     mergeSort(timed, compare: (a, b) => b.$2.compareTo(a.$2));
     for (final (index, item) in timed.indexed) {
       records[index] = item.$1;
@@ -3773,7 +3924,10 @@ extension _GalleryLivePages on _GalleryViewState {
 
   String _expertCurrency(AppDependencies app) =>
       c.current.currencyCode ??
-      (app.recoveredCapture == null ? app.accountCurrency.code : '未知');
+      (app.recoveredCapture != null ||
+              app.parsedCard?.parserId == CardParserIds.tunionCash
+          ? '未知'
+          : app.accountCurrency.code);
 
   List<GalleryRecord> _liveExpertSections(
     _GalleryLiveRead live,

@@ -64,7 +64,9 @@ void main() {
   bool verifiedUniversal = false;
   late String outcome;
   bool settingsUnavailable = false;
+  bool firstEngine = true;
   setUp(() {
+    firstEngine = true;
     permissionResponse = null;
     writing = null;
     installer = null;
@@ -97,7 +99,7 @@ void main() {
       calls.add(call.method);
       switch (call.method) {
         case 'claimColdStart':
-          return true;
+          return firstEngine;
         case 'device':
           return {
             'build': installed,
@@ -308,6 +310,64 @@ void main() {
     expect(find.text('交通资料已更新'), findsNothing);
   });
 
+  for (final replace in [true, false]) {
+    testWidgets('资料弹窗准备期间手动复查，校正后的启动报告仍显示一次，另有更新=$replace', (tester) async {
+      installed = 2338;
+      final idle = ValueNotifier(true);
+      final waiting = Completer<void>();
+      var manual = false;
+      var attempts = 0;
+      final updates = ReferenceUpdateCoordinator((stream) async {
+        if (stream == ReferenceUpdateStream.cu && !replace && !manual) {
+          throw const VisualUpdateException(VisualUpdateFailure.gateway);
+        }
+        if (stream == ReferenceUpdateStream.tu && !manual ||
+            stream == ReferenceUpdateStream.cu && replace) {
+          return VisualUpdateResult.updated;
+        }
+        return VisualUpdateResult.upToDate;
+      });
+      addTearDown(idle.dispose);
+      addTearDown(updates.dispose);
+      await tester.pumpWidget(
+        app(
+          references: updates,
+          idle: idle,
+          presenter: (show) async {
+            attempts++;
+            await waiting.future;
+            await show();
+            return true;
+          },
+        ),
+      );
+      await updates.checkAtStartup();
+      await tester.pumpAndSettle();
+      expect(attempts, 1);
+      final original = updates.pendingAutomaticReport;
+      expect(original, isNotNull);
+      manual = true;
+      final owner = Object();
+      updates.beginManualPresentation(owner);
+      final report = await updates.checkManually();
+      updates.endManualPresentation(owner, displayed: report);
+      await tester.pumpAndSettle();
+      expect(updates.pendingAutomaticReport, isNot(same(original)));
+      waiting.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('交通资料已更新'), findsOneWidget);
+      expect(find.text('本次已自动更新 1 项资料。'), findsOneWidget);
+      expect(find.textContaining('CU未更新'), findsNothing);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+      idle.value = false;
+      idle.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('交通资料已更新'), findsNothing);
+      expect(updates.pendingAutomaticReport, isNull);
+    });
+  }
+
   testWidgets('资料没有成功启用时只完成检查，不弹结果', (tester) async {
     installed = 2338;
     final updates = ReferenceUpdateCoordinator((stream) async {
@@ -322,6 +382,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('交通资料已更新'), findsNothing);
     expect(find.text('发现新版本'), findsNothing);
+  });
+
+  for (final recorded in ['confirm', 'lost']) {
+    testWidgets('同进程界面重建后只恢复系统安装任务，不重复联网或自动确认 $recorded', (tester) async {
+      firstEngine = false;
+      state = recorded;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(find.text('查看状态'), findsOneWidget);
+      await tester.tap(find.text('查看状态'));
+      await tester.pumpAndSettle();
+      expect(inDialog(find.textContaining('构建 2338')), findsOneWidget);
+      expect(calls.where((method) => method == 'status'), hasLength(1));
+      expect(calls, isNot(contains('confirm')));
+      expect(calls, isNot(contains('submit')));
+      if (recorded == 'confirm') {
+        expect(inDialog(find.text('继续安装')), findsOneWidget);
+      }
+      await tester.tap(inDialog(find.text('取消本次安装')));
+      await tester.pumpAndSettle();
+      expect(calls.where((method) => method == 'abandon'), hasLength(1));
+      expect(requests, 0);
+      expect(controller.hasSession, isFalse);
+    });
+  }
+
+  test('同进程界面重建时本机身份核验未通过，不提供旧安装任务', () async {
+    firstEngine = false;
+    trusted = false;
+    state = 'confirm';
+    await controller.coldStart();
+    expect(requests, 0);
+    expect(calls, isNot(contains('status')));
+    expect(controller.hasTask, isFalse);
   });
 
   testWidgets('首帧和手动共用一次请求，关闭后可以重新检查，回前台不重复', (tester) async {
@@ -426,6 +522,39 @@ void main() {
       }
     });
   }
+
+  testWidgets('取消下载并选择暂不更新后，旧检查失败不再提示下载或跳转发布页', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载更新'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(inDialog(find.text('收起')));
+    await tester.pumpAndSettle();
+    fetch = Completer<void>();
+    await tester.tap(find.text('检查更新'));
+    await tester.pump();
+    await tester.tap(find.text('查看进度'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(inDialog(find.text('取消下载')));
+    await tester.pump();
+    await tester.tap(inDialog(find.text('暂不更新')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byType(UpdateDialog), findsNothing);
+    body = Uint8List.fromList(utf8.encode('{}'));
+    fetch.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检查更新失败'), findsNothing);
+    expect(find.text('查看发布页'), findsNothing);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(calls.where((call) => call == 'cancelDownload'), hasLength(1));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检查更新失败'), findsOneWidget);
+    expect(find.text('查看发布页'), findsOneWidget);
+  });
 
   testWidgets('下载校验后优先交给外部安装器，取消后保留安装包且不申请权限', (tester) async {
     await tester.pumpWidget(app());
@@ -535,6 +664,52 @@ void main() {
     await tester.tap(find.text('检查更新'));
     await tester.pumpAndSettle();
     expect(find.text('查看发布页'), findsNothing);
+  });
+
+  testWidgets('检查失败后连续点发布页只打开一次，重新检查后忽略旧打开失败', (tester) async {
+    body = Uint8List.fromList(utf8.encode('{}'));
+    final opened = Completer<bool>();
+    final pages = <Uri>[];
+    final messages = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateCheckButton(
+            controller: controller,
+            service: service,
+            openUrl: (page) {
+              pages.add(page);
+              return opened.future;
+            },
+            onFeedback: (message, _) => messages.add(message),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    final link = find.widgetWithText(TextButton, '查看发布页');
+    await tester.tap(link);
+    await tester.tap(link);
+    await tester.pump();
+    expect(pages, [Uri.parse(CnbRelease.root)]);
+    expect(tester.widget<TextButton>(link).onPressed, isNull);
+    body = sample;
+    installed = 2338;
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(link, findsNothing);
+    opened.complete(false);
+    await tester.pumpAndSettle();
+    expect(messages, [contains('检查更新失败'), latestVersionMessage]);
+    body = Uint8List.fromList(utf8.encode('{}'));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(messages.last, contains('无法打开 CNB 发布页'));
+    expect(tester.widget<TextButton>(link).onPressed, isNotNull);
   });
 
   Uint8List newerRelease() {
@@ -969,6 +1144,129 @@ void main() {
     expect(cached, isTrue);
   });
 
+  for (final result in ['cancelled', 'returned']) {
+    testWidgets('旧安装包交给系统后返回，仍提示已查到的更高版本 $result', (tester) async {
+      cached = true;
+      outcome = result;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('稍后安装')));
+      await tester.pumpAndSettle();
+      body = newerRelease();
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      final notice = inDialog(find.textContaining('发现更新的构建 2339'));
+      expect(notice, findsOneWidget);
+      await tester.tap(inDialog(find.text('安装')));
+      await tester.pumpAndSettle();
+      expect(controller.target?.build, 2338);
+      expect(calls, isNot(contains('discard')));
+      expect(notice, findsOneWidget);
+      if (result == 'returned') {
+        expect(inDialog(find.textContaining('尚未检测到新版本安装完成')), findsOneWidget);
+      }
+      await tester.tap(inDialog(find.text('删除安装包')));
+      await tester.pumpAndSettle();
+      expect(controller.target?.build, 2339);
+      expect(notice, findsNothing);
+      expect(inDialog(find.text('下载更新')), findsOneWidget);
+      expect(calls, isNot(contains('prepare')));
+    });
+  }
+
+  for (final step in ['failed', 'installer_unavailable', 'permission']) {
+    testWidgets('旧包进入备用安装或授权页仍能主动改选新版 $step', (tester) async {
+      cached = true;
+      outcome = 'failed';
+      if (step == 'installer_unavailable') installerError = step;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('稍后安装')));
+      await tester.pumpAndSettle();
+      body = newerRelease();
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('安装')));
+      await tester.pumpAndSettle();
+      expect(controller.stage, UpdateStage.fallback);
+      if (step == 'permission') {
+        await tester.tap(inDialog(find.text('使用备用安装')));
+        await tester.pumpAndSettle();
+        expect(controller.stage, UpdateStage.permission);
+        expect(calls, isNot(contains('openSettings')));
+        settingsUnavailable = true;
+        await tester.tap(inDialog(find.text('去设置')));
+        await tester.pumpAndSettle();
+        expect(inDialog(find.textContaining('无法打开安装来源设置')), findsOneWidget);
+      } else {
+        expect(calls, isNot(contains('canInstall')));
+      }
+      final notice = inDialog(find.textContaining('发现更新的构建 2339'));
+      expect(notice, findsOneWidget);
+      expect(controller.target?.build, 2338);
+      expect(calls, isNot(contains('discard')));
+      expect(requests, 2);
+      final remove = inDialog(find.widgetWithText(TextButton, '删除安装包'));
+      await tester.ensureVisible(remove);
+      await tester.pumpAndSettle();
+      calls.clear();
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(calls, ['discard']);
+      expect(requests, 2);
+      expect(controller.target?.build, 2339);
+      expect(notice, findsNothing);
+      expect(inDialog(find.text('下载更新')), findsOneWidget);
+    });
+  }
+
+  testWidgets('旧包进入系统安装会话后不能用先前的删除操作切换新版', (tester) async {
+    cached = true;
+    allowed = true;
+    outcome = 'failed';
+    confirmationError = 'permission';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(inDialog(find.text('稍后安装')));
+    await tester.pumpAndSettle();
+    body = newerRelease();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    final remove = inDialog(find.widgetWithText(TextButton, '删除安装包'));
+    expect(remove, findsOneWidget);
+    final oldAction = tester.widget<TextButton>(remove).onPressed!;
+    await tester.tap(inDialog(find.text('安装')));
+    await tester.pumpAndSettle();
+    expect(remove, findsOneWidget);
+    writing = Completer<void>();
+    await tester.tap(inDialog(find.text('使用备用安装')));
+    await tester.pump();
+    expect(controller.stage, UpdateStage.preparing);
+    expect(remove, findsNothing);
+    oldAction();
+    writing!.complete();
+    await tester.pumpAndSettle();
+    expect(controller.stage, UpdateStage.confirm);
+    expect(remove, findsNothing);
+    expect(inDialog(find.textContaining('发现更新的构建')), findsNothing);
+    oldAction();
+    await tester.pumpAndSettle();
+    state = 'waiting';
+    await controller.refreshInstall();
+    await tester.pump();
+    expect(controller.stage, UpdateStage.waiting);
+    expect(controller.canAbandon, isFalse);
+    expect(remove, findsNothing);
+    oldAction();
+    controller.setForeground(false);
+    await tester.pump();
+    expect(controller.target?.build, 2338);
+    expect(calls, isNot(contains('discard')));
+    expect(calls, isNot(contains('abandon')));
+    expect(calls.where((call) => call == 'submit'), hasLength(1));
+    expect(requests, 2);
+  });
+
   test('有更新版本时保留已经下载的目标，删除旧包后展示新目标', () async {
     cached = true;
     await controller.check();
@@ -1167,6 +1465,38 @@ void main() {
     });
   }
 
+  testWidgets('首次从来源设置返回却无法核对权限时，可在应用内重试核对', (tester) async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用备用安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('去设置'));
+    await tester.pumpAndSettle();
+    controller.setForeground(false);
+    final unavailable = permissionResponse = Completer<bool>();
+    controller.setForeground(true);
+    await tester.pump();
+    unavailable.completeError(PlatformException(code: 'unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法核对安装来源权限'), findsOneWidget);
+    expect(find.text('去设置'), findsNothing);
+    expect(find.textContaining('已允许此来源'), findsNothing);
+    expect(cached, isTrue);
+    permissionResponse = null;
+    allowed = false;
+    await tester.tap(inDialog(find.text('使用备用安装')));
+    await tester.pumpAndSettle();
+    expect(find.text('去设置'), findsOneWidget);
+    expect(calls.where((call) => call == 'canInstall'), hasLength(3));
+    expect(calls.where((call) => call == 'openSettings'), hasLength(1));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
   testWidgets('拒绝备用安装授权后不自动再次弹设置', (tester) async {
     cached = true;
     installerError = 'installer_unavailable';
@@ -1213,6 +1543,32 @@ void main() {
       expect(calls, isNot(contains('discard')));
     });
   }
+
+  testWidgets('已有未结束的系统安装任务时，离线点检查更新也能处理原会话', (tester) async {
+    state = 'lost';
+    body = Uint8List.fromList(utf8.encode('<html>offline</html>'));
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('查看状态'), findsOneWidget);
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('取消本次安装')), findsOneWidget);
+    expect(find.textContaining('检查更新失败'), findsNothing);
+    expect(requests, 0);
+    expect(calls, isNot(contains('submit')));
+    expect(calls, isNot(contains('confirm')));
+    await tester.tap(inDialog(find.text('取消本次安装')));
+    await tester.pumpAndSettle();
+    expect(controller.hasSession, isFalse);
+    expect(calls.where((call) => call == 'abandon'), hasLength(1));
+    await tester.tap(inDialog(find.text('关闭')));
+    await tester.pumpAndSettle();
+    body = sample;
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(requests, 1);
+  });
 
   test('上次系统确认操作丢失时不重提会话，可以显式取消旧任务', () async {
     state = 'lost';

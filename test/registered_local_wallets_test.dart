@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/registered_local_wallets.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
@@ -18,6 +20,92 @@ const common = '0123456789ABCDEF00009876543210112233445520200101202911300000';
 const sale = '0001000000000001230911223344556620261124173859';
 
 void main() {
+  for (final aid in [suxin, tft]) {
+    test('$aid 空白应用号不能合档，独立展示号、余额和原始数据仍保留', () async {
+      final service = CardIdentificationService(KnowledgeBase.empty());
+      for (final serial in ['FF' * 10, '00' * 10, '00FF' * 5]) {
+        final valid = serial == '00FF' * 5;
+        final display = valid ? 'FF' * 8 : '0123456789ABCDEF';
+        final body = LocalHex.hexToBytes('${display}0000${serial}20200101202911300000');
+        var selected = false;
+        final result = (await LocalCardReader((bytes) async {
+          final cmd = LocalHex.bytesToHex(bytes);
+          if (bytes[1] == 0xA4) {
+            selected = cmd == aid;
+            return selected ? ok : missing;
+          }
+          if (!selected) return missing;
+          return switch (cmd) {
+            suzhouPinVerify => ok,
+            '00B095001E' => [...body, ...ok],
+            '805C000104' || '805C000204' => [0, 0, 0, 56, ...ok],
+            '00B201C417' => [...LocalHex.hexToBytes(sale), ...ok],
+            _ => missing,
+          };
+        }).read())!;
+        final app = result.applications.singleWhere((a) => a.confirmed);
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        final info = (restored.payload as ReadResult).info;
+        expect(info.rawInfo, body);
+        expect(info.observedBalance, 56);
+        expect(restored.trips.single.balanceDelta, -291);
+        final identity = service.identify(result.parsedCard);
+        if (valid) {
+          expect(identity?.fingerprint, 'local_card::$serial');
+          expect(identity?.cardNumber, serial);
+          expect(restored.cardNumber, serial);
+        } else {
+          expect(identity, isNull);
+          expect(info.cardNumber, isEmpty);
+          expect(restored.cardNumber, aid == suxin ? display : null);
+        }
+      }
+    });
+  }
+
+  for (final aid in [suxin, cika, tft]) {
+    test('$aid 单槽短读保留原文并继续读取后续有效流水', () async {
+      var selected = false;
+      final rows = <int>[];
+      final short = [...LocalHex.hexToBytes(sale).take(22), ...ok];
+      final scan = await LocalCardReader((bytes) async {
+        final cmd = LocalHex.bytesToHex(bytes);
+        if (bytes[1] == 0xA4) {
+          if (selected && aid == cika && cmd == mf) return ok;
+          selected = cmd == aid;
+          return selected ? ok : missing;
+        }
+        if (!selected) return missing;
+        if (bytes[1] == 0xB2 && bytes[3] == 0xC4) {
+          rows.add(bytes[2]);
+          return switch (bytes[2]) {
+            1 => short,
+            2 => [...LocalHex.hexToBytes(sale), ...ok],
+            3 => ok,
+            _ => fail('空响应后不再尝试下一槽'),
+          };
+        }
+        return switch (cmd) {
+          suzhouPinVerify => ok,
+          '00B086001A' => [...(List.filled(26, 0)..[6] = 2), ...ok],
+          '00B095001E' => [...LocalHex.hexToBytes(common), ...ok],
+          '805C000104' || '805C000204' => [0, 0, 0, 1, ...ok],
+          _ => missing,
+        };
+      }).scan();
+      final app = scan.applications.singleWhere((app) => app.confirmed);
+      expect(rows, [1, 2, 3]);
+      expect(app.state, ApplicationProbeState.partial);
+      expect(app.notes.first, contains('0x18 #1 · 长度 22，预期 23'));
+      expect(app.records.singleWhere((r) => r.label == '0x18 #1').response, short);
+      final trip = app.trips.single;
+      expect(trip.recordNumber, 2);
+      expect(trip.rawBody, LocalHex.hexToBytes(sale));
+      expect(trip.balanceDelta, aid == cika ? 0 : -291);
+      expect(trip.tripDelta, aid == cika ? -291 : null);
+    });
+  }
+
   test(
     'SUXIN keeps public fields when balance and transactions return 6982',
     () async {
@@ -214,6 +302,42 @@ void main() {
     expect(apps[1].balanceFen, isNull);
     expect(apps[1].cardNumber, isNull);
     expect(apps[2].state, ApplicationProbeState.selectRejected);
+  });
+
+  test('天府通只有按月余次时，空目录或 CU 碎片不遮住次卡读数', () async {
+    const appy = '00A40400085041592E4150505900';
+    const cu = '00A4040009A0000000038698070100';
+    for (final (count, fragment) in [(0, false), (7, true), (null, true)]) {
+      var selected = '';
+      final scan = await LocalCardReader((bytes) async {
+        final cmd = LocalHex.bytesToHex(bytes);
+        if (bytes[1] == 0xA4) {
+          selected = cmd;
+          return {appy, tft, folder1002, if (fragment) cu}.contains(cmd)
+              ? ok
+              : missing;
+        }
+        if (selected == folder1002 && cmd == '00B09A0030') {
+          final table = List.filled(48, 0);
+          if (count != null) table.setRange(0, 4, [0x20, 0x26, 0, count]);
+          return [...table, ...ok];
+        }
+        if (selected == cu && cmd == '00B095001E') return [0x86, 0x98, ...ok];
+        return missing;
+      }).scan();
+      final primary = scan.result!.readResult;
+      expect(primary.info.isTFT, count != null);
+      expect(primary.info.isCU, count == null);
+      expect(primary.info.observedBalance, isNull);
+      expect(primary.info.observedRemainingTrips, isNull);
+      expect(primary.info.cardNumber, isEmpty);
+      expect(
+        primary.extras.slots['tft.monthlyCounts'],
+        count == null ? null : {'2026-01': count},
+      );
+      expect(scan.applications.first.confirmed, isTrue);
+      expect(scan.applications.last.probed, isTrue);
+    }
   });
 
   test(

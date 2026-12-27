@@ -65,6 +65,11 @@ class CommonUnitCu {
   bool _fciNamesWallet = false;
   List<CityUnionFileView>? _capturedFiles;
 
+  // Some chips return the shared application directory on this existing
+  // MF selection, even when the CU SELECT that follows is rejected.
+  List<int> _directoryFci = const [];
+  List<int> get directoryFci => _directoryFci;
+
   /// 已选中的应用 AID；未选择时为 null。
   List<int>? get selectedAid => _selectedAid;
 
@@ -73,6 +78,7 @@ class CommonUnitCu {
     _selectedAid = null;
     parsedCard = null;
     _capturedFiles = null;
+    _directoryFci = const [];
     observations.clear();
     _fciNamesWallet = false;
     balanceResponses.clear();
@@ -119,7 +125,7 @@ class CommonUnitCu {
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
     if (_matchesTuIdentity(public, tuWallet)) return;
     if (readBalance) await _readBalance();
-    for (final sfi in const [0x18, 0x10, 0x1A, 0x06, 0x19]) {
+    for (final sfi in const [0x18, 0x10, 0x1A, 0x06]) {
       await _readRecords(sfi, files);
     }
     final debits = _resolveMirrors(files, public, tuWallet)
@@ -128,27 +134,27 @@ class CommonUnitCu {
           (r) =>
               r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
         );
-    if (debits.any((r) => r.amountRaw == 0) &&
-        debits.any((r) => r.amountRaw > 0)) {
-      for (final slot in const [3, 7]) {
-        final resp = await _exchange(
-          TUnionApdu.readRecord(0x19, slot, le: 0x20),
+    final pendingClocks = <int>{
+      if (debits.any((r) => r.amountRaw == 0) &&
+          debits.any((r) => r.amountRaw > 0)) ...[3, 7],
+    };
+    await _readRecords(0x19, files, pendingClocks: pendingClocks);
+    for (final slot in pendingClocks) {
+      final resp = await _exchange(TUnionApdu.readRecord(0x19, slot, le: 0x20));
+      if (!_isSuccess(resp)) continue;
+      final data = _stripSw(resp);
+      final tap = QingdaoMetroTap(slot, data);
+      if (tap.clock != null) {
+        files.add(tap);
+      } else if (data.length != 23 && !_isBlankRecord(data)) {
+        files.add(
+          CityUnionRawFileView(
+            sfi: 0x19,
+            recordNumber: slot,
+            raw: data,
+            reason: '第 $slot 槽未确认时间布局',
+          ),
         );
-        if (!_isSuccess(resp)) continue;
-        final data = _stripSw(resp);
-        final tap = QingdaoMetroTap(slot, data);
-        if (tap.clock != null) {
-          files.add(tap);
-        } else if (data.length != 23 && !_isBlankRecord(data)) {
-          files.add(
-            CityUnionRawFileView(
-              sfi: 0x19,
-              recordNumber: slot,
-              raw: data,
-              reason: '第 $slot 槽未确认时间布局',
-            ),
-          );
-        }
       }
     }
     if (public != null) await _readDisplayNumber(public, files);
@@ -204,21 +210,21 @@ class CommonUnitCu {
     return raw.startsWith(issuer) && raw.substring(20, 40) == serial;
   }
 
+  bool _hasIndependentIdentity(CjT331PublicInfo? public) =>
+      _fciNamesWallet &&
+      public != null &&
+      public.issuerCode != null &&
+      public.industryCode != null &&
+      public.applicationSerialNumber != null &&
+      !public.fields.any((f) => f.key == 'applicationStartDate' && f.hasError);
+
   List<CityUnionFileView> _resolveMirrors(
     List<CityUnionFileView> files,
     CjT331PublicInfo? public,
     ParsedCard? tuWallet,
   ) {
     if (tuWallet == null || tuWallet.transactions.isEmpty) return files;
-    final independentIdentity =
-        _fciNamesWallet &&
-        public?.issuerCode != null &&
-        public?.industryCode != null &&
-        public?.applicationSerialNumber != null &&
-        !public!.fields.any(
-          (f) => f.key == 'applicationStartDate' && f.hasError,
-        );
-    if (independentIdentity) return files;
+    if (_hasIndependentIdentity(public)) return files;
     final mirrors = <String, int>{};
     for (final record in tuWallet.transactions) {
       final raw = record.rawHex?.replaceAll(' ', '').toUpperCase();
@@ -275,7 +281,8 @@ class CommonUnitCu {
   /// MF 状态字拒绝不阻止按 AID 选择；CLA 00 带/无 Le 后才尝试
   /// CLA 80 带/无 Le，每次成功立即停止，不改变 TU 的命令构建默认值。
   Future<bool> _selectApplication() async {
-    await _selectMf();
+    final master = await _selectMf();
+    if (_isSuccess(master)) _directoryFci = _stripSw(master);
     for (final cla in const [0x00, 0x80]) {
       final resp = await _selectWithCompatibility(
         TUnionApdu.select(walletAid, cla: cla),
@@ -297,10 +304,29 @@ class CommonUnitCu {
 
   /// 读取当前 CU 应用的 0x15 公共信息并保留非标准长度。
   Future<void> _readPublicInfo(List<CityUnionFileView> out) async {
-    final public = await _readTransparentFile(
-      CityUnionFileIds.publicBasicInfo,
-      _publicFileSize,
-    );
+    final List<int>? public;
+    try {
+      public = await _readTransparentFile(
+        CityUnionFileIds.publicBasicInfo,
+        _publicFileSize,
+      );
+    } on ApduTransportException catch (error) {
+      if (error.interruptedPrefix case final prefix?) {
+        observations['SFI 0x15（续帧中断）'] = CityUnionCodec.hex(prefix);
+        // The interruption precludes a later TU comparison. Require the
+        // same independent CU ownership as for mirrored wallet records.
+        if (prefix.length >= _publicFileSize) {
+          final file = _parseSafely(
+            CityUnionFileIds.publicBasicInfo,
+            prefix.sublist(0, _publicFileSize),
+          );
+          if (file is CjT331PublicInfo && _hasIndependentIdentity(file)) {
+            out.add(file);
+          }
+        }
+      }
+      rethrow;
+    }
     if (public != null) {
       if (public.length > _publicFileSize) {
         out.add(
@@ -345,7 +371,11 @@ class CommonUnitCu {
   /// 0x1A may hold standard recharge or a consumption channel. 0x19
   /// may hold foreign transactions or 32-byte statistics. A file number
   /// alone provides neither a transaction type nor a debit/credit sign.
-  Future<void> _readRecords(int sfi, List<CityUnionFileView> out) async {
+  Future<void> _readRecords(
+    int sfi,
+    List<CityUnionFileView> out, {
+    Set<int>? pendingClocks,
+  }) async {
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
       final resp = await _exchange(
@@ -357,6 +387,16 @@ class CommonUnitCu {
       if (_isBlankRecord(data)) continue;
       if (firstData != null && bytesEqual(firstData, data)) break;
       firstData ??= data;
+      // The ordinary read (including a 6C20 retry) can already supply the
+      // complete statistics slot. Preserve it even if a later slot fails.
+      if (pendingClocks != null && pendingClocks.contains(slot)) {
+        final tap = QingdaoMetroTap(slot, data);
+        if (tap.clock != null) {
+          out.add(tap);
+          pendingClocks.remove(slot);
+          continue;
+        }
+      }
       final kind = CityUnionFileParser.walletRecordKind(sfi, data);
       CityUnionWalletTransaction? record;
       String? reason;
@@ -417,14 +457,20 @@ class CommonUnitCu {
     return data;
   }
 
-  /// 仅 CU 只读指令允许一次 6700 / 6C00 长度校正；SELECT 策略不变。
+  /// GET RESPONSE 独立修正本帧 Le。仅文件与余额读取允许 6700 / 6C00 校正。
   Future<List<int>> _exchange(List<int> apdu) async {
-    if (apdu[1] != 0xB0 && apdu[1] != 0xB2 && apdu[1] != 0x5C) {
-      return _apdu.exchangeTransit(apdu);
-    }
+    const read = ExchangePolicy(
+      correct6c00: true,
+      retry6700: true,
+      correctContinuationLe: true,
+    );
+    const select = ExchangePolicy(correctContinuationLe: true);
     final result = await _apdu.exchange(
       apdu,
-      policy: const ExchangePolicy(correct6c00: true, retry6700: true),
+      policy: switch (apdu[1]) {
+        0xB0 || 0xB2 || 0x5C => read,
+        _ => select,
+      },
     );
     return result.response?.raw ?? const [];
   }
@@ -496,9 +542,18 @@ class CommonUnitCu {
 
   /// "YYYY-MM-DD" / "HH:MM:SS" 组合解析；任一非法返回 null（不猜测）。
   static DateTime? _dateTimeOf(String? date, String? time) {
-    if (date == null || date.isEmpty) return null;
-    final iso = (time == null || time.isEmpty) ? date : '${date}T$time';
-    return DateTime.tryParse(iso);
+    // Invalid BCD fields retain compact digits for diagnostics. Accept only
+    // the parser's validated, formatted values and reject calendar rollover.
+    if (date == null ||
+        date.length != 10 ||
+        (time != null && time.length != 8)) {
+      return null;
+    }
+    final iso = time == null ? date : '${date}T$time';
+    final parsed = DateTime.tryParse(iso);
+    return parsed != null && parsed.toIso8601String().startsWith(iso)
+        ? parsed
+        : null;
   }
 
   /// 读取电子钱包余额（GET BALANCE，相对当前选中的住建部 CU 应用）。

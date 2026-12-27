@@ -46,13 +46,19 @@ class TuLookupValue {
   final String sourceField;
   final String sourceKey;
   final Object? rawValue;
+  final StationCodeEntry? sourceEntry;
 
-  const TuLookupValue(this.sourceField, this.sourceKey, this.rawValue);
+  const TuLookupValue(
+    this.sourceField,
+    this.sourceKey,
+    this.rawValue, {
+    this.sourceEntry,
+  });
 
   StationMatchEvidence get evidence => StationMatchEvidence(
     sourceField: sourceField,
     sourceKey: sourceKey,
-    rawValueJson: jsonEncode(rawValue),
+    rawValueJson: sourceEntry?.rawValueJson ?? jsonEncode(rawValue),
   );
 }
 
@@ -73,6 +79,7 @@ class TuLookupService {
     required String? city,
     required String key,
     DateTime? time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     if (!_validCity(city)) return StationMatch.unmatched;
     final normalized = key.toUpperCase();
@@ -87,14 +94,46 @@ class TuLookupService {
     );
     if (source.queryIssue != null) return StationMatch.unavailable;
     if (rows.isEmpty) return _miss;
-    return _datedRailMatch(rows, normalized, time);
+    return _datedRailMatch(
+      rows,
+      normalized,
+      time,
+      wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+    );
+  }
+
+  /// A terminal layout can find an exact station without using a terminal
+  /// alias. Apply history to that same row without searching other keys.
+  StationCodeEntry datedTerminalStation(
+    StationCodeEntry row, {
+    required String city,
+    required DateTime time,
+    required bool wallClockUsesUtcCarrier,
+  }) {
+    final key = row.sourceKey;
+    if (row.userOverride ||
+        !_validCity(city) ||
+        key == null ||
+        row.sourceField == null ||
+        row.sourceField!.isEmpty ||
+        StationCodeTable.longestTuRailCandidates(city, key, [row]).isEmpty) {
+      return row;
+    }
+    return _datedRailMatch(
+          [row],
+          key,
+          time,
+          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+        ).entry ??
+        row;
   }
 
   StationMatch _datedRailMatch(
     List<StationCodeEntry> rows,
     String key,
-    DateTime? time,
-  ) {
+    DateTime? time, {
+    bool wallClockUsesUtcCarrier = false,
+  }) {
     final evidence = <StationMatchEvidence>[];
     var candidates = rows;
     if (time != null) {
@@ -103,18 +142,39 @@ class TuLookupService {
       final history = source.railHistory(key);
       if (source.queryIssue != null) return StationMatch.unavailable;
       if (history.isNotEmpty) {
+        // Local TU values carry the card's civil fields. Comparing their
+        // device epoch against an instant would change names when travelling.
+        final instant = time.isUtc && !wallClockUsesUtcCarrier;
+        final clock = time.toUtc().add(time.timeZoneOffset);
         final longest = history
             .map((e) => e.sourceKey.length)
             .reduce((a, b) => a > b ? a : b);
         for (final item in history.where(
           (e) => e.sourceKey.length == longest,
         )) {
-          for (final rawRule in item.rawValue! as List) {
-            final rule = rawRule as List;
-            final cutoff = DateTime.parse(
-              (rule[0] as Map)[r'$date_literal'] as String,
-            );
-            if (!time.isBefore(cutoff)) break;
+          final rules = item.rawValue;
+          if (rules is! List) continue;
+          for (final rule in rules) {
+            // An incomplete cutoff breaks the ordering of this rename chain.
+            // Keep the last verified labels and the original source values.
+            if (rule is! List ||
+                rule.length < 4 ||
+                rule[0] is! Map ||
+                rule[1] is! String ||
+                rule[2] is! String ||
+                rule[3] is! String) {
+              break;
+            }
+            final cutoff = _historyCutoff((rule[0] as Map)[r'$date_literal']);
+            if (cutoff == null) break;
+            // Two instants or two civil clocks are comparable directly. If
+            // only one is zoned, apply a historical label only when the order
+            // is certain for every supported offset. Otherwise keep the
+            // verified base label, just as for a missing transaction clock.
+            final margin = instant == cutoff.zoned
+                ? Duration.zero
+                : _maxHistoryOffset;
+            if (cutoff.clock.difference(clock) <= margin) break;
             candidates = [
               for (final row in candidates)
                 // User presentation overrides keep priority over dated names.
@@ -134,6 +194,38 @@ class TuLookupService {
       }
     }
     return StationMatch.fromCandidates(candidates, evidence: evidence);
+  }
+
+  // DateTime.tryParse can carry overflowing fields into the next day.
+  // Validate the written fields before applying the source's UTC offset.
+  static final _historyTimestamp = RegExp(
+    r'^(\d{4})-?(\d{2})-?(\d{2})'
+    r'(?:[ T](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,]\d+)?)?)?'
+    r'(?: ?(?<zone>[zZ]|[+-](?<offsetHour>\d{2})(?::?(?<offsetMinute>\d{2}))?))?)?$',
+  );
+
+  static const _maxHistoryOffset = Duration(hours: 14);
+
+  static ({DateTime clock, bool zoned})? _historyCutoff(Object? value) {
+    if (value is! String) return null;
+    final fields = _historyTimestamp.firstMatch(value);
+    if (fields == null) return null;
+    int part(int index) => int.parse(fields[index] ?? '0');
+    final (year, month, day) = (part(1), part(2), part(3));
+    final (hour, minute, second) = (part(4), part(5), part(6));
+    final offsetHour = int.parse(fields.namedGroup('offsetHour') ?? '0');
+    final offsetMinute = int.parse(fields.namedGroup('offsetMinute') ?? '0');
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    if (offsetMinute > 59 ||
+        offsetHour * 60 + offsetMinute > _maxHistoryOffset.inMinutes) {
+      return null;
+    }
+    final date = DateTime.utc(year, month, day);
+    if (year == 0 || month != date.month || day != date.day) return null;
+    if (fields[4] == null) return (clock: date, zoned: false);
+    final zoned = fields.namedGroup('zone') != null;
+    final clock = DateTime.tryParse(zoned ? value : '${value}Z');
+    return clock == null ? null : (clock: clock, zoned: zoned);
   }
 
   /// Original m762p exact key: city + 16-character process terminal in M0.S.a.
@@ -454,6 +546,7 @@ class TuLookupService {
     required String? city,
     required String terminal,
     DateTime? time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     if (!_validCity(city)) return StationMatch.unmatched;
     final key = terminal.toUpperCase();
@@ -485,6 +578,7 @@ class TuLookupService {
           city: city,
           key: '$city${targets.single}',
           time: time,
+          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
         );
         return StationMatch(
           hit.entry,
@@ -512,21 +606,20 @@ class TuLookupService {
 
   static StationCodeEntry _localPresentationRow(TuLookupValue row) {
     final raw = row.rawValue;
-    final list = raw is List ? raw : const [];
-    return _localPresentation(
-      StationCodeEntry(
-        code: row.sourceKey,
-        sourceKey: row.sourceKey,
-        sourceField: row.sourceField,
-        type: list.isNotEmpty ? '${list[0]}' : '',
-        line: list.length > 1 ? '${list[1]}' : '',
-        station: list.isNotEmpty ? '${list.last}' : '',
-        system: 'tu',
-        kind: 'metro',
-        datasetFile: 'tu:lookup',
-        rawValueJson: jsonEncode(raw),
-      ),
-      row.sourceField,
+    final valid =
+        raw is List && raw.length == 3 && raw.every((v) => v is String);
+    if (!valid && row.sourceEntry != null) return row.sourceEntry!;
+    return StationCodeEntry(
+      code: row.sourceKey,
+      sourceKey: row.sourceKey,
+      sourceField: row.sourceField,
+      type: valid ? raw[0] as String : null,
+      line: valid ? raw[1] as String : null,
+      station: valid ? raw[2] as String : null,
+      system: 'tu',
+      kind: 'metro',
+      datasetFile: 'tu:lookup',
+      rawValueJson: row.sourceEntry?.rawValueJson ?? jsonEncode(raw),
     );
   }
 
@@ -534,10 +627,22 @@ class TuLookupService {
     StationCodeEntry row,
     String field,
   ) {
-    if (row.userOverride) return row;
-    final raw = row.rawValueJson == null ? null : jsonDecode(row.rawValueJson!);
-    if (raw is! List || (raw.length != 2 && raw.length != 3)) return row;
-    if (field == 'M0.n0.a' || field == 'M0.C.b') {
+    if (row.userOverride || row.rawValueJson == null) return row;
+    // The region's line and station columns are independent of this optional
+    // source representation. Keep them if its layout cannot be verified.
+    final Object? raw;
+    try {
+      raw = jsonDecode(row.rawValueJson!);
+    } on FormatException {
+      return row;
+    }
+    final pair = field == 'M0.n0.a' || field == 'M0.C.b';
+    if (raw is! List ||
+        raw.length != (pair ? 2 : 3) ||
+        raw.any((value) => value is! String)) {
+      return row;
+    }
+    if (pair) {
       final line = raw[0] as String;
       return _presentation(
         row,

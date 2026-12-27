@@ -94,6 +94,7 @@ import '../protocols/felica/models/jpy_amount_formatter.dart';
 import '../protocols/transit/card_parser.dart';
 import '../protocols/transit/city_union/city_union_models.dart';
 import '../protocols/transit/multiapp/application_evidence.dart';
+import '../protocols/transit/tunion/tunion_cash_log.dart';
 import '../protocols/transit/tunion/tunion_models.dart';
 import '../shared/app_support.dart';
 import '../shared/presentation/application_evidence_panel.dart';
@@ -676,6 +677,7 @@ class _GalleryViewState extends State<_GalleryView>
   final ScrollController _knowledgeScroll = ScrollController();
   int _knowledgeRevealToken = -1;
   GlobalKey? _knowledgeRevealKey;
+  GlobalKey? _knowledgeStationRevealKey;
 
   @override
   void didChangeDependencies() {

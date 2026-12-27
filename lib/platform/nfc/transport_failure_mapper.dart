@@ -1,6 +1,30 @@
 import 'package:flutter/services.dart';
 
 import '../../protocols/transport/transport_failure.dart';
+import 'nfc_models.dart';
+
+/// Android can deliver tag metadata even when the connection attempt failed.
+/// Optional metadata and MIFARE probes are independent of those connections.
+TransportFailure? mapNfcConnectionFailure(NfcScanResult tag) {
+  if (tag.isoDepConnected || tag.felicaConnected) return null;
+  for (final issue in tag.metadataIssues) {
+    switch (issue.stage) {
+      case 'ISO-DEP':
+        return const TransportFailure(
+          kind: TransportFailureKind.disconnected,
+          code: 'TAG_NOT_CONNECTED',
+          message: 'ISO-DEP 未连接',
+        );
+      case 'NFC-F connect':
+        return const TransportFailure(
+          kind: TransportFailureKind.disconnected,
+          code: 'FELICA_NOT_CONNECTED',
+          message: 'NFC-F 未连接',
+        );
+    }
+  }
+  return null;
+}
 
 /// Native codes are interpreted only at the platform boundary. A generic
 /// TRANSCEIVE_FAILED does not establish that the card physically left.

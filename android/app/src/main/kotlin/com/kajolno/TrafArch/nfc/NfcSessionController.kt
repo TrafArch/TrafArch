@@ -3,15 +3,11 @@ package com.kajolno.TrafArch.nfc
 import android.app.Activity
 import android.nfc.NfcAdapter
 import android.nfc.Tag
-import android.nfc.tech.TagTechnology
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import com.kajolno.TrafArch.NfcLogBuildFlags
-import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.FELICA_READER_FLAGS
-import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.ISO_DEP_READER_FLAGS
 import com.kajolno.TrafArch.nfc.NfcDiscoveryLifecycle.READER_FLAGS
 import com.kajolno.TrafArch.platform.OnceResult
 import java.io.IOException
@@ -25,15 +21,21 @@ internal class NfcSessionController(private val activity: Activity) {
     private enum class State { WAITING, DISCOVERING, CONNECTED, METADATA_ONLY, CLOSED }
 
     private class Session(
-        val id: String, val discovery: OnceResult, val readerFlags: Int,
-        val passive: Boolean, val probe: Boolean,
+        val id: String, val discovery: OnceResult, val felicaOnly: Boolean,
+        val silentRetry: Boolean, val probe: Boolean,
     ) {
-        val gate = Any()
-        @Volatile var stopped = false
+        val access = SessionTagAccess()
+        val registration = NfcDiscoveryLifecycle.Registration()
+        val stopped get() = access.stopped
         var state = State.WAITING // Main looper only.
         var connection: NfcConnection? = null // Installed on the main looper only.
         val replies = linkedSetOf<OnceResult>() // Main looper only.
-        val technologies = linkedSetOf<TagTechnology>() // Protected by gate; never do I/O under it.
+        var cancelDeadline: (() -> Unit)? = null
+
+        fun finishDiscovery() {
+            cancelDeadline?.invoke()
+            cancelDeadline = null
+        }
     }
 
     private class SessionWork(val session: Session, private val action: () -> Unit) : Runnable {
@@ -52,7 +54,6 @@ internal class NfcSessionController(private val activity: Activity) {
     private val io = NfcIoScheduler.io
     private val closer = NfcIoScheduler.closer
     private val metadata = TagMetadataReader()
-    private val taps = NfcTapGuard()
     private var active: Session? = null
     private var foreground = false
     private var disposed = false
@@ -65,7 +66,7 @@ internal class NfcSessionController(private val activity: Activity) {
 
     fun start(
         requestedId: String?, result: OnceResult, felicaOnly: Boolean,
-        probe: Boolean = false, passive: Boolean = false,
+        probe: Boolean = false, silentRetry: Boolean = false,
     ) {
         if (disposed) {
             result.error("NFC_STOPPED", "扫描已停止", null)
@@ -92,23 +93,13 @@ internal class NfcSessionController(private val activity: Activity) {
             return
         }
         active?.let { retire(it) }
-        val readerFlags = NfcDiscoveryLifecycle.readerFlags(felicaOnly, probe)
-        val session = Session(id, result, readerFlags, passive, probe)
+        val session = Session(id, result, felicaOnly, silentRetry, probe)
         active = session
-        if (probe) {
-            // The preceding interface has already been released. A bounded
-            // window checks for a companion while the card remains in place.
-            main.postDelayed({
-                if (active === session &&
-                    (session.state == State.WAITING || session.state == State.DISCOVERING)) {
-                    session.discovery.success(null)
-                    retire(session)
-                }
-            }, PROBE_WINDOW_MS)
-        }
-        if (felicaOnly && !probe) {
-            NfcDiscoveryLifecycle.armTimeout(
-                schedule = { delay, action -> main.postDelayed({ action() }, delay) },
+        if (probe || felicaOnly) {
+            session.cancelDeadline = NfcDiscoveryLifecycle.armTimeout(
+                probe = probe,
+                schedule = { delay, action -> main.postDelayed(action, delay) },
+                remove = main::removeCallbacks,
                 currentPhase = {
                     if (disposed || active !== session || session.stopped) null else when (session.state) {
                         State.WAITING -> NfcDiscoveryPhase.WAITING_FOR_TAG
@@ -117,10 +108,14 @@ internal class NfcSessionController(private val activity: Activity) {
                     }
                 },
                 onTimeout = { phase ->
-                    session.discovery.error(
-                        "NFC_DISCOVERY_TIMEOUT", "NFC 接口发现超时，请重新贴卡。",
-                        mapOf("sessionId" to session.id, "discoveryPhase" to phase.diagnosticValue),
-                    )
+                    if (probe) {
+                        session.discovery.success(null)
+                    } else {
+                        session.discovery.error(
+                            "NFC_DISCOVERY_TIMEOUT", "NFC 接口发现超时，请重新贴卡。",
+                            mapOf("sessionId" to session.id, "discoveryPhase" to phase.diagnosticValue),
+                        )
+                    }
                     retire(session)
                 },
             )
@@ -132,25 +127,35 @@ internal class NfcSessionController(private val activity: Activity) {
         if (disposed || active !== session || session.state != State.WAITING) return
         try {
             // Leave room for read-only NFC-F exchanges between presence checks.
-            val options = if (session.readerFlags == FELICA_READER_FLAGS) {
+            val options = if (session.felicaOnly) {
                 Bundle().apply {
                     putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 500)
                 }
             } else null
-            if (session.passive) taps.arm(SystemClock.elapsedRealtime())
+            val isCurrent = session.registration.begin {
+                !disposed && foreground && active === session &&
+                    !session.stopped && session.state == State.WAITING
+            }
+            val flags = NfcDiscoveryLifecycle.readerFlags(session.felicaOnly, session.probe, session.silentRetry)
+            val callback = object : NfcAdapter.ReaderCallback {
+                fun register(readerFlags: Int) {
+                    adapter?.enableReaderMode(activity, this, readerFlags, options)
+                }
+
+                override fun onTagDiscovered(tag: Tag) {
+                    main.post {
+                        if (!isCurrent()) return@post
+                        if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return@post
+                        session.state = State.DISCOVERING
+                        NfcDiscoveryLifecycle.onTagClaimed(flags, { connectTag(session, tag) }, ::register)
+                    }
+                }
+            }
             NfcDiscoveryLifecycle.activate(
-                flags = session.readerFlags,
-                isCurrent = {
-                    !disposed && foreground && active === session &&
-                        !session.stopped && session.state == State.WAITING
-                },
+                flags = flags,
+                isCurrent = isCurrent,
                 disable = { adapter?.disableReaderMode(activity) },
-                enable = { flags ->
-                    // Capture the registering session; never claim a newer pending reply.
-                    adapter?.enableReaderMode(activity, { tag ->
-                        main.post { discovered(session, tag) }
-                    }, flags, options)
-                },
+                enable = callback::register,
             )
         } catch (error: Exception) {
             session.discovery.error("NFC_SCAN_FAILED", error.message ?: "无法启动 NFC 扫描", details(session, error))
@@ -166,32 +171,13 @@ internal class NfcSessionController(private val activity: Activity) {
             NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS, null)
     }
 
-    private fun discovered(session: Session, tag: Tag) {
-        if (disposed || !foreground || active !== session || session.state != State.WAITING) return
-        if (!NfcDiscoveryLifecycle.acceptsTag(
-                felicaOnly = session.readerFlags == FELICA_READER_FLAGS,
-                hasFelica = tag.techList?.any { it == "android.nfc.tech.NfcF" } == true,
-            )) return
-        if (session.readerFlags == ISO_DEP_READER_FLAGS &&
-            tag.techList?.contains("android.nfc.tech.IsoDep") != true) return
-        val uid = tag.id ?: byteArrayOf()
-        if (session.passive && taps.repeated(uid, SystemClock.elapsedRealtime())) {
-            // Only the new passive discovery may ignore a held tag. During a
-            // radio switch the next probe still needs to communicate with it.
-            try {
-                adapter?.ignore(tag, 350, { taps.removed(uid) }, main)
-            } catch (_: RuntimeException) {
-                // Reader mode still checks presence until the tag leaves.
-            }
-            return
-        }
-        taps.accept(uid, session.probe)
-        session.state = State.DISCOVERING
+    private fun connectTag(session: Session, tag: Tag) {
         io.execute(SessionWork(session) {
             try {
-                val discovery = metadata.read(tag, access(session), preferFelica = session.readerFlags == FELICA_READER_FLAGS)
+                val discovery = metadata.read(tag, session.access, preferFelica = session.felicaOnly)
                 main.post {
                     if (active === session && !session.stopped) {
+                        session.finishDiscovery()
                         session.connection = discovery.connection
                         session.state = if (discovery.connection == null) State.METADATA_ONLY else State.CONNECTED
                         discovery.metadata["sessionId"] = session.id
@@ -207,21 +193,6 @@ internal class NfcSessionController(private val activity: Activity) {
                 }
             }
         })
-    }
-
-    private fun access(session: Session) = object : SessionTagAccess {
-        override fun checkActive() { if (session.stopped) throw NfcSessionClosed() }
-        override fun own(technology: TagTechnology) {
-            synchronized(session.gate) {
-                checkActive()
-                session.technologies.add(technology)
-            }
-        }
-        override fun release(technology: TagTechnology) {
-            // Worker only. Keep a failed close registered for the retirement sweep.
-            technology.close()
-            synchronized(session.gate) { session.technologies.remove(technology) }
-        }
     }
 
     fun transceive(id: String?, felica: Boolean, bytes: ByteArray, result: OnceResult) {
@@ -304,10 +275,8 @@ internal class NfcSessionController(private val activity: Activity) {
         history.unresolved[session.id]?.let { return it }
         val retirement = history.retire(session.id) { Retirement() }
         lastRetiredId = session.id
-        val toAbort = synchronized(session.gate) {
-            session.stopped = true
-            session.technologies.toList()
-        }
+        val toAbort = session.access.stop(connecting = session.state == State.DISCOVERING)
+        session.finishDiscovery()
         session.state = State.CLOSED
         session.connection = null
         if (active === session) active = null
@@ -334,11 +303,7 @@ internal class NfcSessionController(private val activity: Activity) {
             if (task is SessionWork && task.session === session) io.remove(task)
         }
         val abort = closer.submit {
-            toAbort.forEach { technology ->
-                try { technology.close() } catch (error: Exception) {
-                    Log.w("NFC", "Abort close failed: ${error.message}")
-                }
-            }
+            if (toAbort.run().isNotEmpty()) Log.w("NFC", "Abort close failed")
         }
         // FIFO: no successor connect may run until BOTH abort and the old worker have finished.
         // Captured only after the old worker and abort have drained. A failed
@@ -357,10 +322,7 @@ internal class NfcSessionController(private val activity: Activity) {
                 val errors = readerErrors.toMutableList()
                 try {
                     abort.get()
-                    val actions = physical ?: synchronized(session.gate) {
-                        NfcCloseActions(session.technologies.map { technology -> { technology.close() } })
-                            .also { session.technologies.clear(); physical = it }
-                    }
+                    val actions = physical ?: session.access.sweep().also { physical = it }
                     errors.addAll(actions.run())
                 } catch (error: Exception) {
                     errors.add(error.message ?: error.javaClass.simpleName)
@@ -415,7 +377,7 @@ internal class NfcSessionController(private val activity: Activity) {
         if (session?.state == State.WAITING) enableDiscovery(session)
         else if (session == null) {
             try { enableIdleReaderMode() } catch (error: Exception) {
-                Log.w("NFC", "Failed to enable idle reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to enable idle reader mode", error))
             }
         }
     }
@@ -425,7 +387,7 @@ internal class NfcSessionController(private val activity: Activity) {
         // Keep DISCOVERING / CONNECTED reads alive as before; suspend idle and waiting discovery.
         if (active == null || active?.state == State.WAITING) {
             try { adapter?.disableReaderMode(activity) } catch (error: Exception) {
-                Log.w("NFC", "Failed to pause reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to pause reader mode", error))
             }
         }
     }
@@ -437,7 +399,7 @@ internal class NfcSessionController(private val activity: Activity) {
         active?.let { retire(it) }
         if (!hadActiveSession && foreground) {
             try { adapter?.disableReaderMode(activity) } catch (error: Exception) {
-                Log.w("NFC", "Failed to dispose idle reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to dispose idle reader mode", error))
             }
         }
         // Finish channel replies before the messenger is detached. Physical
@@ -471,6 +433,5 @@ internal class NfcSessionController(private val activity: Activity) {
     companion object {
         private const val MAX_PENDING_COMMANDS = 64
         private const val CLOSE_ACK_TIMEOUT_MS = 10_000L
-        private const val PROBE_WINDOW_MS = 900L
     }
 }

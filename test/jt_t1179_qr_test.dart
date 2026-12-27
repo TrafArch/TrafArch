@@ -487,6 +487,48 @@ void main() {
       });
     }
 
+    test('连续清除同一乘车码失败时只提示一次，原码和获取时间仍可重试', () async {
+      final memory = _QrMemory()..release.complete();
+      final app = _newApp(memory: memory);
+      await app.init();
+      final time = DateTime.utc(2026, 12, 12, 8, 30);
+      expect(app.parseQrBytes(sampleQr(), capturedAt: time), isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      memory.failWrite = true;
+      var failures = 0;
+      final first = app.clearQr(onFailure: () => failures++);
+      final second = app.clearQr(onFailure: () => failures++);
+      expect(await Future.wait([first, second]), [false, false]);
+      expect(failures, 1);
+      expect(app.qrRaw, sampleQr());
+      expect(app.qr.capturedAt, time);
+      memory.failWrite = false;
+      expect(await app.clearQr(), isTrue);
+      expect(app.qrRaw, isNull);
+      expect(RecoveryState.decode(memory.text!).qrBytes, isNull);
+    });
+
+    test('清除期间收到新码后再次清除，失败只恢复新码', () async {
+      final memory = _QrMemory()..release.complete();
+      final app = _newApp(memory: memory);
+      await app.init();
+      expect(app.parseQrBytes(sampleQr()), isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      memory.failWrite = true;
+      var oldFailures = 0;
+      var newFailures = 0;
+      final first = app.clearQr(onFailure: () => oldFailures++);
+      final newer = sampleQr()..[131] = 0x42;
+      final time = DateTime.utc(2026, 12, 12, 8, 45);
+      expect(app.parseQrBytes(newer, capturedAt: time), isTrue);
+      final second = app.clearQr(onFailure: () => newFailures++);
+      expect(app.qrRaw, isNull);
+      expect(await Future.wait([first, second]), [false, false]);
+      expect((oldFailures, newFailures), (0, 1));
+      expect(app.qrRaw, newer);
+      expect(app.qr.capturedAt, time);
+    });
+
     test('现场写入失败时保留乘车码以便重试，重试只清除二维码', () async {
       final memory = _QrMemory()..release.complete();
       final app = _newApp(memory: memory);

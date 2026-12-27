@@ -1,13 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
+import 'package:transit_card_analyzer/features/scan/domain/captured_frame.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
@@ -22,6 +28,32 @@ const _selectWhctc = '00A40400094150312E5748435443';
 
 void main() {
   group('老版武汉通（WHCTC）', () {
+    test('MF 10 的前五字节全为填充时不建立共用档案，保留文件原文和钱包', () async {
+      final service = CardIdentificationService(KnowledgeBase.empty());
+      for (final (number, expected) in [
+        (List.filled(5, 0xFF), null),
+        (List.filled(5, 0), null),
+        ([0, 0, 0xFF, 0, 0xFF], '0000FF00FF'),
+      ]) {
+        final raw = [...number, ...List.filled(22, 1)];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B08A0000') return _ok(raw);
+          return _whctcResponse(cmd);
+        });
+        final outcome = (await LocalCardReader(link.call).read())!;
+        final wallet = outcome.applications.singleWhere((a) => a.appId == 'wuhan');
+        final identified = service.identify(outcome.parsedCard);
+        expect(identified?.fingerprint, expected == null ? null : 'local_card::$expected');
+        expect(wallet.cardNumber, expected);
+        expect(wallet.balanceFen, 1000);
+        expect(wallet.trips.single.balanceDelta, -1000);
+        expect(
+          wallet.records.singleWhere((r) => r.commandHex == '00B08A0000').response,
+          _ok(raw),
+        );
+      }
+    });
+
     test('普通钱包扣款不推定交通方式', () async {
       final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
       final presentation = describeLocalTrip(result.readResult.trips.single,
@@ -47,6 +79,335 @@ void main() {
       expect(result.readResult.trips.map((r) => r.recordNumber), [1, 2]);
       expect(slots, [2, 3]);
     });
+
+    test('整批只返回完整前缀时继续补读，遇相同原文回卷停止', () async {
+      final older = List.of(_logRecord)..[8] = 0x80;
+      final slots = <int>[];
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') {
+          return _ok([..._logRecord, ...List.filled(23, 0)]);
+        }
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+          slots.add(cmd[2]);
+          return _ok(cmd[2] == 3 ? older : _logRecord);
+        }
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      final trips = result.readResult.trips;
+      expect(trips.map((r) => r.recordNumber), [1, 3]);
+      expect(trips.map((r) => r.balanceDelta), [-1000, -896]);
+      expect(slots, [3, 4]);
+      expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isTrue);
+    });
+
+    test('武汉通单槽返回超长原文时不截取首笔计费，停止该文件并保留响应', () async {
+      final older = List.of(_logRecord)..[1] = 2;
+      for (final length in [24, 46]) {
+        final raw = [...older, ..._logRecord].take(length).toList();
+        final slots = <int>[];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500') return _ok(_logRecord);
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            slots.add(cmd[2]);
+            return _ok(raw);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        expect(app.trips.map((row) => row.balanceDelta), [-1000]);
+        expect(slots, [2]);
+        expect(app.state, ApplicationProbeState.partial);
+        expect(app.readError, contains('长度 $length'));
+        expect(app.transportFailure, isNull);
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        final malformed = restored.records.singleWhere((row) => row.hasError);
+        expect(malformed.recordNumber, 2);
+        expect(malformed.fileSelector, 0xC4);
+        expect(malformed.response, raw);
+        expect(restored.trips.single.response, _logRecord);
+        expect(result.applications.last.probed, isTrue);
+      }
+    });
+
+    test('武汉通单槽短读后保留原文和后续交易，空响应结束补读', () async {
+      final older = List.of(_logRecord)..[1] = 2;
+      for (final length in [1, 22]) {
+        final short = _logRecord.take(length).toList();
+        final slots = <int>[];
+        final link = _CardLink((cmd) {
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            slots.add(cmd[2]);
+            return switch (cmd[2]) {
+              1 => _ok(_logRecord),
+              2 => _ok(short),
+              3 => _ok(older),
+              _ => _ok([]),
+            };
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        expect(app.trips.map((row) => row.recordNumber), [1, 3]);
+        expect(slots, [1, 2, 3, 4]);
+        expect(app.state, ApplicationProbeState.partial);
+        expect(app.readError, contains('长度 $length'));
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        final malformed = restored.records.singleWhere((row) => row.hasError);
+        expect(malformed.recordNumber, 2);
+        expect(malformed.response, short);
+        expect(restored.trips.last.response, older);
+        expect(result.applications.last.probed, isTrue);
+      }
+    });
+
+    test('武汉通整批续帧中断时仅保留完整槽位，空槽和尾部碎片原样可查', () async {
+      for (final length in [70, 23, 22]) {
+        final prefix = [
+          ..._logRecord,
+          ...List.filled(23, 0),
+          ...(List.of(_logRecord)..[1] = 2),
+          0xA5,
+        ].take(length).toList();
+        final commands = <String>[];
+        final link = _CardLink((cmd) {
+          final key = _hex(cmd);
+          commands.add(key);
+          if (key == '00B201C500') return [...prefix.take(11), 0x61, 0x40];
+          if (key == '00C0000040') return [...prefix.skip(11), 0x61, 0x16];
+          if (key == '00C0000016') {
+            if (length == 23) return [0x90];
+            throw _tagLost;
+          }
+          return _whctcResponse(cmd);
+        });
+        final scan = await LocalCardReader(link.call).scan();
+        final app = scan.applications.singleWhere((a) => a.appId == 'wuhan');
+        expect(app.trips.map((r) => r.recordNumber), [
+          if (length >= 23) 1,
+          if (length == 70) 3,
+        ]);
+        expect(app.trips.map((r) => r.balanceDelta), everyElement(-1000));
+        expect(app.balanceFen, 1000);
+        expect(app.state, ApplicationProbeState.partial);
+        expect(
+          app.transportFailure?.kind,
+          length == 23
+              ? TransportFailureKind.malformedFrame
+              : TransportFailureKind.tagLost,
+        );
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        expect(
+          restored.records.singleWhere((r) => r.hasError).response,
+          prefix,
+        );
+        expect(commands.last, '00C0000016');
+        expect(
+          scan.applications.singleWhere((a) => a.appId == 'cu').probed,
+          isFalse,
+        );
+      }
+    });
+
+    test('整批前缀补读时移卡保留已读流水，不再探测后续应用', () async {
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') return _ok(_logRecord);
+        if (_hex(cmd) == '00B202C400') throw _tagLost;
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      expect(result.readResult.trips.single.response, _logRecord);
+      expect(result.readResult.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isFalse);
+    });
+
+    test('整包被拒且逐读十槽完全相同时只核实一笔，原始响应仍全部可查', () async {
+      final link = _CardLink((cmd) {
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) return _ok(_logRecord);
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+      expect(result.readResult.trips.map((r) => r.balanceDelta), [-1000]);
+      expect(app.recordCount, 1);
+      expect(app.state, ApplicationProbeState.partial);
+      expect(app.readError, contains('仅确认一笔'));
+      expect(app.transportFailure, isNull);
+      expect(result.applications.last.probed, isTrue);
+      final restored = ApplicationEvidence.tryParse(app.toJson())!;
+      expect(restored.trips.single.recordNumber, 1);
+      expect(restored.readError, app.readError);
+      final raw = restored.records.where((r) => r.fileSelector == 0xC4);
+      expect(raw.map((r) => r.recordNumber), [for (var i = 1; i <= 10; i++) i]);
+      expect(raw.map((r) => r.response), everyElement(_logRecord));
+
+      final repository = CardRepository(testDatabase());
+      final controller = ArchiveController(
+        repository,
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(controller.dispose);
+      final view = ScanPresentation(
+        TransitReadOutcome(result.parsedCard, applications: result.applications),
+        KnowledgeBase.empty(),
+      );
+      controller.stage(view, 'wuhan-replay', DateTime.utc(2026, 12, 27), const []);
+      expect(await controller.accept(controller.pending!.pendingSaveId), isTrue);
+      final card = (await repository.getAllCards()).single;
+      final history = await ArchiveHistory(repository).load(card.id);
+      expect(history.localCardRecords.single.fields['rawBody'], _logRecord);
+      expect(projectGalleryArchiveSpending(history).total, 1000);
+      expect(projectArchiveRecords([history]).single['amount'], '-10.00');
+    });
+
+    for (final length in [1, 22, 23, 46]) {
+      test('武汉通整包 $length 字节时按完整槽位区分逐槽回显与独立流水', () async {
+        final slots = <int>[];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500') {
+            return _ok([..._logRecord, ..._logRecord].take(length).toList());
+          }
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            slots.add(cmd[2]);
+            return _ok(_logRecord);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        final count = length == 46 ? 2 : 1;
+        expect(app.recordCount, count);
+        expect(result.readResult.trips.map((r) => r.balanceDelta), List.filled(count, -1000));
+        if (length < 23) {
+          expect(slots, [for (var i = 1; i <= 10; i++) i]);
+          expect(app.readError, contains('仅确认一笔'));
+          final raw = app.records.where((r) => r.fileSelector == 0xC4);
+          expect(raw.map((r) => r.response), List.filled(10, _logRecord));
+        } else {
+          expect(slots, [count + 1]);
+          expect(app.readError, isNull);
+        }
+      });
+    }
+
+    for (final scenario in ['正常到达末尾', '中途移卡', '末槽序号不同', '整包明确返回十槽']) {
+      test('武汉通相同原文有独立槽位或证据不足时保留全部流水 $scenario', () async {
+        final next = List.of(_logRecord)..[1] = 2;
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500' && scenario == '整包明确返回十槽') {
+            return _ok([for (var i = 0; i < 10; i++) ..._logRecord]);
+          }
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            if (cmd[2] == 3 && scenario == '正常到达末尾') return [0x6A, 0x83];
+            if (cmd[2] == 3 && scenario == '中途移卡') throw _tagLost;
+            return _ok(cmd[2] == 10 ? next : _logRecord);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        final count = ['正常到达末尾', '中途移卡'].contains(scenario) ? 2 : 10;
+        expect(app.trips, hasLength(count));
+        expect(app.trips.last.response, scenario == '末槽序号不同' ? next : _logRecord);
+        if (scenario == '中途移卡') {
+          expect(app.transportFailure?.kind, TransportFailureKind.tagLost);
+        } else {
+          expect(app.readError, isNull);
+        }
+      });
+    }
+
+    for (final (scenario, count) in [
+      ('逐槽回显', 1),
+      ('整包首槽不全', 1),
+      ('完整批量', 10),
+      ('缺帧', 10),
+      ('其他应用', 10),
+      ('不同响应', 10),
+    ]) {
+      test('旧版武汉通十笔相同流水按本次物理响应核对 $scenario', () async {
+        final frames = <CapturedFrame>[];
+        final at = DateTime.utc(2026, 12, 27);
+        const attempt = 'legacy-whctc';
+        final result = (await LocalCardReader((command) async {
+          final response = switch (_hex(command)) {
+            '00B201C500' when scenario == '完整批量' =>
+              _ok([for (var i = 0; i < 10; i++) ..._logRecord]),
+            '00B201C500' when scenario == '整包首槽不全' => _ok([0, 1]),
+            _ when command[1] == 0xB2 && command[3] == 0xC4 => _ok(_logRecord),
+            _ => _whctcResponse(command),
+          };
+          frames.add(
+            CapturedFrame(
+              sessionId: attempt,
+              index: frames.length,
+              transport: 'iso-dep',
+              capturedAt: at,
+              command: command,
+              response: response,
+            ),
+          );
+          return response;
+        }).read())!;
+        final repo = CardRepository(testDatabase());
+        final controller = ArchiveController(
+          repo,
+          const MethodChannelLogExporter(),
+          (_) {},
+        );
+        addTearDown(controller.dispose);
+        final view = ScanPresentation(
+          TransitReadOutcome(result.parsedCard, applications: result.applications),
+          KnowledgeBase.empty(),
+        );
+        controller.stage(view, attempt, at, frames);
+        final item = controller.pending!;
+        final json = jsonDecode(item.sessionDataJson!) as Map;
+        // Older versions projected every successful slot as a separate trip.
+        final local = json['localCardTrips'] as Map;
+        final first = (local['records'] as List).first as Map;
+        local['records'] = [
+          for (var i = 1; i <= 10; i++) {...first, 'recordNumber': i},
+        ];
+        final physical = (json['rawEvidence'] as List)
+            .where((row) => row['kind'] == 'physical_frame');
+        for (final frame in physical) {
+          final cmd = _hex(List<int>.from(frame['command']));
+          if (scenario == '缺帧' && cmd == '00B205C400') frame['index'] = -1;
+          if (scenario == '其他应用' && cmd == _selectWhctc) {
+            frame['command'][5] = 0;
+          }
+          if (scenario == '不同响应' && cmd == '00B209C400') {
+            frame['response'][1] = 2;
+          }
+        }
+        await repo.saveIdentity(
+          fingerprint: item.fingerprint,
+          identity: item.identity,
+          sessionDataJson: jsonEncode(json),
+          readAt: at,
+        );
+        final doc = (await repo.exportDocuments()).single;
+        final history = await ArchiveHistory(repo).load(doc.card.id);
+        expect(history.localCardRecords, hasLength(count));
+        expect(projectGalleryArchiveSpending(history).total, 1000 * count);
+        expect(projectArchiveRecords([history]), hasLength(count));
+        final stored = jsonDecode(doc.batches.single.payloadJson);
+        expect(stored['rawEvidence'], json['rawEvidence']);
+        expect(stored['localCardTrips'], local);
+        if (count == 1) {
+          controller.clearSession();
+          controller.stage(view, 'new', at.add(const Duration(days: 1)), const []);
+          expect(await controller.accept('new'), isTrue);
+          final next = await ArchiveHistory(repo).load(doc.card.id);
+          expect(next.localCardRecords, hasLength(1));
+          expect(projectGalleryArchiveSpending(next).total, 1000);
+        }
+      });
+    }
 
     test('非法交易时间保留原始记录并标记时间未知', () async {
       for (final date in [[0x20,0x26,2,0x31], [0x20,0x26,0x0a,1]]) {
@@ -84,52 +445,69 @@ void main() {
       expect(rows.single.containsKey('balanceAfter'), isFalse);
     });
 
-    test('新交易将旧流水推到下一槽时档案只保留两笔', () async {
-      final db = testDatabase();
-      addTearDown(db.close);
-      final repository = CardRepository(db);
-      final controller = ArchiveController(
-        repository,
-        const MethodChannelLogExporter(),
-        (_) {},
+    for (final repeated in [false, true]) {
+      test(
+        repeated ? '武汉通同批不同槽的相同原文分别计入，重读换槽只新增一笔' : '新交易将旧流水推到下一槽时档案只保留两笔',
+        () async {
+          final db = testDatabase();
+          final repository = CardRepository(db);
+          final controller = ArchiveController(
+            repository,
+            const MethodChannelLogExporter(),
+            (_) {},
+          );
+          addTearDown(controller.dispose);
+          final next = List.of(_logRecord)..[1] = 2;
+          final old = [_logRecord, if (repeated) _logRecord];
+          for (final (day, records) in [
+            (1, old),
+            (2, [next, ...old]),
+            if (repeated) (3, [next, _logRecord]),
+          ]) {
+            final link = _CardLink(
+              (cmd) => _hex(cmd) == '00B201C500'
+                  ? _ok(records.expand((r) => r).toList())
+                  : _whctcResponse(cmd),
+            );
+            final result = (await LocalCardReader(link.call).read())!;
+            expect(result.readResult.trips, hasLength(records.length));
+            final view = ScanPresentation(
+              TransitReadOutcome(
+                result.parsedCard,
+                applications: result.applications,
+              ),
+              KnowledgeBase.empty(),
+            );
+            controller.stage(
+              view,
+              'wuhan-$day',
+              DateTime.utc(2026, 11, day),
+              const [],
+            );
+            expect(
+              await controller.accept(controller.pending!.pendingSaveId),
+              isTrue,
+            );
+            final card = (await repository.getAllCards()).single;
+            final history = await ArchiveHistory(repository).load(card.id);
+            final expected = [...old, if (day > 1) next];
+            expect(history.batches, hasLength(day));
+            expect(
+              history.localCardRecords.map((r) => r.fields['rawBody']),
+              unorderedEquals(expected),
+            );
+            expect(
+              projectGalleryArchiveSpending(history).total,
+              1000 * expected.length,
+            );
+            expect(
+              projectArchiveRecords([history]).map((r) => r['amount']),
+              List.filled(expected.length, '-10.00'),
+            );
+          }
+        },
       );
-      addTearDown(controller.dispose);
-      final next = List.of(_logRecord)..[1] = 2;
-      for (final (day, records) in [
-        (1, [_logRecord]),
-        (2, [next, _logRecord]),
-      ]) {
-        final link = _CardLink(
-          (cmd) => _hex(cmd) == '00B201C500'
-              ? _ok(records.expand((r) => r).toList())
-              : _whctcResponse(cmd),
-        );
-        final result = (await LocalCardReader(link.call).read())!;
-        final view = ScanPresentation(
-          TransitReadOutcome(
-            result.parsedCard,
-            applications: result.applications,
-          ),
-          KnowledgeBase.empty(),
-        );
-        controller.stage(
-          view,
-          'wuhan-$day',
-          DateTime.utc(2026, 11, day),
-          const [],
-        );
-        expect(
-          await controller.accept(controller.pending!.pendingSaveId),
-          isTrue,
-        );
-      }
-      final card = (await repository.getAllCards()).single;
-      final history = await ArchiveHistory(repository).load(card.id);
-      expect(
-        history.localCardRecords.map((r) => r.fields['rawBody']),
-        unorderedEquals([_logRecord, next]),
-      );
-    });
+    }
 
     test('AP1.WHCTC 确认后读取卡号 / 有效期 / 余额 / SFI 24 流水', () async {
       final link = _CardLink(_whctcResponse);

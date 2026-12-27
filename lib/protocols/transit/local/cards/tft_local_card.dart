@@ -14,6 +14,21 @@ class TftLocalCard implements LocalWalletReader {
 
   static const String moduleName = '天府通';
 
+  /// Older snapshots retained the selected directory in the slot label.
+  /// Accept only labels produced by the matching file and physical slot.
+  static String? legacyDirectory(Object? label, Object? selector, Object? slot) {
+    if (slot is! int || slot < 1 || slot > 31) return null;
+    for (final file in const [TripFile.metro, TripFile.suxinTx, TripFile.bus]) {
+      if (selector != file.p2) continue;
+      final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+      if (label == 'TFT / 0x$sfi #$slot') return 'TFT';
+      if (file != TripFile.suxinTx && label == '1002 / 0x$sfi #$slot') {
+        return '1002';
+      }
+    }
+    return null;
+  }
+
   @override
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     final r = await _apdu(CardAid.tft, 'SELECT TFT', records: records);

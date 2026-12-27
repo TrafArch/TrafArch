@@ -198,6 +198,73 @@ void main() {
     semantics.dispose();
   });
 
+  for (final accessible in [false, true]) {
+    testWidgets('短时读卡错误在读屏时延长阅读时间，普通模式按原计划收起 $accessible', (tester) async {
+      await mount(tester, accessible: accessible, reduced: true);
+      GalleryFeedbackHost.readStatus(
+        pageContext,
+        Object(),
+        '读取中断，请重新贴卡',
+        type: GalleryFeedbackType.error,
+        lifetime: const Duration(seconds: 2),
+      );
+      await tester.pump();
+      expect(surface, findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(surface, accessible ? findsOneWidget : findsNothing);
+      if (accessible) {
+        await tester.pump(const Duration(seconds: 7));
+        await tester.pump();
+        expect(surface, findsNothing);
+      }
+    });
+  }
+
+  testWidgets('读卡错误已显示时开启读屏，为当前提示重新留出阅读时间', (tester) async {
+    await mount(tester, reduced: true);
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '读取中断，请重新贴卡',
+      type: GalleryFeedbackType.error,
+      lifetime: const Duration(seconds: 2),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1500));
+    await mount(tester, reduced: true, accessible: true, cleanup: false);
+    await tester.pump(const Duration(seconds: 9));
+    expect(surface, findsOneWidget);
+    expect(find.bySemanticsLabel('操作失败，读取中断，请重新贴卡'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('读卡确认等待期间开启读屏，原倒计时不再提前跳过确认', (tester) async {
+    await mount(tester);
+    var updates = 0;
+    var skips = 0;
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '已有通勤卡',
+      actionLabel: '更新',
+      onAction: () => updates++,
+      onClosed: () => skips++,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await mount(tester, accessible: true, cleanup: false, settle: false);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 8));
+    expect(skips, 0);
+    await tester.tap(find.text('更新'));
+    await tester.pumpAndSettle();
+    expect((updates, skips), (1, 0));
+    expect(surface, findsNothing);
+  });
+
   testWidgets('新一轮检查成功时倒计时重新开始，读卡接管后不再被旧提示关闭', (tester) async {
     await mount(tester);
     await showCurrent(tester);
@@ -530,6 +597,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(surface, findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final gesture in ['按住撤回', '按住关闭', '同帧关闭', '右滑']) {
+    testWidgets('读卡确认接管横幅时，之前的「$gesture」不会更新或跳过新卡', (tester) async {
+      await mount(tester, reduced: true);
+      var undo = 0;
+      var update = 0;
+      var skip = 0;
+      GalleryFeedbackHost.show(
+        pageContext,
+        '已删除旧卡',
+        actionLabel: '撤回',
+        onAction: () => undo++,
+      );
+      await tester.pump();
+      final touch = await tester.startGesture(
+        tester.getCenter(switch (gesture) {
+          '按住撤回' => find.text('撤回'),
+          '按住关闭' || '同帧关闭' => close,
+          _ => surface,
+        }),
+      );
+      if (gesture == '右滑') await touch.moveBy(const Offset(40, 0));
+      await tester.pump(const Duration(milliseconds: 120));
+      GalleryFeedbackHost.readStatus(
+        pageContext,
+        Object(),
+        '通勤卡已在卡包中',
+        actionLabel: '更新',
+        onAction: () => update++,
+        onClosed: () => skip++,
+      );
+      if (gesture != '同帧关闭') await tester.pump();
+      if (gesture == '右滑') await touch.moveBy(const Offset(150, 0));
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect((undo, update, skip), (0, 0, 0));
+      await tester.tap(find.text('更新'));
+      await tester.pumpAndSettle();
+      expect((undo, update, skip), (0, 1, 0));
+      await tester.tap(find.text('撤回'));
+      await tester.pumpAndSettle();
+      expect((undo, update, skip), (1, 1, 0));
+    });
+  }
+
+  testWidgets('系统取消已超过阈值的右滑时，不替用户跳过待确认的读卡结果', (tester) async {
+    await mount(tester, reduced: true);
+    var updates = 0;
+    var skips = 0;
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '通勤卡已在卡包中',
+      actionLabel: '更新',
+      onAction: () => updates++,
+      onClosed: () => skips++,
+    );
+    await tester.pump();
+    final origin = tester.getTopLeft(surface);
+    final gesture = await tester.startGesture(origin + const Offset(40, 12));
+    await gesture.moveBy(const Offset(160, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(surface).dx, greaterThan(origin.dx + 96));
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(skips, 0);
+    expect(tester.getTopLeft(surface), origin);
+    await tester.tap(find.text('更新'));
+    await tester.pumpAndSettle();
+    expect((updates, skips), (1, 0));
   });
 
   testWidgets('读卡中的顶部提示不能右滑划走', (tester) async {

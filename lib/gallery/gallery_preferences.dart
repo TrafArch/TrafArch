@@ -366,6 +366,8 @@ class GalleryPreferences extends ChangeNotifier {
   final _cachedFaces = <String, GalleryFaceSnapshot?>{};
   int _cachedBytes = 0;
   final _faceRevisions = <String, int>{};
+  int faceRevision(String id) => _faceRevisions[id] ?? 0;
+
   // One storage read per id, one application per projection. A caller joining
   // an in-flight restore needs the application future, not just the revision.
   final _faceRestores =

@@ -1,10 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
+import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
+import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
+import 'package:transit_card_analyzer/protocols/transit/multiapp/local_application_capture.dart';
 
 import 'support/archive_field_round_trip.dart';
 
@@ -228,6 +233,107 @@ void main() {
           .entries,
       isEmpty,
     );
+  });
+
+  test('旧天府通次卡与主钱包仅留目录标签时，相同槽号和原文仍保留两笔', () async {
+    final app = await _scan({
+      ('TFT', '00B201C417'): _sale,
+      ('1002', '00B201C417'): _sale,
+    });
+    expect(app.trips.map((r) => r.tripDelta), [null, -291]);
+    final batch = _batch(
+      'legacy',
+      CardSessionSnapshot(
+        context: const ArchiveContext(
+          systemId: 'local_card',
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        extensions: {
+          'localCardTrips': {
+            'cardKindLabel': '天府通',
+            'records': [
+              for (final row in app.trips.reversed)
+                {
+                  'recordNumber': row.recordNumber,
+                  'fileSelector': row.fileSelector,
+                  'timestamp': row.timestamp.millisecondsSinceEpoch,
+                  'label': row.label,
+                  'balanceDelta': row.balanceDelta,
+                  'rawBody': row.rawBody,
+                },
+            ],
+          },
+        },
+      ),
+    );
+    final history = _history([batch, batch]);
+    expect(
+      history.localCardRecords.map((row) => row.fields['label']),
+      unorderedEquals(['TFT / 0x18 #1', '1002 / 0x18 #1']),
+    );
+    expect(projectGalleryArchiveSpending(history).total, 291);
+    final fields = await reimportArchiveFields(batch.decoded.rawJson);
+    expect(fields.importedRecords, hasLength(2));
+    expect(projectGalleryArchiveSpending(fields).total, 291);
+  });
+
+  test('旧天府通次卡缺少次数时不把原值显示成消费或充值', () async {
+    final app = await _scan({
+      ('1002', '00B201C417'): _sale,
+      ('1002', '00B2014C17'): '00020000000000000A0211223344556620261124173900',
+    });
+    expect(app.trips.map((r) => r.tripDelta), [-291, 10]);
+    final batch = _batch(
+      'legacy',
+      CardSessionSnapshot(
+        extensions: {
+          'localCardTrips': {
+            'cardKindLabel': '天府通',
+            'records': [
+              for (final r in app.trips)
+                captureLocalRecord(r)
+                  ..remove('tripDelta')
+                  ..removeWhere((key, _) => key == 'directory' && r.posType == 9)
+                  ..['balanceDelta'] = r.tripDelta,
+            ],
+          },
+        },
+      ),
+    );
+    final history = ArchiveHistoryResult(
+      card: const SavedCard(
+        id: 'tft',
+        cardFingerprint: 'local_card::tft',
+        cardType: 'local_card',
+        identificationSource: 'parser_only',
+        createdAt: 0,
+        updatedAt: 0,
+      ),
+      batches: [batch],
+      localCardRecords: ArchiveHistory.projectLocalCardRecords([batch]),
+    );
+    for (final row in history.localCardRecords) {
+      const profile = LocalTripProfile.tft;
+      final trip = restoreLocalTripRecord(row.fields, profile: profile)!;
+      final info = describeLocalTrip(
+        trip,
+        currencySymbol: '¥',
+        profile: profile,
+      ).info;
+      expect(info.amountText, isNull);
+      expect(info.fields, contains(('次数变化', '未知')));
+      expect(info.isRecharge, isFalse);
+      expect(info.isConsume, isFalse);
+    }
+    expect(projectGalleryArchiveSpending(history).total, 0);
+    final rows = projectArchiveRecords([history]);
+    expect(rows.map((r) => r['amount_raw']), unorderedEquals(['-291', '10']));
+    expect(rows.map((r) => r['amount_unit']), everyElement('unknown'));
+    expect(rows.map((r) => r['record_type']), everyElement('交易'));
+    final export = buildArchiveHistoryExport([history]);
+    expect('次数变化未知'.allMatches(export), hasLength(2));
+    expect(export, isNot(contains('¥')));
   });
 
   test('旧天府通独立档案用原目录标签和同钱包币种识别人民币流水', () {

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../protocols/transit/local/cards/macau_pass_card.dart';
+import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/local/cards/wuhan_tong_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/local_application_capture.dart'
@@ -134,15 +135,20 @@ bool hasLocalWalletAmount(
 
 bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   if (walletCurrency != 'CNY' || record.tripDelta != null) return false;
-  if (record.directory != null) return record.directory == 'TFT';
-  // Old captures retained the selected directory only in the file/slot label.
-  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
-  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-    return record.fileSelector == file.p2 &&
-        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
-  });
+  return _tftDirectory(record) == 'TFT';
 }
+
+String? _tftDirectory(ApduRecord record) =>
+    record.directory ??
+    TftLocalCard.legacyDirectory(
+      record.label,
+      record.fileSelector,
+      record.recordNumber,
+    );
+
+bool isLocalCountPurse(ApduRecord record, LocalTripProfile profile) =>
+    profile == LocalTripProfile.cika ||
+    (profile == LocalTripProfile.tft && _tftDirectory(record) == '1002');
 
 String localTripCountText(int count) => '${count > 0 ? '+' : ''}$count 次';
 
@@ -165,6 +171,7 @@ String localTripKindLabel(
       if (credit || count > 0) return '充次';
       return count < 0 ? '扣次' : '交易';
     }
+    if (isLocalCountPurse(record, profile)) return '交易';
     if (credit) return '充值';
   }
   if (profile == LocalTripProfile.macau) {
@@ -230,7 +237,12 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       TripModeFilter.bus,
     _ => TripModeFilter.other,
   };
-  final amountFen = macau
+  // A legacy count ticket can have a balanceDelta but no explicit tripDelta.
+  // That raw value establishes neither a monetary amount nor a trip count.
+  final countPurse = isLocalCountPurse(record, profile);
+  final amountFen = countPurse
+      ? null
+      : macau
       ? MacauPassCard.amountMinor(record)
       : record.balanceDelta;
   final symbol = macau ? Currency.mop.symbol : currencySymbol;
@@ -277,7 +289,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
           ].join(' · '),
     timeText: timeLabel,
     amountText: amountText,
-    isConsume: macau ? kindLabel == '消费' : record.balanceDelta < 0,
+    isConsume: macau ? kindLabel == '消费' : amountFen != null && amountFen < 0,
     isRecharge: isRecharge,
     subText: station ?? (tft && mode != TripModeFilter.other ? '站点未记录' : null),
     category: switch (mode) {
@@ -294,7 +306,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       ('交易时间', timeLabel ?? '未知'),
       if (profile == LocalTripProfile.lingnan) ('时间精度', '年份推断，秒未知'),
       if (amountText != null) ('金额变化', amountText),
-      if (countText != null) ('次数变化', countText),
+      if (countText != null || countPurse) ('次数变化', countText ?? '未知'),
       if (record.directory case final name?) ('目录', name),
       if (hasLedgerSequence) ...[
         ('卡内交易序号', ledgerSequence?.toString() ?? '未知'),

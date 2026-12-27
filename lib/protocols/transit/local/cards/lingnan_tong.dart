@@ -6,6 +6,7 @@ import '../../../bytes.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
+import '../local_hex.dart';
 
 class LingnanTong {
   LingnanTong(this._apdu, {DateTime Function()? today})
@@ -63,7 +64,7 @@ class LingnanTong {
       attempts.add(evidence);
       final result = await _apdu.exchange(
         command,
-        policy: const ExchangePolicy(),
+        policy: const ExchangePolicy(correctContinuationLe: true),
       );
       final response = result.response;
       evidence['statusWord'] = response?.statusWord;
@@ -155,7 +156,10 @@ class LingnanTong {
     String? issuerCode,
   })
   decodeAppyInfo(List<int> body) {
-    final number = body.length < 16 ? null : compactHex(body.sublist(11, 16));
+    final serial = body.length < 16 ? null : body.sublist(11, 16);
+    final number = serial == null || LocalHex.isUnwrittenIdentifier(serial)
+        ? null
+        : compactHex(serial);
     return (
       cardNumber: number != null && RegExp(r'^[0-9]+$').hasMatch(number)
           ? number
@@ -236,7 +240,24 @@ class LingnanTong {
         0xC4,
         0x17,
       ], 'LNT transaction $n');
-      if (body == null || body.length < 23) break;
+      if (body == null || body.isEmpty) break;
+      if (body.length != 23) {
+        records.add(
+          ApduRecord()
+            ..directory = 'PAY.TICL'
+            ..recordNumber = n
+            ..fileSelector = 0xC4
+            ..rawBody = Uint8List.fromList(body)
+            ..hasError = true
+            ..label = '岭南通交易记录（长度异常）',
+        );
+        extras.slots['lingnan.recordIssue'] ??=
+            '岭南通 0x18 第 $n 槽长度 ${body.length}，预期 23';
+        // A short response affects only this slot. An oversized reply can
+        // repeat the whole file, including fares already counted.
+        if (body.length > 23) break;
+        continue;
+      }
       if (isBlankFare(body)) continue;
       final type = body[9];
       final subtype = body[22];

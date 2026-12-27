@@ -4,7 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:transit_card_analyzer/features/settings/application/settings_controller.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
 class _Documents extends PathProviderPlatform {
   _Documents(this.path);
@@ -73,6 +76,88 @@ void main() {
     expect(await FileSettingsStore().read(key), 'v3:analytics-off');
     await store.write(SettingsKeys.themeMode, 'dark');
     expect(await FileSettingsStore().read(SettingsKeys.themeMode), 'dark');
+  });
+
+  test('旧卡策略所在行无法解码时先询问，保留其他偏好，明确选择后恢复', () async {
+    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Documents(dir.path);
+    addTearDown(() async {
+      PathProviderPlatform.instance = previous;
+      await dir.delete(recursive: true);
+    });
+    final file = File('${dir.path}/${FileSettingsStore.fileName}');
+    const key = SettingsKeys.archiveConflictPolicy;
+    final original = [
+      ...utf8.encode('theme_mode=dark\n$key=sk'),
+      0xe4,
+      0xb8,
+      10,
+      ...utf8.encode('haptic_enabled=false\n'),
+    ];
+    await file.writeAsBytes(original);
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(FileSettingsStore(), logger);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.ask);
+    expect(controller.configuredArchiveConflictPolicy, isNull);
+    expect(controller.hapticEnabled, isFalse);
+    expect(await file.readAsBytes(), original);
+    await controller.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+    final restarted = FileSettingsStore();
+    expect(await restarted.read(key), 'skip');
+    expect(await restarted.read(SettingsKeys.themeMode), 'dark');
+    expect(await restarted.read(SettingsKeys.hapticEnabled), 'false');
+
+    // Only the policy line is unreadable. A new explicit choice can still
+    // repair a file that never contained any other settings.
+    await file.writeAsBytes([...utf8.encode('$key='), 0xff]);
+    await restarted.write(key, 'ask');
+    expect(await FileSettingsStore().read(key), 'ask');
+
+    // A damaged, unrelated setting is not evidence of a previous policy.
+    await file.writeAsBytes([...utf8.encode('theme_mode=dark\nother='), 0xff]);
+    expect(await restarted.read(key), isNull);
+  });
+
+  test('旧卡策略分隔符损坏时不默认覆盖，其他设置写入后仍可重新选择', () async {
+    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
+    final previous = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Documents(dir.path);
+    addTearDown(() async {
+      PathProviderPlatform.instance = previous;
+      await dir.delete(recursive: true);
+    });
+    final file = File('${dir.path}/${FileSettingsStore.fileName}');
+    const key = SettingsKeys.archiveConflictPolicy;
+    final damaged = [...utf8.encode(key), 0xff, ...utf8.encode('skip\n')];
+    await file.writeAsBytes([...damaged, ...utf8.encode('theme_mode=dark\n')]);
+    final store = FileSettingsStore();
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(store, logger);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.ask);
+    expect(controller.configuredArchiveConflictPolicy, isNull);
+    await controller.setHapticEnabled(false);
+    await expectLater(store.read(key), throwsA(isA<FileSystemException>()));
+    await controller.setArchiveConflictPolicy(ArchiveConflictPolicy.skip);
+    expect(await store.read(key), 'skip');
+    expect(await store.read(SettingsKeys.hapticEnabled), 'false');
+    expect(await store.read(SettingsKeys.themeMode), 'dark');
+    expect((await file.readAsBytes()).take(damaged.length), damaged);
+
+    await file.writeAsBytes(damaged);
+    await store.write(key, 'ask');
+    expect(await store.read(key), 'ask');
+    await file.writeAsBytes([
+      ...utf8.encode('theme_mode=dark\n${key}_other='),
+      0xff,
+    ]);
+    expect(await store.read(key), isNull);
   });
 
   test('损坏的设置行不阻断同意记录读取、重写及后续启动', () async {

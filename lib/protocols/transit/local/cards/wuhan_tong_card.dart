@@ -1,5 +1,6 @@
 library;
 
+import '../../../bytes.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
@@ -58,7 +59,10 @@ class WuhanTongCard {
     info.cityCode = cityCode;
     info.rawInfo = infoFile;
     if (serial != null && serial.length >= 5) {
-      info.cardNumber = LocalHex.bytesToHex(serial.sublist(0, 5));
+      final number = serial.sublist(0, 5);
+      if (!LocalHex.isUnwrittenIdentifier(number)) {
+        info.cardNumber = LocalHex.bytesToHex(number);
+      }
     }
     if (infoFile != null && infoFile.length >= 20) {
       info.expiryDate = _bcdDate(infoFile.sublist(16, 20));
@@ -76,15 +80,14 @@ class WuhanTongCard {
     return true;
   }
 
-  /// 读取 SFI 24 交易流水：优先整文件读取，失败后逐条读取，首条失败即停止。
-  Future<void> readLogs(CardInfo info, List<ApduRecord> records) async {
-    final whole = await _apdu(
-      const [0x00, 0xB2, 0x01, (_sfiLog << 3) | 0x05, 0x00],
-      '0x18#WHCTC',
-      records: records,
-    );
-    var nextRecord = 1;
-    if (whole != null && whole.length >= _recordLength) {
+  /// 读取 SFI 24 的完整前缀，再逐槽补读至文件末尾、回卷或第 10 槽。
+  Future<void> readLogs(
+    CardInfo info,
+    List<ApduRecord> records, [
+    CardExtras? extras,
+  ]) async {
+    final logStart = records.length;
+    int appendBulk(List<int> whole) {
       final count = (whole.length ~/ _recordLength).clamp(0, _maxLogs);
       for (var i = 0; i < count; i++) {
         _appendLog(
@@ -93,18 +96,79 @@ class WuhanTongCard {
           i + 1,
         );
       }
-      if (whole.length % _recordLength == 0) return;
-      nextRecord = count + 1;
+      // A short response can end exactly at a record boundary. Empty slots
+      // still count when determining the next physical record number.
+      return count + 1;
     }
 
+    const bulkSelector = (_sfiLog << 3) | 0x05;
+    final int nextRecord;
+    try {
+      final whole = await _apdu(
+        const [0x00, 0xB2, 0x01, bulkSelector, 0x00],
+        '0x18#WHCTC',
+        records: records,
+      );
+      nextRecord = whole == null ? 1 : appendBulk(whole);
+    } on ApduTransportException catch (error) {
+      if (error.interruptedPrefix case final prefix?) {
+        appendBulk(prefix);
+        records.add(
+          ApduRecord()
+            ..fileSelector = bulkSelector
+            ..response = prefix
+            ..hasError = true
+            ..label = '0x18#WHCTC（批量续帧中断）',
+        );
+      }
+      rethrow;
+    }
+
+    final firstBulkLog = records.skip(logStart).firstOrNull?.response;
+    var singleSlotsOnly = nextRecord == 1;
     for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],
         '0x18#WHCTC',
         records: records,
       );
-      if (resp == null || resp.length < _recordLength) break;
-      _appendLog(records, resp.sublist(0, _recordLength), recNo);
+      if (resp == null || resp.isEmpty) break;
+      if (resp.length != _recordLength) {
+        singleSlotsOnly = false;
+        records.add(
+          ApduRecord()
+            ..recordNumber = recNo
+            ..fileSelector = (_sfiLog << 3) | 0x04
+            ..response = resp
+            ..hasError = true
+            ..label = '0x18#WHCTC（长度异常）',
+        );
+        extras?.slots['wuhan.recordIssue'] ??=
+            '武汉通 0x18 第 $recNo 槽长度 ${resp.length}，预期 $_recordLength';
+        // A short slot need not end the file. A longer reply is ambiguous
+        // and may repeat the entire file regardless of P1.
+        if (resp.length > _recordLength) break;
+        continue;
+      }
+      if (firstBulkLog != null && bytesEqual(resp, firstBulkLog)) break;
+      _appendLog(records, resp, recNo);
+    }
+
+    // Some cards can ignore P1. Only a full sweep of identical individual
+    // replies, including sequence and time, lacks independent slot evidence.
+    // Preserve all observations on a normal end, interruption or bulk read.
+    if (!singleSlotsOnly || records.length - logStart != _maxLogs) return;
+    final first = records[logStart].response!;
+    final rest = records.skip(logStart + 1);
+    if (rest.any((row) => !bytesEqual(first, row.response!))) return;
+    extras?.slots['wuhan.recordIssue'] =
+        '武汉通逐槽读取的 10 条流水原文完全相同，无法核实独立槽位，仅确认一笔。';
+    for (final row in rest) {
+      row
+        ..type = 0
+        ..balanceDelta = 0
+        ..hasError = true
+        ..label = '0x18#WHCTC（重复响应原文）';
     }
   }
 

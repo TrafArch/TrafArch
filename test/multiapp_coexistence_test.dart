@@ -2,7 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/expert/expert_transactions.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
@@ -15,6 +20,7 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_cash_log.d
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
 import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
 
 // 一芯多应用卡只读取交通应用，APDU 由离线夹具重放。
 void main() {
@@ -58,6 +64,62 @@ void main() {
         expect(tu.cardNumber, isNull);
         expect(scan.result?.parsedCard.info.applicationSerial, isNull);
       }
+    });
+  }
+
+  for (final (scenario, accepted) in [
+    ('首次已收到完整序列号', true),
+    ('续帧中补齐序列号', true),
+    ('分次读取再续帧', true),
+    ('序列号差一字节', false),
+    ('已收前缀与 FCI 冲突', false),
+  ]) {
+    test('TU 公共文件 GET RESPONSE 断场保留已收字节，$scenario', () async {
+      const full = _ChipLink._tuPublic;
+      final conflict = scenario == '已收前缀与 FCI 冲突';
+      final prefix = switch (scenario) {
+        '已收前缀与 FCI 冲突' => 'FF${full.substring(2, 24)}',
+        '序列号差一字节' => full.substring(0, 38),
+        _ => full.substring(0, 40),
+      };
+      final link = _ChipLink(cashPresent: true);
+      final scan = await LocalCardReader((command) async {
+        final result = await link.call(command);
+        final hex = _hex(command);
+        if (conflict && hex.contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok('6F2B8408${_ChipLink._tuAid}9F0C1E$full');
+        }
+        if (link.selected != 'tu') return result;
+        if (hex == '00B0950000') {
+          if (scenario == '续帧中补齐序列号') {
+            return _bytes('${prefix.substring(0, 24)}6112');
+          }
+          if (scenario == '分次读取再续帧') {
+            return _ChipLink._ok(prefix.substring(0, 24));
+          }
+          return [..._bytes(prefix), 0x61, 30 - prefix.length ~/ 2];
+        }
+        if ((hex == '00C0000012' && !conflict) || hex == '00B0950C12') {
+          return _bytes('${prefix.substring(24)}610A');
+        }
+        if (command[1] == 0xC0) {
+          throw const TransportFailure(
+            kind: TransportFailureKind.tagLost,
+            message: 'fixture',
+          );
+        }
+        return result;
+      }).scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(
+        scan.result?.parsedCard.info.applicationSerial,
+        accepted ? _ChipLink._serial : null,
+      );
+      expect(wallet.observations['SFI 0x15'], prefix);
+      expect(wallet.balanceFen, isNull);
+      expect(link.commands.last, startsWith('00C00000'));
+      expect(scan.applications.last.probed, isFalse);
     });
   }
 
@@ -118,7 +180,7 @@ void main() {
   });
 
   for (final walletsPresent in [false, true]) {
-    test('Every transit application is selected before TU finishes the scan '
+    test('TU wallet precedes electronic cash with no directory '
         '(wallets present: $walletsPresent)', () async {
       final chip = _ChipLink(
         tuPresent: walletsPresent,
@@ -155,9 +217,13 @@ void main() {
       }
       expect(probes.sublist(probes.length - 3), [
         _ChipLink._cuAid,
-        'A000000632010106',
         _ChipLink._tuAid,
+        'A000000632010106',
       ]);
+      expect(
+        scan.applications.map((app) => app.appId).toList().reversed.take(3),
+        ['tuCash', 'tu', 'cu'],
+      );
       expect(probes.where((name) => name == _ChipLink._tuAid), hasLength(1));
       expect(scan.result != null, walletsPresent);
       expect(scan.applications.every((a) => a.probed), isTrue);
@@ -211,6 +277,476 @@ void main() {
       expect(scan.applications.skip(1).every((a) => !a.probed), isTrue);
     },
   );
+
+  // MF returns a PPSE directory. Both transport AIDs are listed, but some
+  // chips will not leave electronic cash via a subsequent MF selection.
+  const dualDirectory =
+      '6F49840E325041592E5359532E4444463031A537BF0C34'
+      '61194F08A000000632010106500A4D4F545F545F43415348870101'
+      '61174F08A00000063201010550084D4F545F545F4550870102';
+  const walletSelect = '00A4040008A00000063201010500';
+  for (final accepted in [true, false]) {
+    test('仅首次 MF 分段返回完整目录时保留钱包重试依据，接受无 Le=$accepted', () async {
+      final link = _ChipLink(tuPresent: accepted, cashPresent: true);
+      final sent = <String>[];
+      var first = true;
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        sent.add(hex);
+        if (first && hex == '00A40000023F00') {
+          first = false;
+          return [
+            ..._bytes(dualDirectory.substring(0, dualDirectory.length - 32)),
+            0x61,
+            0x10,
+          ];
+        }
+        if (hex == '00C0000010') {
+          return _ChipLink._ok(
+            dualDirectory.substring(dualDirectory.length - 32),
+          );
+        }
+        if (hex == walletSelect) return [0x6A, 0x82];
+        if (hex.startsWith('80A4040008${_ChipLink._tuAid}')) {
+          return [0x6E, 0];
+        }
+        return link.call(command);
+      }).scan();
+
+      expect(
+        sent,
+        containsAllInOrder([
+          '00A40000023F00',
+          '00C0000010',
+          walletSelect,
+          '00A4040008A000000632010105',
+          _cashSelect,
+          _cashRecord,
+        ]),
+      );
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.listedWalletRejected, !accepted);
+      expect(wallet.balanceFen, accepted ? 10000 : null);
+      expect(
+        scan.result!.parsedCard.parserId,
+        accepted ? CardParserIds.tunion : CardParserIds.tunionCash,
+      );
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('地方应用的 MF 声明仅在本次读取有效，拒绝响应和其他文件不能替代目录', () async {
+    const noLe = '00A4040008A000000632010105';
+    var advertise = true;
+    var local = false;
+    final link = _ChipLink(tuPresent: false, cashPresent: true);
+    final reader = LocalCardReader((command) async {
+      final hex = _hex(command);
+      if (hex == '00A4040008535A504B5F5A5959') {
+        local = true;
+        return [0x90, 0];
+      }
+      if (local && hex == '00A40000023F00') {
+        local = false;
+        if (advertise) return _ChipLink._ok(dualDirectory);
+        return [..._bytes(dualDirectory), 0x6A, 0x82];
+      }
+      if (hex == '00A40400094150312E5748435443') {
+        return _ChipLink._ok(dualDirectory);
+      }
+      return link.call(command);
+    });
+    for (final available in [true, false]) {
+      advertise = available;
+      link.commands.clear();
+      final scan = await reader.scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.listedWalletRejected, available);
+      expect(link.commands.contains(noLe), available);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  for (final noLe in [false, true]) {
+    test('扬州双应用目录在现金锁定前读出钱包卡号、余额和行程，无 Le=$noLe', () async {
+      final link = _ChipLink(
+        cashPresent: true,
+        cashFci: '6F148408A000000632010106A508BF0C059F4D020B0A',
+      );
+      final sent = <String>[];
+      final result = (await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (link.selected == 'tuCash') {
+          if (command == _cashRecord) return [0x6A, 0x83];
+          if (command.startsWith('00A40000023F00')) return [0x6A, 0x86];
+          if (command.contains(_ChipLink._tuAid)) {
+            return apdu.first == 0 ? [0x6A, 0x82] : [0x6E, 0x00];
+          }
+        }
+        if (command.startsWith('00A40000023F00')) {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (noLe && command == walletSelect) return [0x6A, 0x82];
+        return link.call(apdu);
+      }).read())!;
+      final card = result.parsedCard;
+      expect(card.parserId, CardParserIds.tunion);
+      expect(card.info.displayCardNumber, _ChipLink._serial.substring(1));
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.amountFen, 200);
+      expect(result.readResult.trips.single.balanceDelta, -200);
+      expect(
+        sent,
+        containsAllInOrder([
+          walletSelect,
+          if (noLe) '00A4040008A000000632010105',
+          '00B0950000',
+          '805C000204',
+          '00B201C500',
+          _cashSelect,
+          _cashFormat,
+          _cashRecord,
+        ]),
+      );
+      expect(sent.where((c) => c == _cashSelect), hasLength(1));
+      expect(sent, isNot(contains(_secondCashRecord)));
+      final cash = result.applications.singleWhere((a) => a.appId == 'tuCash');
+      expect(cash.confirmed, isTrue);
+      expect(cash.recordCount, 0);
+      _expectNoBankCommands(link);
+    });
+  }
+
+  for (final loseTag in [false, true]) {
+    test('已声明的电子现金只能从 MF 选择，钱包读完后尝试复位，断场=$loseTag', () async {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) {
+          if (loseTag && link.selected == 'tu') {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (link.selected == 'tu' && command == _cashSelect) {
+          return [0x6A, 0x82];
+        }
+        return link.call(apdu);
+      }).scan();
+
+      expect(
+        sent,
+        containsAllInOrder([
+          walletSelect,
+          '00B201C500',
+          '00B201F400',
+          _cashSelect,
+          _ChipLink._mf,
+          if (!loseTag) ...[_cashSelect, _cashFormat, _cashRecord],
+        ]),
+      );
+      final wallet = scan.result!.parsedCard;
+      expect(wallet.info.balanceFen, 10000);
+      expect(wallet.transactions.single.amountFen, 200);
+      final cash = scan.applications.singleWhere((app) => app.appId == 'tuCash');
+      if (loseTag) {
+        expect(sent.last, _ChipLink._mf);
+        expect(cash.transportFailure?.kind, TransportFailureKind.tagLost);
+        expect(scan.terminalError, isNotNull);
+      } else {
+        expect((cash.payload as TUnionCashLog).records.single.amountFen, 180);
+        expect(scan.terminalError, isNull);
+      }
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('现金未声明、拒绝访问或续帧失败时不重复选卡', () async {
+    for (final (directory, status) in [
+      ('', '6A82'),
+      (
+        dualDirectory.replaceFirst(
+          '4F08A000000632010106',
+          '5008A000000632010106',
+        ),
+        '6A82',
+      ),
+      (dualDirectory, '6982'),
+      (dualDirectory, '6101'),
+    ]) {
+      final link = _ChipLink();
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) return _ChipLink._ok(directory);
+        if (command == _cashSelect) return _bytes(status);
+        if (command == '00C0000001') return [0x6A, 0x82];
+        return link.call(apdu);
+      }).scan();
+      expect(sent.skip(sent.indexOf(_cashSelect)), [
+        _cashSelect,
+        if (status == '6101') '00C0000001',
+      ]);
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.applications.last.confirmed, isFalse);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('双应用钱包已读完后现金日志断场，保留钱包和中断证据', () async {
+    final link = _ChipLink(
+      cashPresent: true,
+      cashFci: '6F148408A000000632010106A508BF0C059F4D020B0A',
+      interruptCash: true,
+    );
+    final scan = await LocalCardReader((command) async {
+      if (_hex(command) == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+      return link.call(command);
+    }).scan();
+    final wallet = scan.result!.parsedCard;
+    expect(wallet.info.applicationSerial, _ChipLink._serial);
+    expect(wallet.info.balanceFen, 10000);
+    expect(wallet.transactions.single.amountFen, 200);
+    final cash = scan.applications.singleWhere((a) => a.appId == 'tuCash');
+    expect(cash.state, ApplicationProbeState.partial);
+    expect(cash.transportFailure?.kind, TransportFailureKind.tagLost);
+    expect(scan.terminalError, isNotNull);
+    expect(link.commands.last, _secondCashRecord);
+  });
+
+  test('钱包无 Le 选择后的 6Cxx 修正 GET RESPONSE，保留完整应用名', () async {
+    const noLe = '00A4040008A000000632010105';
+    final link = _ChipLink(cashPresent: true);
+    final sent = <String>[];
+    final scan = await LocalCardReader((command) async {
+      final hex = _hex(command);
+      sent.add(hex);
+      if (hex == walletSelect) return [0x67, 0];
+      if (hex == noLe) return _bytes('6F0A84086110');
+      if (hex == '00C0000010') return [0x6C, 8];
+      if (hex == '00C0000008') {
+        link.selected = 'tu';
+        return _ChipLink._ok(_ChipLink._tuAid);
+      }
+      if (hex.contains(_ChipLink._tuAid)) return [0x6E, 0];
+      return link.call(command);
+    }).scan();
+    expect(
+      sent.skip(sent.indexOf(walletSelect)).take(5),
+      [walletSelect, noLe, '00C0000010', '00C0000008', '00B0950000'],
+    );
+    final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+    expect(wallet.observations['SELECT FCI'], '6F0A8408${_ChipLink._tuAid}');
+    expect(wallet.balanceFen, 10000);
+    expect(scan.applications.last.recordCount, 1);
+    _expectNoBankCommands(link);
+  });
+
+  test('钱包选择的续帧拒绝不触发无 Le 重选', () async {
+    for (final status in ['6700', '6A86', '6A82']) {
+      final link = _ChipLink(tuPresent: false, cashPresent: true);
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+        if (hex == walletSelect) return [0x61, 8];
+        if (hex == '00C0000008') return _bytes(status);
+        if (hex.startsWith('80A4040008${_ChipLink._tuAid}')) {
+          return [0x6E, 0];
+        }
+        return link.call(command);
+      }).scan();
+      expect(link.commands, isNot(contains('00A4040008A000000632010105')));
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('现金应用及回退 MF 选择收到长度或参数拒绝时只省略 Le', () async {
+    for (final fromMf in [true, false]) {
+      const noLeCash = '00A4040008A000000632010106';
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) {
+          if (link.selected == 'tu') return [0x6A, 0x86];
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (link.selected == 'tu' && command == '00A40000023F00') {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (command == _cashSelect) {
+          if (fromMf && link.selected == 'tu') return [0x6A, 0x82];
+          return [0x67, 0];
+        }
+        if (command == noLeCash) {
+          link.selected = 'tuCash';
+          return _ChipLink._ok(link.cashFci);
+        }
+        return link.call(apdu);
+      }).scan();
+      expect(sent.skip(sent.indexOf(_cashSelect)), [
+        _cashSelect,
+        if (fromMf) ...[_ChipLink._mf, '00A40000023F00', _cashSelect],
+        noLeCash,
+        _cashFormat,
+        _cashRecord,
+      ]);
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('现金无 Le 选择不能借用钱包 FCI，续帧中断保留完整钱包', () async {
+    for (final lost in [false, true]) {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final hex = _hex(apdu);
+        sent.add(hex);
+        if (hex == _cashSelect) return [0x6A, 0x86];
+        if (hex == '00A4040008A000000632010106') return [0x61, 0x16];
+        if (hex == '00C0000016') {
+          if (lost) {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+          return _ChipLink._ok(
+            link.cashFci.replaceFirst('A000000632010106', _ChipLink._tuAid),
+          );
+        }
+        return link.call(apdu);
+      }).scan();
+      expect(sent.last, '00C0000016');
+      expect(sent, isNot(contains(_cashFormat)));
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.result!.parsedCard.transactions.single.amountFen, 200);
+      expect(scan.applications.last.confirmed, isFalse);
+      expect(scan.terminalError != null, lost);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('CU 探测后 MF 报 6A86，按无 Le 复位再选钱包，最后探测现金', () async {
+    final link = _ChipLink(cashPresent: true);
+    final sent = <String>[];
+    final result = (await LocalCardReader((apdu) async {
+      final hex = _hex(apdu);
+      sent.add(hex);
+      if (link.cuSelects > 0) {
+        if (hex == _ChipLink._mf) return [0x6A, 0x86];
+        if (hex == '00A40000023F00') {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+      }
+      if (hex == walletSelect) return [0x6A, 0x82];
+      return link.call(apdu);
+    }).read())!;
+    expect(
+      sent,
+      containsAllInOrder([
+        _ChipLink._mf,
+        '00A40000023F00',
+        walletSelect,
+        '00A4040008A000000632010105',
+        '00B0950000',
+        _cashSelect,
+      ]),
+    );
+    expect(result.parsedCard.info.applicationSerial, _ChipLink._serial);
+    expect(result.parsedCard.info.balanceFen, 10000);
+    expect(result.parsedCard.transactions.single.amountFen, 200);
+    _expectNoBankCommands(link);
+  });
+
+  test('双应用目录不能代替钱包确认，钱包未确认时保留独立现金流水', () async {
+    for (final wrongFci in [true, false]) {
+      final link = _ChipLink(cashPresent: true, tuPresent: false);
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+        if (wrongFci && hex.contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok(link.cashFci);
+        }
+        return link.call(command);
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(card.parserId, CardParserIds.tunionCash);
+      expect(card.info.applicationSerial, isNull);
+      expect(card.info.balanceFen, isNull);
+      expect(card.transactions, isEmpty);
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.confirmed, isFalse);
+      expect(wallet.listedWalletRejected, isTrue);
+      expect(
+        ApplicationEvidence.tryParse(wallet.toJson())!.listedWalletRejected,
+        isTrue,
+      );
+      expect(
+        scan.applications.singleWhere((a) => a.appId == 'tuCash').recordCount,
+        1,
+      );
+      expect(link.commands, isNot(contains('805C000204')));
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('优先读取双应用钱包时移卡，保留已确认的身份且不再选择现金', () async {
+    final link = _ChipLink(cashPresent: true);
+    final scan = await LocalCardReader((command) async {
+      final hex = _hex(command);
+      if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+      if (link.selected == 'tu' && hex == '805C000204') {
+        throw const TransportFailure(
+          kind: TransportFailureKind.tagLost,
+          message: 'fixture',
+        );
+      }
+      return link.call(command);
+    }).scan();
+    expect(scan.result!.parsedCard.info.applicationSerial, _ChipLink._serial);
+    expect(scan.result!.parsedCard.info.balanceFen, isNull);
+    expect(
+      scan.applications.singleWhere((a) => a.appId == 'tuCash').probed,
+      isFalse,
+    );
+    expect(link.commands, isNot(contains(_cashSelect)));
+  });
+
+  test('目录截断或钱包 AID 只在标签中出现时仍先选钱包，不额外重试未声明的应用', () async {
+    for (final raw in [
+      dualDirectory.substring(0, dualDirectory.length - 2),
+      dualDirectory.replaceFirst(
+        '4F08A000000632010105',
+        '5008A000000632010105',
+      ),
+      dualDirectory.replaceFirst('32504159', '31504159'),
+    ]) {
+      final link = _ChipLink(cashPresent: true, tuPresent: false);
+      await LocalCardReader((command) async {
+        if (_hex(command) == _ChipLink._mf) return _ChipLink._ok(raw);
+        return link.call(command);
+      }).scan();
+      expect(link.commands, containsAllInOrder([walletSelect, _cashSelect]));
+      expect(link.commands, isNot(contains('00A4040008A000000632010105')));
+      _expectNoBankCommands(link);
+    }
+  });
 
   test('TU reads the known transit cash log AID directly', () async {
     final link = _ChipLink(cashPresent: true);
@@ -280,6 +816,7 @@ void main() {
     'Terminal loss during TU cash read preserves its prefix and stops I/O',
     () async {
       final link = _ChipLink(
+        tuPresent: false,
         cashPresent: true,
         bankInPse: true,
         cashFci: '6F148408A000000632010106A508BF0C059F4D020B02',
@@ -292,7 +829,7 @@ void main() {
       expect((cash.payload as TUnionCashLog).records.single.amountFen, 180);
       expect(scan.result!.parsedCard.parserId, CardParserIds.tunionCash);
       expect(scan.applications.singleWhere((a) => a.appId == 'tu').state,
-          ApplicationProbeState.notProbed);
+          ApplicationProbeState.selectRejected);
       expect(link.commands.last, _secondCashRecord);
       _expectNoBankCommands(link);
     },
@@ -337,6 +874,57 @@ void main() {
 
   final firstFare = '7017${_tuFare.substring(4)}';
   final secondFare = '7016${_tuFare.substring(4)}';
+  for (final (name, bulk, prefix, expected) in [
+    ('平铺整笔和残尾', true, '${firstFare}0011', [firstFare]),
+    ('合装模板内的完整扣款', true, '7045$firstFare$secondFare', [
+      firstFare,
+      secondFare,
+    ]),
+    ('不足一笔', true, _tuFare.substring(0, 44), <String>[]),
+    ('第 2 槽已收整笔', false, secondFare, [firstFare, secondFare]),
+    ('第 2 槽回卷', false, firstFare, [firstFare]),
+  ]) {
+    test('TU 0x18 GET RESPONSE 断场保留已核实交易，$name', () async {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final secondFrameBytes = prefix.length ~/ 2 - 6;
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        sent.add(hex);
+        if (link.selected == 'tu') {
+          if (!bulk && hex == '00B201C500') return _ChipLink._ok(firstFare);
+          if (hex == (bulk ? '00B201C500' : '00B202C400')) {
+            return [..._bytes(prefix.substring(0, 12)), 0x61, secondFrameBytes];
+          }
+          if (command[1] == 0xC0 && command[4] == secondFrameBytes) {
+            return _bytes('${prefix.substring(12)}6117');
+          }
+          if (hex == '00C0000017') {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+        }
+        return link.call(command);
+      }).scan();
+      expect(sent.last, '00C0000017');
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.map((r) => r.rawHex), expected);
+      expect(card.transactions.map((r) => r.recordNumber), [
+        for (var i = 1; i <= expected.length; i++) i,
+      ]);
+      expect(card.transactionFileObserved, !bulk);
+      final tu = scan.applications.singleWhere((app) => app.appId == 'tu');
+      expect(tu.observations.values, contains(prefix));
+      expect(tu.recordCount, expected.length);
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(scan.applications.last.probed, isFalse);
+      expect(sent, isNot(contains(_cashSelect)));
+    });
+  }
+
   for (final (name, bulk, individual, expectedSlots) in [
     ('平铺流水', '$firstFare$secondFare', <int, String>{}, [3]),
     ('逐槽返回多笔', null, {1: '$firstFare$secondFare'}, [1, 3]),
@@ -344,6 +932,31 @@ void main() {
       2: secondFare,
     }, [2, 3]),
     ('全文件模板', '702E$firstFare$secondFare', <int, String>{}, [3]),
+    for (final bytes in [21, 22])
+      (
+        '首条不足 23 字节时从头补读 ($bytes)',
+        '702E${firstFare.substring(0, bytes * 2)}',
+        {1: firstFare, 2: secondFare},
+        [1, 2, 3],
+      ),
+    (
+      '首个合装模板尾槽差一字节',
+      '702E$firstFare${secondFare.substring(0, 44)}',
+      {2: secondFare},
+      [2, 3],
+    ),
+    (
+      '长模板只返回两条及一段尾部',
+      '7081E6$firstFare${secondFare}0011',
+      <int, String>{},
+      [3],
+    ),
+    (
+      '逐槽返回截断合装模板',
+      null,
+      {1: '7045$firstFare${secondFare.substring(0, 44)}', 2: secondFare},
+      [1, 2, 3],
+    ),
     ('连续单笔模板', '7017${firstFare}7017$secondFare', <int, String>{}, [3]),
     ('连续模板及残缺尾槽', '7017${firstFare}7017${secondFare.substring(0, 44)}', {
       2: secondFare,
@@ -372,31 +985,155 @@ void main() {
     });
   }
 
-  test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
-    // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
-    // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
-    const ambiguous = '7081170001000000000000C80612345620240520201215083000';
-    final firstSlot = ambiguous.substring(0, 46);
-    for (final single in [firstSlot, ambiguous]) {
+  for (final sequence in ['7017', '702E', '7045', '7016']) {
+    test('TU 0x18 逐槽返回的坏时钟不截断后续扣款，首槽序号 $sequence', () async {
+      final bad = '$sequence${_tuFare.substring(4, 32)}20240231083000';
       final link = _ChipLink();
+      final slots = <int>[];
       final result = (await LocalCardReader((command) async {
-        if (link.selected == 'tu') {
-          if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
-          if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) return [0x6A, 0x83];
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            return switch (command[2]) {
+              1 => _ChipLink._ok(bad),
+              2 => _ChipLink._ok(secondFare),
+              _ => [0x6A, 0x83],
+            };
+          }
         }
         return link.call(command);
       }).read())!;
-      final card = result.parsedCard;
-      expect(card.transactions.map((r) => r.rawHex), [
-        if (single == firstSlot) firstSlot,
+      expect(slots, [1, 2, 3]);
+      final fare = result.parsedCard.transactions.single;
+      expect(fare.recordNumber, 2);
+      expect(fare.amountFen, 200);
+      expect(fare.rawHex, secondFare);
+      expect(result.readResult.trips.single.balanceDelta, -200);
+    });
+  }
+
+  for (final short in [
+    '70',
+    _tuFare.substring(0, 44),
+    '7017${_tuFare.substring(0, 44)}',
+    '708117${_tuFare.substring(0, 44)}',
+  ]) {
+    test('TU 0x18 逐槽短读 ${short.length ~/ 2} 字节保留原文并读取下一槽', () async {
+      final link = _ChipLink(cashPresent: true);
+      final slots = <int>[];
+      final scan = await LocalCardReader((command) async {
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) return _ChipLink._ok(firstFare);
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            return switch (command[2]) {
+              2 => _ChipLink._ok(short),
+              3 => _ChipLink._ok(secondFare),
+              _ => [0x90, 0],
+            };
+          }
+        }
+        return link.call(command);
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(slots, [2, 3, 4]);
+      expect(card.transactions.map((row) => row.rawHex), [
+        firstFare,
+        secondFare,
       ]);
-      expect(card.transactionFileObserved, single == firstSlot);
+      expect(card.transactions.map((row) => row.recordNumber), [1, 3]);
+      final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+      expect(wallet.observations['SFI 0x18 #2'], short);
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.notes.join(), contains('第 2 槽'));
+      expect(wallet.balanceFen, 10000);
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('TU 0x18 短槽后的移卡不覆盖余额，不推断文件为空', () async {
+    final link = _ChipLink(cashPresent: true);
+    final scan = await LocalCardReader((command) async {
+      if (link.selected == 'tu') {
+        switch (_hex(command)) {
+          case '00B201C500':
+            return [0x6A, 0x83];
+          case '00B201C400':
+            return _ChipLink._ok('001100');
+          case '00B202C400':
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+        }
+      }
+      return link.call(command);
+    }).scan();
+    final card = scan.result!.parsedCard;
+    expect(scan.terminalError, isNotNull);
+    expect(card.info.balanceFen, 10000);
+    expect(card.transactions, isEmpty);
+    expect(card.transactionFileObserved, isFalse);
+    final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+    expect(wallet.observations['SFI 0x18 #1'], '001100');
+    expect(wallet.transportFailure?.kind, TransportFailureKind.tagLost);
+    expect(scan.applications.last.probed, isFalse);
+    expect(link.commands, isNot(contains(_cashSelect)));
+  });
+
+  test('TU 0x18 单槽截断模板不能单独证明文件已完整读取', () async {
+    final link = _ChipLink();
+    final slots = <int>[];
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu' && command[1] == 0xB2) {
+        if (command[3] == 0xC5) return [0x6A, 0x83];
+        if (command[3] == 0xC4) {
+          slots.add(command[2]);
+          if (command[2] == 1) {
+            return _ChipLink._ok('7017${_tuFare.substring(0, 42)}');
+          }
+          return [0x6A, 0x83];
+        }
+      }
+      return link.call(command);
+    }).read())!;
+    expect(slots, [1, 2]);
+    expect(result.parsedCard.transactionFileObserved, isFalse);
+    expect(result.parsedCard.transactions, isEmpty);
+  });
+
+  test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
+    // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
+    // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
+    const body = '0001000000000000C80612345620240520201215083000';
+    for (final length in ['17', '2E']) {
+      final ambiguous = '7081$length$body';
+      final firstSlot = ambiguous.substring(0, 46);
+      for (final single in [firstSlot, ambiguous]) {
+        final link = _ChipLink();
+        final result = (await LocalCardReader((command) async {
+          if (link.selected == 'tu') {
+            if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
+            if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
+          }
+          return link.call(command);
+        }).read())!;
+        final card = result.parsedCard;
+        expect(card.transactions.map((r) => r.rawHex), [
+          if (single == firstSlot) firstSlot,
+        ]);
+        expect(card.transactionFileObserved, single == firstSlot);
+      }
     }
   });
 
   Future<ParsedCard> probeCycleFile(
     String hex, {
     List<String> slots = const [],
+    String? application,
+    String? wallet,
   }) async {
     final link = _ChipLink();
     var files = 0;
@@ -406,6 +1143,12 @@ void main() {
         return _ChipLink._ok(hex);
       }
       if (link.selected == 'tu') {
+        if (wallet != null && _hex(command) == '00B201C500') {
+          return _ChipLink._ok(wallet);
+        }
+        if (application != null && _hex(command) == '00B201D500') {
+          return _ChipLink._ok(application);
+        }
         for (final (i, slot) in slots.indexed) {
           if (_hex(command) == '00B2${_hex([i + 1])}F400') {
             return _ChipLink._ok(slot);
@@ -425,6 +1168,435 @@ void main() {
   String cycleRecord(String second) =>
       '0400003000890003400108001900300000000001F400000E01'
       '202412291417${second}100001011000FFFFFFFF000000000000';
+
+  Future<ParsedCard> probeRailExit(String cycleCity, String railCity) {
+    final rail = List<int>.filled(85, 0)
+      ..[0] = 2
+      ..setRange(0x03, 0x05, _bytes(railCity))
+      ..setRange(0x1D, 0x25, _bytes('0000000000000034'))
+      ..setRange(0x2D, 0x35, _bytes('0000123456789012'))
+      ..setRange(0x3C, 0x43, _bytes('20240501083000'))
+      ..[0x48] = 0x12
+      ..[0x54] = 200;
+    return probeCycleFile(
+      '0400001234567890120108001900300000000000C800000E01'
+      '20240501083000${cycleCity}01011000FFFFFFFF000000000000',
+      application: '7055${_hex(rail)}',
+    );
+  }
+
+  CardSessionSnapshot snapshotOf(ScanPresentation view) {
+    final archive = ArchiveController(
+      CardRepository(testDatabase()),
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(archive.dispose);
+    archive.stage(view, 'tu-rail', DateTime.utc(2026, 12, 27), const []);
+    return CardSessionSnapshot.decode(archive.pending!.sessionDataJson!)!;
+  }
+
+  for (final cycleCity in ['0000', 'FFFF']) {
+    test('TU 过程城市为 $cycleCity 时采用同笔轨道应用受理地，保留原始城市码', () async {
+      final card = await probeRailExit(cycleCity, '1610');
+      final db = tuScenario((data) {
+        data.add('1610', '123456789012', 'M0.n0.a', '受理地线', '受理地站');
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1610', name: '受理地'),
+          CityInfo(code: '1234', name: '终端前缀城市'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'conflicting-terminal-city',
+            'match': {'terminalPrefix': '1234'},
+            'layout': {'cityCode': [0, 4]},
+          },
+        ]),
+        tuLookup: TuLookupService(TuStationRepository(db)),
+      );
+      final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+      expect(view.railTransitRecord!.exitCityCode, '1610');
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.matchedProcessTrip!.cityCode, cycleCity);
+        expect(trip.cityCode, '1610');
+        expect(trip.cityName, '受理地');
+        expect(trip.location, isNull);
+        expect(trip.lineLabel, '受理地线');
+        expect(trip.stationLabel, '受理地站');
+      }
+    });
+  }
+
+  for (final railCity in ['1000', '1610']) {
+    test('TU 过程记录只用同城轨道应用补站，应用城市=$railCity', () async {
+      final card = await probeRailExit('1000', railCity);
+      final db = tuScenario((data) {
+        data.add(railCity, '${railCity}1234', 'M0.i0.a', '应用线', '应用站');
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1000', name: '过程城市'),
+          CityInfo(code: '1610', name: '应用城市'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const []),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(TuStationRepository(db)),
+        ),
+      );
+      final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+      final snapshot = snapshotOf(view);
+      expect(view.railTransitRecord!.exitCityCode, railCity);
+      expect(snapshot.rails.single.exitCityCode, railCity);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.cityCode, '1000');
+        expect(trip.cityName, '过程城市');
+        expect(trip.displayApplicationKey, isNotNull);
+        expect(trip.matchedProcessTrip!.cityCode, '1000');
+        expect(trip.stationLabel, railCity == '1000' ? '应用站' : null);
+        expect(trip.lineLabel, railCity == '1000' ? '应用线' : null);
+      }
+    });
+  }
+
+  for (final (embedded, covered, line, station) in [
+    ('6510', true, '受理地线', '受理地站'),
+    ('6510', false, null, null),
+    ('0000', true, '发卡地线', '发卡地站'),
+    (null, true, '发卡地线', '发卡地站'),
+  ]) {
+    test('TU 无过程记录时完整终端按已核实城市查表 城市=$embedded 受理地资料=$covered', () async {
+      final terminal = "${embedded ?? '6510'}12345678";
+      final raw = '0001000000000000C809${terminal}20240501083000';
+      final link = _ChipLink();
+      final result = (await LocalCardReader((cmd) async {
+        if (link.selected == 'tu') {
+          if (_hex(cmd) == '00B0970000') {
+            return _ChipLink._ok("${'00' * 6}1610${'00' * 52}");
+          }
+          if (_hex(cmd) == '00B201C500') return _ChipLink._ok(raw);
+        }
+        return link.call(cmd);
+      }).read())!;
+      final db = tuScenario((data) {
+        data.add('1610', terminal, 'M0.n0.a', '发卡地线', '发卡地站');
+        if (covered) {
+          data.add('6510', terminal, 'M0.b.a', '受理地线', '受理地站');
+        }
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1610', name: '发卡地'),
+          CityInfo(code: '6510', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson([
+          if (embedded != null)
+            {
+              'id': 'explicit-city',
+              'match': {'terminalPrefix': embedded},
+              'layout': {'cityCode': [0, 4]},
+            },
+        ]),
+        tuLookup: TuLookupService(TuStationRepository(db)),
+      );
+      final view = ScanPresentation(
+        TransitReadOutcome(result.parsedCard, applications: result.applications),
+        knowledge,
+      );
+      expect(view.cardCityCode, '1610');
+      expect(view.transitProcessRecords, isEmpty);
+      final saved = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
+        expect(trip.cityCode, embedded == '6510' ? '6510' : null);
+        expect(trip.lineLabel, line);
+        expect(trip.stationLabel, station);
+        expect(trip.terminalId, terminal);
+        expect(trip.rawHex, raw);
+      }
+    });
+  }
+
+  Future<ScanPresentation> readTerminal(
+    String raw,
+    KnowledgeBase knowledge,
+  ) async {
+    final link = _ChipLink();
+    final result = (await LocalCardReader((cmd) async {
+      if (link.selected == 'tu' && _hex(cmd) == '00B201C500') {
+        return _ChipLink._ok(raw);
+      }
+      return link.call(cmd);
+    }).read())!;
+    return ScanPresentation(
+      TransitReadOutcome(result.parsedCard, applications: result.applications),
+      knowledge,
+    );
+  }
+
+  for (final (city, field) in [('1610', 'M0.n0.a'), ('3370', 'M0.C.b')]) {
+    test('TU 双字段终端 $field 不把三字段附加值的类型、线路当作线路、站名', () async {
+      final terminal = '${city}12345678';
+      const extra = '["轨道","错位线路","错位站名"]';
+      final db = tuScenario((data) {
+        data.add(city, terminal, field, '独立线路', '独立站名', rawValueJson: extra);
+      });
+      addTearDown(db.close);
+      final lookup = TuLookupService(TuStationRepository(db));
+      final view = await readTerminal(
+        '0001000000000000C809${terminal}20240501083000',
+        KnowledgeBase(
+          cities: CityTable.fromInfos([CityInfo(code: city, name: '受理地')]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson([
+            {
+              'id': 'terminal-city',
+              'match': {'terminalPrefix': city},
+              'layout': {'cityCode': [0, 4]},
+            },
+          ]),
+          tuLookup: lookup,
+        ),
+      );
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.terminalId, terminal);
+        expect(trip.lineLabel, '独立线路');
+        expect(trip.stationLabel, '独立站名');
+      }
+      final hit = lookup.resolveBasic(city: city, terminal: terminal);
+      expect(hit.entry!.rawValueJson, extra);
+    });
+  }
+
+  for (final hasSlicedStation in [true, false]) {
+    test('TU 异地终端整号和分段都命中时线路与车站使用同一条证据 $hasSlicedStation', () async {
+      const terminal = '161012345678';
+      const raw = '0001000000000000C809${terminal}20240501083000';
+      final db = tuScenario((data) {
+        data.add('1610', terminal, 'M0.n0.a', '完整终端线', '完整终端站');
+        data.add(
+          '1610',
+          hasSlicedStation ? '16101234' : '12',
+          'M0.i0.a',
+          '分段线',
+          hasSlicedStation ? '分段站' : '',
+        );
+      });
+      addTearDown(db.close);
+      final source = TuStationRepository(db);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '3100', name: '发卡地'),
+          CityInfo(code: '1610', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'explicit-city-and-slices',
+            'match': {'terminalPrefix': '1610'},
+            'layout': {
+              'cityCode': [0, 4],
+              'lineCode': [4, 6],
+              'stationCode': [6, 8],
+            },
+          },
+        ]),
+        tuLookup: TuLookupService(source),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(source),
+        ),
+      );
+      final view = await readTerminal(raw, knowledge);
+      final saved = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
+        expect(trip.cityCode, '1610');
+        expect(trip.terminalId, terminal);
+        expect(trip.rawHex, raw);
+        expect(trip.location?.stationCode, '34');
+        expect(trip.stationConfidence, StationMatchConfidence.exact);
+        expect(trip.lineLabel, hasSlicedStation ? '分段线' : '完整终端线');
+        expect(trip.stationLabel, hasSlicedStation ? '分段站' : '完整终端站');
+      }
+    });
+  }
+
+  for (final (alias, cutoff, previous) in [
+    (null, '2024-05-01T08:30:01', true),
+    ('00020001', '2024-05-01T08:30:01', true),
+    ('00020099', '2024-05-01T08:30:01', true),
+    ('00020001', '2024-05-01T08:30:00', false),
+    ('00020001', '2024-05-01T08:30:01Z', false),
+  ]) {
+    test('TU 终端分段精确命中的线路站名遵循卡内交易日期，整号别名=$alias 截点=$cutoff', () async {
+      const terminal = '331000020001';
+      const raw = '0001000000000000C809${terminal}20240501083000';
+      final db = tuScenario((data) {
+        data.add('3310', terminal, 'M0.W.a', '现线路', '现站名');
+        data.add('3310', '331000020099', 'M0.W.a', '别名线路', '别名站');
+        if (alias != null) {
+          data.aliases.add({
+            'source_field': 'M0.s.a',
+            'source_key': terminal,
+            'raw_value': alias,
+          });
+        }
+        data.history.add({
+          'source_field': 'M0.W.b',
+          'source_key': terminal,
+          'raw_value': [
+            [
+              {r'$date_literal': cutoff},
+              '*',
+              '原线路',
+              '原站名',
+            ],
+          ],
+        });
+      });
+      addTearDown(db.close);
+      final source = TuStationRepository(db);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '3310', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'city-line-station',
+            'match': {'terminalPrefix': '3310'},
+            'layout': {
+              'cityCode': [0, 4],
+              'lineCode': [4, 8],
+              'stationCode': [8, 12],
+            },
+          },
+        ]),
+        tuLookup: TuLookupService(source),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(source),
+        ),
+      );
+      final view = await readTerminal(raw, knowledge);
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.cityCode, '3310');
+        expect(trip.location?.stationCode, '0001');
+        expect(trip.rawHex, raw);
+        expect(trip.lineLabel, previous ? '原线路' : '现线路');
+        expect(trip.stationLabel, previous ? '原站名' : '现站名');
+      }
+    });
+  }
+
+  for (final hasCityField in [false, true]) {
+    test('TU 专家终端解码区分受理城市与未写入的终端城市，含城市字段=$hasCityField', () async {
+      const terminal = '123400005678';
+      final card = await probeCycleFile(
+        '040000${terminal}0108001900300000000000C800000E01'
+        '20240501083000100001011000FFFFFFFF000000000000',
+        wallet: '0001000000000000C809${terminal}20240501083000',
+      );
+      final view = ScanPresentation(
+        TransitReadOutcome(card),
+        KnowledgeBase(
+          cities: CityTable.fromInfos(const [
+            CityInfo(code: '1000', name: '受理地'),
+          ]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson([
+            {
+              'id': 'rail',
+              'match': {'cityCode': '1000'},
+              'layout': {
+                if (hasCityField) 'cityCode': [4, 8],
+                'lineCode': [0, 2],
+                'stationCode': [2, 4],
+              },
+            },
+          ]),
+        ),
+      );
+      final snapshot = snapshotOf(view);
+      expect(
+        snapshot.trips.single.location!.cityCode,
+        hasCityField ? '0000' : null,
+      );
+      for (final row in [
+        expertTransaction(view.analysis!.trips.single),
+        recoveredExpertTransactions(snapshot, null).single,
+      ]) {
+        expect(row.terminal, terminal);
+        expect(row.location, contains('受理城市 1000（受理地）'));
+        expect(row.location, isNot(contains('0000（受理地）')));
+        if (hasCityField) expect(row.location, contains('终端城市码 0000'));
+      }
+    });
+  }
+
+  for (final withStation in [false, true]) {
+    test('TU 终端未含城市字段时按本次受理城市查表，不借发卡城市的同码地点 $withStation', () async {
+      const raw =
+          '0400001234567890120108001900300000000000C800000E01'
+          '20240501083000100001011000FFFFFFFF000000000000';
+      final card = await probeCycleFile(raw);
+      expect(card.info.cityCode, '3100');
+      for (final cities in [
+        ['3100'],
+        ['1000'],
+        ['1000', '3100'],
+      ]) {
+        final knowledge = KnowledgeBase(
+          cities: CityTable.fromInfos(const [
+            CityInfo(code: '3100', name: '发卡地'),
+            CityInfo(code: '1000', name: '受理地'),
+          ]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson(const [
+            {
+              'id': 'terminal-without-city',
+              'match': {'cityCode': '1000'},
+              'layout': {
+                'lineCode': [0, 2],
+                'stationCode': [2, 4],
+              },
+            },
+          ]),
+          stationCodes: StationCodeTable.fromDatasets([
+            for (final city in cities)
+              StationDataset(
+                file: 'synthetic',
+                cityCode: city,
+                kind: 'metro',
+                codes: {
+                  '${city}12${withStation ? '34' : '77'}': StationCodeEntry(
+                    code: '${city}12${withStation ? '34' : '77'}',
+                    station: '站点$city',
+                    line: '12号线$city',
+                  ),
+                },
+              ),
+          ]),
+        );
+        final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+        final trip = view.analysis!.trips.single;
+        expect(trip.cityCode, '1000');
+        expect(trip.cityName, '受理地');
+        expect(trip.location?.ruleId, 'terminal-without-city');
+        final covered = cities.contains('1000');
+        expect(trip.lineLabel, covered ? '12号线1000' : '12', reason: '$cities');
+        expect(trip.stationLabel, covered && withStation ? '站点1000' : '34');
+        expect(trip.matchedProcessTrip!.rawHex, raw);
+      }
+    });
+  }
 
   for (final badFirst in [false, true]) {
     test('TU 0x1E 连续模板独立校验时钟 badFirst=$badFirst', () async {
@@ -717,6 +1889,77 @@ void main() {
     }
   });
 
+  Future<ScanPresentation> scanCuSerial(
+    String serial, {
+    String city = '7100',
+    bool withTu = false,
+  }) async {
+    final link = _ChipLink(tuPresent: withTu, cuPresent: true);
+    final raw = '8622${city}010100000101$city${serial}20240101202912310000';
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'cu' && _hex(command) == '00B095001E') {
+        return _ChipLink._ok(raw);
+      }
+      if (city == '2120' && _hex(command) == '00B085002C') {
+        return [...List.filled(32, 0), ...'012345678901'.codeUnits, 0x90, 0];
+      }
+      return link.call(command);
+    }).read())!;
+    final view = ScanPresentation(
+      TransitReadOutcome(result.parsedCard, applications: result.applications),
+      KnowledgeBase.empty(),
+    );
+    final public = view.cityUnionPublicInfo!;
+    expect(public.rawHex.replaceAll(' ', ''), raw);
+    expect(public.applicationSerialNumberRawHex, serial);
+    expect(view.applications.singleWhere((a) => a.appId == 'cu').balanceFen, 500);
+    return view;
+  }
+
+  for (final fill in ['FF', '00']) {
+    test('CU 序列号全 $fill 保留原文和余额，不派生卡号或生成档案指纹', () async {
+      final view = await scanCuSerial(fill * 8);
+      final controller = ArchiveController(
+        CardRepository(testDatabase()),
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(controller.dispose);
+      controller.stage(view, 'empty-cu', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, isNull);
+      expect(controller.pending, isNull);
+      expect(view.cityUnionPublicInfo!.cityCardNumber, isNull);
+      expect(view.applications.singleWhere((a) => a.appId == 'cu').cardNumber, isNull);
+      final number = await scanCuSerial(fill * 8, city: '2120');
+      expect(number.cityUnionPublicInfo!.cityCardNumber, '012345678901');
+      controller.stage(number, 'mf-cu', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.pending, isNull);
+      final dual = await scanCuSerial(fill * 8, withTu: true);
+      controller.stage(dual, 'dual', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, startsWith('tunion:'));
+    });
+  }
+
+  test('CU 独立序列号保留完整八字节指纹，末四字节相同也分开建档', () async {
+    final repository = CardRepository(testDatabase());
+    final controller = ArchiveController(
+      repository,
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(controller.dispose);
+    for (final serial in ['11223344FFFFFFFF', '00FF00FFFFFFFFFF']) {
+      final view = await scanCuSerial(serial);
+      expect(view.cityUnionPublicInfo!.applicationSerialNumber, isNotNull);
+      expect(view.cityUnionPublicInfo!.cityCardNumber, '4294967295');
+      controller.clearSession();
+      controller.stage(view, serial, DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, 'city_union:8622:$serial');
+      expect(await controller.accept(controller.pending!.pendingSaveId), isTrue);
+    }
+    expect(await repository.getAllCards(), hasLength(2));
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;
@@ -746,8 +1989,8 @@ void main() {
       containsAllInOrder([
         _ChipLink._macauSelect,
         '00A4040009A0000000038698070100',
-        _cashSelect,
         '00A4040008A00000063201010500',
+        _cashSelect,
       ]),
     );
   });

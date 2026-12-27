@@ -245,6 +245,11 @@ class CjT331PublicInfo implements CityUnionFileView {
   /// TripReader 城市规则派生卡号，不改变标准序列号、JSON 或指纹。
   String? get cityCardNumber {
     final city = displayCityCode;
+    if (city == 2120) {
+      return cityDisplayNumber ?? displayApplicationSerialNumber;
+    }
+    // Unwritten serial bytes must not become a decimal or check-digit number.
+    if (applicationSerialNumber == null) return null;
     final hex = rawHex.replaceAll(' ', '');
     if (city == null ||
         hex.length < 40 ||
@@ -269,8 +274,6 @@ class CjT331PublicInfo implements CityUnionFileView {
           sum += i.isOdd ? doubled[digit] : digit;
         }
         return '${(10 - sum % 10) % 10}$reversed';
-      case 2120:
-        return cityDisplayNumber ?? displayApplicationSerialNumber;
       case 2153:
       case 3000:
       case 3100:

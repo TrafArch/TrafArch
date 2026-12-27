@@ -16,12 +16,67 @@ import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/suica_manual_number.dart';
 
+/// The raw text stays private until the decoded card matches its index row.
+/// This value can travel to the existing export isolate without a DB handle.
+final class ArchiveDocumentInput {
+  const ArchiveDocumentInput._(this._id, this._fingerprint, this._json);
+
+  final String _id, _fingerprint, _json;
+  int get length => _json.length;
+
+  CardArchiveDocument decode() {
+    final doc = CardArchiveDocument.decode(_json);
+    if (doc.card.id != _id || doc.card.cardFingerprint != _fingerprint) {
+      throw const FormatException('卡片 JSON 档案与索引身份不一致');
+    }
+    return doc;
+  }
+}
+
 /// The JSON document is the complete durable archive representation; relational
 /// tables remain query indexes and the existing capture-write transaction path.
 /// SQL triggers invalidate documents for older callers that write indexes.
 class ArchiveDocumentStore {
   const ArchiveDocumentStore(this.db);
   final AppDatabase db;
+
+  // The caller supplies a document as d.payload_json. Only this format owns
+  // a batches array. Keep the array binary inside SQLite so a large batch is
+  // not re-encoded as text and parsed again just to retrieve its ID.
+  static const _batchRows = '''
+    jsonb_each(
+      CASE WHEN json_valid(d.payload_json) THEN
+        CASE WHEN json_extract(d.payload_json,'\$.format')='${CardArchiveDocument.format}'
+          AND json_type(d.payload_json,'\$.version') IN ('integer','real')
+          AND json_extract(d.payload_json,'\$.version')=${CardArchiveDocument.version}
+          AND json_type(d.payload_json,'\$.batches')='array'
+        THEN jsonb_extract(d.payload_json,'\$.batches') END
+      END
+    ) b
+  ''';
+  // SQLite exposes JSON true as 1 and arrays/objects as text. Match only
+  // the JSON types accepted by CardArchiveDocument.fromJson. A scalar batch
+  // can be arbitrary text, so never pass its value to the JSON functions.
+  static const _batchId = r'''
+    CASE WHEN b.type='object' THEN
+      CASE WHEN json_type(b.value,'$.id')='text'
+        THEN json_extract(b.value,'$.id') END
+    END
+  ''';
+
+  Future<bool> hasIndexedBatch(String payload) async {
+    final row = await db
+        .customSelect(
+          '''
+      SELECT 1 FROM card_read_batches WHERE id IN (
+        SELECT $_batchId FROM (SELECT ? AS payload_json) d CROSS JOIN $_batchRows
+      ) LIMIT 1
+      ''',
+          variables: [Variable(payload)],
+        )
+        .getSingleOrNull();
+    return row != null;
+  }
 
   Future<void> backfill() async {
     // On a clean reopen both arms only touch small indexes. Keep the legacy
@@ -37,32 +92,71 @@ class ArchiveDocumentStore {
       await db.backfillLegacySnapshots(onlyWithoutDocument: true);
     }
     for (final row in ids) {
-      await refresh(row.read<String>('id'));
+      try {
+        await refresh(row.read<String>('id'));
+      } on FormatException {
+        // Leave this document dirty or absent. Reading this card will surface
+        // the validation error, without making unrelated cards inaccessible.
+        // Storage and migration failures still abort the transaction.
+        continue;
+      }
     }
   }
 
   Future<CardArchiveDocument?> read(String cardId) async {
     final stored = await db
         .customSelect(
-          'SELECT payload_json,dirty FROM archive_documents WHERE card_id=?',
+          'SELECT d.payload_json, d.dirty, s.card_fingerprint '
+          'FROM archive_documents d JOIN saved_cards s ON s.id=d.card_id '
+          'WHERE d.card_id=?',
           variables: [Variable<String>(cardId)],
         )
         .getSingleOrNull();
     if (stored == null || stored.read<int>('dirty') != 0) {
       return refresh(cardId);
     }
-    return CardArchiveDocument.decode(stored.read<String>('payload_json'));
+    return _decodeOwned(
+      stored,
+      cardId,
+      stored.read<String>('card_fingerprint'),
+    );
   }
+
+  CardArchiveDocument _decodeOwned(QueryRow row, String id, String fingerprint) =>
+      ArchiveDocumentInput._(id, fingerprint, row.read<String>('payload_json'))
+          .decode();
+
+  Future<Map<String, String>> readJsons({Set<String>? cardIds}) async {
+    final inputs = await _readInputs(cardIds, checkInSql: true);
+    return {for (final input in inputs) input._id: input._json};
+  }
+
+  // A selection must not fetch an unrelated history. All-card exports can
+  // check identity during their mandatory decode instead of parsing twice.
+  Future<List<ArchiveDocumentInput>> readForExport({Set<String>? cardIds}) =>
+      _readInputs(cardIds, checkInSql: cardIds != null);
 
   /// Called inside the caller's transaction. Clean documents are the complete
   /// archive, so exporting them needs neither the scalar snapshot nor a second
   /// query per card. A legacy or dirty row still goes through normal repair.
-  Future<Map<String, String>> readJsons({Set<String>? cardIds}) async {
-    if (cardIds != null && cardIds.isEmpty) return const {};
+  Future<List<ArchiveDocumentInput>> _readInputs(
+    Set<String>? cardIds, {
+    required bool checkInSql,
+  }) async {
+    if (cardIds != null && cardIds.isEmpty) return const [];
+    const checked = r'''
+      CASE WHEN d.dirty=0 AND json_valid(d.payload_json) THEN
+        CASE WHEN json_extract(d.payload_json,'$.card.id')=s.id
+          AND json_extract(d.payload_json,'$.card.cardFingerprint')=s.card_fingerprint
+        THEN d.payload_json END
+      END
+    ''';
     final rows = await db
         .customSelect(
           '''
-      SELECT s.id, d.payload_json, d.dirty FROM saved_cards s
+      SELECT s.id, s.card_fingerprint, d.dirty,
+        ${checkInSql ? checked : 'CASE WHEN d.dirty=0 THEN d.payload_json END'} AS payload_json
+      FROM saved_cards s
       LEFT JOIN archive_documents d ON d.card_id=s.id
       ${cardIds == null ? '' : 'WHERE s.id IN (SELECT value FROM json_each(?))'}
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
@@ -72,20 +166,25 @@ class ArchiveDocumentStore {
           ],
         )
         .get();
-    final payloads = <String, String>{};
+    final inputs = <ArchiveDocumentInput>[];
     for (final row in rows) {
       final id = row.read<String>('id');
-      if (row.readNullable<int>('dirty') == 0) {
-        payloads[id] = row.read<String>('payload_json');
-      } else {
-        final document = await refresh(id);
-        if (document != null) payloads[id] = document.encode();
-      }
+      final payload = row.readNullable<int>('dirty') == 0
+          ? row.readNullable<String>('payload_json') ??
+                (throw const FormatException('卡片 JSON 档案损坏或与索引身份不一致'))
+          : (await refresh(id))?.encode();
+      if (payload == null) continue;
+      inputs.add(
+        ArchiveDocumentInput._(id, row.read<String>('card_fingerprint'), payload),
+      );
     }
-    return payloads;
+    return List.unmodifiable(inputs);
   }
 
-  Future<CardArchiveDocument?> refresh(String cardId) async {
+  Future<CardArchiveDocument?> refresh(
+    String cardId, {
+    CardArchiveDocument? verifiedPrevious,
+  }) async {
     final card = await (db.select(
       db.savedCards,
     )..where((t) => t.id.equals(cardId))).getSingleOrNull();
@@ -96,17 +195,22 @@ class ArchiveDocumentStore {
       );
       return null;
     }
-    final previous = await db
-        .customSelect(
-          'SELECT payload_json FROM archive_documents WHERE card_id=?',
-          variables: [Variable<String>(cardId)],
-        )
-        .getSingleOrNull();
-    // A damaged or unsupported canonical document must surface as an error,
-    // never silently lose its imported rows or future metadata in a rebuild.
-    final preserved = previous == null
-        ? null
-        : CardArchiveDocument.decode(previous.read<String>('payload_json'));
+    // During a read the caller already checked the document, before the
+    // indexes changed (including a first TU-Reader fingerprint binding).
+    var preserved = verifiedPrevious;
+    if (preserved == null) {
+      final previous = await db
+          .customSelect(
+            'SELECT payload_json FROM archive_documents WHERE card_id=?',
+            variables: [Variable<String>(cardId)],
+          )
+          .getSingleOrNull();
+      if (previous != null) {
+        preserved = _decodeOwned(previous, cardId, card.cardFingerprint);
+      }
+    } else if (preserved.card.id != cardId) {
+      throw const FormatException('卡片 JSON 档案与索引身份不一致');
+    }
     final batches =
         await (db.select(db.cardReadBatches)
               ..where((t) => t.cardId.equals(cardId))
@@ -115,6 +219,9 @@ class ArchiveDocumentStore {
                 (t) => OrderingTerm.desc(t.id),
               ]))
             .get();
+    for (final batch in batches) {
+      CardArchiveDocument.checkBatchOwner(card, batch);
+    }
     final timeRows = await db
         .customSelect(
           'SELECT field_name,observed_at FROM archive_field_observation_times WHERE card_id=?',
@@ -192,6 +299,8 @@ class ArchiveDocumentStore {
 
   /// Resolve source IDs independently of the archive ID and fingerprint.
   /// Never deserialize the stored journeys during this ownership check.
+  /// Read the source object directly so unrelated archives need no separate
+  /// text scans for a literal name and escaped keys.
   Future<Map<String, Set<String>>> tuReaderOwners(
     Set<String> sources, {
     bool firstOnly = false,
@@ -201,10 +310,11 @@ class ArchiveDocumentStore {
         .customSelect(
           r'''
       SELECT s.key AS source, d.card_id FROM archive_documents d
-      CROSS JOIN json_each(
-        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
-          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
-        END, '$.card.tuReaderDatabase'
+      CROSS JOIN jsonb_each(
+        CASE WHEN json_valid(d.payload_json) THEN
+          CASE WHEN json_type(d.payload_json,'$.card.tuReaderDatabase')='object'
+            THEN jsonb_extract(d.payload_json,'$.card.tuReaderDatabase') END
+        END
       ) s
       WHERE s.key IN (SELECT value FROM json_each(?))
       LIMIT ?
@@ -331,7 +441,8 @@ class ArchiveDocumentStore {
     };
     final owners = await db
         .customSelect(
-          'SELECT id, card_fingerprint FROM saved_cards WHERE '
+          'SELECT id, card_fingerprint, card_type, last_read_at, '
+          'session_data_json IS NOT NULL AS has_snapshot FROM saved_cards WHERE '
           'card_fingerprint IN (SELECT value FROM json_each(?)) '
           'OR id IN (SELECT value FROM json_each(?))',
           variables: [
@@ -344,8 +455,36 @@ class ArchiveDocumentStore {
       for (final row in owners)
         row.read<String>('id'): row.read<String>('card_fingerprint'),
     };
+    final byFingerprint = {
+      for (final row in owners) row.read<String>('card_fingerprint'): row,
+    };
+    final selectedIds = <String>{};
+    for (final source in checked) {
+      final card = source.card;
+      // An incoming ID can name another local card. A fingerprint match
+      // settles the target without reading that unrelated document.
+      final direct = byFingerprint[card.cardFingerprint];
+      if (direct != null) {
+        selectedIds.add(direct.read<String>('id'));
+        continue;
+      }
+      final sameId = byFingerprint[ownerById[card.id]];
+      final legacy = byFingerprint[legacyFields[card.cardFingerprint]];
+      final legacyId = card.cardType == CardTypes.importedJson &&
+              legacy?.read<String>('card_type') == CardTypes.importedJson
+          ? legacy!.read<String>('id')
+          : null;
+      if (sameId != null) {
+        if (card.id != legacyId && !_mayBeFirstTuReaderCapture(sameId, source)) {
+          throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
+        }
+        selectedIds.add(card.id);
+      } else if (legacyId != null) {
+        selectedIds.add(legacyId);
+      }
+    }
     final existingByFingerprint = <String, CardArchiveDocument>{};
-    final matching = await readJsons(cardIds: ownerById.keys.toSet());
+    final matching = await readJsons(cardIds: selectedIds);
     for (final entry in matching.entries) {
       final document = CardArchiveDocument.decode(entry.value);
       if (entry.key != document.card.id ||
@@ -354,21 +493,74 @@ class ArchiveDocumentStore {
       }
       existingByFingerprint[document.card.cardFingerprint] = document;
     }
-    final batchIds = [
+    // Imports write back every batch of a merged card. Check the document's
+    // full set, including IDs absent from the legacy index or the input file.
+    final storedBatches = <String, CardReadBatch>{};
+    void rememberBatch(CardReadBatch batch) {
+      final previous = storedBatches.putIfAbsent(batch.id, () => batch);
+      if (previous != batch) {
+        throw const FormatException('批次原文或归属与索引冲突，未导入任何数据');
+      }
+    }
+
+    for (final document in existingByFingerprint.values) {
+      document.batches.forEach(rememberBatch);
+    }
+    final batchIds = {
+      ...storedBatches.keys,
       for (final doc in checked)
         for (final batch in doc.batches) batch.id,
-    ];
-    final storedBatches = <String, CardReadBatch>{};
+    };
     if (batchIds.isNotEmpty) {
+      final selectedOwners = jsonEncode(matching.keys.toList());
       final rows = await db
           .customSelect(
-            'SELECT * FROM card_read_batches WHERE id IN (SELECT value FROM json_each(?))',
-            variables: [Variable(jsonEncode(batchIds))],
+            '''
+        SELECT b.id, b.card_id, b.card_fingerprint, b.read_at, b.parse_version,
+          CASE WHEN b.card_id IN (SELECT value FROM json_each(?))
+            AND b.card_fingerprint=s.card_fingerprint THEN b.payload_json END AS payload_json
+        FROM card_read_batches b LEFT JOIN saved_cards s ON s.id=b.card_id
+        WHERE b.id IN (SELECT value FROM json_each(?))
+        ''',
+            variables: [
+              Variable(selectedOwners),
+              Variable(jsonEncode(batchIds.toList())),
+            ],
           )
           .get();
       for (final row in rows) {
+        // Keep a conflicting ID visible without returning an unrelated
+        // card's private history. A filtered-out row could look insertable.
+        if (row.data['payload_json'] == null) {
+          throw const FormatException('批次 ID 已属于其他卡片，未导入任何数据');
+        }
         final batch = db.cardReadBatches.map(row.data);
-        storedBatches[batch.id] = batch;
+        rememberBatch(batch);
+        batchIds.remove(batch.id);
+      }
+      // An unindexed ID may still belong to another complete archive. Check
+      // all such IDs together, without returning other cards' payloads.
+      if (batchIds.isNotEmpty) {
+        final conflict = await db
+            .customSelect(
+              '''
+          SELECT 1 FROM archive_documents d
+          WHERE d.dirty=0 AND d.card_id NOT IN (SELECT value FROM json_each(?))
+            AND EXISTS (
+              SELECT 1 FROM $_batchRows
+              WHERE $_batchId IN (SELECT value FROM json_each(?))
+            )
+          LIMIT 1
+          ''',
+              variables: [
+                Variable(selectedOwners),
+                Variable(jsonEncode(batchIds.toList())),
+              ],
+            )
+            .getSingleOrNull();
+        if (conflict != null) {
+          throw const FormatException('批次 ID 已属于其他卡片，未导入任何数据');
+        }
       }
     }
     final planned = <CardArchiveDocument>[];
@@ -416,6 +608,7 @@ class ArchiveDocumentStore {
       };
       for (final sourceBatch in source.batches) {
         final incoming = sourceBatch.copyWith(cardId: targetId);
+        final inDocument = combinedBatches.containsKey(incoming.id);
         final stored = storedBatches[incoming.id];
         if (stored != null) {
           final extras = _mergeExtras(
@@ -454,65 +647,36 @@ class ArchiveDocumentStore {
               }
               extras[key] = retained;
             }
+          } else if (!inDocument) {
+            // The backup explicitly restores a batch only the index retained.
+            combinedBatches[incoming.id] = incoming;
           }
           batchExtras[incoming.id] = extras;
-          skippedBatches++;
         } else {
           combinedBatches[incoming.id] = incoming;
           if (source.batchExtensions[incoming.id] case final extra?) {
             batchExtras[incoming.id] = extra;
           }
-          addedBatches++;
         }
-      }
-      final rows = List<Map<String, dynamic>>.of(
-        existing?.importedRecords ?? const [],
-      );
-      final available = <String, List<int>>{};
-      for (final (index, row) in rows.indexed) {
-        final key = _canonical(tuReaderRecordEvidence(row));
-        (available[key] ??= []).add(index);
-      }
-      final imported = source.importedRecords;
-      final exact = List<int?>.filled(imported.length, null);
-      for (final (i, row) in imported.indexed) {
-        final matches = available[_canonical(tuReaderRecordEvidence(row))];
-        if (matches != null && matches.isNotEmpty) {
-          exact[i] = matches.removeLast();
-        }
-      }
-      final covered = _pairTuReaderObservations(
-        rows,
-        available.values.expand((indexes) => indexes),
-        imported,
-        exact,
-      );
-      for (final (i, row) in imported.indexed) {
-        final pair = covered[i];
-        final index = exact[i] ?? pair?.$1;
-        if (index == null) {
-          rows.add(row);
-          addedRecords++;
-          continue;
-        }
-        if (rows[index]['tu_reader_status'] == 'unavailable' &&
-            row['tu_reader_status'] != 'unavailable') {
-          rows[index] = row;
-        }
-        if (pair != null) {
-          rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
-        }
-        skippedRecords++;
+        inDocument ? skippedBatches++ : addedBatches++;
       }
       final CardArchiveDocument document;
       if (existing == null) {
+        // The bundle already validated and froze every row. A new card has
+        // no local matches to compute, but still needs the batch checks above
+        // and the TU-Reader ownership checks below.
         inserted++;
-        document = source.copyWith(
-          batches: combinedBatches.values.toList(),
-          importedRecords: rows,
-        );
+        addedRecords += source.importedRecords.length;
+        document = source;
       } else {
         merged++;
+        final rows = _mergeImportedRecords(
+          existing.importedRecords,
+          source.importedRecords,
+        );
+        final added = rows.length - existing.importedRecords.length;
+        addedRecords += added;
+        skippedRecords += source.importedRecords.length - added;
         final summary = mergedSummary!;
         document = existing.copyWith(
           card: changedFingerprint && source.card.lastReadAt != null
@@ -562,6 +726,46 @@ class ArchiveDocumentStore {
   }
 }
 
+bool _physicalTuReaderFingerprint(String fingerprint) =>
+    fingerprint.startsWith('tunion:') ||
+    fingerprint.startsWith('city_union:') ||
+    fingerprint.startsWith('lingnan_tong:');
+
+bool _pendingTuReaderCard(CardArchiveDocument document) {
+  final card = document.card;
+  return card.cardType == CardTypes.importedTuReader &&
+      card.cardFingerprint == card.id &&
+      card.id.startsWith('tu-reader-') &&
+      card.lastReadAt == null &&
+      card.sessionDataJson == null &&
+      document.batches.isEmpty &&
+      document.retainedSummaries.isEmpty;
+}
+
+// Only the first NFC binding keeps the same archive ID across fingerprints.
+// This index check decides what may be loaded. The full evidence check below
+// still has to prove the link in either direction before anything is merged.
+bool _mayBeFirstTuReaderCapture(QueryRow owner, CardArchiveDocument source) {
+  final card = source.card;
+  if (!card.id.startsWith('tu-reader-')) return false;
+  final fingerprint = owner.read<String>('card_fingerprint');
+  if (owner.readNullable<int>('last_read_at') == null) {
+    return fingerprint == card.id &&
+        owner.read<String>('card_type') == CardTypes.importedTuReader &&
+        !owner.read<bool>('has_snapshot') &&
+        card.lastReadAt != null &&
+        source.batches.isNotEmpty &&
+        _physicalTuReaderFingerprint(card.cardFingerprint);
+  }
+  if (!_physicalTuReaderFingerprint(fingerprint) ||
+      !_pendingTuReaderCard(source)) {
+    return false;
+  }
+  final keys = tuReaderCardFingerprints(source.cardExtensions);
+  return keys.contains(fingerprint) ||
+      keys.any((key) => key.startsWith('city_union_raw_issuer:'));
+}
+
 bool _isFirstTuReaderCapturePair(
   CardArchiveDocument local,
   CardArchiveDocument incoming,
@@ -570,18 +774,10 @@ bool _isFirstTuReaderCapturePair(
   final pending = local.card.lastReadAt == null ? local : incoming;
   final captured = identical(pending, local) ? incoming : local;
   final fingerprint = captured.card.cardFingerprint;
-  if (pending.card.cardType != CardTypes.importedTuReader ||
-      pending.card.cardFingerprint != pending.card.id ||
-      !pending.card.id.startsWith('tu-reader-') ||
-      pending.card.lastReadAt != null ||
-      pending.card.sessionDataJson != null ||
-      pending.batches.isNotEmpty ||
-      pending.retainedSummaries.isNotEmpty ||
+  if (!_pendingTuReaderCard(pending) ||
       captured.card.lastReadAt == null ||
       captured.batches.isEmpty ||
-      !(fingerprint.startsWith('tunion:') ||
-          fingerprint.startsWith('city_union:') ||
-          fingerprint.startsWith('lingnan_tong:'))) {
+      !_physicalTuReaderFingerprint(fingerprint)) {
     return false;
   }
   final keys = tuReaderCardFingerprints(pending.cardExtensions);
@@ -622,6 +818,49 @@ List<Map<String, dynamic>> _mergeSummaries(
     }
   }
   return summaries.values.toList();
+}
+
+List<TuReaderFields> _mergeImportedRecords(
+  List<TuReaderFields> stored,
+  List<TuReaderFields> imported,
+) {
+  if (stored.isEmpty) return imported;
+  if (imported.isEmpty) return stored;
+  final rows = List.of(stored);
+  final available = <String, List<int>>{};
+  for (final (index, row) in rows.indexed) {
+    final key = _canonical(tuReaderRecordEvidence(row));
+    (available[key] ??= []).add(index);
+  }
+  final exact = List<int?>.filled(imported.length, null);
+  for (final (i, row) in imported.indexed) {
+    final matches = available[_canonical(tuReaderRecordEvidence(row))];
+    if (matches != null && matches.isNotEmpty) {
+      exact[i] = matches.removeLast();
+    }
+  }
+  final covered = _pairTuReaderObservations(
+    rows,
+    available.values.expand((indexes) => indexes),
+    imported,
+    exact,
+  );
+  for (final (i, row) in imported.indexed) {
+    final pair = covered[i];
+    final index = exact[i] ?? pair?.$1;
+    if (index == null) {
+      rows.add(row);
+      continue;
+    }
+    if (rows[index]['tu_reader_status'] == 'unavailable' &&
+        row['tu_reader_status'] != 'unavailable') {
+      rows[index] = row;
+    }
+    if (pair != null) {
+      rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
+    }
+  }
+  return rows;
 }
 
 // Re-importing a database can add observations to an existing payment. A
@@ -688,6 +927,8 @@ Set<String>? _backupObservations(TuReaderFields row) {
   final raw = <String>{};
   final identities = <Object>{};
   final numbers = <String>{};
+  final dated = <(int, int)>{};
+  final undated = <(int, int)>{};
   for (final source in sources) {
     final data = source['data'] as Map;
     final aid = tuReaderHex(source['selectedAid']);
@@ -704,11 +945,18 @@ Set<String>? _backupObservations(TuReaderFields row) {
         !raw.add(jsonEncode(source))) {
       return null;
     }
-    identities.add((source['cardId'], aid, sfi, hex, data['resolved_date']));
+    final rows = data['resolved_date'] == null ? undated : dated;
+    rows.add((data['app_id'] as int, data['row_id'] as int));
+    identities.add((source['cardId'], aid, sfi, hex, tuReaderSourceDay(source)));
     if (tuReaderText(source['applicationNumber']) case final number?) {
       numbers.add(number);
     }
     if (identities.length > 1 || numbers.length > 1) return null;
+  }
+  // A payment may already have moved to another row in an earlier backup.
+  // Only the same application row can witness a missing date being filled.
+  if (dated.isNotEmpty && undated.isNotEmpty && !undated.any(dated.contains)) {
+    return null;
   }
   return raw;
 }
@@ -847,23 +1095,28 @@ _SummaryMerge _mergeCard(
   );
 }
 
-// The field clock can be later than the original batch timestamp. Require
-// the winning document to identify one exact batch, never just an equal sum.
+// A first observation shares its batch timestamp. A replay may have a later
+// field clock. Both require one exact batch, never just an equal sum.
 ArchiveBalanceSource? _balanceReplay(
   CardArchiveDocument owner,
   int? observedAt,
   SavedCard merged,
 ) {
   final at = owner.card.lastReadAt;
+  final lastRead = merged.lastReadAt;
   if (observedAt == null ||
       at == null ||
       observedAt > at ||
-      observedAt >= (merged.lastReadAt ?? observedAt) ||
+      lastRead == null ||
+      observedAt > lastRead ||
       merged.balanceFen == null) {
     return null;
   }
   final latest = owner.card.sessionDataJson;
   if (latest == null) return null;
+  // On a tie the local capture stays current. If it was partial, it still
+  // needs the other backup's verified source and currency scale.
+  if (observedAt == lastRead && latest == merged.sessionDataJson) return null;
   final snapshot = CardSessionSnapshot.decode(latest);
   final source = snapshotObservesBalance(snapshot)
       ? ArchiveBalanceSource(payloadJson: latest, observedAt: at)
@@ -880,7 +1133,7 @@ ArchiveBalanceSource? _balanceReplay(
         (source.batchId == null || source.batchId == batch.id) &&
         source.payloadJson == batch.payloadJson,
   );
-  if (matches.length != 1 || matches.single.readAt >= observedAt) return null;
+  if (matches.length != 1 || matches.single.readAt > observedAt) return null;
   return ArchiveBalanceSource(
     payloadJson: source.payloadJson,
     observedAt: observedAt,
@@ -888,8 +1141,85 @@ ArchiveBalanceSource? _balanceReplay(
   );
 }
 
-// The database extension is still merged strictly. Only a new reference pack
-// can change the display fields without changing the source application.
+// Compare only known read clocks loosely. Nested extensions, raw records,
+// application IDs, numbers, response bytes and balances remain exact.
+String? _tuReaderSnapshotFacts(String source, Object? snapshot) {
+  if (snapshot is! TuReaderFields) return null;
+  final card = snapshot['card'];
+  final apps = snapshot['apps'];
+  if (card is! TuReaderFields ||
+      tuReaderText(card['card_id']) != source ||
+      apps is! List ||
+      snapshot['raw'] is! List) {
+    return null;
+  }
+  final appIds = <int>{};
+  final applications = <TuReaderFields>[];
+  for (final app in apps) {
+    if (app is! TuReaderFields ||
+        app['card_id'] != card['card_id'] ||
+        app['app_id'] is! int ||
+        !appIds.add(app['app_id'] as int) ||
+        tuReaderHex(app['selected_aid']) == null) {
+      return null;
+    }
+    applications.add({
+      ...app,
+      if (app['read_at'] case int at when at >= 0) 'read_at': 0,
+    });
+  }
+  return _canonical({
+    ...snapshot,
+    'card': {
+      ...card,
+      if (card['last_read_at'] case int at when at >= 0) 'last_read_at': 0,
+    },
+    'apps': applications,
+  });
+}
+
+// A supplement appends snapshots in import order. Retain one whole history,
+// never splice branches or use the read clock to choose between conflicts.
+TuReaderFields? _longerTuReaderHistory(
+  TuReaderFields previous,
+  TuReaderFields incoming,
+) {
+  final local = previous['tuReaderDatabase'];
+  final backup = incoming['tuReaderDatabase'];
+  if (local is! TuReaderFields ||
+      backup is! TuReaderFields ||
+      local.length != backup.length ||
+      previous.containsKey('tuReaderCardInfo') !=
+          incoming.containsKey('tuReaderCardInfo') ||
+      _canonical(previous['tuReaderCardInfo']) !=
+          _canonical(incoming['tuReaderCardInfo'])) {
+    return null;
+  }
+  bool? keepLocal;
+  for (final source in local.keys) {
+    final a = local[source];
+    final b = backup[source];
+    if (a is! List || b is! List || a.isEmpty || b.isEmpty) return null;
+    final localIsLonger = a.length > b.length;
+    final longer = localIsLonger ? a : b;
+    final shorter = localIsLonger ? b : a;
+    for (var i = 0; i < shorter.length; i++) {
+      if (_canonical(shorter[i]) != _canonical(longer[i])) return null;
+    }
+    if (a.length == b.length) continue;
+    if (keepLocal != null && keepLocal != localIsLonger) return null;
+    keepLocal = localIsLonger;
+    final facts = _tuReaderSnapshotFacts(source, shorter.last);
+    if (facts == null) return null;
+    for (final appended in longer.skip(shorter.length)) {
+      if (_tuReaderSnapshotFacts(source, appended) != facts) return null;
+    }
+  }
+  if (keepLocal == null) return null;
+  return keepLocal ? local : backup;
+}
+
+// Only a new reference pack can change display fields for identical source data.
 List<TuReaderFields>? _mergeCardInfo(
   TuReaderFields previous,
   TuReaderFields incoming,
@@ -952,6 +1282,13 @@ Map<String, dynamic> _mergeExtras(
   for (final entry in incoming.entries) {
     if (result.containsKey(entry.key) &&
         _canonical(result[entry.key]) != _canonical(entry.value)) {
+      if (label == '卡片扩展' && entry.key == 'tuReaderDatabase') {
+        final merged = _longerTuReaderHistory(previous, incoming);
+        if (merged != null) {
+          result[entry.key] = merged;
+          continue;
+        }
+      }
       if (label == '卡片扩展' && entry.key == 'tuReaderCardInfo') {
         final merged = _mergeCardInfo(previous, incoming);
         if (merged != null) {

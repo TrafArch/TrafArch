@@ -16,7 +16,7 @@ class QrDartDecode {
 
 /// 从 RGBA 像素数据解码二维码（同步、纯 Dart，可在后台 isolate 中运行）。
 ///
-/// [rgba] 为每像素 4 字节（依次 R、G、B、A）的原始像素数据；
+/// [rgba] 为每像素 4 字节（依次 R、G、B、A）的预乘透明度像素数据；
 /// 返回 null 表示未识别到二维码或入参无效。
 QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
   if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
@@ -24,26 +24,38 @@ QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
   }
   try {
     final pixels = Int32List(width * height);
+    var hasTransparency = false;
     for (var i = 0; i < pixels.length; i++) {
       final offset = i * 4;
+      if (rgba[offset + 3] != 0xff) hasTransparency = true;
       pixels[i] =
           0xFF000000 |
           (rgba[offset] << 16) |
           (rgba[offset + 1] << 8) |
           rgba[offset + 2];
     }
-    final source = RGBLuminanceSource(width, height, pixels);
-    final result = _tryDecode(source) ?? _tryDecode(source.invert());
+    Result? decodePixels() {
+      final source = RGBLuminanceSource(width, height, pixels);
+      return _tryDecode(source) ?? _tryDecode(source.invert());
+    }
+
+    var result = decodePixels();
+    if (result == null && hasTransparency) {
+      // rawRgba is premultiplied. The first pass sees a black background.
+      // Composite over white in the same buffer to reveal dark modules.
+      for (var i = 0; i < pixels.length; i++) {
+        final white = 0xff - rgba[i * 4 + 3];
+        pixels[i] += white * 0x010101;
+      }
+      result = decodePixels();
+    }
     if (result == null) return null;
 
-    // ZXing rawBytes contains QR codewords (mode/length/padding included).
-    // Transit payloads live in the decoded byte segments instead.
+    // ZXing's byteSegments omits numeric and alphanumeric runs. Its text can
+    // recode binary bytes, so keep the exact bytes and their segment order.
     final byteSegments = result.resultMetadata[ResultMetadataType.byteSegments];
     if (byteSegments is List<Int8List> && byteSegments.isNotEmpty) {
-      return QrDartDecode([
-        for (final segment in byteSegments)
-          for (final byte in segment) byte & 0xff,
-      ]);
+      return _decodeBinaryPayload(result, byteSegments);
     }
     final text = result.text;
     if (text.isEmpty) return null;
@@ -51,6 +63,69 @@ QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
   } catch (_) {
     return null;
   }
+}
+
+/// Read the segment headers in ZXing's corrected data codewords. Character
+/// count widths depend on the QR version (1–9, 10–26, 27–40).
+QrDartDecode? _decodeBinaryPayload(Result result, List<Int8List> segments) {
+  final words = result.rawBytes;
+  final version = result.version;
+  if (words == null || version == null) return null;
+  final group = version <= 9 ? 0 : (version <= 26 ? 1 : 2);
+  var offset = 0;
+  int read(int width) {
+    var value = 0;
+    for (var i = 0; i < width; i++, offset++) {
+      value = (value << 1) | ((words[offset ~/ 8] >> (7 - offset % 8)) & 1);
+    }
+    return value;
+  }
+
+  const alphabet = r'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+  final bytes = <int>[];
+  var segmentIndex = 0;
+  while (offset + 4 <= words.length * 8) {
+    final mode = read(4);
+    if (mode == 0) break;
+    switch (mode) {
+      case 1: // Numeric
+        var count = read(10 + 2 * group);
+        while (count > 0) {
+          final digits = count >= 3 ? 3 : count;
+          final value = read(3 * digits + 1);
+          bytes.addAll(value.toString().padLeft(digits, '0').codeUnits);
+          count -= digits;
+        }
+      case 2: // Alphanumeric
+        var count = read(9 + 2 * group);
+        while (count >= 2) {
+          final pair = read(11);
+          bytes.add(alphabet.codeUnitAt(pair ~/ 45));
+          bytes.add(alphabet.codeUnitAt(pair % 45));
+          count -= 2;
+        }
+        if (count == 1) bytes.add(alphabet.codeUnitAt(read(6)));
+      case 4: // Byte, already decoded losslessly by ZXing
+        final length = read(group == 0 ? 8 : 16);
+        final segment = segments[segmentIndex++];
+        if (length != segment.length) return null;
+        offset += length * 8;
+        bytes.addAll(Uint8List.sublistView(segment));
+      case 5: // FNC1 first or second position, as decoded by ZXing.
+      case 9:
+        // The marker does not contribute any bytes to binary segments.
+        continue;
+      case 7: // ECI changes text interpretation, never the raw bytes.
+        final lead = read(8);
+        if (lead >= 0x80) offset += lead < 0xc0 ? 8 : 16;
+      default:
+        // Do not present a partial code as the original payload.
+        return null;
+    }
+  }
+  return segmentIndex == segments.length && bytes.isNotEmpty
+      ? QrDartDecode(bytes)
+      : null;
 }
 
 Result? _tryDecode(LuminanceSource source) {

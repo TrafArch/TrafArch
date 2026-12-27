@@ -170,13 +170,22 @@ class AnalysisEngine {
       final shanghaiLocal = annotation == null && fallback == null
           ? localTerminal
           : null;
-      final explicitCity = _validCityCode(
-        annotation?.cityCode ?? fallback?.cityCode,
-      );
+      // A blank 1E city must not mask this transaction's valid 1A city.
+      final cycleCity = _validCityCode(annotation?.cityCode);
+      final applicationCity = _validCityCode(fallback?.cityCode);
+      final recordCity = cycleCity ?? applicationCity;
+      // The display links are independent. A conflicting 1A location,
+      // including its raw codes, cannot fill a gap in the 1E city.
+      final locationFallback =
+          cycleCity != null &&
+              applicationCity != null &&
+              cycleCity != applicationCity
+          ? null
+          : fallback;
       final explicitStatus =
           annotation?.record.statusShortName ?? fallback?.statusName;
       final explicitMetro =
-          explicitCity == '2900' &&
+          recordCity == '2900' &&
           (annotation?.record.isCityRail == true || fallback?.isBus == false) &&
           (explicitStatus == '进站' || explicitStatus == '出站');
       String? inferredRideStatus;
@@ -203,9 +212,6 @@ class AnalysisEngine {
         previousShanghaiMetro = null;
       }
       // 已配对过程记录给出受理城市，不能用发卡城市的终端规则覆盖它。
-      final recordCity = _validCityCode(
-        annotation?.cityCode ?? fallback?.cityCode,
-      );
       final knownCity = recordCity ?? identity.cityCode ?? card.info.cityCode;
       final location = terminalDecoder.decode(
         txn.terminalId,
@@ -221,10 +227,8 @@ class AnalysisEngine {
                   recordCity != terminalCity)
           ? null
           : location;
-      final cityCode =
-          recordCity ??
-          _validCityCode(loc?.cityCode) ??
-          (shanghaiLocal == null ? null : '2900');
+      final acceptedCity = recordCity ?? (loc == null ? null : terminalCity);
+      final cityCode = acceptedCity ?? (shanghaiLocal == null ? null : '2900');
       final cityName = cityCode == null
           ? null
           : knowledge.cities.lookup(cityCode)?.name;
@@ -250,12 +254,15 @@ class AnalysisEngine {
           : isIntercity
           ? annotation?.match
           : annotation?.match == null || annotation!.match.isUnmatched
-          ? fallback?.stationMatch ?? annotation?.match
+          ? locationFallback?.stationMatch ?? annotation?.match
           : annotation.match;
+      // Resolve the full terminal and its layout slices in the same city.
+      // A process record takes precedence over an embedded terminal city.
+      final terminalLookupCity = acceptedCity ?? knownCity;
       // 原 m761o：0x1E / 0x1A 均未命中时，按 0x18 基础终端查本地映射。
       final localTerminalMatch =
           !isBus && (processMatch == null || processMatch.isUnmatched)
-          ? _lookupBasicTerminal(txn.terminalId, knownCity, txn.time)
+          ? _lookupBasicTerminal(txn, terminalLookupCity)
           : null;
       final tuStationMatch =
           shanghaiLocal?.match ??
@@ -281,8 +288,14 @@ class AnalysisEngine {
       final stationMatch = mirrorTerminal?.match ?? tuStationMatch;
       final terminalEntry = isBus || isIntercity
           ? null
-          : _lookupStationEntry(loc, identity, card);
-      final stationEntry = terminalEntry ?? stationMatch?.entry;
+          : _lookupStationEntry(loc, terminalLookupCity, txn);
+      // Keep the line and station from one lookup. A line-only layout hit
+      // must not hide a named stop verified by the complete terminal.
+      final stationEntry =
+          (terminalEntry?.station ?? '').trim().isEmpty &&
+              (stationMatch?.stationName ?? '').trim().isNotEmpty
+          ? stationMatch!.entry
+          : terminalEntry ?? stationMatch?.entry;
       // 匹配置信级别：终端解码查表精确命中优先；其次取 0x1E / 本地终端
       // 查表结论；存在站点原始编码但查不到表时直接标记未匹配（不猜测）。
       final confidence = isBus
@@ -300,16 +313,15 @@ class AnalysisEngine {
       final lineLabel = isBus
           ? busLocation?.lineLabel ??
                 annotation?.record.lineCode ??
-                fallback?.lineCode ??
+                locationFallback?.lineCode ??
                 loc?.lineCode
           : isIntercity
           ? stationMatch?.lineName
-          : (stationMatch?.lineName ??
-                (suppressed
+          : ((suppressed
                     ? null
                     : stationEntry?.line ??
-                          _lookupTerminalLineName(loc, identity, card)) ??
-                fallback?.lineCode ??
+                          _lookupTerminalLineName(loc, terminalLookupCity)) ??
+                locationFallback?.lineCode ??
                 loc?.lineCode);
       // A line-only reference must not hide the original stop code.
       final resolvedStation =
@@ -359,7 +371,7 @@ class AnalysisEngine {
             busLocation?.stationLabel ??
             resolvedStation ??
             loc?.stationCode ??
-            fallback?.stationLabel ??
+            locationFallback?.stationLabel ??
             (isBus ? annotation?.record.stationCode : null),
         // A Beijing industry-00 record may prove a location without proving
         // the transaction's transport mode (TripReader presents it as info).
@@ -412,12 +424,23 @@ class AnalysisEngine {
     if (identity?.regionCode != '2000' || identity?.carrier == null) {
       return null;
     }
+    // Shanghai's local terminal uses the same civil clock in both purses.
+    // Convert only the CU lookup instant, retaining the original TU time.
+    final clock = transaction.time;
+    final lookupTime = DateTime.utc(
+      clock.year,
+      clock.month,
+      clock.day,
+      clock.hour,
+      clock.minute,
+      clock.second,
+    ).subtract(const Duration(hours: 8));
     final resolved = knowledge.cuTerminals.resolve(
       identity!.terminal,
       CuLookupContext(
         regionCode: '2000',
         decodedCarrierType: identity.carrier,
-        transactionTime: transaction.time,
+        transactionTime: lookupTime,
         busLookupEnabled: true,
       ),
     );
@@ -426,43 +449,47 @@ class AnalysisEngine {
 
   /// 原 m761o 基础终端映射：仅 0x1E / 0x1A 未命中时调用；未知城市不猜测。
   StationMatch? _lookupBasicTerminal(
-    String terminalId,
+    TUnionTransaction transaction,
     String? cityCode,
-    DateTime time,
   ) {
     final service = knowledge.tuLookup;
     if (service == null || cityCode == null || cityCode.isEmpty) return null;
     return service.resolveBasic(
       city: cityCode,
-      terminal: terminalId,
-      time: time,
+      terminal: transaction.terminalId,
+      time: transaction.time,
+      wallClockUsesUtcCarrier: transaction.wallClockUsesUtcCarrier,
     );
   }
 
-  /// 站点代码表查询：城市取终端解码城市，缺省依次回退识别城市与卡片城市；
-  /// 候选编码按"最具体优先"尝试（线路+站点拼接 → 站点 → 线路）。
+  /// 沿用本笔交易的城市，候选编码按线路与站点组合、站点、线路依次查找。
   StationCodeEntry? _lookupStationEntry(
     TerminalLocation? loc,
-    CardIdentity identity,
-    ParsedCard card,
+    String? cityCode,
+    TUnionTransaction transaction,
   ) {
     if (loc == null) return null;
-    final cityCode = loc.cityCode ?? identity.cityCode ?? card.info.cityCode;
     if (cityCode == null || cityCode.isEmpty) return null;
-    return knowledge.stationCodes.lookupLineStation(
+    final row = knowledge.stationCodes.lookupLineStation(
       lineCode: loc.lineCode,
       stationCode: loc.stationCode,
       cityCode: cityCode,
+    );
+    final lookup = knowledge.tuLookup;
+    if (row == null || lookup == null) return row;
+    return lookup.datedTerminalStation(
+      row,
+      city: cityCode,
+      time: transaction.time,
+      wallClockUsesUtcCarrier: transaction.wallClockUsesUtcCarrier,
     );
   }
 
   String? _lookupTerminalLineName(
     TerminalLocation? loc,
-    CardIdentity identity,
-    ParsedCard card,
+    String? city,
   ) {
     final line = loc?.lineCode;
-    final city = loc?.cityCode ?? identity.cityCode ?? card.info.cityCode;
     if (line == null || city == null) return null;
     final match = knowledge.stationCodes.matchTuLineByCardValue(
       rawLineCode: line,

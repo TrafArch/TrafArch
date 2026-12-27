@@ -169,6 +169,22 @@ void main() {
     });
   }
 
+  testWidgets('连续更换卡面时先前预设的写入失败不误报为新预设失败', (tester) async {
+    await mountFace(tester);
+    final gate = store.failingWrite = Completer<void>();
+    await tester.tap(find.text('青玉'));
+    await tester.pumpAndSettle();
+    expect(c.current.face, 'teal');
+    store.failingWrite = null;
+    await tester.tap(find.text('暖铜'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(store.values[c.current.id]?.preset, 'amber');
+    expect(c.current.face, 'amber');
+    expect(find.text('卡面预设未能保存到本机。'), findsNothing);
+  });
+
   Finder cropCanvas(String key) => find.descendant(
     of: find.byKey(ValueKey(key)),
     matching: find.byKey(const ValueKey('face-crop-canvas')),
@@ -482,6 +498,101 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(c.faceCrop, same(original));
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('卡面拖到边界后反向移动立即跟手，不用先移回越界的距离', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final drag = await tester.startGesture(tester.getCenter(canvas));
+      await drag.moveBy(const Offset(0, 180));
+      await tester.pumpAndSettle();
+      final atEdge = tester.getTopLeft(image).dy;
+      expect(atEdge, closeTo(tester.getTopLeft(canvas).dy, .1));
+      await drag.moveBy(const Offset(0, -20));
+      await tester.pump();
+      expect(tester.getTopLeft(image).dy, closeTo(atEdge - 20, .1));
+      await drag.up();
+      await tester.pumpAndSettle();
+    }
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('偏离卡片中心双指放大时，两指之间的图像细节保持在手指下方', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final before = tester.getRect(image);
+      final focus = tester.getCenter(canvas) + const Offset(70, -15);
+      final x = (focus.dx - before.left) / before.width;
+      final y = (focus.dy - before.top) / before.height;
+      final first = await tester.startGesture(focus - const Offset(30, 0));
+      final second = await tester.startGesture(focus + const Offset(30, 0));
+      await tester.pump();
+      await first.moveBy(const Offset(-30, 0));
+      await second.moveBy(const Offset(30, 0));
+      await tester.pump();
+      final moved = tester.getRect(image);
+      expect(moved.left + x * moved.width, closeTo(focus.dx, .1));
+      expect(moved.top + y * moved.height, closeTo(focus.dy, .1));
+      const pan = Offset(-15, 10);
+      await first.moveBy(pan);
+      await second.moveBy(pan);
+      await tester.pump();
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+      final after = tester.getRect(image);
+      expect(after.width, closeTo(before.width * 2, .1));
+      expect(after.left + x * after.width, closeTo(focus.dx + pan.dx, .1));
+      expect(after.top + y * after.height, closeTo(focus.dy + pan.dy, .1));
+    }
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('双指缩放后立即单指拖动，下一帧保留刚完成的放大和位移', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final center = tester.getCenter(canvas);
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final before = tester.getRect(image);
+      final first = await tester.startGesture(center - const Offset(30, 0));
+      final second = await tester.startGesture(center + const Offset(30, 0));
+      await tester.pump();
+      await first.moveBy(const Offset(-30, 0));
+      await second.moveBy(const Offset(30, 0));
+      await second.up();
+      const delta = Offset(12, 9);
+      await first.moveBy(delta);
+      await first.up();
+      await tester.pumpAndSettle();
+      final after = tester.getRect(image);
+      expect(after.width, closeTo(before.width * 2, .1));
+      expect(after.center.dx, closeTo(before.center.dx + delta.dx, .1));
+      expect(after.center.dy, closeTo(before.center.dy + delta.dy, .1));
+    }
     expect(c.current.image, isNull);
     expect(tester.takeException(), isNull);
   });

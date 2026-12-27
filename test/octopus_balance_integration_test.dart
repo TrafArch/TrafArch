@@ -4,11 +4,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
 import 'support/test_database.dart';
 
@@ -17,7 +21,10 @@ void main() {
 
   for (final first in NfcProbeRadio.values) {
     test('全国通从 ${first.name} 进入同一次逐应用读取', () async {
-      final radio = _Radio(first);
+      final fFirst = first == NfcProbeRadio.nfcF;
+      final radio = _Radio(first)
+        ..firstUid = fFirst ? '01 01 02 03 04 05 06 07' : 'ab cd 12 34'
+        ..returnUid = fFirst ? '0101020304050607' : 'ABCD1234';
       final app = radio.app();
       await app.scanOnceForGallery();
       expect(app.hasCompletedRead, isTrue, reason: app.error);
@@ -43,6 +50,14 @@ void main() {
         first,
       ]);
       expect(radio.sessionIds.toSet().length, radio.discoveries.length);
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {
+        'iso-dep',
+        'nfc-f',
+      });
+      expect(
+        app.scan.frames.map((f) => f.index),
+        List.generate(app.scan.frames.length, (i) => i),
+      );
       expect(radio.activeId, isNull);
     });
   }
@@ -55,6 +70,51 @@ void main() {
     expect(app.parsedCard?.info.balanceFen, 4205);
     expect(radio.fCommands, [0, 12, 6]);
   });
+
+  for (final system in ['80 08', '08 80']) {
+    test('首页 NFC-F 元数据 $system 首次 Polling 离场时保留失败帧，不切换到 ISO-DEP', () async {
+      final radio = _Radio(NfcProbeRadio.nfcF)
+        ..metadataSystem = system
+        ..lostAtFCommand = 0;
+      final app = radio.app();
+      await app.scanOnceForGallery();
+      expect(radio.discoveries, [NfcProbeRadio.nfcF]);
+      expect(radio.activeId, isNull);
+      expect(radio.fCommands, [0]);
+      expect(app.hasCompletedRead, isFalse);
+      expect(app.scan.lostBeforeFirstResponse, isTrue);
+      expect(app.pendingCardSave, isNull);
+      expect(app.scan.error, contains('TRANSCEIVE_FAILED'));
+      final frame = app.scan.frames.single;
+      expect(frame.command, [6, 0, 0x80, 8, 1, 0]);
+      expect(frame.response, isNull);
+      expect(frame.errorCode, 'TRANSCEIVE_FAILED');
+      final card = (app.scan.outcome as FelicaReadOutcome).card;
+      expect(
+        card.frames.single.transportFailure?.kind,
+        TransportFailureKind.tagLost,
+      );
+    });
+  }
+
+  test('首页 NFC-F 已确认全国通特征后余额读取离场，仍核对并保留 ISO-DEP 钱包和失败帧', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..lostAtFCommand = 6;
+    final app = radio.app();
+    await app.scanOnceForGallery();
+    expect(radio.discoveries, [
+      NfcProbeRadio.nfcF,
+      NfcProbeRadio.isoDep,
+      NfcProbeRadio.nfcF,
+    ]);
+    expect(radio.activeId, isNull);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.currentOctopusResult, isNull);
+    expect(app.scan.frames[2].errorCode, 'TRANSCEIVE_FAILED');
+    expect(app.scan.lostBeforeFirstResponse, isFalse);
+    expect(app.scan.frames[2].response, isNull);
+    expect(app.scan.frames[3].transport, 'iso-dep');
+  });
+
   test('先读 A 时 FeliCa 原始帧不继承 ISO-DEP AID 或目录', () async {
     final app = _Radio(NfcProbeRadio.isoDep).app();
     await app.settings.initialize();
@@ -85,7 +145,30 @@ void main() {
     expect(app.hasCompletedRead, isTrue);
   });
 
-  test('普通 ISO-DEP 只连接一次，F 侧不存在也保留原钱包', () async {
+  for (final wallet in [true, false]) {
+    test('首页普通 ISO-DEP 不切换到无法关联的 NFC-F，已确认钱包=$wallet', () async {
+      final radio = _Radio(NfcProbeRadio.isoDep)
+        ..tuPresent = wallet
+        ..crossBorder = false;
+      final app = radio.app();
+      await app.scanOnceForGallery();
+      expect(radio.discoveries, [NfcProbeRadio.isoDep]);
+      expect(radio.activeId, isNull);
+      expect(radio.fCommands, isEmpty);
+      expect(app.hasCompletedRead, isTrue, reason: app.error);
+      expect(app.parsedCard?.info.balanceFen, wallet ? 4205 : null);
+      expect(
+        app.applications.singleWhere((a) => a.appId == 'octopus').probed,
+        isFalse,
+      );
+      expect(
+        app.applications.singleWhere((a) => a.appId == 'tu').probed,
+        isTrue,
+      );
+    });
+  }
+
+  test('全国通从 ISO-DEP 进入时，即使 F 侧不存在也保留原钱包', () async {
     final radio = _Radio(NfcProbeRadio.isoDep)..failCompanion = true;
     final app = radio.app();
     await app.scanOnce();
@@ -96,21 +179,173 @@ void main() {
   });
 
   for (final first in NfcProbeRadio.values) {
+    for (final failedAt in [1, 2]) {
+      test('${first.name} 第 $failedAt 次切换接口关闭失败后重试成功，仅保留首个接口', () async {
+        final radio = _CloseFailureRadio(first, failedAt);
+        final app = radio.app();
+        await app.scanOnceForGallery();
+        expect(app.hasCompletedRead, isTrue, reason: app.error);
+        expect(radio.discoveries, hasLength(failedAt));
+        expect(radio.closed, [...radio.sessionIds, radio.sessionIds.last]);
+        expect(radio.activeId, isNull);
+        final fFirst = first == NfcProbeRadio.nfcF;
+        expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
+        expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
+        expect(app.scan.frames.map((f) => f.transport).toSet(), {
+          fFirst ? 'nfc-f' : 'iso-dep',
+        });
+      });
+    }
+  }
+
+  test('切换接口后仍无法确认关闭时保留原读数，禁止保存和开启新会话', () async {
+    final radio = _CloseFailureRadio(NfcProbeRadio.isoDep, 1)..failures = 2;
+    final app = radio.app();
+    await app.scanOnceForGallery();
+    expect(app.nfcReleaseFailed, isTrue);
+    expect(app.hasCompletedRead, isFalse);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.pendingCardSave, isNull);
+    expect(radio.discoveries, [NfcProbeRadio.isoDep]);
+    await app.stop();
+    expect(radio.closed, List.filled(3, radio.sessionIds.single));
+    expect(app.nfcReleaseFailed, isFalse);
+    expect(radio.activeId, isNull);
+  });
+
+  for (final first in NfcProbeRadio.values) {
+    test('${first.name} 仍在核对首个接口时，首页读卡进度不提前到达 100%', () async {
+      final radio = _RecheckingRadio(first)..blocked = Completer<void>();
+      final app = radio.app();
+      final reading = app.scanOnceForGallery();
+      await radio.entered.future;
+      final switching = app.readProgress;
+      radio.blocked!.complete();
+      await radio.rechecking.future;
+      final rechecking = app.readProgress;
+      radio.resume.complete();
+      await reading;
+      expect(switching, inInclusiveRange(1, 99));
+      expect(rechecking, inInclusiveRange(switching!, 99));
+      expect(app.hasCompletedRead, isTrue);
+      expect(app.readProgress, 100);
+    });
+
+    test('${first.name} 复核首个接口前中断，恢复现场不混入未经核实的另一张卡', () async {
+      final memory = _Checkpoint();
+      final radio = _RecheckingRadio(first);
+      final app = radio.app(memory: memory);
+      await app.init();
+      await app.setLoggingEnabled(true);
+      final reading = app.scanOnceForGallery();
+      await radio.rechecking.future;
+      expect(await app.handleMemoryPressure(true), isTrue);
+      radio.resume.complete();
+      await reading;
+
+      final capture = RecoveryState.decode(memory.saved).capture!;
+      expect(capture.interrupted, isTrue);
+      expect(capture.canSave, isFalse);
+      final primary = first == NfcProbeRadio.nfcF ? 'nfc-f' : 'iso-dep';
+      expect(capture.frames.map((f) => f['transport']).toSet(), {primary});
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {primary});
+      expect(
+        app.apduLog.where((s) => s.startsWith('>> ')).length,
+        capture.frames.length,
+      );
+      final session = (await app.diagnostics.sessions()).single;
+      expect(
+        session.events
+            .where((e) => e.type == 'physical_frame')
+            .map((e) => e.data['transport'])
+            .toSet(),
+        {'nfc-f', 'iso-dep'},
+      );
+    });
+
+    final fFirst = first == NfcProbeRadio.nfcF;
     test('${first.name} 身份复核改变时只归档原接口，排除另一张卡', () async {
-      final radio = _Radio(first)..differentOnReturn = true;
+      final radio = _Radio(first)
+        ..returnUid = fFirst ? '0101020304050608' : 'DEADBEEF';
       final app = radio.app();
       await app.scanOnce();
       expect(app.hasCompletedRead, isTrue);
-      final fFirst = first == NfcProbeRadio.nfcF;
+      expect(radio.discoveries, hasLength(3));
       expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
       expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
       expect(app.scan.frames.map((f) => f.transport).toSet(), {
         fFirst ? 'nfc-f' : 'iso-dep',
       });
     });
+
+    for (final invalid in {
+      '全 FF': 'FF ' * (fFirst ? 8 : 4),
+      '全 00': '00 ' * (fFirst ? 8 : 4),
+      '空': '',
+      '残缺': fFirst ? '01010203040506' : '1234567',
+      '非十六进制': fFirst ? '01010203040506GG' : '123456ZZ',
+    }.entries) {
+      test('${first.name} 起始 UID ${invalid.key} 时只归档原接口，跳过切换与复核', () async {
+        final radio = _Radio(first)..firstUid = invalid.value;
+        final app = radio.app();
+        await app.scanOnceForGallery();
+        expect(radio.discoveries, [first]);
+        expect(radio.activeId, isNull);
+        expect(radio.fCommands, fFirst ? [0, 12, 6] : isEmpty);
+        expect(app.hasCompletedRead, isTrue, reason: app.error);
+        expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
+        expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
+        final snapshot = CardSessionSnapshot.decode(
+          app.pendingCardSave!.sessionDataJson!,
+        )!;
+        expect(snapshot.extensions.containsKey('octopusPurse'), fFirst);
+        expect(app.scan.frames.map((f) => f.transport).toSet(), {
+          fFirst ? 'nfc-f' : 'iso-dep',
+        });
+      });
+    }
   }
 
+  test('同次发现同时连接两个接口时，起始 UID 为空也正常合并全国通', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)
+      ..sameDiscovery = true
+      ..firstUid = '';
+    final app = radio.app();
+    await app.scanOnceForGallery();
+    expect(radio.discoveries, [NfcProbeRadio.nfcF]);
+    expect(radio.activeId, isNull);
+    expect(app.hasCompletedRead, isTrue, reason: app.error);
+    expect(app.currentOctopusResult?.balanceMinor, 0);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.applications.first.observations['跨接口核对'], contains('同一次标签发现'));
+    expect(app.scan.frames.map((f) => f.transport).toSet(), {
+      'nfc-f',
+      'iso-dep',
+    });
+  });
+
   for (final ic in [0x0332, 0x0144, 0x0999]) {
+    test(
+      '普通 NFC-F 钱包不重新寻卡读取无法关联的 ISO-DEP 端 IC ${ic.toRadixString(16)}',
+      () async {
+        final radio = _Radio(NfcProbeRadio.nfcF)..ic = ic;
+        final app = radio.app();
+        await app.scanOnceForGallery();
+        expect(radio.discoveries, [NfcProbeRadio.nfcF]);
+        expect(radio.activeId, isNull);
+        expect(radio.fCommands, [0, 12, 6]);
+        expect(app.hasCompletedRead, isTrue, reason: app.error);
+        expect(app.currentOctopusResult?.purseValue.raw, 350);
+        expect(app.parsedCard, isNull);
+        expect(app.applications.single.appId, 'octopus');
+        final snapshot = CardSessionSnapshot.decode(
+          app.pendingCardSave!.sessionDataJson!,
+        )!;
+        expect(snapshot.extensions['octopusPurse'], isNotNull);
+        expect(app.scan.frames.map((f) => f.transport).toSet(), {'nfc-f'});
+      },
+    );
+
     test('同一 NFC 场内另一张八达通（IC ${ic.toRadixString(16)}）不绑定全国通', () async {
       final radio = _Radio(NfcProbeRadio.isoDep)..ic = ic;
       final app = radio.app();
@@ -122,6 +357,36 @@ void main() {
       expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
     });
   }
+  test('定向 NFC-F 应答换卡时，错误中的 IDm 不混入原卡的应用证据和快照', () async {
+    final radio = _Radio(NfcProbeRadio.isoDep)
+      ..systemReplyIdm = [1, 1, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFE];
+    final app = radio.app();
+    await app.settings.initialize();
+    await app.setLoggingEnabled(true);
+    await app.scanOnceForGallery();
+    expect(radio.fCommands, [0, 12]);
+    expect(radio.activeId, isNull);
+    expect(app.hasCompletedRead, isTrue, reason: app.error);
+    expect(app.pendingCardSave?.balanceFen, 4205);
+    expect(app.scan.frames.map((f) => f.transport).toSet(), {'iso-dep'});
+    final session = (await app.diagnostics.sessions()).single;
+    final last = session.events.lastWhere((e) => e.type == 'physical_frame');
+    expect(last.data['response'], [
+      13,
+      13,
+      ...radio.systemReplyIdm,
+      1,
+      0x80,
+      8,
+    ]);
+    final evidence = app.applications.first;
+    expect(evidence.probed, isTrue);
+    expect(evidence.confirmed, isFalse);
+    final snapshot = app.pendingCardSave!.sessionDataJson!;
+    expect(snapshot.contains('0101AABBCCDDEEFE'), isFalse);
+    expect(evidence.readError, isNull);
+  });
+
   test('二次发现回传其他会话编号时拒绝合并并关闭本次句柄', () async {
     final radio = _Radio(NfcProbeRadio.nfcF)..staleDiscovery = true;
     final app = radio.app();
@@ -134,13 +399,13 @@ void main() {
 
   for (final stopped in [false, true]) {
     test('逐应用切换接口时拒绝登记不会阻塞下次读取 stopped=$stopped', () async {
-      final radio = _PowerOffProbe();
+      final radio = _RejectedProbe();
       final app = radio.app();
       final reading = app.scanOnce();
       await radio.switching.future;
       expect(radio.activeId, isNull);
       if (stopped) await app.stop();
-      radio.powerOff.complete();
+      radio.reject.complete();
       await reading;
       expect(app.nfcReleaseFailed, isFalse);
       expect(app.pendingCardSave, isNull);
@@ -153,12 +418,25 @@ void main() {
     });
   }
 
+  test('定向寻卡登记失败保留已关闭接口的读数，不关闭未登记的 ID', () async {
+    final radio = _RejectedProbe()..registrationFailed = true;
+    final app = radio.app();
+    final reading = app.scanOnceForGallery();
+    await radio.switching.future;
+    radio.reject.complete();
+    await reading;
+    expect(app.nfcReleaseFailed, isFalse);
+    expect(app.hasCompletedRead, isTrue, reason: app.error);
+    expect(app.pendingCardSave?.balanceFen, 4205);
+    expect(radio.closed, [radio.sessionIds.first]);
+  });
+
   test('逐应用切换已登记后断电必须关闭新接口', () async {
-    final radio = _PowerOffProbe()..registered = true;
+    final radio = _RejectedProbe()..registered = true;
     final app = radio.app();
     final reading = app.scanOnce();
     await radio.switching.future;
-    radio.powerOff.complete();
+    radio.reject.complete();
     await reading;
     expect(radio.closed, [radio.sessionIds.first, radio.rejected]);
     expect(app.nfcReleaseFailed, isTrue);
@@ -183,14 +461,58 @@ void main() {
   });
 }
 
-class _PowerOffProbe extends _Radio {
-  _PowerOffProbe() : super(NfcProbeRadio.isoDep);
+class _Checkpoint extends NoopMemoryPlatform {
+  late String saved;
+  @override
+  Future<void> writeRecovery(String content) async => saved = content;
+}
+
+class _RecheckingRadio extends _Radio {
+  _RecheckingRadio(super.first);
+  final rechecking = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<NfcScanResult?> probeSession(
+    String sessionId,
+    NfcProbeRadio radio,
+  ) async {
+    final tag = await super.probeSession(sessionId, radio);
+    if (discoveries.length == 3) {
+      rechecking.complete();
+      await resume.future;
+    }
+    return tag;
+  }
+}
+
+class _CloseFailureRadio extends _Radio {
+  _CloseFailureRadio(super.first, this.failedAt);
+  final int failedAt;
+  final closed = <String>[];
+  int failures = 1;
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    closed.add(sessionId);
+    if (discoveries.length == failedAt && failures > 0) {
+      failures--;
+      if (failedAt == 2) throw TimeoutException('close');
+      throw PlatformException(code: 'NFC_CLOSE_FAILED');
+    }
+    await super.closeSession(sessionId);
+  }
+}
+
+class _RejectedProbe extends _Radio {
+  _RejectedProbe() : super(NfcProbeRadio.isoDep);
 
   final switching = Completer<void>();
-  final powerOff = Completer<void>();
+  final reject = Completer<void>();
   final closed = <String>[];
   String? rejected;
   bool registered = false;
+  bool registrationFailed = false;
 
   @override
   Future<NfcScanResult?> probeSession(
@@ -200,7 +522,13 @@ class _PowerOffProbe extends _Radio {
     if (rejected != null) return super.probeSession(sessionId, radio);
     rejected = sessionId;
     switching.complete();
-    await powerOff.future;
+    await reject.future;
+    if (registrationFailed) {
+      throw PlatformException(
+        code: 'NFC_SCAN_FAILED',
+        message: '无法登记 NFC 会话，请重试',
+      );
+    }
     throw PlatformException(
       code: 'NFC_DISABLED',
       details: registered ? {'sessionId': sessionId} : null,
@@ -226,20 +554,27 @@ class _Radio implements NfcProbeChannel {
   final discoveries = <NfcProbeRadio>[];
   final sessionIds = <String>[];
   String? activeId;
-  bool differentOnReturn = false;
+  String? firstUid;
+  String? returnUid;
+  bool sameDiscovery = false;
   bool staleDiscovery = false;
   int ic = 0x043b;
   String metadataSystem = '8008';
   final fCommands = <int>[];
+  List<int> systemReplyIdm = idm;
+  int? lostAtFCommand;
   bool failCompanion = false;
+  bool tuPresent = true;
+  bool crossBorder = true;
   Completer<void>? blocked;
   final entered = Completer<void>();
   bool selected = false;
   static const idm = [1, 1, 2, 3, 4, 5, 6, 7];
 
-  AppDependencies app() {
+  AppDependencies app({MemoryPlatform? memory}) {
     final app = AppDependencies(
       channel: this,
+      memoryPlatform: memory,
       felicaChannel: _F(this),
       database: testDatabase(),
       logger: AppLogger(store: MemoryLogStore()),
@@ -270,13 +605,18 @@ class _Radio implements NfcProbeChannel {
     final f = radio == NfcProbeRadio.nfcF;
     return NfcScanResult(
       sessionId: staleDiscovery && discoveries.length == 2 ? 'wrong' : id,
-      uid: differentOnReturn && discoveries.length == 3
-          ? 'DEADBEEF'
+      uid: returnUid != null && discoveries.length == 3
+          ? returnUid!
+          : radio == first && firstUid != null
+          ? firstUid!
           : f
           ? '0101020304050607'
           : '12345678',
-      technologies: f ? ['NfcF'] : ['NfcA', 'IsoDep'],
-      isoDepConnected: !f,
+      technologies: [
+        if (f) 'NfcF',
+        if (!f || sameDiscovery) ...['NfcA', 'IsoDep'],
+      ],
+      isoDepConnected: !f || sameDiscovery,
       felicaConnected: f,
       nfcFSystemCode: f ? metadataSystem : null,
       timestamp: DateTime.utc(2026, 12, 11),
@@ -291,10 +631,11 @@ class _Radio implements NfcProbeChannel {
   @override
   Future<List<int>> exchangeSession(String sessionId, List<int> apdu) async {
     expect(activeId, sessionId);
-    expect(discoveries.last, NfcProbeRadio.isoDep);
+    if (!sameDiscovery) expect(discoveries.last, NfcProbeRadio.isoDep);
     const rejected = [0x6a, 0x82];
     if (apdu[1] == 0xa4) {
       selected =
+          tuPresent &&
           apdu.length >= 13 &&
           apdu.skip(5).take(8).join(',') == '160,0,0,6,50,1,1,5';
       return selected ? [0x90, 0] : rejected;
@@ -315,7 +656,7 @@ class _Radio implements NfcProbeChannel {
         0x03,
         0x10,
         0x48,
-        0x50,
+        crossBorder ? 0x50 : 0x51,
         0x00,
         0x20,
         0x01,
@@ -358,6 +699,12 @@ class _F implements SessionFelicaChannel {
     expect(radio.activeId, id);
     expect(radio.discoveries.last, NfcProbeRadio.nfcF);
     radio.fCommands.add(frame[1]);
+    if (frame[1] == radio.lostAtFCommand) {
+      throw PlatformException(
+        code: 'TRANSCEIVE_FAILED',
+        details: {'exception': 'android.nfc.TagLostException'},
+      );
+    }
     if (frame[1] == 0 && frame.join(',') != '6,0,128,8,1,0') {
       throw PlatformException(code: 'TRANSCEIVE_FAILED');
     }
@@ -372,7 +719,7 @@ class _F implements SessionFelicaChannel {
         0x80,
         8,
       ],
-      12 => [13, 13, ..._Radio.idm, 1, 0x80, 8],
+      12 => [13, 13, ...radio.systemReplyIdm, 1, 0x80, 8],
       6 => [
         29,
         7,

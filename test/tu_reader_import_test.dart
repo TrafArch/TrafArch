@@ -152,6 +152,219 @@ void main() {
     });
   }
 
+  for (final (tu, days) in [
+    for (final tu in [false, true]) ...[
+      (tu, [null, '20240828']),
+      (tu, ['20240828', null]),
+    ],
+  ]) {
+    test('行旅录同一钱包行的归档日期补齐前后不重复计费 TU=$tu $days', () async {
+      Future<CardArchiveDocument> add(String? day) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          firstDay: day,
+          tuWallet: tu,
+        );
+        await transfer.pickImport();
+        final preview = await transfer.previewTuReader(excluded: {'unselected'});
+        await transfer.confirmImport(preview);
+        return (await repository.exportDocuments()).single;
+      }
+
+      final first = await add(days.first);
+      final second = await add(days.last);
+      final history = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(second.importedRecords, hasLength(3));
+      final observations = tuReaderOriginals(second.importedRecords.first);
+      expect(observations.map((r) => r['data']['resolved_date']), days);
+      expect(observations.map((r) => r['data']['row_id']), [1, 1]);
+      expect(tuReaderOriginals(second.importedRecords[1]), hasLength(1));
+      expect((await repository.importDocuments([first])).addedRecords, 0);
+      expect((await add(days.first)).importedRecords, second.importedRecords);
+      final conflict = await add('20240829');
+      expect(conflict.importedRecords, hasLength(4));
+    });
+  }
+
+  test('同笔交易换过行号后再补存缺日期的原行，双向恢复备份不增加扣款', () async {
+    Future<CardArchiveDocument> collect(int row, String? day) async {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        firstRowId: row,
+        firstDay: day,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    await collect(1, '20240828');
+    final before = await collect(4, '20240828');
+    final after = await collect(1, null);
+    final payment = after.importedRecords.first;
+    final sources = tuReaderOriginals(payment);
+    expect(sources.map((s) => s['data']['row_id']), [1, 4, 1]);
+    expect(sources.map((s) => s['data']['resolved_date']), [
+      '20240828',
+      '20240828',
+      null,
+    ]);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      final result = await repository.importDocuments([backup]);
+      final history = await ArchiveHistory(repository).load(before.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(preview.addedRecords, 0);
+      expect(result.addedRecords, 0);
+      expect(history.importedRecords, after.importedRecords);
+      await repository.deleteCard(before.card.id);
+      await repository.importDocuments([before]);
+    }
+    for (final change in [
+      {'row_id': 7},
+      {'app_id': 2},
+      {'resolved_date': '20240829'},
+    ]) {
+      final other = {
+        ...sources.last,
+        'data': {...sources.last['data'] as Map, ...change},
+      };
+      final uncertain = after.copyWith(
+        importedRecords: [
+          {
+            ...payment,
+            'tu_reader_originals': jsonEncode([...sources.take(2), other]),
+          },
+        ],
+      );
+      expect(
+        (await repository.previewImportDocuments([uncertain])).addedRecords,
+        1,
+      );
+    }
+  });
+
+  for (final day in [null, '20240828']) {
+    test('行旅录原行先补足日期证据再换行，只复用已观察到的归档日期 $day', () async {
+      Future<CardArchiveDocument> collect(
+        int row,
+        String? date, {
+        bool extra = false,
+        int second = 2,
+      }) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          firstRowId: row,
+          firstDay: date,
+          extraPayment: extra,
+          secondRowId: second,
+        );
+        await transfer.pickImport();
+        await transfer.confirmImport(
+          await transfer.previewTuReader(excluded: {'unselected'}),
+        );
+        return (await repository.exportDocuments()).single;
+      }
+
+      final other = day == null ? '20240828' : null;
+      final first = await collect(1, other);
+      final unproven = await collect(4, day);
+      expect(unproven.importedRecords, hasLength(4));
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([first]);
+      final supplemented = await collect(1, day);
+      expect(supplemented.importedRecords, hasLength(3));
+      final moved = await collect(4, day);
+      final history = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(moved.importedRecords, hasLength(3));
+      final sources = tuReaderOriginals(moved.importedRecords.first);
+      expect(sources.map((s) => s['data']['row_id']), [1, 1, 4]);
+      expect(sources.map((s) => s['data']['resolved_date']), [other, day, day]);
+      expect((await collect(4, day)).importedRecords, moved.importedRecords);
+      expect((await repository.importDocuments([first])).addedRecords, 0);
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([supplemented]);
+      final separate = await collect(4, day, extra: true);
+      expect(separate.importedRecords, hasLength(4));
+      final payments = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(payments).total, 630);
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([supplemented]);
+      final reordered = await collect(5, null, second: 4);
+      expect(reordered.importedRecords, hasLength(3));
+      expect(
+        tuReaderOriginals(reordered.importedRecords.first)
+            .last['data']['row_id'],
+        5,
+      );
+      expect(
+        tuReaderOriginals(reordered.importedRecords[1]).last['data']['row_id'],
+        4,
+      );
+    });
+  }
+
+  test('截断流水无法核实原始日期，不把另一份带日期的归档直接并入', () async {
+    for (final day in [null, '20240828']) {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        firstDay: day,
+        truncatedFirst: true,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+    }
+    final stored = (await repository.exportDocuments()).single;
+    expect(stored.importedRecords, hasLength(4));
+    expect(
+      stored.importedRecords.where(
+        (row) => tuReaderOriginals(row).first['hex'] == '01',
+      ),
+      hasLength(2),
+    );
+  });
+
+  for (final rematch in [false, true]) {
+    test('未加载参考包时旧行旅录的缺失和非文本地点状态不阻断其余交易，重新匹配=$rematch', () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final original = (await repository.exportDocuments()).single;
+      final older = original.copyWith(
+        importedRecords: [
+          {...original.importedRecords.first, 'tu_reader_status': false},
+          Map.of(original.importedRecords[1])..remove('tu_reader_status'),
+          original.importedRecords.last,
+        ],
+      );
+      await repository.deleteCard(original.card.id);
+      await repository.importDocuments([older]);
+      final ArchiveImportPreview preview;
+      if (rematch) {
+        knowledge = KnowledgeBase.empty();
+        preview = await transfer.previewTuReaderRematch(older.card.id);
+      } else {
+        await transfer.pickImport();
+        preview = await transfer.previewTuReader(excluded: {'unselected'});
+      }
+      expect(preview.recordCount, 3);
+      expect(preview.tuReaderPlan!.locations['unavailable'], 2);
+      await transfer.confirmImport(preview);
+      final saved = (await repository.exportDocuments()).single;
+      expect(saved.importedRecords, older.importedRecords);
+      final history = await ArchiveHistory(repository).load(saved.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+    });
+  }
+
   Future<CardArchiveDocument> linkPhysicalCard() async {
     await repository.saveIdentity(
       fingerprint: 'physical-fixture',
@@ -1364,6 +1577,113 @@ void main() {
     expect(again.cardExtensions, matched.cardExtensions);
   });
 
+  Future<List<CardArchiveDocument>> importAt(int at) async {
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      appReadAt: at,
+    );
+    await transfer.confirmImport((await transfer.pickImport())!);
+    return repository.exportDocuments();
+  }
+
+  for (final olderFirst in [false, true]) {
+    test('行旅录仅补导读取时间后可从完整备份恢复另一张卡，旧档案在本机=$olderFirst', () async {
+      final before = await importAt(2);
+      final after = await importAt(3);
+      final older = before.singleWhere((d) => d.importedRecords.isEmpty);
+      final newer = after.singleWhere((d) => d.importedRecords.isEmpty);
+      final other = before.singleWhere((d) => d.importedRecords.isNotEmpty);
+      await repository.deleteCard(other.card.id);
+      if (olderFirst) {
+        await repository.deleteCard(newer.card.id);
+        await repository.importDocuments([older]);
+      }
+      final input = olderFirst ? after : before;
+      final preview = await repository.previewImportDocuments(input);
+      expect(preview.insertedCards, 1);
+      expect(preview.mergedCards, 1);
+      await repository.importDocuments(input);
+      final restored = await repository.exportDocuments();
+      final merged = restored.singleWhere((d) => d.card.id == older.card.id);
+      expect(merged.cardExtensions, newer.cardExtensions);
+      expect(
+        tuReaderStoredCards(merged.cardExtensions, includeHistory: true)
+            .map((s) => s['apps'].single['read_at']),
+        [2, 3],
+      );
+      expect(
+        restored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+        other.toJson(),
+      );
+      expect((await repository.importDocuments(input)).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments())
+            .singleWhere((d) => d.card.id == older.card.id)
+            .cardExtensions,
+        newer.cardExtensions,
+      );
+    });
+  }
+
+  test('行旅录补导历史分叉、应用或未知字段冲突时拒绝整批恢复', () async {
+    final before = await importAt(2);
+    final after = await importAt(3);
+    final local = after.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = before.singleWhere((d) => d.importedRecords.isNotEmpty);
+    await repository.deleteCard(other.card.id);
+    final snapshots = tuReaderStoredCards(
+      local.cardExtensions,
+      includeHistory: true,
+    ).toList();
+    final last = snapshots.last;
+    final app = last['apps'].single as Map<String, dynamic>;
+    Map<String, dynamic> snapshot(Map<String, dynamic> change) => {
+      ...last,
+      'apps': [
+        {...app, 'read_at': 4, ...change},
+      ],
+    };
+    final info = tuReaderMatchedApplications(local.cardExtensions).single;
+    for (final conflictFields in [
+      for (final history in [
+        [snapshots.first, snapshot({})],
+        [...snapshots, snapshot({'balance_fen': 999})],
+        [...snapshots, snapshot({'app_card_number': 'other'})],
+        [...snapshots, snapshot({'read_at': '4'})],
+        [...snapshots, snapshot({'unknown': {'read_at': 4}})],
+        [...snapshots, {...snapshot({}), 'raw': []}],
+      ])
+        {'tuReaderDatabase': {'unselected': history}},
+      {
+        'tuReaderDatabase': {'another-source': [...snapshots, snapshot({})]},
+      },
+      {
+        'tuReaderDatabase': {'unselected': [...snapshots, snapshot({})]},
+        'tuReaderCardInfo': [
+          {...info, 'referenceVersion': 'next'},
+        ],
+      },
+    ]) {
+      final conflict = local.copyWith(
+        cardExtensions: {...local.cardExtensions, ...conflictFields},
+      );
+      final input = [other, conflict];
+      await expectLater(
+        repository.previewImportDocuments(input),
+        throwsFormatException,
+      );
+      await expectLater(
+        repository.importDocuments(input),
+        throwsFormatException,
+      );
+      expect(
+        (await repository.exportDocuments()).single.encode(),
+        local.encode(),
+      );
+    }
+  });
+
   test('restores other cards across a card information rematch', () async {
     picker.file = _createFixture(temp, cardInfo: true);
     await transfer.confirmImport((await transfer.pickImport())!);
@@ -1557,6 +1877,11 @@ PickedArchiveFile _createFixture(
   String? publicHex,
   int appReadAt = 2,
   int firstLastSeen = 2,
+  int firstRowId = 1,
+  int secondRowId = 2,
+  bool extraPayment = false,
+  String? firstDay = '20240828',
+  bool tuWallet = false,
   bool truncatedFirst = false,
   bool secondTransaction = false,
   bool zeroFare = false,
@@ -1571,18 +1896,31 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO transactions_archive VALUES
-        (1,1,'0x18','${truncatedFirst ? "01" : _debit}','20240828','test-hash',1,$firstLastSeen),
-        (2,1,'0x18','$_debit','20240828','test-hash',1,2),
+        ($secondRowId,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
     source.execute(
-      "INSERT INTO cards VALUES (?,'测试卡','CU',NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
-      [sourceId],
+      "INSERT INTO transactions_archive VALUES (?,1,'0x18',?,?,'test-hash',1,?)",
+      [firstRowId, truncatedFirst ? '01' : _debit, firstDay, firstLastSeen],
+    );
+    if (extraPayment) {
+      source.execute(
+        "INSERT INTO transactions_archive VALUES (6,1,'0x18',?,?,'test-hash',1,2)",
+        [_debit, firstDay == null ? '20240828' : null],
+      );
+    }
+    source.execute(
+      "INSERT INTO cards VALUES (?,'测试卡',?,NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
+      [sourceId, tuWallet ? 'TU' : 'CU'],
     );
     source.execute(
-      "INSERT INTO card_app VALUES (1,?,'A00000000386980701',?,NULL,0,NULL,0)",
-      [sourceId, applicationNumber],
+      'INSERT INTO card_app VALUES (1,?,?,?,NULL,0,NULL,0)',
+      [
+        sourceId,
+        tuWallet ? 'A000000632010105' : 'A00000000386980701',
+        applicationNumber,
+      ],
     );
     if (zeroFare) {
       source.execute(

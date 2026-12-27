@@ -16,6 +16,7 @@ class ReferenceUpdates {
   ReferenceUpdates(this.assets);
   final AssetBundle assets;
   final Map<String, Map<String, dynamic>> active = {};
+  final _activeRevisions = <String, int>{};
   final _verifiedFiles = <String, (String, int, DateTime, DateTime)>{};
   static final _commits = <String, Future<void>>{};
 
@@ -34,17 +35,19 @@ class ReferenceUpdates {
   Future<AssetBundle> bundleFor(
     Map<String, Map<String, dynamic>> updates, {
     String? installing,
+    Map<String, String> loadedHashes = const {},
   }) async {
     final directory = await _directory();
     final packages = <String, StationPackageData>{};
     for (final entry in updates.entries) {
       final spec = entry.value;
       final digest = spec['sha256'] as String;
-      // Only reuse the installed copy of an unchanged, active peer. The
-      // candidate still validates these bytes against that peer's full spec.
+      // A retry can recover one package after the other lost its download.
+      // Only reuse an active peer, never a cold-start or candidate copy.
+      // The loader still validates the installed bytes against the full spec.
       final useInstalled =
-          installing != null &&
-          installing != entry.key &&
+          ((installing != null && installing != entry.key) ||
+              loadedHashes[entry.key] == digest) &&
           active[entry.key]?['sha256'] == digest &&
           !await _payloadAvailable(directory, entry.key, digest, spec['bytes']);
       final file = useInstalled
@@ -58,11 +61,17 @@ class ReferenceUpdates {
     return StationPackageBundle(assets, packages);
   }
 
-  /// False when a stored activation could not be verified. Keep its identity
-  /// and cache copies for repair without blocking other reference streams.
-  Future<bool> restore() async {
+  static bool isTemporaryStorageError(Object error) =>
+      error is PlatformException ||
+      error is MissingPlatformDirectoryException ||
+      error is FileSystemException && error is! PathNotFoundException;
+
+  /// An unverified activation prevents pruning. Only temporary storage errors
+  /// merit retrying local recovery before the next check.
+  Future<({bool complete, bool retryStorage})> restore() async {
     final directory = await _directory();
     var complete = true;
+    var retryStorage = false;
     for (final protocol in ['TU', 'CU']) {
       try {
         final record = await _readRecord(directory, protocol);
@@ -73,18 +82,19 @@ class ReferenceUpdates {
         final package = await ReferencePackage.open(protocol, bundle: bundle);
         package.close();
         active[protocol] = record.spec;
+        _activeRevisions[protocol] = record.revision;
         _verifiedFiles[protocol] = (
           digest,
           stat.size,
           stat.modified,
           stat.changed,
         );
-      } catch (_) {
-        // Corrupt or incompatible installed package: keep other streams usable.
+      } catch (error) {
         complete = false;
+        if (isTemporaryStorageError(error)) retryStorage = true;
       }
     }
-    return complete;
+    return (complete: complete, retryStorage: retryStorage);
   }
 
   Future<AssetBundle> stage(
@@ -227,6 +237,15 @@ class ReferenceUpdates {
     bool verifyFile = true,
   }) async {
     checkProtocol(protocol);
+    // Failure messages describe the live knowledge base. Its verified
+    // activation may outlive access to the support-directory provider.
+    final loadedRevision = _activeRevisions[protocol];
+    if (!verifyFile &&
+        loadedHash != null &&
+        loadedRevision != null &&
+        active[protocol]?['sha256'] == loadedHash) {
+      return (revision: loadedRevision, sha256: loadedHash, available: true);
+    }
     final directory = await _directory();
     final record = await _readRecord(directory, protocol);
     final revision = record?.revision ?? 0;
@@ -350,6 +369,7 @@ class ReferenceUpdates {
         await temporary.writeAsString(record, flush: true);
         await temporary.rename(target);
         active[protocol] = spec;
+        _activeRevisions[protocol] = revision;
       } finally {
         await lock.close();
       }

@@ -276,6 +276,32 @@ void main() {
     },
   );
 
+  test('恢复的更新时间已达上限时，填写和清除 Suica 卡面号码后档案仍可读取和备份', () async {
+    const maxTime = 8640000000000000;
+    final repository = CardRepository(testDatabase());
+    final saved = await _save(repository);
+    final original = (await repository.exportDocuments()).single;
+    await repository.importDocuments([
+      original.copyWith(card: saved.copyWith(updatedAt: maxTime)),
+    ]);
+
+    for (final value in ['JE123456789012345', null]) {
+      await repository.setSuicaManualNumber(saved.id, value);
+      final restored = (await repository.exportDocuments()).single;
+      expect(restored.card.updatedAt, maxTime);
+      expect(restored.card.lastReadAt, saved.lastReadAt);
+      expect(restored.batches, original.batches);
+      final entry = restored.cardExtensions['suicaManualNumber'];
+      expect(SuicaManualNumber.isSupportedJson(entry), isTrue);
+      expect(_number(restored.cardExtensions)?.value, value);
+      expect(
+        _number((await repository.getArchiveRows(saved.id)).cardExtensions)
+            ?.value,
+        value,
+      );
+    }
+  });
+
   test('未改动 Suica 手工值时重复保存不改变本机版本', () async {
     final repository = CardRepository(testDatabase());
     final saved = await _save(repository);

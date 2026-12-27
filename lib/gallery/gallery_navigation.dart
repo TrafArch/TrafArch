@@ -7,6 +7,7 @@ class _GalleryAnchorRegistry extends ChangeNotifier {
   final Map<String, BuildContext> _contexts = {};
   final Map<String, Rect?> _measured = {};
   final tripSources = <String, _GalleryTripSourceState>{};
+  final tripFlights = <String, _GalleryTripSurfaceState>{};
   bool _scheduled = false;
   bool _disposed = false;
   String? _activeId;
@@ -69,6 +70,7 @@ class _GalleryAnchorRegistry extends ChangeNotifier {
     _contexts.clear();
     _measured.clear();
     tripSources.clear();
+    tripFlights.clear();
     super.dispose();
   }
 }
@@ -184,7 +186,11 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       !widget.preferences.loading &&
       !_reduceMotion;
 
-  void _openWalletCard(GalleryCard card, BuildContext source, Widget preview) {
+  void _openWalletCard(
+    GalleryCard card,
+    BuildContext source,
+    Widget Function(GalleryCard) preview,
+  ) {
     final controller = widget.controller;
     final bounds = !_reduceMotion && controller.page == GalleryPage.cards
         ? _WalletOrigin.measure(source)
@@ -194,7 +200,12 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
     if (bounds != null &&
         entry.page == GalleryPage.detail &&
         entry.cardId == card.id) {
-      _cardFlightEntries[entry.id] = _WalletOrigin(bounds, preview, source);
+      _cardFlightEntries[entry.id] = _WalletOrigin(
+        bounds,
+        source,
+        card,
+        preview,
+      );
     }
   }
 
@@ -670,12 +681,11 @@ class _GalleryPageRoute extends PageRoute<void> with _GalleryPredictiveRoute {
     final primary = motionProgress(animation);
     final secondary = motionProgress(secondaryAnimation);
     if (configuration.cardOrigin case final origin?) {
-      if (animation.status == AnimationStatus.reverse || popGestureInProgress) {
-        origin.refreshAfterLayout();
-      }
       return _WalletPageExpansion(
         origin: origin,
         progress: primary,
+        returning:
+            animation.status == AnimationStatus.reverse || popGestureInProgress,
         cardId: configuration.entry.cardId,
         child: interactive(child),
       );
@@ -979,6 +989,18 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
         }
       });
   final Map<GalleryPage, _GalleryMainSlot> _slots = {};
+  ScrollableState? _scrolling;
+
+  bool _trackScroll(ScrollNotification event) {
+    if (event.depth != 0 || event.metrics.axis != Axis.vertical) return false;
+    if (event is ScrollStartNotification && event.context != null) {
+      _scrolling = Scrollable.maybeOf(event.context!);
+    } else if (event is ScrollEndNotification) {
+      _scrolling = null;
+    }
+    return false;
+  }
+
   double get _value => _GalleryMotion.curve.transform(_animation.value);
 
   @override
@@ -996,6 +1018,18 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
   @override
   void didUpdateWidget(_GalleryMainTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.page != oldWidget.page) {
+      // End the fling before TickerMode suspends it. This also lets the
+      // scrollable save its live offset before the outgoing slot is removed.
+      final scroll = _scrolling;
+      _scrolling = null;
+      if (scroll != null && scroll.mounted) {
+        final position = scroll.position;
+        if (position.isScrollingNotifier.value) {
+          position.jumpTo(position.pixels);
+        }
+      }
+    }
     if (widget.reduceMotion) {
       _animation.stop();
       _slots.clear();
@@ -1015,38 +1049,31 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
           ? 1.0
           : -1.0;
       final activeOffset = _slots[oldWidget.page]?.offset(progress) ?? 0;
-      // Join the new page to the currently visible edge. If this tap reverses
-      // an in-flight transition, the selected page may already be partly off
-      // canvas, so a hard-coded ±1 start would expose a background stripe.
-      final incomingOffset = activeOffset + direction;
+      // Only a new page joins the active page's edge. A third tap can bring
+      // back a page that is still visible but no longer adjacent to it.
+      final incoming = _slots[widget.page];
+      final incomingOffset =
+          incoming?.offset(progress) ?? activeOffset + direction;
       _animation.stop();
       for (final item in _slots.entries) {
         item.value.begin = item.value.position(progress);
-        item.value.offsetBegin = item.key == widget.page
-            ? incomingOffset
-            : item.value.offset(progress);
+        final offset = item.value.offset(progress);
+        item.value.offsetBegin = offset;
         item.value.end = item.key == widget.page ? 1 : 0;
+        // Exit on the side we already occupy to keep the viewport covered.
+        final exitsLeft = offset == incomingOffset
+            ? pages.indexOf(item.key) < targetIndex
+            : offset < incomingOffset;
         item.value.offsetEnd = item.key == widget.page
             ? 0
-            : item.key == oldWidget.page
-            ? -direction
-            : (pages.indexOf(item.key) < targetIndex ? -1 : 1);
+            : (exitsLeft ? -1 : 1);
       }
-      final incoming = _slots.putIfAbsent(
-        widget.page,
-        () => _GalleryMainSlot(
-          widget.builder(widget.page),
-          0,
-          1,
-          incomingOffset,
-          0,
-        ),
-      );
-      incoming.child = widget.builder(widget.page);
-      incoming.begin = 0;
-      incoming.end = 1;
-      incoming.offsetBegin = incomingOffset;
-      incoming.offsetEnd = 0;
+      final child = widget.builder(widget.page);
+      if (incoming == null) {
+        _slots[widget.page] = _GalleryMainSlot(child, 0, 1, incomingOffset, 0);
+      } else {
+        incoming.child = child;
+      }
       _animation.forward(from: 0);
     } else {
       for (final item in _slots.entries) {
@@ -1085,7 +1112,12 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
                         child: RepaintBoundary(
                           child: ColoredBox(
                             color: Theme.of(context).scaffoldBackgroundColor,
-                            child: item.value.child,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: item.key == widget.page
+                                  ? _trackScroll
+                                  : null,
+                              child: item.value.child,
+                            ),
                           ),
                         ),
                       ),

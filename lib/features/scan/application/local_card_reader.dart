@@ -59,8 +59,8 @@ const _walletNames = {
   'suzhou_cika': '苏州计次',
   'tft': '天府通',
   'cu': '城市一卡通',
-  'tuCash': '交通联合电子现金',
   'tu': '交通联合',
+  'tuCash': '交通联合电子现金',
 };
 
 /// One serial pass over known read-only transport applications. Recognition of
@@ -106,7 +106,11 @@ class LocalCardReader {
       }
     }
 
-    final exchange = ApduExchange(transceive: send);
+    final directory = TransitDirectoryHints();
+    final exchange = ApduExchange(
+      transceive: send,
+      onExchange: directory.observe,
+    );
     Future<void> local(
       String id,
       Future<bool> Function(CardInfo, List<ApduRecord>, CardExtras) select,
@@ -192,8 +196,8 @@ class LocalCardReader {
           );
           return;
         }
-        error ??= extras.slots['macau.recordIssue'];
       }
+      error ??= extras.slots['$id.recordIssue'];
       if (identityOnly) {
         if (info.cardNumber.isEmpty) error ??= '应用卡号未读取';
       } else if (info.observedBalance == null) {
@@ -262,9 +266,9 @@ class LocalCardReader {
     await local('wuhan', (info, rows, _) => wuhan.probe(info, rows), (
       info,
       rows,
-      _,
+      extras,
     ) async {
-      await wuhan.readLogs(info, rows);
+      await wuhan.readLogs(info, rows, extras);
       await trips.reconstructBalances(info, rows);
       TripDeduper().process(info, rows);
     });
@@ -285,6 +289,7 @@ class LocalCardReader {
       for (final ev in await readRegisteredLocalWallets(
         send,
         onStage: onStage,
+        onExchange: directory.observe,
       )) {
         record(ev);
       }
@@ -292,10 +297,14 @@ class LocalCardReader {
     callback.onProgress(55);
     TuCuWalletScanResult? standard;
     if (stopped == null) {
-      standard = await TuCuWalletScan(exchange, onStage: onStage).read();
+      standard = await TuCuWalletScan(
+        exchange,
+        onStage: onStage,
+        directory: directory,
+      ).read();
       record(standard.cu.evidence);
-      record(standard.cash);
       record(standard.tu.evidence);
+      record(standard.cash);
     }
     final evidence = List<ApplicationEvidence>.unmodifiable([
       for (final entry in _walletNames.entries)
@@ -339,14 +348,34 @@ class LocalCardReader {
     };
     final tu = standard?.tu.card;
     final observedCu = standard?.cu.card;
-    // A raw fragment is still CU evidence, but cannot replace an identified
-    // local wallet as the only card available to save.
+    // A directory can accept SELECT but return no usable wallet data. Keep
+    // its evidence without letting it mask a later wallet in the same scan.
+    final usableLocal = locals.values.where((wallet) {
+      final info = wallet.info;
+      // Monthly passes keep a balance per month, with no single total.
+      final monthlyCounts = wallet.extras.slots['tft.monthlyCounts'];
+      return info.cardNumber.isNotEmpty ||
+          info.displayCardNumber != null ||
+          info.observedBalance != null ||
+          info.observedRemainingTrips != null ||
+          (monthlyCounts is Map<String, int> && monthlyCounts.isNotEmpty) ||
+          wallet.records.any((row) => row.type == 2);
+    }).firstOrNull;
+    final local = usableLocal ?? locals.values.firstOrNull;
+    // A CU fragment cannot displace a usable local reading, even when
+    // its missing serial prevents that local wallet from being archived.
     final cu =
         tu == null &&
+            usableLocal != null &&
             observedCu != null &&
             observedCu.info.balanceFen == null &&
-            observedCu.cityUnionFiles.every((f) => f is CityUnionRawFileView) &&
-            locals.values.firstOrNull?.info.cardNumber.isNotEmpty == true
+            observedCu.cityUnionFiles.every(
+              (file) =>
+                  file is CityUnionRawFileView ||
+                  (file is CjT331PublicInfo &&
+                      file.applicationSerialNumber == null &&
+                      file.cityCardNumber == null),
+            )
         ? null
         : observedCu;
     final primary = tu != null
@@ -356,7 +385,7 @@ class LocalCardReader {
         : null;
     final data =
         primary?.readResult ??
-        locals.values.firstOrNull ??
+        local ??
         (standard?.tu.evidence.confirmed == true
             ? standard!.tu.readResult
             : standard?.cu.evidence.confirmed == true

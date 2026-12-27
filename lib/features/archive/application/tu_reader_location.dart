@@ -164,12 +164,13 @@ const _transactionFields = {
 };
 
 TuReaderFields _describe(TuReaderFields row) {
-  final decoded = _forSources(row);
+  final originals = tuReaderOriginals(row);
+  final decoded = _forSources(originals);
   final amount = decoded['tu_reader_amount_fen'];
   return {
     'source': tuReaderLabel,
     'tu_reader_originals': row['tu_reader_originals'],
-    ..._dbDate(tuReaderOriginals(row)),
+    ..._dbDate(originals),
     ...decoded,
     if (decoded['time'] != null) 'time_basis': '源交易本地时间',
     if (amount is int) ...{
@@ -201,8 +202,26 @@ TuReaderFields _dbDate(List<TuReaderFields> originals) {
   return const {};
 }
 
-TuReaderFields _forSources(TuReaderFields row) {
-  for (final source in tuReaderOriginals(row)) {
+/// For the same source row only, an absent archive date can be checked
+/// against the date decoded from the complete wallet transaction itself.
+Object? tuReaderSourceDay(TuReaderFields source) {
+  final data = source['data'] as Map;
+  final day = data['resolved_date'];
+  if (day != null) return day;
+  final raw = tuReaderHex(source['hex']);
+  if (raw == null ||
+      raw.length != 46 ||
+      raw != tuReaderHex(data['hex']) ||
+      tuReaderSfi(source['sfi']) != tuReaderSfi(data['sfi'])) {
+    return null;
+  }
+  final transaction = _forSources([source]);
+  if (transaction['tu_reader_wallet_transaction'] != true) return null;
+  return tuReaderDay(transaction['time'])?.replaceAll('-', '');
+}
+
+TuReaderFields _forSources(List<TuReaderFields> originals) {
+  for (final source in originals) {
     final raw = tuReaderHex(source['hex']);
     final sfi = tuReaderSfi(source['sfi']);
     final protocol = tuReaderProtocolForAid(tuReaderHex(source['selectedAid']));

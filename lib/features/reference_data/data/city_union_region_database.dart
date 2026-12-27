@@ -31,14 +31,20 @@ class CuTerminalRule {
 }
 
 class CityUnionTerminalMatcher {
-  const CityUnionTerminalMatcher(this._rules) : _live = null;
+  const CityUnionTerminalMatcher(List<CuTerminalRule> rules)
+    : _rules = rules,
+      _live = null;
   const CityUnionTerminalMatcher.live(CityUnionRegionKnowledgeDb source)
-    : _rules = const [],
+    : _rules = null,
       _live = source;
-  static const empty = CityUnionTerminalMatcher([]);
-  final List<CuTerminalRule> _rules;
+  const CityUnionTerminalMatcher._unavailable() : _rules = null, _live = null;
+
+  /// No installed source. An explicitly supplied empty list still represents
+  /// a completed lookup with no matching terminal.
+  static const empty = CityUnionTerminalMatcher._unavailable();
+  final List<CuTerminalRule>? _rules;
   final CityUnionRegionKnowledgeDb? _live;
-  int get length => _live?.terminalRuleCount ?? _rules.length;
+  int get length => _live?.terminalRuleCount ?? _rules?.length ?? 0;
 
   ReferenceMatch<StationCodeEntry> resolve(
     String? terminal,
@@ -50,8 +56,12 @@ class CityUnionTerminalMatcher {
     if (key.isEmpty || context.regionCode.isEmpty) {
       return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
     }
+    final rules = _rules;
+    if (rules == null) {
+      return ReferenceMatch(ReferenceMatchStatus.unavailable, const []);
+    }
     final ranked = <(int, StationCodeEntry)>[];
-    for (final rule in _rules) {
+    for (final rule in rules) {
       if (rule.regionCode != context.regionCode ||
           (rule.requiredTxnType != -1 &&
               rule.requiredTxnType != context.decodedCarrierType)) {
@@ -105,6 +115,15 @@ class CityUnionTerminalMatcher {
         .where((r) => r.$1 == ranked.first.$1)
         .map((r) => r.$2)
         .toList();
+    return _resolveEqualPriority(entries);
+  }
+
+  static ReferenceMatch<StationCodeEntry> _resolveEqualPriority(
+    List<StationCodeEntry> entries,
+  ) {
+    if (entries.isEmpty) {
+      return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
+    }
     final identities = entries
         .map((e) => (e.lineCode, e.stationCode, e.line, e.station))
         .toSet();
@@ -216,7 +235,9 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
           issue: prefix.issue,
         );
       }
-      final prefixRow = prefix.value;
+      // All candidates have the same longest matching key. Compare its
+      // specificity before deciding whether a prefix conflict is relevant.
+      final prefixRow = prefix.candidates.firstOrNull;
       // Exact CU-to-station mappings are already resolved above. In the CU
       // prefix dictionary, a more specific placeholder can suppress a broader
       // station/line; a less specific operator must not replace a station.
@@ -230,6 +251,12 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
                   ) &&
                   (prefixRow['match_key'] as String).length >
                       station.value!.code.length));
+      if (usePrefix && prefix.status == ReferenceMatchStatus.ambiguous) {
+        return ReferenceMatch(ReferenceMatchStatus.ambiguous, [
+          for (final candidate in prefix.candidates)
+            ?_prefixEntry(candidate, context),
+        ]);
+      }
       final entry = usePrefix
           ? _prefixEntry(prefixRow, context)
           : station.value;
@@ -294,12 +321,9 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
           // route_number is a display route identifier, not an invented encoded line code.
         ),
     ];
-    return ReferenceMatch(
-      entries.isEmpty
-          ? ReferenceMatchStatus.unknown
-          : ReferenceMatchStatus.matched,
-      entries,
-    );
+    // Every row passed the same terminal, carrier and validity constraints.
+    // Database row order cannot disambiguate overlapping route names.
+    return CityUnionTerminalMatcher._resolveEqualPriority(entries);
   }
 
   ReferenceMatch<Map<String, Object?>> lookupRoute({
@@ -308,7 +332,7 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
   }) => _dictionary(
     'SELECT * FROM routes WHERE region_code=? AND (line_code=? OR line_key=?)',
     [regionCode, lineCode, lineCode],
-    'line_name',
+    (row) => row['line_name'],
   );
 
   ReferenceMatch<Map<String, Object?>> lookupPrefix({
@@ -318,18 +342,24 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
     // Prefix records intentionally include operator/line/placeholder entries.
     // Return the original record_kind and raw fields, never re-label all as stations.
     return _dictionary(
-      'SELECT * FROM cu_prefix_dictionary WHERE region_code=? '
-          'AND length(match_key)>=5 AND substr(?,1,length(match_key))=match_key '
-          'ORDER BY length(match_key) DESC LIMIT 1',
+      'WITH matches AS (SELECT * FROM cu_prefix_dictionary WHERE region_code=? '
+          'AND length(match_key)>=5 AND substr(?,1,length(match_key))=match_key) '
+          'SELECT * FROM matches WHERE length(match_key)='
+          '(SELECT MAX(length(match_key)) FROM matches)',
       [regionCode, key.replaceAll(' ', '').toUpperCase()],
-      'value_json',
+      (row) => (
+        row['record_kind'],
+        row['system_name'],
+        row['line_name'],
+        row['station_name'],
+      ),
     );
   }
 
   ReferenceMatch<Map<String, Object?>> _dictionary(
     String sql,
     List<Object?> args,
-    String identity,
+    Object? Function(Map<String, Object?> row) identity,
   ) {
     if (args.any((v) => v == null || v == '')) {
       return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
@@ -339,7 +369,7 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
         for (final r in db.select(sql, args))
           Map<String, Object?>.unmodifiable(r),
       ];
-      final values = rows.map((r) => r[identity]).toSet();
+      final values = rows.map(identity).toSet();
       return ReferenceMatch(
         rows.isEmpty
             ? ReferenceMatchStatus.unknown

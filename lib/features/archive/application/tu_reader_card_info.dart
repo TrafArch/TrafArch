@@ -98,6 +98,34 @@ String? _applicationBrand(String? aid) => switch (aid) {
   _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
 };
 
+typedef _WalletKey = (Object?, Object?, String);
+
+// SQLite application IDs can be reused. A missing number alone does not
+// invalidate an earlier balance, but two known numbers cannot share one.
+Map<_WalletKey, TuReaderFields> _walletNumberConflicts(
+  Iterable<TuReaderFields> snapshots,
+) {
+  final current = <_WalletKey, TuReaderFields>{};
+  final numbers = <_WalletKey, Set<String>>{};
+  for (final snapshot in snapshots) {
+    final card = snapshot['card'];
+    final apps = snapshot['apps'];
+    if (card is! Map || apps is! List) continue;
+    for (final app in apps.whereType<TuReaderFields>()) {
+      final aid = tuReaderHex(app['selected_aid']);
+      if (aid == null || _walletFamily(aid) == null) continue;
+      final key = (card['card_id'], app['app_id'], aid);
+      current[key] = app;
+      // A numbered observation without a balance still proves a change of
+      // wallet if a later partial read omits its number.
+      final number = tuReaderText(app['app_card_number']);
+      if (number != null) (numbers[key] ??= {}).add(number);
+    }
+  }
+  current.removeWhere((key, _) => (numbers[key]?.length ?? 0) < 2);
+  return current;
+}
+
 /// Headline balance from an archived wallet. Keep amounts isolated by AID,
 /// including when an archive contains a separate electronic cash application.
 int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
@@ -107,13 +135,12 @@ int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
   };
   final latest =
       <
-        (Object?, Object?, String),
+        _WalletKey,
         ({String wallet, bool appDated, int at, Set<int> amounts})
       >{};
-  for (final snapshot in tuReaderStoredCards(
-    extensions,
-    includeHistory: true,
-  )) {
+  final snapshots = tuReaderStoredCards(extensions, includeHistory: true);
+  final conflicts = _walletNumberConflicts(snapshots);
+  for (final snapshot in snapshots) {
     final card = snapshot['card'];
     final apps = snapshot['apps'];
     if (card is! Map || apps is! List) continue;
@@ -122,7 +149,16 @@ int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
       final aid = tuReaderHex(app['selected_aid']);
       final wallet = _walletFamily(aid);
       if (aid == null || wallet == null) continue;
-      final decoded = matched[(card['card_id'], app['app_id'], aid)];
+      final key = (card['card_id'], app['app_id'], aid);
+      if (conflicts[key] case final current?) {
+        final selected = tuReaderText(current['app_card_number']);
+        if (selected == null
+            ? !identical(current, app)
+            : tuReaderText(app['app_card_number']) != selected) {
+          continue;
+        }
+      }
+      final decoded = matched[key];
       final number =
           tuReaderText(decoded?['cardNumber']) ??
           tuReaderText(app['app_card_number']);
@@ -146,7 +182,6 @@ int? tuReaderWalletBalanceFen(TuReaderFields extensions) {
       final cardAt = card['last_read_at'];
       final appDated = appAt is int && appAt > 0;
       final at = appDated ? appAt : (cardAt is int && cardAt > 0 ? cardAt : 0);
-      final key = (card['card_id'], app['app_id'], aid);
       final previous = latest[key];
       if (previous == null ||
           (appDated && !previous.appDated) ||

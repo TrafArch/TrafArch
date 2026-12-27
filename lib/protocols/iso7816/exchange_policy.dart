@@ -36,7 +36,7 @@ class ExchangePolicy {
   static const local = ExchangePolicy(
     correct6c00: true,
     retry6700: true,
-    correctionTiming: LeCorrectionTiming.afterContinuation,
+    correctContinuationLe: true,
   );
   static const transit = ExchangePolicy();
   ExchangePolicy withStrictLength(bool strict) => ExchangePolicy(

@@ -108,7 +108,7 @@ class _FaceCropRegion extends StatefulWidget {
   const _FaceCropRegion({
     super.key,
     required this.title,
-    required this.crop,
+    required this.readCrop,
     required this.source,
     required this.onChanged,
     required this.child,
@@ -116,7 +116,7 @@ class _FaceCropRegion extends StatefulWidget {
   });
 
   final String title;
-  final GalleryFaceCrop crop;
+  final ValueGetter<GalleryFaceCrop> readCrop;
   final Size source;
   final ValueChanged<GalleryFaceCrop> onChanged;
   final Widget child;
@@ -131,8 +131,7 @@ class _FaceCropRegion extends StatefulWidget {
 
 class _FaceCropRegionState extends State<_FaceCropRegion> {
   final _surfaceKey = GlobalKey();
-  GalleryFaceCrop? _start;
-  Offset _drag = Offset.zero;
+  double _startScale = 1;
   bool _active = false;
 
   Size get _window {
@@ -141,31 +140,36 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
   }
 
   void _onStart(ScaleStartDetails details) {
-    _start = widget.crop;
-    _drag = Offset.zero;
+    // Adding or lifting a finger restarts the recognizer, sometimes before
+    // the preview has rebuilt. The draft already contains the last update.
+    _startScale = widget.readCrop().scale;
     setState(() => _active = true);
   }
 
   void _onUpdate(ScaleUpdateDetails details) {
-    final start = _start;
     final window = _window;
-    if (start == null || window.isEmpty) return;
-    _drag += details.focalPointDelta;
-    final scale = (start.scale * details.scale).clamp(1.0, 4.0);
+    if (!_active || window.isEmpty) return;
+    final current = widget.readCrop();
+    final scale = (_startScale * details.scale).clamp(1.0, 4.0);
     final scaled = _faceCropLayout(
       window,
       widget.source,
-      start.copyWith(scale: scale),
+      current.copyWith(scale: scale),
     );
-    final base = _faceCropLayout(window, widget.source, start);
+    final base = _faceCropLayout(window, widget.source, current);
     final overX = math.max(0.0, (scaled.width - window.width) / 2);
     final overY = math.max(0.0, (scaled.height - window.height) / 2);
-    final startOverX = math.max(0.0, (base.width - window.width) / 2);
-    final startOverY = math.max(0.0, (base.height - window.height) / 2);
-    final px = (start.offsetX * startOverX + _drag.dx).clamp(-overX, overX);
-    final py = (start.offsetY * startOverY + _drag.dy).clamp(-overY, overY);
+    // Scale about the fingers, including when they pan during a pinch. Both
+    // focal points and the image center are relative to the crop window.
+    final focus = details.localFocalPoint - window.center(Offset.zero);
+    final previousFocus = focus - details.focalPointDelta;
+    final center = Offset(base.dx, base.dy);
+    final moved = focus + (center - previousFocus) * (scale / current.scale);
+    final px = moved.dx.clamp(-overX, overX);
+    final py = moved.dy.clamp(-overY, overY);
+    // Store only the movement the cover bounds allowed.
     widget.onChanged(
-      widget.crop.copyWith(
+      current.copyWith(
         scale: scale,
         offsetX: overX > 0 ? px / overX : 0,
         offsetY: overY > 0 ? py / overY : 0,
@@ -259,6 +263,32 @@ extension _GalleryFaceCropper on _GalleryViewState {
       return null;
     }
     return _faceTarget;
+  }
+
+  GalleryCard? _faceForWrite() {
+    final card = _activeFaceTarget;
+    if (card == null) return null;
+    final live = _GalleryLiveScope.of(context);
+    if (live != null && live._deletingCards.contains(card.id)) {
+      _toast('正在删除这张卡片，未更换卡面。', type: GalleryFeedbackType.warning);
+      return null;
+    }
+    return card;
+  }
+
+  Future<void> _reportFaceWrite(
+    String id,
+    Future<bool> write,
+    String failure,
+  ) async {
+    // The sheet can close before the write finishes. Only a newer choice
+    // for this same card makes its failure irrelevant.
+    final preferences = _preferences;
+    final revision = preferences.faceRevision(id);
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    if (!await write && preferences.faceRevision(id) == revision) {
+      feedback(failure, type: GalleryFeedbackType.error);
+    }
   }
 
   /// The face overlay hosts both the change-face sheet and the cropper as
@@ -487,7 +517,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 final detail = _FaceCropRegion(
                   key: const ValueKey('face-crop-region-detail'),
                   title: '卡片详情页',
-                  crop: session.detail,
+                  readCrop: () => session.detail,
                   source: session.sourceSize,
                   onChanged: (crop) => c.updateFaceCrop(detail: crop),
                   child: _GalleryDetailFace(
@@ -499,7 +529,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
                 final list = _FaceCropRegion(
                   key: const ValueKey('face-crop-region-list'),
                   title: '卡包列表页',
-                  crop: session.list,
+                  readCrop: () => session.list,
                   source: session.sourceSize,
                   radius: 24,
                   onChanged: (crop) => c.updateFaceCrop(list: crop),
@@ -584,11 +614,10 @@ extension _GalleryFaceCropper on _GalleryViewState {
   /// The outer sheet's 完成 is the only place that commits the image and both
   /// crop parameter sets onto the card (spec 2.4 §8.2).
   void _commitFaceSheet(GalleryFaceCropSession? session) {
-    final card = _activeFaceTarget;
+    final card = session == null ? _activeFaceTarget : _faceForWrite();
     if (card == null || !identical(c.faceCrop, session)) return;
     if (session != null) {
       if (session.cardId != card.id || session.editing) return;
-      final feedback = GalleryFeedbackHost.messengerOf(context);
       c.update(() {
         card.image = session.image;
         card.imageSize = session.sourceSize;
@@ -597,11 +626,11 @@ extension _GalleryFaceCropper on _GalleryViewState {
         c.faceCrop = null;
       }, '保存卡面图片');
       unawaited(
-        _preferences.saveFaceImage(card).then((saved) {
-          if (!saved) {
-            feedback('卡面图片未能保存到本机。', type: GalleryFeedbackType.error);
-          }
-        }),
+        _reportFaceWrite(
+          card.id,
+          _preferences.saveFaceImage(card),
+          '卡面图片未能保存到本机。',
+        ),
       );
     }
     c.back();
