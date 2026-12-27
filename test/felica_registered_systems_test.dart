@@ -112,6 +112,7 @@ void main() {
         });
       });
       expect(commands[2], [6, 0, 0x80, 8, 1, 0]);
+      expect(view.applications.single.probed, isTrue);
       expect(view.applications.single.readSucceeded, confirmed);
       if (confirmed) {
         expect(commands.last.sublist(2, 10), selected);
@@ -120,7 +121,40 @@ void main() {
       } else {
         expect(commands, hasLength(3));
         expect(view.octopusSystem, isNull);
+        expect(view.applications.single.readError, isNotNull);
       }
+    }
+  });
+
+  test('未选择 8008 时不把 Amusement IC 拒读或 Suica 离场记成八达通失败', () async {
+    const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    final identity = [...idm, 0, 0x78, ...List.filled(6, 0)];
+    final lite = await _readF(
+      (cmd) async => _packet(switch (cmd[1]) {
+        0 => [1, ...idm, ...List.filled(8, 0)],
+        6 when cmd.last == 0x82 => [7, ...idm, 0, 0, 1, ...identity],
+        6 => [7, ...idm, 1, 0xA1],
+        _ => fail('非预期命令 $cmd'),
+      }),
+      system: '88B4',
+    );
+    expect(lite.felicaResult!.amusementIc?.issuer, 'Aime');
+    expect(lite.felicaResult!.state, FelicaReadState.accessDenied);
+    final multi = await _readF((cmd) async => _packet(switch (cmd[1]) {
+      0 => [1, ...idm, ...List.filled(8, 0)],
+      12 => [13, ...idm, 2, 0, 3, 0x80, 8],
+      2 => throw const TransportFailure(
+        kind: TransportFailureKind.tagLost,
+        message: 'removed',
+      ),
+      _ => fail('非预期命令 $cmd'),
+    }));
+    expect(multi.felicaResult!.systemResults.keys, [3]);
+    expect(multi.felicaResult!.state, FelicaReadState.tagLost);
+    for (final view in [lite, multi]) {
+      final octopus = view.applications.singleWhere((a) => a.appId == 'octopus');
+      expect(octopus.probed, isFalse);
+      expect(octopus.readError, isNull);
     }
   });
 

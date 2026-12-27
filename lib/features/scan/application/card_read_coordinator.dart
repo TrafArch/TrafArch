@@ -157,8 +157,13 @@ class CardReadCoordinator {
     String? binding,
   }) {
     const name = '八达通 FeliCa';
-    final system = card?.systemResults[0x8008] ?? card;
-    if (system == null) {
+    final system = card != null && card.systemResults.isNotEmpty
+        ? card.systemResults[FelicaKnownSystemCodes.octopus]
+        : card;
+    if (system == null ||
+        !system.frames.any(
+          (frame) => frame.pollingSystemCode == FelicaKnownSystemCodes.octopus,
+        )) {
       return const ApplicationEvidence(appId: 'octopus', displayName: name);
     }
     final confirmed = system.cardProductType.isOctopusFamily;
