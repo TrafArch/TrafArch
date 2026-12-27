@@ -198,6 +198,29 @@ void main() {
     semantics.dispose();
   });
 
+  for (final accessible in [false, true]) {
+    testWidgets('短时读卡错误在读屏时延长阅读时间，普通模式按原计划收起 $accessible', (tester) async {
+      await mount(tester, accessible: accessible, reduced: true);
+      GalleryFeedbackHost.readStatus(
+        pageContext,
+        Object(),
+        '读取中断，请重新贴卡',
+        type: GalleryFeedbackType.error,
+        lifetime: const Duration(seconds: 2),
+      );
+      await tester.pump();
+      expect(surface, findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
+      expect(surface, accessible ? findsOneWidget : findsNothing);
+      if (accessible) {
+        await tester.pump(const Duration(seconds: 7));
+        await tester.pump();
+        expect(surface, findsNothing);
+      }
+    });
+  }
+
   testWidgets('新一轮检查成功时倒计时重新开始，读卡接管后不再被旧提示关闭', (tester) async {
     await mount(tester);
     await showCurrent(tester);
@@ -533,7 +556,7 @@ void main() {
   });
 
   for (final gesture in ['按住撤回', '按住关闭', '同帧关闭', '右滑']) {
-    testWidgets('读卡确认接管横幅时，之前的${gesture}不会更新或跳过新卡', (tester) async {
+    testWidgets('读卡确认接管横幅时，之前的「$gesture」不会更新或跳过新卡', (tester) async {
       await mount(tester, reduced: true);
       var undo = 0;
       var update = 0;

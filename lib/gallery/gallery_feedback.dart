@@ -331,7 +331,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void _scheduleDismiss(_Message message, {required bool entering}) {
     final textLength =
         message.message.runes.length + (message.title?.runes.length ?? 0);
-    final duration = MediaQuery.accessibleNavigationOf(context)
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    final duration = accessible
         ? math.max(10000, textLength * 180)
         : math.max(
             message.onAction != null
@@ -342,7 +343,13 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
             textLength * 100,
           );
     // 展示时长按文案长度计算，属消息调度；只有进入/退出动效取 Token。
-    final timeout = message.lifetime ?? Duration(milliseconds: duration);
+    final readingTime = Duration(milliseconds: duration);
+    final requested = message.lifetime ?? readingTime;
+    // Short read errors may expire in two seconds, but a screen reader still
+    // needs enough time to announce the message. Keep longer custom lifetimes.
+    final timeout = accessible && requested < readingTime
+        ? readingTime
+        : requested;
     if (message.onAction != null) {
       _actionTimeout = timeout;
       final state = WidgetsBinding.instance.lifecycleState;
