@@ -52,12 +52,22 @@ internal data class ApkIdentity(
     val release: Boolean,
 )
 
+// Only use the last (current) history entry when the current array is absent.
+// A nonmatching or multi-signer result must never fall back to an older key.
+internal fun <T : Any> currentSigner(multiple: Boolean, current: Array<out T>?, history: () -> Array<out T>?): T {
+    if (multiple || (current?.size ?: 0) > 1) throw UpdateRejected("multiple_signers")
+    return current?.singleOrNull() ?: history()?.lastOrNull() ?: throw UpdateRejected("certificate_unavailable")
+}
+
 internal fun checkIdentity(
     target: ApkTarget, local: ApkIdentity, apk: ApkIdentity,
     sdk: Int, abis: List<String>,
 ) {
-    if (local.signer != RELEASE_SIGNER || apk.signer != RELEASE_SIGNER) throw UpdateRejected("signer")
-    if (local.name != APP_ID || apk.name != APP_ID || !apk.release ||
+    if (local.name != APP_ID || apk.name != APP_ID) throw UpdateRejected("package_name")
+    if (local.signer == null || apk.signer == null) throw UpdateRejected("certificate_unavailable")
+    if (local.signer != RELEASE_SIGNER) throw UpdateRejected("installed_signer")
+    if (apk.signer != RELEASE_SIGNER) throw UpdateRejected("signer")
+    if (!apk.release ||
         apk.code != target.build.toLong() || apk.version != target.version ||
         apk.minSdk != target.minSdk
     ) throw UpdateRejected("invalid")

@@ -497,6 +497,10 @@ class UpdateController extends OwnedNotifier {
       if (const {
         'hash',
         'signer',
+        'installed_signer',
+        'certificate_unavailable',
+        'multiple_signers',
+        'package_name',
         'invalid',
         'incompatible',
         'stale',
@@ -561,7 +565,7 @@ class UpdateController extends OwnedNotifier {
       device = local;
       // External installers can return before installation, or return no
       // result at all. A result code alone never establishes success.
-      if (!local.trusted) throw PlatformException(code: 'signer');
+      if (!local.trusted) throw PlatformException(code: 'installed_signer');
       if (local.build >= apk.build) {
         await _clearCandidate(local.build == apk.build ? '应用已更新' : '本机已有更高版本');
       } else if (result == 'failed') {
@@ -731,7 +735,12 @@ class UpdateController extends OwnedNotifier {
     return switch (error.code) {
       'hash' => '安装包不完整或校验失败，请重新下载',
       'storage' => '无法写入安装包，请检查剩余空间',
-      'signer' || 'conflict' => '安装包签名或应用身份不匹配，已阻止安装',
+      'certificate_unavailable' => '系统未能读取签名证书，无法验证更新',
+      'multiple_signers' => '检测到多个签名，无法验证更新',
+      'installed_signer' => '当前应用签名与发布证书不匹配，无法覆盖更新',
+      'signer' => '下载的安装包签名与发布证书不匹配，已阻止安装',
+      'package_name' => '应用包名不匹配，已阻止安装',
+      'conflict' => '系统报告安装包与已安装的应用冲突',
       'stale' => '本机已有相同或更高版本，请重新检查',
       'incompatible' => '安装包与设备不兼容',
       'invalid' => '安装包信息不匹配，已阻止安装',

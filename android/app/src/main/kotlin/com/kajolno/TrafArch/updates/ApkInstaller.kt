@@ -46,7 +46,8 @@ internal class ApkInstaller(private val context: Context) {
     }
 
     private fun trustedInstalled() = verifier.installed().also {
-        if (it.name != APP_ID || it.signer != RELEASE_SIGNER) throw UpdateRejected("signer")
+        if (it.name != APP_ID) throw UpdateRejected("package_name")
+        if (it.signer != RELEASE_SIGNER) throw UpdateRejected("installed_signer")
     }
 
     fun status(): Map<String, Any> {
