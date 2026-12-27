@@ -287,8 +287,10 @@ class ScanController extends OwnedNotifier {
         },
         onProgress: (value) {
           if (!_current(id) || !parsing) return;
-          if (progress != null && value <= progress!) return;
-          progress = value.clamp(0, 100);
+          // Finishing one interface can still leave a companion probe and
+          // UID recheck. The logical read owns the final 100%.
+          if (value >= 100 || (progress != null && value <= progress!)) return;
+          progress = value.clamp(0, 99);
           notifyListeners();
         },
       );
@@ -400,7 +402,7 @@ class ScanController extends OwnedNotifier {
       await onCompleted?.call(result, id, found.timestamp, () => _current(id));
       if (!_current(id)) return;
       phase = error == null ? ScanPhase.complete : ScanPhase.failed;
-      progress = 100;
+      if (error == null && releaseError == null) progress = 100;
     } on PlatformException catch (e) {
       // Native rejects an unavailable adapter before registering this ID.
       // An adapter shut down after registration includes the session details.

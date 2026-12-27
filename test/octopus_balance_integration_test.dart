@@ -141,6 +141,23 @@ void main() {
   });
 
   for (final first in NfcProbeRadio.values) {
+    test('${first.name} 仍在核对首个接口时，首页读卡进度不提前到达 100%', () async {
+      final radio = _RecheckingRadio(first)..blocked = Completer<void>();
+      final app = radio.app();
+      final reading = app.scanOnceForGallery();
+      await radio.entered.future;
+      final switching = app.readProgress;
+      radio.blocked!.complete();
+      await radio.rechecking.future;
+      final rechecking = app.readProgress;
+      radio.resume.complete();
+      await reading;
+      expect(switching, inInclusiveRange(1, 99));
+      expect(rechecking, inInclusiveRange(switching!, 99));
+      expect(app.hasCompletedRead, isTrue);
+      expect(app.readProgress, 100);
+    });
+
     test('${first.name} 复核首个接口前中断，恢复现场不混入未经核实的另一张卡', () async {
       final memory = _Checkpoint();
       final radio = _RecheckingRadio(first);
