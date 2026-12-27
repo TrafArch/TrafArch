@@ -9550,6 +9550,11 @@ void main() {
       final saved = (await tester.runAsync(
         source.app.cardRepository.getAllCards,
       ))!.single;
+      if (dual) {
+        expect(saved.cardType, CardTypes.chinaTunion);
+        expect(saved.balanceFen, 4205);
+        expect(saved.currencyCode, 'CNY');
+      }
       await _unmount(tester);
       final restored = await _showGallery(
         tester,
@@ -9575,6 +9580,10 @@ void main() {
 
     testWidgets('冷启动的卡包行保留八达通港币净额和含额度读数', (tester) async {
       await checkColdOctopusBalance(tester, dual: false);
+    });
+
+    testWidgets('未下载卡种资料时，全国通按通用交通联合存档也可切换港币额度', (tester) async {
+      await checkColdOctopusBalance(tester, dual: true);
     });
 
     testWidgets('冷启动后从 FeliCa 快照恢复两个金额和按卡类确定的额度', (tester) async {

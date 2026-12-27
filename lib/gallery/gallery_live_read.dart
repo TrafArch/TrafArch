@@ -2544,6 +2544,10 @@ class _LiveArchiveCard {
     final balance = importedBalance == null
         ? capturedBalance ?? '余额未知'
         : GalleryCurrency.cny.format(importedBalance);
+    final octopusInclusive = archivedOctopusInclusiveBalanceMinor(
+      saved,
+      history.latestCapture?.snapshot ?? balanceSnapshot,
+    );
     return _liveCard(
       id: saved.id,
       saved: true,
@@ -2556,10 +2560,7 @@ class _LiveArchiveCard {
           if (entry.key != 'TU' && entry.key != 'CU') entry.key: entry.value,
       }),
       balance: balance,
-      octopusInclusiveBalanceMinor: archivedOctopusInclusiveBalanceMinor(
-        saved,
-        history.latestCapture?.snapshot ?? balanceSnapshot,
-      ),
+      octopusInclusiveBalanceMinor: octopusInclusive,
       currencyCode: importedBalance != null
           ? 'CNY'
           : saved.cardType == CardTypes.octopus ||
@@ -2584,8 +2585,11 @@ class _LiveArchiveCard {
         else
           for (final brand in const ['tu', 'cu', 'lingnan', 'shenzhen'])
             if (confirmedApplications.contains(brand)) brand,
+        // Without a downloaded registry the dual card can be archived as
+        // generic TU. Only a verified purse establishes the second account.
         if (saved.cardType == CardTypes.octopusTunion ||
-            saved.cardType == CardTypes.octopus)
+            saved.cardType == CardTypes.octopus ||
+            octopusInclusive != null)
           'octopus',
         ...tuReaderApplicationBrands(history.cardExtensions),
       }.toList(),
