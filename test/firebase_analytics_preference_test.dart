@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -269,6 +270,64 @@ void main() {
       );
     });
   }
+
+  testWidgets('分析查询没有回执也按本机协议启动，迟到查询不能开启已撤回的分析', (tester) async {
+    final query = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') return query.future;
+      changes.add(call.arguments as bool);
+      return null;
+    });
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v3:analytics-on',
+    });
+    await tester.pumpWidget(withPreference(store));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('home')), findsOneWidget);
+    expect(changes, [false]);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    query.complete(true);
+    await tester.pumpAndSettle();
+    expect(changes, [false]);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+  });
+
+  testWidgets('撤回分析授权时重试停用没有回执，保留关闭选择并结束等待', (tester) async {
+    final retry = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') throw PlatformException(code: 'FAIL');
+      changes.add(call.arguments as bool);
+      if (changes.length == 1) throw PlatformException(code: 'FAIL');
+      await retry.future;
+      return null;
+    });
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v3:analytics-on',
+    });
+    await tester.pumpWidget(withPreference(store));
+    await tester.pumpAndSettle();
+    final preference = AnalyticsPreferenceScope.maybeOf(tester.element(tile))!;
+    final before = preference.failureRevision!();
+    await tester.tap(tile);
+    await tester.pump();
+    expect(changes, [false, false]);
+    final write = preference.pendingWrite!();
+    expect(write, isNotNull);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(preference.pendingWrite!(), isNull);
+    expect(await write, isFalse);
+    expect(preference.failureRevision!(), before + 1);
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(find.textContaining('未能确认 Firebase 分析已停止'), findsOneWidget);
+    retry.complete();
+    await tester.pumpAndSettle();
+    expect(changes, [false, false]);
+  });
 
   testWidgets('未配置 Firebase 的构建显示不可用，不尝试采集也不阻塞使用', (tester) async {
     available = false;
