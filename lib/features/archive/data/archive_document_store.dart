@@ -402,7 +402,8 @@ class ArchiveDocumentStore {
     };
     final owners = await db
         .customSelect(
-          'SELECT id, card_fingerprint FROM saved_cards WHERE '
+          'SELECT id, card_fingerprint, card_type, last_read_at, '
+          'session_data_json IS NOT NULL AS has_snapshot FROM saved_cards WHERE '
           'card_fingerprint IN (SELECT value FROM json_each(?)) '
           'OR id IN (SELECT value FROM json_each(?))',
           variables: [
@@ -415,8 +416,36 @@ class ArchiveDocumentStore {
       for (final row in owners)
         row.read<String>('id'): row.read<String>('card_fingerprint'),
     };
+    final byFingerprint = {
+      for (final row in owners) row.read<String>('card_fingerprint'): row,
+    };
+    final selectedIds = <String>{};
+    for (final source in checked) {
+      final card = source.card;
+      // An incoming ID can name another local card. A fingerprint match
+      // settles the target without reading that unrelated document.
+      final direct = byFingerprint[card.cardFingerprint];
+      if (direct != null) {
+        selectedIds.add(direct.read<String>('id'));
+        continue;
+      }
+      final sameId = byFingerprint[ownerById[card.id]];
+      final legacy = byFingerprint[legacyFields[card.cardFingerprint]];
+      final legacyId = card.cardType == CardTypes.importedJson &&
+              legacy?.read<String>('card_type') == CardTypes.importedJson
+          ? legacy!.read<String>('id')
+          : null;
+      if (sameId != null) {
+        if (card.id != legacyId && !_mayBeFirstTuReaderCapture(sameId, source)) {
+          throw const FormatException('卡片 ID 已被其他卡片使用，未导入任何数据');
+        }
+        selectedIds.add(card.id);
+      } else if (legacyId != null) {
+        selectedIds.add(legacyId);
+      }
+    }
     final existingByFingerprint = <String, CardArchiveDocument>{};
-    final matching = await readJsons(cardIds: ownerById.keys.toSet());
+    final matching = await readJsons(cardIds: selectedIds);
     for (final entry in matching.entries) {
       final document = CardArchiveDocument.decode(entry.value);
       if (entry.key != document.card.id ||
@@ -689,6 +718,46 @@ class ArchiveDocumentStore {
   }
 }
 
+bool _physicalTuReaderFingerprint(String fingerprint) =>
+    fingerprint.startsWith('tunion:') ||
+    fingerprint.startsWith('city_union:') ||
+    fingerprint.startsWith('lingnan_tong:');
+
+bool _pendingTuReaderCard(CardArchiveDocument document) {
+  final card = document.card;
+  return card.cardType == CardTypes.importedTuReader &&
+      card.cardFingerprint == card.id &&
+      card.id.startsWith('tu-reader-') &&
+      card.lastReadAt == null &&
+      card.sessionDataJson == null &&
+      document.batches.isEmpty &&
+      document.retainedSummaries.isEmpty;
+}
+
+// Only the first NFC binding keeps the same archive ID across fingerprints.
+// This index check decides what may be loaded. The full evidence check below
+// still has to prove the link in either direction before anything is merged.
+bool _mayBeFirstTuReaderCapture(QueryRow owner, CardArchiveDocument source) {
+  final card = source.card;
+  if (!card.id.startsWith('tu-reader-')) return false;
+  final fingerprint = owner.read<String>('card_fingerprint');
+  if (owner.readNullable<int>('last_read_at') == null) {
+    return fingerprint == card.id &&
+        owner.read<String>('card_type') == CardTypes.importedTuReader &&
+        !owner.read<bool>('has_snapshot') &&
+        card.lastReadAt != null &&
+        source.batches.isNotEmpty &&
+        _physicalTuReaderFingerprint(card.cardFingerprint);
+  }
+  if (!_physicalTuReaderFingerprint(fingerprint) ||
+      !_pendingTuReaderCard(source)) {
+    return false;
+  }
+  final keys = tuReaderCardFingerprints(source.cardExtensions);
+  return keys.contains(fingerprint) ||
+      keys.any((key) => key.startsWith('city_union_raw_issuer:'));
+}
+
 bool _isFirstTuReaderCapturePair(
   CardArchiveDocument local,
   CardArchiveDocument incoming,
@@ -697,18 +766,10 @@ bool _isFirstTuReaderCapturePair(
   final pending = local.card.lastReadAt == null ? local : incoming;
   final captured = identical(pending, local) ? incoming : local;
   final fingerprint = captured.card.cardFingerprint;
-  if (pending.card.cardType != CardTypes.importedTuReader ||
-      pending.card.cardFingerprint != pending.card.id ||
-      !pending.card.id.startsWith('tu-reader-') ||
-      pending.card.lastReadAt != null ||
-      pending.card.sessionDataJson != null ||
-      pending.batches.isNotEmpty ||
-      pending.retainedSummaries.isNotEmpty ||
+  if (!_pendingTuReaderCard(pending) ||
       captured.card.lastReadAt == null ||
       captured.batches.isEmpty ||
-      !(fingerprint.startsWith('tunion:') ||
-          fingerprint.startsWith('city_union:') ||
-          fingerprint.startsWith('lingnan_tong:'))) {
+      !_physicalTuReaderFingerprint(fingerprint)) {
     return false;
   }
   final keys = tuReaderCardFingerprints(pending.cardExtensions);

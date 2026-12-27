@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 
 class _TransferReads extends QueryInterceptor {
   var selects = 0;
@@ -139,6 +140,111 @@ void main() {
           .payloadJson,
       'unselected-capture-300',
     );
+  });
+
+  for (final foreignBatch in [false, true]) {
+    test('指纹命中时不读取同 ID 的另一张卡，批次也属于该卡=$foreignBatch', () async {
+      final selected = cards.first;
+      final other = cards.last;
+      final incoming = selected.copyWith(
+        card: selected.card.copyWith(
+          id: other.card.id,
+          customName: const Value('恢复的名称'),
+        ),
+        batches: [
+          selected.batches.single.copyWith(
+            cardId: other.card.id,
+            id: foreignBatch
+                ? other.batches.single.id
+                : selected.batches.single.id,
+          ),
+        ],
+      );
+      final preview = repository.previewImportDocuments([incoming]);
+      if (foreignBatch) {
+        await expectLater(preview, throwsFormatException);
+      } else {
+        expect((await preview).mergedCards, 1);
+      }
+      expect(trace.returnedUnselectedSnapshot, isFalse);
+      expect(trace.writes, 0);
+      trace.reset();
+      final restoring = repository.importDocuments([incoming]);
+      if (foreignBatch) {
+        await expectLater(restoring, throwsFormatException);
+        expect(trace.writes, 0);
+      } else {
+        expect((await restoring).skippedBatches, 1);
+        final merged = (await repository.exportDocuments(
+          cardIds: {selected.card.id},
+        )).single;
+        expect(merged.card.customName, '恢复的名称');
+        expect(merged.batches, selected.batches);
+      }
+      expect(trace.returnedUnselectedSnapshot, isFalse);
+      expect(
+        (await repository.exportDocuments(cardIds: {other.card.id}))
+            .single
+            .toJson(),
+        other.toJson(),
+      );
+    });
+  }
+
+  test('无匹配指纹时仅凭同名卡片 ID 不得取回其他卡片的原文', () async {
+    final source = _document(999);
+    final id = cards.last.card.id;
+    final unrelated = source.copyWith(
+      card: source.card.copyWith(id: id),
+      batches: [source.batches.single.copyWith(cardId: id)],
+    );
+    await expectLater(
+      repository.previewImportDocuments([unrelated]),
+      throwsFormatException,
+    );
+    expect(trace.returnedUnselectedSnapshot, isFalse);
+    expect(trace.writes, 0);
+  });
+
+  test('模拟行旅录首贴前的标识但缺少应用证据时不读取已绑定卡的原文', () async {
+    const id = 'tu-reader-source';
+    const fingerprint = 'tunion:0011:2233';
+    final captured = _document(999);
+    await repository.importDocuments([
+      captured.copyWith(
+        card: captured.card.copyWith(
+          id: id,
+          cardFingerprint: fingerprint,
+          cardType: CardTypes.chinaTunion,
+          lastReadAt: const Value(1),
+        ),
+        batches: [
+          captured.batches.single.copyWith(
+            cardId: id,
+            cardFingerprint: fingerprint,
+          ),
+        ],
+      ),
+    ]);
+    final pending = CardArchiveDocument(
+      card: const SavedCard(
+        id: id,
+        cardFingerprint: id,
+        cardType: CardTypes.importedTuReader,
+        identificationSource: 'tu_reader',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      batches: const [],
+      fieldObservationTimes: const {},
+    );
+    trace.reset();
+    await expectLater(
+      repository.previewImportDocuments([pending]),
+      throwsFormatException,
+    );
+    expect(trace.returnedUnselectedSnapshot, isFalse);
+    expect(trace.writes, 0);
   });
 
   for (final mergeExisting in [false, true]) {
