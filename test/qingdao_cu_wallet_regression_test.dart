@@ -79,6 +79,80 @@ void main() {
     );
   }
 
+  test('CU 无 Le 选择、公共信息、余额和流水的续帧各自修正长度', () async {
+    final chip = _Chip(rejectTuSelection: true);
+    final pending = <int>[];
+    final scan = await LocalCardReader((apdu) async {
+      final response = await chip.call(apdu);
+      if (chip._selected != 'cu') return response;
+      if (apdu[1] == 0xC0) {
+        if (apdu.last == 0x40) return [0x6C, pending.length];
+        expect(apdu.last, pending.length);
+        final tail = [...pending, 0x90, 0];
+        pending.clear();
+        return tail;
+      }
+      final command = chip.commands.last;
+      if (!{_cuWithoutLe, _cuPublic, '805C000204', _cuFirstRecord}
+          .contains(command)) {
+        return response;
+      }
+      final body = command == _cuWithoutLe
+          ? chip._hex('6F0B8409A00000000386980701')
+          : response.sublist(0, response.length - 2);
+      pending.addAll(body.skip(2));
+      return [...body.take(2), 0x61, 0x40];
+    }).scan();
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    expect(cu.confirmed, isTrue);
+    expect(cu.observations['SELECT FCI'], '6F0B8409A00000000386980701');
+    expect(cu.cardNumber, isNotNull);
+    expect(cu.balanceFen, 520);
+    expect(cu.trips.first.recordNumber, 1);
+    expect(cu.trips.first.response, chip._hex('${_metroDebit}9000'));
+    final start = chip.commands.indexOf(_cuWithoutLe);
+    expect(chip.commands.skip(start).takeWhile((c) => c != '00B202C417'), [
+      _cuWithoutLe,
+      '00C0000040',
+      '00C000000B',
+      _cuPublic,
+      '00C0000040',
+      '00C000001C',
+      '805C000204',
+      '80C0000040',
+      '80C0000002',
+      '805C000104',
+      '005C000104',
+      _cuFirstRecord,
+      '00C0000040',
+      '00C0000015',
+    ]);
+    expect(chip.commands, contains(_tuSelect));
+  });
+
+  test('CU 选择续帧校正一次后仍被拒绝，保留无 Le 兼容选择', () async {
+    final chip = _Chip();
+    final scan = await LocalCardReader((apdu) async {
+      final response = await chip.call(apdu);
+      return switch (chip.commands.last) {
+        _cuWithLe => [0x6F, 0x61, 0x10],
+        '00C0000010' || '00C0000008' => [0x6C, 8],
+        _ => response,
+      };
+    }).scan();
+    final attempts = chip.commands.skipWhile((c) => c != _cuWithLe);
+    expect(attempts.takeWhile((c) => c != _cuPublic), [
+      _cuWithLe,
+      '00C0000010',
+      '00C0000008',
+      _cuWithoutLe,
+    ]);
+    final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+    final tu = scan.applications.singleWhere((a) => a.appId == 'tu');
+    expect(cu.balanceFen, 520);
+    expect(tu.confirmed, isTrue);
+  });
+
   test('Qingdao CU journey survives a later TU process disconnect', () async {
     final chip = _Chip(
       metroPair: true,

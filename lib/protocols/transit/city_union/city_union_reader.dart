@@ -438,14 +438,20 @@ class CommonUnitCu {
     return data;
   }
 
-  /// 仅 CU 只读指令允许一次 6700 / 6C00 长度校正；SELECT 策略不变。
+  /// GET RESPONSE 独立修正本帧 Le。仅文件与余额读取允许 6700 / 6C00 校正。
   Future<List<int>> _exchange(List<int> apdu) async {
-    if (apdu[1] != 0xB0 && apdu[1] != 0xB2 && apdu[1] != 0x5C) {
-      return _apdu.exchangeTransit(apdu);
-    }
+    const read = ExchangePolicy(
+      correct6c00: true,
+      retry6700: true,
+      correctContinuationLe: true,
+    );
+    const select = ExchangePolicy(correctContinuationLe: true);
     final result = await _apdu.exchange(
       apdu,
-      policy: const ExchangePolicy(correct6c00: true, retry6700: true),
+      policy: switch (apdu[1]) {
+        0xB0 || 0xB2 || 0x5C => read,
+        _ => select,
+      },
     );
     return result.response?.raw ?? const [];
   }
