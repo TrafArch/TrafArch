@@ -276,6 +276,21 @@ extension _GalleryFaceCropper on _GalleryViewState {
     return card;
   }
 
+  Future<void> _reportFaceWrite(
+    String id,
+    Future<bool> write,
+    String failure,
+  ) async {
+    // The sheet can close before the write finishes. Only a newer choice
+    // for this same card makes its failure irrelevant.
+    final preferences = _preferences;
+    final revision = preferences.faceRevision(id);
+    final feedback = GalleryFeedbackHost.messengerOf(context);
+    if (!await write && preferences.faceRevision(id) == revision) {
+      feedback(failure, type: GalleryFeedbackType.error);
+    }
+  }
+
   /// The face overlay hosts both the change-face sheet and the cropper as
   /// internal states of one route (spec 2.4 §3.2); no second sheet is pushed.
   Widget _faceOverlay() {
@@ -603,7 +618,6 @@ extension _GalleryFaceCropper on _GalleryViewState {
     if (card == null || !identical(c.faceCrop, session)) return;
     if (session != null) {
       if (session.cardId != card.id || session.editing) return;
-      final feedback = GalleryFeedbackHost.messengerOf(context);
       c.update(() {
         card.image = session.image;
         card.imageSize = session.sourceSize;
@@ -612,11 +626,11 @@ extension _GalleryFaceCropper on _GalleryViewState {
         c.faceCrop = null;
       }, '保存卡面图片');
       unawaited(
-        _preferences.saveFaceImage(card).then((saved) {
-          if (!saved) {
-            feedback('卡面图片未能保存到本机。', type: GalleryFeedbackType.error);
-          }
-        }),
+        _reportFaceWrite(
+          card.id,
+          _preferences.saveFaceImage(card),
+          '卡面图片未能保存到本机。',
+        ),
       );
     }
     c.back();

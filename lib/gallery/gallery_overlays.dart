@@ -583,7 +583,6 @@ extension _GalleryOverlays on _GalleryViewState {
   Future<void> _selectFacePreset(String preset) async {
     final card = _faceForWrite();
     if (card == null) return;
-    final feedback = GalleryFeedbackHost.messengerOf(context);
     c.update(() {
       card.face = preset;
       card.image = null;
@@ -592,13 +591,14 @@ extension _GalleryOverlays on _GalleryViewState {
       card.listCrop = const GalleryFaceCrop();
       c.faceCrop = null;
     });
-    final saved = await _preferences.persistFaceSnapshot(
+    await _reportFaceWrite(
       card.id,
-      GalleryFaceSnapshot.preset(preset),
+      _preferences.persistFaceSnapshot(
+        card.id,
+        GalleryFaceSnapshot.preset(preset),
+      ),
+      '卡面预设未能保存到本机。',
     );
-    if (!saved) {
-      feedback('卡面预设未能保存到本机。', type: GalleryFeedbackType.error);
-    }
   }
 
   Widget _faceSheet() {

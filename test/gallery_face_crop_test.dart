@@ -169,6 +169,22 @@ void main() {
     });
   }
 
+  testWidgets('连续更换卡面时先前预设的写入失败不误报为新预设失败', (tester) async {
+    await mountFace(tester);
+    final gate = store.failingWrite = Completer<void>();
+    await tester.tap(find.text('青玉'));
+    await tester.pumpAndSettle();
+    expect(c.current.face, 'teal');
+    store.failingWrite = null;
+    await tester.tap(find.text('暖铜'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(store.values[c.current.id]?.preset, 'amber');
+    expect(c.current.face, 'amber');
+    expect(find.text('卡面预设未能保存到本机。'), findsNothing);
+  });
+
   Finder cropCanvas(String key) => find.descendant(
     of: find.byKey(ValueKey(key)),
     matching: find.byKey(const ValueKey('face-crop-canvas')),
