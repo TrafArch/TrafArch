@@ -17,6 +17,27 @@ import 'support/test_database.dart';
 
 List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
 
+Future<ScanPresentation> _readF(
+  Future<List<int>> Function(List<int>) exchange, {
+  String? system,
+}) async {
+  final outcome = await const CardReadCoordinator().read(
+    NfcScanResult(
+      uid: '0102030405060708',
+      isoDepConnected: false,
+      felicaConnected: true,
+      technologies: const ['NfcF'],
+      nfcFSystemCode: system,
+      timestamp: DateTime.utc(2026, 12, 27),
+    ),
+    apdu: (_) => fail('不应访问其他接口'),
+    felica: exchange,
+    onStage: (_) {},
+    onProgress: (_) {},
+  );
+  return ScanPresentation(outcome, KnowledgeBase.empty());
+}
+
 void main() {
   for (final (system, product) in [(0x0003, 'suica'), (0x8008, 'octopus')]) {
     test('$product 逐应用读取保留全 FF IDm 和钱包原文，拒绝用全 FF 合档', () async {
@@ -34,17 +55,8 @@ void main() {
         final block = system == 3
             ? FelicaHex.hexToBytes('12070000351600000000F40100000100')
             : [0, 0, 1, 0x5E, ...List.filled(12, 0)];
-        final outcome = await const CardReadCoordinator().read(
-          NfcScanResult(
-            uid: '0102030405060708',
-            isoDepConnected: false,
-            felicaConnected: true,
-            technologies: const ['NfcF'],
-            nfcFSystemCode: FelicaHex.bytesToHex(systemBytes),
-            timestamp: date,
-          ),
-          apdu: (_) => fail('不应访问其他接口'),
-          felica: (cmd) async => _packet(switch (cmd[1]) {
+        final view = await _readF(
+          (cmd) async => _packet(switch (cmd[1]) {
             0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...systemBytes],
             12 => [13, ...idm, 1, ...systemBytes],
             2 => [3, ...idm, 1, 0, 0],
@@ -55,10 +67,8 @@ void main() {
             ],
             _ => fail('非预期命令 $cmd'),
           }),
-          onStage: (_) {},
-          onProgress: (_) {},
+          system: FelicaHex.bytesToHex(systemBytes),
         );
-        final view = ScanPresentation(outcome, KnowledgeBase.empty());
         final card = view.felicaResult!;
         expect(card.idm, hex);
         expect(card.rawBlocks.first.bytes, block);
@@ -81,6 +91,38 @@ void main() {
       expect(await repository.getAllCards(), hasLength(2));
     });
   }
+
+  test('通配发现仅列出 8008 也须重新确认系统并使用该系统的 IDm', () async {
+    const wildcard = [1, 2, 3, 4, 5, 6, 7, 8];
+    const selected = [1, 1, 3, 4, 5, 6, 7, 8];
+    final block = [0, 0, 1, 0x5E, ...List.filled(12, 0)];
+    for (final confirmed in [true, false]) {
+      final commands = <List<int>>[];
+      final view = await _readF((cmd) async {
+        commands.add(cmd);
+        return _packet(switch (cmd[1]) {
+          0 when cmd[2] == 0xFF => [1, ...wildcard, ...List.filled(8, 0)],
+          12 => [13, ...wildcard, 1, 0x80, 8],
+          0 => [
+            1, ...selected, 4, 0x3B, ...List.filled(6, 0),
+            if (confirmed) ...[0x80, 8] else ...[0, 3],
+          ],
+          6 => [7, ...cmd.sublist(2, 10), 0, 0, 1, ...block],
+          _ => fail('非预期命令 $cmd'),
+        });
+      });
+      expect(commands[2], [6, 0, 0x80, 8, 1, 0]);
+      expect(view.applications.single.readSucceeded, confirmed);
+      if (confirmed) {
+        expect(commands.last.sublist(2, 10), selected);
+        expect(view.octopusBalance?.idmHex, FelicaHex.bytesToHex(selected));
+        expect(view.octopusBalance?.balanceMinor, 0);
+      } else {
+        expect(commands, hasLength(3));
+        expect(view.octopusSystem, isNull);
+      }
+    }
+  });
 
   test(
     'listed public systems select their own IDm and retain independent data',
