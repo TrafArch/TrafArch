@@ -149,6 +149,9 @@ class UpdateController extends OwnedNotifier {
   Future<UpdateCheck> _read() async {
     final local = await _readLocalState();
     if (disposed) throw const UpdateFailure('更新检查已结束');
+    // A pending Android session takes priority over any release manifest.
+    // Its confirmation and cancellation are available even when offline.
+    if (hasSession) return UpdateCheck.task;
     final found = await service.checkNow();
     if (disposed || found == null || found.release == null) {
       throw const UpdateFailure('检查更新失败，请稍后重试');

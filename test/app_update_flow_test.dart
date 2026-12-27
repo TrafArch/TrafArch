@@ -1284,6 +1284,32 @@ void main() {
     });
   }
 
+  testWidgets('已有未结束的系统安装任务时，离线点检查更新也能处理原会话', (tester) async {
+    state = 'lost';
+    body = Uint8List.fromList(utf8.encode('<html>offline</html>'));
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('查看状态'), findsOneWidget);
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('取消本次安装')), findsOneWidget);
+    expect(find.textContaining('检查更新失败'), findsNothing);
+    expect(requests, 0);
+    expect(calls, isNot(contains('submit')));
+    expect(calls, isNot(contains('confirm')));
+    await tester.tap(inDialog(find.text('取消本次安装')));
+    await tester.pumpAndSettle();
+    expect(controller.hasSession, isFalse);
+    expect(calls.where((call) => call == 'abandon'), hasLength(1));
+    await tester.tap(inDialog(find.text('关闭')));
+    await tester.pumpAndSettle();
+    body = sample;
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(inDialog(find.text('下载更新')), findsOneWidget);
+    expect(requests, 1);
+  });
+
   test('上次系统确认操作丢失时不重提会话，可以显式取消旧任务', () async {
     state = 'lost';
     await controller.check();
