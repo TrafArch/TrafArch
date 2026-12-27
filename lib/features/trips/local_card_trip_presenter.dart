@@ -146,6 +146,10 @@ String? _tftDirectory(ApduRecord record) =>
       record.recordNumber,
     );
 
+bool isLocalCountPurse(ApduRecord record, LocalTripProfile profile) =>
+    profile == LocalTripProfile.cika ||
+    (profile == LocalTripProfile.tft && _tftDirectory(record) == '1002');
+
 String localTripCountText(int count) => '${count > 0 ? '+' : ''}$count 次';
 
 /// 地方交通卡行程按钮展示文案：消费（balanceDelta<0）/ 充值（>0）/
@@ -167,6 +171,7 @@ String localTripKindLabel(
       if (credit || count > 0) return '充次';
       return count < 0 ? '扣次' : '交易';
     }
+    if (isLocalCountPurse(record, profile)) return '交易';
     if (credit) return '充值';
   }
   if (profile == LocalTripProfile.macau) {
@@ -234,11 +239,12 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
   };
   // A legacy count ticket can have a balanceDelta but no explicit tripDelta.
   // That raw value establishes neither a monetary amount nor a trip count.
-  final amountFen = switch (profile) {
-    LocalTripProfile.cika => null,
-    LocalTripProfile.macau => MacauPassCard.amountMinor(record),
-    _ => record.balanceDelta,
-  };
+  final countPurse = isLocalCountPurse(record, profile);
+  final amountFen = countPurse
+      ? null
+      : macau
+      ? MacauPassCard.amountMinor(record)
+      : record.balanceDelta;
   final symbol = macau ? Currency.mop.symbol : currencySymbol;
   final tripDelta = record.tripDelta;
   final countText = tripDelta == null ? null : localTripCountText(tripDelta);
@@ -300,7 +306,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       ('交易时间', timeLabel ?? '未知'),
       if (profile == LocalTripProfile.lingnan) ('时间精度', '年份推断，秒未知'),
       if (amountText != null) ('金额变化', amountText),
-      if (countText != null) ('次数变化', countText),
+      if (countText != null || countPurse) ('次数变化', countText ?? '未知'),
       if (record.directory case final name?) ('目录', name),
       if (hasLedgerSequence) ...[
         ('卡内交易序号', ledgerSequence?.toString() ?? '未知'),
