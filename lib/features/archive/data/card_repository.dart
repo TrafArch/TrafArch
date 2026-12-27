@@ -190,12 +190,13 @@ class CardRepository {
       final previousBatches = await _prepareReadBatches(previous);
       // Preserve every original scalar before replacement. An updated
       // balance link alone does not constitute another physical capture.
-      if (!previousBatches.any(
+      final backfill =
+          existing.sessionDataJson != null &&
+          !previousBatches.any(
             (b) => b.payloadJson == existing.sessionDataJson,
           ) &&
-          !isDerivedBalanceSummary(existing, previousBatches)) {
-        await db.backfillLegacySnapshots(cardId: cardId);
-      }
+          !isDerivedBalanceSummary(existing, previousBatches);
+      if (backfill) await db.backfillLegacySnapshots(cardId: cardId);
       final retainedTimes = await db
           .customSelect(
             'SELECT field_name, observed_at FROM archive_field_observation_times WHERE card_id=?',
@@ -221,7 +222,10 @@ class CardRepository {
       // A delayed capture can own the newest balance even when the latest
       // read is partial. Its attempt ID must remain available for the link.
       refreshReplay = latest || updateBalance;
-      matched = await _newestEquivalentBatch(cardId, payload);
+      matched = _newestEquivalentBatch(
+        backfill ? await _orderedReadBatches(cardId) : previousBatches,
+        payload,
+      );
       // Equal-time retries retain the original batch envelope. Keep the same
       // envelope in the summary so it cannot be mistaken for a legacy read.
       final summaryPayload = matched != null && matched.readAt == at
@@ -315,9 +319,7 @@ class CardRepository {
   Future<List<CardReadBatch>> _prepareReadBatches(
     CardArchiveDocument previous,
   ) async {
-    final indexed = await (db.select(
-      db.cardReadBatches,
-    )..where((t) => t.cardId.equals(previous.card.id))).get();
+    final indexed = await _orderedReadBatches(previous.card.id);
     final byId = <String, CardReadBatch>{};
     for (final batch in indexed) {
       CardArchiveDocument.checkBatchOwner(previous.card, batch);
@@ -335,7 +337,7 @@ class CardRepository {
     if (missing.isEmpty) return indexed;
     // Plain inserts keep the transaction atomic if another card owns an ID.
     await db.batch((batch) => batch.insertAll(db.cardReadBatches, missing));
-    return [...indexed, ...missing];
+    return _orderedReadBatches(previous.card.id);
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported
@@ -399,19 +401,22 @@ class CardRepository {
     return matched?.card;
   }
 
-  Future<CardReadBatch?> _newestEquivalentBatch(
-    String cardId,
+  Future<List<CardReadBatch>> _orderedReadBatches(String cardId) =>
+      (db.select(db.cardReadBatches)
+            ..where((t) => t.cardId.equals(cardId))
+            ..orderBy([
+              (t) => OrderingTerm.desc(t.readAt),
+              (t) => OrderingTerm.desc(t.id),
+            ]))
+          .get();
+
+  CardReadBatch? _newestEquivalentBatch(
+    List<CardReadBatch> batches,
     String payload,
-  ) async {
-    final incoming = CardSessionSnapshot.contentIdentity(payload);
-    final batches =
-        await (db.select(db.cardReadBatches)
-              ..where((t) => t.cardId.equals(cardId))
-              ..orderBy([
-                (t) => OrderingTerm.desc(t.readAt),
-                (t) => OrderingTerm.desc(t.id),
-              ]))
-            .get();
+  ) {
+    // The ownership check already fetched these rows in replay priority.
+    // A byte-identical latest batch needs no extra snapshot decoding.
+    late final incoming = CardSessionSnapshot.contentIdentity(payload);
     for (final batch in batches) {
       if (batch.payloadJson == payload ||
           incoming != null &&

@@ -14,6 +14,7 @@ import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart
 class _SaveTrace extends QueryInterceptor {
   int documentWrites = 0;
   int transactions = 0;
+  int batchRows = 0;
   bool failNextDocumentWrite = false;
   final selects = <String>[];
 
@@ -22,9 +23,15 @@ class _SaveTrace extends QueryInterceptor {
     QueryExecutor executor,
     String statement,
     List<Object?> args,
-  ) {
+  ) async {
     selects.add(statement);
-    return super.runSelect(executor, statement, args);
+    final rows = await super.runSelect(executor, statement, args);
+    batchRows += rows
+        .where(
+          (row) => row.containsKey('read_at') && row.containsKey('payload_json'),
+        )
+        .length;
+    return rows;
   }
 
   @override
@@ -145,6 +152,25 @@ void main() {
     expect(changed.batches, contains(batch));
     expect(changed.card.balanceFen, 250);
     expect(changed.card.sessionDataJson, contains('different'));
+  });
+
+  test('旧卡完整重读复用已核验的流水，匹配前不重复搬运历史批次', () async {
+    final archive = controller();
+    for (final balance in [100, 200, 300]) {
+      archive.pending = _read('auto-$balance', balance);
+      await archive.autoSave();
+    }
+    final before = (await repository.exportDocuments()).single;
+    expect(before.batches, hasLength(3));
+    trace.batchRows = 0;
+    archive.pending = _read('repeat', 300);
+    expect(await archive.accept('repeat'), isTrue);
+    // One pass to verify ownership and find a replay, one after the write
+    // to materialize the final document. A third pass needlessly copies JSON.
+    expect(trace.batchRows, lessThanOrEqualTo(6));
+    final after = (await repository.exportDocuments()).single;
+    expect(after.batches, before.batches);
+    expect(archive.committedBatchFor('repeat'), before.batches.first.id);
   });
 
   test('concurrent skip decisions insert only the winning capture', () async {
