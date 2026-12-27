@@ -746,6 +746,50 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('等卡断电后在关闭回执前重新开启 NFC，迟到错误不遮住读取入口', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final states = StreamController<NfcAdapterState>.broadcast(sync: true);
+      addTearDown(states.close);
+      final reader = _ForegroundReader();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: reader,
+        nfcAdapterStates: states.stream,
+      );
+      states.add(NfcAdapterState.enabled);
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '首次等卡');
+      final first = reader.current!;
+      final close = reader.close = Completer<void>();
+      final waiting = reader.waiting!;
+      reader.waiting = null;
+      waiting.completeError(
+        PlatformException(code: 'NFC_DISABLED', details: {'sessionId': first}),
+      );
+      await tester.pump();
+      expect(fixture.app.scan.releasing, isTrue);
+      states.add(NfcAdapterState.disabled);
+      await tester.pump();
+      states.add(NfcAdapterState.enabled);
+      await tester.pump();
+      close.complete();
+      await tester.pumpAndSettle();
+      expect(fixture.app.nfcUnavailableMessage, isNull);
+      expect(reader.armed, isFalse);
+      await tester.tap(find.text('开始读取'));
+      await pumpUntilGalleryReady(tester, () => reader.armed, '重新开启后可等卡');
+      expect(reader.current, isNot(first));
+      expect(reader.tap(), isTrue);
+      await pumpUntilGalleryReady(
+        tester,
+        () => fixture.app.hasCompletedRead,
+        '逐应用读取成功',
+      );
+      expect(reader.commands, isNotEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('等卡关闭失败后重试，未贴新卡就切页仍能保存上一张卡', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final reader = _ForegroundReader();

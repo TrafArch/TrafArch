@@ -229,6 +229,8 @@ snapshot on subscription and tracks Android adapter-state broadcasts. Its string
 values are `enabled`, `disabled` (including transitions), and `unavailable`
 (no adapter). Resume reconciles the current state after background changes.
 Only a fully enabled adapter can start a read.
+If foreground discovery reports a power error after waiting for its close
+reply, it cannot replace a newer adapter state received during that wait.
 
 If `scanOnce` or `waitForTag` rejects an attempt before registration with
 `NFC_DISABLED` or `NFC_UNAVAILABLE` and no details, there is no session to

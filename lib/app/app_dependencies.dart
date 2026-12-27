@@ -222,6 +222,7 @@ class AppDependencies extends OwnedNotifier {
   Future<void>? _ordinaryStop;
   late final StreamSubscription<NfcAdapterState> _nfcAdapterSubscription;
   NfcAdapterState? _nfcAdapterState;
+  int _nfcAdapterRevision = 0;
   late final MemoryPlatform _memory;
   PendingCardSave? _completedCapture;
   RecoveryCapture? recoveredCapture;
@@ -711,6 +712,7 @@ class AppDependencies extends OwnedNotifier {
 
   void _onNfcAdapterState(NfcAdapterState state) {
     if (disposed || _nfcAdapterState == state) return;
+    _nfcAdapterRevision++;
     _nfcAdapterState = state;
     if (state == NfcAdapterState.enabled) {
       scan.adapterEnabled();
@@ -819,10 +821,14 @@ class AppDependencies extends OwnedNotifier {
 
   Future<NfcScanResult?> waitForTag() async {
     if (!canListen) return null;
+    final adapterRevision = _nfcAdapterRevision;
     try {
       return await scan.waitForTag();
     } on PlatformException catch (failure) {
       if (failure.code == 'NFC_DISABLED' || failure.code == 'NFC_UNAVAILABLE') {
+        // Discovery errors may wait for a physical close. A newer power
+        // event can already have brought the reader back online.
+        if (adapterRevision != _nfcAdapterRevision) return null;
         _onNfcAdapterState(
           failure.code == 'NFC_DISABLED'
               ? NfcAdapterState.disabled
