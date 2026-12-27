@@ -122,6 +122,7 @@ class KnowledgeBase {
   static Future<KnowledgeBase> load(
     AssetBundle bundle, {
     StationCodeTable? stationCodes,
+    void Function(String protocol, Object error)? onStationLoadError,
   }) async {
     final issues = <String, String>{};
     TuDatabase? tu;
@@ -167,6 +168,7 @@ class KnowledgeBase {
           tu = null;
           tuDocuments.clear();
           issues['TU'] = '$e';
+          onStationLoadError?.call('TU', e);
         }
       }(),
       () async {
@@ -179,6 +181,7 @@ class KnowledgeBase {
           cu?.live?.close();
           cu = null;
           issues['CU'] = '$e';
+          onStationLoadError?.call('CU', e);
         }
       }(),
     ]);

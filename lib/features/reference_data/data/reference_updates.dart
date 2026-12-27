@@ -61,6 +61,11 @@ class ReferenceUpdates {
     return StationPackageBundle(assets, packages);
   }
 
+  static bool isTemporaryStorageError(Object error) =>
+      error is PlatformException ||
+      error is MissingPlatformDirectoryException ||
+      error is FileSystemException && error is! PathNotFoundException;
+
   /// An unverified activation prevents pruning. Only temporary storage errors
   /// merit retrying local recovery before the next check.
   Future<({bool complete, bool retryStorage})> restore() async {
@@ -86,11 +91,7 @@ class ReferenceUpdates {
         );
       } catch (error) {
         complete = false;
-        if (error is PlatformException ||
-            error is MissingPlatformDirectoryException ||
-            error is FileSystemException && error is! PathNotFoundException) {
-          retryStorage = true;
-        }
+        if (isTemporaryStorageError(error)) retryStorage = true;
       }
     }
     return (complete: complete, retryStorage: retryStorage);
