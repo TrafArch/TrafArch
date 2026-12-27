@@ -56,9 +56,9 @@ class CommonUnitTu {
   ];
 
   /// Only consider direct application entries in an already returned PPSE.
-  /// This is an ordering hint, never a substitute for the wallet SELECT or
+  /// This is a retry hint, never a substitute for the wallet SELECT or
   /// for its identity file. No extra payment directory is selected.
-  static bool listsWalletAndCash(List<int> directory) {
+  static bool directoryListsWallet(List<int> directory) {
     if (directory.isEmpty) return false;
     final parsed = BerTlvParser.parse(directory);
     final fci = parsed.roots.singleOrNull;
@@ -76,16 +76,12 @@ class CommonUnitTu {
     }
     final entries = child(child(fci, 'A5'), 'BF0C');
     if (entries == null) return false;
-    var wallet = false;
-    var cash = false;
     for (final entry in entries.children) {
       if (entry.tagHex != '61') continue;
       final aid = child(entry, '4F');
-      if (aid == null) continue;
-      if (bytesEqual(aid.value, walletAid)) wallet = true;
-      if (bytesEqual(aid.value, cashAid)) cash = true;
+      if (aid != null && bytesEqual(aid.value, walletAid)) return true;
     }
-    return wallet && cash;
+    return false;
   }
 
   /// 电子钱包应用标准文件 SFI。
@@ -255,7 +251,7 @@ class CommonUnitTu {
     final master = await _selectFile(TUnionApdu.selectFile(const [0x3F, 0x00]));
     final listed =
         walletAdvertised ||
-        (_isSuccess(master) && listsWalletAndCash(_stripSw(master)));
+        (_isSuccess(master) && directoryListsWallet(_stripSw(master)));
     for (final cla in const [0x00, 0x80]) {
       final resp = await _selectFile(
         TUnionApdu.select(aid, cla: cla),

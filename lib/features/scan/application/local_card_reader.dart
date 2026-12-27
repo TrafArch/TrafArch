@@ -59,8 +59,8 @@ const _walletNames = {
   'suzhou_cika': '苏州计次',
   'tft': '天府通',
   'cu': '城市一卡通',
-  'tuCash': '交通联合电子现金',
   'tu': '交通联合',
+  'tuCash': '交通联合电子现金',
 };
 
 /// One serial pass over known read-only transport applications. Recognition of
@@ -294,8 +294,8 @@ class LocalCardReader {
     if (stopped == null) {
       standard = await TuCuWalletScan(exchange, onStage: onStage).read();
       record(standard.cu.evidence);
-      record(standard.cash);
       record(standard.tu.evidence);
+      record(standard.cash);
     }
     final evidence = List<ApplicationEvidence>.unmodifiable([
       for (final entry in _walletNames.entries)

@@ -23,8 +23,8 @@ class TransitWalletRead {
 class TuCuWalletScanResult {
   const TuCuWalletScanResult({
     required this.cu,
-    required this.cash,
     required this.tu,
+    required this.cash,
   });
   final TransitWalletRead tu;
   final TransitWalletRead cu;
@@ -52,16 +52,15 @@ class TuCuWalletScan {
       cu.error = error;
     }
 
-    const cashName = '交通联合电子现金';
-    var cash = const ApplicationEvidence(
-      appId: 'tuCash',
-      displayName: cashName,
-    );
-    // Some dual-application chips cannot return from electronic cash to MF.
-    // Use only the card's own directory, not its city, name or card number.
-    final walletFirst = CommonUnitTu.listsWalletAndCash(cuReader.directoryFci);
-    Future<void> readWallet() async {
-      final tuReader = CommonUnitTu(apdu, walletAdvertised: walletFirst);
+    // Finish the wallet while its files are selected. Some chips cannot
+    // return from electronic cash to MF, even when no directory was reported.
+    if (cu.failure?.stopsSession != true) {
+      final tuReader = CommonUnitTu(
+        apdu,
+        walletAdvertised: CommonUnitTu.directoryListsWallet(
+          cuReader.directoryFci,
+        ),
+      );
       onStage?.call(tu.name);
       tu.probed = true;
       try {
@@ -74,8 +73,12 @@ class TuCuWalletScan {
       tu.card = tuReader.parsedCard;
     }
 
-    if (cu.failure?.stopsSession != true && walletFirst) await readWallet();
-    if (cu.failure?.stopsSession != true && tu.failure?.stopsSession != true) {
+    const cashName = '交通联合电子现金';
+    var cash = const ApplicationEvidence(
+      appId: 'tuCash',
+      displayName: cashName,
+    );
+    if (tu.probed && tu.failure?.stopsSession != true) {
       onStage?.call('交通联合电子现金（消费日志）');
       final log = await TUnionCashLogReader(apdu).read();
       cash = log.confirmed
@@ -95,9 +98,6 @@ class TuCuWalletScan {
               transportFailure: log.transportFailure,
             )
           : ApplicationEvidence.rejected('tuCash', cashName);
-      if (!walletFirst && cash.transportFailure?.stopsSession != true) {
-        await readWallet();
-      }
     }
 
     if (cu.confirmed) {
@@ -126,7 +126,7 @@ class TuCuWalletScan {
       }
     }
     cu.observations.addAll(cuReader.observations);
-    return TuCuWalletScanResult(cu: cu.finish(), cash: cash, tu: tu.finish());
+    return TuCuWalletScanResult(cu: cu.finish(), tu: tu.finish(), cash: cash);
   }
 }
 

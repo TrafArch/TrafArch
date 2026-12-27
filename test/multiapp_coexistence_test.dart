@@ -123,7 +123,7 @@ void main() {
   });
 
   for (final walletsPresent in [false, true]) {
-    test('Every transit application is selected before TU finishes the scan '
+    test('TU wallet precedes electronic cash with no directory '
         '(wallets present: $walletsPresent)', () async {
       final chip = _ChipLink(
         tuPresent: walletsPresent,
@@ -160,9 +160,13 @@ void main() {
       }
       expect(probes.sublist(probes.length - 3), [
         _ChipLink._cuAid,
-        'A000000632010106',
         _ChipLink._tuAid,
+        'A000000632010106',
       ]);
+      expect(
+        scan.applications.map((app) => app.appId).toList().reversed.take(3),
+        ['tuCash', 'tu', 'cu'],
+      );
       expect(probes.where((name) => name == _ChipLink._tuAid), hasLength(1));
       expect(scan.result != null, walletsPresent);
       expect(scan.applications.every((a) => a.probed), isTrue);
@@ -297,13 +301,13 @@ void main() {
     expect(link.commands.last, _secondCashRecord);
   });
 
-  test('先前未返回目录且现金之后 MF 报 6A86，按无 Le 复位再选钱包', () async {
+  test('CU 探测后 MF 报 6A86，按无 Le 复位再选钱包，最后探测现金', () async {
     final link = _ChipLink(cashPresent: true);
     final sent = <String>[];
     final result = (await LocalCardReader((apdu) async {
       final hex = _hex(apdu);
       sent.add(hex);
-      if (link.selected == 'tuCash') {
+      if (link.cuSelects > 0) {
         if (hex == _ChipLink._mf) return [0x6A, 0x86];
         if (hex == '00A40000023F00') {
           link.selected = null;
@@ -316,12 +320,12 @@ void main() {
     expect(
       sent,
       containsAllInOrder([
-        _cashSelect,
         _ChipLink._mf,
         '00A40000023F00',
         walletSelect,
         '00A4040008A000000632010105',
         '00B0950000',
+        _cashSelect,
       ]),
     );
     expect(result.parsedCard.info.applicationSerial, _ChipLink._serial);
@@ -330,7 +334,7 @@ void main() {
     _expectNoBankCommands(link);
   });
 
-  test('双应用目录只是顺序线索，钱包未确认时保留独立现金流水', () async {
+  test('双应用目录不能代替钱包确认，钱包未确认时保留独立现金流水', () async {
     for (final wrongFci in [true, false]) {
       final link = _ChipLink(cashPresent: true, tuPresent: false);
       final scan = await LocalCardReader((command) async {
@@ -381,7 +385,7 @@ void main() {
     expect(link.commands, isNot(contains(_cashSelect)));
   });
 
-  test('目录截断或钱包 AID 只在标签里出现时保留原探测顺序', () async {
+  test('目录截断或钱包 AID 只在标签中出现时仍先选钱包，不额外重试未声明的应用', () async {
     for (final raw in [
       dualDirectory.substring(0, dualDirectory.length - 2),
       dualDirectory.replaceFirst(
@@ -390,12 +394,13 @@ void main() {
       ),
       dualDirectory.replaceFirst('32504159', '31504159'),
     ]) {
-      final link = _ChipLink(cashPresent: true);
+      final link = _ChipLink(cashPresent: true, tuPresent: false);
       await LocalCardReader((command) async {
         if (_hex(command) == _ChipLink._mf) return _ChipLink._ok(raw);
         return link.call(command);
       }).scan();
-      expect(link.commands, containsAllInOrder([_cashSelect, walletSelect]));
+      expect(link.commands, containsAllInOrder([walletSelect, _cashSelect]));
+      expect(link.commands, isNot(contains('00A4040008A000000632010105')));
       _expectNoBankCommands(link);
     }
   });
@@ -468,6 +473,7 @@ void main() {
     'Terminal loss during TU cash read preserves its prefix and stops I/O',
     () async {
       final link = _ChipLink(
+        tuPresent: false,
         cashPresent: true,
         bankInPse: true,
         cashFci: '6F148408A000000632010106A508BF0C059F4D020B02',
@@ -480,7 +486,7 @@ void main() {
       expect((cash.payload as TUnionCashLog).records.single.amountFen, 180);
       expect(scan.result!.parsedCard.parserId, CardParserIds.tunionCash);
       expect(scan.applications.singleWhere((a) => a.appId == 'tu').state,
-          ApplicationProbeState.notProbed);
+          ApplicationProbeState.selectRejected);
       expect(link.commands.last, _secondCashRecord);
       _expectNoBankCommands(link);
     },
@@ -1360,8 +1366,8 @@ void main() {
       containsAllInOrder([
         _ChipLink._macauSelect,
         '00A4040009A0000000038698070100',
-        _cashSelect,
         '00A4040008A00000063201010500',
+        _cashSelect,
       ]),
     );
   });

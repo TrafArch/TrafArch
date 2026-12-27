@@ -108,6 +108,7 @@ List<_Step> _tu({
     _Step.reject('00B202F400'),
   ] else
     _Step.reject('00B201F400'),
+  _Step.reject(_tuCashSelect),
 ];
 
 List<_Step> _lnt({bool lost = false, String? fare}) => [
@@ -140,13 +141,13 @@ List<_Step> _beforeTuWallet() => [
   _Step.reject('00A4040008535A504B5F5A5959'),
   _Step.reject('00A404000DD156000015B9ABB9B2D3A6D3C3'),
   ..._rejectCu(),
-  _Step.reject(_tuCashSelect),
 ];
 
 List<_Step> _rejectTuWallet() => [
   _Step(_mf),
   _Step.reject(_tuSelect),
   _Step.reject('80A4040008A00000063201010500'),
+  _Step.reject(_tuCashSelect),
 ];
 
 List<ApduRecord> _trips(ReadResult result) =>
@@ -201,6 +202,7 @@ void main() {
             _Step.reject('00B202F400'),
           ] else
             _Step.reject('00B201F400'),
+          _Step.reject(_tuCashSelect),
         ]);
         final scan = await LocalCardReader(replay.call).scan();
         replay.verify();

@@ -4,7 +4,7 @@
 
 ## 应用和文件
 
-CU 使用 `A00000000386980701`。任一已知交通卡均经过相同的 CU 选择流程（CLA 00／80、带 Le 和无 Le）。[TuCuWalletScan](../lib/features/scan/application/tu_cu_wallet_scan.dart) 先探测 CU 并保存已选钱包的文件，再独立探测两个交通联合应用。主文件返回的目录明确列出电子钱包和电子现金时，优先读取电子钱包。详见[选卡命令和响应处理](APDU.md#iso-dep-如何逐应用探测)。
+CU 使用 `A00000000386980701`。任一已知交通卡均经过相同的 CU 选择流程（CLA 00／80、带 Le 和无 Le）。[TuCuWalletScan](../lib/features/scan/application/tu_cu_wallet_scan.dart) 先探测 CU 并保存已选钱包的文件，随后依次探测交通联合电子钱包和电子现金。详见[选卡命令和响应处理](APDU.md#iso-dep-如何逐应用探测)。
 
 | 读取文件 | 根据返回布局支持的记录 |
 | --- | --- |
