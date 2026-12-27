@@ -307,7 +307,14 @@ class CommonUnitTu {
         TUnionApdu.readRecord(_transactionFileSfi, i, le: 0x00),
       );
       if (!_isSuccess(resp)) break;
-      final payload = _transactionPayload(_stripSw(resp));
+      final data = _stripSw(resp);
+      final payload = _transactionPayload(data);
+      if (payload == null && data.length == _transactionRecordSize) {
+        // A bad clock on a sequence such as 7017 also resembles a clipped
+        // template. This single-slot request still identifies the next P1.
+        i++;
+        continue;
+      }
       if (payload == null) break;
       final slots = payload.length ~/ _transactionRecordSize;
       if (slots == 0) break;

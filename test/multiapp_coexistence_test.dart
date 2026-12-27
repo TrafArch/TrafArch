@@ -402,6 +402,55 @@ void main() {
     });
   }
 
+  for (final sequence in ['7017', '702E', '7045', '7016']) {
+    test('TU 0x18 逐槽返回的坏时钟不截断后续扣款，首槽序号 $sequence', () async {
+      final bad = '$sequence${_tuFare.substring(4, 32)}20240231083000';
+      final link = _ChipLink();
+      final slots = <int>[];
+      final result = (await LocalCardReader((command) async {
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) return [0x6A, 0x83];
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            return switch (command[2]) {
+              1 => _ChipLink._ok(bad),
+              2 => _ChipLink._ok(secondFare),
+              _ => [0x6A, 0x83],
+            };
+          }
+        }
+        return link.call(command);
+      }).read())!;
+      expect(slots, [1, 2, 3]);
+      final fare = result.parsedCard.transactions.single;
+      expect(fare.recordNumber, 2);
+      expect(fare.amountFen, 200);
+      expect(fare.rawHex, secondFare);
+      expect(result.readResult.trips.single.balanceDelta, -200);
+    });
+  }
+
+  test('TU 0x18 单槽截断模板不能单独证明文件已完整读取', () async {
+    final link = _ChipLink();
+    final slots = <int>[];
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu' && command[1] == 0xB2) {
+        if (command[3] == 0xC5) return [0x6A, 0x83];
+        if (command[3] == 0xC4) {
+          slots.add(command[2]);
+          if (command[2] == 1) {
+            return _ChipLink._ok('7017${_tuFare.substring(0, 42)}');
+          }
+          return [0x6A, 0x83];
+        }
+      }
+      return link.call(command);
+    }).read())!;
+    expect(slots, [1, 2]);
+    expect(result.parsedCard.transactionFileObserved, isFalse);
+    expect(result.parsedCard.transactions, isEmpty);
+  });
+
   test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
     // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
     // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
