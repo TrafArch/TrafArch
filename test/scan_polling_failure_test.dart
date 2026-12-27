@@ -6,7 +6,10 @@ import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 
-class _TruncatedPolling implements NfcChannel, FelicaChannel {
+class _PollingLink implements NfcChannel, FelicaChannel {
+  _PollingLink(this.response);
+  final List<int> response;
+
   @override
   Future<NfcScanResult?> scanOnce() async => NfcScanResult(
     isoDepConnected: false,
@@ -20,29 +23,37 @@ class _TruncatedPolling implements NfcChannel, FelicaChannel {
   Future<void> stopScan() async {}
 
   @override
-  Future<List<int>> transceive(List<int> bytes) async => [2, 1];
+  Future<List<int>> transceive(List<int> bytes) async => response;
 }
 
 void main() {
-  test('无有效 Polling 响应时保留原始读卡证据并报告失败', () async {
-    final link = _TruncatedPolling();
-    var completed = false;
-    final scan =
-        ScanController(
-            channel: link,
-            felicaChannel: link,
-            coordinator: const CardReadCoordinator(),
-            logEvent: (_) {},
-          )
-          ..onCompleted = (_, _, _, _) async {
-            completed = true;
-          };
-    addTearDown(scan.dispose);
-    await scan.scanOnce();
-    final card = (scan.outcome as FelicaReadOutcome).card;
-    expect(card.statuses.last.message, contains('响应过短'));
-    expect(scan.phase, ScanPhase.failed);
-    expect(scan.error, contains('响应过短'));
-    expect(completed, isFalse);
-  });
+  for (final (response, reason) in [
+    ([2, 1], '响应过短'),
+    (<int>[], '卡片无响应'),
+    ([18, 7, ...List.filled(16, 1)], '非预期响应码'),
+  ]) {
+    test('Polling $reason 时保留原始读卡证据并报告失败', () async {
+      final link = _PollingLink(response);
+      var completed = false;
+      final scan =
+          ScanController(
+              channel: link,
+              felicaChannel: link,
+              coordinator: const CardReadCoordinator(),
+              logEvent: (_) {},
+            )
+            ..onCompleted = (_, _, _, _) async {
+              completed = true;
+            };
+      addTearDown(scan.dispose);
+      await scan.scanOnce();
+      final card = (scan.outcome as FelicaReadOutcome).card;
+      expect(card.statuses.last.message, contains(reason));
+      expect(scan.frames.single.response, response);
+      expect(scan.lostBeforeFirstResponse, isFalse);
+      expect(scan.phase, ScanPhase.failed);
+      expect(scan.error, contains(reason));
+      expect(completed, isFalse);
+    });
+  }
 }
