@@ -7,19 +7,23 @@ import 'package:transit_card_analyzer/features/archive/application/archive_recor
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_records_export.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/local_card_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
+import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/local_application_capture.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_field_round_trip.dart';
 import 'support/test_database.dart';
 
 ApduRecord _trip({
@@ -410,6 +414,58 @@ void main() {
       -300,
     );
     expect(decoded.snapshot!.encode(), encoded);
+  });
+
+  test('旧苏州计次卡只有地方卡摘要时，不把旧值当作人民币扣款或推算次数', () async {
+    final snapshot = CardSessionSnapshot(
+      extensions: {
+        'localCardTrips': {
+          'cardKindLabel': '苏州·计次卡',
+          'version': 1,
+          'records': [
+            for (final slot in [1, 2])
+              {
+                'recordNumber': slot,
+                'fileSelector': 0xC4,
+                'timestamp': 0,
+                'posType': 0x02,
+                'isMetro': true,
+                'balanceDelta': slot == 1 ? -1 : 0,
+                if (slot == 2) 'tripDelta': -2,
+              },
+          ],
+        },
+      },
+    ).encode();
+    final imported = await reimportArchiveFields(snapshot);
+    expect(projectGalleryArchiveSpending(imported).total, 0);
+    final rows = imported.importedRecords;
+    expect(rows, hasLength(2));
+    expect(rows.map((r) => r['source']), everyElement('苏州计次卡流水'));
+    expect(rows.map((r) => r['currency']), everyElement(isNull));
+    expect(rows.map((r) => r['amount']), everyElement(isNull));
+    final legacy = rows.singleWhere((r) => r['amount_raw'] == '-1');
+    expect(legacy['amount_unit'], 'unknown');
+    expect(legacy['record_type'], '交易');
+    final counted = rows.singleWhere((r) => r['amount_raw'] == '-2');
+    expect(counted['amount_unit'], '次');
+    expect(counted['record_type'], '扣次');
+
+    final repo = CardRepository(testDatabase());
+    await repo.saveIdentity(
+      fingerprint: 'test:legacy-cika',
+      identity: const CardArchiveIdentity(cardType: CardTypes.localCard),
+      sessionDataJson: snapshot,
+    );
+    final history = (await ArchiveHistory(repo).loadAll()).single;
+    final text = buildArchiveHistoryExport([history]);
+    expect(text, isNot(contains('¥0.01')));
+    expect(text, contains('次数变化未知'));
+    expect(text, contains('次数变化 -2 次'));
+    final old = history.localCardRecords.singleWhere(
+      (row) => row.fields['recordNumber'] == 1,
+    );
+    expect(old.fields['balanceDelta'], -1);
   });
 
   test('旧深圳通本地快照仍按深圳通来源展示，不按 SFI 18 推断地铁', () {

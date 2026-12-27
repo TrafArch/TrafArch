@@ -230,9 +230,13 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
       TripModeFilter.bus,
     _ => TripModeFilter.other,
   };
-  final amountFen = macau
-      ? MacauPassCard.amountMinor(record)
-      : record.balanceDelta;
+  // A legacy count ticket can have a balanceDelta but no explicit tripDelta.
+  // That raw value establishes neither a monetary amount nor a trip count.
+  final amountFen = switch (profile) {
+    LocalTripProfile.cika => null,
+    LocalTripProfile.macau => MacauPassCard.amountMinor(record),
+    _ => record.balanceDelta,
+  };
   final symbol = macau ? Currency.mop.symbol : currencySymbol;
   final tripDelta = record.tripDelta;
   final countText = tripDelta == null ? null : localTripCountText(tripDelta);
@@ -277,7 +281,7 @@ TripCardPresentation<LocalTripSourceFilter> describeLocalTrip(
           ].join(' · '),
     timeText: timeLabel,
     amountText: amountText,
-    isConsume: macau ? kindLabel == '消费' : record.balanceDelta < 0,
+    isConsume: macau ? kindLabel == '消费' : amountFen != null && amountFen < 0,
     isRecharge: isRecharge,
     subText: station ?? (tft && mode != TripModeFilter.other ? '站点未记录' : null),
     category: switch (mode) {

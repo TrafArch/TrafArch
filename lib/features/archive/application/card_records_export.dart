@@ -172,9 +172,11 @@ String buildArchiveHistoryExport(
         );
         final tft = profile == local_presenter.LocalTripProfile.tft;
         final count = trip.tripDelta;
-        final change = count == null
-            ? presentation.info.amountText ?? '金额未知'
-            : '次数变化 ${local_presenter.localTripCountText(count)}';
+        final change = count != null
+            ? '次数变化 ${local_presenter.localTripCountText(count)}'
+            : profile == local_presenter.LocalTripProfile.cika
+            ? '次数变化未知'
+            : presentation.info.amountText ?? '金额未知';
         buffer
           ..writeln('  · ${presentation.info.title}')
           ..writeln(

@@ -870,6 +870,8 @@ class ArchiveHistory {
             switch (primaryLabel) {
               case suzhouCitizenCardName:
                 fields['profile'] = 'suzhou_suxin';
+              case '苏州·计次卡':
+                fields['profile'] = 'suzhou_cika';
               case '深圳通':
                 fields['profile'] = 'shenzhen';
               case '武汉通':
