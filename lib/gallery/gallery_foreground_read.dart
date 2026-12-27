@@ -95,6 +95,15 @@ extension _ForegroundReading on _GalleryLiveRead {
 
   void _endGuide() {
     _guiding = false;
+    // A successful tap or a new manual request supersedes the previous
+    // discovery hint. Leave unrelated save and undo actions untouched.
+    if (_guideErrorToken case final token?) {
+      _guideErrorToken = null;
+      final context = _host;
+      if (context != null && context.mounted) {
+        GalleryFeedbackHost.readStatus(context, token, null);
+      }
+    }
     _reconnectWindow?.cancel();
     _reconnectWindow = null;
     if (!continuous) {
@@ -157,10 +166,10 @@ extension _ForegroundReading on _GalleryLiveRead {
           error.code != 'NFC_SCAN_FAILED') {
         _endGuide();
         _refreshReadUi();
-        _readError(Object(), '读取中断，请点按读取按钮重试');
+        _readError(_guideErrorToken = Object(), '读取中断，请点按读取按钮重试');
         return;
       }
-      _readError(Object(), '读取中断，请重新贴卡');
+      _readError(_guideErrorToken = Object(), '读取中断，请重新贴卡');
       _guideRetried = true;
       _retry = Timer(const Duration(seconds: 1), () {
         _retry = null;

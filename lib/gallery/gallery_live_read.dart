@@ -129,6 +129,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _guiding = false;
   int _guideRevision = 0;
   bool _guideRetried = false;
+  Object? _guideErrorToken;
   Timer? _reconnectWindow;
   bool _away = false;
   bool _deciding = false;

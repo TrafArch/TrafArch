@@ -942,8 +942,21 @@ void main() {
       expect(reader.armed, isFalse);
       expect(reader.closes, 3);
       expect(fixture.app.pendingCardSave, same(pending));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('保存到卡包'), findsOneWidget);
+      final retry = find.text('读取中断，请点按读取按钮重试');
+      expect(retry, findsOneWidget);
+      await tester.tap(find.text('再次读取'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(reader.armed, isTrue);
+      expect(retry, findsNothing);
+      expect(reader.tap(), isTrue);
+      await _settleIo(tester);
+      expect(
+        fixture.app.pendingCardSave!.pendingSaveId,
+        isNot(pending.pendingSaveId),
+      );
       await _unmount(tester);
     });
 
@@ -1019,6 +1032,8 @@ void main() {
           '新等卡会话可完成逐应用读取',
         );
         expect(reader.commands, isNotEmpty);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(message, findsNothing);
         await _unmount(tester);
       });
     }
