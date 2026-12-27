@@ -685,8 +685,18 @@ class GalleryController extends ChangeNotifier {
     if (oldIndex == newIndex) return;
     ordered.insert(newIndex, ordered.removeAt(oldIndex));
     if (live != null) {
+      // Keep temporarily absent cards in their manual slots. Two consecutive
+      // deletions can have the same visible index, so inserting just by index
+      // would reverse their order when the user undoes both.
+      final ids = [for (final card in ordered) card.id];
+      final visible = ids.toSet();
+      var next = 0;
       update(
-        () => _walletOrder = [for (final card in ordered) card.id],
+        () => _walletOrder = [
+          for (final id in _walletOrder)
+            visible.contains(id) ? ids[next++] : id,
+          ...ids.skip(next),
+        ],
         '调整卡包顺序',
       );
       return;
@@ -700,7 +710,7 @@ class GalleryController extends ChangeNotifier {
     }, '调整卡包顺序');
   }
 
-  /// Reordering the remaining cards can remove an in-flight undo's slot.
+  /// A card deleted before the first manual reorder has no reserved slot.
   /// Leave the natural archive order alone when no manual order is active.
   void restoreWalletPosition(String id, int index) {
     if (_disposed ||

@@ -5327,12 +5327,12 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('删除后调整余下卡片顺序，再撤回时原卡回到手动排序的位置', (tester) async {
+  testWidgets('连续删除后调整余下卡片顺序，逐张撤回时原卡回到手动排序的位置', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;
     await tester.runAsync(
       () => repo.importDocuments([
-        for (final id in ['a', 'b', 'c']) walletCard(id),
+        for (final id in ['a', 'b', 'c', 'd']) walletCard(id),
       ]),
     );
     await _navigate(tester, 'cards');
@@ -5341,21 +5341,26 @@ void main() {
     void reorder() => tester
         .widget<SliverReorderableList>(find.byType(SliverReorderableList))
         .onReorderItem!(0, 1);
-    expect(ids(), ['a', 'b', 'c']);
+    expect(ids(), ['a', 'b', 'c', 'd']);
     reorder();
     await tester.pumpAndSettle();
-    expect(ids(), ['b', 'a', 'c']);
-    c.showOverlay(GalleryOverlay.delete, card: c.savedCards.first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除卡片'));
-    await _settleIo(tester);
-    expect(ids(), ['a', 'c']);
+    expect(ids(), ['b', 'a', 'c', 'd']);
+    for (var i = 0; i < 2; i++) {
+      c.showOverlay(GalleryOverlay.delete, card: c.savedCards.first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除卡片'));
+      await _settleIo(tester);
+    }
+    expect(ids(), ['c', 'd']);
     reorder();
     await tester.pumpAndSettle();
-    expect(ids(), ['c', 'a']);
+    expect(ids(), ['d', 'c']);
     await tester.tap(find.text('撤回'));
     await _settleIo(tester);
-    expect(ids(), ['b', 'c', 'a']);
+    expect(ids(), ['b', 'd', 'c']);
+    await tester.tap(find.text('撤回'));
+    await _settleIo(tester);
+    expect(ids(), ['b', 'a', 'd', 'c']);
     await _unmount(tester);
   });
 
