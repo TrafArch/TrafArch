@@ -344,6 +344,31 @@ void main() {
       2: secondFare,
     }, [2, 3]),
     ('全文件模板', '702E$firstFare$secondFare', <int, String>{}, [3]),
+    for (final bytes in [21, 22])
+      (
+        '首条不足 23 字节时从头补读 ($bytes)',
+        '702E${firstFare.substring(0, bytes * 2)}',
+        {1: firstFare, 2: secondFare},
+        [1, 2, 3],
+      ),
+    (
+      '首个合装模板尾槽差一字节',
+      '702E$firstFare${secondFare.substring(0, 44)}',
+      {2: secondFare},
+      [2, 3],
+    ),
+    (
+      '长模板只返回两条及一段尾部',
+      '7081E6$firstFare${secondFare}0011',
+      <int, String>{},
+      [3],
+    ),
+    (
+      '逐槽返回截断合装模板',
+      null,
+      {1: '7045$firstFare${secondFare.substring(0, 44)}', 2: secondFare},
+      [1, 2, 3],
+    ),
     ('连续单笔模板', '7017${firstFare}7017$secondFare', <int, String>{}, [3]),
     ('连续模板及残缺尾槽', '7017${firstFare}7017${secondFare.substring(0, 44)}', {
       2: secondFare,
@@ -375,22 +400,25 @@ void main() {
   test('TU 0x18 两种对齐都能解码时逐槽核对', () async {
     // At offset 0 the clock is 2024-05-20 20:12:15. At offset 3 it
     // is 2020-12-15 08:30:00, inside an apparent long-form 70 template.
-    const ambiguous = '7081170001000000000000C80612345620240520201215083000';
-    final firstSlot = ambiguous.substring(0, 46);
-    for (final single in [firstSlot, ambiguous]) {
-      final link = _ChipLink();
-      final result = (await LocalCardReader((command) async {
-        if (link.selected == 'tu') {
-          if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
-          if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
-        }
-        return link.call(command);
-      }).read())!;
-      final card = result.parsedCard;
-      expect(card.transactions.map((r) => r.rawHex), [
-        if (single == firstSlot) firstSlot,
-      ]);
-      expect(card.transactionFileObserved, single == firstSlot);
+    const body = '0001000000000000C80612345620240520201215083000';
+    for (final length in ['17', '2E']) {
+      final ambiguous = '7081$length$body';
+      final firstSlot = ambiguous.substring(0, 46);
+      for (final single in [firstSlot, ambiguous]) {
+        final link = _ChipLink();
+        final result = (await LocalCardReader((command) async {
+          if (link.selected == 'tu') {
+            if (_hex(command) == '00B201C500') return _ChipLink._ok(ambiguous);
+            if (_hex(command) == '00B201C400') return _ChipLink._ok(single);
+          }
+          return link.call(command);
+        }).read())!;
+        final card = result.parsedCard;
+        expect(card.transactions.map((r) => r.rawHex), [
+          if (single == firstSlot) firstSlot,
+        ]);
+        expect(card.transactionFileObserved, single == firstSlot);
+      }
     }
   });
 

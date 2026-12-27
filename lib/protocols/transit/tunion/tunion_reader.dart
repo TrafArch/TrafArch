@@ -929,7 +929,7 @@ class CommonUnitTu {
   }
 
   static List<int>? _transactionPayload(List<int> data) {
-    if (data.length <= _transactionRecordSize || data.first != 0x70) {
+    if (data.length < _transactionRecordSize || data.first != 0x70) {
       return data;
     }
     // Both a sequence number and a record template can start with 70.
@@ -948,13 +948,27 @@ class CommonUnitTu {
       if (length % _transactionRecordSize != 0) break;
       final start = pos + header;
       final end = start + length;
-      final rawClock =
-          data.length - pos >= _transactionRecordSize && hasClock(pos);
       if (end > data.length) {
-        // A partial template after a complete one contributes body bytes only.
-        if (payload.isNotEmpty && !rawClock) pos = start;
-        break;
+        // A clipped file template may be the first response. Count slots from
+        // its body, including blanks, only if the alignment can be verified.
+        bool hasCompleteClock(int offset) {
+          while (offset + _transactionRecordSize <= data.length) {
+            if (hasClock(offset)) return true;
+            offset += _transactionRecordSize;
+          }
+          return false;
+        }
+
+        final wrapped = hasCompleteClock(start);
+        final flat = hasCompleteClock(pos);
+        if (flat && !wrapped) break;
+        if (flat || !wrapped && payload.isEmpty) {
+          return payload.isEmpty ? null : payload;
+        }
+        payload.addAll(data.getRange(start, data.length));
+        return payload;
       }
+      final rawClock = hasClock(pos);
       final wrappedClock = hasClock(start);
       if (rawClock) {
         // Two valid alignments need a separate physical-slot response. Retain
