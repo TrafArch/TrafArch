@@ -101,7 +101,10 @@ class UpdateController extends OwnedNotifier {
   void _set(UpdateStage next, [String? detail]) {
     _permissionRevision++;
     stage = next;
-    message = detail;
+    // Returning from the installer leaves the older candidate in place.
+    // Keep the newer release visible alongside any installer result.
+    final notice = next == UpdateStage.ready ? _newerNotice : null;
+    message = notice == null ? detail : [?detail, notice].join('\n');
     notifyListeners();
   }
 
@@ -192,7 +195,7 @@ class UpdateController extends OwnedNotifier {
       if (found.build > previous.build && _hasVerifiedPackage) {
         _newerRelease = found;
         resumedPermission = false;
-        _set(UpdateStage.ready, _newerNotice);
+        _set(UpdateStage.ready);
         return UpdateCheck.task;
       }
       await _clearCandidate();
@@ -283,7 +286,7 @@ class UpdateController extends OwnedNotifier {
       _set(UpdateStage.verifying);
       await platform.inspect(apk.toMap());
       published = true;
-      if (!_cancelled && !disposed) _set(UpdateStage.ready, _newerNotice);
+      if (!_cancelled && !disposed) _set(UpdateStage.ready);
     } catch (error) {
       if (!_cancelled && !disposed) {
         await _cleanUpDownload(published ? apk : null);

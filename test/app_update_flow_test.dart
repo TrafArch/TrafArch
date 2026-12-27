@@ -1086,6 +1086,36 @@ void main() {
     expect(cached, isTrue);
   });
 
+  for (final result in ['cancelled', 'returned']) {
+    testWidgets('旧安装包交给系统后返回，仍提示已查到的更高版本 $result', (tester) async {
+      cached = true;
+      outcome = result;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog(find.text('稍后安装')));
+      await tester.pumpAndSettle();
+      body = newerRelease();
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      final notice = inDialog(find.textContaining('发现更新的构建 2339'));
+      expect(notice, findsOneWidget);
+      await tester.tap(inDialog(find.text('安装')));
+      await tester.pumpAndSettle();
+      expect(controller.target?.build, 2338);
+      expect(calls, isNot(contains('discard')));
+      expect(notice, findsOneWidget);
+      if (result == 'returned') {
+        expect(inDialog(find.textContaining('尚未检测到新版本安装完成')), findsOneWidget);
+      }
+      await tester.tap(inDialog(find.text('删除安装包')));
+      await tester.pumpAndSettle();
+      expect(controller.target?.build, 2339);
+      expect(notice, findsNothing);
+      expect(inDialog(find.text('下载更新')), findsOneWidget);
+      expect(calls, isNot(contains('prepare')));
+    });
+  }
+
   test('有更新版本时保留已经下载的目标，删除旧包后展示新目标', () async {
     cached = true;
     await controller.check();
