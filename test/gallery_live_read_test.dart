@@ -5293,6 +5293,40 @@ void main() {
     (tester) => checkWalletDrag(tester, delayedPreview: true),
   );
 
+  testWidgets('删除等待卡面备份期间更换了同卡预设，保留卡片和新卡面', (tester) async {
+    final store = _MemoryFaceStore();
+    final fixture = await _showGallery(tester, _CardKind.tu, faceStore: store);
+    final repo = fixture.app.cardRepository;
+    await tester.runAsync(() => repo.importDocuments([walletCard('a')]));
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    c.showOverlay(GalleryOverlay.delete, card: c.savedCards.single);
+    await tester.pumpAndSettle();
+    final reads = store.reads.length;
+    final gate = store.readGate = Completer<void>();
+    try {
+      await tester.tap(find.text('删除卡片'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => store.reads.length > reads,
+        '等待删除前的卡面备份',
+      );
+      store.readGate = null;
+      c.showOverlay(GalleryOverlay.face, card: c.savedCards.single);
+      await _settleIo(tester);
+      await tester.tap(find.text('暖铜'));
+      await tester.pumpAndSettle();
+      expect(store.values['a']?.preset, 'amber');
+    } finally {
+      gate.complete();
+    }
+    await _settleIo(tester);
+    expect((await tester.runAsync(repo.getAllCards))!, hasLength(1));
+    expect(store.values['a']?.preset, 'amber');
+    expect(find.text('卡片已有更新，未删除。请重新确认。'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   testWidgets('删除后调整余下卡片顺序，再撤回时原卡回到手动排序的位置', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;

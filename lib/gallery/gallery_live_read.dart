@@ -53,6 +53,7 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   final _facePending = Map<GalleryCard, Timer>.identity();
+  final _deletingCards = <String>{};
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
   final _walletPreparation = _FacePreparation(wallet: true);

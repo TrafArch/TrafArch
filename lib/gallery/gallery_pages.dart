@@ -1511,6 +1511,8 @@ extension _GalleryPages on _GalleryViewState {
     final position = controller.savedCards.indexWhere((c) => c.id == cardId);
     final repository = live.app.cardRepository;
     final preferences = _preferences;
+    final faceRevision = preferences.faceRevision(cardId);
+    var deleting = false;
     final detailRouteId = controller.navigationStack
         .where(
           (route) =>
@@ -1537,6 +1539,13 @@ extension _GalleryPages on _GalleryViewState {
         feedback('未能备份卡面，卡片未删除。请重试。', type: GalleryFeedbackType.error);
         return;
       }
+      // Artwork lives outside the archive transaction. A new edit during the
+      // backup supersedes this confirmation, even while its write is pending.
+      if (preferences.faceRevision(cardId) != faceRevision) {
+        throw const ArchiveDeletionChanged();
+      }
+      deleting = live._deletingCards.add(cardId);
+      if (!deleting) return;
       final deletion = await repository.deleteCardWithUndo(
         cardId,
         expected: target,
@@ -1601,6 +1610,7 @@ extension _GalleryPages on _GalleryViewState {
     } catch (_) {
       feedback('删除失败，请重试。', type: GalleryFeedbackType.error);
     } finally {
+      if (deleting) live._deletingCards.remove(cardId);
       _confirmingCardDeletion = false;
       live._holds--;
       live._scheduleListening();

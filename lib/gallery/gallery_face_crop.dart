@@ -265,6 +265,17 @@ extension _GalleryFaceCropper on _GalleryViewState {
     return _faceTarget;
   }
 
+  GalleryCard? _faceForWrite() {
+    final card = _activeFaceTarget;
+    if (card == null) return null;
+    final live = _GalleryLiveScope.of(context);
+    if (live != null && live._deletingCards.contains(card.id)) {
+      _toast('正在删除这张卡片，未更换卡面。', type: GalleryFeedbackType.warning);
+      return null;
+    }
+    return card;
+  }
+
   /// The face overlay hosts both the change-face sheet and the cropper as
   /// internal states of one route (spec 2.4 §3.2); no second sheet is pushed.
   Widget _faceOverlay() {
@@ -588,7 +599,7 @@ extension _GalleryFaceCropper on _GalleryViewState {
   /// The outer sheet's 完成 is the only place that commits the image and both
   /// crop parameter sets onto the card (spec 2.4 §8.2).
   void _commitFaceSheet(GalleryFaceCropSession? session) {
-    final card = _activeFaceTarget;
+    final card = session == null ? _activeFaceTarget : _faceForWrite();
     if (card == null || !identical(c.faceCrop, session)) return;
     if (session != null) {
       if (session.cardId != card.id || session.editing) return;

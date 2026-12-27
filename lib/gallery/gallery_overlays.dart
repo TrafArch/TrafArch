@@ -581,7 +581,7 @@ extension _GalleryOverlays on _GalleryViewState {
   }
 
   Future<void> _selectFacePreset(String preset) async {
-    final card = _activeFaceTarget;
+    final card = _faceForWrite();
     if (card == null) return;
     final feedback = GalleryFeedbackHost.messengerOf(context);
     c.update(() {
