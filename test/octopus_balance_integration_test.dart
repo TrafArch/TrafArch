@@ -96,6 +96,41 @@ void main() {
   });
 
   for (final first in NfcProbeRadio.values) {
+    for (final failedAt in [1, 2]) {
+      test('${first.name} 第 $failedAt 次切换接口关闭失败后重试成功，仅保留首个接口', () async {
+        final radio = _CloseFailureRadio(first, failedAt);
+        final app = radio.app();
+        await app.scanOnceForGallery();
+        expect(app.hasCompletedRead, isTrue, reason: app.error);
+        expect(radio.discoveries, hasLength(failedAt));
+        expect(radio.closed, [...radio.sessionIds, radio.sessionIds.last]);
+        expect(radio.activeId, isNull);
+        final fFirst = first == NfcProbeRadio.nfcF;
+        expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
+        expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
+        expect(app.scan.frames.map((f) => f.transport).toSet(), {
+          fFirst ? 'nfc-f' : 'iso-dep',
+        });
+      });
+    }
+  }
+
+  test('切换接口后仍无法确认关闭时保留原读数，禁止保存和开启新会话', () async {
+    final radio = _CloseFailureRadio(NfcProbeRadio.isoDep, 1)..failures = 2;
+    final app = radio.app();
+    await app.scanOnceForGallery();
+    expect(app.nfcReleaseFailed, isTrue);
+    expect(app.hasCompletedRead, isFalse);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.pendingCardSave, isNull);
+    expect(radio.discoveries, [NfcProbeRadio.isoDep]);
+    await app.stop();
+    expect(radio.closed, List.filled(3, radio.sessionIds.single));
+    expect(app.nfcReleaseFailed, isFalse);
+    expect(radio.activeId, isNull);
+  });
+
+  for (final first in NfcProbeRadio.values) {
     test('${first.name} 身份复核改变时只归档原接口，排除另一张卡', () async {
       final radio = _Radio(first)..differentOnReturn = true;
       final app = radio.app();
@@ -181,6 +216,24 @@ void main() {
     expect(app.currentOctopusResult, isNull);
     expect(app.pendingCardSave, isNull);
   });
+}
+
+class _CloseFailureRadio extends _Radio {
+  _CloseFailureRadio(super.first, this.failedAt);
+  final int failedAt;
+  final closed = <String>[];
+  int failures = 1;
+
+  @override
+  Future<void> closeSession(String sessionId) async {
+    closed.add(sessionId);
+    if (discoveries.length == failedAt && failures > 0) {
+      failures--;
+      if (failedAt == 2) throw TimeoutException('close');
+      throw PlatformException(code: 'NFC_CLOSE_FAILED');
+    }
+    await super.closeSession(sessionId);
+  }
 }
 
 class _PowerOffProbe extends _Radio {

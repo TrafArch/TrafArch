@@ -453,7 +453,25 @@ class ScanController extends OwnedNotifier {
     }
 
     checkCurrent();
-    await native.closeSession(_probeSessions[id] ?? id);
+    try {
+      await native.closeSession(_probeSessions[id] ?? id);
+    } catch (failure) {
+      checkCurrent();
+      if (failure is! TimeoutException &&
+          !(failure is PlatformException &&
+              failure.code == 'NFC_CLOSE_FAILED')) {
+        rethrow;
+      }
+      // Abort the optional switch. The final close still owns this exact
+      // handle and must confirm retirement before the first read can be saved.
+      _recordings[id]?.sink?.event(
+        'probe_close_failed',
+        level: DiagnosticSeverity.warning,
+        phase: DiagnosticPhase.reading,
+        data: {'radio': radio.name, 'error': '$failure'},
+      );
+      return null;
+    }
     checkCurrent();
     final physicalId = nextNfcSessionId();
     _probeSessions[id] = physicalId;

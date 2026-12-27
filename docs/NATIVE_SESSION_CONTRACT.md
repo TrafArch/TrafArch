@@ -114,6 +114,11 @@ If the adapter rejects a directed probe before registering its physical ID,
 the previous radio has already closed. That rejection leaves no live handle.
 A registered probe still requires its own close acknowledgement.
 
+If the close before an optional switch or UID recheck fails or times out,
+skip that switch. The final close retries the same physical ID. Only the
+starting radio's observations are eligible for saving, and only after a
+successful release. A failed retry keeps the release error visible.
+
 ### Legacy dedicated NFC-F entry point
 
 Channel **`transit_card_analyzer/octopus_nfc`** accepts `scanOnce`,
