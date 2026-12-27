@@ -323,6 +323,27 @@ void main() {
   });
 
   for (final ic in [0x0332, 0x0144, 0x0999]) {
+    test(
+      '普通 NFC-F 钱包不重新寻卡读取无法关联的 ISO-DEP 端 IC ${ic.toRadixString(16)}',
+      () async {
+        final radio = _Radio(NfcProbeRadio.nfcF)..ic = ic;
+        final app = radio.app();
+        await app.scanOnceForGallery();
+        expect(radio.discoveries, [NfcProbeRadio.nfcF]);
+        expect(radio.activeId, isNull);
+        expect(radio.fCommands, [0, 12, 6]);
+        expect(app.hasCompletedRead, isTrue, reason: app.error);
+        expect(app.currentOctopusResult?.purseValue.raw, 350);
+        expect(app.parsedCard, isNull);
+        expect(app.applications.single.appId, 'octopus');
+        final snapshot = CardSessionSnapshot.decode(
+          app.pendingCardSave!.sessionDataJson!,
+        )!;
+        expect(snapshot.extensions['octopusPurse'], isNotNull);
+        expect(app.scan.frames.map((f) => f.transport).toSet(), {'nfc-f'});
+      },
+    );
+
     test('同一 NFC 场内另一张八达通（IC ${ic.toRadixString(16)}）不绑定全国通', () async {
       final radio = _Radio(NfcProbeRadio.isoDep)..ic = ic;
       final app = radio.app();

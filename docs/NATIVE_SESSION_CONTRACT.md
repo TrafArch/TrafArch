@@ -116,11 +116,13 @@ main NFC channel, bytes, ownership and close acknowledgements are unchanged.
 
 The ordinary scan polls NFC-A, NFC-B, NFC-F and NFC-V together from the start. It starts a fresh discovery cycle so that a card already held against the phone during foreground idle polling can be delivered to the active scan. The first connected interface determines where the application probes start. ISO-DEP runs its full application pass on the live connection. Dart requests a separate NFC-F session only when the completed ISO-DEP result is eligible for cross-radio association. When NFC-F is available first, the Octopus application can read its purse before the transit applications.
 
-If a terminal transport failure ends the first NFC-F Polling exchange before
-any response, Dart retains the failed frame and original error. A system code
-in discovery metadata alone cannot trigger a directed ISO-DEP probe in this
-case. A later purse failure can still leave sufficient product evidence to
-associate the other interface.
+Dart checks eligibility for cross-radio association before leaving either
+starting interface. A system code in discovery metadata or an ordinary
+Octopus purse alone cannot trigger a directed ISO-DEP probe. A terminal
+failure during initial NFC-F Polling preserves the failed frame and original
+error. A later purse failure can still leave sufficient product evidence to
+associate the other interface. A single discovery with both interfaces
+connected still runs both application passes directly.
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
 
