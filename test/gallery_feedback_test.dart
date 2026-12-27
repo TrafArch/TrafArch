@@ -221,6 +221,50 @@ void main() {
     });
   }
 
+  testWidgets('读卡错误已显示时开启读屏，为当前提示重新留出阅读时间', (tester) async {
+    await mount(tester, reduced: true);
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '读取中断，请重新贴卡',
+      type: GalleryFeedbackType.error,
+      lifetime: const Duration(seconds: 2),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1500));
+    await mount(tester, reduced: true, accessible: true, cleanup: false);
+    await tester.pump(const Duration(seconds: 9));
+    expect(surface, findsOneWidget);
+    expect(find.bySemanticsLabel('操作失败，读取中断，请重新贴卡'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(surface, findsNothing);
+  });
+
+  testWidgets('读卡确认等待期间开启读屏，原倒计时不再提前跳过确认', (tester) async {
+    await mount(tester);
+    var updates = 0;
+    var skips = 0;
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '已有通勤卡',
+      actionLabel: '更新',
+      onAction: () => updates++,
+      onClosed: () => skips++,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await mount(tester, accessible: true, cleanup: false, settle: false);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 8));
+    expect(skips, 0);
+    await tester.tap(find.text('更新'));
+    await tester.pumpAndSettle();
+    expect((updates, skips), (1, 0));
+    expect(surface, findsNothing);
+  });
+
   testWidgets('新一轮检查成功时倒计时重新开始，读卡接管后不再被旧提示关闭', (tester) async {
     await mount(tester);
     await showCurrent(tester);

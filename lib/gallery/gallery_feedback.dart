@@ -192,6 +192,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   _Message? _current;
   Timer? _timer;
   Duration? _actionTimeout;
+  bool _accessibleNavigation = false;
   bool _dismissing = false;
   double _swipe = 0;
   bool _swipeDragging = false;
@@ -203,6 +204,19 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    if (_accessibleNavigation == accessible) return;
+    _accessibleNavigation = accessible;
+    // Starting a screen reader can take most of a short message's lifetime.
+    // Only extend an active countdown. A cancelled drag restarts its own.
+    if (accessible && !_swipeDragging && !_dismissing) {
+      _restartCountdown();
+    }
   }
 
   @override
@@ -410,13 +424,18 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
       return;
     }
     setState(() => _swipe = 0);
+    _restartCountdown();
+  }
+
+  void _restartCountdown() {
     final message = _current;
-    if (message != null && !message.loading) {
-      if (message.type == GalleryFeedbackType.updateSuccess) {
-        _startUpdateCountdown(message, entering: false);
-      } else {
-        _scheduleDismiss(message, entering: false);
-      }
+    if (message == null || message.loading) return;
+    _timer?.cancel();
+    _remaining.stop();
+    if (message.type == GalleryFeedbackType.updateSuccess) {
+      _startUpdateCountdown(message, entering: false);
+    } else {
+      _scheduleDismiss(message, entering: false);
     }
   }
 
