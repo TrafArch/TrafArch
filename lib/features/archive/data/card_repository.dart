@@ -787,8 +787,8 @@ class CardRepository {
     // Keep an absent serial distinct from an explicitly recorded null. The
     // per-transaction provenance belongs to the complete archive, not a row.
     // Imported snapshots are appended in import order, not observation order.
-    // Keep the last header for identity, plus only balance evidence from
-    // earlier headers so the detail and wallet use the same ordering rules.
+    // Keep earlier wallet numbers even when a balance read failed. They
+    // can rule out a balance that belongs to a different card.
     final summary = await db
         .customSelect(
           r'''
@@ -819,6 +819,7 @@ class CardRepository {
                WHERE a.type='object' AND json_type(h.value,'$.apps')='array'
                  AND json_type(h.value,'$.card')='object'
                  AND (json_type(a.value,'$.balance_fen')='integer'
+                      OR json_type(a.value,'$.app_card_number')='text'
                       OR json_type(a.value,'$.balance_resp')='text')
              ) ELSE '[]' END,
              '$[#]', json_object('card', s.value -> '$[#-1].card', 'apps', s.value -> '$[#-1].apps')
