@@ -524,9 +524,13 @@ class ArchiveHistory {
         (captures[batch.payloadJson] ??= []).add(batches.last);
       }
     }
+    late final projectedSummaries = <(int, String)>{};
     if (latest != null &&
         !hasScalarBatch &&
         !isDerivedBalanceSummary(card, rows.batches)) {
+      if (card.lastReadAt case final at? when rows.retainedSummaries.isNotEmpty) {
+        projectedSummaries.add((at, latest.rawJson));
+      }
       add(
         'surviving-scalar:${card.id}',
         card.lastReadAt ?? card.updatedAt,
@@ -586,6 +590,11 @@ class ArchiveHistory {
         )) {
           continue;
         }
+      }
+      // A returned backup can carry the surviving scalar or a second copy
+      // of a displaced summary under another card name. Neither is a batch.
+      if (timeField == 'lastReadAt' && !projectedSummaries.add((at, raw))) {
+        continue;
       }
       final identity = sha256.convert(
         utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
