@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:qr/qr.dart';
 import 'package:transit_card_analyzer/features/qr/data/qr_dart_decoder.dart';
 import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
+import 'package:zxing2/qrcode.dart' as zxing;
 
 import 'support/jt_t1179_sample.dart';
 
@@ -23,6 +24,26 @@ void main() {
       final image = _renderPayload(QrPayload.fromTypedData(payload));
       final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
       expect(decoded?.payload, [0, 0x80, 0xFF, 0x54, 0, 0x7F]);
+    });
+
+    test('FNC1 标识后的完整二进制乘车码保留全部字节', () {
+      final raw = sampleQr();
+      final qr = zxing.Encoder.encode(
+        latin1.decode(raw),
+        zxing.ErrorCorrectionLevel.l,
+        hints: zxing.EncodeHints()..put(zxing.EncodeHintType.gs1Format, true),
+      );
+      final matrix = qr.matrix!;
+      final image = _renderModules(
+        matrix.width,
+        (row, col) => matrix.get(col, row) == 1,
+      );
+      final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
+      expect(decoded?.payload, raw);
+      expect(
+        JtT1179QrParser.parse(decoded!.payload).singleConsumptionLimitFen,
+        2000,
+      );
     });
 
     test('多个 byte 段按原顺序拼接', () {
@@ -118,7 +139,20 @@ void main() {
   final qrImage = QrImage(
     QrCode(payload: payload, errorCorrectLevel: QrErrorCorrectLevel.low),
   );
-  final modules = qrImage.moduleCount;
+  return _renderModules(
+    qrImage.moduleCount,
+    qrImage.isDark,
+    scale: scale,
+    quietZone: quietZone,
+  );
+}
+
+({Uint8List rgba, int side}) _renderModules(
+  int modules,
+  bool Function(int row, int col) isDark, {
+  int scale = 8,
+  int quietZone = 4,
+}) {
   final side = (modules + quietZone * 2) * scale;
   final rgba = Uint8List(side * side * 4);
   for (var i = 0; i < rgba.length; i += 4) {
@@ -129,7 +163,7 @@ void main() {
   }
   for (var row = 0; row < modules; row++) {
     for (var col = 0; col < modules; col++) {
-      if (!qrImage.isDark(row, col)) continue;
+      if (!isDark(row, col)) continue;
       final startX = (col + quietZone) * scale;
       final startY = (row + quietZone) * scale;
       for (var dy = 0; dy < scale; dy++) {

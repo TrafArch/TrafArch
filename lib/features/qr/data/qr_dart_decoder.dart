@@ -96,6 +96,10 @@ QrDartDecode? _decodeBinaryPayload(Result result, List<Int8List> segments) {
         if (length != segment.length) return null;
         offset += length * 8;
         bytes.addAll(Uint8List.sublistView(segment));
+      case 5: // FNC1 first or second position, as decoded by ZXing.
+      case 9:
+        // The marker does not contribute any bytes to binary segments.
+        continue;
       case 7: // ECI changes text interpretation, never the raw bytes.
         final lead = read(8);
         if (lead >= 0x80) offset += lead < 0xc0 ? 8 : 16;
