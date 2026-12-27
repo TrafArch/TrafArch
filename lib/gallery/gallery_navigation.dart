@@ -1024,26 +1024,25 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
           ? 1.0
           : -1.0;
       final activeOffset = _slots[oldWidget.page]?.offset(progress) ?? 0;
-      // Join the new page to the currently visible edge. If this tap reverses
-      // an in-flight transition, the selected page may already be partly off
-      // canvas, so a hard-coded ±1 start would expose a background stripe.
-      final incomingOffset = activeOffset + direction;
+      // Only a new page joins the active page's edge. A third tap can bring
+      // back a page that is still visible but no longer adjacent to it.
+      final incoming = _slots[widget.page];
+      final incomingOffset =
+          incoming?.offset(progress) ?? activeOffset + direction;
       _animation.stop();
       for (final item in _slots.entries) {
         item.value.begin = item.value.position(progress);
-        item.value.offsetBegin = item.key == widget.page
-            ? incomingOffset
-            : item.value.offset(progress);
+        final offset = item.value.offset(progress);
+        item.value.offsetBegin = offset;
         item.value.end = item.key == widget.page ? 1 : 0;
+        // Exit on the side we already occupy to keep the viewport covered.
+        final exitsLeft = offset == incomingOffset
+            ? pages.indexOf(item.key) < targetIndex
+            : offset < incomingOffset;
         item.value.offsetEnd = item.key == widget.page
             ? 0
-            : item.key == oldWidget.page
-            ? -direction
-            : (pages.indexOf(item.key) < targetIndex ? -1 : 1);
+            : (exitsLeft ? -1 : 1);
       }
-      // The loop sampled the opacity of every mounted page. Only a new
-      // page starts transparent, including when switching back mid-flight.
-      final incoming = _slots[widget.page];
       final child = widget.builder(widget.page);
       if (incoming == null) {
         _slots[widget.page] = _GalleryMainSlot(child, 0, 1, incomingOffset, 0);

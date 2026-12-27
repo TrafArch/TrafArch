@@ -531,6 +531,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('连续切换三页再点回卡包，仍可见的卡片从当前位置返回', (tester) async {
+    c.navigate(GalleryPage.cards);
+    await mount(tester);
+    final wallet = find.byKey(PageStorageKey('gallery-${c.generation}-cards'));
+    for (final page in ['expert', 'trips']) {
+      await tester.tap(find.byKey(ValueKey('nav-$page')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 24));
+    }
+    final before = tester.getTopLeft(wallet).dx;
+    expect(before, inExclusiveRange(0, 412));
+    await tester.tap(find.byKey(const ValueKey('nav-cards')));
+    await tester.pump();
+    expect(tester.getTopLeft(wallet).dx, closeTo(before, .1));
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(tester.getTopLeft(wallet).dx, inExclusiveRange(0, before));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(wallet).dx, 0);
+    expect(c.page, GalleryPage.cards);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'main tabs switch without translation when reduced motion is enabled',
     (tester) async {
