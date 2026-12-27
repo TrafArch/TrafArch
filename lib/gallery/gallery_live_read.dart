@@ -1795,6 +1795,9 @@ class _GalleryLiveRead extends ChangeNotifier
           return;
         }
       }
+      // Foreground discovery waits for startup recovery. Claim only the page
+      // now, leaving the previous capture and QR intact until a tag arrives.
+      app.claimStartupNavigation();
       _guideRevision++;
       if (!continuous) {
         _retry?.cancel();

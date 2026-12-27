@@ -1354,6 +1354,68 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('冷启动点开始读取保留首页等卡，取消后仍有待保存卡片和乘车码', (tester) async {
+    _size(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final memory = _RecoveryMemory()
+      ..delayRead = Completer<void>()
+      ..checkpoint = RecoveryState(
+        savedAt: DateTime.now(),
+        tab: 2,
+        route: '/settings',
+        qrBytes: const [1, 2, 3],
+        capture: RecoveryCapture(
+          readAt: DateTime.now(),
+          summary: const {'cardName': '旧卡'},
+          frames: const [],
+          canSave: true,
+          pending: const PendingCardSave(
+            pendingSaveId: 'previous',
+            fingerprint: 'test-previous',
+            identity: CardArchiveIdentity(
+              cardType: CardTypes.chinaTunion,
+              officialName: '旧卡',
+            ),
+          ),
+        ),
+      ).encode();
+    final reader = _ForegroundReader();
+    final app = _Fixture(
+      _CardKind.tu,
+      memoryPlatform: memory,
+      reader: reader,
+    ).app;
+    // Keep platform initializers on the real event loop. Recovery remains
+    // blocked while the production entry point mounts and accepts the tap.
+    await tester.runAsync(() async {
+      unawaited(app.init());
+      await app.settings.initialize();
+    });
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(
+        createDependencies: () => app,
+        enableUpdateChecks: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(app.recoveryReady, isFalse);
+    await tester.tap(find.text('开始读取'));
+    await tester.pump();
+    expect(reader.armed, isFalse);
+    memory.delayRead!.complete();
+    await pumpUntilGalleryReady(tester, () => app.recoveryReady, '启动恢复完成');
+    final c = _liveAdapter(tester).controller;
+    expect(c.page, GalleryPage.home);
+    expect(reader.armed, isTrue);
+    c.cancelRead();
+    await tester.pumpAndSettle();
+    expect(reader.armed, isFalse);
+    expect(app.recoveredCapture?.pending?.pendingSaveId, 'previous');
+    expect(app.qrRaw, [1, 2, 3]);
+    expect(find.text('保存卡片'), findsOneWidget);
+    await _unmount(tester);
+  });
+
   test('冷启动手动读取新卡后保留新卡和待保存操作', () async {
     final memory = _RecoveryMemory()
       ..delayRead = Completer<void>()
