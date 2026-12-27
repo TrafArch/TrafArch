@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr/qr.dart';
 import 'package:transit_card_analyzer/features/qr/data/qr_dart_decoder.dart';
+import 'package:transit_card_analyzer/protocols/transit/qr/jt_t1179_qr_parser.dart';
+
+import 'support/jt_t1179_sample.dart';
 
 void main() {
   group('decodeQrFromRgba', () {
@@ -29,6 +32,51 @@ void main() {
       final image = _renderPayload(payload);
       final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
       expect(decoded?.payload, [0x80, 0, 0xFF, 1, 2, 3]);
+    });
+
+    test('相册解码混合模式乘车码保留二进制段之间的账号和机构码', () {
+      final raw = sampleQr();
+      final payload = QrPayload()
+        ..addTypedData(Uint8List.fromList(raw.sublist(0, 136)))
+        ..addNumeric('1380013800')
+        ..addAlphaNumeric('SHMLUNIO')
+        ..addTypedData(Uint8List.fromList(raw.sublist(154)));
+      final image = _renderPayload(payload);
+      final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
+      expect(decoded?.payload, raw);
+      final code = JtT1179QrParser.parse(decoded!.payload);
+      expect(code.userAccountNumberText, '1380013800');
+      expect(code.issuerCodeText, 'SHML');
+      expect(code.platformCodeText, 'UNIO');
+    });
+
+    test('相册解码保留前后数字段、奇数字母段和高位字节', () {
+      final payload = QrPayload()
+        ..addNumeric('00123')
+        ..addECI(QrEciValue.iso8859_1)
+        ..addTypedData(Uint8List.fromList([0x80, 0, 0xff]))
+        ..addAlphaNumeric('Q:R')
+        ..addNumeric('0007');
+      final image = _renderPayload(payload);
+      final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
+      expect(decoded?.payload, [
+        ...'00123'.codeUnits,
+        0x80,
+        0,
+        0xff,
+        ...'Q:R0007'.codeUnits,
+      ]);
+    });
+
+    test('大版本二维码的数字段和字母数字段按对应长度读取', () {
+      final raw = Uint8List(1510)..fillRange(0, 1510, 0x90);
+      final payload = QrPayload()
+        ..addTypedData(raw)
+        ..addNumeric('001')
+        ..addAlphaNumeric('QR');
+      final image = _renderPayload(payload, scale: 5);
+      final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
+      expect(decoded?.payload, [...raw, ...'001QR'.codeUnits]);
     });
 
     test('纯数字模式使用解码文本恢复载荷', () {
