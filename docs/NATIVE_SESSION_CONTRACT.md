@@ -119,6 +119,11 @@ skip that switch. The final close retries the same physical ID. Only the
 starting radio's observations are eligible for saving, and only after a
 successful release. A failed retry keeps the release error visible.
 
+While the UID recheck is pending, the live card trace and memory checkpoint
+contain only the starting radio's frames. A successful match appends the
+companion frames in exchange order. Opt-in diagnostics still record every
+attempted exchange even if a cancellation prevents the recheck.
+
 ### Legacy dedicated NFC-F entry point
 
 Channel **`transit_card_analyzer/octopus_nfc`** accepts `scanOnce`,

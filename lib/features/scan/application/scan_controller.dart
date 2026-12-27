@@ -258,18 +258,17 @@ class ScanController extends OwnedNotifier {
       phase = ScanPhase.reading;
       onTagDiscovered?.call(found);
       notifyListeners();
-      int? primaryFrames;
-      TransportFailure? primaryFailure;
-      int? primaryTrace;
       final result = await coordinator.read(
         found,
         selectRadio: native is NfcProbeChannel
             ? (radio) {
-                if (primaryFrames == null) {
-                  primaryFrames = _frames.length;
-                  primaryTrace = _trace.length;
-                  primaryFailure = _terminalFailure;
-                }
+                // A checkpoint or cancellation can happen before the UID
+                // recheck. Only expose the second radio once it is bound.
+                recording.companion ??= (
+                  frames: <CapturedFrame>[],
+                  trace: <String>[],
+                  primaryFailure: _terminalFailure,
+                );
                 return _selectRadio(native, id, radio);
               }
             : null,
@@ -294,16 +293,17 @@ class ScanController extends OwnedNotifier {
         },
       );
       if (!_current(id)) return;
-      if (primaryFrames case final count?
-          when result is! TransitReadOutcome || result.felica == null) {
-        // Frames from an unbound companion must never enter a card archive.
-        // The consented session trace retains the attempted probe as such.
-        _frames.removeRange(count, _frames.length);
-        _trace.removeRange(primaryTrace!, _trace.length);
-        if (recording.frames.length > count) {
-          recording.frames.removeRange(count, recording.frames.length);
+      if (recording.companion case final companion?) {
+        recording.companion = null;
+        if (result is TransitReadOutcome && result.felica != null) {
+          _frames.addAll(companion.frames);
+          _trace.addAll(companion.trace);
+        } else {
+          // Keep the physical probe in diagnostics without decoding it as
+          // part of the first card.
+          recording.frames.length = _frames.length;
+          _terminalFailure = companion.primaryFailure;
         }
-        _terminalFailure = primaryFailure;
       }
       // All physical frames have been copied. The attempt ID remains owned by
       // this scan for decoding/publication, independently of the radio handle.
@@ -593,10 +593,10 @@ class ScanController extends OwnedNotifier {
         );
         throw PlatformException(code: 'STALE_SESSION');
       }
-      _frames.add(
+      (recording?.companion?.frames ?? _frames).add(
         CapturedFrame(
           sessionId: id,
-          index: _frames.length,
+          index: frameIndex,
           transport: isFelica ? 'nfc-f' : 'iso-dep',
           capturedAt: at,
           command: bytes,
@@ -625,10 +625,10 @@ class ScanController extends OwnedNotifier {
       }
       if (_current(id)) {
         if (failure.stopsSession) _terminalFailure = failure;
-        _frames.add(
+        (recording?.companion?.frames ?? _frames).add(
           CapturedFrame(
             sessionId: id,
-            index: _frames.length,
+            index: frameIndex,
             transport: isFelica ? 'nfc-f' : 'iso-dep',
             capturedAt: at,
             command: bytes,
@@ -646,14 +646,15 @@ class ScanController extends OwnedNotifier {
   }
 
   void _log(String message, {bool persist = true}) {
-    _trace.add(message);
+    final recording = _recordings[_session];
+    (recording?.companion?.trace ?? _trace).add(message);
     if (!persist && diagnostics == null) {
       logEvent(message);
     }
     // All frames remain available for the current read; persistent logging is
     // governed independently by SettingsController.
     if (persist) {
-      final sink = _recordings[_session]?.sink;
+      final sink = recording?.sink;
       if (sink != null) {
         sink.event(
           'message',
@@ -810,6 +811,12 @@ class _ScanRecording {
   String? stage;
   String? selectedApplication;
   String? selectedDirectory;
+  ({
+    List<CapturedFrame> frames,
+    List<String> trace,
+    TransportFailure? primaryFailure,
+  })?
+  companion;
   final frames = <Map<String, Object?>>[];
 
   void frame(

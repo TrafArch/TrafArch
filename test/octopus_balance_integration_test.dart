@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -43,6 +45,14 @@ void main() {
         first,
       ]);
       expect(radio.sessionIds.toSet().length, radio.discoveries.length);
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {
+        'iso-dep',
+        'nfc-f',
+      });
+      expect(
+        app.scan.frames.map((f) => f.index),
+        List.generate(app.scan.frames.length, (i) => i),
+      );
       expect(radio.activeId, isNull);
     });
   }
@@ -131,6 +141,38 @@ void main() {
   });
 
   for (final first in NfcProbeRadio.values) {
+    test('${first.name} 复核首个接口前中断，恢复现场不混入未经核实的另一张卡', () async {
+      final memory = _Checkpoint();
+      final radio = _RecheckingRadio(first);
+      final app = radio.app(memory: memory);
+      await app.init();
+      await app.setLoggingEnabled(true);
+      final reading = app.scanOnceForGallery();
+      await radio.rechecking.future;
+      expect(await app.handleMemoryPressure(true), isTrue);
+      radio.resume.complete();
+      await reading;
+
+      final capture = RecoveryState.decode(memory.saved).capture!;
+      expect(capture.interrupted, isTrue);
+      expect(capture.canSave, isFalse);
+      final primary = first == NfcProbeRadio.nfcF ? 'nfc-f' : 'iso-dep';
+      expect(capture.frames.map((f) => f['transport']).toSet(), {primary});
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {primary});
+      expect(
+        app.apduLog.where((s) => s.startsWith('>> ')).length,
+        capture.frames.length,
+      );
+      final session = (await app.diagnostics.sessions()).single;
+      expect(
+        session.events
+            .where((e) => e.type == 'physical_frame')
+            .map((e) => e.data['transport'])
+            .toSet(),
+        {'nfc-f', 'iso-dep'},
+      );
+    });
+
     test('${first.name} 身份复核改变时只归档原接口，排除另一张卡', () async {
       final radio = _Radio(first)..differentOnReturn = true;
       final app = radio.app();
@@ -218,6 +260,31 @@ void main() {
   });
 }
 
+class _Checkpoint extends NoopMemoryPlatform {
+  late String saved;
+  @override
+  Future<void> writeRecovery(String content) async => saved = content;
+}
+
+class _RecheckingRadio extends _Radio {
+  _RecheckingRadio(super.first);
+  final rechecking = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<NfcScanResult?> probeSession(
+    String sessionId,
+    NfcProbeRadio radio,
+  ) async {
+    final tag = await super.probeSession(sessionId, radio);
+    if (discoveries.length == 3) {
+      rechecking.complete();
+      await resume.future;
+    }
+    return tag;
+  }
+}
+
 class _CloseFailureRadio extends _Radio {
   _CloseFailureRadio(super.first, this.failedAt);
   final int failedAt;
@@ -290,9 +357,10 @@ class _Radio implements NfcProbeChannel {
   bool selected = false;
   static const idm = [1, 1, 2, 3, 4, 5, 6, 7];
 
-  AppDependencies app() {
+  AppDependencies app({MemoryPlatform? memory}) {
     final app = AppDependencies(
       channel: this,
+      memoryPlatform: memory,
       felicaChannel: _F(this),
       database: testDatabase(),
       logger: AppLogger(store: MemoryLogStore()),
