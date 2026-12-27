@@ -562,11 +562,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     } catch (_) {
       // The same action can be retried when the platform launcher recovers.
     }
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    if (opened) {
+    if (!mounted) return;
+    final current = ModalRoute.isCurrentOf(context) == true;
+    if (opened && current) {
       Navigator.pop(context);
     } else {
       setState(() => _opening = false);
+      if (!current) return;
       const message = '无法打开下载链接，请稍后重试';
       if (widget.onDownloadFailure case final feedback?) {
         feedback(message);
