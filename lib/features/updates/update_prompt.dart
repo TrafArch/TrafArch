@@ -143,7 +143,8 @@ class _UpdatePromptState extends State<UpdatePrompt>
   }
 
   bool get _pending =>
-      widget.controller?.automaticPending ?? (_pendingLink != null);
+      widget.controller?.automaticPending ??
+      (_pendingLink != null && widget.service.isLatestResult(_pendingLink!));
 
   bool get _ready =>
       mounted &&

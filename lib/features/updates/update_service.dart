@@ -121,6 +121,13 @@ class UpdateService {
   CnbTransport? _activeTransport;
   Future<UpdateManifest?>? _checking;
   Future<UpdateManifest?>? _inFlight;
+  UpdateManifest? _lastChecked;
+
+  /// A later successful manual check supersedes a deferred startup prompt.
+  /// Failed requests leave the last confirmed result intact.
+  bool isLatestResult(UpdateManifest manifest) =>
+      identical(manifest, _lastChecked);
+
   bool get isConfigured => manifestUrl.trim().isNotEmpty;
 
   Future<Uint8List> _fetchCnb(Uri uri, int limit) async {
@@ -155,7 +162,7 @@ class UpdateService {
     if (bytes.length > limit) {
       throw const FormatException('Manifest too large');
     }
-    return UpdateManifest.fromJson(
+    return _lastChecked = UpdateManifest.fromJson(
       jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
       requireCnb: manifestUrl == CnbRelease.latest,
     );

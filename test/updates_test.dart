@@ -147,6 +147,63 @@ void main() {
     });
   }
 
+  for (final (delayed, failed) in [(false, false), (true, false), (false, true)]) {
+    testWidgets('仅成功的手动检查替代等待中的自定义清单，准备展示=$delayed 失败=$failed', (
+      tester,
+    ) async {
+      final idle = ValueNotifier(delayed);
+      addTearDown(idle.dispose);
+      final ready = Completer<void>();
+      var requests = 0;
+      final feedback = <String>[];
+      final service = UpdateService(
+        currentBuild: 1,
+        manifestUrl: 'https://example.com/manifest',
+        fetch: (_, _) async {
+          final version = ++requests == 1 ? 2 : 1;
+          if (requests > 1 && failed) throw const SocketException('offline');
+          return Uint8List.fromList(
+            utf8.encode(jsonEncode(appManifest(version))),
+          );
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: UpdatePrompt(
+            service: service,
+            readiness: idle,
+            canPresent: () => idle.value,
+            presenter: (show) async {
+              await ready.future;
+              await show();
+              return true;
+            },
+            child: Scaffold(
+              body: UpdateCheckButton(
+                service: service,
+                onFeedback: (message, _) => feedback.add(message),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      expect(feedback, failed ? [contains('检查更新失败')] : [latestVersionMessage]);
+      ready.complete();
+      idle.value = true;
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), failed ? findsOneWidget : findsNothing);
+      expect(requests, 2);
+      if (failed) {
+        await tester.tap(find.text('暂不更新'));
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
   testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
     final response = Completer<Uint8List>();
     var requests = 0;

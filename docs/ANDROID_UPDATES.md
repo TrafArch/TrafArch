@@ -26,6 +26,7 @@
 
 - 在 Android 上省略 `UPDATE_MANIFEST_URL` 时使用[官方清单](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)。显式传空关闭入口。其他自定义源保留旧版检查和外部下载方式。TU/CU 更新器独立运行。
 - 自定义源的自动提示与默认更新共用前台和业务空闲判断。等待期间保留清单结果，恢复时只展示一次，手动检查已打开同版弹窗时不再重复提示。
+- 等候展示期间再次成功检查自定义源时，较早的启动清单失效。展示前和等待前台监听释放后都核对最新结果。检查失败不替换最后一次可用清单。
 - 手动检查自定义源时，收到清单及准备打开弹窗时都核对前台状态与原设置页。读卡和启动恢复优先，忙碌时提示用户完成当前操作后重试。已离开设置或切至后台的检查不会在后台弹窗。
 - `app.build` 与 Android 实装的 versionCode 比较。清单必须包含完整的四种安装包元数据、匹配的 tag、官方发布页、最低 SDK 和手工校验清单信息。所有文件名由固定格式校对。应用内更新直接使用对应的大小和 SHA-256。
 - [设备 ABI](https://developer.android.com/reference/android/os/Build#SUPPORTED_ABIS) 按系统偏好依次匹配 `arm64-v8a`、`armeabi-v7a`、`x86_64` 专用包。只有确认兼容其中一种时，才提供 `universal` 选项。没有可靠匹配时不猜测，也不自动改包。
