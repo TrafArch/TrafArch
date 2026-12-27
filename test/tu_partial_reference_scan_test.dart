@@ -21,6 +21,36 @@ const _cycle =
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final raw in [
+    '{"broken":',
+    '["类型","不应当成站名"]',
+    '["类型","其他线路",null]',
+    '["类型","示例线","示例站"]',
+  ]) {
+    test('TU 北京过程终端的附加值损坏时保留独立站名和读卡原文 $raw', () async {
+      const terminal = '0000123456789012';
+      final valid = raw.contains('示例站');
+      final app = await _readWithTu((data) {
+        data.add(
+          '1000',
+          '1000$terminal',
+          'M0.S.a',
+          valid ? '列线路' : '示例线',
+          valid ? '列站名' : '示例站',
+          rawValueJson: raw,
+        );
+      });
+      _expectRead(app);
+      final match = app.knowledgeBase!.tuLookup!.resolveProcess(
+        city: '1000',
+        terminal: terminal,
+      );
+      expect(match.entry?.rawValueJson, raw);
+      expect(match.entry?.sourceKey, '1000$terminal');
+      expect(match.evidence.map((e) => e.rawValueJson), everyElement(raw));
+    });
+  }
+
   for (final value in <Object>[
     '缺少规则',
     [

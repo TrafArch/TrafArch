@@ -46,13 +46,19 @@ class TuLookupValue {
   final String sourceField;
   final String sourceKey;
   final Object? rawValue;
+  final StationCodeEntry? sourceEntry;
 
-  const TuLookupValue(this.sourceField, this.sourceKey, this.rawValue);
+  const TuLookupValue(
+    this.sourceField,
+    this.sourceKey,
+    this.rawValue, {
+    this.sourceEntry,
+  });
 
   StationMatchEvidence get evidence => StationMatchEvidence(
     sourceField: sourceField,
     sourceKey: sourceKey,
-    rawValueJson: jsonEncode(rawValue),
+    rawValueJson: sourceEntry?.rawValueJson ?? jsonEncode(rawValue),
   );
 }
 
@@ -546,21 +552,20 @@ class TuLookupService {
 
   static StationCodeEntry _localPresentationRow(TuLookupValue row) {
     final raw = row.rawValue;
-    final list = raw is List ? raw : const [];
-    return _localPresentation(
-      StationCodeEntry(
-        code: row.sourceKey,
-        sourceKey: row.sourceKey,
-        sourceField: row.sourceField,
-        type: list.isNotEmpty ? '${list[0]}' : '',
-        line: list.length > 1 ? '${list[1]}' : '',
-        station: list.isNotEmpty ? '${list.last}' : '',
-        system: 'tu',
-        kind: 'metro',
-        datasetFile: 'tu:lookup',
-        rawValueJson: jsonEncode(raw),
-      ),
-      row.sourceField,
+    final valid =
+        raw is List && raw.length == 3 && raw.every((v) => v is String);
+    if (!valid && row.sourceEntry != null) return row.sourceEntry!;
+    return StationCodeEntry(
+      code: row.sourceKey,
+      sourceKey: row.sourceKey,
+      sourceField: row.sourceField,
+      type: valid ? raw[0] as String : null,
+      line: valid ? raw[1] as String : null,
+      station: valid ? raw[2] as String : null,
+      system: 'tu',
+      kind: 'metro',
+      datasetFile: 'tu:lookup',
+      rawValueJson: row.sourceEntry?.rawValueJson ?? jsonEncode(raw),
     );
   }
 

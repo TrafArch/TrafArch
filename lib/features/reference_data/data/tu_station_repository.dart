@@ -279,13 +279,25 @@ class TuStationRepository
   List<TuLookupValue> processTerminalCandidates(String city, String terminal) {
     return [
       for (final row in findByKey(city, '$city$terminal'))
-        if (row.sourceField == 'M0.S.a')
-          TuLookupValue(
-            row.sourceField!,
-            row.sourceKey,
-            row.rawValueJson == null ? null : jsonDecode(row.rawValueJson!),
-          ),
+        if (row.sourceField == 'M0.S.a') _processTerminalValue(row),
     ];
+  }
+
+  static TuLookupValue _processTerminalValue(TuStationRecord row) {
+    Object? value;
+    if (row.rawValueJson case final json?) {
+      try {
+        value = jsonDecode(json);
+      } on FormatException {
+        // Keep the original bytes and independent labels for this exact key.
+      }
+    }
+    return TuLookupValue(
+      row.sourceField!,
+      row.sourceKey,
+      value,
+      sourceEntry: row.toEntry(),
+    );
   }
 
   @override
