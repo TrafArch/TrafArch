@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -109,6 +110,42 @@ void main() {
       expect(document.batches, hasLength(2));
     },
   );
+
+  test('时间相同的等价读取复用原批次及摘要，之后保存不补造旧批次', () async {
+    final archive = controller();
+    Future<void> save(String attempt, int amount) async {
+      archive.pending = PendingCardSave(
+        pendingSaveId: attempt,
+        readAt: DateTime.fromMillisecondsSinceEpoch(100),
+        fingerprint: 'test:shared-clock',
+        identity: const CardArchiveIdentity(cardType: 'test'),
+        balanceFen: amount,
+        currencyCode: 'CNY',
+        sessionDataJson: CardSessionSnapshot(
+          extensions: {'captureAttemptId': attempt},
+        ).encode(),
+      );
+      expect(await archive.accept(attempt), isTrue);
+    }
+
+    await save('original', 300);
+    final original = (await repository.exportDocuments()).single;
+    final batch = original.batches.single;
+    await save('retry', 300);
+    final saved = (await repository.exportDocuments()).single;
+    expect(archive.committedBatchFor('retry'), batch.id);
+    expect(saved.batches, [batch]);
+    final history = await ArchiveHistory(repository).load(saved.card.id);
+    expect(history.batches.length, 1);
+    expect(saved.card.sessionDataJson, batch.payloadJson);
+    expect(history.balanceSource!.batchId, batch.id);
+    await save('different', 250);
+    final changed = (await repository.exportDocuments()).single;
+    expect(changed.batches, hasLength(2));
+    expect(changed.batches, contains(batch));
+    expect(changed.card.balanceFen, 250);
+    expect(changed.card.sessionDataJson, contains('different'));
+  });
 
   test('concurrent skip decisions insert only the winning capture', () async {
     final first = controller()..pending = _read('first', 100);

@@ -145,11 +145,13 @@ class CardRepository {
 
     final String cardId;
     final bool refreshReplay;
+    final CardReadBatch? matched;
     final store = ArchiveDocumentStore(db);
     CardArchiveDocument? previous;
     if (existing == null) {
       cardId = const Uuid().v4();
       refreshReplay = true;
+      matched = null;
       await db
           .into(db.savedCards)
           .insert(
@@ -219,6 +221,12 @@ class CardRepository {
       // A delayed capture can own the newest balance even when the latest
       // read is partial. Its attempt ID must remain available for the link.
       refreshReplay = latest || updateBalance;
+      matched = await _newestEquivalentBatch(cardId, payload);
+      // Equal-time retries retain the original batch envelope. Keep the same
+      // envelope in the summary so it cannot be mistaken for a legacy read.
+      final summaryPayload = matched != null && matched.readAt == at
+          ? matched.payloadJson
+          : payload;
       await (db.update(db.savedCards)..where((t) => t.id.equals(cardId))).write(
         SavedCardsCompanion(
           cardFingerprint: existing.cardFingerprint == fingerprint
@@ -249,7 +257,7 @@ class CardRepository {
               ? Value(currencyCode)
               : const Value.absent(),
           transactionCount: field('transactionCount', transactionCount),
-          sessionDataJson: latest ? Value(payload) : const Value.absent(),
+          sessionDataJson: latest ? Value(summaryPayload) : const Value.absent(),
           lastReadAt: latest ? Value(at) : const Value.absent(),
           updatedAt: Value(at > existing.updatedAt ? at : existing.updatedAt),
         ),
@@ -268,7 +276,6 @@ class CardRepository {
     // 完整备份可能带来内容相同、ID 不同的批次。只更新最新匹配项，
     // 其他批次仍承载各自的原始证据、扩展字段与余额来源引用。
     {
-      final matched = await _newestEquivalentBatch(cardId, payload);
       batchId = matched?.id ?? const Uuid().v4();
       final parser =
           parseVersion ??
@@ -290,7 +297,7 @@ class CardRepository {
         // the newer observations without relabelling the batch chronology.
         await (db.update(
           db.cardReadBatches,
-        )..where((t) => t.id.equals(matched.id))).write(
+        )..where((t) => t.id.equals(batchId))).write(
           CardReadBatchesCompanion(
             cardFingerprint: Value(fingerprint),
             parseVersion: Value(parser),
