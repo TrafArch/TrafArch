@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/expert/expert_transactions.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
@@ -669,6 +670,7 @@ void main() {
     String hex, {
     List<String> slots = const [],
     String? application,
+    String? wallet,
   }) async {
     final link = _ChipLink();
     var files = 0;
@@ -678,6 +680,9 @@ void main() {
         return _ChipLink._ok(hex);
       }
       if (link.selected == 'tu') {
+        if (wallet != null && _hex(command) == '00B201C500') {
+          return _ChipLink._ok(wallet);
+        }
         if (application != null && _hex(command) == '00B201D500') {
           return _ChipLink._ok(application);
         }
@@ -1024,6 +1029,51 @@ void main() {
         expect(trip.rawHex, raw);
         expect(trip.lineLabel, previous ? '原线路' : '现线路');
         expect(trip.stationLabel, previous ? '原站名' : '现站名');
+      }
+    });
+  }
+
+  for (final hasCityField in [false, true]) {
+    test('TU 专家终端解码区分受理城市与未写入的终端城市，含城市字段=$hasCityField', () async {
+      const terminal = '123400005678';
+      final card = await probeCycleFile(
+        '040000${terminal}0108001900300000000000C800000E01'
+        '20240501083000100001011000FFFFFFFF000000000000',
+        wallet: '0001000000000000C809${terminal}20240501083000',
+      );
+      final view = ScanPresentation(
+        TransitReadOutcome(card),
+        KnowledgeBase(
+          cities: CityTable.fromInfos(const [
+            CityInfo(code: '1000', name: '受理地'),
+          ]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson([
+            {
+              'id': 'rail',
+              'match': {'cityCode': '1000'},
+              'layout': {
+                if (hasCityField) 'cityCode': [4, 8],
+                'lineCode': [0, 2],
+                'stationCode': [2, 4],
+              },
+            },
+          ]),
+        ),
+      );
+      final snapshot = snapshotOf(view);
+      expect(
+        snapshot.trips.single.location!.cityCode,
+        hasCityField ? '0000' : null,
+      );
+      for (final row in [
+        expertTransaction(view.analysis!.trips.single),
+        recoveredExpertTransactions(snapshot, null).single,
+      ]) {
+        expect(row.terminal, terminal);
+        expect(row.location, contains('受理城市 1000（受理地）'));
+        expect(row.location, isNot(contains('0000（受理地）')));
+        if (hasCityField) expect(row.location, contains('终端城市码 0000'));
       }
     });
   }
