@@ -40,7 +40,8 @@ class _GalleryModalLayout {
   ) {
     if (overlay == GalleryOverlay.cardMenu ||
         overlay == GalleryOverlay.source ||
-        overlay == GalleryOverlay.mode) {
+        overlay == GalleryOverlay.mode ||
+        overlay == GalleryOverlay.annualYear) {
       return const _GalleryModalLayout(_GalleryModalPresentation.menu);
     }
     if (!overlay.isBottomSheet) {

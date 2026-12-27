@@ -63,6 +63,7 @@ enum GalleryOverlay {
   delete,
   source,
   mode,
+  annualYear,
   export,
   importPreview,
   contributors,

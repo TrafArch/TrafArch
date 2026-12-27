@@ -3869,13 +3869,35 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('annual-year-selector')));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byWidgetPredicate(
-        (widget) => widget is PopupMenuItem<int> && widget.value == 2025,
-      ),
+    final yearMenu = find.byKey(const ValueKey('gallery-dropdown'));
+    expect(yearMenu, findsOneWidget);
+    expect(find.byType(PopupMenuButton<int>), findsNothing);
+    expect(
+      (tester.widget<Material>(yearMenu).shape! as RoundedRectangleBorder).side,
+      BorderSide.none,
     );
+    expect(
+      find.descendant(of: yearMenu, matching: find.byType(Divider)),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('menu-option-2025 年')));
     await tester.pumpAndSettle();
     expect(controller.annualYear, 2025);
+    final milestone = find.byKey(const ValueKey('annual-milestone'));
+    await tester.ensureVisible(milestone);
+    await tester.tap(milestone);
+    await tester.pump();
+    expect(controller.overlay, GalleryOverlay.trip);
+    expect(controller.navigationStack.last.anchor, isNotNull);
+    expect(
+      find.byKey(const ValueKey('gallery-trip-transform')),
+      findsOneWidget,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('行程详情'), findsOneWidget);
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.annual);
     await tester.ensureVisible(all);
     await tester.tap(all);
     await tester.pumpAndSettle();
@@ -3883,8 +3905,14 @@ void main() {
     expect(find.text('年度测试卡甲'), findsOneWidget);
     expect(find.text('年度测试卡乙'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('trip-one-way')));
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(controller.overlay, GalleryOverlay.trip);
+    expect(controller.navigationStack.last.anchor, isNotNull);
+    expect(
+      find.byKey(const ValueKey('gallery-trip-transform')),
+      findsOneWidget,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('行程详情'), findsOneWidget);
     controller.back();
     await tester.pumpAndSettle();

@@ -209,44 +209,47 @@ extension _GalleryAnnualPage on _GalleryViewState {
       padding: const EdgeInsets.only(top: 12, bottom: 14),
       child: LayoutBuilder(
         builder: (_, constraints) {
-          final menu = PopupMenuButton<int>(
-            key: const ValueKey('annual-year-selector'),
-            tooltip: '选择年份，当前 $year 年',
-            initialValue: year,
-            onSelected: c.selectAnnualYear,
-            position: PopupMenuPosition.under,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            color: t.raised,
-            itemBuilder: (_) => [
-              for (final item in years)
-                CheckedPopupMenuItem<int>(
-                  value: item,
-                  checked: item == year,
-                  child: _text('$item 年'),
-                ),
-            ],
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: t.surfaceContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _text(
-                      '$year 年',
-                      role: GalleryTypography.label,
-                      color: t.action,
+          final menu = _menuAnchor(
+            'annual-year-selector',
+            Semantics(
+              button: true,
+              expanded: c.overlay == GalleryOverlay.annualYear,
+              child: Tooltip(
+                message: '选择年份，当前 $year 年',
+                child: InkWell(
+                  key: const ValueKey('annual-year-selector'),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _openDropdown(
+                    GalleryOverlay.annualYear,
+                    'annual-year-selector',
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: t.surfaceContainer,
+                      borderRadius: BorderRadius.circular(14),
                     ),
-                    Icon(Icons.expand_more_rounded, color: t.action, size: 18),
-                  ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _text(
+                            '$year 年',
+                            role: GalleryTypography.label,
+                            color: t.action,
+                          ),
+                          Icon(
+                            Icons.expand_more_rounded,
+                            color: t.action,
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -798,52 +801,66 @@ extension _GalleryAnnualPage on _GalleryViewState {
               .map((key) => cards[key])
               .nonNulls
               .firstOrNull;
-    return _panel(
-      InkWell(
-        onTap: () {
-          if (trip != null) {
-            c.showOverlay(GalleryOverlay.trip, trip: trip, card: card);
-          } else {
-            _annualOpenList(
-              AnnualTripFilterKind.earliestDay,
-              _annualShortDate(date),
-              year.year,
-              _annualDateKey(date),
-            );
-          }
-        },
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Icon(Icons.place_outlined, color: t.action),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _text(
-                      _annualShortDate(date),
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                    ),
-                    _text(
-                      trip != null ? '最早记录的一趟' : '最早有记录的一天',
-                      role: GalleryTypography.card,
-                    ),
-                    if (trip?['sub'] case final String label
-                        when label.isNotEmpty)
-                      _text(
-                        label,
-                        role: GalleryTypography.label,
-                        color: t.muted,
-                      ),
-                  ],
+    final content = Padding(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          Icon(Icons.place_outlined, color: t.action),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _text(
+                  _annualShortDate(date),
+                  role: GalleryTypography.caption,
+                  color: t.muted,
                 ),
-              ),
-              Icon(Icons.chevron_right_rounded, color: t.muted),
-            ],
+                _text(
+                  trip != null ? '最早记录的一趟' : '最早有记录的一天',
+                  role: GalleryTypography.card,
+                ),
+                if (trip?['sub'] case final String label when label.isNotEmpty)
+                  _text(label, role: GalleryTypography.label, color: t.muted),
+              ],
+            ),
           ),
+          Icon(Icons.chevron_right_rounded, color: t.muted),
+        ],
+      ),
+    );
+    if (trip == null) {
+      return _panel(
+        InkWell(
+          key: const ValueKey('annual-milestone'),
+          onTap: () => _annualOpenList(
+            AnnualTripFilterKind.earliestDay,
+            _annualShortDate(date),
+            year.year,
+            _annualDateKey(date),
+          ),
+          child: content,
+        ),
+        padding: EdgeInsets.zero,
+      );
+    }
+    final anchorId = 'trip-${_entry.id}-annual-earliest-${id ?? trip.hashCode}';
+    return _panel(
+      _GalleryTripSource(
+        key: ValueKey('trip-source-$anchorId'),
+        registry: widget.anchors,
+        controller: c,
+        id: anchorId,
+        child: InkWell(
+          key: const ValueKey('annual-milestone'),
+          onTap: () => c.showOverlay(
+            GalleryOverlay.trip,
+            trip: trip,
+            card: card,
+            anchorId: anchorId,
+            anchor: widget.anchors.boundsOf(anchorId),
+          ),
+          child: content,
         ),
       ),
       padding: EdgeInsets.zero,
