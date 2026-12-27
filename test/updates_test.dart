@@ -238,6 +238,58 @@ void main() {
     expect(requests, 2);
   });
 
+  testWidgets('设置行已被回收时下载失败仍在原弹窗提示并可重试', (tester) async {
+    final service = UpdateService(
+      currentBuild: 1,
+      manifestUrl: 'https://example.com/manifest',
+      fetch: (_, _) async =>
+          Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+    );
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    final result = Completer<bool>();
+    final errors = <String>[];
+    var launches = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: active,
+            builder: (_, visible, _) => visible
+                ? UpdateCheckButton(
+                    service: service,
+                    openUrl: (_) async => ++launches == 1 ? result.future : true,
+                    onFeedback: (message, _) => errors.add(message),
+                  )
+                : const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    final settings = tester.element(find.byType(UpdateCheckButton));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('前往下载'));
+    active.value = false;
+    await tester.pumpAndSettle();
+    expect(settings.mounted, isFalse);
+    result.complete(false);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(errors, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('无法打开下载链接'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('前往下载'));
+    await tester.pumpAndSettle();
+    expect(launches, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   test('manual checks bypass startup cache without replacing it', () async {
     var calls = 0;
     final service = UpdateService(

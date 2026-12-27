@@ -530,33 +530,45 @@ Future<void> showUpdateDialog(
 }) {
   final navigator = Navigator.of(context, rootNavigator: true);
   final visible = _visibleUpdates[navigator] ??= {};
+  bool reportFailure(String message) {
+    // A root dialog can outlive the settings row that opened it.
+    if (!context.mounted || onDownloadFailure == null) return false;
+    onDownloadFailure(message);
+    return true;
+  }
+
   return visible[manifest.build] ??=
       showGalleryDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => _UpdateDialog(manifest, openUrl, onDownloadFailure),
+        builder: (_) => _UpdateDialog(manifest, openUrl, reportFailure),
       ).whenComplete(() {
         visible.remove(manifest.build);
       });
 }
 
 class _UpdateDialog extends StatefulWidget {
-  const _UpdateDialog(this.manifest, this.openUrl, this.onDownloadFailure);
+  const _UpdateDialog(this.manifest, this.openUrl, this.reportFailure);
 
   final UpdateManifest manifest;
   final Future<bool> Function(Uri)? openUrl;
-  final ValueChanged<String>? onDownloadFailure;
+  final bool Function(String) reportFailure;
 
   @override
   State<_UpdateDialog> createState() => _UpdateDialogState();
 }
 
 class _UpdateDialogState extends State<_UpdateDialog> {
+  static const _failure = '无法打开下载链接，请稍后重试';
   bool _opening = false;
+  bool _linkFailed = false;
 
   Future<void> _download() async {
     if (_opening) return;
-    setState(() => _opening = true);
+    setState(() {
+      _opening = true;
+      _linkFailed = false;
+    });
     var opened = false;
     try {
       final url = widget.manifest.downloadUrl;
@@ -570,17 +582,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final current = ModalRoute.isCurrentOf(context) == true;
     if (opened && current) {
       Navigator.pop(context);
-    } else {
-      setState(() => _opening = false);
-      if (!current) return;
-      const message = '无法打开下载链接，请稍后重试';
-      if (widget.onDownloadFailure case final feedback?) {
-        feedback(message);
-      } else {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text(message)));
-      }
+      return;
     }
+    final inline = current && !widget.reportFailure(_failure);
+    if (!mounted) return;
+    setState(() {
+      _opening = false;
+      _linkFailed = inline;
+    });
   }
 
   @override
@@ -588,7 +597,23 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     canPop: false,
     child: AlertDialog(
       title: Text('发现新版本 ${widget.manifest.version}'),
-      content: SingleChildScrollView(child: Text(widget.manifest.notes)),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_linkFailed)
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _failure,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            Text(widget.manifest.notes),
+          ],
+        ),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
