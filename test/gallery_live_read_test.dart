@@ -3343,6 +3343,9 @@ void main() {
       await _navigate(tester, 'trips');
       expect(find.text('交通联合电子现金消费'), findsOneWidget);
       expect(find.text('暂无行程记录'), findsNothing);
+      if (!wallet) {
+        expect(_liveAdapter(tester).controller.current.type, '交通联合电子现金');
+      }
       expect(find.text('-¥ 10.00'), findsNWidgets(wallet ? 2 : 1));
       await tester.tap(find.text('全部来源'));
       await tester.pumpAndSettle();
@@ -3368,6 +3371,11 @@ void main() {
       expect(find.text('-¥ 10.00'), findsOneWidget);
       await tester.tap(find.text('交通联合电子现金消费'));
       await tester.pumpAndSettle();
+      if (!wallet) {
+        expect(find.text('未识别交通卡'), findsNothing);
+        expect(c.current.type, '交通联合电子现金');
+        expect(c.current.currencyCode, isNull);
+      }
       expect(find.text('08:30:00'), findsWidgets);
       expect(find.text('记录槽位'), findsOneWidget);
       expect(find.text('2'), findsOneWidget);

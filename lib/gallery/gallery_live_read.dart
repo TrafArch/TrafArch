@@ -1575,7 +1575,12 @@ class _GalleryLiveRead extends ChangeNotifier
       city: saved?.card.city ?? tuReaderText(identity?.cityName) ?? '未知',
       type:
           saved?.card.type ??
-          (capturedType == null ? '交通卡' : cardTypeLabel(capturedType)),
+          switch (capturedType) {
+            null => '交通卡',
+            // Cash-only reads have a parser id and no archive card type.
+            CardParserIds.tunionCash => transitTypeLabel(capturedType),
+            _ => cardTypeLabel(capturedType),
+          },
       valid: expiryDate != null
           ? expertDate(expiryDate)
           : saved?.card.valid ?? '未知',
