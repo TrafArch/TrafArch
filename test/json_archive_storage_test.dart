@@ -141,6 +141,76 @@ void main() {
     });
   }
 
+  test('恢复备份时完整档案独有的同 ID 批次也必须核对原文', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final conflict = complete.copyWith(
+      batches: [
+        complete.batches.last.copyWith(payloadJson: '{"v":99,"data":"other"}'),
+      ],
+    );
+    await expectLater(
+      repo.previewImportDocuments([conflict]),
+      throwsFormatException,
+    );
+    await expectLater(repo.importDocuments([conflict]), throwsFormatException);
+    expect((await repo.exportDocuments()).single.encode(), complete.encode());
+    expect(await repo.watchBatches(complete.card.id).first, hasLength(1));
+    for (final report in [
+      await repo.previewImportDocuments([complete]),
+      await repo.importDocuments([complete]),
+    ]) {
+      expect(report.skippedBatches, 2);
+      expect(report.addedBatches, 0);
+    }
+    final restored = (await repo.exportDocuments()).single;
+    expect(restored.batches, complete.batches);
+    expect(restored.batchExtensions, complete.batchExtensions);
+    expect(await repo.watchBatches(complete.card.id).first, complete.batches);
+  });
+
+  test('恢复备份不能占用另一张卡未入索引的批次，也不能借补齐操作覆盖它', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final other = CardArchiveDocument(
+      card: complete.card.copyWith(id: 'second', cardFingerprint: 'test:second'),
+      batches: [
+        complete.batches.last.copyWith(
+          cardId: 'second',
+          cardFingerprint: 'test:second',
+          payloadJson: '{"v":99,"data":"other"}',
+        ),
+      ],
+      fieldObservationTimes: const {},
+    );
+    await expectLater(
+      repo.previewImportDocuments([other]),
+      throwsFormatException,
+    );
+    await expectLater(repo.importDocuments([other]), throwsFormatException);
+    expect((await repo.getAllCards()).single, complete.card);
+
+    // Also simulate an existing cross-card collision in the old indexes.
+    final partial = complete.copyWith(batches: [complete.batches.first]);
+    await ArchiveDocumentStore(db).put(partial);
+    await repo.importDocuments([other]);
+    await ArchiveDocumentStore(db).put(complete);
+    await expectLater(
+      repo.previewImportDocuments([partial]),
+      throwsFormatException,
+    );
+    await expectLater(repo.importDocuments([partial]), throwsFormatException);
+    expect(await repo.watchBatches(other.card.id).first, other.batches);
+    expect(
+      (await repo.exportDocuments()).map((doc) => doc.encode()),
+      unorderedEquals([complete.encode(), other.encode()]),
+    );
+  });
+
   test('与档案独有批次完全相同的读取仍复用原来的 ID 和首次时间', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);

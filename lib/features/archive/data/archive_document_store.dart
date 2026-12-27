@@ -385,21 +385,63 @@ class ArchiveDocumentStore {
       }
       existingByFingerprint[document.card.cardFingerprint] = document;
     }
-    final batchIds = [
+    // Imports write back every batch of a merged card. Check the document's
+    // full set, including IDs absent from the legacy index or the input file.
+    final storedBatches = <String, CardReadBatch>{};
+    void rememberBatch(CardReadBatch batch) {
+      final previous = storedBatches.putIfAbsent(batch.id, () => batch);
+      if (previous != batch) {
+        throw const FormatException('批次原文或归属与索引冲突，未导入任何数据');
+      }
+    }
+
+    for (final document in existingByFingerprint.values) {
+      document.batches.forEach(rememberBatch);
+    }
+    final batchIds = {
+      ...storedBatches.keys,
       for (final doc in checked)
         for (final batch in doc.batches) batch.id,
-    ];
-    final storedBatches = <String, CardReadBatch>{};
+    };
     if (batchIds.isNotEmpty) {
       final rows = await db
           .customSelect(
             'SELECT * FROM card_read_batches WHERE id IN (SELECT value FROM json_each(?))',
-            variables: [Variable(jsonEncode(batchIds))],
+            variables: [Variable(jsonEncode(batchIds.toList()))],
           )
           .get();
       for (final row in rows) {
         final batch = db.cardReadBatches.map(row.data);
-        storedBatches[batch.id] = batch;
+        rememberBatch(batch);
+        batchIds.remove(batch.id);
+      }
+      // An unindexed ID may still belong to another complete archive. Check
+      // all such IDs together, without returning other cards' payloads.
+      if (batchIds.isNotEmpty) {
+        final conflict = await db
+            .customSelect(
+              r'''
+          SELECT 1 FROM archive_documents d
+          WHERE d.dirty=0 AND d.card_id NOT IN (SELECT value FROM json_each(?))
+            AND EXISTS (
+              SELECT 1 FROM json_each(
+                CASE WHEN json_valid(d.payload_json) THEN d.payload_json END,
+                '$.batches'
+              ) b
+              WHERE json_extract(CASE WHEN b.type='object' THEN b.value END, '$.id')
+                IN (SELECT value FROM json_each(?))
+            )
+          LIMIT 1
+          ''',
+              variables: [
+                Variable(jsonEncode(matching.keys.toList())),
+                Variable(jsonEncode(batchIds.toList())),
+              ],
+            )
+            .getSingleOrNull();
+        if (conflict != null) {
+          throw const FormatException('批次 ID 已属于其他卡片，未导入任何数据');
+        }
       }
     }
     final planned = <CardArchiveDocument>[];
