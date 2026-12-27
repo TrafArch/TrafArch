@@ -837,11 +837,16 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       final position = _knowledgeScroll.position;
       // 目标相对视口顶部的距离（含吸顶头占位）→ 再让出收合高度。
       final delta = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      final offset = (position.pixels + delta - clearance - 8).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if (duration == Duration.zero) {
+        _knowledgeScroll.jumpTo(offset);
+        return;
+      }
       await _knowledgeScroll.animateTo(
-        (position.pixels + delta - clearance - 8).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        ),
+        offset,
         duration: duration,
         curve: GalleryMotion.curve,
       );

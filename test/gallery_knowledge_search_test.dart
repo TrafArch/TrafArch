@@ -68,6 +68,27 @@ void main() {
   final entry = find.byKey(const ValueKey('knowledge-search-entry'));
   final input = find.byKey(const ValueKey('knowledge-search-input'));
 
+  testWidgets('开启减少动态效果后，搜索远处站点直接定位且返回保留查询', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final controller = await openKnowledge(tester, () async => index);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '站24');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '站24'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(controller.knowledgeCityStation, '站24');
+    expect(find.text('站24').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.knowledgeSearch);
+    expect(tester.widget<TextField>(input).controller!.text, '站24');
+  });
+
   testWidgets('nested knowledge cities retain their own route selection', (
     tester,
   ) async {
