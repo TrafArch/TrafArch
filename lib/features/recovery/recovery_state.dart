@@ -68,9 +68,12 @@ class RecoveryCapture {
         'currencyCode': item.currencyCode,
         'transactionCount': item.transactionCount,
         'readAt': item.readAt?.toUtc().toIso8601String(),
-        // The reader already shares a single validated snapshot between
-        // preview and save. Keep unequal copies so a conflict is still caught.
-        if (item.sessionDataJson != snapshotJson)
+        // Explicitly distinguish a shared snapshot from a legacy capture
+        // that never had one. Keep unequal copies to detect conflicts.
+        if (item.sessionDataJson != null &&
+            item.sessionDataJson == snapshotJson)
+          'usesSharedSnapshot': true
+        else if (item.sessionDataJson != null)
           'snapshot': item.sessionDataJson,
         'identity': {
           'cardType': item.identity.cardType,
@@ -91,6 +94,9 @@ class RecoveryCapture {
       throw const FormatException('Mismatched recovery capture');
     }
     final snapshot = display ?? queued;
+    if (snapshot == null && p?['usesSharedSnapshot'] == true) {
+      throw const FormatException('Missing shared recovery snapshot');
+    }
     if (snapshot != null && CardSessionSnapshot.decode(snapshot) == null) {
       throw const FormatException('Invalid recovery snapshot');
     }

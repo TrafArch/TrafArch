@@ -576,6 +576,32 @@ void main() {
     expect(restored.frames, capture.frames);
   });
 
+  test('去重后的唯一快照缺失时不把不完整读取当作旧现场保存', () async {
+    final wire = jsonDecode(_state().encode()) as Map;
+    (wire['capture'] as Map).remove('snapshotJson');
+    final reopened = appFor(_Memory()..text = jsonEncode(wire));
+    await reopened.init();
+    expect(await reopened.saveRecoveredCapture(), ArchiveSaveResult.stale);
+    expect(await reopened.cardRepository.getAllCards(), isEmpty);
+    expect(reopened.recoveryNotice, contains('无法恢复'));
+  });
+
+  test('旧版无快照的完整摘要和帧仍可恢复', () {
+    final original = _state().capture!;
+    final wire = original.toJson();
+    wire.remove('snapshotJson');
+    wire['pending'] = {
+      'id': 'legacy',
+      'fingerprint': 'TU::001234',
+      'snapshot': null,
+      'identity': {'cardType': 'tunion', 'source': 'legacy'},
+    };
+    final restored = RecoveryCapture.fromJson(wire);
+    expect(restored.summary, original.summary);
+    expect(restored.frames, original.frames);
+    expect(restored.canSave, isTrue);
+  });
+
   test('去重后仍超过 8 MiB 的现场不截断原文，按 UTF-8 字节拒绝写入', () {
     final state = RecoveryState(
       savedAt: DateTime.now(),
@@ -597,6 +623,7 @@ void main() {
       final capture = wire['capture'] as Map;
       final pending = capture['pending'] as Map;
       // Legacy checkpoints put the same text on both sides.
+      pending.remove('usesSharedSnapshot');
       pending['snapshot'] = text;
       (missing == 'snapshot' ? pending : capture).remove(missing);
       final memory = _Memory()..text = jsonEncode(wire);
@@ -1260,6 +1287,7 @@ void main() {
     final wire = jsonDecode(_state().encode()) as Map;
     final capture = wire['capture'] as Map;
     capture.remove('snapshotJson');
+    (capture['pending'] as Map).remove('usesSharedSnapshot');
     (capture['pending'] as Map).remove('snapshot');
     capture['frames'] = [false];
     expect(() => RecoveryState.decode(jsonEncode(wire)), throwsFormatException);
