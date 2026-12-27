@@ -874,6 +874,57 @@ void main() {
 
   final firstFare = '7017${_tuFare.substring(4)}';
   final secondFare = '7016${_tuFare.substring(4)}';
+  for (final (name, bulk, prefix, expected) in [
+    ('平铺整笔和残尾', true, '${firstFare}0011', [firstFare]),
+    ('合装模板内的完整扣款', true, '7045$firstFare$secondFare', [
+      firstFare,
+      secondFare,
+    ]),
+    ('不足一笔', true, _tuFare.substring(0, 44), <String>[]),
+    ('第 2 槽已收整笔', false, secondFare, [firstFare, secondFare]),
+    ('第 2 槽回卷', false, firstFare, [firstFare]),
+  ]) {
+    test('TU 0x18 GET RESPONSE 断场保留已核实交易，$name', () async {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final secondFrameBytes = prefix.length ~/ 2 - 6;
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        sent.add(hex);
+        if (link.selected == 'tu') {
+          if (!bulk && hex == '00B201C500') return _ChipLink._ok(firstFare);
+          if (hex == (bulk ? '00B201C500' : '00B202C400')) {
+            return [..._bytes(prefix.substring(0, 12)), 0x61, secondFrameBytes];
+          }
+          if (command[1] == 0xC0 && command[4] == secondFrameBytes) {
+            return _bytes('${prefix.substring(12)}6117');
+          }
+          if (hex == '00C0000017') {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+        }
+        return link.call(command);
+      }).scan();
+      expect(sent.last, '00C0000017');
+      final card = scan.result!.parsedCard;
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.map((r) => r.rawHex), expected);
+      expect(card.transactions.map((r) => r.recordNumber), [
+        for (var i = 1; i <= expected.length; i++) i,
+      ]);
+      expect(card.transactionFileObserved, !bulk);
+      final tu = scan.applications.singleWhere((app) => app.appId == 'tu');
+      expect(tu.observations.values, contains(prefix));
+      expect(tu.recordCount, expected.length);
+      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(scan.applications.last.probed, isFalse);
+      expect(sent, isNot(contains(_cashSelect)));
+    });
+  }
+
   for (final (name, bulk, individual, expectedSlots) in [
     ('平铺流水', '$firstFare$secondFare', <int, String>{}, [3]),
     ('逐槽返回多笔', null, {1: '$firstFare$secondFare'}, [1, 3]),

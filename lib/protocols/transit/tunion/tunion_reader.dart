@@ -345,26 +345,66 @@ class CommonUnitTu {
   Future<void> _readTransactions(List<TUnionTransaction> records) async {
     _transactionFileObserved = false;
     var nextRecord = 1;
+    String? firstRaw;
+    String? firstIndividualRaw;
 
-    final bulk = await _exchange(
-      TUnionApdu.readRecord(_transactionFileSfi, 1, mode: 0x05, le: 0x00),
-    );
+    bool appendRows(List<int> payload, int number, {required bool bulk}) {
+      final decoded = _decodeRecords(payload, firstRecordNumber: number);
+      if (bulk) {
+        records.addAll(decoded);
+        firstRaw = records.firstOrNull?.rawHex;
+        return true;
+      }
+      for (final record in decoded) {
+        // Some cards wrap or ignore P1. Compare the complete record, never just
+        // its sequence, so distinct transactions with equal sequences survive.
+        if (record.rawHex == firstRaw || record.rawHex == firstIndividualRaw) {
+          return false;
+        }
+        firstIndividualRaw ??= record.rawHex;
+        records.add(record);
+      }
+      return true;
+    }
+
+    Future<List<int>> readAt(int number, {bool bulk = false}) async {
+      try {
+        return await _exchange(
+          TUnionApdu.readRecord(
+            _transactionFileSfi,
+            number,
+            mode: bulk ? 0x05 : 0x04,
+          ),
+        );
+      } on ApduTransportException catch (error) {
+        final prefix = _interruptedPrefix(error);
+        if (prefix != null) {
+          final source = bulk ? '批量' : '#$number';
+          observations['SFI 0x18 $source（续帧中断）'] = TUnionCodec.hexBytes(
+            prefix,
+          )!;
+          // Complete slots are usable. The response as a whole never arrived,
+          // so it cannot establish an empty or successfully read file.
+          final payload = _transactionPayload(prefix);
+          if (payload != null) appendRows(payload, number, bulk: bulk);
+        }
+        rethrow;
+      }
+    }
+
+    final bulk = await readAt(1, bulk: true);
     if (_isSuccess(bulk)) {
       final payload = _transactionPayload(_stripSw(bulk));
       if (payload != null) {
         _transactionFileObserved = payload.length % _transactionRecordSize == 0;
-        records.addAll(_decodeRecords(payload));
+        appendRows(payload, 1, bulk: true);
         // Empty and invalid rows occupy slots; reread an incomplete tail.
         nextRecord = payload.length ~/ _transactionRecordSize + 1;
       }
     }
 
-    final firstRaw = records.firstOrNull?.rawHex;
-    String? firstIndividualRaw;
     for (var i = nextRecord; i <= _maxTransactionRecords;) {
-      final resp = await _exchange(
-        TUnionApdu.readRecord(_transactionFileSfi, i, le: 0x00),
-      );
+      final resp = await readAt(i);
       if (!_isSuccess(resp)) break;
       final data = _stripSw(resp);
       if (data.isEmpty) break;
@@ -386,15 +426,7 @@ class CommonUnitTu {
       }
       // Keep the existing compatibility with cards returning several records
       // even for a single-record request, including their physical slot stride.
-      for (final record in _decodeRecords(payload, firstRecordNumber: i)) {
-        // Some cards wrap or ignore P1. Compare the complete record, never just
-        // its sequence, so distinct transactions with equal sequences survive.
-        if (record.rawHex == firstRaw || record.rawHex == firstIndividualRaw) {
-          return;
-        }
-        firstIndividualRaw ??= record.rawHex;
-        records.add(record);
-      }
+      if (!appendRows(payload, i, bulk: false)) return;
       i += slots;
     }
   }
