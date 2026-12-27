@@ -321,7 +321,10 @@ class CardSessionSnapshot {
   /// retry gets a new attempt/session ID and every physical frame has a new
   /// capture timestamp. All protocol fields, observations and unknown fields
   /// remain part of the identity.
-  static String? contentIdentity(String json) {
+  static String? contentIdentity(String json) =>
+      _contentIdentity(json, balanceSource: false);
+
+  static String? _contentIdentity(String json, {required bool balanceSource}) {
     final decoded = decodeResult(json);
     if (decoded.status != SnapshotDecodeStatus.supported &&
         decoded.status != SnapshotDecodeStatus.legacy) {
@@ -330,6 +333,40 @@ class CardSessionSnapshot {
     try {
       final value = jsonDecode(json);
       if (value is! Map<String, dynamic>) return null;
+      // A partial capture carries a copy of a prior full capture. Replaying
+      // the same source batch also changes its device clocks and attempt ID.
+      // Compare its content once, retaining the batch ID and every other field.
+      final measured = decoded.snapshot?.context.observedFields['balanceFen'];
+      final observations = value['observations'];
+      if (balanceSource) {
+        if (measured != true ||
+            observations is! Map ||
+            observations['balanceFen'] is! int ||
+            value.containsKey('retainedBalanceSource')) {
+          return null;
+        }
+      } else if (measured == false &&
+          observations is Map &&
+          observations.containsKey('balanceFen') &&
+          observations['balanceFen'] == null) {
+        final link = value['retainedBalanceSource'];
+        if (link
+            case {
+              'version': 1,
+              'batchId': final String id,
+              'observedAt': final int at,
+              'payloadJson': final String raw,
+            }
+            when id.isNotEmpty &&
+                at >= -8640000000000000 &&
+                at <= 8640000000000000) {
+          final stable = _contentIdentity(raw, balanceSource: true);
+          if (stable != null) {
+            link['payloadJson'] = stable;
+            link['observedAt'] = 0;
+          }
+        }
+      }
       // Only the known envelope and physical evidence carry reader clocks.
       // Identically named fields in protocol data or unknown extensions may
       // identify different card observations and must compare in full.

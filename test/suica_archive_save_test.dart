@@ -325,28 +325,74 @@ void main() {
     expect(updated.card.balanceText, 'JP￥850');
   });
 
+  Future<void> saveTruncated(AppDependencies app, int at, int? balance) async {
+    await _complete(
+      app,
+      _read(balance: balance, truncatedBlock: true),
+      'capture-$at',
+      DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
+    );
+    expect(await app.acceptPendingSave('capture-$at'), isTrue);
+  }
+
+  test('交替读出和漏读相同余额时，来源重读不增加部分读取批次', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+
+    await saveTruncated(app, 100, 900);
+    await saveTruncated(app, 200, null);
+    final first = (await repo.exportDocuments()).single;
+    await saveTruncated(app, 300, 900);
+    await saveTruncated(app, 400, null);
+    final replay = (await repo.exportDocuments()).single;
+    expect(replay.batches.map((b) => b.readAt), [200, 100]);
+    expect(replay.batches.map((b) => b.id), first.batches.map((b) => b.id));
+    final history = await ArchiveHistory(repo).load(first.card.id);
+    expect(history.balanceSource!.observedAt, 300);
+    expect(history.balanceText, 'JP￥900');
+    expect(projectArchiveRecords([history]), hasLength(2));
+    final partial = jsonDecode(replay.batches.first.payloadJson) as Map;
+    final source = partial['retainedBalanceSource'] as Map;
+    final original = jsonDecode(source['payloadJson'] as String) as Map;
+    final identity = CardSessionSnapshot.contentIdentity;
+    final expected = identity(replay.batches.first.payloadJson);
+    expect(expected, isNotNull);
+    for (final changed in [
+      {'batchId': 'another-batch'},
+      {'payloadJson': jsonEncode({...original, 'futureEvidence': true})},
+      {'observedAt': null},
+    ]) {
+      final raw = jsonEncode({
+        ...partial,
+        'retainedBalanceSource': {...source, ...changed},
+      });
+      expect(identity(raw), isNot(expected));
+    }
+    await repo.importDocuments([first]);
+    final merged = (await repo.exportDocuments()).single;
+    expect(merged.batches, replay.batches);
+    expect(merged.card.sessionDataJson, replay.card.sessionDataJson);
+    await saveTruncated(app, 500, 850);
+    await saveTruncated(app, 600, null);
+    final changed = (await repo.exportDocuments()).single;
+    expect(changed.batches.map((b) => b.readAt), [600, 500, 200, 100]);
+    expect(changed.card.balanceText, 'JP￥850');
+  });
+
   test('余额来源更新过的摘要转入保留摘要后，不再重复展示和导出不完整块', () async {
     final app = _app(testDatabase());
     await app.init();
     final repo = app.cardRepository;
-    Future<void> save(int at, int? amount) async {
-      await _complete(
-        app,
-        _read(balance: amount, truncatedBlock: true),
-        'capture-$at',
-        DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
-      );
-      expect(await app.acceptPendingSave('capture-$at'), isTrue);
-    }
 
-    await save(100, 900);
-    await save(300, null);
-    await save(200, 850);
+    await saveTruncated(app, 100, 900);
+    await saveTruncated(app, 300, null);
+    await saveTruncated(app, 200, 850);
     final earlier = (await repo.exportDocuments()).single;
     expect(earlier.card.balanceText, 'JP￥850');
     expect(earlier.batches, hasLength(3));
     await repo.deleteCard(earlier.card.id);
-    await save(400, 800);
+    await saveTruncated(app, 400, 800);
     final later = (await repo.exportDocuments()).single;
     await repo.deleteCard(later.card.id);
     for (final (first, second) in [(earlier, later), (later, earlier)]) {
