@@ -182,6 +182,39 @@ void main() {
     },
   );
 
+  for (final startWide in [true, false]) {
+    testWidgets('行程详情跨宽度切换后收起，转场结束前只显示一张票据（宽屏开始=$startWide）', (tester) async {
+      const wide = Size(1200, 900);
+      const phone = Size(412, 892);
+      await pumpTrips(tester, size: startWide ? wide : phone);
+      await tester.tap(find.text('陆家嘴').last);
+      await tester.pumpAndSettle();
+      final id = controller.navigationStack.last.anchorId;
+      final source = find.byKey(ValueKey('trip-source-$id'));
+      double opacity() => tester
+          .widget<Opacity>(
+            find.descendant(of: source, matching: find.byType(Opacity)).first,
+          )
+          .opacity;
+
+      expect(opacity(), 0);
+      tester.view.physicalSize = startWide ? phone : wide;
+      await tester.pumpAndSettle();
+      expect(opacity(), 0);
+      await tester.tap(
+        find.descendant(of: surface, matching: find.byTooltip('关闭')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 190));
+      expect(find.byKey(const ValueKey('trip-flight-ticket')), findsOneWidget);
+      expect(opacity(), 0);
+      await tester.pumpAndSettle();
+      expect(opacity(), 1);
+      expect(source.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('wide drawer uses the same measured container flight', (
     tester,
   ) async {

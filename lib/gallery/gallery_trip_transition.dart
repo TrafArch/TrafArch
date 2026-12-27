@@ -20,7 +20,7 @@ class _GalleryTripSource extends StatefulWidget {
 }
 
 class _GalleryTripSourceState extends State<_GalleryTripSource> {
-  bool flying = false;
+  _GalleryTripSurfaceState? _flight;
 
   @override
   void initState() {
@@ -43,8 +43,11 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
     }
   }
 
-  void restore() {
-    flying = false;
+  void restore(_GalleryTripSurfaceState owner) {
+    // Resizing can mount the drawer before the old sheet is disposed. Only
+    // the surface still showing this ticket can reveal the source again.
+    if (!identical(_flight, owner)) return;
+    _flight = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() {});
     });
@@ -66,7 +69,7 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
       builder: (context, child) {
         final hidden =
             !MediaQuery.disableAnimationsOf(context) &&
-            (flying ||
+            (_flight != null ||
                 widget.controller.navigationStack.any(
                   (entry) =>
                       entry.anchorId == widget.id && entry.anchor != null,
@@ -115,13 +118,13 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
     if (_source == null && source != null) {
       _source = source;
       _snapshot = source.widget.child;
-      source.flying = true;
+      source._flight = this;
     }
   }
 
   @override
   void dispose() {
-    _source?.restore();
+    _source?.restore(this);
     super.dispose();
   }
 
