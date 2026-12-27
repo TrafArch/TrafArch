@@ -310,6 +310,64 @@ void main() {
     expect(find.text('交通资料已更新'), findsNothing);
   });
 
+  for (final replace in [true, false]) {
+    testWidgets('资料弹窗准备期间手动复查，校正后的启动报告仍显示一次，另有更新=$replace', (tester) async {
+      installed = 2338;
+      final idle = ValueNotifier(true);
+      final waiting = Completer<void>();
+      var manual = false;
+      var attempts = 0;
+      final updates = ReferenceUpdateCoordinator((stream) async {
+        if (stream == ReferenceUpdateStream.cu && !replace && !manual) {
+          throw const VisualUpdateException(VisualUpdateFailure.gateway);
+        }
+        if (stream == ReferenceUpdateStream.tu && !manual ||
+            stream == ReferenceUpdateStream.cu && replace) {
+          return VisualUpdateResult.updated;
+        }
+        return VisualUpdateResult.upToDate;
+      });
+      addTearDown(idle.dispose);
+      addTearDown(updates.dispose);
+      await tester.pumpWidget(
+        app(
+          references: updates,
+          idle: idle,
+          presenter: (show) async {
+            attempts++;
+            await waiting.future;
+            await show();
+            return true;
+          },
+        ),
+      );
+      await updates.checkAtStartup();
+      await tester.pumpAndSettle();
+      expect(attempts, 1);
+      final original = updates.pendingAutomaticReport;
+      expect(original, isNotNull);
+      manual = true;
+      final owner = Object();
+      updates.beginManualPresentation(owner);
+      final report = await updates.checkManually();
+      updates.endManualPresentation(owner, displayed: report);
+      await tester.pumpAndSettle();
+      expect(updates.pendingAutomaticReport, isNot(same(original)));
+      waiting.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('交通资料已更新'), findsOneWidget);
+      expect(find.text('本次已自动更新 1 项资料。'), findsOneWidget);
+      expect(find.textContaining('CU未更新'), findsNothing);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+      idle.value = false;
+      idle.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('交通资料已更新'), findsNothing);
+      expect(updates.pendingAutomaticReport, isNull);
+    });
+  }
+
   testWidgets('资料没有成功启用时只完成检查，不弹结果', (tester) async {
     installed = 2338;
     final updates = ReferenceUpdateCoordinator((stream) async {

@@ -225,16 +225,20 @@ class _UpdatePromptState extends State<UpdatePrompt>
       _referenceScheduled = false;
       if (!_referenceReady) return;
       final coordinator = widget.referenceUpdates;
-      final report = coordinator?.pendingAutomaticReport;
-      if (coordinator == null || report == null) return;
+      if (coordinator == null || coordinator.pendingAutomaticReport == null) {
+        return;
+      }
       _referencePresenting = true;
       try {
         Future<void> present() async {
           if (!_referenceReady ||
-              !identical(widget.referenceUpdates, coordinator) ||
-              !identical(coordinator.pendingAutomaticReport, report)) {
+              !identical(widget.referenceUpdates, coordinator)) {
             return;
           }
+          // A manual check can revise the pending report while the host
+          // releases passive listening. Only show and acknowledge that revision.
+          final report = coordinator.pendingAutomaticReport;
+          if (report == null) return;
           final route = showGalleryDialog<void>(
             context: context,
             barrierDismissible: false,
