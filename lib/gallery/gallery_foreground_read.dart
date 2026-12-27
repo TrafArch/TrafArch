@@ -77,10 +77,7 @@ extension _ForegroundReading on _GalleryLiveRead {
       }
       if (!_eligible) {
         if (app.scan.listening) unawaited(_stopWaiting());
-        if (!_hostVisible &&
-            _attempt != null &&
-            !_deciding &&
-            !app.hasCompletedRead) {
+        if (!_hostVisible && _needsNfcSession) {
           unawaited(cancel());
         }
         return;

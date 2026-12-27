@@ -329,6 +329,14 @@ class _GalleryLiveRead extends ChangeNotifier
       _preparingLedger;
   bool get closing => _closing;
 
+  // Navigation and focus changes stop radio work. Once close succeeded, the
+  // local result can finish without the card or a visible Home route.
+  bool get _needsNfcSession =>
+      _attempt != null &&
+      !_deciding &&
+      !app.finishingReadLocally &&
+      !app.hasCompletedRead;
+
   _ReadPromptStage promptStage = _ReadPromptStage.waiting;
 
   /// Reader percentage (0–100) of the attempt in flight, or null while the tag
@@ -1071,9 +1079,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _endGuide();
       _syncController();
     }
-    if (_attempt != null &&
-        !_deciding &&
-        !app.hasCompletedRead &&
+    if (_needsNfcSession &&
         (_sensitive || navigation.page != GalleryPage.home && !continuous)) {
       unawaited(cancel());
     }
@@ -1868,10 +1874,7 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
-        _attempt != null &&
-        !_deciding &&
-        !app.finishingReadLocally &&
-        !app.hasCompletedRead) {
+        _needsNfcSession) {
       unawaited(cancel());
     }
     _scheduleListening();

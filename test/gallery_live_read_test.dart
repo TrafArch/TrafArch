@@ -665,6 +665,54 @@ void main() {
       return fixture;
     }
 
+    for (final action in ['切页', '弹窗遮挡']) {
+      testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
+        final reader = _ForegroundReader();
+        final app = (await startForegroundRead(tester, reader)).app;
+        final processing = Completer<void>();
+        final complete = app.scan.onCompleted!;
+        app.scan.onCompleted = (result, id, time, current) async {
+          await processing.future;
+          await complete(result, id, time, current);
+        };
+        expect(reader.tap(), isTrue);
+        await pumpUntilGalleryReady(
+          tester,
+          () => app.finishingReadLocally,
+          '进入本地整理',
+        );
+        expect(reader.closes, 1);
+        if (action == '切页') {
+          await tester.tap(find.byKey(const ValueKey('nav-trips')));
+        } else {
+          unawaited(
+            showDialog<void>(
+              context: tester.element(find.byKey(const ValueKey('nav-home'))),
+              builder: (_) => const AlertDialog(title: Text('其他操作')),
+            ),
+          );
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        processing.complete();
+        await _settleIo(tester);
+        expect(app.pendingCardSave?.balanceFen, 10000);
+        if (action == '切页') {
+          final c = _liveAdapter(tester).controller;
+          expect(c.page, GalleryPage.trips);
+          expect(c.trips, isNotEmpty);
+          await _navigate(tester, 'home');
+        } else {
+          expect(find.text('其他操作'), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
+        expect(reader.armed, isFalse);
+        expect(find.text('保存到卡包'), findsOneWidget);
+        await _unmount(tester);
+      });
+    }
+
     for (final listed in [true, false]) {
       testWidgets('现金日志为空时区分钱包未读到与单一现金应用，目录声明钱包=$listed', (tester) async {
         final reader = _ForegroundReader(

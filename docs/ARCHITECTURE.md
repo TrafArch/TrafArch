@@ -414,6 +414,8 @@ ScanController 在发现标签前分配 UUID，并把它传到 ISO-DEP / NFC-F �
 
 普通 ISO-DEP 和 NFC-F 在最后一帧返回后先等待本次 session 的 close 回执，再进行参考数据匹配、结果发布和归档。原生释放失败单独报告。多系统 FeliCa 保存逐系统结果，每个受支持系统使用自己 Polling 返回的 IDm；主卡展示和历史档案保留各自语义。
 
+首页切页、被其他路由遮挡或应用暂停时，由 `_GalleryLiveRead` 统一判断本次读取是否还需要 NFC。确认关闭并进入本地整理后，上述操作不会取消当前采集，整理与归档仍能完成。
+
 Android 主线程拥有 session 和回复集合，普通 I/O 走共享单线程队列。取消先从 active 脱离，关闭工作捕获旧 session 的句柄；abort 与最终 sweep 形成 retirement barrier，后续连接等它完成。释放超时和引擎销毁返回明确失败，不冒充物理连接已释放。旧 MethodChannel 名称和旧参数形式保留。
 
 ## 协议机制
