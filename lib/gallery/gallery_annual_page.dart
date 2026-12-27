@@ -338,6 +338,8 @@ extension _GalleryAnnualPage on _GalleryViewState {
     final period = year.year == today.year
         ? '截至 ${_annualShortDate(today)}'
         : '1 月至 12 月';
+    final rail = (year.modeCounts[TripModeFilter.rail] ?? 0) > 0;
+    final bus = (year.modeCounts[TripModeFilter.bus] ?? 0) > 0;
     return Container(
       key: const ValueKey('annual-ticket'),
       clipBehavior: Clip.antiAlias,
@@ -353,21 +355,28 @@ extension _GalleryAnnualPage on _GalleryViewState {
           LayoutBuilder(
             builder: (_, constraints) {
               final compact = constraints.maxWidth < 340;
-              return AspectRatio(
-                aspectRatio: 11 / 7,
-                child: Stack(
-                  key: const ValueKey('annual-ticket-scene'),
-                  fit: StackFit.expand,
-                  children: [
-                    ColoredBox(
-                      color: palette.sky,
-                      child: SvgPicture.asset(
-                        palette.artAsset,
-                        fit: BoxFit.contain,
+              return Stack(
+                key: const ValueKey('annual-ticket-scene'),
+                children: [
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [palette.sky, palette.haze],
+                        ),
+                      ),
+                      child: SvgPicture.string(
+                        palette.scene(bus: bus && !rail),
+                        fit: BoxFit.fill,
                         excludeFromSemantics: true,
                       ),
                     ),
-                    Padding(
+                  ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: compact ? 134 : 149),
+                    child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
                       child: Text.rich(
                         TextSpan(
@@ -399,8 +408,8 @@ extension _GalleryAnnualPage on _GalleryViewState {
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               );
             },
           ),
