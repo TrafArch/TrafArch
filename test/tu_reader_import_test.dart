@@ -247,6 +247,67 @@ void main() {
     }
   });
 
+  for (final day in [null, '20240828']) {
+    test('行旅录原行先补足日期证据再换行，只复用已观察到的归档日期 $day', () async {
+      Future<CardArchiveDocument> collect(
+        int row,
+        String? date, {
+        bool extra = false,
+        int second = 2,
+      }) async {
+        picker.file = _createFixture(
+          temp.createTempSync(),
+          firstRowId: row,
+          firstDay: date,
+          extraPayment: extra,
+          secondRowId: second,
+        );
+        await transfer.pickImport();
+        await transfer.confirmImport(
+          await transfer.previewTuReader(excluded: {'unselected'}),
+        );
+        return (await repository.exportDocuments()).single;
+      }
+
+      final other = day == null ? '20240828' : null;
+      final first = await collect(1, other);
+      final unproven = await collect(4, day);
+      expect(unproven.importedRecords, hasLength(4));
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([first]);
+      final supplemented = await collect(1, day);
+      expect(supplemented.importedRecords, hasLength(3));
+      final moved = await collect(4, day);
+      final history = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(moved.importedRecords, hasLength(3));
+      final sources = tuReaderOriginals(moved.importedRecords.first);
+      expect(sources.map((s) => s['data']['row_id']), [1, 1, 4]);
+      expect(sources.map((s) => s['data']['resolved_date']), [other, day, day]);
+      expect((await collect(4, day)).importedRecords, moved.importedRecords);
+      expect((await repository.importDocuments([first])).addedRecords, 0);
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([supplemented]);
+      final separate = await collect(4, day, extra: true);
+      expect(separate.importedRecords, hasLength(4));
+      final payments = await ArchiveHistory(repository).load(first.card.id);
+      expect(projectGalleryArchiveSpending(payments).total, 630);
+      await repository.deleteCard(first.card.id);
+      await repository.importDocuments([supplemented]);
+      final reordered = await collect(5, null, second: 4);
+      expect(reordered.importedRecords, hasLength(3));
+      expect(
+        tuReaderOriginals(reordered.importedRecords.first)
+            .last['data']['row_id'],
+        5,
+      );
+      expect(
+        tuReaderOriginals(reordered.importedRecords[1]).last['data']['row_id'],
+        4,
+      );
+    });
+  }
+
   test('截断流水无法核实原始日期，不把另一份带日期的归档直接并入', () async {
     for (final day in [null, '20240828']) {
       picker.file = _createFixture(
@@ -1817,6 +1878,8 @@ PickedArchiveFile _createFixture(
   int appReadAt = 2,
   int firstLastSeen = 2,
   int firstRowId = 1,
+  int secondRowId = 2,
+  bool extraPayment = false,
   String? firstDay = '20240828',
   bool tuWallet = false,
   bool truncatedFirst = false,
@@ -1833,7 +1896,7 @@ PickedArchiveFile _createFixture(
       CREATE TABLE transactions_archive (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, resolved_date TEXT, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       CREATE TABLE raw_records (row_id INTEGER PRIMARY KEY, app_id INTEGER, sfi TEXT, hex TEXT, rec_no INTEGER, content_hash TEXT, first_seen_at INTEGER, last_seen_at INTEGER);
       INSERT INTO transactions_archive VALUES
-        (2,1,'0x18','$_debit','20240828','test-hash',1,2),
+        ($secondRowId,1,'0x18','$_debit','20240828','test-hash',1,2),
         (3,1,'0x1A','$_credit','20240828','test-hash',1,2);
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
@@ -1841,6 +1904,12 @@ PickedArchiveFile _createFixture(
       "INSERT INTO transactions_archive VALUES (?,1,'0x18',?,?,'test-hash',1,?)",
       [firstRowId, truncatedFirst ? '01' : _debit, firstDay, firstLastSeen],
     );
+    if (extraPayment) {
+      source.execute(
+        "INSERT INTO transactions_archive VALUES (6,1,'0x18',?,?,'test-hash',1,2)",
+        [_debit, firstDay == null ? '20240828' : null],
+      );
+    }
     source.execute(
       "INSERT INTO cards VALUES (?,'测试卡',?,NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
       [sourceId, tuWallet ? 'TU' : 'CU'],
