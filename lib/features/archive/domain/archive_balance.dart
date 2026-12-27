@@ -95,10 +95,14 @@ bool isDerivedBalanceSummary(
     return false;
   }
   final latest = CardSessionSnapshot.decode(raw);
-  final attempt = latest?.extensions['captureAttemptId'];
-  if (attempt is! String || attempt.isEmpty) return false;
+  if (latest == null) return false;
+  final attempt = latest.extensions['captureAttemptId'];
+  if (latest.extensions.containsKey('captureAttemptId') &&
+      (attempt is! String || attempt.isEmpty)) {
+    return false;
+  }
   final source = ArchiveBalanceSource.fromJson(
-    latest?.extensions['retainedBalanceSource'],
+    latest.extensions['retainedBalanceSource'],
   );
   if (source == null ||
       source.observedAt > at ||
@@ -114,9 +118,9 @@ bool isDerivedBalanceSummary(
   }
   return batches.any(
     (b) =>
-        // A partial reread reuses its batch's first timestamp. Its attempt
-        // and every field other than the source link must still match.
-        b.readAt <= at &&
+        // Without an attempt ID an older snapshot must match the exact
+        // capture time. Only an identified replay can reuse an earlier batch.
+        (b.readAt == at || (attempt != null && b.readAt < at)) &&
         b.payloadJson != raw &&
         withRetainedBalanceSource(b.payloadJson, source) == raw,
   );
