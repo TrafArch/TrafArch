@@ -94,6 +94,7 @@ class TuCuWalletScan {
         tu.error = error;
       }
       tu.observations.addAll(tuReader.observations);
+      if (tuReader.transactionIssue case final issue?) tu.notes.add(issue);
       tu.card = tuReader.parsedCard;
       hints._cashListed |= tuReader.cashListed;
     }
@@ -178,7 +179,9 @@ class _WalletAttempt {
   };
 
   TransitWalletRead finish() {
-    if (card != null && info.observedBalance == null && notes.isEmpty) {
+    if (card != null &&
+        info.observedBalance == null &&
+        (id == 'tu' || notes.isEmpty)) {
       notes.add('钱包余额未读取');
     }
     final state = switch ((probed, confirmed, card != null, error != null)) {

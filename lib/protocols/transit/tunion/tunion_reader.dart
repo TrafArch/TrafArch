@@ -153,6 +153,7 @@ class CommonUnitTu {
   /// 已验证身份对应的完整或部分结果；读取异常仍由调用方独立处理。
   ParsedCard? parsedCard;
   final observations = <String, String>{};
+  String? transactionIssue;
   bool _transactionFileObserved = false;
 
   /// 最近一次读取到的交通联合卡信息（含应用序列号 / 发卡机构标识）。
@@ -175,6 +176,7 @@ class CommonUnitTu {
     _lastCardInfo = null;
     parsedCard = null;
     observations.clear();
+    transactionIssue = null;
     if (!await _selectApplication(walletAid)) return false;
     info.isTU = true;
     return true;
@@ -192,6 +194,7 @@ class CommonUnitTu {
     final variableRecords = <TUnionProcessRecord>[];
     final cycleRecords = <TUnionProcessRecord>[];
     _transactionFileObserved = false;
+    transactionIssue = null;
     try {
       merged = await _readCardInfo();
       if (!_isValidTUnionSerial(merged)) {
@@ -364,10 +367,14 @@ class CommonUnitTu {
       );
       if (!_isSuccess(resp)) break;
       final data = _stripSw(resp);
+      if (data.isEmpty) break;
       final payload = _transactionPayload(data);
-      if (payload == null && data.length == _transactionRecordSize) {
-        // A bad clock on a sequence such as 7017 also resembles a clipped
-        // template. This single-slot request still identifies the next P1.
+      // A short slot or a clipped template is not an end-of-file signal.
+      // Count only this P1 and keep the original body, including any header.
+      final header = payload == null ? _templateLengthInfo(data, 0)?.$1 : null;
+      if (data.length - (header ?? 0) < _transactionRecordSize) {
+        observations['SFI 0x18 #$i'] = TUnionCodec.hexBytes(data)!;
+        transactionIssue ??= 'TU 0x18 第 $i 槽未取得完整交易';
         i++;
         continue;
       }

@@ -906,6 +906,76 @@ void main() {
     });
   }
 
+  for (final short in [
+    '70',
+    _tuFare.substring(0, 44),
+    '7017${_tuFare.substring(0, 44)}',
+    '708117${_tuFare.substring(0, 44)}',
+  ]) {
+    test('TU 0x18 逐槽短读 ${short.length ~/ 2} 字节保留原文并读取下一槽', () async {
+      final link = _ChipLink(cashPresent: true);
+      final slots = <int>[];
+      final scan = await LocalCardReader((command) async {
+        if (link.selected == 'tu' && command[1] == 0xB2) {
+          if (command[3] == 0xC5) return _ChipLink._ok(firstFare);
+          if (command[3] == 0xC4) {
+            slots.add(command[2]);
+            return switch (command[2]) {
+              2 => _ChipLink._ok(short),
+              3 => _ChipLink._ok(secondFare),
+              _ => [0x90, 0],
+            };
+          }
+        }
+        return link.call(command);
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(slots, [2, 3, 4]);
+      expect(card.transactions.map((row) => row.rawHex), [
+        firstFare,
+        secondFare,
+      ]);
+      expect(card.transactions.map((row) => row.recordNumber), [1, 3]);
+      final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+      expect(wallet.observations['SFI 0x18 #2'], short);
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.notes.join(), contains('第 2 槽'));
+      expect(wallet.balanceFen, 10000);
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('TU 0x18 短槽后的移卡不覆盖余额，不推断文件为空', () async {
+    final link = _ChipLink(cashPresent: true);
+    final scan = await LocalCardReader((command) async {
+      if (link.selected == 'tu') {
+        switch (_hex(command)) {
+          case '00B201C500':
+            return [0x6A, 0x83];
+          case '00B201C400':
+            return _ChipLink._ok('001100');
+          case '00B202C400':
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+        }
+      }
+      return link.call(command);
+    }).scan();
+    final card = scan.result!.parsedCard;
+    expect(scan.terminalError, isNotNull);
+    expect(card.info.balanceFen, 10000);
+    expect(card.transactions, isEmpty);
+    expect(card.transactionFileObserved, isFalse);
+    final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+    expect(wallet.observations['SFI 0x18 #1'], '001100');
+    expect(wallet.transportFailure?.kind, TransportFailureKind.tagLost);
+    expect(scan.applications.last.probed, isFalse);
+    expect(link.commands, isNot(contains(_cashSelect)));
+  });
+
   test('TU 0x18 单槽截断模板不能单独证明文件已完整读取', () async {
     final link = _ChipLink();
     final slots = <int>[];
