@@ -16,6 +16,7 @@ class ReferenceUpdates {
   ReferenceUpdates(this.assets);
   final AssetBundle assets;
   final Map<String, Map<String, dynamic>> active = {};
+  final _activeRevisions = <String, int>{};
   final _verifiedFiles = <String, (String, int, DateTime, DateTime)>{};
   static final _commits = <String, Future<void>>{};
 
@@ -74,6 +75,7 @@ class ReferenceUpdates {
         final package = await ReferencePackage.open(protocol, bundle: bundle);
         package.close();
         active[protocol] = record.spec;
+        _activeRevisions[protocol] = record.revision;
         _verifiedFiles[protocol] = (
           digest,
           stat.size,
@@ -232,6 +234,15 @@ class ReferenceUpdates {
     bool verifyFile = true,
   }) async {
     checkProtocol(protocol);
+    // Failure messages describe the live knowledge base. Its verified
+    // activation may outlive access to the support-directory provider.
+    final loadedRevision = _activeRevisions[protocol];
+    if (!verifyFile &&
+        loadedHash != null &&
+        loadedRevision != null &&
+        active[protocol]?['sha256'] == loadedHash) {
+      return (revision: loadedRevision, sha256: loadedHash, available: true);
+    }
     final directory = await _directory();
     final record = await _readRecord(directory, protocol);
     final revision = record?.revision ?? 0;
@@ -355,6 +366,7 @@ class ReferenceUpdates {
         await temporary.writeAsString(record, flush: true);
         await temporary.rename(target);
         active[protocol] = spec;
+        _activeRevisions[protocol] = revision;
       } finally {
         await lock.close();
       }

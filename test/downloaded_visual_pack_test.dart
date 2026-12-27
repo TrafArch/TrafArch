@@ -342,6 +342,79 @@ void main() {
     expect(_hash(await file.readAsBytes()), digest);
   });
 
+  test('目录暂时不可读时，离线提示仍识别本次已加载的站点和视觉资料', () async {
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var blocked = false;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      return work.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    final source = StationFixtureBundle();
+    final data = ReferenceDataController(rootBundle);
+    addTearDown(data.dispose);
+    for (final (protocol, revision, bytes) in [
+      ('TU', 9, source.tu),
+      ('CU', 7, source.cu),
+    ]) {
+      await data.activateVisualReference(
+        protocol,
+        revision: revision,
+        sha256: _hash(bytes),
+        sqliteBytes: bytes,
+      );
+    }
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    final visuals = DownloadedVisualPackStore(() async {
+      await getApplicationSupportDirectory();
+      return cache;
+    });
+    final production = ReferenceUpdateCoordinator.production(data);
+    addTearDown(production.dispose);
+    final restarted = ReferenceDataController(rootBundle);
+    addTearDown(restarted.dispose);
+    await restarted.initialize();
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: (stream) => stream == ReferenceUpdateStream.visuals
+          ? visuals.cachedRevision(verifyFile: false)
+          : production.readCache!(stream),
+    );
+    addTearDown(offline.dispose);
+    expect((await visuals.load())!.revision, 12);
+    blocked = true;
+    final report = await offline.check();
+    expect(data.knowledge!.packagePaths.keys, unorderedEquals(['TU', 'CU']));
+    expect((await visuals.load())!.systemSvg('下载城市'), isNotNull);
+    expect(report.map((entry) => entry.available), [true, true, true, false]);
+    expect((await offline.readCache!(ReferenceUpdateStream.tu)).revision, 9);
+    expect((await offline.readCache!(ReferenceUpdateStream.cu)).revision, 7);
+    expect(await restarted.cachedStationReference('TU', verifyFile: false), (
+      revision: 9,
+      sha256: _hash(source.tu),
+      available: true,
+    ));
+    expect(await visuals.cachedRevision(verifyFile: false), (
+      revision: 12,
+      sha256: _hash(bytes),
+      available: true,
+    ));
+    // Actual update checks still need to verify the stored activation.
+    await expectLater(
+      data.cachedStationReference('TU'),
+      throwsA(isA<PlatformException>()),
+    );
+    await expectLater(
+      visuals.cachedRevision(),
+      throwsA(isA<PlatformException>()),
+    );
+  });
+
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
     final bytes = visualFixture(work);
     await install(12, bytes);

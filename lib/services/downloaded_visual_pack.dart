@@ -54,6 +54,17 @@ class DownloadedVisualPackStore {
   Future<({int revision, String? sha256, bool available})> cachedRevision({
     bool verifyFile = true,
   }) async {
+    // The immutable snapshot needs no file access to render its icons.
+    if (!verifyFile) {
+      final loaded = await _snapshot;
+      if (loaded != null) {
+        return (
+          revision: loaded.revision,
+          sha256: loaded._sha256,
+          available: true,
+        );
+      }
+    }
     final directory = await _directory();
     final identity = _identity(directory);
     final digest = identity.sha256;
@@ -180,7 +191,7 @@ DownloadedVisualPack? _readActive(String path) {
   if (!_matchesDigest(file, digest)) {
     throw const FormatException('Active visual pack digest mismatch');
   }
-  return _readPack(file, identity.revision);
+  return _readPack(file, identity.revision, digest);
 }
 
 DownloadedVisualPack _install(
@@ -205,7 +216,7 @@ DownloadedVisualPack _install(
     try {
       final pending = _file(stage, 'visual.sqlite');
       pending.writeAsBytesSync(bytes, flush: true);
-      final snapshot = _readPack(pending, revision);
+      final snapshot = _readPack(pending, revision, digest);
       final pointer = _file(stage, 'active.json');
       pointer.writeAsStringSync(
         jsonEncode({'revision': revision, 'sha256': digest}),
@@ -256,6 +267,7 @@ DownloadedVisualPack _install(
 class DownloadedVisualPack {
   DownloadedVisualPack._(
     this.revision,
+    this._sha256,
     this._metadata,
     this._lineSvgs,
     this._systemSvgs,
@@ -263,6 +275,7 @@ class DownloadedVisualPack {
   );
 
   final int revision;
+  final String _sha256;
   final Map<String, dynamic> _metadata;
   final Map<String, Uint8List> _lineSvgs;
   final Map<String, Uint8List> _systemSvgs;
