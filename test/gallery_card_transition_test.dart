@@ -183,6 +183,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.detail);
     expect(controller.selectedCard, same(updated));
+    // A live archive update replaces the row object even for the same ID.
+    controller.back();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final target = tester.getRect(source(card.id));
+    final viewport = tester.getRect(
+      find.byKey(const ValueKey('wallet-flight-scrim')),
+    );
+    final returning = tester.getRect(flight(card.id));
+    final progress =
+        (returning.width - target.width) / (viewport.width - target.width);
+    expect(
+      returning.height,
+      closeTo(Rect.lerp(target, viewport, progress)!.height, .1),
+    );
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 

@@ -7,7 +7,7 @@ class _WalletOrigin {
   _WalletOrigin(Rect bounds, this.source, this._latest, this._buildPreview)
     : bounds = ValueNotifier(bounds);
   final ValueNotifier<Rect> bounds;
-  final BuildContext source;
+  BuildContext source;
   GalleryCard _latest;
   late final _snapshot = ValueNotifier(GalleryCard.preview(_latest));
   final Widget Function(GalleryCard) _buildPreview;
@@ -19,6 +19,14 @@ class _WalletOrigin {
   );
   bool _scheduled = false;
   bool _snapshotScheduled = false;
+
+  void attachRow(String id, BuildContext row) {
+    // An archive refresh rebuilds the row around a new card object. Keep
+    // measuring the same ID even after the original element is unmounted.
+    if (id != _latest.id || identical(source, row)) return;
+    source = row;
+    refreshAfterLayout();
+  }
 
   void confirm(GalleryCard card) {
     // A face restore updates the existing card in place. Compare the mutable

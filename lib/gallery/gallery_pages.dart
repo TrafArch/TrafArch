@@ -1102,6 +1102,7 @@ extension _GalleryPages on _GalleryViewState {
       ]);
     }
     final cards = c.savedCards;
+    final host = context.findAncestorStateOfType<_GalleryNavigatorState>();
     final previous = _previousWalletCards;
     _previousWalletCards = cards;
     final rows = _walletRows(cards, previous);
@@ -1295,48 +1296,55 @@ extension _GalleryPages on _GalleryViewState {
                                   boxShadow: t.shadows(GalleryElevation.card),
                                 ),
                                 child: Builder(
-                                  builder: (source) => _walletCardSurface(
-                                    card,
-                                    id: 'wallet',
-                                    trailing: (color) => canReorder
-                                        ? handle(card, index, color)
-                                        : const SizedBox(width: 44, height: 48),
-                                    onTap: () {
-                                      if (live is _GalleryLiveRead) {
-                                        // The first tappable frame may still be
-                                        // showing the wallet index and artwork.
-                                        // Keep exactly that card during the check.
-                                        live._detailPreview =
-                                            card.id != live._current?.card.id
-                                            ? card
-                                            : null;
+                                  builder: (source) {
+                                    if (host != null) {
+                                      for (final origin
+                                          in host._cardFlightEntries.values) {
+                                        origin.attachRow(card.id, source);
                                       }
-                                      final host = source
-                                          .findAncestorStateOfType<
-                                            _GalleryNavigatorState
-                                          >();
-                                      if (host == null) {
-                                        c.openCard(card);
-                                        return;
-                                      }
-                                      host._openWalletCard(
-                                        card,
-                                        source,
-                                        (preview) => _walletCardSurface(
-                                          preview,
-                                          id: 'transition',
-                                          trailing: (color) => SizedBox(
-                                            width: 44,
-                                            height: 48,
-                                            child: Icon(
-                                              Icons.drag_indicator_rounded,
-                                              color: color,
+                                    }
+                                    return _walletCardSurface(
+                                      card,
+                                      id: 'wallet',
+                                      trailing: (color) => canReorder
+                                          ? handle(card, index, color)
+                                          : const SizedBox(
+                                              width: 44,
+                                              height: 48,
+                                            ),
+                                      onTap: () {
+                                        if (live is _GalleryLiveRead) {
+                                          // The first tappable frame may still be
+                                          // showing the wallet index and artwork.
+                                          // Keep exactly that card during the check.
+                                          live._detailPreview =
+                                              card.id != live._current?.card.id
+                                              ? card
+                                              : null;
+                                        }
+                                        if (host == null) {
+                                          c.openCard(card);
+                                          return;
+                                        }
+                                        host._openWalletCard(
+                                          card,
+                                          source,
+                                          (preview) => _walletCardSurface(
+                                            preview,
+                                            id: 'transition',
+                                            trailing: (color) => SizedBox(
+                                              width: 44,
+                                              height: 48,
+                                              child: Icon(
+                                                Icons.drag_indicator_rounded,
+                                                color: color,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      );
-                                    },
-                                  ),
+                                        );
+                                      },
+                                    );
+                                  },
                                 ),
                               ),
                             );
