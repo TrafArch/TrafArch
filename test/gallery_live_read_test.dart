@@ -3352,10 +3352,7 @@ void main() {
       expect(app.parsedCard!.info.balanceFen, wallet ? 10000 : null);
       expect(app.parsedCard!.transactions, hasLength(wallet ? 1 : 0));
       expect(find.text('暂无行程记录'), findsNothing);
-      expect(
-        find.text('已读到电子现金消费'),
-        wallet ? findsNothing : findsOneWidget,
-      );
+      expect(find.text('已读到电子现金消费'), wallet ? findsNothing : findsOneWidget);
       await _navigate(tester, 'trips');
       expect(find.text('交通联合电子现金消费'), findsOneWidget);
       expect(find.text('暂无行程记录'), findsNothing);
@@ -3745,6 +3742,226 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('年度足迹按需汇总已保存档案，按年下钻并保留返回路径', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      now: () => DateTime(2026, 12, 27, 12),
+    );
+    final controller = _liveAdapter(tester).controller;
+    final annual = find.byTooltip('年度总结');
+    expect(
+      tester.getCenter(annual).dx,
+      lessThan(tester.getCenter(find.byTooltip('扫码')).dx),
+    );
+    expect(GalleryController.visibleMainPages, hasLength(4));
+
+    await tester.tap(annual);
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
+      '空卡包应显示空态而非合成示例',
+    );
+
+    for (final (id, name, year) in [
+      ('annual-first', '年度测试卡甲', 2025),
+      ('annual-second', '年度测试卡乙', 2026),
+      ('annual-third', '年度测试卡丙', 2026),
+    ]) {
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        cardCityCode: '4401',
+        recordProvenance: const {
+          'cycle[0]': {
+            'capturedDisplay': {'line': '703路', 'cityName': '重庆市'},
+          },
+        },
+        processTrips: [
+          TUnionTripRecord(
+            typeCode: 6,
+            appTypeCode: 2,
+            cityCode: '6900',
+            terminalId: '0000000000000073',
+            lineStationCode: '07030000000000',
+            time: DateTime(year, 7, 12, 10, 34),
+            amountFen: 100,
+            balanceFen: 5000,
+          ),
+        ],
+      );
+      await tester.runAsync(
+        () => fixture.app.cardRepository.saveIdentity(
+          fingerprint: id,
+          identity: CardArchiveIdentity(
+            cardType: 'china_tunion',
+            officialName: name,
+          ),
+          sessionDataJson: snapshot.encode(),
+          readAt: DateTime(year, 7, 12, 11),
+        ),
+      );
+    }
+
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.textContaining('2 张卡 · 截至').evaluate().isNotEmpty,
+      '年度报告应由已保存档案生成',
+    );
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.annual);
+    expect(find.text('2026 年'), findsOneWidget);
+    final annualTicket = find.byKey(const ValueKey('annual-ticket'));
+    final annualScene = find.byKey(const ValueKey('annual-ticket-scene'));
+    for (final (mode, paper, sky) in [
+      (ThemeMode.light, const Color(0xffffffff), const Color(0xffd7e9fc)),
+      (ThemeMode.dark, const Color(0xff202b37), const Color(0xff223a56)),
+    ]) {
+      controller.update(() => controller.themeMode = mode);
+      await tester.pumpAndSettle();
+      expect(
+        (tester.widget<Container>(annualTicket).decoration as BoxDecoration)
+            .color,
+        paper,
+      );
+      final svg = find.descendant(
+        of: annualScene,
+        matching: find.byType(SvgPicture),
+      );
+      expect(svg, findsOneWidget);
+      expect(tester.widget<SvgPicture>(svg).fit, BoxFit.fill);
+      expect(
+        tester
+            .widgetList<DecoratedBox>(
+              find.descendant(
+                of: annualScene,
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .map((box) => (box.decoration as BoxDecoration).gradient)
+            .whereType<LinearGradient>()
+            .single
+            .colors
+            .first,
+        sky,
+      );
+      expect(tester.takeException(), isNull);
+    }
+    expect(find.text('7 月乘车最多，共 2 趟'), findsOneWidget);
+    expect(find.text('统计说明'), findsNothing);
+    expect(find.text('已确认的交通支出'), findsNothing);
+    final all = find.text('全部行程');
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    final dateHeading = find.byKey(const ValueKey('trip-date-7月12日'));
+    final tickets = find.byKey(const ValueKey('trip-one-way'));
+    expect(dateHeading, findsOneWidget);
+    expect(tickets, findsNWidgets(2));
+    expect(find.byType(Divider), findsOneWidget);
+    final footer = find.text('年度测试卡乙');
+    expect(tester.getRect(tickets.first).left, tester.getRect(footer).left);
+    expect(
+      tester.getRect(tickets.first).left - tester.getRect(dateHeading).left,
+      14,
+    );
+    controller.back();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('annual-year-selector')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byWidgetPredicate(
+        (widget) => widget is PopupMenuItem<int> && widget.value == 2025,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.annualYear, 2025);
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.annualList);
+    expect(find.text('年度测试卡甲'), findsOneWidget);
+    expect(find.text('年度测试卡乙'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('trip-one-way')));
+    await tester.pumpAndSettle();
+    expect(controller.overlay, GalleryOverlay.trip);
+    expect(find.text('行程详情'), findsOneWidget);
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.annualList);
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(find.text('2025 年'), findsOneWidget);
+    controller.back();
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.home);
+    expect(annual, findsOneWidget);
+    await _unmount(tester);
+  });
+
+  testWidgets('年度足迹对已关联的实卡和行旅录只计一次', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      now: () => DateTime(2026, 12, 27, 12),
+    );
+    final repository = fixture.app.cardRepository;
+    await _read(tester, '开始读取', saveNew: true);
+    final saved = (await tester.runAsync(repository.getAllCards))!.single;
+
+    final raw = List.filled(48, 0)
+      ..[0] = 6
+      ..[8] = 0x73
+      ..[9] = 2
+      ..[10] = 0x07
+      ..[11] = 0x03
+      ..[20] = 100
+      ..setRange(25, 32, [0x20, 0x26, 0x07, 0x12, 0x10, 0x34, 0x00])
+      ..[32] = 0x69;
+    final cycle = const TUnionProcessParser().parseCycleTrip(raw)!;
+    final snapshot = CardSessionSnapshot(
+      context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+      processTrips: [cycle],
+    );
+    await tester.runAsync(
+      () => repository.saveIdentity(
+        fingerprint: saved.cardFingerprint,
+        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+        sessionDataJson: snapshot.encode(),
+        readAt: _readAt.add(const Duration(days: 1)),
+      ),
+    );
+
+    final imported = _tuReaderArchive();
+    await tester.runAsync(
+      () => repository.importDocuments([
+        imported.copyWith(
+          importedRecords: [
+            {
+              'time': '2026-07-12T10:34:00',
+              'tu_reader_originals': jsonEncode([
+                {
+                  'cardId': imported.card.id,
+                  'selectedAid': 'A000000632010105',
+                  'sfi': '0x1E',
+                  'hex': _testHex(raw),
+                },
+              ]),
+            },
+          ],
+        ),
+      ]),
+    );
+    expect(await tester.runAsync(repository.getAllCards), hasLength(2));
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('7 月乘车最多，共 1 趟').evaluate().isNotEmpty,
+      '两份档案中的同一趟乘车应只计一次',
+    );
+    expect(find.textContaining('1 张卡 · 截至'), findsOneWidget);
+    await _unmount(tester);
+  });
 
   testWidgets('重庆一票制设施详情保留票面名称并以原始编码展示1E线路站点', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);

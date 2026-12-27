@@ -40,7 +40,19 @@ enum GalleryPage {
   licenses,
   knowledgeSearch,
   knowledgeCity,
+  annual,
+  annualRanks,
+  annualList,
 }
+
+enum AnnualTripFilterKind { all, month, station, line, city, earliestDay }
+
+typedef AnnualTripFilter = ({
+  AnnualTripFilterKind kind,
+  String title,
+  int year,
+  String? key,
+});
 
 enum GalleryOverlay {
   save,
@@ -104,6 +116,7 @@ class GalleryRouteEntry {
     this.overlay,
     this.trip,
     this.knowledge,
+    this.annualFilter,
     this.license,
     this.exportText = '',
     this.exportTitle = '',
@@ -118,6 +131,7 @@ class GalleryRouteEntry {
   final GalleryOverlay? overlay;
   final GalleryRecord? trip;
   final GalleryKnowledgeSelection? knowledge;
+  final AnnualTripFilter? annualFilter;
   final LicenseEntry? license;
   final String exportText, exportTitle;
   final Rect? anchor;
@@ -179,6 +193,8 @@ class GalleryController extends ChangeNotifier {
   List<GalleryRecord> get tripPageRecords => liveTripPageRecords ?? trips;
   bool get hasCashPurchases => tripPageRecords.length > trips.length;
   late List<GalleryRecord> footprints;
+  int? annualYear;
+  AnnualTripFilter? _annualFilter;
   GalleryPage page = GalleryPage.home;
   final _history = <({GalleryPage page, int detailTab})>[];
   List<GalleryRouteEntry> _routes = [];
@@ -359,6 +375,9 @@ class GalleryController extends ChangeNotifier {
             page: d.page,
             cardId: selectedCardId,
             knowledge: d.page == GalleryPage.knowledgeCity ? _knowledge : null,
+            annualFilter: d.page == GalleryPage.annualList
+                ? _annualFilter
+                : null,
             qrView: d.qrView,
             overlay: d.overlay,
             trip: selectedTrip == null ? null : Map.unmodifiable(selectedTrip!),
@@ -438,6 +457,8 @@ class GalleryController extends ChangeNotifier {
     footprints = data.footprints
         .map((r) => Map<String, dynamic>.from(r))
         .toList();
+    annualYear = null;
+    _annualFilter = null;
     page = GalleryPage.home;
     _history.clear();
     overlay = null;
@@ -504,6 +525,20 @@ class GalleryController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void openAnnualRanks() => navigate(GalleryPage.annualRanks);
+
+  void openAnnualList(AnnualTripFilter filter) {
+    if (page == GalleryPage.annualList) return;
+    _annualFilter = filter;
+    navigate(GalleryPage.annualList);
+  }
+
+  void selectAnnualYear(int year) {
+    if (annualYear == year) return;
+    annualYear = year;
+    notifyListeners();
+  }
+
   void back() {
     if (overlay == GalleryOverlay.face && faceCrop?.editing == true) {
       exitFaceCrop();
@@ -516,6 +551,7 @@ class GalleryController extends ChangeNotifier {
       return;
     } else if (_history.isNotEmpty) {
       if (page == GalleryPage.qr) qr.cancel(notify: false);
+      if (page == GalleryPage.annualList) _annualFilter = null;
       final previous = _history.removeLast();
       page = previous.page;
       if (page == GalleryPage.detail || page == GalleryPage.knowledgeCity) {

@@ -141,7 +141,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('行程详情展示1E类型线路站点，地铁有1E时不显示1A', (tester) async {
+  testWidgets('行程详情合并重复的1E展示组，保留不同编码和进出站角色', (tester) async {
     _size(tester);
     final controller = GalleryController(
       GalleryData(
@@ -167,6 +167,9 @@ void main() {
               const <(String, String?, String, String?, String?)>[
                 ('0x1E 过程记录', '进站', 'EP进站', '0008', '0036'),
                 ('0x1E 过程记录', '出站', 'EP出站', '0008', '0037'),
+                ('0x1E 过程记录', '进站', 'EP进站', '0008', '0036'),
+                ('0x1E 过程记录', '出站', 'EP出站', '0008', '0037'),
+                ('0x1E 过程记录', '出站', 'EP出站', '0008', '0036'),
               ],
         },
       ]
@@ -176,12 +179,20 @@ void main() {
     await _openTicket(tester, find.text('陆家嘴'));
     expect(_sheetText('0x18 交易明细 / 0x1E 过程记录'), findsOneWidget);
     expect(_sheetText('0x1A 轨道记录'), findsNothing);
+    expect(_sheetText('0x1E 过程记录 · 进站 · 类型'), findsOneWidget);
+    expect(_sheetText('0x1E 过程记录 · 进站 · 线路'), findsOneWidget);
+    expect(_sheetText('0x1E 过程记录 · 进站 · 站点'), findsOneWidget);
+    expect(_sheetText('0x1E 过程记录 · 出站 · 类型'), findsNWidgets(2));
+    expect(_sheetText('0x1E 过程记录 · 出站 · 线路'), findsNWidgets(2));
+    expect(_sheetText('0x1E 过程记录 · 出站 · 站点'), findsNWidgets(2));
     _expectField('0x1E 过程记录 · 进站 · 类型', 'EP进站');
     _expectField('0x1E 过程记录 · 进站 · 线路', '0008');
     _expectField('0x1E 过程记录 · 进站 · 站点', '0036');
     _expectField('0x1E 过程记录 · 出站 · 类型', 'EP出站');
     _expectField('0x1E 过程记录 · 出站 · 线路', '0008');
     _expectField('0x1E 过程记录 · 出站 · 站点', '0037');
+    expect(_sheetText('0036'), findsNWidgets(2));
+    expect(_sheetText('0037'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

@@ -72,8 +72,11 @@ import '../features/scan/application/scan_controller.dart';
 import '../features/settings/presentation/diagnostic_export_dialog.dart';
 import '../features/settings/presentation/firebase_analytics_tile.dart';
 import '../features/transit_analysis/balance_interpretation.dart';
+import '../features/transit_analysis/cu_transaction_analysis.dart'
+    show CuTransactionView;
 import '../features/transit_analysis/shanghai_balance_display.dart';
 import '../features/transit_analysis/tunion_analysis_models.dart';
+import '../features/trips/annual_footprints.dart';
 import '../features/trips/journey_transport_icon.dart';
 import '../features/trips/cu_trip_presenter.dart';
 import '../features/trips/journey_presentation.dart';
@@ -92,10 +95,14 @@ import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
 import '../protocols/transit/card_parser.dart';
+import '../protocols/transit/city_union/city_union_file_parser.dart'
+    show CityUnionFileParser;
 import '../protocols/transit/city_union/city_union_models.dart';
 import '../protocols/transit/multiapp/application_evidence.dart';
 import '../protocols/transit/tunion/tunion_cash_log.dart';
 import '../protocols/transit/tunion/tunion_models.dart';
+import '../protocols/transit/tunion/tunion_process_parser.dart'
+    show TUnionProcessParser;
 import '../shared/app_support.dart';
 import '../shared/presentation/application_evidence_panel.dart';
 import '../shared/domain/archive_conflict_policy.dart';
@@ -141,6 +148,10 @@ part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
 part 'gallery_card_scrim.dart';
 part 'gallery_live_read.dart';
+part 'gallery_annual_archive.dart';
+part 'gallery_annual_state.dart';
+part 'gallery_annual_page.dart';
+part 'gallery_annual_ticket_art.dart';
 part 'gallery_foreground_read.dart';
 part 'gallery_live_archive.dart';
 part 'gallery_live_knowledge.dart';
@@ -1181,6 +1192,9 @@ class _GalleryViewState extends State<_GalleryView>
       GalleryPage.feedback => _feedback(),
       GalleryPage.acknowledgements => _acknowledgements(),
       GalleryPage.licenses => _licensePage(),
+      GalleryPage.annual ||
+      GalleryPage.annualRanks ||
+      GalleryPage.annualList => _annualPage(),
     };
   }
 

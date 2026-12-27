@@ -462,14 +462,19 @@ extension _GalleryPages on _GalleryViewState {
     required bool first,
     required bool last,
     required String transitionId,
+    GalleryCard? card,
+    Widget? footer,
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
+    final ticket = _trip(trip, card: card, transitionId: transitionId);
+    final content = footer == null
+        ? ticket
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [ticket, footer],
+          );
     if (first && last) {
-      return _panel(
-        _trip(trip, transitionId: transitionId),
-        padding: padding,
-        radius: 24,
-      );
+      return _panel(content, padding: padding, radius: 24);
     }
     const radius = Radius.circular(24);
     // The background extends past adjoining rows so only the ends of the
@@ -506,7 +511,7 @@ extension _GalleryPages on _GalleryViewState {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!first) Divider(height: 1, color: t.line),
-                  _trip(trip, transitionId: transitionId),
+                  content,
                 ],
               ),
             ),

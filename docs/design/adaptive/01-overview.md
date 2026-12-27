@@ -16,6 +16,7 @@
 | 09 | [Experts Adaptive Layout](09-experts.md) | 专家网格及卡片密度 |
 | 10 | [Card Pack Adaptive Layout](10-card-pack.md) | 卡包网格、卡片详情和裁切 |
 | 11 | [Knowledge Base Adaptive Layout](11-knowledge-base.md) | 两级浏览、常驻搜索及命中定位 |
+| 12 | [年度足迹](12-annual-footprints.md) | 跨卡年度统计、排行与明细 |
 
 页面规范引用基础系统的断点、色阶、动效和交互约束，并记录各自的内容与验收。
 

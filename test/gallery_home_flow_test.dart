@@ -120,11 +120,11 @@ void main() {
     final group = find.byKey(const ValueKey('main-action-group'));
     expect(
       find.descendant(of: group, matching: find.byType(IconButton)),
-      findsNWidgets(2),
+      findsNWidgets(3),
     );
     expect(
       find.descendant(of: group, matching: find.byType(VerticalDivider)),
-      findsOneWidget,
+      findsNWidgets(2),
     );
     for (final button in tester.widgetList<IconButton>(
       find.descendant(of: group, matching: find.byType(IconButton)),

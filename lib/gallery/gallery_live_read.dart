@@ -73,6 +73,7 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _resyncFromFace = false;
   DateTime? _today;
   Timer? _midnight;
+  late final _annual = _GalleryAnnualState(app.cardRepository, notifyListeners);
 
   void refreshCalendarDay() {
     final now = _now().toLocal();
@@ -1056,6 +1057,12 @@ class _GalleryLiveRead extends ChangeNotifier
   }
 
   void _navigationChanged() {
+    _annual.setOpen(switch (navigation.page) {
+      GalleryPage.annual ||
+      GalleryPage.annualRanks ||
+      GalleryPage.annualList => true,
+      _ => false,
+    });
     _watchArchives();
     if (!identical(_detail, _syncedDetail) ||
         !identical(_walletCards, _syncedWallet)) {
@@ -1916,6 +1923,7 @@ class _GalleryLiveRead extends ChangeNotifier
     WidgetsBinding.instance.removeObserver(this);
     _lastDetail = null;
     _disposed = true;
+    _annual.dispose();
     _retry?.cancel();
     _reconnectWindow?.cancel();
     _declineConflict();
@@ -2910,15 +2918,20 @@ String _tripSortKey(GalleryRecord record) {
 
 List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
-  bool includeOverdraft,
-) {
+  bool includeOverdraft, {
+  _AnnualLedgerCapture? annual,
+}) {
   final records = <GalleryRecord>[];
   final cardType = history.card?.cardType;
+  final observations = annual == null
+      ? null
+      : <TripCardPresentation<ArchiveRecordKind>, ArchiveJourneyObservation>{};
   final tu = presentArchiveJourneys(
     history.records,
     batches: history.batches,
     includeShanghaiOverdraft: includeOverdraft,
     cardType: cardType,
+    observations: observations,
   );
   final fares = tu.independentFares(history.records);
   for (final journey in tu.journeys) {
@@ -2926,7 +2939,7 @@ List<GalleryRecord> _galleryRecords(
     final infos = [for (final event in journey.events) event.payload.info];
     final repeated = tu.repeatedTransactionSources(journey);
     final adjustedRide = tu.adjustedRideSources(journey);
-    records.add({
+    final row = <String, dynamic>{
       ..._recordFromPresentation(
         first,
         infos: infos,
@@ -2936,14 +2949,17 @@ List<GalleryRecord> _galleryRecords(
       if (repeated.isNotEmpty) 'repeatedTransactionSources': repeated,
       if (adjustedRide.isNotEmpty) 'adjustedRideSources': adjustedRide,
       'independentTuFares': fares[journey] ?? const <ArchiveJourneyFare>[],
-    });
+    };
+    records.add(row);
+    annual?.tunion(row, journey, observations!);
   }
   final suica = projectSuicaArchive(history);
+  if (suica.issues.isNotEmpty) annual?.partial = true;
   final suicaRecords = <GalleryRecord>[];
   for (final record in suica.records) {
     final fields = record.presentation.entry.info.fields;
     final note = fields.where((field) => field.$1 == '余额差说明').firstOrNull;
-    suicaRecords.add({
+    final row = <String, dynamic>{
       ..._recordFromPresentation(
         record.presentation.entry,
         infos: [
@@ -2954,9 +2970,12 @@ List<GalleryRecord> _galleryRecords(
       ),
       'amountLabel': '余额差',
       'balanceChangeNote': ?note?.$2,
-    });
+    };
+    suicaRecords.add(row);
+    annual?.suica(row, record);
   }
   final cu = projectCuArchive(history);
+  if (cu.issues.isNotEmpty) annual?.partial = true;
   final independent = partitionShanghaiArchiveMirroredRecords(
     history: history,
     cityUnion: cu,
@@ -2968,17 +2987,20 @@ List<GalleryRecord> _galleryRecords(
   final cuJourneys = projectJourneys(
     cuEntries.map((entry) => entry.journeyEvent!.withPayload(entry)),
   );
+  final cuSources = annual == null
+      ? null
+      : Map.fromIterables(cuEntries, independent);
   for (final journey in cuJourneys) {
     final entry = journey.events.first.payload;
-    records.add(
-      _recordFromPresentation(
-        entry,
-        infos: [for (final event in journey.events) event.payload.info],
-        journey: journey.state == JourneyState.completed ? journey : null,
-        event: entry.journeyEvent,
-        citySystem: 'cu',
-      ),
+    final row = _recordFromPresentation(
+      entry,
+      infos: [for (final event in journey.events) event.payload.info],
+      journey: journey.state == JourneyState.completed ? journey : null,
+      event: entry.journeyEvent,
+      citySystem: 'cu',
     );
+    records.add(row);
+    annual?.cityUnion(row, journey, cu, cuSources!);
   }
   for (final local in history.localCardRecords) {
     final profile = localTripProfileOf(local.fields, cardType: local.cardType);
@@ -2990,7 +3012,7 @@ List<GalleryRecord> _galleryRecords(
       profile: profile,
     );
     final tft = profile == LocalTripProfile.tft;
-    records.add({
+    final row = <String, dynamic>{
       ..._recordFromPresentation(
         entry,
         infos: [entry.info],
@@ -3013,9 +3035,31 @@ List<GalleryRecord> _galleryRecords(
           'sub': '${entry.info.sourceLabel} · 序号 ${trip.recordNumber}',
         },
       },
-    });
+    };
+    records.add(row);
+    if (annual != null &&
+        !entry.info.isRecharge &&
+        entry.mode != TripModeFilter.other) {
+      annual.local(
+        row,
+        local,
+        mode: entry.mode,
+        provenDebit: entry.info.isConsume || (trip.tripDelta ?? 0) < 0,
+        clock:
+            profile == LocalTripProfile.lingnan ||
+                trip.timestamp.millisecondsSinceEpoch == 0
+            ? null
+            : tft && trip.timestamp.isUtc
+            ? trip.timestamp.add(const Duration(hours: 8))
+            : entry.journeyEvent?.endpoint.time,
+        precision: profile == LocalTripProfile.wuhan
+            ? AnnualFootprintTimePrecision.minute
+            : AnnualFootprintTimePrecision.second,
+        cityCode: tft && trip.cityCode == 6100 ? '6100' : null,
+      );
+    }
   }
-  _appendImportedRecords(records, suicaRecords, history);
+  _appendImportedRecords(records, suicaRecords, history, annual: annual);
 
   // Extract each clock once. Equal or absent clocks keep the existing
   // order from the card history, including at a Suica day boundary.
@@ -3094,8 +3138,9 @@ GalleryRecord _fieldJsonGalleryRecord(Map<String, dynamic> fields) {
 void _appendImportedRecords(
   List<GalleryRecord> records,
   List<GalleryRecord> suicaRecords,
-  ArchiveHistoryResult history,
-) {
+  ArchiveHistoryResult history, {
+  _AnnualLedgerCapture? annual,
+}) {
   final matches = pairTuReaderWalletRows([
     for (final (index, row) in records.indexed)
       for (final key
@@ -3103,6 +3148,12 @@ void _appendImportedRecords(
               const <TuReaderWalletKey>{})
         (key, row['isoDate'] as String?, index),
   ], history.importedRecords);
+  final nativeKeys = annual == null
+      ? const <TuReaderWalletKey>{}
+      : <TuReaderWalletKey>{
+          for (final row in records)
+            ...?(row['walletRecordKeys'] as Set<TuReaderWalletKey>?),
+        };
   for (final (sourceIndex, imported) in history.importedRecords.indexed) {
     if (tuReaderOriginals(imported).isEmpty) {
       if (history.isFieldRecord(sourceIndex)) {
@@ -3119,6 +3170,7 @@ void _appendImportedRecords(
     final index = matches[sourceIndex];
     if (index == null) {
       records.add(row);
+      annual?.imported(row, imported, sourceIndex, nativeKeys);
       continue;
     }
     final retained = records[index];
@@ -3141,6 +3193,7 @@ void _appendImportedRecords(
         row['tuReaderRaw'],
       ].whereType<String>().toSet().join('\n'),
     };
+    annual?.replaceRecord(retained, records[index]);
   }
 }
 
