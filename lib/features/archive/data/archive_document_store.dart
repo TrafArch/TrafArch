@@ -44,14 +44,28 @@ class ArchiveDocumentStore {
   Future<CardArchiveDocument?> read(String cardId) async {
     final stored = await db
         .customSelect(
-          'SELECT payload_json,dirty FROM archive_documents WHERE card_id=?',
+          'SELECT d.payload_json, d.dirty, s.card_fingerprint '
+          'FROM archive_documents d JOIN saved_cards s ON s.id=d.card_id '
+          'WHERE d.card_id=?',
           variables: [Variable<String>(cardId)],
         )
         .getSingleOrNull();
     if (stored == null || stored.read<int>('dirty') != 0) {
       return refresh(cardId);
     }
-    return CardArchiveDocument.decode(stored.read<String>('payload_json'));
+    return _decodeOwned(
+      stored,
+      cardId,
+      stored.read<String>('card_fingerprint'),
+    );
+  }
+
+  CardArchiveDocument _decodeOwned(QueryRow row, String id, String fingerprint) {
+    final doc = CardArchiveDocument.decode(row.read<String>('payload_json'));
+    if (doc.card.id != id || doc.card.cardFingerprint != fingerprint) {
+      throw const FormatException('卡片 JSON 档案与索引身份不一致');
+    }
+    return doc;
   }
 
   /// Called inside the caller's transaction. Clean documents are the complete
@@ -62,7 +76,13 @@ class ArchiveDocumentStore {
     final rows = await db
         .customSelect(
           '''
-      SELECT s.id, d.payload_json, d.dirty FROM saved_cards s
+      SELECT s.id, d.dirty,
+        CASE WHEN d.dirty=0 AND json_valid(d.payload_json) THEN
+          CASE WHEN json_extract(d.payload_json,'\$.card.id')=s.id
+            AND json_extract(d.payload_json,'\$.card.cardFingerprint')=s.card_fingerprint
+          THEN d.payload_json END
+        END AS payload_json
+      FROM saved_cards s
       LEFT JOIN archive_documents d ON d.card_id=s.id
       ${cardIds == null ? '' : 'WHERE s.id IN (SELECT value FROM json_each(?))'}
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
@@ -76,7 +96,10 @@ class ArchiveDocumentStore {
     for (final row in rows) {
       final id = row.read<String>('id');
       if (row.readNullable<int>('dirty') == 0) {
-        payloads[id] = row.read<String>('payload_json');
+        // Never pass another card's private history on to an export worker.
+        payloads[id] =
+            row.readNullable<String>('payload_json') ??
+            (throw const FormatException('卡片 JSON 档案损坏或与索引身份不一致'));
       } else {
         final document = await refresh(id);
         if (document != null) payloads[id] = document.encode();
@@ -85,7 +108,10 @@ class ArchiveDocumentStore {
     return payloads;
   }
 
-  Future<CardArchiveDocument?> refresh(String cardId) async {
+  Future<CardArchiveDocument?> refresh(
+    String cardId, {
+    String? previousFingerprint,
+  }) async {
     final card = await (db.select(
       db.savedCards,
     )..where((t) => t.id.equals(cardId))).getSingleOrNull();
@@ -106,7 +132,11 @@ class ArchiveDocumentStore {
     // never silently lose its imported rows or future metadata in a rebuild.
     final preserved = previous == null
         ? null
-        : CardArchiveDocument.decode(previous.read<String>('payload_json'));
+        : _decodeOwned(
+            previous,
+            cardId,
+            previousFingerprint ?? card.cardFingerprint,
+          );
     final batches =
         await (db.select(db.cardReadBatches)
               ..where((t) => t.cardId.equals(cardId))

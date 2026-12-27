@@ -293,7 +293,12 @@ class CardRepository {
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
-    final document = await ArchiveDocumentStore(db).refresh(cardId);
+    // A first physical read can replace the provisional TU-Reader fingerprint.
+    // The previous document must still belong to the original indexed card.
+    final document = await ArchiveDocumentStore(db).refresh(
+      cardId,
+      previousFingerprint: existing?.cardFingerprint,
+    );
     if (document == null) throw StateError('无法确认写入的卡片档案');
     return (card: document.card, batchId: batchId);
   }

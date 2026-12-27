@@ -107,6 +107,53 @@ void main() {
     return (await controller.pickImport())!;
   }
 
+  for (final mismatch in ['id', 'fingerprint']) {
+    test('所选卡片与档案原文的 $mismatch 不符时，单卡导出不能写出其他卡片的记录', () async {
+      await controller.confirmImport(await previewRows([first, second]));
+      final cards = await repository.exportDocuments();
+      final selected = cards.singleWhere((d) => d.card.officialName == 'A');
+      final other = cards.singleWhere((d) => d.card.officialName == 'B');
+      final mixed = other.copyWith(
+        card: other.card.copyWith(
+          id: mismatch == 'id' ? other.card.id : selected.card.id,
+          cardFingerprint: mismatch == 'fingerprint'
+              ? other.card.cardFingerprint
+              : selected.card.cardFingerprint,
+        ),
+      );
+      // Simulate a stale legacy index in the in-memory test database only.
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [mixed.encode(), selected.card.id],
+      );
+      for (final mode in ArchiveExportMode.values) {
+        await expectLater(
+          controller.export(
+            options: ArchiveExportOptions(mode: mode),
+            cardIds: {selected.card.id},
+          ),
+          throwsFormatException,
+        );
+        expect(store.saved, isNull);
+      }
+      await expectLater(
+        ArchiveHistory(repository).load(selected.card.id),
+        throwsFormatException,
+      );
+      await expectLater(
+        repository.renameCard(selected.card.id, '新名字'),
+        throwsFormatException,
+      );
+      final unchanged = await repository.watchCard(selected.card.id).first;
+      expect(unchanged!.customName, isNull);
+      await controller.export(
+        options: ArchiveExportOptions(fields: fields),
+        cardIds: {other.card.id},
+      );
+      expect((jsonDecode(store.saved!) as Map)['records'], [second]);
+    });
+  }
+
   test('跨卡交错的字段文件再次按卡导出导入，三笔交易不会翻倍', () async {
     await controller.confirmImport(await previewRows([first, second, third]));
     final before = await repository.getAllCards();
