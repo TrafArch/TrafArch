@@ -241,6 +241,22 @@ class LingnanTong {
         0x17,
       ], 'LNT transaction $n');
       if (body == null || body.length < 23) break;
+      if (body.length > 23) {
+        // A single-slot reply can contain the whole file, including fares
+        // already counted. Do not turn its prefix into another debit.
+        records.add(
+          ApduRecord()
+            ..directory = 'PAY.TICL'
+            ..recordNumber = n
+            ..fileSelector = 0xC4
+            ..rawBody = Uint8List.fromList(body)
+            ..hasError = true
+            ..label = '岭南通交易记录（长度异常）',
+        );
+        extras.slots['lingnan.recordIssue'] ??=
+            '岭南通 0x18 第 $n 槽长度 ${body.length}，预期 23';
+        break;
+      }
       if (isBlankFare(body)) continue;
       final type = body[9];
       final subtype = body[22];

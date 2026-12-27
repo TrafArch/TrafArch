@@ -602,6 +602,44 @@ void main() {
     },
   );
 
+  test('岭南通单槽超长响应不能重复计费或把空钱包当成已读流水', () async {
+    const fare = '0001000000000000640912345678901200001201083011';
+    for (final hasDebit in [true, false]) {
+      final raw = hasDebit ? fare * 2 : '${fare}FF';
+      final slot = hasDebit ? 2 : 1;
+      final replay = _Replay([
+        ..._rejectAppy().take(2),
+        _Step(_ticl),
+        _Step.reject('00B2014416'),
+        if (hasDebit) ...[
+          _Step('805C000204', '0000012C'),
+          _Step('00B201C417', fare),
+        ] else
+          _Step.reject('805C000204'),
+        _Step('00B20${slot}C417', raw),
+        ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+        _Step(_cuSelect),
+        _Step('00B095001E', '8698'),
+        _Step.lost('805C000204'),
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'lingnan');
+      expect(wallet.trips.map((r) => r.balanceDelta), hasDebit ? [-100] : []);
+      replay.verify();
+      expect(wallet.state, ApplicationProbeState.partial);
+      expect(wallet.readError, contains('长度 ${raw.length ~/ 2}'));
+      final restored = ApplicationEvidence.tryParse(wallet.toJson())!;
+      final malformed = restored.records.singleWhere((r) => r.hasError);
+      expect(malformed.recordNumber, slot);
+      expect(malformed.rawBody, _bytes(raw));
+      expect(malformed.type, 0);
+      expect(
+        scan.result!.parsedCard.parserId,
+        hasDebit ? CardParserIds.lingnanTong : CardParserIds.cityUnion,
+      );
+    }
+  });
+
   test('岭南通跳过全 FF 和全零空槽，原槽位的零额进站和真实扣款仍保留', () async {
     final replay = _Replay([
       ..._lnt(fare: 'FF' * 23).take(6),
