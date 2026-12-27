@@ -26,6 +26,23 @@ void main() {
       expect(decoded?.payload, [0, 0x80, 0xFF, 0x54, 0, 0x7F]);
     });
 
+    for (final whiteInk in [false, true]) {
+      test('透明底${whiteInk ? '白' : '黑'}色乘车码保留完整二进制载荷', () {
+        final raw = Uint8List.fromList(sampleQr());
+        final image = _renderPayload(QrPayload.fromTypedData(raw));
+        final rgba = image.rgba;
+        for (var i = 0; i < rgba.length; i += 4) {
+          final ink = rgba[i] == 0;
+          // Flutter rawRgba premultiplies RGB by alpha, so the transparent
+          // background is black even when the image is shown on white.
+          rgba[i] = rgba[i + 1] = rgba[i + 2] = ink && whiteInk ? 255 : 0;
+          rgba[i + 3] = ink ? 255 : 0;
+        }
+        final decoded = decodeQrFromRgba(rgba, image.side, image.side);
+        expect(decoded?.payload, raw);
+      });
+    }
+
     test('FNC1 标识后的完整二进制乘车码保留全部字节', () {
       final raw = sampleQr();
       final qr = zxing.Encoder.encode(

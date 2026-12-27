@@ -16,7 +16,7 @@ class QrDartDecode {
 
 /// 从 RGBA 像素数据解码二维码（同步、纯 Dart，可在后台 isolate 中运行）。
 ///
-/// [rgba] 为每像素 4 字节（依次 R、G、B、A）的原始像素数据；
+/// [rgba] 为每像素 4 字节（依次 R、G、B、A）的预乘透明度像素数据；
 /// 返回 null 表示未识别到二维码或入参无效。
 QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
   if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
@@ -24,16 +24,31 @@ QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
   }
   try {
     final pixels = Int32List(width * height);
+    var hasTransparency = false;
     for (var i = 0; i < pixels.length; i++) {
       final offset = i * 4;
+      if (rgba[offset + 3] != 0xff) hasTransparency = true;
       pixels[i] =
           0xFF000000 |
           (rgba[offset] << 16) |
           (rgba[offset + 1] << 8) |
           rgba[offset + 2];
     }
-    final source = RGBLuminanceSource(width, height, pixels);
-    final result = _tryDecode(source) ?? _tryDecode(source.invert());
+    Result? decodePixels() {
+      final source = RGBLuminanceSource(width, height, pixels);
+      return _tryDecode(source) ?? _tryDecode(source.invert());
+    }
+
+    var result = decodePixels();
+    if (result == null && hasTransparency) {
+      // rawRgba is premultiplied. The first pass sees a black background.
+      // Composite over white in the same buffer to reveal dark modules.
+      for (var i = 0; i < pixels.length; i++) {
+        final white = 0xff - rgba[i * 4 + 3];
+        pixels[i] += white * 0x010101;
+      }
+      result = decodePixels();
+    }
     if (result == null) return null;
 
     // ZXing's byteSegments omits numeric and alphanumeric runs. Its text can
