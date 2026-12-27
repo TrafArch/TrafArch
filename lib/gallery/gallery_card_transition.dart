@@ -204,8 +204,9 @@ class _WalletPageExpansion extends StatelessWidget {
 /// Home header button expanding into the annual report, measured in the
 /// inner navigator like the wallet card flight.
 class _AnnualOrigin {
-  _AnnualOrigin(Rect bounds, this.source, this.preview)
+  _AnnualOrigin(this.id, Rect bounds, this.source, this.preview)
     : bounds = ValueNotifier(bounds);
+  final String id;
   final ValueNotifier<Rect> bounds;
   BuildContext source;
   final Widget preview;

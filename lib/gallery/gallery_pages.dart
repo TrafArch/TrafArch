@@ -2002,7 +2002,7 @@ extension _GalleryPages on _GalleryViewState {
               '震动',
               c.hapticEnabled,
               c.setHaptic,
-              subtitle: '控制开关点击、底栏切换与选择器的系统触感反馈',
+              subtitle: '控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈',
             ),
             const Divider(),
             _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),

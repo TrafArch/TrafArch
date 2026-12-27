@@ -132,6 +132,16 @@ String annualLetterOpening(AnnualLetterSnapshot snapshot) {
 String annualLetterFirstParagraph(AnnualLetterSnapshot snapshot) =>
     '我们非常开心你能够下载并使用 TrafArch。${annualLetterOpening(snapshot)}在这一年里，相信你又在路途中有了很多收获，有了属于自己的纪念。';
 
+const annualLetterSalutation = '亲爱的朋友：';
+const annualLetterClosing = '此致';
+const annualLetterClosingSalute = '敬礼';
+const annualLetterSignature = 'TrafArch 团队';
+const annualLetterSignatureHonorific = '敬上';
+
+String annualLetterDate(int year) => '$year 年 12 月 31 日';
+
+String annualLetterIndented(String paragraph) => '　　$paragraph';
+
 String annualLetterCardTitle(int year, String nickname) {
   final name = nickname.trim();
   return name.isEmpty ? '我的 $year 年度足迹' : '$name的 $year 年度足迹';

@@ -981,10 +981,17 @@ class _GalleryViewState extends State<_GalleryView>
     if (!widget.visible &&
         identical(_layoutTokens, tokens) &&
         _cachedLayout != null) {
-      return _cachedLayout!;
+      return _GalleryScrollEndHaptic(
+        enabled: c.hapticEnabled,
+        child: _cachedLayout!,
+      );
     }
     _layoutTokens = tokens;
-    return _cachedLayout = _buildLayout(context);
+    _cachedLayout = _buildLayout(context);
+    return _GalleryScrollEndHaptic(
+      enabled: c.hapticEnabled,
+      child: _cachedLayout!,
+    );
   }
 
   Widget _buildLayout(BuildContext context) {

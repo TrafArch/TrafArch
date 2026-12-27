@@ -211,14 +211,34 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
   }
 
   void _openAnnual(BuildContext source, Widget preview) {
+    _openAnnualFrom(
+      source,
+      'annual-entry',
+      preview,
+      () => widget.controller.navigate(GalleryPage.annual),
+      GalleryPage.annual,
+    );
+  }
+
+  void _openAnnualFrom(
+    BuildContext source,
+    String originId,
+    Widget preview,
+    VoidCallback navigate,
+    GalleryPage destination,
+  ) {
     final controller = widget.controller;
-    final bounds = !_reduceMotion && controller.page == GalleryPage.home
-        ? _AnnualOrigin.measure(source)
-        : null;
-    controller.navigate(GalleryPage.annual);
+    final bounds = !_reduceMotion ? _AnnualOrigin.measure(source) : null;
+    final before = controller.navigationStack.last.id;
+    navigate();
     final entry = controller.navigationStack.last;
-    if (bounds != null && entry.page == GalleryPage.annual) {
-      _annualFlightEntries[entry.id] = _AnnualOrigin(bounds, source, preview);
+    if (bounds != null && entry.page == destination && entry.id != before) {
+      _annualFlightEntries[entry.id] = _AnnualOrigin(
+        originId,
+        bounds,
+        source,
+        preview,
+      );
     }
   }
 
@@ -766,6 +786,12 @@ class _GalleryPopupRoute extends PopupRoute<void>
       : _sheet
       ? GalleryMotion.sheetScrim
       : const Color(0x99000000);
+
+  Color _resolvedBarrierColor(BuildContext context) =>
+      configuration.entry.overlay == GalleryOverlay.annualLetter &&
+          Theme.of(context).brightness == Brightness.dark
+      ? _letterScrimDark
+      : barrierColor;
   @override
   String get barrierLabel => _menu ? '关闭菜单' : '关闭弹层';
   @override
@@ -776,7 +802,7 @@ class _GalleryPopupRoute extends PopupRoute<void>
     builder: (context, _) => ModalBarrier(
       color: Color.lerp(
         Colors.transparent,
-        barrierColor,
+        _resolvedBarrierColor(context),
         _dragVisibility.value *
             (configuration.reduceMotion && !_fadeOnly
                 ? 1

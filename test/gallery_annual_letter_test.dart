@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -12,6 +13,7 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/gallery_async.dart';
+import 'support/gallery_scroll.dart';
 import 'support/test_database.dart';
 
 class _IdleNfc implements NfcChannel {
@@ -139,6 +141,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();
     expect(find.text('亲爱的朋友：'), findsOneWidget);
+    expect(find.byKey(const ValueKey('annual-letter-rules')), findsOneWidget);
+    expect(find.text('　　此致'), findsOneWidget);
+    expect(find.text('敬礼'), findsOneWidget);
+    expect(find.textContaining('2026 年 12 月 31 日'), findsOneWidget);
+    expect(
+      tester
+          .widget<Material>(find.byKey(const ValueKey('annual-letter-sheet')))
+          .color,
+      const Color(0xFFF8F4EA),
+    );
 
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('annual-letter-make-card')),
@@ -186,5 +198,159 @@ void main() {
       '2025 年报告应生成车票',
     );
     expect(find.text('打开来信'), findsNothing);
+  });
+
+  testWidgets('年度足迹下钻从点中入口一镜到底展开', (tester) async {
+    final app = await boot(tester);
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
+      '空卡包应先显示空态',
+    );
+    await saveTrip(
+      tester,
+      app,
+      id: 'annual-flight-2026',
+      year: 2026,
+      appTypeCode: 2,
+      cityCode: '3100',
+      cityName: '上海市',
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+      '2026 年报告应生成车票',
+    );
+    await tester.pumpAndSettle();
+    final all = find.byKey(const ValueKey('annual-all-trips'));
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    await tester.tap(all);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('annual-page-flight')), findsWidgets);
+    await tester.pumpAndSettle();
+    expect(find.text('全部行程'), findsWidgets);
+  });
+
+  List<Object?> interceptHaptics(WidgetTester tester) {
+    final haptics = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          haptics.add(call.arguments);
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+    return haptics;
+  }
+
+  Future<void> openAnnualReport(
+    WidgetTester tester,
+    AppDependencies app, {
+    required String tripId,
+  }) async {
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
+      '空卡包应先显示空态',
+    );
+    await saveTrip(
+      tester,
+      app,
+      id: tripId,
+      year: 2026,
+      appTypeCode: 2,
+      cityCode: '3100',
+      cityName: '上海市',
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+      '2026 年报告应生成车票',
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('打开来信').evaluate().isNotEmpty,
+      '2026 年有行程时应露出年末来信入口',
+    );
+  }
+
+  testWidgets('来信暗色模式使用深色信纸', (tester) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: 'letter-dark-2026');
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('annual-letter-open')),
+      300,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Material>(find.byKey(const ValueKey('annual-letter-sheet')))
+          .color,
+      const Color(0xFF2A2722),
+    );
+  });
+
+  testWidgets('上拉来信越过满环阈值时给出震动', (tester) async {
+    final haptics = interceptHaptics(tester);
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: 'letter-pull-2026');
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('annual-letter-open')),
+      300,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.pumpAndSettle();
+    final position = tester
+        .state<ScrollableState>(galleryVerticalScroll())
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    haptics.clear();
+
+    await tester.drag(galleryVerticalScroll(), const Offset(0, -200));
+    await tester.pump();
+    expect(haptics, isNotEmpty, reason: '上拉越过满环阈值应振动一次');
+  });
+
+  testWidgets('页面滑到末尾给出震动', (tester) async {
+    final haptics = interceptHaptics(tester);
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: 'letter-end-2026');
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('annual-letter-open')),
+      300,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    haptics.clear();
+
+    await tester.drag(
+      find.byKey(const ValueKey('annual-letter-scroll')),
+      const Offset(0, -2400),
+    );
+    await tester.pumpAndSettle();
+    expect(haptics, isNotEmpty, reason: '页面滑到末尾应振动一次');
   });
 }
