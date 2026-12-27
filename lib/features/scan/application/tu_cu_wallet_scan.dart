@@ -57,7 +57,25 @@ class TuCuWalletScan {
       appId: 'tuCash',
       displayName: cashName,
     );
-    if (cu.failure?.stopsSession != true) {
+    // Some dual-application chips cannot return from electronic cash to MF.
+    // Use only the card's own directory, not its city, name or card number.
+    final walletFirst = CommonUnitTu.listsWalletAndCash(cuReader.directoryFci);
+    Future<void> readWallet() async {
+      final tuReader = CommonUnitTu(apdu, walletAdvertised: walletFirst);
+      onStage?.call(tu.name);
+      tu.probed = true;
+      try {
+        tu.confirmed = await tuReader.select(tu.info, tu.records);
+        if (tu.confirmed) await tuReader.read(tu.info, tu.records);
+      } on Exception catch (error) {
+        tu.error = error;
+      }
+      tu.observations.addAll(tuReader.observations);
+      tu.card = tuReader.parsedCard;
+    }
+
+    if (cu.failure?.stopsSession != true && walletFirst) await readWallet();
+    if (cu.failure?.stopsSession != true && tu.failure?.stopsSession != true) {
       onStage?.call('交通联合电子现金（消费日志）');
       final log = await TUnionCashLogReader(apdu).read();
       cash = log.confirmed
@@ -77,18 +95,8 @@ class TuCuWalletScan {
               transportFailure: log.transportFailure,
             )
           : ApplicationEvidence.rejected('tuCash', cashName);
-      if (cash.transportFailure?.stopsSession != true) {
-        final tuReader = CommonUnitTu(apdu);
-        onStage?.call(tu.name);
-        tu.probed = true;
-        try {
-          tu.confirmed = await tuReader.select(tu.info, tu.records);
-          if (tu.confirmed) await tuReader.read(tu.info, tu.records);
-        } on Exception catch (error) {
-          tu.error = error;
-        }
-        tu.observations.addAll(tuReader.observations);
-        tu.card = tuReader.parsedCard;
+      if (!walletFirst && cash.transportFailure?.stopsSession != true) {
+        await readWallet();
       }
     }
 

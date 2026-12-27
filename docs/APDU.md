@@ -8,7 +8,11 @@
 
 ## ISO-DEP 如何逐应用探测
 
-[LocalCardReader.scan](../lib/features/scan/application/local_card_reader.dart) 依次探测本地应用并为每项保存选择结果、读取证据和错误。一张卡可以有多个钱包，选中第一个钱包后仍会继续。通信可继续时，最后由 [TuCuWalletScan](../lib/features/scan/application/tu_cu_wallet_scan.dart) 按 CU、交通联合电子现金、交通联合电子钱包的顺序探测。
+[LocalCardReader.scan](../lib/features/scan/application/local_card_reader.dart) 依次探测本地应用并为每项保存选择结果、读取证据和错误。一张卡可以有多个钱包，选中第一个钱包后仍会继续。通信可继续时，最后由 [TuCuWalletScan](../lib/features/scan/application/tu_cu_wallet_scan.dart) 探测 CU 和交通联合的两个应用。
+
+默认先读电子现金，再读电子钱包。部分卡在电子现金应用内拒绝重新选择主文件，随后也找不到电子钱包。若 CU 步骤选择主文件时已经返回完整的 `2PAY.SYS.DDF01` 目录，且 `6F/A5/BF0C/61/4F` 同时声明两个交通联合 AID，就先读电子钱包再读电子现金。仅使用已有响应，不主动选择支付目录或任何银行应用。目录不作为余额、卡号或交易依据。
+
+TU 的主文件或钱包选择响应为 `6700` 或 `6A86` 时，去掉末尾 Le 再试一次。明确声明这两个应用的目录与钱包选择结果 `6A82` 矛盾时，也尝试不带 Le 的钱包命令。传输中断立即停止，保存已读证据。电子现金 `0B` 日志返回 `6A83` 不代表电子钱包没有行程。
 
 下表展示各步骤常用的只读命令。字节以十六进制表示，空格仅用于分组。每行是对应步骤的例子，各应用按自身响应决定后续命令。
 

@@ -65,6 +65,11 @@ class CommonUnitCu {
   bool _fciNamesWallet = false;
   List<CityUnionFileView>? _capturedFiles;
 
+  // Some chips return the shared application directory on this existing
+  // MF selection, even when the CU SELECT that follows is rejected.
+  List<int> _directoryFci = const [];
+  List<int> get directoryFci => _directoryFci;
+
   /// 已选中的应用 AID；未选择时为 null。
   List<int>? get selectedAid => _selectedAid;
 
@@ -73,6 +78,7 @@ class CommonUnitCu {
     _selectedAid = null;
     parsedCard = null;
     _capturedFiles = null;
+    _directoryFci = const [];
     observations.clear();
     _fciNamesWallet = false;
     balanceResponses.clear();
@@ -275,7 +281,8 @@ class CommonUnitCu {
   /// MF 状态字拒绝不阻止按 AID 选择；CLA 00 带/无 Le 后才尝试
   /// CLA 80 带/无 Le，每次成功立即停止，不改变 TU 的命令构建默认值。
   Future<bool> _selectApplication() async {
-    await _selectMf();
+    final master = await _selectMf();
+    if (_isSuccess(master)) _directoryFci = _stripSw(master);
     for (final cla in const [0x00, 0x80]) {
       final resp = await _selectWithCompatibility(
         TUnionApdu.select(walletAid, cla: cla),

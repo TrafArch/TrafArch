@@ -217,6 +217,189 @@ void main() {
     },
   );
 
+  // MF returns a PPSE directory. Both transport AIDs are listed, but some
+  // chips will not leave electronic cash via a subsequent MF selection.
+  const dualDirectory =
+      '6F49840E325041592E5359532E4444463031A537BF0C34'
+      '61194F08A000000632010106500A4D4F545F545F43415348870101'
+      '61174F08A00000063201010550084D4F545F545F4550870102';
+  const walletSelect = '00A4040008A00000063201010500';
+  for (final noLe in [false, true]) {
+    test('扬州双应用目录在现金锁定前读出钱包卡号、余额和行程，无 Le=$noLe', () async {
+      final link = _ChipLink(
+        cashPresent: true,
+        cashFci: '6F148408A000000632010106A508BF0C059F4D020B0A',
+      );
+      final sent = <String>[];
+      final result = (await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (link.selected == 'tuCash') {
+          if (command == _cashRecord) return [0x6A, 0x83];
+          if (command.startsWith('00A40000023F00')) return [0x6A, 0x86];
+          if (command.contains(_ChipLink._tuAid)) {
+            return apdu.first == 0 ? [0x6A, 0x82] : [0x6E, 0x00];
+          }
+        }
+        if (command.startsWith('00A40000023F00')) {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (noLe && command == walletSelect) return [0x6A, 0x82];
+        return link.call(apdu);
+      }).read())!;
+      final card = result.parsedCard;
+      expect(card.parserId, CardParserIds.tunion);
+      expect(card.info.displayCardNumber, _ChipLink._serial.substring(1));
+      expect(card.info.balanceFen, 10000);
+      expect(card.transactions.single.amountFen, 200);
+      expect(result.readResult.trips.single.balanceDelta, -200);
+      expect(
+        sent,
+        containsAllInOrder([
+          walletSelect,
+          if (noLe) '00A4040008A000000632010105',
+          '00B0950000',
+          '805C000204',
+          '00B201C500',
+          _cashSelect,
+          _cashFormat,
+          _cashRecord,
+        ]),
+      );
+      expect(sent.where((c) => c == _cashSelect), hasLength(1));
+      expect(sent, isNot(contains(_secondCashRecord)));
+      final cash = result.applications.singleWhere((a) => a.appId == 'tuCash');
+      expect(cash.confirmed, isTrue);
+      expect(cash.recordCount, 0);
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('双应用钱包已读完后现金日志断场，保留钱包和中断证据', () async {
+    final link = _ChipLink(
+      cashPresent: true,
+      cashFci: '6F148408A000000632010106A508BF0C059F4D020B0A',
+      interruptCash: true,
+    );
+    final scan = await LocalCardReader((command) async {
+      if (_hex(command) == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+      return link.call(command);
+    }).scan();
+    final wallet = scan.result!.parsedCard;
+    expect(wallet.info.applicationSerial, _ChipLink._serial);
+    expect(wallet.info.balanceFen, 10000);
+    expect(wallet.transactions.single.amountFen, 200);
+    final cash = scan.applications.singleWhere((a) => a.appId == 'tuCash');
+    expect(cash.state, ApplicationProbeState.partial);
+    expect(cash.transportFailure?.kind, TransportFailureKind.tagLost);
+    expect(scan.terminalError, isNotNull);
+    expect(link.commands.last, _secondCashRecord);
+  });
+
+  test('先前未返回目录且现金之后 MF 报 6A86，按无 Le 复位再选钱包', () async {
+    final link = _ChipLink(cashPresent: true);
+    final sent = <String>[];
+    final result = (await LocalCardReader((apdu) async {
+      final hex = _hex(apdu);
+      sent.add(hex);
+      if (link.selected == 'tuCash') {
+        if (hex == _ChipLink._mf) return [0x6A, 0x86];
+        if (hex == '00A40000023F00') {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+      }
+      if (hex == walletSelect) return [0x6A, 0x82];
+      return link.call(apdu);
+    }).read())!;
+    expect(
+      sent,
+      containsAllInOrder([
+        _cashSelect,
+        _ChipLink._mf,
+        '00A40000023F00',
+        walletSelect,
+        '00A4040008A000000632010105',
+        '00B0950000',
+      ]),
+    );
+    expect(result.parsedCard.info.applicationSerial, _ChipLink._serial);
+    expect(result.parsedCard.info.balanceFen, 10000);
+    expect(result.parsedCard.transactions.single.amountFen, 200);
+    _expectNoBankCommands(link);
+  });
+
+  test('双应用目录只是顺序线索，钱包未确认时保留独立现金流水', () async {
+    for (final wrongFci in [true, false]) {
+      final link = _ChipLink(cashPresent: true, tuPresent: false);
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+        if (wrongFci && hex.contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok(link.cashFci);
+        }
+        return link.call(command);
+      }).scan();
+      final card = scan.result!.parsedCard;
+      expect(card.parserId, CardParserIds.tunionCash);
+      expect(card.info.applicationSerial, isNull);
+      expect(card.info.balanceFen, isNull);
+      expect(card.transactions, isEmpty);
+      expect(
+        scan.applications.singleWhere((a) => a.appId == 'tu').confirmed,
+        isFalse,
+      );
+      expect(
+        scan.applications.singleWhere((a) => a.appId == 'tuCash').recordCount,
+        1,
+      );
+      expect(link.commands, isNot(contains('805C000204')));
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('优先读取双应用钱包时移卡，保留已确认的身份且不再选择现金', () async {
+    final link = _ChipLink(cashPresent: true);
+    final scan = await LocalCardReader((command) async {
+      final hex = _hex(command);
+      if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+      if (link.selected == 'tu' && hex == '805C000204') {
+        throw const TransportFailure(
+          kind: TransportFailureKind.tagLost,
+          message: 'fixture',
+        );
+      }
+      return link.call(command);
+    }).scan();
+    expect(scan.result!.parsedCard.info.applicationSerial, _ChipLink._serial);
+    expect(scan.result!.parsedCard.info.balanceFen, isNull);
+    expect(
+      scan.applications.singleWhere((a) => a.appId == 'tuCash').probed,
+      isFalse,
+    );
+    expect(link.commands, isNot(contains(_cashSelect)));
+  });
+
+  test('目录截断或钱包 AID 只在标签里出现时保留原探测顺序', () async {
+    for (final raw in [
+      dualDirectory.substring(0, dualDirectory.length - 2),
+      dualDirectory.replaceFirst(
+        '4F08A000000632010105',
+        '5008A000000632010105',
+      ),
+      dualDirectory.replaceFirst('32504159', '31504159'),
+    ]) {
+      final link = _ChipLink(cashPresent: true);
+      await LocalCardReader((command) async {
+        if (_hex(command) == _ChipLink._mf) return _ChipLink._ok(raw);
+        return link.call(command);
+      }).scan();
+      expect(link.commands, containsAllInOrder([_cashSelect, walletSelect]));
+      _expectNoBankCommands(link);
+    }
+  });
+
   test('TU reads the known transit cash log AID directly', () async {
     final link = _ChipLink(cashPresent: true);
     final outcome = (await LocalCardReader(link.call).read())!;

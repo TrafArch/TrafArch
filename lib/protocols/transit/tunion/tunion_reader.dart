@@ -21,9 +21,10 @@ import '../local/local_card_models.dart';
 /// 读取遵循 JT/T 978.2，逐条 APDU 日志由注入的 transceive 承载，
 /// 保留 TU 文件读取顺序；异常时保留此前已观察到的数据。
 class CommonUnitTu {
-  CommonUnitTu(this._apdu, {this.onProgress});
+  CommonUnitTu(this._apdu, {this.onProgress, this.walletAdvertised = false});
 
   final ApduExchange _apdu;
+  final bool walletAdvertised;
 
   /// 模块内部识读进度（0.0–1.0）：供统一识读流程映射为整体百分比；可空。
   final void Function(double progress)? onProgress;
@@ -53,6 +54,39 @@ class CommonUnitTu {
     0x01,
     0x06,
   ];
+
+  /// Only consider direct application entries in an already returned PPSE.
+  /// This is an ordering hint, never a substitute for the wallet SELECT or
+  /// for its identity file. No extra payment directory is selected.
+  static bool listsWalletAndCash(List<int> directory) {
+    if (directory.isEmpty) return false;
+    final parsed = BerTlvParser.parse(directory);
+    final fci = parsed.roots.singleOrNull;
+    if (!parsed.accepted ||
+        parsed.diagnostics.isNotEmpty ||
+        fci == null ||
+        fci.tagHex != '6F') {
+      return false;
+    }
+    RawBerTlv? child(RawBerTlv? node, String tag) =>
+        node?.children.where((c) => c.tagHex == tag).singleOrNull;
+    final name = child(fci, '84');
+    if (name == null || !bytesEqual(name.value, '2PAY.SYS.DDF01'.codeUnits)) {
+      return false;
+    }
+    final entries = child(child(fci, 'A5'), 'BF0C');
+    if (entries == null) return false;
+    var wallet = false;
+    var cash = false;
+    for (final entry in entries.children) {
+      if (entry.tagHex != '61') continue;
+      final aid = child(entry, '4F');
+      if (aid == null) continue;
+      if (bytesEqual(aid.value, walletAid)) wallet = true;
+      if (bytesEqual(aid.value, cashAid)) cash = true;
+    }
+    return wallet && cash;
+  }
 
   /// 电子钱包应用标准文件 SFI。
   static const _publicFileSfi = 0x15; // 公共应用信息文件
@@ -206,12 +240,27 @@ class CommonUnitTu {
 
   // ---- TU 应用与文件读取 ----
 
-  /// 应用选择：先复位选择主文件（MF），失败则忽略；
-  /// 然后选择本次钱包 AID（CLA 0x00 / 0x80）。
+  // Case 3 omits only the trailing Le. A plain "not found" on another
+  // card should not cost extra scans without evidence of this wallet.
+  Future<List<int>> _selectFile(List<int> withLe, {bool listed = false}) async {
+    final response = await _exchange(withLe);
+    final sw = ApduSw.of(response);
+    if (sw == 0x6700 || sw == 0x6A86 || (listed && sw == 0x6A82)) {
+      return _exchange(withLe.sublist(0, withLe.length - 1));
+    }
+    return response;
+  }
+
   Future<bool> _selectApplication(List<int> aid) async {
-    await _exchange(TUnionApdu.selectFile(const [0x3F, 0x00]));
+    final master = await _selectFile(TUnionApdu.selectFile(const [0x3F, 0x00]));
+    final listed =
+        walletAdvertised ||
+        (_isSuccess(master) && listsWalletAndCash(_stripSw(master)));
     for (final cla in const [0x00, 0x80]) {
-      final resp = await _exchange(TUnionApdu.select(aid, cla: cla));
+      final resp = await _selectFile(
+        TUnionApdu.select(aid, cla: cla),
+        listed: listed,
+      );
       if (!_isSuccess(resp)) continue;
       final fci = _stripSw(resp);
       if (BerTlvParser.selectedAidMatches(fci, aid) == false) continue;
