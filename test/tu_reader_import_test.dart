@@ -1456,6 +1456,113 @@ void main() {
     expect(again.cardExtensions, matched.cardExtensions);
   });
 
+  Future<List<CardArchiveDocument>> importAt(int at) async {
+    picker.file = _createFixture(
+      temp.createTempSync(),
+      cardInfo: true,
+      appReadAt: at,
+    );
+    await transfer.confirmImport((await transfer.pickImport())!);
+    return repository.exportDocuments();
+  }
+
+  for (final olderFirst in [false, true]) {
+    test('行旅录仅补导读取时间后可从完整备份恢复另一张卡，旧档案在本机=$olderFirst', () async {
+      final before = await importAt(2);
+      final after = await importAt(3);
+      final older = before.singleWhere((d) => d.importedRecords.isEmpty);
+      final newer = after.singleWhere((d) => d.importedRecords.isEmpty);
+      final other = before.singleWhere((d) => d.importedRecords.isNotEmpty);
+      await repository.deleteCard(other.card.id);
+      if (olderFirst) {
+        await repository.deleteCard(newer.card.id);
+        await repository.importDocuments([older]);
+      }
+      final input = olderFirst ? after : before;
+      final preview = await repository.previewImportDocuments(input);
+      expect(preview.insertedCards, 1);
+      expect(preview.mergedCards, 1);
+      await repository.importDocuments(input);
+      final restored = await repository.exportDocuments();
+      final merged = restored.singleWhere((d) => d.card.id == older.card.id);
+      expect(merged.cardExtensions, newer.cardExtensions);
+      expect(
+        tuReaderStoredCards(merged.cardExtensions, includeHistory: true)
+            .map((s) => s['apps'].single['read_at']),
+        [2, 3],
+      );
+      expect(
+        restored.singleWhere((d) => d.card.id == other.card.id).toJson(),
+        other.toJson(),
+      );
+      expect((await repository.importDocuments(input)).addedRecords, 0);
+      expect(
+        (await repository.exportDocuments())
+            .singleWhere((d) => d.card.id == older.card.id)
+            .cardExtensions,
+        newer.cardExtensions,
+      );
+    });
+  }
+
+  test('行旅录补导历史分叉、应用或未知字段冲突时拒绝整批恢复', () async {
+    final before = await importAt(2);
+    final after = await importAt(3);
+    final local = after.singleWhere((d) => d.importedRecords.isEmpty);
+    final other = before.singleWhere((d) => d.importedRecords.isNotEmpty);
+    await repository.deleteCard(other.card.id);
+    final snapshots = tuReaderStoredCards(
+      local.cardExtensions,
+      includeHistory: true,
+    ).toList();
+    final last = snapshots.last;
+    final app = last['apps'].single as Map<String, dynamic>;
+    Map<String, dynamic> snapshot(Map<String, dynamic> change) => {
+      ...last,
+      'apps': [
+        {...app, 'read_at': 4, ...change},
+      ],
+    };
+    final info = tuReaderMatchedApplications(local.cardExtensions).single;
+    for (final conflictFields in [
+      for (final history in [
+        [snapshots.first, snapshot({})],
+        [...snapshots, snapshot({'balance_fen': 999})],
+        [...snapshots, snapshot({'app_card_number': 'other'})],
+        [...snapshots, snapshot({'read_at': '4'})],
+        [...snapshots, snapshot({'unknown': {'read_at': 4}})],
+        [...snapshots, {...snapshot({}), 'raw': []}],
+      ])
+        {'tuReaderDatabase': {'unselected': history}},
+      {
+        'tuReaderDatabase': {'another-source': [...snapshots, snapshot({})]},
+      },
+      {
+        'tuReaderDatabase': {'unselected': [...snapshots, snapshot({})]},
+        'tuReaderCardInfo': [
+          {...info, 'referenceVersion': 'next'},
+        ],
+      },
+    ]) {
+      final conflict = local.copyWith(
+        cardExtensions: {...local.cardExtensions, ...conflictFields},
+      );
+      final input = [other, conflict];
+      await expectLater(
+        repository.previewImportDocuments(input),
+        throwsFormatException,
+      );
+      await expectLater(
+        repository.importDocuments(input),
+        throwsFormatException,
+      );
+      expect(
+        (await repository.exportDocuments()).single.encode(),
+        local.encode(),
+      );
+    }
+  });
+
   test('restores other cards across a card information rematch', () async {
     picker.file = _createFixture(temp, cardInfo: true);
     await transfer.confirmImport((await transfer.pickImport())!);

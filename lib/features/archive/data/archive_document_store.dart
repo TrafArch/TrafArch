@@ -1020,8 +1020,85 @@ ArchiveBalanceSource? _balanceReplay(
   );
 }
 
-// The database extension is still merged strictly. Only a new reference pack
-// can change the display fields without changing the source application.
+// Compare only known read clocks loosely. Nested extensions, raw records,
+// application IDs, numbers, response bytes and balances remain exact.
+String? _tuReaderSnapshotFacts(String source, Object? snapshot) {
+  if (snapshot is! TuReaderFields) return null;
+  final card = snapshot['card'];
+  final apps = snapshot['apps'];
+  if (card is! TuReaderFields ||
+      tuReaderText(card['card_id']) != source ||
+      apps is! List ||
+      snapshot['raw'] is! List) {
+    return null;
+  }
+  final appIds = <int>{};
+  final applications = <TuReaderFields>[];
+  for (final app in apps) {
+    if (app is! TuReaderFields ||
+        app['card_id'] != card['card_id'] ||
+        app['app_id'] is! int ||
+        !appIds.add(app['app_id'] as int) ||
+        tuReaderHex(app['selected_aid']) == null) {
+      return null;
+    }
+    applications.add({
+      ...app,
+      if (app['read_at'] case int at when at >= 0) 'read_at': 0,
+    });
+  }
+  return _canonical({
+    ...snapshot,
+    'card': {
+      ...card,
+      if (card['last_read_at'] case int at when at >= 0) 'last_read_at': 0,
+    },
+    'apps': applications,
+  });
+}
+
+// A supplement appends snapshots in import order. Retain one whole history,
+// never splice branches or use the read clock to choose between conflicts.
+TuReaderFields? _longerTuReaderHistory(
+  TuReaderFields previous,
+  TuReaderFields incoming,
+) {
+  final local = previous['tuReaderDatabase'];
+  final backup = incoming['tuReaderDatabase'];
+  if (local is! TuReaderFields ||
+      backup is! TuReaderFields ||
+      local.length != backup.length ||
+      previous.containsKey('tuReaderCardInfo') !=
+          incoming.containsKey('tuReaderCardInfo') ||
+      _canonical(previous['tuReaderCardInfo']) !=
+          _canonical(incoming['tuReaderCardInfo'])) {
+    return null;
+  }
+  bool? keepLocal;
+  for (final source in local.keys) {
+    final a = local[source];
+    final b = backup[source];
+    if (a is! List || b is! List || a.isEmpty || b.isEmpty) return null;
+    final localIsLonger = a.length > b.length;
+    final longer = localIsLonger ? a : b;
+    final shorter = localIsLonger ? b : a;
+    for (var i = 0; i < shorter.length; i++) {
+      if (_canonical(shorter[i]) != _canonical(longer[i])) return null;
+    }
+    if (a.length == b.length) continue;
+    if (keepLocal != null && keepLocal != localIsLonger) return null;
+    keepLocal = localIsLonger;
+    final facts = _tuReaderSnapshotFacts(source, shorter.last);
+    if (facts == null) return null;
+    for (final appended in longer.skip(shorter.length)) {
+      if (_tuReaderSnapshotFacts(source, appended) != facts) return null;
+    }
+  }
+  if (keepLocal == null) return null;
+  return keepLocal ? local : backup;
+}
+
+// Only a new reference pack can change display fields for identical source data.
 List<TuReaderFields>? _mergeCardInfo(
   TuReaderFields previous,
   TuReaderFields incoming,
@@ -1084,6 +1161,13 @@ Map<String, dynamic> _mergeExtras(
   for (final entry in incoming.entries) {
     if (result.containsKey(entry.key) &&
         _canonical(result[entry.key]) != _canonical(entry.value)) {
+      if (label == '卡片扩展' && entry.key == 'tuReaderDatabase') {
+        final merged = _longerTuReaderHistory(previous, incoming);
+        if (merged != null) {
+          result[entry.key] = merged;
+          continue;
+        }
+      }
       if (label == '卡片扩展' && entry.key == 'tuReaderCardInfo') {
         final merged = _mergeCardInfo(previous, incoming);
         if (merged != null) {
