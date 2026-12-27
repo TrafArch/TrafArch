@@ -963,9 +963,15 @@ class AppDependencies extends OwnedNotifier {
   }
 
   Future<bool> clearQr({void Function()? onFailure}) async {
+    _qrAcquisitionRevision++;
+    // A second tap can arrive before the clear button disappears. Only the
+    // original operation owns the bytes needed to roll back a failed write.
+    final clearing = _pendingQrClear;
+    if (clearing != null && qr.qrRaw == null && qr.qrError == null) {
+      return clearing;
+    }
     final previous = qr.qrRaw;
     final capturedAt = qr.capturedAt;
-    _qrAcquisitionRevision++;
     final revision = ++_qrContentRevision;
     final write = _qrCheckpointSaved = _replaceCheckpointQr(null, null);
     _pendingQrClear = write;
