@@ -3,6 +3,7 @@ import 'package:transit_card_analyzer/features/archive/application/archive_contr
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/application/response_diagnostic_capture.dart';
@@ -453,6 +454,63 @@ void main() {
   String cycleRecord(String second) =>
       '0400003000890003400108001900300000000001F400000E01'
       '202412291417${second}100001011000FFFFFFFF000000000000';
+
+  for (final withStation in [false, true]) {
+    test('TU 终端未含城市字段时按本次受理城市查表，不借发卡城市的同码地点 $withStation', () async {
+      const raw =
+          '0400001234567890120108001900300000000000C800000E01'
+          '20240501083000100001011000FFFFFFFF000000000000';
+      final card = await probeCycleFile(raw);
+      expect(card.info.cityCode, '3100');
+      for (final cities in [
+        ['3100'],
+        ['1000'],
+        ['1000', '3100'],
+      ]) {
+        final knowledge = KnowledgeBase(
+          cities: CityTable.fromInfos(const [
+            CityInfo(code: '3100', name: '发卡地'),
+            CityInfo(code: '1000', name: '受理地'),
+          ]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson(const [
+            {
+              'id': 'terminal-without-city',
+              'match': {'cityCode': '1000'},
+              'layout': {
+                'lineCode': [0, 2],
+                'stationCode': [2, 4],
+              },
+            },
+          ]),
+          stationCodes: StationCodeTable.fromDatasets([
+            for (final city in cities)
+              StationDataset(
+                file: 'synthetic',
+                cityCode: city,
+                kind: 'metro',
+                codes: {
+                  '${city}12${withStation ? '34' : '77'}': StationCodeEntry(
+                    code: '${city}12${withStation ? '34' : '77'}',
+                    station: '站点$city',
+                    line: '12号线$city',
+                  ),
+                },
+              ),
+          ]),
+        );
+        final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+        final trip = view.analysis!.trips.single;
+        expect(trip.cityCode, '1000');
+        expect(trip.cityName, '受理地');
+        expect(trip.location?.ruleId, 'terminal-without-city');
+        final covered = cities.contains('1000');
+        expect(trip.lineLabel, covered ? '12号线1000' : '12', reason: '$cities');
+        expect(trip.stationLabel, covered && withStation ? '站点1000' : '34');
+        expect(trip.matchedProcessTrip!.rawHex, raw);
+      }
+    });
+  }
 
   for (final badFirst in [false, true]) {
     test('TU 0x1E 连续模板独立校验时钟 badFirst=$badFirst', () async {

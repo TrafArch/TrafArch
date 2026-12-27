@@ -279,9 +279,12 @@ class AnalysisEngine {
           ? _CuTerminal.fromLookup(mirror!.carrier!, mirror.location)
           : null;
       final stationMatch = mirrorTerminal?.match ?? tuStationMatch;
+      // A layout may omit cityCode entirely. Keep the accepting city that
+      // selected the rule when resolving both the stop and the line.
+      final terminalLookupCity = recordCity ?? loc?.cityCode ?? knownCity;
       final terminalEntry = isBus || isIntercity
           ? null
-          : _lookupStationEntry(loc, identity, card);
+          : _lookupStationEntry(loc, terminalLookupCity);
       final stationEntry = terminalEntry ?? stationMatch?.entry;
       // 匹配置信级别：终端解码查表精确命中优先；其次取 0x1E / 本地终端
       // 查表结论；存在站点原始编码但查不到表时直接标记未匹配（不猜测）。
@@ -308,7 +311,7 @@ class AnalysisEngine {
                 (suppressed
                     ? null
                     : stationEntry?.line ??
-                          _lookupTerminalLineName(loc, identity, card)) ??
+                          _lookupTerminalLineName(loc, terminalLookupCity)) ??
                 fallback?.lineCode ??
                 loc?.lineCode);
       // A line-only reference must not hide the original stop code.
@@ -439,15 +442,12 @@ class AnalysisEngine {
     );
   }
 
-  /// 站点代码表查询：城市取终端解码城市，缺省依次回退识别城市与卡片城市；
-  /// 候选编码按"最具体优先"尝试（线路+站点拼接 → 站点 → 线路）。
+  /// 沿用本笔交易的城市，候选编码按线路与站点组合、站点、线路依次查找。
   StationCodeEntry? _lookupStationEntry(
     TerminalLocation? loc,
-    CardIdentity identity,
-    ParsedCard card,
+    String? cityCode,
   ) {
     if (loc == null) return null;
-    final cityCode = loc.cityCode ?? identity.cityCode ?? card.info.cityCode;
     if (cityCode == null || cityCode.isEmpty) return null;
     return knowledge.stationCodes.lookupLineStation(
       lineCode: loc.lineCode,
@@ -458,11 +458,9 @@ class AnalysisEngine {
 
   String? _lookupTerminalLineName(
     TerminalLocation? loc,
-    CardIdentity identity,
-    ParsedCard card,
+    String? city,
   ) {
     final line = loc?.lineCode;
-    final city = loc?.cityCode ?? identity.cityCode ?? card.info.cityCode;
     if (line == null || city == null) return null;
     final match = knowledge.stationCodes.matchTuLineByCardValue(
       rawLineCode: line,
