@@ -216,7 +216,9 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
           issue: prefix.issue,
         );
       }
-      final prefixRow = prefix.value;
+      // All candidates have the same longest matching key. Compare its
+      // specificity before deciding whether a prefix conflict is relevant.
+      final prefixRow = prefix.candidates.firstOrNull;
       // Exact CU-to-station mappings are already resolved above. In the CU
       // prefix dictionary, a more specific placeholder can suppress a broader
       // station/line; a less specific operator must not replace a station.
@@ -230,6 +232,12 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
                   ) &&
                   (prefixRow['match_key'] as String).length >
                       station.value!.code.length));
+      if (usePrefix && prefix.status == ReferenceMatchStatus.ambiguous) {
+        return ReferenceMatch(ReferenceMatchStatus.ambiguous, [
+          for (final candidate in prefix.candidates)
+            ?_prefixEntry(candidate, context),
+        ]);
+      }
       final entry = usePrefix
           ? _prefixEntry(prefixRow, context)
           : station.value;
@@ -308,7 +316,7 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
   }) => _dictionary(
     'SELECT * FROM routes WHERE region_code=? AND (line_code=? OR line_key=?)',
     [regionCode, lineCode, lineCode],
-    'line_name',
+    (row) => row['line_name'],
   );
 
   ReferenceMatch<Map<String, Object?>> lookupPrefix({
@@ -318,18 +326,24 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
     // Prefix records intentionally include operator/line/placeholder entries.
     // Return the original record_kind and raw fields, never re-label all as stations.
     return _dictionary(
-      'SELECT * FROM cu_prefix_dictionary WHERE region_code=? '
-          'AND length(match_key)>=5 AND substr(?,1,length(match_key))=match_key '
-          'ORDER BY length(match_key) DESC LIMIT 1',
+      'WITH matches AS (SELECT * FROM cu_prefix_dictionary WHERE region_code=? '
+          'AND length(match_key)>=5 AND substr(?,1,length(match_key))=match_key) '
+          'SELECT * FROM matches WHERE length(match_key)='
+          '(SELECT MAX(length(match_key)) FROM matches)',
       [regionCode, key.replaceAll(' ', '').toUpperCase()],
-      'value_json',
+      (row) => (
+        row['record_kind'],
+        row['system_name'],
+        row['line_name'],
+        row['station_name'],
+      ),
     );
   }
 
   ReferenceMatch<Map<String, Object?>> _dictionary(
     String sql,
     List<Object?> args,
-    String identity,
+    Object? Function(Map<String, Object?> row) identity,
   ) {
     if (args.any((v) => v == null || v == '')) {
       return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
@@ -339,7 +353,7 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
         for (final r in db.select(sql, args))
           Map<String, Object?>.unmodifiable(r),
       ];
-      final values = rows.map((r) => r[identity]).toSet();
+      final values = rows.map(identity).toSet();
       return ReferenceMatch(
         rows.isEmpty
             ? ReferenceMatchStatus.unknown

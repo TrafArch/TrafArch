@@ -53,7 +53,10 @@ class StationFixtureBundle extends StationPackageBundle {
 enum CuView { codes, labels }
 
 /// Only the schema exercised by the CU reader, with a made-up issuer and route.
-Uint8List cuFixture({CuView? view}) => sqliteFixture((db) {
+Uint8List cuFixture({
+  CuView? view,
+  void Function(Database)? addRows,
+}) => sqliteFixture((db) {
   const labels = 'station_id,region_code,line_name,station_name';
   final stationColumns = switch (view) {
     CuView.labels => labels,
@@ -106,6 +109,7 @@ Uint8List cuFixture({CuView? view}) => sqliteFixture((db) {
       source_field TEXT,source_entry_index INTEGER,value_json TEXT);
     CREATE TABLE station_registry(region_code TEXT,station_id INTEGER);
   ''');
+  addRows?.call(db);
 });
 
 /// Small schema-valid public test data for the signed bus stream. Each city
