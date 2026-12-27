@@ -303,6 +303,7 @@ extension _GalleryPages on _GalleryViewState {
     final hasResult = live?.hasTripResult ?? c.hasRead;
     final trips = c.filteredTrips;
     final rows = _tripGroupRows(trips);
+    final empty = c.tripPageRecords.isEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth - 32;
@@ -396,12 +397,12 @@ extension _GalleryPages on _GalleryViewState {
                     _empty(
                       !hasResult
                           ? '暂无本次读取结果'
-                          : c.trips.isEmpty
+                          : empty
                           ? '暂无行程记录'
                           : '当前筛选下没有记录',
                       !hasResult
                           ? '请在首页重新读取卡片'
-                          : c.trips.isEmpty
+                          : empty
                           ? '卡内记录可能不完整'
                           : '试试其他来源或交通方式',
                       icon: Icons.route_outlined,

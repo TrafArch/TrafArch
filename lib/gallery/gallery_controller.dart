@@ -174,6 +174,9 @@ class GalleryController extends ChangeNotifier {
   ];
   late List<GalleryCard> cards;
   late List<GalleryRecord> trips;
+  // Only the Trips page includes this read's independent cash purchases.
+  List<GalleryRecord>? liveTripPageRecords;
+  List<GalleryRecord> get tripPageRecords => liveTripPageRecords ?? trips;
   late List<GalleryRecord> footprints;
   GalleryPage page = GalleryPage.home;
   final _history = <({GalleryPage page, int detailTab})>[];
@@ -430,6 +433,7 @@ class GalleryController extends ChangeNotifier {
     retainedSummary = null;
     cards = data.cards.map(GalleryCard.fromJson).toList();
     trips = data.trips.map((r) => Map<String, dynamic>.from(r)).toList();
+    liveTripPageRecords = null;
     footprints = data.footprints
         .map((r) => Map<String, dynamic>.from(r))
         .toList();
@@ -882,7 +886,7 @@ class GalleryController extends ChangeNotifier {
 
   List<GalleryRecord> get filteredTrips {
     if (!hasRead) return [];
-    return trips.where((t) {
+    return tripPageRecords.where((t) {
       final sources = (t['sources'] as List?) ?? [t['source']];
       final matchesSource = source == '全部来源' || sources.contains(source);
       final matchesMode = mode == '全部方式' || t['mode'] == mode;

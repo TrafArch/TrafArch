@@ -277,7 +277,7 @@ class _GalleryLiveRead extends ChangeNotifier
   List<String> get sources => [
     '全部来源',
     for (final value in {
-      for (final record in trips)
+      for (final record in navigation.tripPageRecords)
         ...((record['sources'] as List?) ?? [record['source']])
             .whereType<String>(),
     })
@@ -286,7 +286,7 @@ class _GalleryLiveRead extends ChangeNotifier
   List<String> get modes => [
     '全部方式',
     for (final value in {
-      for (final record in trips)
+      for (final record in navigation.tripPageRecords)
         if (record['mode'] case final String mode) mode,
     })
       value,
@@ -949,6 +949,7 @@ class _GalleryLiveRead extends ChangeNotifier
         navigation.selectedCardId = currentCard.id;
       }
       navigation.trips = fresh ? live.records : const [];
+      navigation.liveTripPageRecords = fresh ? live.tripPageRecords : null;
       navigation.hasRead = live != null;
       navigation.liveLedgers = {
         for (final item in [..._archive, ..._detail.values])
@@ -2140,7 +2141,7 @@ class _LiveCardSummary {
 }
 
 class _LiveReadCard {
-  const _LiveReadCard({
+  _LiveReadCard({
     required this.card,
     required this.fingerprint,
     required this.expiryDate,
@@ -2163,6 +2164,71 @@ class _LiveReadCard {
   final CardSessionSnapshot? recoveredSnapshot;
   final List<GalleryRecord> records;
   final List<ApplicationEvidence> applications;
+
+  // Only this read's verified 0x0B purchases belong here. An archive may
+  // contain other observations of the same slots or a newer read of this card.
+  late final List<GalleryRecord> tripPageRecords = _withCashPurchases(
+    records,
+    applications,
+  );
+}
+
+List<GalleryRecord> _withCashPurchases(
+  List<GalleryRecord> ledger,
+  List<ApplicationEvidence> applications,
+) {
+  final cash = applications
+      .where(
+        (app) =>
+            app.appId == 'tuCash' &&
+            app.probed &&
+            app.confirmed &&
+            (app.state == ApplicationProbeState.readSucceeded ||
+                app.state == ApplicationProbeState.partial),
+      )
+      .singleOrNull
+      ?.payload;
+  if (cash is! TUnionCashLog || !cash.confirmed) return ledger;
+  final purchases = cash.records
+      .where((row) => row.time != null && (row.amountFen ?? 0) > 0)
+      .toList();
+  if (purchases.isEmpty) return ledger;
+  mergeSort(purchases, compare: (a, b) => b.time!.compareTo(a.time!));
+  const source = '交通联合电子现金 · 0x0B';
+  const cny = ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2);
+  final rows = <GalleryRecord>[
+    for (final row in purchases)
+      {
+        'kind': 'other',
+        'title': '交通联合电子现金消费',
+        'sub': '此笔消费不计入钱包统计',
+        'mode': '其他',
+        'source': source,
+        'isoDate': _tripIsoDay(row.time!),
+        'time': row.time!.toIso8601String().substring(11, 19),
+        'amount': '-${cny.formatAmount(row.amountFen!)}',
+        'applicationEvidence': [
+          ('记录槽位', '${row.recordNumber}'),
+          ('交易原码', row.rawHex),
+        ],
+      },
+  ];
+  // Preserve the ledger's order, including day-only Suica entries. Wallet
+  // observations win ties and the combined list never feeds accounting.
+  final combined = <GalleryRecord>[];
+  var next = 0;
+  for (final item in ledger) {
+    if (next < rows.length) {
+      final key = _tripSortKey(item);
+      while (next < rows.length &&
+          _tripSortKey(rows[next]).compareTo(key) > 0) {
+        combined.add(rows[next++]);
+      }
+    }
+    combined.add(item);
+  }
+  combined.addAll(rows.skip(next));
+  return List.unmodifiable(combined);
 }
 
 /// Index rows allow scrolling and navigation immediately. Only mounted wallet
@@ -2807,6 +2873,13 @@ ArchiveHistoryResult _includeTuReaderHistory(
   );
 }
 
+final _tripClockPattern = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
+
+String _tripSortKey(GalleryRecord record) {
+  final time = _tripClockPattern.stringMatch(record['time'] as String? ?? '');
+  return '${record['isoDate'] ?? ''} ${time ?? ''}';
+}
+
 List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
   bool includeOverdraft,
@@ -2915,16 +2988,13 @@ List<GalleryRecord> _galleryRecords(
     });
   }
   _appendImportedRecords(records, suicaRecords, history);
-  final clockTime = RegExp(r'\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?');
-  String sortKey(GalleryRecord record) {
-    final time = clockTime.stringMatch(record['time'] as String? ?? '');
-    return '${record['isoDate'] ?? ''} ${time ?? ''}';
-  }
 
   // Extract each clock once. Equal or absent clocks keep the existing
   // order from the card history, including at a Suica day boundary.
   if (records.length > 1) {
-    final timed = [for (final record in records) (record, sortKey(record))];
+    final timed = [
+      for (final record in records) (record, _tripSortKey(record)),
+    ];
     mergeSort(timed, compare: (a, b) => b.$2.compareTo(a.$2));
     for (final (index, item) in timed.indexed) {
       records[index] = item.$1;

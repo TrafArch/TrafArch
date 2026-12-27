@@ -3105,6 +3105,264 @@ void main() {
     });
   }
 
+  const cashPurchase = '240501083000000000001000015600';
+  const cashSource = '交通联合电子现金 · 0x0B';
+  _Reader cashReader({
+    bool wallet = true,
+    String? purchase = cashPurchase,
+    bool validFormat = true,
+  }) {
+    final tag = _Reader(_CardKind.tu);
+    var cash = false;
+    return _Reader(
+      _CardKind.tu,
+      replayApdu: (command) async {
+        final hex = _testHex(command);
+        if (command[1] == 0xA4) {
+          cash = hex == '00A4040008A00000063201010600';
+          if (cash) {
+            return LocalHex.hexToBytes(
+              '6F148408A000000632010106A508BF0C059F4D020B039000',
+            );
+          }
+        }
+        if (!cash) return wallet ? tag._apdu(command) : [0x6A, 0x82];
+        return switch (hex) {
+          '80CA9F4F00' when validFormat => LocalHex.hexToBytes(
+            '9F4F0D9A039F21039F02065F2A029C019000',
+          ),
+          '00B2015C00' when purchase != null => _Reader._ok(List.filled(15, 0)),
+          '00B2025C00' when purchase != null => _Reader._ok(
+            LocalHex.hexToBytes(purchase),
+          ),
+          _ => [0x6A, 0x83],
+        };
+      },
+    );
+  }
+
+  for (final wallet in [true, false]) {
+    testWidgets('电子现金消费独立展示并从本次现场恢复，电子钱包=$wallet', (tester) async {
+      final memory = _RecoveryMemory();
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: cashReader(wallet: wallet),
+        memoryPlatform: memory,
+      );
+      await _read(tester, '开始读取');
+      final app = fixture.app;
+      final evidence = app.applications.singleWhere((e) => e.appId == 'tuCash');
+      expect(evidence.confirmed, isTrue);
+      expect(evidence.rawRecords.single.rawHex, cashPurchase);
+      expect(app.parsedCard!.info.balanceFen, wallet ? 10000 : null);
+      expect(app.parsedCard!.transactions, hasLength(wallet ? 1 : 0));
+      await _navigate(tester, 'trips');
+      expect(find.text('交通联合电子现金消费'), findsOneWidget);
+      expect(find.text('暂无行程记录'), findsNothing);
+      expect(find.text('-¥ 10.00'), findsNWidgets(wallet ? 2 : 1));
+      await tester.tap(find.text('全部来源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('menu-option-$cashSource')));
+      await tester.pumpAndSettle();
+      expect(find.text('-¥ 10.00'), findsOneWidget);
+      expect(
+        await tester.runAsync(() => app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _unmount(tester);
+      final restored = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: app.cardRepository.db,
+        memoryPlatform: memory,
+      );
+      expect(restored.app.recoveredCapture, isNotNull);
+      final c = _liveAdapter(tester).controller;
+      expect(c.source, cashSource);
+      expect(c.ledger(c.current), hasLength(wallet ? 1 : 0));
+      expect(find.text('交通联合电子现金消费'), findsOneWidget);
+      expect(find.text('-¥ 10.00'), findsOneWidget);
+      await tester.tap(find.text('交通联合电子现金消费'));
+      await tester.pumpAndSettle();
+      expect(find.text('08:30:00'), findsWidgets);
+      expect(find.text('记录槽位'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text(cashPurchase), findsOneWidget);
+      expect(find.text('城市轨道交通'), findsNothing);
+      expect(find.text('公共汽电车'), findsNothing);
+      expect(c.filteredTrips.single['balanceAfter'], isNull);
+      c.back();
+      await tester.pumpAndSettle();
+      await _navigate(tester, 'expert');
+      expect(find.text('交通联合电子现金 · 读取成功'), findsOneWidget);
+      final raw = find.text('查看记录原码').last;
+      await tester.ensureVisible(raw);
+      await tester.pumpAndSettle();
+      await tester.tap(raw);
+      await tester.pumpAndSettle();
+      expect(find.text('交通联合电子现金 · 记录原码'), findsOneWidget);
+      expect(find.text('#2\n$cashPurchase'), findsOneWidget);
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('电子现金同秒同额不重复计入钱包、今日笔数与花销', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: cashReader(),
+      now: () => DateTime(2024, 5, 1, 12),
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final c = _liveAdapter(tester).controller;
+    expect(c.ledger(c.current).single['source'], '0x18 交易明细');
+    expect(find.text('交通联合电子现金消费'), findsNothing);
+    tester.view.physicalSize = const Size(1200, 900);
+    await fixture.preferences.setGlance(
+      GalleryGlanceConfig(
+        types: const [
+          GalleryGlanceType.todayTrips,
+          GalleryGlanceType.todaySpending,
+        ],
+        hideAmounts: false,
+      ),
+    );
+    await _settleIo(tester);
+    c.navigate(GalleryPage.trips);
+    await _settleIo(tester);
+    expect(find.text('交通联合电子现金消费'), findsOneWidget);
+    expect(c.filteredTrips.map((row) => row['source']), [
+      '0x18 交易明细',
+      cashSource,
+    ]);
+    for (final (item, text) in [
+      ('todayTrips', '1'),
+      ('todaySpending', '¥10.00'),
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('gallery-glance-$item')),
+          matching: find.text(text),
+        ),
+        findsOneWidget,
+      );
+    }
+    await _unmount(tester);
+  });
+
+  testWidgets('电子现金按交易日期显示，较新的现金记录不替换首页钱包交易', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: cashReader(purchase: '240502121301000000000180015600'),
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    expect(find.text('-¥ 10.00'), findsOneWidget);
+    expect(find.text('-¥ 1.80'), findsNothing);
+    final c = _liveAdapter(tester).controller;
+    await _navigate(tester, 'trips');
+    expect(c.filteredTrips.map((r) => r['isoDate']), [
+      '2024-05-02',
+      '2024-05-01',
+    ]);
+    expect(find.text('-¥ 1.80'), findsOneWidget);
+    expect(fixture.app.completedCardCapture!.balanceFen, 10000);
+    await _unmount(tester);
+  });
+
+  testWidgets('电子现金恢复时未确认或探测状态矛盾，不用残留现金数据补消费', (tester) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: cashReader(),
+    );
+    final app = fixture.app;
+    await _read(tester, '开始读取');
+    final cash = app.applications.singleWhere((a) => a.appId == 'tuCash');
+    await _navigate(tester, 'trips');
+    expect(find.text('交通联合电子现金消费'), findsOneWidget);
+    for (final override in [
+      {'confirmed': false},
+      {'probed': false},
+      {'state': 'selectRejected'},
+    ]) {
+      app.recoveredCapture = RecoveryCapture(
+        readAt: _readAt,
+        summary: {
+          'applications': [
+            {...cash.toJson(), ...override},
+          ],
+        },
+        frames: const [],
+      );
+      await app.setAutoSaveEnabled(!app.autoSaveEnabled);
+      await _settleIo(tester);
+      expect(find.text('交通联合电子现金消费'), findsNothing);
+      expect(find.text('暂无行程记录'), findsOneWidget);
+    }
+    await _unmount(tester);
+  });
+
+  testWidgets('电子现金再次探测被拒绝时不沿用同卡已保存的消费', (tester) async {
+    final first = cashReader();
+    final second = _Reader(_CardKind.tu);
+    var tag = first;
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: _Reader(
+        _CardKind.tu,
+        replayApdu: (frame) => tag.transceive(frame),
+      ),
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final c = _liveAdapter(tester).controller;
+    expect(c.filteredTrips, hasLength(2));
+    tag = second;
+    await _read(tester, '再次读取');
+    final app = fixture.app.applications.singleWhere(
+      (a) => a.appId == 'tuCash',
+    );
+    expect(app.confirmed, isFalse);
+    await _navigate(tester, 'trips');
+    expect(c.filteredTrips.single['source'], '0x18 交易明细');
+    expect(find.text('交通联合电子现金消费'), findsNothing);
+    await _unmount(tester);
+  });
+
+  for (final (label, purchase, format) in [
+    ('空日志', null, true),
+    ('格式缺失', cashPurchase, false),
+    ('币种不符', '240501083000000000001000034400', true),
+    ('交易类型不符', '240501083000000000001000015601', true),
+    ('零金额', '240501083000000000000000015600', true),
+    ('无效时间', '240501283000000000001000015600', true),
+  ]) {
+    testWidgets('电子现金$label 保留原始证据且不补造消费', (tester) async {
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        reader: cashReader(purchase: purchase, validFormat: format),
+      );
+      await _read(tester, '开始读取');
+      final cash = fixture.app.applications.singleWhere(
+        (a) => a.appId == 'tuCash',
+      );
+      expect(cash.rawRecords.map((r) => r.rawHex), [?purchase]);
+      await _navigate(tester, 'trips');
+      expect(find.text('交通联合电子现金消费'), findsNothing);
+      expect(find.text('-¥ 10.00'), findsOneWidget);
+      await tester.tap(find.text('全部来源'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('menu-option-$cashSource')),
+        findsNothing,
+      );
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('澳门通卡面与流水使用同一 MOP 口径及澳门本地日期', (tester) async {
     var selected = false;
     final reader = _Reader(
