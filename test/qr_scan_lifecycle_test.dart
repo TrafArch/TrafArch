@@ -89,6 +89,7 @@ void main() {
     expect(find.textContaining('MobileScannerException'), findsNothing);
     expect(find.textContaining('相机权限'), findsOneWidget);
     expect(frames.hasListener, isFalse);
+    expect(camera.stops, 0);
     await tester.tap(find.text('重试相机'));
     await tester.pumpAndSettle();
     expect(camera.starts, 2);
@@ -97,6 +98,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(frames.hasListener, isFalse);
+  });
+
+  testWidgets('相机绑定失败未返回预览纹理时，先释放原生资源再重试', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _FailedBindingCamera();
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
+    await tester.pump();
+    camera.starting.completeError(
+      const MobileScannerException(
+        errorCode: MobileScannerErrorCode.unsupported,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('没有可用的扫码相机'), findsOneWidget);
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(find.text('重试相机'), findsNothing);
+    expect(camera.stops, 1);
+    expect(camera.starts, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(camera.stops, 2);
   });
 
   testWidgets('相机启动抛出平台异常时仍可重试并识别新画面', (tester) async {
@@ -578,6 +603,29 @@ void main() {
     expect(camera.stops, 1);
     expect(find.byType(QrScanPage), findsNothing);
   });
+}
+
+// Android can allocate a surface before CameraX binding fails. With no
+// texture id the plugin's dispose() skips the native stop call.
+class _FailedBindingCamera extends _Camera {
+  bool _allocated = false;
+
+  @override
+  Future<MobileScannerViewAttributes> start(StartOptions options) async {
+    if (_allocated) {
+      throw const MobileScannerException(
+        errorCode: MobileScannerErrorCode.controllerAlreadyInitialized,
+      );
+    }
+    _allocated = true;
+    return super.start(options);
+  }
+
+  @override
+  Future<void> stop() async {
+    await super.stop();
+    _allocated = false;
+  }
 }
 
 class _Camera extends MobileScannerPlatform {

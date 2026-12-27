@@ -102,7 +102,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     try {
       await _controller.start();
       if (_controller.value.error case final error?) throw error;
-    } catch (_) {
+    } catch (error) {
       if (!mounted) rethrow;
       // The plugin subscribes before requesting permission. A failed start
       // can leave those subscriptions or the starting flag on the controller.
@@ -111,6 +111,12 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
       setState(() => _controller = _newController());
       try {
         await failed.dispose();
+        // CameraX can fail to bind after allocating the analysis surface.
+        // No texture id was returned, so plugin disposal skips native stop.
+        if (error is MobileScannerException &&
+            error.errorCode == MobileScannerErrorCode.unsupported) {
+          await _stopCamera(force: true);
+        }
       } catch (_) {
         _stopFailed = true;
         rethrow;
@@ -119,9 +125,9 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _stopCamera() async {
+  Future<void> _stopCamera({bool force = false}) async {
     try {
-      if (_stopFailed) {
+      if (force || _stopFailed) {
         if (Platform.isAndroid) {
           await const MethodChannel(
             'dev.steenbakker.mobile_scanner/scanner/method',
