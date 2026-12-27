@@ -932,6 +932,42 @@ void main() {
     });
   }
 
+  for (final badField in ['snapshotJson', 'pending', 'readAt']) {
+    test('读卡现场损坏时仍可恢复独立乘车码和获取时间 $badField', () async {
+      final original = sampleQr();
+      final time = DateTime.utc(2026, 11, 4, 7, 50);
+      final data = jsonDecode(_state().encode()) as Map;
+      data['qrBytes'] = original;
+      data['qrCapturedAt'] = time.toIso8601String();
+      data['route'] = '/qr';
+      final capture = data['capture'] as Map;
+      switch (badField) {
+        case 'snapshotJson':
+          capture['snapshotJson'] = 'invalid';
+        case 'pending':
+          capture['pending'] = false;
+        case 'readAt':
+          capture['readAt'] = '2026-11-31T12:00:00Z';
+          (capture['pending'] as Map).remove('readAt');
+      }
+      final memory = _Memory()..text = jsonEncode(data);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.qrRaw, original, reason: app.recoveryNotice);
+      expect(app.qr.capturedAt, time);
+      expect(app.pendingRecoveryRoute, '/qr');
+      expect(app.recoveredCapture, isNull);
+      expect(app.recoveryNotice, contains('读卡'));
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.stale);
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      final rewritten = RecoveryState.decode(memory.text!);
+      expect(rewritten.qrBytes, original);
+      expect(rewritten.qrCapturedAt, time);
+      expect(rewritten.capture, isNull);
+    });
+  }
+
   for (final time in [
     '2026-02-30T08:00:00Z',
     '2026-11-04T25:00:00+08:00',
@@ -957,12 +993,12 @@ void main() {
     final now = DateTime.utc(2026, 3, 2, 9);
     final data = jsonDecode(_state(savedAt: now).encode());
     data['savedAt'] = '2026-02-30T09:00:00Z';
+    data['qrBytes'] = sampleQr();
     expect(
       () => RecoveryState.decode(jsonEncode(data), now: now),
       throwsFormatException,
     );
     data['savedAt'] = '2026-03-02T17:00:00+08:00';
-    data['qrBytes'] = sampleQr();
     data['qrCapturedAt'] = '2026-03-02T16:59:00+08:00';
     final valid = RecoveryState.decode(jsonEncode(data), now: now);
     expect(valid.savedAt.toUtc(), now);

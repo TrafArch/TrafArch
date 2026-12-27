@@ -173,6 +173,7 @@ class RecoveryState {
     required this.tab,
     this.route,
     this.capture,
+    this.captureRejected = false,
     this.qrBytes,
     this.qrCapturedAt,
     this.filters = const {},
@@ -183,6 +184,8 @@ class RecoveryState {
   final int tab;
   final String? route;
   final RecoveryCapture? capture;
+  // Describes this decode only. Do not carry a stale warning into a new file.
+  final bool captureRejected;
   final List<int>? qrBytes;
   final DateTime? qrCapturedAt;
   final Map<String, List<String>> filters;
@@ -240,13 +243,25 @@ class RecoveryState {
         rawQr is List && rawQr.every((b) => b is int && b >= 0 && b <= 255)
         ? rawQr.cast<int>()
         : null;
+    RecoveryCapture? capture;
+    final rawCapture = data['capture'];
+    if (rawCapture != null) {
+      // The envelope and lifetime have already been checked. Reject a bad
+      // card as a whole, without losing an independent QR in the same file.
+      try {
+        capture = RecoveryCapture.fromJson(rawCapture as Map<String, dynamic>);
+      } on FormatException {
+        if (qr == null || qr.isEmpty) rethrow;
+      } on TypeError {
+        if (qr == null || qr.isEmpty) rethrow;
+      }
+    }
     return RecoveryState(
       savedAt: savedAt,
       tab: tab is int && tab >= 0 && tab <= 3 ? tab : 0,
       route: _restoreRoute(data['route']),
-      capture: data['capture'] == null
-          ? null
-          : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
+      capture: capture,
+      captureRejected: rawCapture != null && capture == null,
       qrBytes: qr,
       qrCapturedAt: qr == null
           ? null
