@@ -5284,11 +5284,12 @@ void main() {
   testWidgets('侧栏花销只核对本时段币种，历史混币不影响今日或本月', (tester) async {
     final reader = _Reader(_CardKind.tu)
       ..transactions = [_Reader._transaction.toList()..[19] = 2];
+    var now = DateTime(2024, 5, 2, 12);
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
       reader: reader,
-      now: () => DateTime(2024, 5, 2, 12),
+      now: () => now,
     );
     await _read(tester, '开始读取', saveNew: true);
     final app = fixture.app;
@@ -5353,6 +5354,11 @@ void main() {
       expectAmount(today, i < 2 ? '¥10.00' : '?');
       expectAmount(month, i < 1 ? '¥10.00' : '?');
     }
+    now = DateTime(2024, 6, 2, 12);
+    await tester.pump(const Duration(hours: 13));
+    await tester.pumpAndSettle();
+    expectAmount(today, '—');
+    expectAmount(month, '—');
     await _unmount(tester);
   });
 

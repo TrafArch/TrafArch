@@ -152,8 +152,9 @@ class GallerySpendingSummary {
                 group.entries.any((entry) => selection.contains(entry.date)),
           );
     final selected = active.toList(growable: false);
-    if (selected.length > 1) {
-      return GallerySpendingSummary._mixed(selected, selection);
+    if (selected.length > 1 ||
+        (selected.isNotEmpty && selected.single.currency == null)) {
+      return GallerySpendingSummary._unavailable(selected, selection);
     }
     final group = selected.singleOrNull;
     return GallerySpendingSummary.fromEntries(
@@ -163,7 +164,7 @@ class GallerySpendingSummary {
     );
   }
 
-  GallerySpendingSummary._mixed(this._groups, this.selection)
+  GallerySpendingSummary._unavailable(this._groups, this.selection)
     : currency = null {
     firstDay = selection.start;
     lastDay = selection.end;
@@ -207,7 +208,14 @@ class GallerySpendingSummary {
 
   final List<GallerySpendingGroup> _groups;
 
-  bool get hasMixedCurrencies => _groups.isNotEmpty;
+  bool get hasMixedCurrencies => _groups.length > 1;
+
+  // An unsupported unit still establishes activity in the selected period.
+  bool get hasDebits =>
+      _debits.isNotEmpty ||
+      _groups.any(
+        (group) => group.entries.any((entry) => selection.contains(entry.date)),
+      );
 
   final _debits = <GallerySpendingEntry>[];
   // Totals, charts and date filtering do not need a chronological list.

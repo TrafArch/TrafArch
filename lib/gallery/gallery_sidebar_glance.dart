@@ -246,6 +246,7 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
         final range = summary.inRange(
           GallerySpendingSelection.between(start, today),
         );
+        if (!range.hasDebits) return _GlanceValue.empty;
         return range.currency == null
             ? _GlanceValue.unknown
             : _GlanceValue(range.format(range.total));

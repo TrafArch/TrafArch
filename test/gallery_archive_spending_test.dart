@@ -1125,6 +1125,16 @@ void main() {
     final all = projectGalleryArchiveSpending(history);
     expect(all.currency, isNull);
     expect(all.entries, isEmpty);
+    for (final month in [1, 2]) {
+      final range = all.inRange(
+        GallerySpendingSelection.forPeriod(
+          GallerySpendingPeriod.month,
+          DateTime(2027, month),
+        ),
+      );
+      expect(range.currency, isNull);
+      expect(range.hasDebits, month == 1, reason: '一月有不支持的币种，二月没有扣款');
+    }
     const ledger = <GalleryRecord>[];
     for (final (month, currency, total) in [
       (11, GalleryCurrency.cny, 125),
@@ -1178,6 +1188,25 @@ void main() {
     expect(mixed.currency, isNull);
     expect(mixed.entries, isEmpty);
     expect(mixed.format(mixed.total), '暂不可用');
+  });
+
+  test('单独保留未支持的币种时也能区分有消费的月份和空月份', () {
+    final all = projectGalleryArchiveSpending(
+      _fieldHistory([
+        {'time': '2027-01-04', 'currency': 'USD', 'amount': '-1.05'},
+      ]),
+    );
+    for (final month in [1, 2]) {
+      final selected = all.inRange(
+        GallerySpendingSelection.forPeriod(
+          GallerySpendingPeriod.month,
+          DateTime(2027, month),
+        ),
+      );
+      expect(selected.hasDebits, month == 1);
+      expect(selected.hasMixedCurrencies, isFalse);
+      expect(selected.currency, isNull);
+    }
   });
 
   test('天府通原生导出的人民币扣款可裁剪来源与类型，扣次仍不产生金额', () {
