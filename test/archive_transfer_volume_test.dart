@@ -141,6 +141,23 @@ void main() {
     );
   });
 
+  for (final mergeExisting in [false, true]) {
+    test('预览备份 ID 冲突时不把其他卡片的流水原文带出数据库 $mergeExisting', () async {
+      final target = mergeExisting ? cards.first : _document(999);
+      final conflict = target.copyWith(
+        batches: [
+          target.batches.single.copyWith(id: cards.last.batches.single.id),
+        ],
+      );
+      await expectLater(
+        repository.previewImportDocuments([conflict]),
+        throwsFormatException,
+      );
+      expect(trace.returnedUnselectedSnapshot, isFalse);
+      expect(trace.writes, 0);
+    });
+  }
+
   test('批量导入分组写入，行旅录确认在同一事务内批量复核原档案', () async {
     final result = await repository.importDocuments(cards);
     expect(result.skippedBatches, 301);

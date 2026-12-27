@@ -414,13 +414,28 @@ class ArchiveDocumentStore {
         for (final batch in doc.batches) batch.id,
     };
     if (batchIds.isNotEmpty) {
+      final selectedOwners = jsonEncode(matching.keys.toList());
       final rows = await db
           .customSelect(
-            'SELECT * FROM card_read_batches WHERE id IN (SELECT value FROM json_each(?))',
-            variables: [Variable(jsonEncode(batchIds.toList()))],
+            '''
+        SELECT b.id, b.card_id, b.card_fingerprint, b.read_at, b.parse_version,
+          CASE WHEN b.card_id IN (SELECT value FROM json_each(?))
+            AND b.card_fingerprint=s.card_fingerprint THEN b.payload_json END AS payload_json
+        FROM card_read_batches b LEFT JOIN saved_cards s ON s.id=b.card_id
+        WHERE b.id IN (SELECT value FROM json_each(?))
+        ''',
+            variables: [
+              Variable(selectedOwners),
+              Variable(jsonEncode(batchIds.toList())),
+            ],
           )
           .get();
       for (final row in rows) {
+        // Keep a conflicting ID visible without returning an unrelated
+        // card's private history. A filtered-out row could look insertable.
+        if (row.data['payload_json'] == null) {
+          throw const FormatException('批次 ID 已属于其他卡片，未导入任何数据');
+        }
         final batch = db.cardReadBatches.map(row.data);
         rememberBatch(batch);
         batchIds.remove(batch.id);
@@ -444,7 +459,7 @@ class ArchiveDocumentStore {
           LIMIT 1
           ''',
               variables: [
-                Variable(jsonEncode(matching.keys.toList())),
+                Variable(selectedOwners),
                 Variable(jsonEncode(batchIds.toList())),
               ],
             )
