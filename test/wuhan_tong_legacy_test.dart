@@ -101,6 +101,36 @@ void main() {
       expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isTrue);
     });
 
+    test('武汉通单槽返回超长原文时不截取首笔计费，停止该文件并保留响应', () async {
+      final older = List.of(_logRecord)..[1] = 2;
+      for (final length in [24, 46]) {
+        final raw = [...older, ..._logRecord].take(length).toList();
+        final slots = <int>[];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B201C500') return _ok(_logRecord);
+          if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+            slots.add(cmd[2]);
+            return _ok(raw);
+          }
+          return _whctcResponse(cmd);
+        });
+        final result = (await LocalCardReader(link.call).read())!;
+        final app = result.applications.singleWhere((a) => a.appId == 'wuhan');
+        expect(app.trips.map((row) => row.balanceDelta), [-1000]);
+        expect(slots, [2]);
+        expect(app.state, ApplicationProbeState.partial);
+        expect(app.readError, contains('长度 $length'));
+        expect(app.transportFailure, isNull);
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        final malformed = restored.records.singleWhere((row) => row.hasError);
+        expect(malformed.recordNumber, 2);
+        expect(malformed.fileSelector, 0xC4);
+        expect(malformed.response, raw);
+        expect(restored.trips.single.response, _logRecord);
+        expect(result.applications.last.probed, isTrue);
+      }
+    });
+
     test('整批前缀补读时移卡保留已读流水，不再探测后续应用', () async {
       final link = _CardLink((cmd) {
         if (_hex(cmd) == '00B201C500') return _ok(_logRecord);

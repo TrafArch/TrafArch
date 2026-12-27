@@ -116,10 +116,24 @@ class WuhanTongCard {
         records: records,
       );
       if (resp == null || resp.length < _recordLength) break;
-      if (resp.length != _recordLength) singleSlotsOnly = false;
-      final raw = resp.sublist(0, _recordLength);
-      if (firstBulkLog != null && bytesEqual(raw, firstBulkLog)) break;
-      _appendLog(records, raw, recNo);
+      if (resp.length > _recordLength) {
+        // A single-slot READ RECORD must not be interpreted as a bulk
+        // response. Its prefix alone cannot establish a purchase at P1.
+        singleSlotsOnly = false;
+        records.add(
+          ApduRecord()
+            ..recordNumber = recNo
+            ..fileSelector = (_sfiLog << 3) | 0x04
+            ..response = resp
+            ..hasError = true
+            ..label = '0x18#WHCTC（长度异常）',
+        );
+        extras?.slots['wuhan.recordIssue'] =
+            '武汉通 0x18 第 $recNo 槽长度 ${resp.length}，预期 $_recordLength';
+        break;
+      }
+      if (firstBulkLog != null && bytesEqual(resp, firstBulkLog)) break;
+      _appendLog(records, resp, recNo);
     }
 
     // Some cards can ignore P1. Only a full sweep of identical individual
