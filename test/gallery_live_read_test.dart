@@ -5759,7 +5759,7 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('混币时说明不能合计，切到单币种月份恢复支出与乘车次数', (tester) async {
+  testWidgets('混币时说明不能合计，切换月份区分可统计、暂不支持和没有扣款', (tester) async {
     final fixture = await _showGallery(
       tester,
       _CardKind.tu,
@@ -5793,6 +5793,12 @@ void main() {
               'amount': '-100',
               'currency': 'JPY',
             },
+            {
+              'time': '2027-01-04',
+              'record_type': '公交',
+              'amount': '-1.05',
+              'currency': 'USD',
+            },
           ],
         ),
       ]),
@@ -5804,9 +5810,11 @@ void main() {
     await tester.tap(find.text('消费统计'));
     await tester.pumpAndSettle();
     final warning = find.textContaining('币种或金额单位不同');
+    final unsupported = find.textContaining('暂不支持合计');
     expect(warning, findsOneWidget);
+    expect(unsupported, findsNothing);
     expect(find.text('0 次'), findsNothing);
-    expect(find.text('暂无支出'), findsNothing);
+    expect(find.text('暂无支出数据'), findsNothing);
     await tester.tap(find.text('本月'));
     await tester.pumpAndSettle();
     expect(warning, findsNothing);
@@ -5825,9 +5833,34 @@ void main() {
       find.descendant(of: summary, matching: find.textContaining('100')),
       findsOneWidget,
     );
+    await tester.tap(find.byTooltip('下一时段'));
+    await tester.pumpAndSettle();
+    expect(find.text('2027-01-01 ～ 2027-01-31'), findsOneWidget);
+    expect(find.text('0 次'), findsNothing);
+    expect(find.text('暂无支出数据'), findsNothing);
+    expect(summary, findsNothing);
+    expect(warning, findsNothing);
+    expect(unsupported, findsOneWidget);
+    expect(find.textContaining('最近交易中查看明细'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一时段'));
+    await tester.pumpAndSettle();
+    expect(find.text('2027-02-01 ～ 2027-02-28'), findsOneWidget);
+    expect(unsupported, findsNothing);
+    expect(warning, findsNothing);
+    expect(
+      find.descendant(of: summary, matching: find.text('0 次')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('上一时段'));
+    await tester.pumpAndSettle();
+    expect(unsupported, findsOneWidget);
     await tester.tap(find.text('全部'));
     await tester.pumpAndSettle();
     expect(warning, findsOneWidget);
+    expect(unsupported, findsNothing);
+    await tester.tap(find.text('最近交易'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1.05 USD'), findsOneWidget);
     await _unmount(tester);
   });
 

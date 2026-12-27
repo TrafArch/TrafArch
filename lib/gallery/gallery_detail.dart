@@ -645,6 +645,14 @@ extension _GalleryDetail on _GalleryViewState {
             icon: Icons.currency_exchange_outlined,
           ),
         )
+      else if (summary.currency == null && summary.hasDebits)
+        _panel(
+          _empty(
+            '此币种或金额单位暂不支持合计',
+            '所选时段有扣款，请在最近交易中查看明细。',
+            icon: Icons.currency_exchange_outlined,
+          ),
+        )
       else
         ..._spendingFigures(summary),
     ];
