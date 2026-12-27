@@ -23,6 +23,36 @@ class ArchiveDocumentStore {
   const ArchiveDocumentStore(this.db);
   final AppDatabase db;
 
+  // The caller supplies a document as d.payload_json. Only this format owns
+  // a batches array. Keep the array binary inside SQLite so a large batch is
+  // not re-encoded as text and parsed again just to retrieve its ID.
+  static const _batchRows = '''
+    jsonb_each(
+      CASE WHEN json_valid(d.payload_json) THEN
+        CASE WHEN json_extract(d.payload_json,'\$.format')='${CardArchiveDocument.format}'
+          AND json_extract(d.payload_json,'\$.version')=${CardArchiveDocument.version}
+          AND json_type(d.payload_json,'\$.batches')='array'
+        THEN jsonb_extract(d.payload_json,'\$.batches') END
+      END
+    ) b
+  ''';
+  static const _batchId =
+      r"json_extract(CASE WHEN b.type='object' THEN b.value END, '$.id')";
+
+  Future<bool> hasIndexedBatch(String payload) async {
+    final row = await db
+        .customSelect(
+          '''
+      SELECT 1 FROM card_read_batches WHERE id IN (
+        SELECT $_batchId FROM (SELECT ? AS payload_json) d CROSS JOIN $_batchRows
+      ) LIMIT 1
+      ''',
+          variables: [Variable(payload)],
+        )
+        .getSingleOrNull();
+    return row != null;
+  }
+
   Future<void> backfill() async {
     // On a clean reopen both arms only touch small indexes. Keep the legacy
     // scalar-to-batch repair ahead of document creation for missing documents.
@@ -445,16 +475,12 @@ class ArchiveDocumentStore {
       if (batchIds.isNotEmpty) {
         final conflict = await db
             .customSelect(
-              r'''
+              '''
           SELECT 1 FROM archive_documents d
           WHERE d.dirty=0 AND d.card_id NOT IN (SELECT value FROM json_each(?))
             AND EXISTS (
-              SELECT 1 FROM json_each(
-                CASE WHEN json_valid(d.payload_json) THEN d.payload_json END,
-                '$.batches'
-              ) b
-              WHERE json_extract(CASE WHEN b.type='object' THEN b.value END, '$.id')
-                IN (SELECT value FROM json_each(?))
+              SELECT 1 FROM $_batchRows
+              WHERE $_batchId IN (SELECT value FROM json_each(?))
             )
           LIMIT 1
           ''',

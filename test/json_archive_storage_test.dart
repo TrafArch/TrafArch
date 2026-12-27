@@ -202,6 +202,31 @@ void main() {
     expect((await repo.exportDocuments()).single.encode(), complete.encode());
   });
 
+  for (final raw in [
+    '{"format":"other","version":1,"batches":[{"id":"previous-capture"}]}',
+    '{"format":"trafarch.card","version":99,"batches":[{"id":"previous-capture"}]}',
+    '{"format":"trafarch.card","version":1,"batches":{"extra":{"id":"previous-capture"}}}',
+  ]) {
+    test('核对其他卡批次时不误认未知格式或非列表字段 $raw', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = CardRepository(db);
+      final complete = await withUnindexedBatch(repo);
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [raw, complete.card.id],
+      );
+      final other = otherOwner(complete);
+      expect((await repo.previewImportDocuments([other])).insertedCards, 1);
+      expect((await repo.importDocuments([other])).insertedCards, 1);
+      final restored = await db
+          .customSelect('SELECT payload_json FROM archive_documents')
+          .get();
+      expect(restored.map((r) => r.read<String>('payload_json')), contains(raw));
+      expect(await repo.watchBatches(other.card.id).first, other.batches);
+    });
+  }
+
   test('撤回时不把损坏或未来版本档案里的同名字段解释为当前批次', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
@@ -211,6 +236,7 @@ void main() {
     for (final raw in [
       '{broken',
       '{"format":"trafarch.card","version":99,"batches":[{"id":"previous-capture"}]}',
+      '{"format":"trafarch.card","version":1,"batches":{"extra":{"id":"previous-capture"}}}',
     ]) {
       await db.customStatement(
         'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
