@@ -50,6 +50,39 @@ void main() {
       expect(slots, [2, 3]);
     });
 
+    test('整批只返回完整前缀时继续补读，遇相同原文回卷停止', () async {
+      final older = List.of(_logRecord)..[8] = 0x80;
+      final slots = <int>[];
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') {
+          return _ok([..._logRecord, ...List.filled(23, 0)]);
+        }
+        if (cmd[1] == 0xB2 && cmd[3] == 0xC4) {
+          slots.add(cmd[2]);
+          return _ok(cmd[2] == 3 ? older : _logRecord);
+        }
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      final trips = result.readResult.trips;
+      expect(trips.map((r) => r.recordNumber), [1, 3]);
+      expect(trips.map((r) => r.balanceDelta), [-1000, -896]);
+      expect(slots, [3, 4]);
+      expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isTrue);
+    });
+
+    test('整批前缀补读时移卡保留已读流水，不再探测后续应用', () async {
+      final link = _CardLink((cmd) {
+        if (_hex(cmd) == '00B201C500') return _ok(_logRecord);
+        if (_hex(cmd) == '00B202C400') throw _tagLost;
+        return _whctcResponse(cmd);
+      });
+      final result = (await LocalCardReader(link.call).read())!;
+      expect(result.readResult.trips.single.response, _logRecord);
+      expect(result.readResult.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(result.applications.singleWhere((a) => a.appId == 'tu').probed, isFalse);
+    });
+
     test('非法交易时间保留原始记录并标记时间未知', () async {
       for (final date in [[0x20,0x26,2,0x31], [0x20,0x26,0x0a,1]]) {
         final raw = List.of(_logRecord)..setRange(16,20,date);

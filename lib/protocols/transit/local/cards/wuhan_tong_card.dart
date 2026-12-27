@@ -1,5 +1,6 @@
 library;
 
+import '../../../bytes.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
@@ -76,7 +77,7 @@ class WuhanTongCard {
     return true;
   }
 
-  /// 读取 SFI 24 交易流水：优先整文件读取，失败后逐条读取，首条失败即停止。
+  /// 读取 SFI 24 的完整前缀，再逐槽补读至文件末尾、回卷或第 10 槽。
   Future<void> readLogs(CardInfo info, List<ApduRecord> records) async {
     final whole = await _apdu(
       const [0x00, 0xB2, 0x01, (_sfiLog << 3) | 0x05, 0x00],
@@ -84,6 +85,7 @@ class WuhanTongCard {
       records: records,
     );
     var nextRecord = 1;
+    final logStart = records.length;
     if (whole != null && whole.length >= _recordLength) {
       final count = (whole.length ~/ _recordLength).clamp(0, _maxLogs);
       for (var i = 0; i < count; i++) {
@@ -93,10 +95,12 @@ class WuhanTongCard {
           i + 1,
         );
       }
-      if (whole.length % _recordLength == 0) return;
+      // A short response can end exactly at a record boundary. Empty slots
+      // still count when determining the next physical record number.
       nextRecord = count + 1;
     }
 
+    final firstBulkLog = records.skip(logStart).firstOrNull?.response;
     for (var recNo = nextRecord; recNo <= _maxLogs; recNo++) {
       final resp = await _apdu(
         [0x00, 0xB2, recNo, (_sfiLog << 3) | 0x04, 0x00],
@@ -104,7 +108,9 @@ class WuhanTongCard {
         records: records,
       );
       if (resp == null || resp.length < _recordLength) break;
-      _appendLog(records, resp.sublist(0, _recordLength), recNo);
+      final raw = resp.sublist(0, _recordLength);
+      if (firstBulkLog != null && bytesEqual(raw, firstBulkLog)) break;
+      _appendLog(records, raw, recNo);
     }
   }
 
