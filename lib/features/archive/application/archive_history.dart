@@ -530,6 +530,12 @@ class ArchiveHistory {
         timeSource: card.lastReadAt == null ? 'updated_at' : 'last_read_at',
       );
     }
+    // A displaced summary may copy a whole physical capture. Its metadata
+    // stays in the backup, but a second projection would duplicate rows that
+    // cannot be deduplicated on their own (e.g. a partial Suica block).
+    late final captures = {
+      for (final batch in rows.batches) (batch.readAt, batch.payloadJson),
+    };
     for (final summary in rows.retainedSummaries) {
       final fields = summary['card'];
       if (fields is! Map<String, dynamic> ||
@@ -544,6 +550,8 @@ class ArchiveHistory {
         'createdAt',
       ].firstWhere((key) => fields[key] is int, orElse: () => '');
       if (timeField.isEmpty) continue;
+      final at = fields[timeField] as int;
+      if (timeField == 'lastReadAt' && captures.contains((at, raw))) continue;
       final identity = sha256.convert(
         utf8.encode(jsonEncode(canonicalArchiveJson(summary))),
       );
@@ -552,7 +560,7 @@ class ArchiveHistory {
           : CardSessionSnapshot.decodeResult(raw);
       add(
         'retained-summary:$identity',
-        fields[timeField] as int,
+        at,
         decoded.snapshot?.parseVersion ?? 1,
         decoded,
         origin: 'imported_summary',
