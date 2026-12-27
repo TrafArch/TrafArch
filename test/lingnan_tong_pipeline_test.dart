@@ -224,6 +224,87 @@ void main() {
     }
   }
 
+  for (final cuFragment in [false, true]) {
+    test('先选中的空地方应用不遮住后续有卡号和余额的钱包 CU 残片=$cuFragment', () async {
+      const directory = '00A40400075041592E535A54';
+      final beforeTu = _beforeTuWallet();
+      final replay = _Replay([
+        _Step(_appy),
+        _Step('00B0950046', '0102'),
+        _Step.reject('00B2014416'),
+        ..._rejectAppy().skip(2),
+        for (final step in beforeTu.takeWhile((s) => s.command != _cuSelect))
+          if (step.command == directory) ...[
+            _Step(directory),
+            _Step('00B0950020', '${'00' * 16}01000000${'00' * 12}'),
+            _Step('805C000204', '0000000A'),
+            _Step.reject('00B201C400'),
+          ] else
+            step,
+        if (cuFragment) ...[
+          _Step(_cuSelect),
+          _Step(
+            '00B095001E',
+            '869820000126000001022000FFFFFFFFFFFFFFFF20240101203012310000',
+          ),
+          _Step.lost('805C000204'),
+        ] else ...[
+          ...beforeTu.skipWhile((s) => s.command != _cuSelect),
+          ..._rejectTuWallet(),
+        ],
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      replay.verify();
+      final result = scan.result!;
+      final appy = scan.applications.singleWhere(
+        (a) => a.appId == 'lingnan_appy',
+      );
+      expect(appy.state, ApplicationProbeState.partial);
+      expect(appy.cardNumber, isNull);
+      expect(appy.records.last.response, _bytes('01029000'));
+      final card = result.parsedCard;
+      expect(card.parserId, CardParserIds.localCard);
+      expect(card.info.balanceFen, 10);
+      expect(result.readResult.info.isSZT, isTrue);
+      expect(
+        result.readResult.transportFailure,
+        cuFragment ? same(_tagLost) : isNull,
+      );
+      final identity = CardIdentificationService(
+        KnowledgeBase.empty(),
+      ).identify(card);
+      expect(identity?.fingerprint, 'local_card::1');
+    });
+  }
+
+  test('地方钱包已经读到零余额时仍按探测顺序展示，不借后续应用的卡号', () async {
+    final replay = _Replay([
+      ..._rejectAppy().take(2),
+      _Step(_ticl),
+      _Step.reject('00B2014416'),
+      _Step('805C000204', '00000000'),
+      _Step.reject('00B201C417'),
+      for (final step in _beforeTuWallet())
+        if (step.command == '00A40400075041592E535A54') ...[
+          _Step(step.command),
+          _Step('00B0950020', '${'00' * 16}01000000${'00' * 12}'),
+          _Step('805C000204', '0000000A'),
+          _Step.reject('00B201C400'),
+        ] else
+          step,
+      ..._rejectTuWallet(),
+    ]);
+    final scan = await LocalCardReader(replay.call).scan();
+    replay.verify();
+    final result = scan.result!;
+    expect(result.parsedCard.parserId, CardParserIds.lingnanTong);
+    expect(result.parsedCard.info.applicationSerial, isNull);
+    expect(result.parsedCard.info.balanceFen, 0);
+    final szt = scan.applications.singleWhere((a) => a.appId == 'shenzhen');
+    expect(szt.cardNumber, '1');
+    expect(szt.balanceFen, 10);
+  });
+
   test('CU 已读出独立公共信息时继续优先采用 CU', () async {
     final replay = _Replay([
       ..._lnt(),

@@ -339,6 +339,18 @@ class LocalCardReader {
     };
     final tu = standard?.tu.card;
     final observedCu = standard?.cu.card;
+    // A directory can accept SELECT but return no usable wallet data. Keep
+    // its evidence without letting it mask a later wallet in the same scan.
+    final local =
+        locals.values.where((wallet) {
+          final info = wallet.info;
+          return info.cardNumber.isNotEmpty ||
+              info.displayCardNumber != null ||
+              info.observedBalance != null ||
+              info.observedRemainingTrips != null ||
+              wallet.records.any((row) => row.type == 2);
+        }).firstOrNull ??
+        locals.values.firstOrNull;
     // CU may have only fragments or a public file without a serial. Keep
     // the identified local wallet available to save in that case.
     final cu =
@@ -352,7 +364,7 @@ class LocalCardReader {
                       file.applicationSerialNumber == null &&
                       file.cityCardNumber == null),
             ) &&
-            locals.values.firstOrNull?.info.cardNumber.isNotEmpty == true
+            local?.info.cardNumber.isNotEmpty == true
         ? null
         : observedCu;
     final primary = tu != null
@@ -362,7 +374,7 @@ class LocalCardReader {
         : null;
     final data =
         primary?.readResult ??
-        locals.values.firstOrNull ??
+        local ??
         (standard?.tu.evidence.confirmed == true
             ? standard!.tu.readResult
             : standard?.cu.evidence.confirmed == true
