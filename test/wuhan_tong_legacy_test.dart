@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
@@ -24,6 +25,32 @@ const _selectWhctc = '00A40400094150312E5748435443';
 
 void main() {
   group('老版武汉通（WHCTC）', () {
+    test('MF 10 的前五字节全为填充时不建立共用档案，保留文件原文和钱包', () async {
+      final service = CardIdentificationService(KnowledgeBase.empty());
+      for (final (number, expected) in [
+        (List.filled(5, 0xFF), null),
+        (List.filled(5, 0), null),
+        ([0, 0, 0xFF, 0, 0xFF], '0000FF00FF'),
+      ]) {
+        final raw = [...number, ...List.filled(22, 1)];
+        final link = _CardLink((cmd) {
+          if (_hex(cmd) == '00B08A0000') return _ok(raw);
+          return _whctcResponse(cmd);
+        });
+        final outcome = (await LocalCardReader(link.call).read())!;
+        final wallet = outcome.applications.singleWhere((a) => a.appId == 'wuhan');
+        final identified = service.identify(outcome.parsedCard);
+        expect(identified?.fingerprint, expected == null ? null : 'local_card::$expected');
+        expect(wallet.cardNumber, expected);
+        expect(wallet.balanceFen, 1000);
+        expect(wallet.trips.single.balanceDelta, -1000);
+        expect(
+          wallet.records.singleWhere((r) => r.commandHex == '00B08A0000').response,
+          _ok(raw),
+        );
+      }
+    });
+
     test('普通钱包扣款不推定交通方式', () async {
       final result = (await LocalCardReader(_CardLink(_whctcResponse).call).read())!;
       final presentation = describeLocalTrip(result.readResult.trips.single,

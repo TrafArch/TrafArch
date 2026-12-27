@@ -59,7 +59,10 @@ class WuhanTongCard {
     info.cityCode = cityCode;
     info.rawInfo = infoFile;
     if (serial != null && serial.length >= 5) {
-      info.cardNumber = LocalHex.bytesToHex(serial.sublist(0, 5));
+      final number = serial.sublist(0, 5);
+      if (!LocalHex.isUnwrittenIdentifier(number)) {
+        info.cardNumber = LocalHex.bytesToHex(number);
+      }
     }
     if (infoFile != null && infoFile.length >= 20) {
       info.expiryDate = _bcdDate(infoFile.sublist(16, 20));

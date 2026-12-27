@@ -39,13 +39,12 @@ class Shenzhentong {
     if (basic != null) {
       info.rawInfo = List<int>.of(basic);
       if (basic.length == 32) {
-        info.cardNumber =
-            (basic[16] |
-                    (basic[17] << 8) |
-                    (basic[18] << 16) |
-                    (basic[19] << 24))
-                .toUnsigned(32)
-                .toString();
+        final serial = basic.sublist(16, 20);
+        if (!LocalHex.isUnwrittenIdentifier(serial)) {
+          info.cardNumber = ByteData.sublistView(
+            Uint8List.fromList(serial),
+          ).getUint32(0, Endian.little).toString();
+        }
         info.startDate = _date(basic.sublist(20, 24));
         info.issueDate = info.startDate;
         info.expiryDate = _date(basic.sublist(24, 28));
