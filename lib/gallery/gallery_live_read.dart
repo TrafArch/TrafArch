@@ -3923,7 +3923,10 @@ extension _GalleryLivePages on _GalleryViewState {
 
   String _expertCurrency(AppDependencies app) =>
       c.current.currencyCode ??
-      (app.recoveredCapture == null ? app.accountCurrency.code : '未知');
+      (app.recoveredCapture != null ||
+              app.parsedCard?.parserId == CardParserIds.tunionCash
+          ? '未知'
+          : app.accountCurrency.code);
 
   List<GalleryRecord> _liveExpertSections(
     _GalleryLiveRead live,

@@ -752,6 +752,22 @@ void main() {
         );
         expect(find.text('暂无行程记录'), listed ? findsNothing : findsOneWidget);
         expect(find.text('再次读取').hitTestable(), findsOneWidget);
+        void expectUnknownCurrency(String label) {
+          final row = find.ancestor(
+            of: find.text(label),
+            matching: find.byType(Row),
+          );
+          expect(
+            find.descendant(of: row.first, matching: find.text('未知')),
+            findsOneWidget,
+          );
+        }
+
+        await _navigate(tester, 'expert');
+        expectUnknownCurrency('货币');
+        await tester.tap(find.text('交通数据解析'));
+        await tester.pumpAndSettle();
+        expectUnknownCurrency('币种');
         await _unmount(tester);
       });
     }
@@ -3387,6 +3403,7 @@ void main() {
       await tester.pumpAndSettle();
       await _navigate(tester, 'expert');
       expect(find.text('交通联合电子现金 · 读取成功'), findsOneWidget);
+      expect(find.text('CNY'), wallet ? findsOneWidget : findsNothing);
       final raw = find.text('查看记录原码').last;
       await tester.ensureVisible(raw);
       await tester.pumpAndSettle();
