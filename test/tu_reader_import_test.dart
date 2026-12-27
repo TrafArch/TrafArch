@@ -209,6 +209,41 @@ void main() {
     );
   });
 
+  for (final rematch in [false, true]) {
+    test('未加载参考包时旧行旅录的缺失和非文本地点状态不阻断其余交易，重新匹配=$rematch', () async {
+      picker.file = _createFixture(temp);
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      final original = (await repository.exportDocuments()).single;
+      final older = original.copyWith(
+        importedRecords: [
+          {...original.importedRecords.first, 'tu_reader_status': false},
+          Map.of(original.importedRecords[1])..remove('tu_reader_status'),
+          original.importedRecords.last,
+        ],
+      );
+      await repository.deleteCard(original.card.id);
+      await repository.importDocuments([older]);
+      final ArchiveImportPreview preview;
+      if (rematch) {
+        knowledge = KnowledgeBase.empty();
+        preview = await transfer.previewTuReaderRematch(older.card.id);
+      } else {
+        await transfer.pickImport();
+        preview = await transfer.previewTuReader(excluded: {'unselected'});
+      }
+      expect(preview.recordCount, 3);
+      expect(preview.tuReaderPlan!.locations['unavailable'], 2);
+      await transfer.confirmImport(preview);
+      final saved = (await repository.exportDocuments()).single;
+      expect(saved.importedRecords, older.importedRecords);
+      final history = await ArchiveHistory(repository).load(saved.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+    });
+  }
+
   Future<CardArchiveDocument> linkPhysicalCard() async {
     await repository.saveIdentity(
       fingerprint: 'physical-fixture',

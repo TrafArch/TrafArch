@@ -249,7 +249,9 @@ class TuReaderImport {
               matched['tu_reader_status'] == 'unavailable' && old != null
               ? {...old, 'tu_reader_originals': matched['tu_reader_originals']}
               : matched;
-          final status = next['tu_reader_status'] as String;
+          // With no reference pack, the original row may carry a legacy
+          // non-text status. Count it as pending without rewriting that row.
+          final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
           locations.update(status, (count) => count + 1, ifAbsent: () => 1);
           if (previousIndex == null) {
             rows.add(next);

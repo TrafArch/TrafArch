@@ -215,7 +215,7 @@ class ArchiveTransferController extends OwnedNotifier {
               ? row
               : matched;
           rows.add(next);
-          final status = (next['tu_reader_status'] as String?) ?? 'unknown';
+          final status = tuReaderText(next['tu_reader_status']) ?? 'unavailable';
           locations.update(status, (count) => count + 1, ifAbsent: () => 1);
           if ([
             'city',
