@@ -93,6 +93,11 @@ extension _GalleryComponents on _GalleryViewState {
       _ => '足迹',
     };
     final live = _GalleryLiveScope.of(context);
+    final home = page == GalleryPage.home;
+    // Keep the title baseline and action row stable when the widest main
+    // header stacks, even on pages that only display Settings.
+    const actionWidth = 134.0;
+    const headerReserve = actionWidth + 12;
     final extra = switch (page) {
       GalleryPage.home => _icon(
         Icons.qr_code_scanner_rounded,
@@ -127,6 +132,20 @@ extension _GalleryComponents on _GalleryViewState {
             key: ValueKey('header-extra-${page.name}'),
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (home) ...[
+                _icon(
+                  Icons.calendar_today_outlined,
+                  '年度总结',
+                  () => c.navigate(GalleryPage.annual),
+                  outlined: false,
+                  grouped: true,
+                  color: t.text,
+                ),
+                SizedBox(
+                  height: 20,
+                  child: VerticalDivider(width: 1, thickness: 1, color: t.line),
+                ),
+              ],
               extra,
               SizedBox(
                 height: 20,
@@ -148,7 +167,7 @@ extension _GalleryComponents on _GalleryViewState {
             _measureTextWidth('专家分析', GalleryTypography.page),
             38 + _measureTextWidth('TrafArch', GalleryTypography.section),
           );
-          final stacked = constraints.maxWidth < titleWidth + 101;
+          final stacked = constraints.maxWidth < titleWidth + headerReserve;
           return Wrap(
             alignment: WrapAlignment.end,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -158,7 +177,7 @@ extension _GalleryComponents on _GalleryViewState {
               SizedBox(
                 width: stacked
                     ? constraints.maxWidth
-                    : constraints.maxWidth - 101,
+                    : constraints.maxWidth - headerReserve,
                 height: math.max(
                   44,
                   MediaQuery.textScalerOf(context).scale(32),
@@ -192,7 +211,7 @@ extension _GalleryComponents on _GalleryViewState {
                 ),
               ),
               SizedBox(
-                width: 89,
+                width: actionWidth,
                 height: 44,
                 child: Align(
                   alignment: Alignment.centerRight,
@@ -232,8 +251,8 @@ extension _GalleryComponents on _GalleryViewState {
                                     child: ExcludeFocus(
                                       child: ExcludeSemantics(
                                         child: OverflowBox(
-                                          minWidth: 45,
-                                          maxWidth: 45,
+                                          minWidth: 0,
+                                          maxWidth: actionWidth - 44,
                                           alignment: Alignment.centerRight,
                                           child: child,
                                         ),

@@ -74,6 +74,12 @@ typedef _FareEvidence = (
   List<ArchiveRecordSource>,
 );
 
+/// Captured record underlying one projected operation, before display aliases.
+typedef ArchiveJourneyObservation = ({
+  ArchiveHistoryRecord record,
+  String? side,
+});
+
 /// Saved-history projection plus the visible record counts. Captured display
 /// links merge individual 1E/1A sides into 0x18. Independent 1E/1A payloads remain
 /// available for evidence-backed journey folding; raw history stays untouched.
@@ -380,6 +386,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
   required List<ArchiveBatchEvidence> batches,
   bool includeShanghaiOverdraft = true,
   String? cardType,
+  Map<ArchiveJourneyEntry, ArchiveJourneyObservation>? observations,
 }) {
   if (batches.isEmpty) {
     final linked = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
@@ -388,13 +395,20 @@ ArchiveJourneyProjection presentArchiveJourneys(
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
-      onEvent: (entry, witnesses) => linked[entry] = witnesses,
+      onEvent: (entry, witnesses) {
+        linked[entry] = witnesses;
+        _retainObservation(observations, entry, witnesses.first);
+      },
     );
     return ArchiveJourneyProjection(
       observations: projection._observations,
       fareEvidence: projection._fareEvidence,
       walletFareSources: projection._walletFareSources,
-      journeys: _journeysWithLinkedSides(projection.journeys, linked),
+      journeys: _journeysWithLinkedSides(
+        projection.journeys,
+        linked,
+        observations,
+      ),
     );
   }
   final keys = <ArchiveJourneyEntry, Set<String>>{};
@@ -440,6 +454,7 @@ ArchiveJourneyProjection presentArchiveJourneys(
       },
       onEvent: (entry, sources) {
         linked[entry] = sources;
+        _retainObservation(observations, entry, sources.first);
         if (entry.source == ArchiveRecordKind.transaction) {
           transactions[entry] = sources.first.record;
         }
@@ -483,8 +498,17 @@ ArchiveJourneyProjection presentArchiveJourneys(
         transactionObservations: transactionObservations,
       ),
       linked,
+      observations,
     ),
   );
+}
+
+void _retainObservation(
+  Map<ArchiveJourneyEntry, ArchiveJourneyObservation>? observations,
+  ArchiveJourneyEntry entry,
+  _ArchiveEvent source,
+) {
+  observations?[entry] = (record: source.record, side: source.side);
 }
 
 /// Keep pairing and spending on the original events. After merge, restore the
@@ -492,12 +516,17 @@ ArchiveJourneyProjection presentArchiveJourneys(
 /// Metro rides that already have 1E hide 1A; 1A remains when 1E is absent.
 List<ArchiveJourney> _journeysWithLinkedSides(
   List<ArchiveJourney> journeys,
-  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
-) => [for (final journey in journeys) _journeyWithLinkedSides(journey, linked)];
+  Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked, [
+  Map<ArchiveJourneyEntry, ArchiveJourneyObservation>? observations,
+]) => [
+  for (final journey in journeys)
+    _journeyWithLinkedSides(journey, linked, observations),
+];
 
 ArchiveJourney _journeyWithLinkedSides(
   ArchiveJourney journey,
   Map<ArchiveJourneyEntry, List<_ArchiveEvent>> linked,
+  Map<ArchiveJourneyEntry, ArchiveJourneyObservation>? observations,
 ) {
   final seen = <(ArchiveRecordKind, JourneyEventRole, String?, String?)>{
     for (final event in journey.events)
@@ -522,6 +551,7 @@ ArchiveJourney _journeyWithLinkedSides(
         presented.info.timeText,
       );
       if (!seen.add(key)) continue;
+      _retainObservation(observations, presented, witness);
       extra.add(candidate.withPayload(presented));
     }
   }

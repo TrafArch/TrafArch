@@ -53,7 +53,9 @@ Gallery 运行时样式由 GalleryPalette／GalleryTokens、GalleryTypography �
 
 底栏点按或悬浮栏拖选提交后触发同级页面转场。正文组件各自处理横向手势。页面按稳定 key 构建并沿用 PageStorage，底栏胶囊保留平滑移动，专家内部标签只点击选择，其横向滚动独立消费手势。底栏、列表留白与提示条共用 GalleryNavigationLayout，从根 viewPadding／viewInsets 计算系统导航避让，键盘高度仍由 Scaffold 单独处理；两种底栏按钮行均在系统安全区之上。
 
-可见底栏目的地由 `GalleryController.visibleMainPages` 明确列出首页、行程、专家、卡包四项，不依赖枚举数量计算。足迹前端、主页面分类和冻结场景保留供内部预览，用户场景列表通过 `visibleScenes` 隐藏足迹，不提供设置开关。下沉选中指示器固定使用当前主题色，仅对 alpha 动画，避免透明黑颜色插值造成灰黑中间帧。
+可见底栏目的地由 `GalleryController.visibleMainPages` 明确列出首页、行程、专家、卡包四项，不依赖枚举数量计算。旧足迹前端及冻结场景仅供内部预览；首页「年度总结」进入独立的年度足迹路由。下沉选中指示器固定使用当前主题色，仅对 alpha 动画，避免透明黑颜色插值造成灰黑中间帧。
+
+年度足迹只在报告路由栈存在时订阅已保存档案，后台投影先协调档案证据及可靠地点身份，独立年度模型再按记录的民用日期分组。界面下钻使用同一份年度结果和既有票据详情，不读现场临时结果，不持久化统计或写入档案。 [年度足迹规范](design/adaptive/12-annual-footprints.md)
 
 `assets/gallery/fixtures.json` 保存内部样例场景、合成卡片、二维码和固定演示时钟。`dev/gallery/extract_demo.cjs` 提取时会丢弃设计稿中的交通知识库快照。样例不含地区、线路或站点目录。正式界面使用本机已启用的资料，界面回归测试用临时生成的示例数据。
 

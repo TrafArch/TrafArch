@@ -112,8 +112,10 @@ extension _GalleryTripDetail on _GalleryViewState {
             ],
             if (processEvidence.isNotEmpty) ...[
               ('0x1E 过程记录', ''),
+              // Merged reads retain all witnesses. Collapse only identical
+              // display groups here, not the underlying journey events.
               for (final (source, operation, type, line, station)
-                  in processEvidence) ...[
+                  in processEvidence.toSet()) ...[
                 ([source, ?operation, '类型'].join(' · '), type),
                 if (line != null && line.trim().isNotEmpty)
                   ([source, ?operation, '线路'].join(' · '), line),
