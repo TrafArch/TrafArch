@@ -106,7 +106,11 @@ class LocalCardReader {
       }
     }
 
-    final exchange = ApduExchange(transceive: send);
+    final directory = TransitDirectoryHints();
+    final exchange = ApduExchange(
+      transceive: send,
+      onExchange: directory.observe,
+    );
     Future<void> local(
       String id,
       Future<bool> Function(CardInfo, List<ApduRecord>, CardExtras) select,
@@ -285,6 +289,7 @@ class LocalCardReader {
       for (final ev in await readRegisteredLocalWallets(
         send,
         onStage: onStage,
+        onExchange: directory.observe,
       )) {
         record(ev);
       }
@@ -292,7 +297,11 @@ class LocalCardReader {
     callback.onProgress(55);
     TuCuWalletScanResult? standard;
     if (stopped == null) {
-      standard = await TuCuWalletScan(exchange, onStage: onStage).read();
+      standard = await TuCuWalletScan(
+        exchange,
+        onStage: onStage,
+        directory: directory,
+      ).read();
       record(standard.cu.evidence);
       record(standard.tu.evidence);
       record(standard.cash);

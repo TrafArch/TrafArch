@@ -31,11 +31,26 @@ class TuCuWalletScanResult {
   final ApplicationEvidence cash;
 }
 
+/// A card may return its directory only on the first SELECT MF of a scan.
+/// Remember public transit AIDs, never the directory or unrelated entries.
+class TransitDirectoryHints {
+  bool _walletListed = false;
+
+  void observe(ApduExchangeResult result) {
+    if (_walletListed || !result.isSuccess) return;
+    if (result.command.bytes
+        case [0, 0xA4, 0, 0, 2, 0x3F, 0] || [0, 0xA4, 0, 0, 2, 0x3F, 0, _]) {
+      _walletListed = CommonUnitTu.directoryListsWallet(result.response!.data);
+    }
+  }
+}
+
 class TuCuWalletScan {
-  TuCuWalletScan(this.apdu, {this.onStage});
+  TuCuWalletScan(this.apdu, {this.onStage, this.directory});
 
   final ApduExchange apdu;
   final void Function(String stage)? onStage;
+  final TransitDirectoryHints? directory;
 
   Future<TuCuWalletScanResult> read() async {
     final tu = _WalletAttempt('tu', CommonUnitTu.moduleName);
@@ -57,9 +72,9 @@ class TuCuWalletScan {
     if (cu.failure?.stopsSession != true) {
       final tuReader = CommonUnitTu(
         apdu,
-        walletAdvertised: CommonUnitTu.directoryListsWallet(
-          cuReader.directoryFci,
-        ),
+        walletAdvertised:
+            directory?._walletListed == true ||
+            CommonUnitTu.directoryListsWallet(cuReader.directoryFci),
       );
       onStage?.call(tu.name);
       tu.probed = true;

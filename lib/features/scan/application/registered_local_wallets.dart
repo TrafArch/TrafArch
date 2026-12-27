@@ -12,6 +12,7 @@ import '../../../protocols/transport/transport_failure.dart';
 Future<List<ApplicationEvidence>> readRegisteredLocalWallets(
   LocalTransceive transceive, {
   void Function(String)? onStage,
+  void Function(ApduExchangeResult)? onExchange,
 }) async {
   final applications = <ApplicationEvidence>[];
   for (final (id, name, directory, readerFor) in const [
@@ -20,7 +21,11 @@ Future<List<ApplicationEvidence>> readRegisteredLocalWallets(
     ('tft', TftLocalCard.moduleName, 'TFT', TftLocalCard.new),
   ]) {
     onStage?.call(name);
-    final session = LocalWalletSession(transceive, directory);
+    final session = LocalWalletSession(
+      transceive,
+      directory,
+      onExchange: onExchange,
+    );
     final LocalWalletReader reader = readerFor(session.apdu);
     bool confirmed = false;
     try {

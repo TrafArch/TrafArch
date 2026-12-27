@@ -229,6 +229,88 @@ void main() {
       '61194F08A000000632010106500A4D4F545F545F43415348870101'
       '61174F08A00000063201010550084D4F545F545F4550870102';
   const walletSelect = '00A4040008A00000063201010500';
+  for (final accepted in [true, false]) {
+    test('仅首次 MF 分段返回完整目录时保留钱包重试依据，接受无 Le=$accepted', () async {
+      final link = _ChipLink(tuPresent: accepted, cashPresent: true);
+      final sent = <String>[];
+      var first = true;
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        sent.add(hex);
+        if (first && hex == '00A40000023F00') {
+          first = false;
+          return [
+            ..._bytes(dualDirectory.substring(0, dualDirectory.length - 32)),
+            0x61,
+            0x10,
+          ];
+        }
+        if (hex == '00C0000010') {
+          return _ChipLink._ok(
+            dualDirectory.substring(dualDirectory.length - 32),
+          );
+        }
+        if (hex == walletSelect) return [0x6A, 0x82];
+        if (hex.startsWith('80A4040008${_ChipLink._tuAid}')) {
+          return [0x6E, 0];
+        }
+        return link.call(command);
+      }).scan();
+
+      expect(
+        sent,
+        containsAllInOrder([
+          '00A40000023F00',
+          '00C0000010',
+          walletSelect,
+          '00A4040008A000000632010105',
+          _cashSelect,
+          _cashRecord,
+        ]),
+      );
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.listedWalletRejected, !accepted);
+      expect(wallet.balanceFen, accepted ? 10000 : null);
+      expect(
+        scan.result!.parsedCard.parserId,
+        accepted ? CardParserIds.tunion : CardParserIds.tunionCash,
+      );
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('地方应用的 MF 声明仅在本次读取有效，拒绝响应和其他文件不能替代目录', () async {
+    const noLe = '00A4040008A000000632010105';
+    var advertise = true;
+    var local = false;
+    final link = _ChipLink(tuPresent: false, cashPresent: true);
+    final reader = LocalCardReader((command) async {
+      final hex = _hex(command);
+      if (hex == '00A4040008535A504B5F5A5959') {
+        local = true;
+        return [0x90, 0];
+      }
+      if (local && hex == '00A40000023F00') {
+        local = false;
+        if (advertise) return _ChipLink._ok(dualDirectory);
+        return [..._bytes(dualDirectory), 0x6A, 0x82];
+      }
+      if (hex == '00A40400094150312E5748435443') {
+        return _ChipLink._ok(dualDirectory);
+      }
+      return link.call(command);
+    });
+    for (final available in [true, false]) {
+      advertise = available;
+      link.commands.clear();
+      final scan = await reader.scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.listedWalletRejected, available);
+      expect(link.commands.contains(noLe), available);
+      _expectNoBankCommands(link);
+    }
+  });
+
   for (final noLe in [false, true]) {
     test('扬州双应用目录在现金锁定前读出钱包卡号、余额和行程，无 Le=$noLe', () async {
       final link = _ChipLink(

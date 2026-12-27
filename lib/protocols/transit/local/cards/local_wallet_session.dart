@@ -15,8 +15,18 @@ abstract interface class LocalWalletReader {
 /// Evidence from a single publicly selected local wallet. Physical frames
 /// retain their directory even when a command retries or the tag is lost.
 class LocalWalletSession {
-  LocalWalletSession(LocalTransceive transceive, this.directory) {
-    apdu = ApduExchange(transceive: transceive, onExchange: _recordFrames);
+  LocalWalletSession(
+    LocalTransceive transceive,
+    this.directory, {
+    void Function(ApduExchangeResult)? onExchange,
+  }) {
+    apdu = ApduExchange(
+      transceive: transceive,
+      onExchange: (result) {
+        _recordFrames(result);
+        onExchange?.call(result);
+      },
+    );
   }
   late final ApduExchange apdu;
   String directory;
