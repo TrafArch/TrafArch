@@ -575,6 +575,39 @@ void main() {
     });
   }
 
+  for (final railCity in ['1000', '1610']) {
+    test('TU 过程记录只用同城轨道应用补站，应用城市=$railCity', () async {
+      final card = await probeRailExit('1000', railCity);
+      final db = tuScenario((data) {
+        data.add(railCity, '${railCity}1234', 'M0.i0.a', '应用线', '应用站');
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1000', name: '过程城市'),
+          CityInfo(code: '1610', name: '应用城市'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const []),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(TuStationRepository(db)),
+        ),
+      );
+      final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+      final snapshot = snapshotOf(view);
+      expect(view.railTransitRecord!.exitCityCode, railCity);
+      expect(snapshot.rails.single.exitCityCode, railCity);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.cityCode, '1000');
+        expect(trip.cityName, '过程城市');
+        expect(trip.displayApplicationKey, isNotNull);
+        expect(trip.matchedProcessTrip!.cityCode, '1000');
+        expect(trip.stationLabel, railCity == '1000' ? '应用站' : null);
+        expect(trip.lineLabel, railCity == '1000' ? '应用线' : null);
+      }
+    });
+  }
+
   for (final (embedded, covered, line, station) in [
     ('6510', true, '受理地线', '受理地站'),
     ('6510', false, null, null),

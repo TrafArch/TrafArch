@@ -171,9 +171,17 @@ class AnalysisEngine {
           ? localTerminal
           : null;
       // A blank 1E city must not mask this transaction's valid 1A city.
-      final recordCity =
-          _validCityCode(annotation?.cityCode) ??
-          _validCityCode(fallback?.cityCode);
+      final cycleCity = _validCityCode(annotation?.cityCode);
+      final applicationCity = _validCityCode(fallback?.cityCode);
+      final recordCity = cycleCity ?? applicationCity;
+      // The display links are independent. A conflicting 1A location,
+      // including its raw codes, cannot fill a gap in the 1E city.
+      final locationFallback =
+          cycleCity != null &&
+              applicationCity != null &&
+              cycleCity != applicationCity
+          ? null
+          : fallback;
       final explicitStatus =
           annotation?.record.statusShortName ?? fallback?.statusName;
       final explicitMetro =
@@ -246,7 +254,7 @@ class AnalysisEngine {
           : isIntercity
           ? annotation?.match
           : annotation?.match == null || annotation!.match.isUnmatched
-          ? fallback?.stationMatch ?? annotation?.match
+          ? locationFallback?.stationMatch ?? annotation?.match
           : annotation.match;
       // Resolve the full terminal and its layout slices in the same city.
       // A process record takes precedence over an embedded terminal city.
@@ -305,7 +313,7 @@ class AnalysisEngine {
       final lineLabel = isBus
           ? busLocation?.lineLabel ??
                 annotation?.record.lineCode ??
-                fallback?.lineCode ??
+                locationFallback?.lineCode ??
                 loc?.lineCode
           : isIntercity
           ? stationMatch?.lineName
@@ -313,7 +321,7 @@ class AnalysisEngine {
                     ? null
                     : stationEntry?.line ??
                           _lookupTerminalLineName(loc, terminalLookupCity)) ??
-                fallback?.lineCode ??
+                locationFallback?.lineCode ??
                 loc?.lineCode);
       // A line-only reference must not hide the original stop code.
       final resolvedStation =
@@ -363,7 +371,7 @@ class AnalysisEngine {
             busLocation?.stationLabel ??
             resolvedStation ??
             loc?.stationCode ??
-            fallback?.stationLabel ??
+            locationFallback?.stationLabel ??
             (isBus ? annotation?.record.stationCode : null),
         // A Beijing industry-00 record may prove a location without proving
         // the transaction's transport mode (TripReader presents it as info).
