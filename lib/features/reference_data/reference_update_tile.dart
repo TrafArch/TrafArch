@@ -6,9 +6,14 @@ import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'application/reference_update_coordinator.dart';
 
 class ReferenceUpdateTile extends StatefulWidget {
-  const ReferenceUpdateTile({super.key, required this.updates});
+  const ReferenceUpdateTile({
+    super.key,
+    required this.updates,
+    this.hostVisible = true,
+  });
 
   final ReferenceUpdateCoordinator updates;
+  final bool hostVisible;
 
   @override
   State<ReferenceUpdateTile> createState() => _ReferenceUpdateTileState();
@@ -57,6 +62,8 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
       _checking = false;
       _results = const [];
       _resumeCheck();
+    } else if (widget.hostVisible && !oldWidget.hostVisible) {
+      _acknowledgeWhenVisible();
     }
   }
 
@@ -134,7 +141,9 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
       if (!mounted || !identical(_manualOwner, owner)) return;
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
-      if (ModalRoute.isCurrentOf(context) == false) return;
+      if (!widget.hostVisible || ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
       // Settings groups several rows in one sliver child. The result can be
       // laid out outside the viewport even while the route is current.
       final box = _subtitle.currentContext?.findRenderObject();

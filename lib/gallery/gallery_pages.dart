@@ -2102,7 +2102,10 @@ extension _GalleryPages on _GalleryViewState {
                   color: t.muted,
                 ),
                 iconColor: t.onTone,
-                child: ReferenceUpdateTile(updates: live.app.referenceUpdates),
+                child: ReferenceUpdateTile(
+                  updates: live.app.referenceUpdates,
+                  hostVisible: live._hostVisible,
+                ),
               ),
               const Divider(),
             ],
