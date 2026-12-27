@@ -328,6 +328,67 @@ void main() {
     });
   }
 
+  test('行旅录核对所有来源归属和转义键名，损坏的旧档案不影响其他卡', () async {
+    const source = 'source-A';
+    const database = {
+      source: [
+        {
+          'card': {'card_id': source},
+          'apps': [],
+          'raw': [],
+        },
+      ],
+    };
+    for (final index in [299, 300]) {
+      final owner = cards[index].copyWith(
+        cardExtensions: const {'tuReaderDatabase': database},
+      );
+      final payload = index == 299
+          ? owner.encode()
+          : owner
+                .encode()
+                .replaceFirst('"tuReaderDatabase"', r'"tu\u0052eaderDatabase"')
+                .replaceFirst('"source-A"', r'"source-\u0041"');
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [payload, owner.card.id],
+      );
+    }
+    for (final (index, payload) in [
+      (1, '{broken'),
+      (2, r'{"card":{"tuReaderDatabase":"{\"source-A\":[]}"}}'),
+      (3, '{"card":{"tuReaderDatabase":"not JSON"}}'),
+    ]) {
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [payload, cards[index].card.id],
+      );
+    }
+    final incoming = _document(999).copyWith(
+      batches: const [],
+      cardExtensions: const {'tuReaderDatabase': database},
+    );
+    trace.reset();
+    final preview = await repository.previewImportDocuments([incoming]);
+    expect(preview.sourceConflicts, {
+      (source: source, cardId: cards[299].card.id, added: false),
+      (source: source, cardId: cards[300].card.id, added: false),
+      (source: source, cardId: incoming.card.id, added: true),
+    });
+    expect(trace.selects, 2);
+    await expectLater(repository.importDocuments([incoming]), throwsStateError);
+    await expectLater(
+      repository.applyImportedRecordPreview(
+        [incoming],
+        {incoming.card.id: null},
+        unassignedSources: {source},
+      ),
+      throwsStateError,
+    );
+    expect(trace.returnedUnselectedSnapshot, isFalse);
+    expect(trace.writes, 0);
+  });
+
   test('批量导入分组写入，行旅录确认在同一事务内批量复核原档案', () async {
     final result = await repository.importDocuments(cards);
     expect(result.skippedBatches, 301);

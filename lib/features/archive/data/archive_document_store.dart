@@ -299,6 +299,8 @@ class ArchiveDocumentStore {
 
   /// Resolve source IDs independently of the archive ID and fingerprint.
   /// Never deserialize the stored journeys during this ownership check.
+  /// Read the source object directly so unrelated archives need no separate
+  /// text scans for a literal name and escaped keys.
   Future<Map<String, Set<String>>> tuReaderOwners(
     Set<String> sources, {
     bool firstOnly = false,
@@ -308,10 +310,11 @@ class ArchiveDocumentStore {
         .customSelect(
           r'''
       SELECT s.key AS source, d.card_id FROM archive_documents d
-      CROSS JOIN json_each(
-        CASE WHEN instr(d.payload_json, '"tuReaderDatabase"') OR instr(d.payload_json, '\u')
-          THEN CASE WHEN json_valid(d.payload_json) THEN d.payload_json END
-        END, '$.card.tuReaderDatabase'
+      CROSS JOIN jsonb_each(
+        CASE WHEN json_valid(d.payload_json) THEN
+          CASE WHEN json_type(d.payload_json,'$.card.tuReaderDatabase')='object'
+            THEN jsonb_extract(d.payload_json,'$.card.tuReaderDatabase') END
+        END
       ) s
       WHERE s.key IN (SELECT value FROM json_each(?))
       LIMIT ?
