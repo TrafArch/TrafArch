@@ -3157,6 +3157,11 @@ void main() {
       expect(evidence.rawRecords.single.rawHex, cashPurchase);
       expect(app.parsedCard!.info.balanceFen, wallet ? 10000 : null);
       expect(app.parsedCard!.transactions, hasLength(wallet ? 1 : 0));
+      expect(find.text('暂无行程记录'), findsNothing);
+      expect(
+        find.text('已读到电子现金消费'),
+        wallet ? findsNothing : findsOneWidget,
+      );
       await _navigate(tester, 'trips');
       expect(find.text('交通联合电子现金消费'), findsOneWidget);
       expect(find.text('暂无行程记录'), findsNothing);

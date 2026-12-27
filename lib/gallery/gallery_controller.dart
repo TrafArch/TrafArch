@@ -177,6 +177,7 @@ class GalleryController extends ChangeNotifier {
   // Only the Trips page includes this read's independent cash purchases.
   List<GalleryRecord>? liveTripPageRecords;
   List<GalleryRecord> get tripPageRecords => liveTripPageRecords ?? trips;
+  bool get hasCashPurchases => tripPageRecords.length > trips.length;
   late List<GalleryRecord> footprints;
   GalleryPage page = GalleryPage.home;
   final _history = <({GalleryPage page, int detailTab})>[];

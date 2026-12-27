@@ -268,6 +268,12 @@ extension _GalleryPages on _GalleryViewState {
               ),
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
             )
+          else if (c.hasCashPurchases)
+            _empty(
+              '已读到电子现金消费',
+              '可在「行程」中查看消费时间与金额',
+              icon: Icons.receipt_long_outlined,
+            )
           else if (partial)
             _empty('本次未读到交易记录', '可在「专家」中查看本次读取详情', icon: Icons.route_outlined)
           else
