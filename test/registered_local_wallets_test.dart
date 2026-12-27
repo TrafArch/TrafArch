@@ -18,6 +18,49 @@ const common = '0123456789ABCDEF00009876543210112233445520200101202911300000';
 const sale = '0001000000000001230911223344556620261124173859';
 
 void main() {
+  for (final aid in [suxin, cika, tft]) {
+    test('$aid 单槽短读保留原文并继续读取后续有效流水', () async {
+      var selected = false;
+      final rows = <int>[];
+      final short = [...LocalHex.hexToBytes(sale).take(22), ...ok];
+      final scan = await LocalCardReader((bytes) async {
+        final cmd = LocalHex.bytesToHex(bytes);
+        if (bytes[1] == 0xA4) {
+          if (selected && aid == cika && cmd == mf) return ok;
+          selected = cmd == aid;
+          return selected ? ok : missing;
+        }
+        if (!selected) return missing;
+        if (bytes[1] == 0xB2 && bytes[3] == 0xC4) {
+          rows.add(bytes[2]);
+          return switch (bytes[2]) {
+            1 => short,
+            2 => [...LocalHex.hexToBytes(sale), ...ok],
+            3 => ok,
+            _ => fail('空响应后不再尝试下一槽'),
+          };
+        }
+        return switch (cmd) {
+          suzhouPinVerify => ok,
+          '00B086001A' => [...(List.filled(26, 0)..[6] = 2), ...ok],
+          '00B095001E' => [...LocalHex.hexToBytes(common), ...ok],
+          '805C000104' || '805C000204' => [0, 0, 0, 1, ...ok],
+          _ => missing,
+        };
+      }).scan();
+      final app = scan.applications.singleWhere((app) => app.confirmed);
+      expect(rows, [1, 2, 3]);
+      expect(app.state, ApplicationProbeState.partial);
+      expect(app.notes.first, contains('0x18 #1 · 长度 22，预期 23'));
+      expect(app.records.singleWhere((r) => r.label == '0x18 #1').response, short);
+      final trip = app.trips.single;
+      expect(trip.recordNumber, 2);
+      expect(trip.rawBody, LocalHex.hexToBytes(sale));
+      expect(trip.balanceDelta, aid == cika ? 0 : -291);
+      expect(trip.tripDelta, aid == cika ? -291 : null);
+    });
+  }
+
   test(
     'SUXIN keeps public fields when balance and transactions return 6982',
     () async {

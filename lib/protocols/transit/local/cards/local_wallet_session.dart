@@ -66,11 +66,14 @@ class LocalWalletSession {
       return null;
     }
     final data = result.response!.data;
-    if (length != null && data.length != length) {
-      issues.add('$directory / $description · 长度 ${data.length}，预期 $length');
-      return null;
-    }
+    if (length != null && !_matchesLength(data, length)) return null;
     return data;
+  }
+
+  bool _matchesLength(List<int> data, int expected) {
+    if (data.length == expected) return true;
+    issues.add('$directory / $label · 长度 ${data.length}，预期 $expected');
+    return false;
   }
 
   Future<void> readPurse({required bool suxin}) async {
@@ -119,10 +122,15 @@ class LocalWalletSession {
       final data = await read(
         [0, 0xB2, number, file.p2, 0x17],
         '0x$sfi #$number',
-        length: 23,
         optional: true,
       );
       if (data == null) break;
+      if (!_matchesLength(data, 23)) {
+        // A short body with SW 9000 belongs to this slot only. Keep the
+        // frame and warning, then try the next physical slot.
+        if (data.isEmpty || data.length > 23) break;
+        continue;
+      }
       final record = TripRecordReader.decode(
         info,
         data,
