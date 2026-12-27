@@ -754,6 +754,48 @@ void main() {
       });
     }
 
+    testWidgets('恢复卡片后重读丢卡，重连超时只保留旧摘要，不沿用旧行程和专家证据', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final memory = _RecoveryMemory();
+      final original = await _showGallery(
+        tester,
+        _CardKind.tu,
+        memoryPlatform: memory,
+      );
+      await _read(tester, '开始读取');
+      expect(
+        await tester.runAsync(() => original.app.handleMemoryPressure(true)),
+        isTrue,
+      );
+      await _unmount(tester);
+      final reader = _ForegroundReader(replayApdu: (_) => throw tagLost());
+      final fixture = await _showGallery(
+        tester,
+        _CardKind.tu,
+        database: original.app.cardRepository.db,
+        memoryPlatform: memory,
+        reader: reader,
+      );
+      final c = _liveAdapter(tester).controller;
+      expect(c.trips, isNotEmpty);
+      final previous = c.current.id;
+      await tester.tap(find.text('再次读取'));
+      await tester.pump();
+      expect(reader.tap(), isTrue);
+      await tester.pump();
+      expect(reader.silentWaits, [false, true]);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(fixture.app.recoveredCapture, isNull);
+      expect(fixture.app.pendingCardSave, isNull);
+      expect(find.text('读取失败，保留上次结果'), findsOneWidget);
+      expect(c.current.id, previous);
+      expect(c.trips, isEmpty);
+      await _navigate(tester, 'expert');
+      expect(find.text('暂无本次读取结果'), findsOneWidget);
+      await _unmount(tester);
+    });
+
     for (final end in ['再次失败', '超时', '切页', '后台', '取消', '系统停止']) {
       testWidgets('首页自动重连遇到$end，不自行重开', (tester) async {
         final reader = _ForegroundReader();

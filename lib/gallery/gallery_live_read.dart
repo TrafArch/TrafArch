@@ -1109,7 +1109,9 @@ class _GalleryLiveRead extends ChangeNotifier
 
   _LiveReadCard? _buildCurrent() {
     final recovery = app.recoveredCapture;
-    if (recovery != null) {
+    // Promoting a tag notifies the UI before onTagDiscovered drops recovery.
+    // Keep the old summary without republishing its trips as the new read.
+    if (recovery != null && _attempt == null) {
       if (recovery.interrupted &&
           recovery.summary.isEmpty &&
           recovery.frames.isEmpty &&
