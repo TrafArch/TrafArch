@@ -221,10 +221,8 @@ class AnalysisEngine {
                   recordCity != terminalCity)
           ? null
           : location;
-      final cityCode =
-          recordCity ??
-          _validCityCode(loc?.cityCode) ??
-          (shanghaiLocal == null ? null : '2900');
+      final acceptedCity = recordCity ?? (loc == null ? null : terminalCity);
+      final cityCode = acceptedCity ?? (shanghaiLocal == null ? null : '2900');
       final cityName = cityCode == null
           ? null
           : knowledge.cities.lookup(cityCode)?.name;
@@ -254,7 +252,7 @@ class AnalysisEngine {
           : annotation.match;
       // Resolve the full terminal and its layout slices in the same city.
       // A process record takes precedence over an embedded terminal city.
-      final terminalLookupCity = recordCity ?? loc?.cityCode ?? knownCity;
+      final terminalLookupCity = acceptedCity ?? knownCity;
       // 原 m761o：0x1E / 0x1A 均未命中时，按 0x18 基础终端查本地映射。
       final localTerminalMatch =
           !isBus && (processMatch == null || processMatch.isUnmatched)

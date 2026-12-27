@@ -458,14 +458,15 @@ void main() {
       '0400003000890003400108001900300000000001F400000E01'
       '202412291417${second}100001011000FFFFFFFF000000000000';
 
-  for (final (withRule, covered, line, station) in [
-    (true, true, '受理地线', '受理地站'),
-    (true, false, null, null),
-    (false, true, '发卡地线', '发卡地站'),
+  for (final (embedded, covered, line, station) in [
+    ('6510', true, '受理地线', '受理地站'),
+    ('6510', false, null, null),
+    ('0000', true, '发卡地线', '发卡地站'),
+    (null, true, '发卡地线', '发卡地站'),
   ]) {
-    test('TU 无过程记录时完整终端按已核实城市查表 规则=$withRule 受理地资料=$covered', () async {
-      const terminal = '651012345678';
-      const raw = '0001000000000000C809${terminal}20240501083000';
+    test('TU 无过程记录时完整终端按已核实城市查表 城市=$embedded 受理地资料=$covered', () async {
+      final terminal = "${embedded ?? '6510'}12345678";
+      final raw = '0001000000000000C809${terminal}20240501083000';
       final link = _ChipLink();
       final result = (await LocalCardReader((cmd) async {
         if (link.selected == 'tu') {
@@ -490,10 +491,10 @@ void main() {
         ]),
         issuers: IssuerTable.fromJson(const {}),
         terminalRules: TerminalRuleSet.fromJson([
-          if (withRule)
+          if (embedded != null)
             {
               'id': 'explicit-city',
-              'match': {'terminalPrefix': '6510'},
+              'match': {'terminalPrefix': embedded},
               'layout': {'cityCode': [0, 4]},
             },
         ]),
@@ -514,7 +515,7 @@ void main() {
       archive.stage(view, 'tu-basic', DateTime.utc(2026, 12, 27), const []);
       final saved = CardSessionSnapshot.decode(archive.pending!.sessionDataJson!)!;
       for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
-        expect(trip.cityCode, withRule ? '6510' : null);
+        expect(trip.cityCode, embedded == '6510' ? '6510' : null);
         expect(trip.lineLabel, line);
         expect(trip.stationLabel, station);
         expect(trip.terminalId, terminal);
