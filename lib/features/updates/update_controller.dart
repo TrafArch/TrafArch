@@ -419,7 +419,9 @@ class UpdateController extends OwnedNotifier {
     } catch (_) {
       if (!current()) return;
       resumedPermission = false;
-      _set(stage, _permissionCheckError);
+      // An unavailable query cannot establish that the user denied access.
+      // Keep the verified package and let the user retry from the app.
+      _set(UpdateStage.fallback, _permissionCheckError);
     }
   }
 

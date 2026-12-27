@@ -1205,6 +1205,38 @@ void main() {
     });
   }
 
+  testWidgets('首次从来源设置返回却无法核对权限时，可在应用内重试核对', (tester) async {
+    cached = true;
+    installerError = 'installer_unavailable';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用备用安装'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('去设置'));
+    await tester.pumpAndSettle();
+    controller.setForeground(false);
+    final unavailable = permissionResponse = Completer<bool>();
+    controller.setForeground(true);
+    await tester.pump();
+    unavailable.completeError(PlatformException(code: 'unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法核对安装来源权限'), findsOneWidget);
+    expect(find.text('去设置'), findsNothing);
+    expect(find.textContaining('已允许此来源'), findsNothing);
+    expect(cached, isTrue);
+    permissionResponse = null;
+    allowed = false;
+    await tester.tap(inDialog(find.text('使用备用安装')));
+    await tester.pumpAndSettle();
+    expect(find.text('去设置'), findsOneWidget);
+    expect(calls.where((call) => call == 'canInstall'), hasLength(3));
+    expect(calls.where((call) => call == 'openSettings'), hasLength(1));
+    expect(calls, isNot(contains('stageInstall')));
+    expect(calls, isNot(contains('submit')));
+  });
+
   testWidgets('拒绝备用安装授权后不自动再次弹设置', (tester) async {
     cached = true;
     installerError = 'installer_unavailable';
