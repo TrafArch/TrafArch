@@ -61,8 +61,8 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   final _spending = GalleryArchiveSpendingCache();
   (GalleryCurrency?, List<GalleryRecord>)? _directSpendingInput;
   GallerySpendingSummary? _directSpending;
-  (GallerySpendingSummary, DateTime)? _mixedInput;
-  final _mixedTotals = <GalleryGlanceType, _GlanceValue>{};
+  (GallerySpendingSummary, DateTime)? _rangeInput;
+  final _rangeTotals = <GalleryGlanceType, _GlanceValue>{};
   List<GalleryRecord>? _countedTrips;
   DateTime? _countedDay;
   int _todayTrips = 0;
@@ -231,15 +231,18 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
             const GallerySpendingSelection.all(),
           );
     final today = _today;
-    final mixed = summary.hasMixedCurrencies ? (summary, today) : null;
-    if (_mixedInput != mixed) {
-      _mixedInput = mixed;
-      _mixedTotals.clear();
+    final rangeInput = history != null && summary.currency == null
+        ? (summary, today)
+        : null;
+    if (_rangeInput != rangeInput) {
+      _rangeInput = rangeInput;
+      _rangeTotals.clear();
     }
-    if (mixed != null) {
-      // A second currency outside this period cannot invalidate its total.
+    if (rangeInput != null) {
+      // An archive without a single supported currency may have only
+      // recharges, or its unsupported debits may fall outside this period.
       // Filter once per period, including during the rail expansion animation.
-      return _mixedTotals.putIfAbsent(type, () {
+      return _rangeTotals.putIfAbsent(type, () {
         final start = type == GalleryGlanceType.todaySpending
             ? today
             : DateTime.utc(today.year, today.month);

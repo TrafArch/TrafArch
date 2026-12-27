@@ -5362,6 +5362,80 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('侧栏花销区分只有充值、当月其他日期有未支持币种扣款和空月份', (tester) async {
+    var now = DateTime(2024, 5, 2, 12);
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: _Reader(_CardKind.tu)
+        ..transactions = [_Reader._transaction.toList()..[9] = 0x02],
+      now: () => now,
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final app = fixture.app;
+    final capture = app.completedCardCapture!;
+    final controller = _liveAdapter(tester).controller;
+    expect(controller.trips.single['kind'], 'recharge');
+    tester.view.physicalSize = const Size(1200, 900);
+    await fixture.preferences.setGlance(
+      GalleryGlanceConfig(
+        types: const [
+          GalleryGlanceType.todaySpending,
+          GalleryGlanceType.monthSpending,
+        ],
+        hideAmounts: false,
+      ),
+    );
+    await _settleIo(tester);
+    void expectAmounts(String today, String month) {
+      for (final (period, amount) in [('today', today), ('month', month)]) {
+        final item = find.byKey(ValueKey('gallery-glance-${period}Spending'));
+        expect(
+          find.descendant(of: item, matching: find.text(amount)),
+          findsOneWidget,
+        );
+      }
+    }
+
+    expectAmounts('—', '—');
+    final date = DateTime.utc(2024, 5, 1, 14);
+    final snapshot = CardSessionSnapshot(
+      context: const ArchiveContext(currencyCode: 'USD', minorUnitDigits: 2),
+      trips: [
+        TransitTrip(
+          time: date,
+          amountFen: 220,
+          currency: const Currency(code: 'USD', symbol: 'USD', unit: '美元'),
+          overdraftLimitFen: 0,
+          isConsume: true,
+          typeName: '消费',
+          sequence: 2,
+          terminalId: '010203040506',
+        ),
+      ],
+    );
+    await tester.runAsync(
+      () => app.cardRepository.saveIdentity(
+        fingerprint: capture.fingerprint,
+        identity: capture.identity,
+        readAt: date,
+        sessionDataJson: snapshot.encode(),
+      ),
+    );
+    await pumpUntilGalleryReady(
+      tester,
+      () => controller.trips.length == 2,
+      '当前卡片应收到完整交易历史',
+    );
+    await tester.pumpAndSettle();
+    expectAmounts('—', '?');
+    now = DateTime(2024, 6, 2, 12);
+    await tester.pump(const Duration(hours: 13));
+    await tester.pumpAndSettle();
+    expectAmounts('—', '—');
+    await _unmount(tester);
+  });
+
   testWidgets('重读中断后侧栏花销不打开已失效的临时卡档案', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     await _read(tester, '开始读取');
