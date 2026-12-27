@@ -271,6 +271,32 @@ void main() {
     expect(wallet.octopusPurseValue!.raw, 66000);
   });
 
+  test('8008 定向确认返回其他系统时保留先读钱包并终止后续系统探测', () async {
+    const idm = [1, 2, 3, 4, 5, 6, 7, 8];
+    final block = FelicaHex.hexToBytes('12070000351600000000F40100000100');
+    final polls = <int>[];
+    final view = await _readF((cmd) async {
+      if (cmd[1] == 0) polls.add((cmd[2] << 8) | cmd[3]);
+      return _packet(switch (cmd[1]) {
+        0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...[0, 3]],
+        12 => [13, ...idm, 3, 0, 3, 0x80, 8, 0x88, 0xB4],
+        2 => [3, ...idm, 1, 0, 0],
+        6 => [
+          7, ...idm, 0, 0, cmd[13],
+          for (var i = 0; i < cmd[13]; i++)
+            ...(cmd[15 + i * 2] == 0 ? block : List.filled(16, 0)),
+        ],
+        _ => fail('非预期命令 $cmd'),
+      });
+    });
+    final card = view.felicaResult!;
+    expect(polls, [0xFFFF, 3, 0x8008]);
+    expect(card.systemResults.keys, [3, 0x8008]);
+    expect(card.systemResults[0x8008]!.state, FelicaReadState.malformed);
+    expect(card.wallets.single.balanceMinorUnits, 500);
+    expect(card.frames.last.response!.sublist(18), [0, 3]);
+  });
+
   test('later terminal failure retains earlier system data and skips remaining systems', () async {
     var selected = 0;
     final polls = <int>[];
