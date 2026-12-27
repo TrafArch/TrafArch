@@ -56,6 +56,63 @@ void main() {
     });
   }
 
+  for (final background in [false, true]) {
+    testWidgets('手动检查在设置页被覆盖时完成，返回查看后不重复展示（后台=$background）', (tester) async {
+      final gate = Completer<void>();
+      final updates = ReferenceUpdateCoordinator((_) async {
+        await gate.future;
+        return VisualUpdateResult.upToDate;
+      });
+      addTearDown(updates.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+      Future<void> show() => tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
+        ),
+      );
+      await show();
+      await tester.tap(find.text('检查交通资料更新'));
+      await tester.pump();
+      if (background) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        addTearDown(
+          () => tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          ),
+        );
+      } else {
+        unawaited(
+          navigator.currentState!.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('致谢')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(updates.pendingManualCheck, isNotNull);
+      if (background) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      } else {
+        navigator.currentState!.pop();
+      }
+      await tester.pumpAndSettle();
+      expect(find.textContaining('TU：已是最新'), findsOneWidget);
+      expect(updates.pendingManualCheck, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await show();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('手动检查 TU'), findsOneWidget);
+    });
+  }
+
   testWidgets('单独的启动检查不变成手动检查或被新设置页认领', (tester) async {
     final gate = Completer<void>();
     final updates = ReferenceUpdateCoordinator((_) async {

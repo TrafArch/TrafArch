@@ -13,15 +13,29 @@ class ReferenceUpdateTile extends StatefulWidget {
   State<ReferenceUpdateTile> createState() => _ReferenceUpdateTileState();
 }
 
-class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
+class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
+    with WidgetsBindingObserver {
   bool _checking = false;
   List<String> _results = const [];
   Object? _manualOwner;
+  List<ReferenceUpdateEntry>? _pendingDisplay;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _resumeCheck();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != false) _acknowledgeWhenVisible();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _acknowledgeWhenVisible();
   }
 
   @override
@@ -37,11 +51,13 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _releaseManualPresentation(widget.updates);
     super.dispose();
   }
 
   void _releaseManualPresentation(ReferenceUpdateCoordinator updates) {
+    _pendingDisplay = null;
     if (_manualOwner case final owner?) {
       _manualOwner = null;
       // Route removal may dispose this tile during a build. Notify once that
@@ -74,6 +90,7 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
 
   Future<void> _present(Future<List<ReferenceUpdateEntry>> request) async {
     final updates = widget.updates;
+    _releaseManualPresentation(updates);
     final owner = _manualOwner = Object();
     updates.beginManualPresentation(owner);
     final List<ReferenceUpdateEntry> report;
@@ -89,16 +106,28 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile> {
     setState(() {
       _checking = false;
       _results = [for (final entry in report) entry.message];
+      _pendingDisplay = report;
     });
+    _acknowledgeWhenVisible();
+  }
+
+  // Settings may remain mounted behind another route or while the app is
+  // inactive. Consume the result on the first visible frame, or let a new
+  // settings route claim it after disposal.
+  void _acknowledgeWhenVisible() {
+    final owner = _manualOwner;
+    final report = _pendingDisplay;
+    if (owner == null || report == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !identical(_manualOwner, owner)) return;
-      _manualOwner = null;
       final lifecycle = WidgetsBinding.instance.lifecycleState;
-      final visible =
-          (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
-          (ModalRoute.of(context)?.isCurrent ?? true);
-      updates.endManualPresentation(owner, displayed: visible ? report : null);
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      if (ModalRoute.isCurrentOf(context) == false) return;
+      _manualOwner = null;
+      _pendingDisplay = null;
+      widget.updates.endManualPresentation(owner, displayed: report);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
