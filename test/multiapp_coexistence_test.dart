@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
@@ -520,6 +521,77 @@ void main() {
         expect(trip.stationLabel, station);
         expect(trip.terminalId, terminal);
         expect(trip.rawHex, raw);
+      }
+    });
+  }
+
+  for (final hasSlicedStation in [true, false]) {
+    test('TU 异地终端整号和分段都命中时线路与车站使用同一条证据 $hasSlicedStation', () async {
+      const terminal = '161012345678';
+      const raw = '0001000000000000C809${terminal}20240501083000';
+      final link = _ChipLink();
+      final result = (await LocalCardReader((cmd) async {
+        if (link.selected == 'tu' && _hex(cmd) == '00B201C500') {
+          return _ChipLink._ok(raw);
+        }
+        return link.call(cmd);
+      }).read())!;
+      final db = tuScenario((data) {
+        data.add('1610', terminal, 'M0.n0.a', '完整终端线', '完整终端站');
+        data.add(
+          '1610',
+          hasSlicedStation ? '16101234' : '12',
+          'M0.i0.a',
+          '分段线',
+          hasSlicedStation ? '分段站' : '',
+        );
+      });
+      addTearDown(db.close);
+      final source = TuStationRepository(db);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '3100', name: '发卡地'),
+          CityInfo(code: '1610', name: '受理地'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'explicit-city-and-slices',
+            'match': {'terminalPrefix': '1610'},
+            'layout': {
+              'cityCode': [0, 4],
+              'lineCode': [4, 6],
+              'stationCode': [6, 8],
+            },
+          },
+        ]),
+        tuLookup: TuLookupService(source),
+        stationCodes: StationCodeTable.empty.withLive(
+          TuRegionLiveSource(source),
+        ),
+      );
+      final view = ScanPresentation(
+        TransitReadOutcome(result.parsedCard, applications: result.applications),
+        knowledge,
+      );
+      final archive = ArchiveController(
+        CardRepository(testDatabase()),
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(archive.dispose);
+      archive.stage(view, 'same-source', DateTime.utc(2026, 12, 27), const []);
+      final saved = CardSessionSnapshot.decode(
+        archive.pending!.sessionDataJson!,
+      )!;
+      for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
+        expect(trip.cityCode, '1610');
+        expect(trip.terminalId, terminal);
+        expect(trip.rawHex, raw);
+        expect(trip.location?.stationCode, '34');
+        expect(trip.stationConfidence, StationMatchConfidence.exact);
+        expect(trip.lineLabel, hasSlicedStation ? '分段线' : '完整终端线');
+        expect(trip.stationLabel, hasSlicedStation ? '分段站' : '完整终端站');
       }
     });
   }

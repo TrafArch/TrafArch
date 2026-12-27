@@ -283,7 +283,13 @@ class AnalysisEngine {
       final terminalEntry = isBus || isIntercity
           ? null
           : _lookupStationEntry(loc, terminalLookupCity);
-      final stationEntry = terminalEntry ?? stationMatch?.entry;
+      // Keep the line and station from one lookup. A line-only layout hit
+      // must not hide a named stop verified by the complete terminal.
+      final stationEntry =
+          (terminalEntry?.station ?? '').trim().isEmpty &&
+              (stationMatch?.stationName ?? '').trim().isNotEmpty
+          ? stationMatch!.entry
+          : terminalEntry ?? stationMatch?.entry;
       // 匹配置信级别：终端解码查表精确命中优先；其次取 0x1E / 本地终端
       // 查表结论；存在站点原始编码但查不到表时直接标记未匹配（不猜测）。
       final confidence = isBus
@@ -305,8 +311,7 @@ class AnalysisEngine {
                 loc?.lineCode
           : isIntercity
           ? stationMatch?.lineName
-          : (stationMatch?.lineName ??
-                (suppressed
+          : ((suppressed
                     ? null
                     : stationEntry?.line ??
                           _lookupTerminalLineName(loc, terminalLookupCity)) ??
