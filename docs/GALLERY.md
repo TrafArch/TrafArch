@@ -74,11 +74,4 @@ flutter test --no-pub test/gallery_monet_theme_test.dart test/gallery_navigation
 
 ### 本地截图复核
 
-Windows 上可使用本机微软雅黑、Consolas 和 Material Icons 生成独立 PNG。截图只显示 Flutter 界面，系统小白条以 24dp 安全区进行布局模拟，不代表 Android 真机帧率验收。
-
-```powershell
-$env:GALLERY_CAPTURE_DIR = Join-Path (Get-Location) 'build/gallery/review'
-flutter test test/gallery_visual_review_test.dart --concurrency=1 --reporter expanded
-```
-
-常规测试跳过此可选截图入口，不要求开发机安装 Windows 字体。设计回归另见 gallery_design_test.dart 和 gallery_navigation_design_test.dart，涵盖实际对比度、主题插值、手势、莫奈刷新、金额几何及系统安全区。
+Windows 上可使用本机微软雅黑、Consolas 和 Material Icons 生成独立 PNG。截图只显示 Flutter 界面，系统小白条以 24dp 安全区进行布局模拟，不代表 Android 真机帧率验收。专项测试在设置对应环境变量后才会落盘，例如 `GALLERY_NAV_CAPTURE_DIR`、`GALLERY_POPUP_CAPTURE_DIR`、`GALLERY_TRIP_CAPTURE_DIR`。常规测试不要求开发机安装 Windows 字体。设计回归另见 gallery_design_test.dart 和 gallery_navigation_design_test.dart，涵盖实际对比度、主题插值、手势、莫奈刷新、金额几何及系统安全区。

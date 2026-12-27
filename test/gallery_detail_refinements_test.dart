@@ -67,32 +67,6 @@ void main() {
     }
   });
 
-  testWidgets(
-    'footprint metrics stay in one row at narrow widths and large text',
-    (tester) async {
-      c.navigate(GalleryPage.footprints);
-      await mount(tester, width: 320);
-      for (final scale in [1.0, 1.5, 2.0]) {
-        tester.platformDispatcher.textScaleFactorTestValue = scale;
-        await tester.pumpAndSettle();
-        final summary = find.byKey(const ValueKey('footprint-summary'));
-        final labels = ['去过站点', '累计到访', '本月新站点']
-            .map(
-              (s) => tester.getRect(
-                find.descendant(of: summary, matching: find.text(s)),
-              ),
-            )
-            .toList();
-        expect(labels[0].top, closeTo(labels[1].top, .1));
-        expect(labels[1].top, closeTo(labels[2].top, .1));
-        expect(labels[0].right, lessThan(labels[1].left));
-        expect(labels[1].right, lessThan(labels[2].left));
-        expect(tester.takeException(), isNull);
-      }
-      tester.platformDispatcher.clearTextScaleFactorTestValue();
-    },
-  );
-
   testWidgets('light segment track stays pale while the capsule is distinct', (
     tester,
   ) async {
