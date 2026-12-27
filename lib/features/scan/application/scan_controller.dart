@@ -78,6 +78,14 @@ class ScanController extends OwnedNotifier {
 
   bool get failedForNfcAdapter => _adapterError(_errorCode);
 
+  /// Only a failed connection or a lost first exchange can be retried without
+  /// replacing any received card evidence. Unknown I/O is not proof of loss.
+  bool get lostBeforeFirstResponse =>
+      tag != null &&
+      (_terminalFailure?.kind == TransportFailureKind.disconnected ||
+          _terminalFailure?.kind == TransportFailureKind.tagLost) &&
+      !_frames.any((frame) => frame.response != null);
+
   void adapterEnabled() {
     if (disposed || !failedForNfcAdapter) return;
     _errorCode = null;
@@ -396,6 +404,12 @@ class ScanController extends OwnedNotifier {
       if (_terminalFailure case final failure?) {
         error = failure.toString();
         _errorCode = failure.code;
+        // A lost first exchange produced no data to process. Finish the
+        // foreground attempt as failed as soon as its close is confirmed.
+        if (discovered != null && lostBeforeFirstResponse) {
+          phase = ScanPhase.failed;
+          return;
+        }
       }
       phase = ScanPhase.processing;
       notifyListeners();
@@ -422,6 +436,7 @@ class ScanController extends OwnedNotifier {
       );
       if (_current(id)) {
         error = '$e';
+        if (e is TransportFailure) _terminalFailure ??= e;
         _errorCode = e is TransportFailure ? e.code : null;
         phase = ScanPhase.failed;
       }

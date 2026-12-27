@@ -128,6 +128,8 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _waiting = false;
   bool _guiding = false;
   int _guideRevision = 0;
+  bool _guideRetried = false;
+  Timer? _reconnectWindow;
   bool _away = false;
   bool _deciding = false;
   int _holds = 0;
@@ -356,7 +358,7 @@ class _GalleryLiveRead extends ChangeNotifier
     // A failed close blocks discovery until the user retries. Do not leave
     // the waiting prompt covering the retry action after a lifecycle change.
     if (app.nfcUnavailableMessage != null || app.nfcReleaseFailed) {
-      _guiding = false;
+      _endGuide();
     }
     if (!_away &&
         !continuous &&
@@ -1065,7 +1067,7 @@ class _GalleryLiveRead extends ChangeNotifier
       };
     }
     if (navigation.page != GalleryPage.home && _guiding) {
-      _guiding = false;
+      _endGuide();
       _syncController();
     }
     if (_attempt != null &&
@@ -1798,11 +1800,9 @@ class _GalleryLiveRead extends ChangeNotifier
       // Foreground discovery waits for startup recovery. Claim only the page
       // now, leaving the previous capture and QR intact until a tag arrives.
       app.claimStartupNavigation();
+      _endGuide();
       _guideRevision++;
-      if (!continuous) {
-        _retry?.cancel();
-        _retry = null;
-      }
+      _guideRetried = false;
       _guiding = true;
       promptStage = _ReadPromptStage.waiting;
       // Waiting can end without a tap. Only _readCard starts a new attempt
@@ -1818,7 +1818,7 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   Future<void> cancel() async {
     if (_disposed || _closing) return;
-    _guiding = false;
+    _endGuide();
     final token = _attempt;
     final context = _host;
     if (token != null && context != null && context.mounted) {
@@ -1856,6 +1856,10 @@ class _GalleryLiveRead extends ChangeNotifier
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground && _guiding && _guideRetried) {
+      _endGuide();
+      _refreshReadUi();
+    }
     if (!_foreground && app.scan.listening) unawaited(_stopWaiting());
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
@@ -1888,6 +1892,7 @@ class _GalleryLiveRead extends ChangeNotifier
     _lastDetail = null;
     _disposed = true;
     _retry?.cancel();
+    _reconnectWindow?.cancel();
     _declineConflict();
     _host = null;
     if (!app.disposed && app.scan.listening) unawaited(app.stopListening());

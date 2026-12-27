@@ -18,7 +18,7 @@ extension _ForegroundReading on _GalleryLiveRead {
         _ => false,
       };
 
-  bool get _eligible =>
+  bool get _canDiscover =>
       !_disposed &&
       _host?.mounted == true &&
       _hostVisible &&
@@ -26,13 +26,14 @@ extension _ForegroundReading on _GalleryLiveRead {
       !_sensitive &&
       !_presentingUpdate &&
       !_closing &&
+      app.canListen;
+
+  bool get _eligible =>
+      _canDiscover &&
       _attempt == null &&
-      app.canListen &&
       // Off home the previous card's artwork or ledger can refresh after
       // listening resumes. Do not discard the next tag for that UI work.
-      (navigation.page == GalleryPage.home
-          ? !busy && _guiding
-          : continuous);
+      (navigation.page == GalleryPage.home ? !busy && _guiding : continuous);
 
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
@@ -76,8 +77,39 @@ extension _ForegroundReading on _GalleryLiveRead {
   }
 
   Future<void> _stopWaiting() async {
+    // A suspended manual guide may resume before its cancelled wait returns.
+    if (_guiding) _guideRevision++;
     await app.stopListening();
     _scheduleListening();
+  }
+
+  void _endGuide() {
+    _guiding = false;
+    _reconnectWindow?.cancel();
+    _reconnectWindow = null;
+    if (!continuous) {
+      _retry?.cancel();
+      _retry = null;
+    }
+  }
+
+  void _retryInitialConnection() {
+    if (_guideRetried ||
+        !_canDiscover ||
+        navigation.page != GalleryPage.home ||
+        app.scan.phase != ScanPhase.failed ||
+        !app.scan.lostBeforeFirstResponse) {
+      return;
+    }
+    // The failed physical session has already closed. Arm a fresh discovery
+    // immediately, without retrying any command on the failed connection.
+    _guideRetried = true;
+    _guiding = true;
+    promptStage = _ReadPromptStage.reconnecting;
+    _reconnectWindow = Timer(const Duration(seconds: 2), () {
+      _endGuide();
+      _refreshReadUi();
+    });
   }
 
   Future<void> _waitForCard() async {
@@ -86,7 +118,14 @@ extension _ForegroundReading on _GalleryLiveRead {
     var promoted = false;
     try {
       final tag = await app.waitForTag();
-      if (tag == null) return;
+      if (tag == null) {
+        // An unsolicited native stop must not spin up another discovery.
+        if (guide == _guideRevision && _eligible) {
+          _endGuide();
+          _refreshReadUi();
+        }
+        return;
+      }
       if (!_eligible || !app.scan.listening) {
         await app.stopListening();
         return;
@@ -96,13 +135,23 @@ extension _ForegroundReading on _GalleryLiveRead {
       promoted = true;
       _waiting = false;
       await _readCard(discovered: tag);
-    } catch (_) {
+    } catch (error) {
       // A failed wait can be reported only after its native close returns.
       // The user may already be elsewhere or have requested a new wait.
-      if (_disposed || (!promoted && (guide != _guideRevision || !_eligible))) {
+      if (_disposed || guide != _guideRevision || !promoted && !_eligible) {
+        return;
+      }
+      if (promoted ||
+          _guideRetried ||
+          error is! PlatformException ||
+          error.code != 'NFC_SCAN_FAILED') {
+        _endGuide();
+        _refreshReadUi();
+        _readError(Object(), '读取中断，请点按读取按钮重试');
         return;
       }
       _readError(Object(), '读取中断，请重新贴卡');
+      _guideRetried = true;
       _retry = Timer(const Duration(seconds: 1), () {
         _retry = null;
         _scheduleListening();
@@ -202,7 +251,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     final away = _away = navigation.page != GalleryPage.home;
     final previousError = _error;
     final wasFresh = _freshCurrent;
-    _guiding = false;
+    _endGuide();
     _error = null;
     _attemptStartedWith = _readStamp(app);
     promptStage = discovered == null
@@ -242,6 +291,7 @@ extension _ForegroundReading on _GalleryLiveRead {
           _error = _adapterInterruption;
         } else if (app.error != null) {
           _error = '读取未完成，请重新贴卡。';
+          if (discovered != null) _retryInitialConnection();
         } else if (app.scan.phase != ScanPhase.cancelled) {
           _error = '未获取到卡片，请重新贴卡。';
         }

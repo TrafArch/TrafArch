@@ -399,6 +399,8 @@ flowchart TD
 
 Android 实卡界面由 `_GalleryLiveRead` 根据前台状态、导航、弹层及写入流程调度 `AppDependencies.waitForTag`。首页点按读取入口后进入等卡状态，离开首页或取消时退出。正式版已停用非首页持续等卡，旧偏好不参与运行。新卡确认、导入、卡片编辑与相机获取期间暂停。等卡单独占用物理会话，收到标签后沿用同一 ID 进入 `ScanController.scanOnce` 的逐应用探测、日志和关闭流程。完成后下一次读取需再次点按。[前台监听条件](../lib/gallery/gallery_foreground_read.dart) · [应用选择与 APDU](APDU.md)
 
+每次手动等卡只有一次自动重试机会。发现阶段的 `NFC_SCAN_FAILED` 在原会话释放后等待 1 秒再试。已经发现标签时，仅在尚未收到任何响应且传输层明确报告断连或丢卡时，确认物理会话关闭后立即分配新 ID 等卡，最多等待 2 秒。新标签按独立的逐应用探测流程读取，原失败帧只保留在原会话的诊断中。已收到响应、释放失败、设备不可用、用户取消或离开首页时不自动重连。
+
 Android 通过独立的 `transit_card_analyzer/nfc_status` 事件通道发布 NFC 适配器状态。`AppDependencies` 持有订阅，两套首页共享同一状态。关闭 NFC 会取消正在等待或读取的会话；重新开启后发起的新读取仍等待旧会话释放。
 
 ScanController 在发现标签前分配 UUID，并把它传到 ISO-DEP / NFC-F 通道。每个异步完成重新核对当前代次；旧结果不能更新新读取。物理指令和响应在采集边界保存不可变副本，后续 APDU 拼接不替代原始帧。原生返回的非空 sessionId 必须匹配。

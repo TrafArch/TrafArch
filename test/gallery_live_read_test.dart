@@ -644,6 +644,177 @@ void main() {
       await _unmount(tester);
     });
 
+    const connectionIssue = NfcMetadataIssue(
+      stage: 'ISO-DEP',
+      exception: 'java.io.IOException',
+    );
+    PlatformException tagLost() => PlatformException(
+      code: 'TRANSCEIVE_FAILED',
+      details: {'exception': 'android.nfc.TagLostException'},
+    );
+
+    Future<_Fixture> startForegroundRead(
+      WidgetTester tester,
+      _ForegroundReader reader,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final fixture = await _showGallery(tester, _CardKind.tu, reader: reader);
+      await tester.tap(find.text('开始读取'));
+      await tester.pump();
+      expect(reader.armed, isTrue);
+      return fixture;
+    }
+
+    for (final failedConnect in [true, false]) {
+      testWidgets('首页首次${failedConnect ? "连接失败" : "收包前丢卡"}时自动重连一次并完成逐应用读取', (
+        tester,
+      ) async {
+        final replies = _Reader(_CardKind.tu);
+        var loseFirstFrame = !failedConnect;
+        final reader = _ForegroundReader(
+          replayApdu: (frame) {
+            if (loseFirstFrame) {
+              loseFirstFrame = false;
+              throw tagLost();
+            }
+            return replies.transceive(frame);
+          },
+        )..close = Completer<void>();
+        final fixture = await startForegroundRead(tester, reader);
+        final first = reader.current;
+        expect(
+          reader.tap(issue: failedConnect ? connectionIssue : null),
+          isTrue,
+        );
+        await pumpUntilGalleryReady(tester, () => reader.closes == 1, '原会话关闭');
+        expect(reader.armed, isFalse);
+        reader.close!.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(reader.armed, isTrue);
+        expect(reader.current, isNot(first));
+        expect(fixture.app.pendingCardSave, isNull);
+        final exchanging = reader.block = Completer<void>();
+        expect(reader.tap(), isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 3));
+        expect(reader.closes, 1, reason: '重新发现的时限不限制已经开始的逐应用读取');
+        exchanging.complete();
+        await pumpUntilGalleryReady(
+          tester,
+          () => fixture.app.pendingCardSave != null,
+          '重新发现成功后完成逐应用读取',
+        );
+        expect(fixture.app.pendingCardSave!.balanceFen, 10000);
+        expect(reader.closeRequests, [first, reader.current]);
+        expect(reader.armed, isFalse);
+        await _unmount(tester);
+      });
+    }
+
+    for (final end in ['再次失败', '超时', '切页', '后台', '取消', '系统停止']) {
+      testWidgets('首页自动重连遇到$end，不自行重开', (tester) async {
+        final reader = _ForegroundReader();
+        final fixture = await startForegroundRead(tester, reader);
+        final c = _liveAdapter(tester).controller;
+        expect(reader.tap(issue: connectionIssue), isTrue);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(reader.armed, isTrue);
+        expect(find.text('正在重新连接卡片'), findsOneWidget);
+        switch (end) {
+          case '再次失败':
+            expect(reader.tap(issue: connectionIssue), isTrue);
+          case '切页':
+            await _navigate(tester, 'trips');
+            await _navigate(tester, 'home');
+          case '后台':
+            for (final state in [
+              AppLifecycleState.inactive,
+              AppLifecycleState.hidden,
+              AppLifecycleState.paused,
+              AppLifecycleState.hidden,
+              AppLifecycleState.inactive,
+              AppLifecycleState.resumed,
+            ]) {
+              tester.binding.handleAppLifecycleStateChanged(state);
+              await tester.pump();
+            }
+          case '取消':
+            c.cancelRead();
+          case '系统停止':
+            final waiting = reader.waiting!;
+            reader.waiting = null;
+            waiting.completeError(PlatformException(code: 'NFC_STOPPED'));
+        }
+        await tester.pump();
+        if (end != '超时') expect(reader.armed, isFalse);
+        await tester.pump(const Duration(seconds: 3));
+        expect(reader.armed, isFalse);
+        expect(reader.closes, 2);
+        expect(c.readState, GalleryReadState.failed);
+        expect(fixture.app.pendingCardSave, isNull);
+        await _unmount(tester);
+      });
+    }
+
+    for (final reason in ['已有响应', '普通通信异常', '释放失败', '不支持的卡']) {
+      testWidgets('首页不自动重连（$reason）', (tester) async {
+        var exchanges = 0;
+        final reader = _ForegroundReader(
+          replayApdu: (frame) async {
+            if (reason == '普通通信异常') {
+              throw PlatformException(code: 'TRANSCEIVE_FAILED');
+            }
+            if (reason == '不支持的卡' || exchanges++ == 0) {
+              return [0x6a, 0x82];
+            }
+            throw tagLost();
+          },
+        )..closeFails = reason == '释放失败';
+        final fixture = await startForegroundRead(tester, reader);
+        expect(
+          reader.tap(issue: reader.closeFails ? connectionIssue : null),
+          isTrue,
+        );
+        await pumpUntilGalleryReady(
+          tester,
+          () => reader.closes == 1 && !fixture.app.scanning,
+          '首次会话已结束',
+        );
+        expect(reader.armed, isFalse);
+        expect(fixture.app.hasCompletedRead, reason == '不支持的卡');
+        if (reason == '已有响应') {
+          expect(fixture.app.scan.frames.first.response, [0x6a, 0x82]);
+          expect(fixture.app.scan.frames.last.errorCode, 'TRANSCEIVE_FAILED');
+        }
+        await _unmount(tester);
+      });
+    }
+
+    testWidgets('首页等卡反复失败不无限自动重连，未收到新标签仍可保存原卡', (tester) async {
+      final reader = _ForegroundReader();
+      final fixture = await startForegroundRead(tester, reader);
+      expect(reader.tap(), isTrue);
+      await _settleIo(tester);
+      final pending = fixture.app.pendingCardSave!;
+      await tester.tap(find.text('再次读取'));
+      await tester.pump();
+      for (var i = 0; i < 2; i++) {
+        final waiting = reader.waiting!;
+        reader.waiting = null;
+        waiting.completeError(PlatformException(code: 'NFC_SCAN_FAILED'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(reader.armed, isFalse);
+      expect(reader.closes, 3);
+      expect(fixture.app.pendingCardSave, same(pending));
+      await tester.pumpAndSettle();
+      expect(find.text('保存到卡包'), findsOneWidget);
+      await _unmount(tester);
+    });
+
     for (final action in ['切页', '重开', '留在原页']) {
       testWidgets('等卡失败的关闭回执迟到，只给仍在等卡的页面提示 $action', (tester) async {
         tester.binding.handleAppLifecycleStateChanged(
@@ -10882,7 +11053,7 @@ class _Reader implements NfcChannel, FelicaChannel {
 }
 
 class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
-  _ForegroundReader() : super(_CardKind.tu);
+  _ForegroundReader({super.replayApdu}) : super(_CardKind.tu);
   final closeRequests = <String>[];
   Completer<NfcScanResult>? waiting;
   String? current;
@@ -10898,7 +11069,7 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
     return waiting!.future;
   }
 
-  bool tap() {
+  bool tap({NfcMetadataIssue? issue}) {
     final pending = waiting;
     if (pending == null) return false;
     waiting = null;
@@ -10907,7 +11078,8 @@ class _ForegroundReader extends _Reader implements ForegroundNfcChannel {
         sessionId: current,
         uid: tag.uid,
         technologies: tag.technologies,
-        isoDepConnected: true,
+        isoDepConnected: issue == null,
+        metadataIssues: [?issue],
         timestamp: readAt,
       ),
     );
