@@ -287,6 +287,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     with AutomaticKeepAliveClientMixin<UpdateCheckButton> {
   bool _checking = false;
   bool _offerReleasePage = false;
+  Object? _openingReleasePage;
   int _taskRevision = 0;
   @override
   bool get wantKeepAlive => true;
@@ -303,6 +304,7 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     setState(() {
       _checking = true;
       _offerReleasePage = false;
+      _openingReleasePage = null;
     });
     try {
       final controller = widget.controller;
@@ -370,16 +372,21 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
   }
 
   Future<void> _openReleasePage() async {
+    if (!_current || !_offerReleasePage || _openingReleasePage != null) return;
+    final request = Object();
+    setState(() => _openingReleasePage = request);
     final page = Uri.parse(CnbRelease.root);
+    var opened = false;
     try {
-      if (await (widget.openUrl?.call(page) ??
-          launchUrl(page, mode: LaunchMode.externalApplication))) {
-        return;
-      }
+      opened =
+          await (widget.openUrl?.call(page) ??
+              launchUrl(page, mode: LaunchMode.externalApplication));
     } catch (_) {
       // Keep retrying the check available even without a browser.
     }
-    if (_current) _feedback('无法打开 CNB 发布页，请稍后重试', isError: true);
+    if (!mounted || !identical(request, _openingReleasePage)) return;
+    setState(() => _openingReleasePage = null);
+    if (!opened && _current) _feedback('无法打开 CNB 发布页，请稍后重试', isError: true);
   }
 
   void _feedback(String message, {bool isError = false}) {
@@ -439,7 +446,9 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
                 )
               : _offerReleasePage
               ? TextButton(
-                  onPressed: _openReleasePage,
+                  onPressed: _openingReleasePage == null
+                      ? _openReleasePage
+                      : null,
                   child: const Text('查看发布页'),
                 )
               : const Icon(Icons.chevron_right_rounded, size: 18),

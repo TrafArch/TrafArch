@@ -608,6 +608,52 @@ void main() {
     expect(find.text('查看发布页'), findsNothing);
   });
 
+  testWidgets('检查失败后连续点发布页只打开一次，重新检查后忽略旧打开失败', (tester) async {
+    body = Uint8List.fromList(utf8.encode('{}'));
+    final opened = Completer<bool>();
+    final pages = <Uri>[];
+    final messages = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateCheckButton(
+            controller: controller,
+            service: service,
+            openUrl: (page) {
+              pages.add(page);
+              return opened.future;
+            },
+            onFeedback: (message, _) => messages.add(message),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    final link = find.widgetWithText(TextButton, '查看发布页');
+    await tester.tap(link);
+    await tester.tap(link);
+    await tester.pump();
+    expect(pages, [Uri.parse(CnbRelease.root)]);
+    expect(tester.widget<TextButton>(link).onPressed, isNull);
+    body = sample;
+    installed = 2338;
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(link, findsNothing);
+    opened.complete(false);
+    await tester.pumpAndSettle();
+    expect(messages, [contains('检查更新失败'), latestVersionMessage]);
+    body = Uint8List.fromList(utf8.encode('{}'));
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(messages.last, contains('无法打开 CNB 发布页'));
+    expect(tester.widget<TextButton>(link).onPressed, isNotNull);
+  });
+
   Uint8List newerRelease() {
     final latest = jsonDecode(utf8.decode(sample).replaceAll('2338', '2339'));
     latest['app']['apks']['arm64-v8a']['sha256'] = 'b' * 64;
