@@ -159,8 +159,14 @@ class _FaceCropRegionState extends State<_FaceCropRegion> {
     final base = _faceCropLayout(window, widget.source, current);
     final overX = math.max(0.0, (scaled.width - window.width) / 2);
     final overY = math.max(0.0, (scaled.height - window.height) / 2);
-    final px = (base.dx + details.focalPointDelta.dx).clamp(-overX, overX);
-    final py = (base.dy + details.focalPointDelta.dy).clamp(-overY, overY);
+    // Scale about the fingers, including when they pan during a pinch. Both
+    // focal points and the image center are relative to the crop window.
+    final focus = details.localFocalPoint - window.center(Offset.zero);
+    final previousFocus = focus - details.focalPointDelta;
+    final center = Offset(base.dx, base.dy);
+    final moved = focus + (center - previousFocus) * (scale / current.scale);
+    final px = moved.dx.clamp(-overX, overX);
+    final py = moved.dy.clamp(-overY, overY);
     // Store only the movement the cover bounds allowed. Pointer updates may
     // arrive before the widget rebuilds, and the active ring resizes the crop.
     final next = current.copyWith(

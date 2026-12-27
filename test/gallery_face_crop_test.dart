@@ -511,6 +511,45 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('偏离卡片中心双指放大时，两指之间的图像细节保持在手指下方', (tester) async {
+    mockPicker(() async => imagePath);
+    await mountFace(tester);
+    await pickAndFinish(tester);
+    for (final region in ['detail', 'list']) {
+      final canvas = cropCanvas('face-crop-region-$region');
+      final image = find.descendant(
+        of: canvas,
+        matching: find.byKey(const ValueKey('face-source-image')),
+      );
+      final before = tester.getRect(image);
+      final focus = tester.getCenter(canvas) + const Offset(70, -15);
+      final x = (focus.dx - before.left) / before.width;
+      final y = (focus.dy - before.top) / before.height;
+      final first = await tester.startGesture(focus - const Offset(30, 0));
+      final second = await tester.startGesture(focus + const Offset(30, 0));
+      await tester.pump();
+      await first.moveBy(const Offset(-30, 0));
+      await second.moveBy(const Offset(30, 0));
+      await tester.pump();
+      final moved = tester.getRect(image);
+      expect(moved.left + x * moved.width, closeTo(focus.dx, .1));
+      expect(moved.top + y * moved.height, closeTo(focus.dy, .1));
+      const pan = Offset(-15, 10);
+      await first.moveBy(pan);
+      await second.moveBy(pan);
+      await tester.pump();
+      await first.up();
+      await second.up();
+      await tester.pumpAndSettle();
+      final after = tester.getRect(image);
+      expect(after.width, closeTo(before.width * 2, .1));
+      expect(after.left + x * after.width, closeTo(focus.dx + pan.dx, .1));
+      expect(after.top + y * after.height, closeTo(focus.dy + pan.dy, .1));
+    }
+    expect(c.current.image, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('regions crop independently and never uncover the window', (
     tester,
   ) async {
