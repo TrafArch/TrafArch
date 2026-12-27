@@ -304,6 +304,42 @@ void main() {
     expect(apps[2].state, ApplicationProbeState.selectRejected);
   });
 
+  test('天府通只有按月余次时，空目录或 CU 碎片不遮住次卡读数', () async {
+    const appy = '00A40400085041592E4150505900';
+    const cu = '00A4040009A0000000038698070100';
+    for (final (count, fragment) in [(0, false), (7, true), (null, true)]) {
+      var selected = '';
+      final scan = await LocalCardReader((bytes) async {
+        final cmd = LocalHex.bytesToHex(bytes);
+        if (bytes[1] == 0xA4) {
+          selected = cmd;
+          return {appy, tft, folder1002, if (fragment) cu}.contains(cmd)
+              ? ok
+              : missing;
+        }
+        if (selected == folder1002 && cmd == '00B09A0030') {
+          final table = List.filled(48, 0);
+          if (count != null) table.setRange(0, 4, [0x20, 0x26, 0, count]);
+          return [...table, ...ok];
+        }
+        if (selected == cu && cmd == '00B095001E') return [0x86, 0x98, ...ok];
+        return missing;
+      }).scan();
+      final primary = scan.result!.readResult;
+      expect(primary.info.isTFT, count != null);
+      expect(primary.info.isCU, count == null);
+      expect(primary.info.observedBalance, isNull);
+      expect(primary.info.observedRemainingTrips, isNull);
+      expect(primary.info.cardNumber, isEmpty);
+      expect(
+        primary.extras.slots['tft.monthlyCounts'],
+        count == null ? null : {'2026-01': count},
+      );
+      expect(scan.applications.first.confirmed, isTrue);
+      expect(scan.applications.last.probed, isTrue);
+    }
+  });
+
   test(
     'TFT monthly statistics and the 1002 directory retain their own evidence',
     () async {

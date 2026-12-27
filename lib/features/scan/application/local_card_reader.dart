@@ -352,10 +352,13 @@ class LocalCardReader {
     // its evidence without letting it mask a later wallet in the same scan.
     final usableLocal = locals.values.where((wallet) {
       final info = wallet.info;
+      // Monthly passes keep a balance per month, with no single total.
+      final monthlyCounts = wallet.extras.slots['tft.monthlyCounts'];
       return info.cardNumber.isNotEmpty ||
           info.displayCardNumber != null ||
           info.observedBalance != null ||
           info.observedRemainingTrips != null ||
+          (monthlyCounts is Map<String, int> && monthlyCounts.isNotEmpty) ||
           wallet.records.any((row) => row.type == 2);
     }).firstOrNull;
     final local = usableLocal ?? locals.values.firstOrNull;
