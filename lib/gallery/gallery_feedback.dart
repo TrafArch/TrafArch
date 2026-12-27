@@ -278,6 +278,7 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     _remaining.stop();
     _swipeAway?.dispose();
     _swipeAway = null;
+    _swipeDragging = false;
     _dismissing = false;
     setState(() {
       _current = message;
@@ -378,8 +379,8 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
         });
   }
 
-  void _beginSwipe() {
-    if (_current == null || _dismissing || _current!.loading) return;
+  void _beginSwipe(_Message message) {
+    if (_current != message || _dismissing || message.loading) return;
     _swipeDragging = true;
     _timer?.cancel();
     _remaining.stop();
@@ -535,9 +536,12 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                           ? 1
                           : (1 - (_swipe / 280).clamp(0, .55)).toDouble(),
                       child: GestureDetector(
+                        // Replacing a banner must cancel outstanding button
+                        // presses as well as the drag recognizer it owns.
+                        key: ValueKey(message),
                         onHorizontalDragStart: message.loading
                             ? null
-                            : (_) => _beginSwipe(),
+                            : (_) => _beginSwipe(message),
                         onHorizontalDragUpdate: message.loading
                             ? null
                             : (details) => _updateSwipe(details.delta.dx),
@@ -554,7 +558,10 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                           onAction: message.onAction == null
                               ? null
                               : () => _performAction(message),
-                          onDismiss: _dismiss,
+                          onDismiss: () {
+                            // A pointer can lift before the next frame.
+                            if (_current == message) _dismiss();
+                          },
                         ),
                       ),
                     ),
