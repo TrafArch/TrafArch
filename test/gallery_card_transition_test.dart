@@ -181,6 +181,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('预测性返回停在预览期间同卡档案刷新，转场同步最新名称和余额', (tester) async {
+    await mount(tester);
+    final card = controller.savedCards.first;
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
+    final row = find.byKey(const ValueKey('wallet-flight-row'));
+    Finder inRow(String value) =>
+        find.descendant(of: row, matching: find.text(value));
+    expect(inRow(card.name), findsOneWidget);
+
+    final updated = GalleryCard.preview(card)
+      ..name = '通勤卡资料已核实'
+      ..rawBalance = '88.01';
+    controller.update(() {
+      controller.cards[controller.cards.indexOf(card)] = updated;
+    });
+    await tester.pumpAndSettle();
+    expect(inRow(updated.name), findsOneWidget);
+    expect(inRow('88.01'), findsOneWidget);
+    expect(inRow(card.name), findsNothing);
+    final name = tester.widget<Text>(inRow(updated.name));
+    await sendBackGesture(tester, 'updateBackGestureProgress', .9);
+    expect(tester.widget<Text>(inRow(updated.name)), same(name));
+    await sendBackGesture(tester, 'commitBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.cards);
+    expect(find.text(updated.name), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('rapid reverse cleans the flight and allows reopening', (
     tester,
   ) async {

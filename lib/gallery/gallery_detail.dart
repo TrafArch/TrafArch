@@ -36,7 +36,7 @@ extension _GalleryDetail on _GalleryViewState {
     final card = preview ?? target ?? _selectedCard;
     if (!loading && card.id == _entry.cardId) {
       final route = ModalRoute.settingsOf(context);
-      if (route is _GalleryRoutePage) route.cardOrigin?.card = card;
+      if (route is _GalleryRoutePage) route.cardOrigin?.confirm(card);
     }
     final ledger = loading ? const <GalleryRecord>[] : c.ledger(card);
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);

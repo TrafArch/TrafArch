@@ -4,17 +4,26 @@ part of 'gallery_app.dart';
 /// Both are measured in the inner navigator, not the physical screen (rail,
 /// insets and split screens may all change the navigator's origin).
 class _WalletOrigin {
-  _WalletOrigin(this.bounds, this.source, this.card, this._buildPreview);
+  _WalletOrigin(this.bounds, this.source, GalleryCard card, this._buildPreview)
+    : _card = ValueNotifier(card);
   Rect bounds;
   final BuildContext source;
-  GalleryCard card;
+  final ValueNotifier<GalleryCard> _card;
   final Widget Function(GalleryCard) _buildPreview;
-  // Take one snapshot each time the row enters the flight. The verified
-  // detail may have changed since the wallet was last visible.
-  late final Widget preview = Builder(
-    builder: (_) => _buildPreview(GalleryCard.preview(card)),
+  // A verified detail can arrive while predictive back is paused. Refresh
+  // the preview on data changes without rebuilding it on every gesture tick.
+  late final Widget preview = ValueListenableBuilder<GalleryCard>(
+    valueListenable: _card,
+    builder: (_, card, _) => _buildPreview(GalleryCard.preview(card)),
   );
   bool _scheduled = false;
+
+  void confirm(GalleryCard card) {
+    if (identical(card, _card.value)) return;
+    // The detail confirms its card during layout. The row is a sibling and
+    // may already have built in this frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _card.value = card);
+  }
 
   void refreshAfterLayout() {
     if (_scheduled) return;
