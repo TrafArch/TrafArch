@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/features/reference_data/visual_update_serv
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/test_database.dart' show MissingTestAssets;
 import 'support/tu_scenario.dart';
 
 class _ObservedAssets extends CachingAssetBundle {
@@ -166,6 +167,46 @@ void main() {
     final loaded = controller.knowledge;
     await controller.initialize();
     expect(controller.knowledge, same(loaded));
+  });
+
+  test('离线补载 TU 时 CU 原件已丢失，保留本次会话已验证的 CU', () async {
+    final first = ReferenceDataController(MissingTestAssets());
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+    var calls = 0;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      if (++calls == 2) throw PlatformException(code: 'TEMPORARY');
+      return support.path;
+    });
+    final controller = ReferenceDataController(MissingTestAssets());
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final partial = controller.knowledge!;
+    expect(partial.packagePaths.keys, ['CU']);
+    await installed('${digest(cu)}.sqlite').delete();
+
+    await controller.initialize();
+    expect(controller.error, isNull);
+    expect(controller.knowledge!.packageHashes, {
+      'TU': digest(tu),
+      'CU': digest(cu),
+    });
+    expect(
+      controller.knowledge!.packagePaths['CU'],
+      partial.packagePaths['CU'],
+    );
+    expect((await controller.cachedStationReference('CU')).available, isFalse);
+    expect(
+      (await controller.cachedStationReference(
+        'CU',
+        verifyFile: false,
+      )).available,
+      isTrue,
+    );
   });
 
   test('启动时支持目录暂不可读，离线检查时复用本地 TU 和 CU', () async {

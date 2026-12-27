@@ -35,17 +35,19 @@ class ReferenceUpdates {
   Future<AssetBundle> bundleFor(
     Map<String, Map<String, dynamic>> updates, {
     String? installing,
+    Map<String, String> loadedHashes = const {},
   }) async {
     final directory = await _directory();
     final packages = <String, StationPackageData>{};
     for (final entry in updates.entries) {
       final spec = entry.value;
       final digest = spec['sha256'] as String;
-      // Only reuse the installed copy of an unchanged, active peer. The
-      // candidate still validates these bytes against that peer's full spec.
+      // A retry can recover one package after the other lost its download.
+      // Only reuse an active peer, never a cold-start or candidate copy.
+      // The loader still validates the installed bytes against the full spec.
       final useInstalled =
-          installing != null &&
-          installing != entry.key &&
+          ((installing != null && installing != entry.key) ||
+              loadedHashes[entry.key] == digest) &&
           active[entry.key]?['sha256'] == digest &&
           !await _payloadAvailable(directory, entry.key, digest, spec['bytes']);
       final file = useInstalled

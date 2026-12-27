@@ -54,11 +54,15 @@ class ReferenceDataController extends OwnedNotifier {
           )) {
         return;
       }
-      var loaded = await KnowledgeBase.load(
+      Future<KnowledgeBase> loadActive() async => KnowledgeBase.load(
         _updates.active.isEmpty
             ? bundle
-            : await _updates.bundleFor(_updates.active),
+            : await _updates.bundleFor(
+                _updates.active,
+                loadedHashes: _kb?.packageHashes ?? const {},
+              ),
       );
+      var loaded = await loadActive();
       final failed = _updates.active.keys
           .where(loaded.loadIssues.containsKey)
           .toList();
@@ -67,11 +71,7 @@ class ReferenceDataController extends OwnedNotifier {
         for (final protocol in failed) {
           _updates.active.remove(protocol);
         }
-        loaded = await KnowledgeBase.load(
-          _updates.active.isEmpty
-              ? bundle
-              : await _updates.bundleFor(_updates.active),
-        );
+        loaded = await loadActive();
       }
       if (disposed) {
         loaded.close();
