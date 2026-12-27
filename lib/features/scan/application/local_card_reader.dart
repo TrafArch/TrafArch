@@ -341,20 +341,20 @@ class LocalCardReader {
     final observedCu = standard?.cu.card;
     // A directory can accept SELECT but return no usable wallet data. Keep
     // its evidence without letting it mask a later wallet in the same scan.
-    final local =
-        locals.values.where((wallet) {
-          final info = wallet.info;
-          return info.cardNumber.isNotEmpty ||
-              info.displayCardNumber != null ||
-              info.observedBalance != null ||
-              info.observedRemainingTrips != null ||
-              wallet.records.any((row) => row.type == 2);
-        }).firstOrNull ??
-        locals.values.firstOrNull;
-    // CU may have only fragments or a public file without a serial. Keep
-    // the identified local wallet available to save in that case.
+    final usableLocal = locals.values.where((wallet) {
+      final info = wallet.info;
+      return info.cardNumber.isNotEmpty ||
+          info.displayCardNumber != null ||
+          info.observedBalance != null ||
+          info.observedRemainingTrips != null ||
+          wallet.records.any((row) => row.type == 2);
+    }).firstOrNull;
+    final local = usableLocal ?? locals.values.firstOrNull;
+    // A CU fragment cannot displace a usable local reading, even when
+    // its missing serial prevents that local wallet from being archived.
     final cu =
         tu == null &&
+            usableLocal != null &&
             observedCu != null &&
             observedCu.info.balanceFen == null &&
             observedCu.cityUnionFiles.every(
@@ -363,8 +363,7 @@ class LocalCardReader {
                   (file is CjT331PublicInfo &&
                       file.applicationSerialNumber == null &&
                       file.cityCardNumber == null),
-            ) &&
-            local?.info.cardNumber.isNotEmpty == true
+            )
         ? null
         : observedCu;
     final primary = tu != null

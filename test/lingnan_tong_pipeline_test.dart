@@ -338,6 +338,48 @@ void main() {
     expect(szt.balanceFen, 10);
   });
 
+  for (final evidence in ['零余额', '仅扣款', '无读数']) {
+    test('岭南通应用号全零时，CU 残片不遮住已读钱包 $evidence', () async {
+      final replay = _Replay([
+        _Step(_appy),
+        _Step('00B0950046', '00' * 70),
+        _Step.reject('00B2014416'),
+        _Step(_ticl),
+        _Step.reject('00B2014416'),
+        if (evidence == '零余额')
+          _Step('805C000204', '00000000')
+        else
+          _Step.reject('805C000204'),
+        if (evidence == '仅扣款') ...[
+          _Step('00B201C417', '0001000000000000640912345678901200001201083011'),
+          _Step.reject('00B202C417'),
+        ] else
+          _Step.reject('00B201C417'),
+        ..._beforeTuWallet().takeWhile((s) => s.command != _cuSelect),
+        _Step(_cuSelect),
+        _Step('00B095001E', '8698'),
+        _Step.lost('805C000204'),
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      replay.verify();
+      final result = scan.result!;
+      expect(
+        result.parsedCard.parserId,
+        evidence == '无读数' ? CardParserIds.cityUnion : CardParserIds.lingnanTong,
+      );
+      expect(result.parsedCard.info.applicationSerial, isNull);
+      expect(result.parsedCard.info.balanceFen, evidence == '零余额' ? 0 : null);
+      expect(result.readResult.trips.length, evidence == '仅扣款' ? 1 : 0);
+      expect(result.readResult.transportFailure, same(_tagLost));
+      final cu = scan.applications.singleWhere((a) => a.appId == 'cu');
+      expect(cu.transportFailure, same(_tagLost));
+      expect(cu.balanceFen, isNull);
+      expect((cu.payload! as ParsedCard).cityUnionFiles.single.rawHex, '86 98');
+      final identity = CardIdentificationService(KnowledgeBase.empty());
+      expect(identity.identify(result.parsedCard), isNull);
+    });
+  }
+
   test('CU 已读出独立公共信息时继续优先采用 CU', () async {
     final replay = _Replay([
       ..._lnt(),
