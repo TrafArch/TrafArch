@@ -7,8 +7,19 @@ import android.nfc.tech.NfcA
 import android.nfc.tech.NfcB
 import android.nfc.tech.NfcF
 import android.nfc.tech.NfcV
+import android.nfc.tech.TagTechnology
 import android.util.Log
+import java.io.IOException
 import java.util.Locale
+
+/** A returned connect() can already have lost the link. Let the owning
+ * interface record its usual connection issue and release the handle. */
+internal fun TagTechnology.connectChecked(reuse: Boolean = false): Boolean {
+    if (!reuse) connect()
+    val connected = isConnected
+    if (!reuse && !connected) throw IOException("NFC 连接未建立")
+    return connected
+}
 
 /** Metadata and the existing best-effort probes, called only by the session I/O worker. */
 internal class TagMetadataReader {
@@ -137,8 +148,7 @@ internal class TagMetadataReader {
             try {
                 access.own(isoDep)
                 isoDep.timeout = 5000
-                isoDep.connect()
-                connected = isoDep.isConnected
+                connected = isoDep.connectChecked()
                 maxLen = isoDep.maxTransceiveLength
             } catch (e: Exception) {
                 issue(issues, "ISO-DEP", e)
@@ -163,11 +173,9 @@ internal class TagMetadataReader {
             if (nfcF != null) {
                 try {
                     access.own(nfcF)
-                    if (!nfcF.isConnected) {
-                        nfcF.timeout = 3000
-                        nfcF.connect()
-                    }
-                    felicaConnected = nfcF.isConnected
+                    val reuse = nfcF.isConnected
+                    if (!reuse) nfcF.timeout = 3000
+                    felicaConnected = nfcF.connectChecked(reuse)
                     if (felicaConnected) connection = FelicaNfcBridge(nfcF)
                 } catch (e: Exception) {
                     issue(issues, "NFC-F connect", e)

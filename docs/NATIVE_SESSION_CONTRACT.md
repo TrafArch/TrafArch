@@ -347,9 +347,11 @@ MIFARE block-0 read is preserved; no authentication or new card capability is ad
 
 If neither interface connected and Android reported an `ISO-DEP` or
 `NFC-F connect` issue, the application probes report a connection failure
-and retain the discovered tag for diagnostics. A connected fallback interface
-remains usable. Optional metadata errors alone do not turn an unsupported
-card into a failed read.
+and retain the discovered tag for diagnostics. When `connect()` returns but
+`isConnected` is already false, the attempted interface reports the same
+stage with an `IOException` and releases its handle. A connected fallback
+interface remains usable. Missing technologies and optional metadata errors
+alone do not turn an unsupported card into a failed read.
 
 ISO-DEP historical bytes and the higher-layer response are captured from Android's
 discovery metadata before `connect()`. A later connection or APDU failure therefore
