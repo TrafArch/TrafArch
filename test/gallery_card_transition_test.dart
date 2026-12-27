@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -9,8 +12,10 @@ import 'support/gallery_back_gesture.dart';
 import 'support/gallery_knowledge_fixture.dart';
 
 class _Faces implements GalleryFaceStore {
+  final reads = <String, Future<GalleryFaceSnapshot?>>{};
+
   @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
+  Future<GalleryFaceSnapshot?> read(String cardId) async => reads[cardId];
   @override
   Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
   @override
@@ -210,6 +215,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.cards);
     expect(find.text(updated.name), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('预测性返回停留期间同卡图片恢复，预览跟随卡面且不重置手势', (tester) async {
+    final card = controller.savedCards.first;
+    final pending = Completer<GalleryFaceSnapshot?>();
+    (preferences.faceStore as _Faces).reads[card.id] = pending.future;
+    await mount(tester);
+    await tester.tap(source(card.id));
+    await tester.pumpAndSettle();
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
+    final preview = find.byKey(const ValueKey('wallet-flight-row'));
+    final image = find.byKey(const ValueKey('face-source-image'));
+    final previewImage = find.descendant(of: preview, matching: image);
+    expect(preview, findsOneWidget);
+    expect(previewImage, findsNothing);
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP1sAAAAASUVORK5CYII=',
+    );
+    pending.complete(
+      GalleryFaceSnapshot(
+        image: bytes,
+        width: 1,
+        height: 1,
+        detail: const GalleryFaceCrop(),
+        list: const GalleryFaceCrop(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(card.image, same(bytes));
+    expect(previewImage, findsOneWidget);
+    final rendered = tester.widget<Image>(previewImage);
+    expect((rendered.image as MemoryImage).bytes, same(bytes));
+    await sendBackGesture(tester, 'updateBackGestureProgress', .9);
+    expect(previewImage, findsOneWidget);
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.page, GalleryPage.detail);
+    expect(image, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

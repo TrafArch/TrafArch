@@ -4,25 +4,43 @@ part of 'gallery_app.dart';
 /// Both are measured in the inner navigator, not the physical screen (rail,
 /// insets and split screens may all change the navigator's origin).
 class _WalletOrigin {
-  _WalletOrigin(this.bounds, this.source, GalleryCard card, this._buildPreview)
-    : _card = ValueNotifier(card);
+  _WalletOrigin(this.bounds, this.source, this._latest, this._buildPreview);
   Rect bounds;
   final BuildContext source;
-  final ValueNotifier<GalleryCard> _card;
+  GalleryCard _latest;
+  late final _snapshot = ValueNotifier(GalleryCard.preview(_latest));
   final Widget Function(GalleryCard) _buildPreview;
   // A verified detail can arrive while predictive back is paused. Refresh
   // the preview on data changes without rebuilding it on every gesture tick.
   late final Widget preview = ValueListenableBuilder<GalleryCard>(
-    valueListenable: _card,
-    builder: (_, card, _) => _buildPreview(GalleryCard.preview(card)),
+    valueListenable: _snapshot,
+    builder: (_, card, _) => _buildPreview(card),
   );
   bool _scheduled = false;
+  bool _snapshotScheduled = false;
 
   void confirm(GalleryCard card) {
-    if (identical(card, _card.value)) return;
+    // A face restore updates the existing card in place. Compare the mutable
+    // wallet fields with the snapshot already shown in the flight.
+    final shown = _snapshot.value;
+    if (identical(card, _latest) &&
+        card.name == shown.name &&
+        card.rawBalance == shown.rawBalance &&
+        card.face == shown.face &&
+        identical(card.image, shown.image) &&
+        card.imageSize == shown.imageSize &&
+        card.listCrop == shown.listCrop) {
+      return;
+    }
+    _latest = card;
+    if (_snapshotScheduled) return;
+    _snapshotScheduled = true;
     // The detail confirms its card during layout. The row is a sibling and
     // may already have built in this frame.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _card.value = card);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _snapshotScheduled = false;
+      _snapshot.value = GalleryCard.preview(_latest);
+    });
   }
 
   void refreshAfterLayout() {
