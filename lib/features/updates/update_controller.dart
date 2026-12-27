@@ -109,7 +109,14 @@ class UpdateController extends OwnedNotifier {
     if (_startup || disposed) return;
     _startup = true;
     try {
-      if (!await platform.claimColdStart() || disposed || _manual) return;
+      final first = await platform.claimColdStart();
+      if (disposed || _manual) return;
+      if (!first) {
+        // A replacement Flutter engine still owns the pending Android
+        // session. Only the automatic release fetch is once per process.
+        await _readLocalState();
+        return;
+      }
       final result = await _singleCheck();
       if (!disposed && !_manual && result == UpdateCheck.available) {
         automaticPending = true;
@@ -131,11 +138,16 @@ class UpdateController extends OwnedNotifier {
     notifyListeners();
   });
 
-  Future<UpdateCheck> _read() async {
+  Future<UpdateDevice> _readLocalState() async {
     final local = await platform.device();
     if (disposed) throw const UpdateFailure('更新检查已结束');
     device = local;
     if (!_installing && !transferring && local.trusted) await refreshInstall();
+    return local;
+  }
+
+  Future<UpdateCheck> _read() async {
+    final local = await _readLocalState();
     if (disposed) throw const UpdateFailure('更新检查已结束');
     final found = await service.checkNow();
     if (disposed || found == null || found.release == null) {

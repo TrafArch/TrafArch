@@ -64,7 +64,9 @@ void main() {
   bool verifiedUniversal = false;
   late String outcome;
   bool settingsUnavailable = false;
+  bool firstEngine = true;
   setUp(() {
+    firstEngine = true;
     permissionResponse = null;
     writing = null;
     installer = null;
@@ -97,7 +99,7 @@ void main() {
       calls.add(call.method);
       switch (call.method) {
         case 'claimColdStart':
-          return true;
+          return firstEngine;
         case 'device':
           return {
             'build': installed,
@@ -322,6 +324,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('交通资料已更新'), findsNothing);
     expect(find.text('发现新版本'), findsNothing);
+  });
+
+  for (final recorded in ['confirm', 'lost']) {
+    testWidgets('同进程界面重建后只恢复系统安装任务，不重复联网或自动确认 $recorded', (tester) async {
+      firstEngine = false;
+      state = recorded;
+      await tester.pumpWidget(app());
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      expect(find.byType(UpdateDialog), findsNothing);
+      expect(find.text('查看状态'), findsOneWidget);
+      await tester.tap(find.text('查看状态'));
+      await tester.pumpAndSettle();
+      expect(inDialog(find.textContaining('构建 2338')), findsOneWidget);
+      expect(calls.where((method) => method == 'status'), hasLength(1));
+      expect(calls, isNot(contains('confirm')));
+      expect(calls, isNot(contains('submit')));
+      if (recorded == 'confirm') {
+        expect(inDialog(find.text('继续安装')), findsOneWidget);
+      }
+      await tester.tap(inDialog(find.text('取消本次安装')));
+      await tester.pumpAndSettle();
+      expect(calls.where((method) => method == 'abandon'), hasLength(1));
+      expect(requests, 0);
+      expect(controller.hasSession, isFalse);
+    });
+  }
+
+  test('同进程界面重建时本机身份核验未通过，不提供旧安装任务', () async {
+    firstEngine = false;
+    trusted = false;
+    state = 'confirm';
+    await controller.coldStart();
+    expect(requests, 0);
+    expect(calls, isNot(contains('status')));
+    expect(controller.hasTask, isFalse);
   });
 
   testWidgets('首帧和手动共用一次请求，关闭后可以重新检查，回前台不重复', (tester) async {
