@@ -115,10 +115,8 @@ class WuhanTongCard {
         '0x18#WHCTC',
         records: records,
       );
-      if (resp == null || resp.length < _recordLength) break;
-      if (resp.length > _recordLength) {
-        // A single-slot READ RECORD must not be interpreted as a bulk
-        // response. Its prefix alone cannot establish a purchase at P1.
+      if (resp == null || resp.isEmpty) break;
+      if (resp.length != _recordLength) {
         singleSlotsOnly = false;
         records.add(
           ApduRecord()
@@ -128,9 +126,12 @@ class WuhanTongCard {
             ..hasError = true
             ..label = '0x18#WHCTC（长度异常）',
         );
-        extras?.slots['wuhan.recordIssue'] =
+        extras?.slots['wuhan.recordIssue'] ??=
             '武汉通 0x18 第 $recNo 槽长度 ${resp.length}，预期 $_recordLength';
-        break;
+        // A short slot need not end the file. A longer reply is ambiguous
+        // and may repeat the entire file regardless of P1.
+        if (resp.length > _recordLength) break;
+        continue;
       }
       if (firstBulkLog != null && bytesEqual(resp, firstBulkLog)) break;
       _appendLog(records, resp, recNo);
