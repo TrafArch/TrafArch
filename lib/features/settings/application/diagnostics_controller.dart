@@ -45,17 +45,19 @@ class DiagnosticsController extends OwnedNotifier {
     _logExportFailed = false;
     notifyListeners();
 
+    var reading = true;
     try {
       final now = DateTime.now();
       // Snapshot inside the serial file queue; new events cannot move its end.
       var selected = await _logger.readSessions(ids: requestedIds);
+      reading = false;
       selected = selected.where((session) => session.visibleInManager).toList();
       if (disposed) return null;
       if (requestedIds == null && selected.isNotEmpty) {
         selected = [selected.first];
       }
       if (requestedIds != null && selected.length != requestedIds.length) {
-        throw StateError('所选日志已被清理，请重新选择');
+        return _result('所选日志已被清理，请重新选择。', failed: true);
       }
       if (selected.any((session) => !session.hasExportContent)) {
         return _result('所选日志中有未保存内容的会话，请取消勾选后重试。', failed: true);
@@ -73,10 +75,20 @@ class DiagnosticsController extends OwnedNotifier {
         content,
       );
       return _result('已导出到下载目录：$path');
-    } on PlatformException catch (e) {
-      return _result('导出失败：${e.message ?? e.code}', failed: true);
-    } catch (e) {
-      return _result('导出失败：$e', failed: true);
+    } catch (error) {
+      // Native messages and filesystem exceptions can include private paths
+      // or fragments of the diagnostic data. Only expose known outcomes.
+      final message = reading
+          ? '导出失败，无法读取所选日志，请稍后重试。'
+          : switch (error) {
+              PlatformException(code: 'PERMISSION_DENIED') =>
+                '未授予存储权限，无法导出到下载目录。',
+              PlatformException(code: 'EXPORT_IN_PROGRESS') =>
+                '已有导出正在等待存储权限，请稍后重试。',
+              PlatformException(code: 'EXPORT_CANCELLED') => '日志导出已取消。',
+              _ => '导出失败，请稍后重试。',
+            };
+      return _result(message, failed: true);
     } finally {
       _exportingLog = false;
       notifyListeners();
