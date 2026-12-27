@@ -145,6 +145,8 @@ class CardRepository {
 
     final String cardId;
     final bool refreshReplay;
+    final store = ArchiveDocumentStore(db);
+    CardArchiveDocument? previous;
     if (existing == null) {
       cardId = const Uuid().v4();
       refreshReplay = true;
@@ -173,13 +175,17 @@ class CardRepository {
           );
     } else {
       cardId = existing.id;
+      // Resolve dirty legacy writes first. A clean document can contain
+      // batches not yet present in the indexes used for replay detection.
+      previous = await store.read(cardId);
+      if (previous == null || previous.card != existing) {
+        throw const FormatException('卡片档案与索引摘要不一致，未覆盖已有记录');
+      }
       // Retained summary fields are ordered by their own observation times.
       // A newer partial capture does not erase the last known observation;
       // a delayed intermediate capture may improve it without replacing the
       // newest capture envelope or lastReadAt.
-      final previousBatches = await (db.select(
-        db.cardReadBatches,
-      )..where((t) => t.cardId.equals(cardId))).get();
+      final previousBatches = await _prepareReadBatches(previous);
       // Preserve every original scalar before replacement. An updated
       // balance link alone does not constitute another physical capture.
       if (!previousBatches.any(
@@ -198,6 +204,7 @@ class CardRepository {
         existing,
         previousBatches,
         retainedTimes: {
+          ...previous.fieldObservationTimes,
           for (final row in retainedTimes)
             row.read<String>('field_name'): row.read<int>('observed_at'),
         },
@@ -293,14 +300,31 @@ class CardRepository {
       }
     }
     if (beforeDocumentRefresh != null) await beforeDocumentRefresh(cardId);
-    // A first physical read can replace the provisional TU-Reader fingerprint.
-    // The previous document must still belong to the original indexed card.
-    final document = await ArchiveDocumentStore(db).refresh(
-      cardId,
-      previousFingerprint: existing?.cardFingerprint,
-    );
+    final document = await store.refresh(cardId, verifiedPrevious: previous);
     if (document == null) throw StateError('无法确认写入的卡片档案');
     return (card: document.card, batchId: batchId);
+  }
+
+  Future<List<CardReadBatch>> _prepareReadBatches(
+    CardArchiveDocument previous,
+  ) async {
+    final indexed = await (db.select(
+      db.cardReadBatches,
+    )..where((t) => t.cardId.equals(previous.card.id))).get();
+    final byId = {for (final batch in indexed) batch.id: batch};
+    final missing = <CardReadBatch>[];
+    for (final batch in previous.batches) {
+      final stored = byId[batch.id];
+      if (stored == null) {
+        missing.add(batch);
+      } else if (stored != batch) {
+        throw const FormatException('档案批次与索引内容不一致，未覆盖已有记录');
+      }
+    }
+    if (missing.isEmpty) return indexed;
+    // Plain inserts keep the transaction atomic if another card owns an ID.
+    await db.batch((batch) => batch.insertAll(db.cardReadBatches, missing));
+    return [...indexed, ...missing];
   }
 
   // Resolve before claiming the save so that skip/ask apply to imported

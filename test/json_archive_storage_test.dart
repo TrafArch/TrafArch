@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_document_store.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 
 void main() {
@@ -70,10 +71,7 @@ void main() {
     );
   });
 
-  test('批次索引不完整时，改名和清除名称保留档案独有的批次、扩展和观察时间', () async {
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    final repo = CardRepository(db);
+  Future<CardArchiveDocument> withUnindexedBatch(CardRepository repo) async {
     await repo.saveIdentity(
       fingerprint: 'test:old-index',
       identity: const CardArchiveIdentity(cardType: 'china_tunion'),
@@ -93,15 +91,99 @@ void main() {
       fieldObservationTimes: {...original.fieldObservationTimes, 'future': 100},
     );
     // A clean canonical document can contain more than the legacy indexes.
-    await ArchiveDocumentStore(db).put(complete);
+    await ArchiveDocumentStore(repo.db).put(complete);
+    return complete;
+  }
+
+  test('批次索引不完整时，改名和清除名称保留档案独有的批次、扩展和观察时间', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
     for (final name in ['通勤', null]) {
-      await repo.renameCard(original.card.id, name);
+      await repo.renameCard(complete.card.id, name);
       final saved = (await repo.exportDocuments()).single;
       expect(saved.card.customName, name);
       expect(saved.batches, complete.batches);
       expect(saved.batchExtensions, complete.batchExtensions);
       expect(saved.fieldObservationTimes, complete.fieldObservationTimes);
     }
+  });
+
+  for (final undo in [false, true]) {
+    test('同卡再次保存保留完整档案中尚未索引的批次，删除撤回=$undo', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = CardRepository(db);
+      final complete = await withUnindexedBatch(repo);
+      if (undo) {
+        final deletion = await repo.deleteCardWithUndo(complete.card.id);
+        expect(await repo.undoCardDeletion(deletion!), isTrue);
+        expect(
+          (await repo.exportDocuments()).single.encode(),
+          complete.encode(),
+        );
+      }
+      await repo.saveIdentity(
+        fingerprint: complete.card.cardFingerprint,
+        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+        balanceFen: 123,
+        currencyCode: 'CNY',
+        readAt: DateTime.fromMillisecondsSinceEpoch(400),
+      );
+      final saved = (await repo.exportDocuments()).single;
+      expect(saved.card.balanceFen, 123);
+      expect(saved.batches, hasLength(3));
+      expect(saved.batches, containsAll(complete.batches));
+      expect(saved.batchExtensions, complete.batchExtensions);
+      expect(saved.fieldObservationTimes['future'], 100);
+      expect(await repo.watchBatches(saved.card.id).first, saved.batches);
+    });
+  }
+
+  test('与档案独有批次完全相同的读取仍复用原来的 ID 和首次时间', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    await repo.saveIdentity(
+      fingerprint: complete.card.cardFingerprint,
+      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+      sessionDataJson: complete.batches.last.payloadJson,
+      readAt: DateTime.fromMillisecondsSinceEpoch(400),
+    );
+    final saved = (await repo.exportDocuments()).single;
+    expect(saved.card.lastReadAt, 400);
+    expect(saved.batches, complete.batches);
+    expect(saved.batchExtensions, complete.batchExtensions);
+    expect(await repo.watchBatches(saved.card.id).first, saved.batches);
+  });
+
+  test('同 ID 批次的索引和原文冲突时，同卡保存回滚并保留两处证据', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final index = (await repo.watchBatches(complete.card.id).first).single;
+    final conflicting = complete.copyWith(
+      batches: [
+        index.copyWith(payloadJson: '{"v":99,"data":"conflict"}'),
+        complete.batches.last,
+      ],
+    );
+    await ArchiveDocumentStore(db).put(conflicting);
+    await expectLater(
+      repo.saveIdentity(
+        fingerprint: complete.card.cardFingerprint,
+        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+        balanceFen: 123,
+        currencyCode: 'CNY',
+      ),
+      throwsFormatException,
+    );
+    expect((await repo.exportDocuments()).single.encode(), conflicting.encode());
+    expect(await repo.watchBatches(complete.card.id).first, [index]);
+    expect((await repo.getAllCards()).single, complete.card);
   });
 
   test(

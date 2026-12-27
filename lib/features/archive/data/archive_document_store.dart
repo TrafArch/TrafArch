@@ -110,7 +110,7 @@ class ArchiveDocumentStore {
 
   Future<CardArchiveDocument?> refresh(
     String cardId, {
-    String? previousFingerprint,
+    CardArchiveDocument? verifiedPrevious,
   }) async {
     final card = await (db.select(
       db.savedCards,
@@ -122,21 +122,22 @@ class ArchiveDocumentStore {
       );
       return null;
     }
-    final previous = await db
-        .customSelect(
-          'SELECT payload_json FROM archive_documents WHERE card_id=?',
-          variables: [Variable<String>(cardId)],
-        )
-        .getSingleOrNull();
-    // A damaged or unsupported canonical document must surface as an error,
-    // never silently lose its imported rows or future metadata in a rebuild.
-    final preserved = previous == null
-        ? null
-        : _decodeOwned(
-            previous,
-            cardId,
-            previousFingerprint ?? card.cardFingerprint,
-          );
+    // During a read the caller already checked the document, before the
+    // indexes changed (including a first TU-Reader fingerprint binding).
+    var preserved = verifiedPrevious;
+    if (preserved == null) {
+      final previous = await db
+          .customSelect(
+            'SELECT payload_json FROM archive_documents WHERE card_id=?',
+            variables: [Variable<String>(cardId)],
+          )
+          .getSingleOrNull();
+      if (previous != null) {
+        preserved = _decodeOwned(previous, cardId, card.cardFingerprint);
+      }
+    } else if (preserved.card.id != cardId) {
+      throw const FormatException('卡片 JSON 档案与索引身份不一致');
+    }
     final batches =
         await (db.select(db.cardReadBatches)
               ..where((t) => t.cardId.equals(cardId))
