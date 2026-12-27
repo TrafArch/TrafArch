@@ -1434,10 +1434,19 @@ class _GalleryLiveRead extends ChangeNotifier
             null => hkdText ? capturedBalance!.split(' (￥').first : '港币余额未读取',
           }
         : capturedBalance;
-    final balanceFen = switch (summary['balanceFen']) {
-      final int amount => amount,
-      _ => null,
-    };
+    final snapshot = capturedHistory?.latestCapture?.snapshot;
+    final context = snapshot?.context;
+    final sourceId = snapshot?.extensions['captureAttemptId'];
+    final item = capture.pending;
+    // A missing summary can be rebuilt only from this same capture, never
+    // from a newer wallet entry returned by the archive subscription.
+    final fallback =
+        !capture.interrupted &&
+            item != null &&
+            item.readAt?.isAtSameMomentAs(capture.readAt) == true &&
+            (sourceId == null || item.pendingSaveId == sourceId)
+        ? item
+        : null;
     final decodedCurrency = switch (decoded) {
       {'wallets': [{'currency': final String code}]} => tuReaderText(code),
       {'parserId': final String id, 'localCard': final Map wallet}
@@ -1454,8 +1463,19 @@ class _GalleryLiveRead extends ChangeNotifier
         : tuReaderText(summary['currencyCode']) ??
               tuReaderText(capture.pending?.currencyCode) ??
               decodedCurrency ??
-              capturedHistory?.latestCapture?.snapshot?.context.currencyCode;
-    final cardNumber = tuReaderText(summary['cardNumber']);
+              context?.currencyCode;
+    final cardNumber =
+        tuReaderText(summary['cardNumber']) ??
+        tuReaderText(fallback?.cardNumber);
+    final balanceFen = switch (summary['balanceFen']) {
+      final int amount => amount,
+      _ when rawBalance == null => _recoveredPendingBalance(
+        fallback,
+        snapshot,
+        currency,
+      ),
+      _ => null,
+    };
     final product = FelicaCardType.values
         .where((type) => type.name == summary['productType'])
         .firstOrNull;
@@ -1478,7 +1498,6 @@ class _GalleryLiveRead extends ChangeNotifier
         identity?.cardType ?? tuReaderText(summary['cardType']);
     // Apply the current display option to the captured TU wallet, never to
     // the CU companion, a separate observation or a previously adjusted text.
-    final context = capturedHistory?.latestCapture?.snapshot?.context;
     final display = ShanghaiBalanceDisplay.forCard(
       includeShanghaiOverdraft: app.includeShanghaiOverdraft,
       parserId: context?.systemId,
@@ -1516,7 +1535,8 @@ class _GalleryLiveRead extends ChangeNotifier
                   tuReaderText(summary['cardType']) ??
                       capture.pending?.identity.cardType ??
                       '',
-                  tuReaderText(summary['cardName']),
+                  tuReaderText(summary['cardName']) ??
+                      tuReaderText(fallback?.identity.officialName),
                 ) ??
                 saved?.card.name ??
                 '上次读取的交通卡',
@@ -1913,6 +1933,30 @@ _ReadLedger _projectReadLedger(_ReadLedgerInput input) {
         ? const []
         : _galleryRecords(history, input.overdraft),
   );
+}
+
+int? _recoveredPendingBalance(
+  PendingCardSave? pending,
+  CardSessionSnapshot? snapshot,
+  String? currency,
+) {
+  if (pending == null || snapshot == null) return null;
+  final context = snapshot.context;
+  if (context.observedFields['balanceFen'] != true ||
+      context.extensions.containsKey('balanceInterpretation') ||
+      currency != context.currencyCode ||
+      currency != pending.currencyCode) {
+    return null;
+  }
+  // Older Macau Pass captures stored card units, not MOP minor units.
+  if (currency == 'MOP') {
+    final purse = snapshot.extensions['macauPass'];
+    if (purse is! Map || purse['version'] != 2) return null;
+  }
+  return switch ((currency, context.minorUnitDigits)) {
+    ('JPY', 0) || ('CNY' || 'HKD' || 'MOP', 2) => pending.balanceFen,
+    _ => null,
+  };
 }
 
 String _recoveredMacauBalance(Map wallet, ApplicationEvidence? application) {

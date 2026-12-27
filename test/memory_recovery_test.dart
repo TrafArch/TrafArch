@@ -1265,6 +1265,46 @@ void main() {
     expect(() => RecoveryState.decode(jsonEncode(wire)), throwsFormatException);
   });
 
+  for (final (currency, scale, observed, expected) in [
+    ('CNY', 2, true, '12.34'),
+    ('JPY', 0, true, '1,234'),
+    ('CNY', 2, false, '余额未知'),
+    ('CNY', null, true, '余额未知'),
+    ('HKD', 2, true, '余额未知'),
+    ('MOP', 2, true, '余额未知'),
+  ]) {
+    testWidgets('恢复摘要损坏时，仅展示同次读取已核实的信息 $currency/$scale/$observed', (
+      tester,
+    ) async {
+      final wire = jsonDecode(_state().encode()) as Map;
+      wire['tab'] = 0;
+      final capture = wire['capture'] as Map;
+      capture['summary'] = null;
+      final pending = capture['pending'] as Map;
+      pending['cardNumber'] = '00123456';
+      pending['currencyCode'] = currency == 'HKD' ? 'CNY' : currency;
+      pending['balanceFen'] = 1234;
+      final snapshot = jsonDecode(capture['snapshotJson'] as String) as Map;
+      snapshot['context'] = {
+        'currencyCode': currency,
+        'minorUnitDigits': scale,
+        'observedFields': {'balanceFen': observed},
+      };
+      capture['snapshotJson'] = jsonEncode(snapshot);
+      final app = appFor(_Memory()..text = jsonEncode(wire));
+      await tester.runAsync(app.init);
+      await tester.pumpWidget(GalleryApp(liveApp: app));
+      await tester.pumpAndSettle();
+      expect(find.text('测试交通卡'), findsWidgets);
+      expect(find.text('0012 3456'), findsOneWidget);
+      expect(find.text(expected), findsOneWidget);
+      expect(find.text('保存卡片'), findsOneWidget);
+      expect(app.recoveredCapture!.summary, isEmpty);
+      expect(app.recoveredCapture!.snapshotJson, capture['snapshotJson']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('恢复时异常的可选摘要不阻断首页或丢弃有效待保存快照', (tester) async {
     final wire = jsonDecode(_state().encode()) as Map;
     wire['tab'] = 0;
