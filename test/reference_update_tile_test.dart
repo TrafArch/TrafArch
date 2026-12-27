@@ -113,6 +113,52 @@ void main() {
     });
   }
 
+  testWidgets('滚出设置列表可见区的交通资料结果要等滚回后才算查看', (tester) async {
+    final gate = Completer<void>();
+    final updates = ReferenceUpdateCoordinator((_) async {
+      await gate.future;
+      return VisualUpdateResult.updated;
+    });
+    addTearDown(updates.dispose);
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final startup = updates.checkAtStartup();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            controller: scroll,
+            children: [
+              Column(
+                children: [
+                  ReferenceUpdateTile(updates: updates),
+                  const SizedBox(height: 1200),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('检查交通资料更新'));
+    await tester.pump();
+    scroll.jumpTo(500);
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    await startup;
+    final result = find.textContaining('TU：已更新');
+    expect(result, findsOneWidget);
+    expect(result.hitTestable(), findsNothing);
+    expect(updates.pendingManualCheck, isNotNull);
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(result.hitTestable(), findsOneWidget);
+    expect(updates.pendingManualCheck, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(updates.pendingAutomaticReport, isNull);
+  });
+
   testWidgets('单独的启动检查不变成手动检查或被新设置页认领', (tester) async {
     final gate = Completer<void>();
     final updates = ReferenceUpdateCoordinator((_) async {

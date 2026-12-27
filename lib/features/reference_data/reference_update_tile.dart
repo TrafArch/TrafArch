@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import 'application/reference_update_coordinator.dart';
 
@@ -19,6 +20,8 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
   List<String> _results = const [];
   Object? _manualOwner;
   List<ReferenceUpdateEntry>? _pendingDisplay;
+  final _subtitle = GlobalKey();
+  ScrollPosition? _position;
 
   @override
   void initState() {
@@ -30,8 +33,16 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final position = Scrollable.maybeOf(context)?.position;
+    if (_position != position) {
+      _position?.removeListener(_acknowledgeWhenVisible);
+      _position = position?..addListener(_acknowledgeWhenVisible);
+    }
     if (ModalRoute.isCurrentOf(context) != false) _acknowledgeWhenVisible();
   }
+
+  @override
+  void didChangeMetrics() => _acknowledgeWhenVisible();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -52,6 +63,7 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _position?.removeListener(_acknowledgeWhenVisible);
     _releaseManualPresentation(widget.updates);
     super.dispose();
   }
@@ -123,6 +135,18 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       if (ModalRoute.isCurrentOf(context) == false) return;
+      // Settings groups several rows in one sliver child. The result can be
+      // laid out outside the viewport even while the route is current.
+      final box = _subtitle.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport != null) {
+        final bounds = MatrixUtils.transformRect(
+          box.getTransformTo(viewport),
+          box.paintBounds,
+        );
+        if (!bounds.isFinite || !bounds.overlaps(viewport.paintBounds)) return;
+      }
       _manualOwner = null;
       _pendingDisplay = null;
       widget.updates.endManualPresentation(owner, displayed: report);
@@ -145,6 +169,7 @@ class _ReferenceUpdateTileState extends State<ReferenceUpdateTile>
             _results.isEmpty
                 ? '手动检查 TU、CU、视觉库和公交库；失败时继续使用本地资料'
                 : _results.join('\n'),
+            key: _subtitle,
           ),
     trailing: _checking
         ? const SizedBox(
