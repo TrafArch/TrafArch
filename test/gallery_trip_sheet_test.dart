@@ -142,6 +142,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('行程详情滚动中切换半模态与抽屉时保留实时位置', (tester) async {
+    await pumpSheet(tester, {
+      ...controller.trips.first,
+      'terminalNumbers': <(String, String?, String)>[
+        for (var index = 0; index < 30; index++)
+          ('0x18', null, index.toString().padLeft(12, '0')),
+      ],
+    });
+    final scrollable = find
+        .descendant(of: surface, matching: find.byType(Scrollable))
+        .first;
+    ScrollPosition position() =>
+        tester.state<ScrollableState>(scrollable).position;
+    for (final size in const [Size(1200, 900), Size(412, 892)]) {
+      final before = position().pixels;
+      final gesture = await tester.startGesture(tester.getCenter(scrollable));
+      await gesture.moveBy(const Offset(0, -40));
+      await gesture.moveBy(const Offset(0, -160));
+      await tester.pump();
+      final reading = position().pixels;
+      expect(reading, greaterThan(before + 100));
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      await gesture.cancel();
+      await tester.pumpAndSettle();
+      expect(position().pixels, closeTo(reading, .1));
+    }
+    expect(controller.overlay, GalleryOverlay.trip);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('行程与卡包列表保留票面，手机和宽屏详情均显示摘要与明细', (tester) async {
     final output = Platform.environment['GALLERY_TRIP_CAPTURE_DIR'];
     final boundary = GlobalKey();

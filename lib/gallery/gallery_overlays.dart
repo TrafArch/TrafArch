@@ -748,16 +748,30 @@ class _GallerySheetState extends State<_GallerySheet> {
 
   final _sheetController = DraggableScrollableController();
   final _sizedScroll = ScrollController();
+  ScrollController? _tripScroll;
   VelocityTracker? _velocity;
   int? _pointer;
   double? _target;
   bool _resized = false;
   bool _closing = false;
 
+  Widget _content(ScrollController controller) {
+    if (widget.trip) _tripScroll = controller;
+    return widget.content(controller);
+  }
+
   @override
   void didUpdateWidget(_GallerySheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.layout.isDrawer == oldWidget.layout.isDrawer) return;
+    // PageStorage normally records the offset at scroll end. The old
+    // scrollable is replaced before then when resizing during a drag/fling.
+    final scroll = _tripScroll;
+    if (scroll != null && scroll.hasClients) {
+      final position = scroll.position;
+      final storage = position.context.storageContext;
+      PageStorage.maybeOf(storage)?.writeState(storage, position.pixels);
+    }
     _pointer = null;
     _velocity = null;
     _target = null;
@@ -945,10 +959,7 @@ class _GallerySheetState extends State<_GallerySheet> {
                       ),
                     ),
                     Divider(height: 1, color: t.line),
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: widget.content(_sizedScroll),
-                    ),
+                    Flexible(fit: FlexFit.loose, child: _content(_sizedScroll)),
                   ],
                 ),
               ),
@@ -1103,9 +1114,7 @@ class _GallerySheetState extends State<_GallerySheet> {
                                       ),
                                     ),
                                     Divider(height: 1, color: t.line),
-                                    Expanded(
-                                      child: widget.content(scrollController),
-                                    ),
+                                    Expanded(child: _content(scrollController)),
                                   ],
                                 ),
                               ),
