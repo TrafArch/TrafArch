@@ -508,6 +508,7 @@ class ArchiveHistory {
       );
     }
 
+    final captures = <String, List<ArchiveBatchEvidence>>{};
     for (final batch in rows.batches) {
       final samePayload = latest != null && batch.payloadJson == scalar;
       if (samePayload) hasScalarBatch = true;
@@ -519,6 +520,9 @@ class ArchiveHistory {
             ? latest
             : CardSessionSnapshot.decodeResult(batch.payloadJson),
       );
+      if (rows.retainedSummaries.isNotEmpty) {
+        (captures[batch.payloadJson] ??= []).add(batches.last);
+      }
     }
     if (latest != null &&
         !hasScalarBatch &&
@@ -535,9 +539,6 @@ class ArchiveHistory {
     // A displaced summary may copy a whole physical capture. Its metadata
     // stays in the backup, but a second projection would duplicate rows that
     // cannot be deduplicated on their own (e.g. a partial Suica block).
-    late final captures = {
-      for (final batch in rows.batches) (batch.readAt, batch.payloadJson),
-    };
     for (final summary in rows.retainedSummaries) {
       final fields = summary['card'];
       if (fields is! Map<String, dynamic> ||
@@ -553,7 +554,14 @@ class ArchiveHistory {
       ].firstWhere((key) => fields[key] is int, orElse: () => '');
       if (timeField.isEmpty) continue;
       final at = fields[timeField] as int;
-      if (timeField == 'lastReadAt' && captures.contains((at, raw))) continue;
+      final originals = captures[raw];
+      if (timeField == 'lastReadAt' &&
+          originals != null &&
+          (originals.any((b) => b.readAt == at) ||
+              (originals.length == 1 &&
+                  _isRetainedReplay(originals.single, summary, fields, at)))) {
+        continue;
+      }
       // Check the displaced summary's own balance and clock. The current
       // card can already have a different balance from a later backup.
       if (summary case {
@@ -613,6 +621,44 @@ class ArchiveHistory {
       balanceObservedAt: balanceObservedAt ?? rows.balanceObservedAt,
       documentReadIssue: rows.documentReadIssue,
     );
+  }
+
+  // Equivalent rereads replace the payload, but keep the first readAt.
+  // Require the exact identified capture and its own field clocks before
+  // treating a later summary as another copy of that batch.
+  static bool _isRetainedReplay(
+    ArchiveBatchEvidence batch,
+    Map<String, dynamic> summary,
+    Map<String, dynamic> fields,
+    int at,
+  ) {
+    if (batch.readAt >= at ||
+        batch.decoded.status != SnapshotDecodeStatus.supported ||
+        summary['format'] != 'trafarch.card-summary' ||
+        summary['version'] != 1) {
+      return false;
+    }
+    final extensions = batch.decoded.snapshot?.extensions;
+    final attempt = extensions?['captureAttemptId'];
+    final observed = extensions?['observations'];
+    final times = summary['fieldObservationTimes'];
+    if (attempt is! String ||
+        attempt.isEmpty ||
+        observed is! Map ||
+        times is! Map) {
+      return false;
+    }
+    if (observed['balanceFen'] != null &&
+        fields['currencyCode'] != observed['currencyCode']) {
+      return false;
+    }
+    var confirmed = false;
+    for (final key in const ['balanceFen', 'transactionCount', 'cardNumber']) {
+      if (observed[key] == null) continue;
+      if (times[key] != at || fields[key] != observed[key]) return false;
+      confirmed = true;
+    }
+    return confirmed;
   }
 
   // A short basic file can leave the secondary wallet number unknown while

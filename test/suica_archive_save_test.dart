@@ -400,6 +400,28 @@ void main() {
         expect(doc.card.lastReadAt, 300);
         expect(history.latestObservedFields['balanceFen'], isFalse);
         expect(doc.batches, hasLength(partial ? 3 : 2));
+        expect(history.batches, hasLength(doc.batches.length));
+        if (!partial) {
+          final retained = doc.retainedSummaries.singleWhere(
+            (summary) => summary['card']['sessionDataJson'] == replay.payloadJson,
+          );
+          final uncertain = ArchiveHistory.project(
+            ArchiveRows(
+              card: doc.card,
+              batches: doc.batches,
+              retainedSummaries: [
+                {
+                  ...retained,
+                  'fieldObservationTimes': {
+                    ...retained['fieldObservationTimes'] as Map,
+                    'balanceFen': 199,
+                  },
+                },
+              ],
+            ),
+          );
+          expect(uncertain.batches, hasLength(3));
+        }
         expect(projectSuicaArchive(history).records, hasLength(1));
         expect(
           doc.batches,
