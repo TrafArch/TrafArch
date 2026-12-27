@@ -91,11 +91,20 @@ class FileSettingsStore implements SettingsStore {
 
   // A missing policy uses the default. A damaged choice must follow the
   // existing read-error path instead. Never apply a lossy decoded value.
-  bool _hasDamagedPolicy(List<int> damaged) =>
-      damaged.isNotEmpty &&
-      parseSettingsText(
-        utf8.decode(damaged, allowMalformed: true),
-      ).containsKey(SettingsKeys.archiveConflictPolicy);
+  bool _hasDamagedPolicy(List<int> damaged) {
+    if (damaged.isEmpty) return false;
+    const key = SettingsKeys.archiveConflictPolicy;
+    final text = utf8.decode(damaged, allowMalformed: true);
+    for (final rawLine in const LineSplitter().convert(text)) {
+      final line = rawLine.trimLeft();
+      if (!line.startsWith(key)) continue;
+      // The malformed byte may have replaced the '=' itself. Do not
+      // mistake a longer, unrelated key with the same prefix for this one.
+      final suffix = line.substring(key.length).trimLeft();
+      if (suffix.startsWith('=') || suffix.startsWith('\uFFFD')) return true;
+    }
+    return false;
+  }
 
   // Decode each setting independently so an interrupted multibyte line cannot
   // hide healthy preferences or prevent their next atomic write.
