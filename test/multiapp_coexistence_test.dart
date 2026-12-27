@@ -479,6 +479,7 @@ void main() {
   Future<ParsedCard> probeCycleFile(
     String hex, {
     List<String> slots = const [],
+    String? application,
   }) async {
     final link = _ChipLink();
     var files = 0;
@@ -488,6 +489,9 @@ void main() {
         return _ChipLink._ok(hex);
       }
       if (link.selected == 'tu') {
+        if (application != null && _hex(command) == '00B201D500') {
+          return _ChipLink._ok(application);
+        }
         for (final (i, slot) in slots.indexed) {
           if (_hex(command) == '00B2${_hex([i + 1])}F400') {
             return _ChipLink._ok(slot);
@@ -507,6 +511,69 @@ void main() {
   String cycleRecord(String second) =>
       '0400003000890003400108001900300000000001F400000E01'
       '202412291417${second}100001011000FFFFFFFF000000000000';
+
+  Future<ParsedCard> probeRailExit(String cycleCity, String railCity) {
+    final rail = List<int>.filled(85, 0)
+      ..[0] = 2
+      ..setRange(0x03, 0x05, _bytes(railCity))
+      ..setRange(0x1D, 0x25, _bytes('0000000000000034'))
+      ..setRange(0x2D, 0x35, _bytes('0000123456789012'))
+      ..setRange(0x3C, 0x43, _bytes('20240501083000'))
+      ..[0x48] = 0x12
+      ..[0x54] = 200;
+    return probeCycleFile(
+      '0400001234567890120108001900300000000000C800000E01'
+      '20240501083000${cycleCity}01011000FFFFFFFF000000000000',
+      application: '7055${_hex(rail)}',
+    );
+  }
+
+  CardSessionSnapshot snapshotOf(ScanPresentation view) {
+    final archive = ArchiveController(
+      CardRepository(testDatabase()),
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(archive.dispose);
+    archive.stage(view, 'tu-rail', DateTime.utc(2026, 12, 27), const []);
+    return CardSessionSnapshot.decode(archive.pending!.sessionDataJson!)!;
+  }
+
+  for (final cycleCity in ['0000', 'FFFF']) {
+    test('TU 过程城市为 $cycleCity 时采用同笔轨道应用受理地，保留原始城市码', () async {
+      final card = await probeRailExit(cycleCity, '1610');
+      final db = tuScenario((data) {
+        data.add('1610', '123456789012', 'M0.n0.a', '受理地线', '受理地站');
+      });
+      addTearDown(db.close);
+      final knowledge = KnowledgeBase(
+        cities: CityTable.fromInfos(const [
+          CityInfo(code: '1610', name: '受理地'),
+          CityInfo(code: '1234', name: '终端前缀城市'),
+        ]),
+        issuers: IssuerTable.fromJson(const {}),
+        terminalRules: TerminalRuleSet.fromJson(const [
+          {
+            'id': 'conflicting-terminal-city',
+            'match': {'terminalPrefix': '1234'},
+            'layout': {'cityCode': [0, 4]},
+          },
+        ]),
+        tuLookup: TuLookupService(TuStationRepository(db)),
+      );
+      final view = ScanPresentation(TransitReadOutcome(card), knowledge);
+      expect(view.railTransitRecord!.exitCityCode, '1610');
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.matchedProcessTrip!.cityCode, cycleCity);
+        expect(trip.cityCode, '1610');
+        expect(trip.cityName, '受理地');
+        expect(trip.location, isNull);
+        expect(trip.lineLabel, '受理地线');
+        expect(trip.stationLabel, '受理地站');
+      }
+    });
+  }
 
   for (final (embedded, covered, line, station) in [
     ('6510', true, '受理地线', '受理地站'),
@@ -556,14 +623,7 @@ void main() {
       );
       expect(view.cardCityCode, '1610');
       expect(view.transitProcessRecords, isEmpty);
-      final archive = ArchiveController(
-        CardRepository(testDatabase()),
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
-      addTearDown(archive.dispose);
-      archive.stage(view, 'tu-basic', DateTime.utc(2026, 12, 27), const []);
-      final saved = CardSessionSnapshot.decode(archive.pending!.sessionDataJson!)!;
+      final saved = snapshotOf(view);
       for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
         expect(trip.cityCode, embedded == '6510' ? '6510' : null);
         expect(trip.lineLabel, line);
@@ -623,16 +683,7 @@ void main() {
         TransitReadOutcome(result.parsedCard, applications: result.applications),
         knowledge,
       );
-      final archive = ArchiveController(
-        CardRepository(testDatabase()),
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
-      addTearDown(archive.dispose);
-      archive.stage(view, 'same-source', DateTime.utc(2026, 12, 27), const []);
-      final saved = CardSessionSnapshot.decode(
-        archive.pending!.sessionDataJson!,
-      )!;
+      final saved = snapshotOf(view);
       for (final trip in [view.analysis!.trips.single, saved.trips.single]) {
         expect(trip.cityCode, '1610');
         expect(trip.terminalId, terminal);

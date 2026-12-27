@@ -170,13 +170,14 @@ class AnalysisEngine {
       final shanghaiLocal = annotation == null && fallback == null
           ? localTerminal
           : null;
-      final explicitCity = _validCityCode(
-        annotation?.cityCode ?? fallback?.cityCode,
-      );
+      // A blank 1E city must not mask this transaction's valid 1A city.
+      final recordCity =
+          _validCityCode(annotation?.cityCode) ??
+          _validCityCode(fallback?.cityCode);
       final explicitStatus =
           annotation?.record.statusShortName ?? fallback?.statusName;
       final explicitMetro =
-          explicitCity == '2900' &&
+          recordCity == '2900' &&
           (annotation?.record.isCityRail == true || fallback?.isBus == false) &&
           (explicitStatus == '进站' || explicitStatus == '出站');
       String? inferredRideStatus;
@@ -203,9 +204,6 @@ class AnalysisEngine {
         previousShanghaiMetro = null;
       }
       // 已配对过程记录给出受理城市，不能用发卡城市的终端规则覆盖它。
-      final recordCity = _validCityCode(
-        annotation?.cityCode ?? fallback?.cityCode,
-      );
       final knownCity = recordCity ?? identity.cityCode ?? card.info.cityCode;
       final location = terminalDecoder.decode(
         txn.terminalId,
