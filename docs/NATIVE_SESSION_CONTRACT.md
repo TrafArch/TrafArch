@@ -124,6 +124,12 @@ associate the other interface.
 
 The companion channel **`transit_card_analyzer/nfc_probe`** accepts **`scanOnce`** with an explicit fresh **`sessionId`** and **`radio`** of **`nfcF`** or **`isoDep`**. It returns ordinary tag metadata on acquisition, or null when the bounded discovery window expires. The radio-specific discovery shares the native controller, retirement barrier and session history with normal discovery. Dart keeps a separate logical attempt ID across physical sessions. Each physical close and subsequent exchange targets its own ID. Cross-radio association uses matching product evidence and rechecks the UID on the *starting* radio. A Type A UID cannot be compared directly with an NFC-F IDm.
 
+Dart skips both directed discoveries if the starting UID is missing, is not
+a complete hex byte string, consists only of 00 or FF bytes, or is an NFC-F
+identifier of a length other than eight bytes. The starting interface still
+runs its application probes. A single discovery providing both connections
+requires no UID recheck.
+
 Android permits normal platform feedback on the initial discovery. Both
 directions of a companion probe and the starting-radio UID recheck set
 `FLAG_READER_NO_PLATFORM_SOUNDS` before discovery. Radio selection, callback

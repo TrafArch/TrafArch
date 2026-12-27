@@ -45,6 +45,7 @@ class CardReadCoordinator {
     // same binding rule used below. Never restart discovery for an unrelated
     // tag after the ISO-DEP application pass has finished.
     late final canBindCompanion = _canBindCompanion(aScan);
+    late final firstIdentity = _radioIdentity(tag);
     if (tag.felicaConnected) {
       fCard = await readF(tag);
       if (tag.isoDepConnected) {
@@ -52,7 +53,8 @@ class CardReadCoordinator {
       } else if (selectRadio != null &&
           !_stoppedBeforeResponse(fCard) &&
           (_octopusEvidence(fCard).confirmed ||
-              _discoverySystem(tag) == 0x8008)) {
+              _discoverySystem(tag) == 0x8008) &&
+          firstIdentity != null) {
         onStage('探测 ISO-DEP 应用');
         if ((await selectRadio(NfcProbeRadio.isoDep))?.isoDepConnected ==
             true) {
@@ -65,7 +67,8 @@ class CardReadCoordinator {
       aScan = await readA();
       if (selectRadio != null &&
           aScan.terminalError == null &&
-          canBindCompanion) {
+          canBindCompanion &&
+          firstIdentity != null) {
         onStage('八达通 FeliCa');
         final next = await selectRadio(NfcProbeRadio.nfcF);
         if (next?.felicaConnected == true) {
@@ -90,10 +93,10 @@ class CardReadCoordinator {
     if (paired && selectRadio != null && !sameDiscovery) {
       // A Type F IDm and a Type A UID are different identifiers. Compare only
       // like with like after re-discovering the starting interface.
-      final firstRadio = tag.felicaConnected
-          ? NfcProbeRadio.nfcF
-          : NfcProbeRadio.isoDep;
-      paired = _sameTag(tag, await selectRadio(firstRadio));
+      paired =
+          firstIdentity != null &&
+          firstIdentity ==
+              _radioIdentity(await selectRadio(firstIdentity.radio));
     }
     if (paired) {
       octopus = _octopusEvidence(
@@ -155,18 +158,22 @@ class CardReadCoordinator {
     return raw == 0x0880 ? 0x8008 : raw;
   }
 
-  static bool _sameTag(NfcScanResult first, NfcScanResult? last) {
-    if (last == null ||
-        first.isoDepConnected != last.isoDepConnected ||
-        first.felicaConnected != last.felicaConnected) {
-      return false;
-    }
-    final uid = first.uid.replaceAll(' ', '').toUpperCase();
+  static ({NfcProbeRadio radio, String uid})? _radioIdentity(
+    NfcScanResult? tag,
+  ) {
+    // Directed discovery must identify exactly the starting interface.
+    if (tag == null || tag.isoDepConnected == tag.felicaConnected) return null;
+    final uid = tag.uid.replaceAll(' ', '').toUpperCase();
     // Repeated placeholder bytes are not evidence of the same physical tag.
-    return (!first.felicaConnected || uid.length == 16) &&
-        RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(uid) &&
-        !RegExp(r'^(?:0+|F+)$').hasMatch(uid) &&
-        uid == last.uid.replaceAll(' ', '').toUpperCase();
+    if ((tag.felicaConnected && uid.length != 16) ||
+        !RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(uid) ||
+        RegExp(r'^(?:0+|F+)$').hasMatch(uid)) {
+      return null;
+    }
+    return (
+      radio: tag.felicaConnected ? NfcProbeRadio.nfcF : NfcProbeRadio.isoDep,
+      uid: uid,
+    );
   }
 
   static ApplicationEvidence _octopusEvidence(
