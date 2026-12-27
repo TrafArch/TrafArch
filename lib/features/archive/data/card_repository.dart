@@ -526,7 +526,8 @@ class CardRepository {
       }
       if (previous is Map && previous['value'] == normalized) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      final at = now > card.updatedAt ? now : card.updatedAt + 1;
+      // A restored timestamp may already be the last representable instant.
+      final at = (card.updatedAt + 1).clamp(now, 8640000000000000);
       final updated = document.copyWith(
         card: document.card.copyWith(updatedAt: at),
         cardExtensions: {
