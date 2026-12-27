@@ -899,7 +899,7 @@ void main() {
       await _unmount(tester);
     });
 
-    for (final action in ['切页', '重开', '留在原页']) {
+    for (final action in ['切页', '重开', '后台恢复', '留在原页']) {
       testWidgets('等卡失败的关闭回执迟到，只给仍在等卡的页面提示 $action', (tester) async {
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
@@ -924,7 +924,14 @@ void main() {
         );
         await tester.pump();
         expect(fixture.app.scan.releasing, isTrue);
-        if (action != '留在原页') {
+        if (action == '后台恢复') {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        } else if (action != '留在原页') {
           await _navigate(tester, 'cards');
           expect(_liveAdapter(tester).controller.page, GalleryPage.cards);
           if (action == '重开') {
@@ -944,6 +951,11 @@ void main() {
             await _navigate(tester, 'home');
             await tester.tap(find.text('开始读取'));
             await tester.pump();
+          } else if (action == '后台恢复') {
+            // The old wait must not use up reconnection for a newly found tag.
+            expect(reader.tap(issue: connectionIssue), isTrue);
+            await tester.pump();
+            expect(reader.silentWaits, [false, false, true]);
           }
         } else {
           expect(message, findsOneWidget);

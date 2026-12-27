@@ -1860,7 +1860,12 @@ class _GalleryLiveRead extends ChangeNotifier
       _endGuide();
       _refreshReadUi();
     }
-    if (!_foreground && app.scan.listening) unawaited(_stopWaiting());
+    // A failed discovery clears listening before its close reply. Invalidate
+    // that wait on suspension too, even if the app resumes before the reply.
+    if (!_foreground &&
+        (app.scan.listening || _guiding && app.scan.releasing)) {
+      unawaited(_stopWaiting());
+    }
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
         _attempt != null &&
