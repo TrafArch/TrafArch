@@ -34,9 +34,15 @@ extension _GalleryTripDetail on _GalleryViewState {
         trip['processEvidence'] as List<_GalleryTripProcessSide>? ?? const [];
     final applicationEvidence =
         trip['applicationEvidence'] as List<(String, String)>? ?? const [];
+    // Process and rail application records omit terminal fields by design.
+    // A wallet paired with them can still have a genuinely missing terminal.
+    const omittedTerminals = {'0x1E 过程记录', '0x1A 轨道记录'};
+    final expectsTerminal = sources != null && sources.isNotEmpty
+        ? sources.any((source) => !omittedTerminals.contains(source))
+        : !omittedTerminals.contains(trip['source']);
     final visibleTerminals = [
       for (final terminal in terminals)
-        if (terminal.$1 != '0x1E 过程记录') terminal,
+        if (!omittedTerminals.contains(terminal.$1)) terminal,
     ];
     final attributeTerminals =
         (sources?.length ?? 0) > 1 ||
@@ -95,7 +101,7 @@ extension _GalleryTripDetail on _GalleryViewState {
         // Keep terminal evidence selectable without expanding expert fields.
         SelectionArea(
           child: _tripDetailFields([
-            if (visibleTerminals.isEmpty && terminals.isEmpty)
+            if (visibleTerminals.isEmpty && expectsTerminal)
               ('终端编号', '未记录')
             else if (visibleTerminals.isNotEmpty && !attributeTerminals)
               ('终端编号', visibleTerminals.single.$3)
