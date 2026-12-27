@@ -38,7 +38,7 @@ GalleryRecord galleryKnowledgeFixture() {
 }
 
 /// Search exercises real SQLite indexing but never reads local release files.
-GalleryKnowledgeIndex gallerySearchFixture() {
+GalleryKnowledgeIndex gallerySearchFixture({int stationsBeforeTerminus = 0}) {
   final dir = Directory.systemTemp.createTempSync('test-knowledge-');
   try {
     final fixture = stationScenario((data) {
@@ -48,6 +48,9 @@ GalleryKnowledgeIndex gallerySearchFixture() {
       for (var i = 1; i <= 24; i++) {
         final line = i.toString().padLeft(2, '0');
         data.add('1000', '1000${line}0001', 'M0.i0.a', '$i号线', '站$i');
+      }
+      for (var i = 0; i < stationsBeforeTerminus; i++) {
+        data.add('2900', '29000010${1000 + i}', 'M0.i0.a', '10号线', '中途站$i');
       }
       data.add(
         '2900',

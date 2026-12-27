@@ -89,6 +89,35 @@ void main() {
     expect(tester.widget<TextField>(input).controller!.text, '站24');
   });
 
+  testWidgets('搜索长线路末端的站名或编码时，命中站点直接可见', (tester) async {
+    final longLine = gallerySearchFixture(stationsBeforeTerminus: 32);
+    final controller = await openKnowledge(tester, () async => longLine);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    for (final query in ['示例终点', '290000100018']) {
+      await tester.enterText(input, query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, query).first);
+      await tester.pumpAndSettle();
+      expect(controller.knowledgeCityStation, '示例终点');
+      final station = find.text('示例终点');
+      expect(station.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(station).dy,
+        greaterThan(tester.getRect(entry).bottom),
+      );
+      if (query == '290000100018') {
+        expect(find.text('匹配编码 $query').hitTestable(), findsOneWidget);
+        expect(find.text('来源字段 M0.i0.a').hitTestable(), findsOneWidget);
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, query);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('nested knowledge cities retain their own route selection', (
     tester,
   ) async {

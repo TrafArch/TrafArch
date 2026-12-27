@@ -412,6 +412,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     // lines, but never use the former search hit as evidence in the new pack.
     _knowledgeRevealToken = -1;
     _knowledgeRevealKey = null;
+    _knowledgeStationRevealKey = null;
     if (path == null) {
       return _cityScrollView(
         null,
@@ -533,6 +534,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       _knowledgeRevealKey = targetIndex < 0 && cityCodeMatch == null
           ? null
           : GlobalKey(debugLabel: 'knowledge-city-target');
+      _knowledgeStationRevealKey = selection.station == null
+          ? null
+          : GlobalKey(debugLabel: 'knowledge-station-target');
       _scheduleKnowledgeReveal();
     }
     final system = switch (city.system.toUpperCase()) {
@@ -735,7 +739,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
     required bool highlighted,
   }) {
     final matchedCode = highlighted ? _entry.knowledge?.code : null;
-    return Container(
+    final row = Container(
       key: ValueKey(
         'knowledge-city-station-${city.system}:$lineIndex:$stationIndex',
       ),
@@ -782,6 +786,9 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         ],
       ),
     );
+    return highlighted && _knowledgeStationRevealKey != null
+        ? KeyedSubtree(key: _knowledgeStationRevealKey, child: row)
+        : row;
   }
 
   /// 从搜索结果定位到线路：目标线路已在进入前展开，这里只负责滚动。列表
@@ -836,7 +843,16 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         _knowledgeScroll.hasClients) {
       final position = _knowledgeScroll.position;
       // 目标相对视口顶部的距离（含吸顶头占位）→ 再让出收合高度。
-      final delta = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      var delta = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      // Keep the line header in view when it fits with the match. On long
+      // lines, reveal the actual station row, including its code and source.
+      final station = _knowledgeStationRevealKey?.currentContext
+          ?.findRenderObject();
+      if (station is RenderBox && station.attached && station.hasSize) {
+        final top = station.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        final available = position.viewportDimension - clearance - 16;
+        if (top - delta + station.size.height > available) delta = top;
+      }
       final offset = (position.pixels + delta - clearance - 8).clamp(
         position.minScrollExtent,
         position.maxScrollExtent,

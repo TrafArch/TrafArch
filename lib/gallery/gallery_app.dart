@@ -676,6 +676,7 @@ class _GalleryViewState extends State<_GalleryView>
   final ScrollController _knowledgeScroll = ScrollController();
   int _knowledgeRevealToken = -1;
   GlobalKey? _knowledgeRevealKey;
+  GlobalKey? _knowledgeStationRevealKey;
 
   @override
   void didChangeDependencies() {
