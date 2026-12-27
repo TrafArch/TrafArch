@@ -1104,6 +1104,46 @@ void main() {
     }
   });
 
+  test('多笔消费合计溢出时不显示负数，选择其他月份仍可统计', () {
+    final history = _fieldHistory([
+      for (final time in ['2026-11-01', '2026-11-02', '2026-12-01'])
+        {
+          'time': time,
+          'record_type': '公交',
+          'amount': time == '2026-12-01' ? '-1.25' : '-50000000000000000.00',
+          'currency': 'CNY',
+        },
+    ]);
+    final all = projectGalleryArchiveSpending(history);
+    final november = GallerySpendingSelection.forPeriod(
+      GallerySpendingPeriod.month,
+      DateTime(2026, 11),
+    );
+    for (final summary in [
+      all,
+      all.inRange(november),
+      projectGalleryArchiveSpending(history, selection: november),
+    ]) {
+      expect(summary.total, greaterThanOrEqualTo(0));
+      expect(summary.amountOutOfRange, isTrue);
+      expect(summary.currency, isNull);
+      expect(summary.hasMixedCurrencies, isFalse);
+      expect(summary.hasDebits, isTrue);
+      expect(summary.daily, isEmpty);
+      expect(summary.categories, isEmpty);
+    }
+    final december = all.inRange(november.shift(1));
+    expect(december.amountOutOfRange, isFalse);
+    expect(december.total, 125);
+    expect(december.rideCount, 1);
+    expect(december.currency, GalleryCurrency.cny);
+    expect(december.buckets.first.amount, 125);
+    final firstDay = all.inRange(
+      GallerySpendingSelection.between(DateTime(2026, 11), DateTime(2026, 11)),
+    );
+    expect(firstDay.total, 5000000000000000000);
+  });
+
   test('混币档案切换到只有一种币种的月份时，直接统计和缓存均恢复该月消费', () {
     final history = _fieldHistory([
       {

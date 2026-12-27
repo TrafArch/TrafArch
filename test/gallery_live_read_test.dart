@@ -5877,47 +5877,55 @@ void main() {
     await _unmount(tester);
   });
 
+  Future<void> openFieldSpending(
+    WidgetTester tester,
+    List<(String, String)> debits,
+  ) async {
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      now: () => DateTime(2026, 11, 30, 12),
+    );
+    const id = 'large-field-card';
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        CardArchiveDocument(
+          card: const SavedCard(
+            id: id,
+            cardFingerprint: 'json-import:large-field-card',
+            cardType: CardTypes.importedJson,
+            identificationSource: 'fields',
+            createdAt: 1,
+            updatedAt: 1,
+          ),
+          batches: const [],
+          fieldObservationTimes: const {},
+          importedRecords: [
+            for (final (date, amount) in debits)
+              {
+                'time': date,
+                'record_type': '公交',
+                'amount': '-$amount',
+                'currency': 'CNY',
+              },
+          ],
+        ),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+  }
+
   for (final (amount, expected) in [
     ('80000000000000000.00', '¥80,000,000,000,000,000.00'),
     ('92233720368547758.07', '¥92,233,720,368,547,758.07'),
   ]) {
     testWidgets('单笔可表示的大额字段记录不使消费趋势崩溃，金额 $amount', (tester) async {
-      final fixture = await _showGallery(
-        tester,
-        _CardKind.tu,
-        now: () => DateTime(2026, 11, 30, 12),
-      );
-      const id = 'large-field-card';
-      await tester.runAsync(
-        () => fixture.app.cardRepository.importDocuments([
-          CardArchiveDocument(
-            card: const SavedCard(
-              id: id,
-              cardFingerprint: 'json-import:large-field-card',
-              cardType: CardTypes.importedJson,
-              identificationSource: 'fields',
-              createdAt: 1,
-              updatedAt: 1,
-            ),
-            batches: const [],
-            fieldObservationTimes: const {},
-            importedRecords: [
-              {
-                'time': '2026-11-30',
-                'record_type': '公交',
-                'amount': '-$amount',
-                'currency': 'CNY',
-              },
-            ],
-          ),
-        ]),
-      );
-      await _navigate(tester, 'cards');
-      await _settleIo(tester);
-      await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
-      await _settleIo(tester);
-      await tester.tap(find.text('消费统计'));
-      await tester.pumpAndSettle();
+      await openFieldSpending(tester, [('2026-11-30', amount)]);
       expect(tester.takeException(), isNull);
       expect(find.text('消费趋势'), findsOneWidget);
       expect(
@@ -5930,6 +5938,29 @@ void main() {
       await _unmount(tester);
     });
   }
+
+  testWidgets('总额超限时提示缩小时段，切换到本月可看正常消费', (tester) async {
+    await openFieldSpending(tester, [
+      ('2026-10-01', '50000000000000000.00'),
+      ('2026-10-02', '50000000000000000.00'),
+      ('2026-11-01', '1.25'),
+    ]);
+    final overview = find.byKey(const ValueKey('spending-overview'));
+    final warning = find.text('消费总额超出显示范围');
+    expect(warning, findsOneWidget);
+    expect(overview, findsNothing);
+    await tester.tap(find.text('本月'));
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(
+      find.descendant(of: overview, matching: find.text('¥1.25')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('上一时段'));
+    await tester.pumpAndSettle();
+    expect(warning, findsOneWidget);
+    await _unmount(tester);
+  });
 
   testWidgets('混币时说明不能合计，切换月份区分可统计、暂不支持和没有扣款', (tester) async {
     final fixture = await _showGallery(

@@ -637,7 +637,15 @@ extension _GalleryDetail on _GalleryViewState {
           ],
         ),
       ),
-      if (summary.hasMixedCurrencies)
+      if (summary.amountOutOfRange)
+        _panel(
+          _empty(
+            '消费总额超出显示范围',
+            '请缩小统计时段，或在最近交易中查看明细。',
+            icon: Icons.receipt_long_outlined,
+          ),
+        )
+      else if (summary.hasMixedCurrencies)
         _panel(
           _empty(
             '币种或金额单位不同，无法合计',

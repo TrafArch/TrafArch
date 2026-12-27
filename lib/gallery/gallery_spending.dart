@@ -128,15 +128,15 @@ enum GallerySpendingBucketUnit { day, month, year }
 
 /// A read-only projection of retained debits. No inferred dates or currencies.
 class GallerySpendingSummary {
-  GallerySpendingSummary(
+  factory GallerySpendingSummary(
     GalleryCurrency? currency,
     Iterable<GalleryRecord> records, {
     GallerySpendingSelection selection = const GallerySpendingSelection.all(),
-  }) : this.fromEntries(
-         currency,
-         _sampleEntries(currency, records),
-         selection: selection,
-       );
+  }) => GallerySpendingSummary.fromEntries(
+    currency,
+    _sampleEntries(currency, records),
+    selection: selection,
+  );
 
   /// Keep incompatible amounts apart. A date range may select just one
   /// currency even when the complete history cannot be totalled.
@@ -164,19 +164,39 @@ class GallerySpendingSummary {
     );
   }
 
-  GallerySpendingSummary._unavailable(this._groups, this.selection)
-    : currency = null {
+  GallerySpendingSummary._unavailable(
+    this._groups,
+    this.selection, {
+    this.amountOutOfRange = false,
+  }) : currency = null {
     firstDay = selection.start;
     lastDay = selection.end;
   }
 
-  GallerySpendingSummary.fromEntries(
-    this.currency,
+  factory GallerySpendingSummary.fromEntries(
+    GalleryCurrency? currency,
     Iterable<GallerySpendingEntry> debits, {
-    this.selection = const GallerySpendingSelection.all(),
-  }) : _groups = const [] {
+    GallerySpendingSelection selection = const GallerySpendingSelection.all(),
+  }) {
+    final result = GallerySpendingSummary._single(currency, selection);
+    if (result._accumulate(debits)) return result;
+    // An in-range month or day can still be selected from the original
+    // debits. Never publish partial totals from an overflowing range.
+    return GallerySpendingSummary._unavailable(
+      [(currency: currency, entries: result._debits)],
+      selection,
+      amountOutOfRange: true,
+    );
+  }
+
+  GallerySpendingSummary._single(this.currency, this.selection)
+    : _groups = const [],
+      amountOutOfRange = false;
+
+  bool _accumulate(Iterable<GallerySpendingEntry> debits) {
     DateTime? earliest, latest;
     final countedRides = <int>{};
+    var overflow = false;
     for (final entry in debits) {
       final record = entry.record;
       final date = entry.date;
@@ -185,6 +205,10 @@ class GallerySpendingSummary {
       if (date == null) undatedCount++;
       if (!selection.contains(date)) continue;
       _debits.add(entry);
+      if (overflow || amount > 0x7fffffffffffffff - total) {
+        overflow = true;
+        continue;
+      }
       total += amount;
       if (const {'rail', 'bus', 'facility'}.contains(record['kind']) &&
           (entry.rideId == null || countedRides.add(entry.rideId!))) {
@@ -204,9 +228,11 @@ class GallerySpendingSummary {
     }
     firstDay = selection.start ?? earliest;
     lastDay = selection.end ?? latest;
+    return !overflow;
   }
 
   final List<GallerySpendingGroup> _groups;
+  final bool amountOutOfRange;
 
   bool get hasMixedCurrencies => _groups.length > 1;
 
