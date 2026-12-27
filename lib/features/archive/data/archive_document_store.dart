@@ -1103,15 +1103,20 @@ ArchiveBalanceSource? _balanceReplay(
   SavedCard merged,
 ) {
   final at = owner.card.lastReadAt;
+  final lastRead = merged.lastReadAt;
   if (observedAt == null ||
       at == null ||
       observedAt > at ||
-      observedAt >= (merged.lastReadAt ?? observedAt) ||
+      lastRead == null ||
+      observedAt > lastRead ||
       merged.balanceFen == null) {
     return null;
   }
   final latest = owner.card.sessionDataJson;
   if (latest == null) return null;
+  // On a tie the local capture stays current. If it was partial, it still
+  // needs the other backup's verified source and currency scale.
+  if (observedAt == lastRead && latest == merged.sessionDataJson) return null;
   final snapshot = CardSessionSnapshot.decode(latest);
   final source = snapshotObservesBalance(snapshot)
       ? ArchiveBalanceSource(payloadJson: latest, observedAt: at)

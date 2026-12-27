@@ -109,6 +109,7 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 - `batches` 保存读取批次的 `id/cardId/cardFingerprint/readAt/parseVersion/payloadJson`。相同内容的重读会复用批次 ID 和首次读取时间。`payloadJson` 保留完整原文，包括旧版本、未知扩展或原本损坏的快照。
 - 主应用本次缺少有效期时，按同一应用的读取时间核对历史观察。批次复用时优先使用有效的 `capturedAt`，无效则沿用原批次 `readAt`。
 - 合并备份时，若最新一次未读出余额，按余额观察时间选取能用完整原文和批次 ID 核实的来源。首次观察可与批次时间相同，等价重读的观察时间可以更晚。保留原批次时间、另一份原文与最新读取的空余额，只更新合并摘要中的 `retainedBalanceSource`。金额相等不能单独作为依据。
+- 两份备份的读取时间相同时保留本机读取摘要。本机当时未读出余额、另一份备份带有可核实的同刻余额时，摘要按该批次保留币种精度，两份读取原文分别保留。
 - `fieldObservationTimes`：摘要每字段的观察时间，用于部分/迟到读取后的新鲜度判断。
 - `importedRecords`：从按字段文件导入的平铺记录；不补造 NFC 证据。
 - `retainedSummaries`：合并后被替换的原始摘要证据，使用 `trafarch.card-summary` v1 封套，保存原 `card` 与 `fieldObservationTimes`，包括原卡片 ID 和未改写的 `sessionDataJson`。摘要中的有效记录继续参与历史展示和按字段导出，并明确标为保留摘要，不伪造 NFC 读取批次。

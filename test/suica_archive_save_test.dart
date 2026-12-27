@@ -185,7 +185,7 @@ void main() {
     expect(changed.card, first.card);
   });
 
-  test('合并独立备份时较新一次漏读余额，摘要与详情都保留原日元精度', () async {
+  test('合并独立备份时同刻或较新一次漏读余额，摘要与详情都保留原日元精度', () async {
     final app = _app(testDatabase());
     final repo = app.cardRepository;
     await app.init();
@@ -193,33 +193,40 @@ void main() {
       await _complete(
         app,
         _read(balance: amount),
-        'independent-$ms',
+        'independent-$ms-$amount',
         DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
       );
-      expect(await app.acceptPendingSave('independent-$ms'), isTrue);
+      expect(await app.acceptPendingSave('independent-$ms-$amount'), isTrue);
       final doc = (await repo.exportDocuments()).single;
       await repo.deleteCard(doc.card.id);
       return doc;
     }
 
     final measured = await capture(100, 900);
+    final simultaneous = await capture(100, null);
     final latest = await capture(200, null);
-    for (final (first, incoming) in [(measured, latest), (latest, measured)]) {
+    for (final (first, incoming, current) in [
+      (measured, latest, latest),
+      (latest, measured, latest),
+      (simultaneous, measured, simultaneous),
+      (measured, simultaneous, measured),
+    ]) {
       await repo.importDocuments([first]);
       await repo.importDocuments([incoming]);
       final doc = (await repo.exportDocuments()).single;
       final history = await ArchiveHistory(repo).load(doc.card.id);
-      expect(history.latestObservedFields['balanceFen'], isFalse);
+      expect(history.latestObservedFields['balanceFen'], current == measured);
       expect(history.balanceText, 'JP￥900');
       expect(doc.card.balanceText, history.balanceText);
-      expect(doc.card.lastReadAt, 200);
+      expect(doc.card.lastReadAt, current.card.lastReadAt);
+      expect(history.batches, hasLength(2));
       expect(history.balanceSource!.observedAt, 100);
       expect(history.balanceSource!.batchId, measured.batches.single.id);
       expect(
         doc.batches.map((b) => b.payloadJson),
         unorderedEquals([
-          measured.batches.single.payloadJson,
-          latest.batches.single.payloadJson,
+          first.batches.single.payloadJson,
+          incoming.batches.single.payloadJson,
         ]),
       );
       await repo.importDocuments([incoming]);
