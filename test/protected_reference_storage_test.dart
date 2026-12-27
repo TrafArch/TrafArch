@@ -121,6 +121,53 @@ void main() {
     }
   });
 
+  test('恢复 TU 时目录短暂不可读，保持 CU 查询并在下次离线检查重试 TU', () async {
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await install(first, 'TU', 9, tu);
+      await install(first, 'CU', 7, cu);
+    } finally {
+      first.dispose();
+    }
+    var calls = 0;
+    var blocked = true;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      // Reading the update directory succeeds. Only the first package's
+      // access to local storage is interrupted.
+      if (blocked && ++calls == 2) {
+        throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
+      }
+      return support.path;
+    });
+    final controller = ReferenceDataController(rootBundle);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    final partial = controller.knowledge!;
+    expect(partial.packagePaths.keys, ['CU']);
+    calls = 0;
+    await controller.initialize();
+    expect(controller.knowledge, same(partial));
+    blocked = false;
+    final production = ReferenceUpdateCoordinator.production(controller);
+    addTearDown(production.dispose);
+    final offline = ReferenceUpdateCoordinator.withDetails(
+      (_) async =>
+          throw const VisualUpdateException(VisualUpdateFailure.gateway),
+      prepare: production.prepare,
+      readCache: production.readCache,
+    );
+    addTearDown(offline.dispose);
+    final report = await offline.check();
+    expect(
+      controller.knowledge!.packagePaths.keys,
+      unorderedEquals(['TU', 'CU']),
+    );
+    expect(report.take(2).every((entry) => entry.available == true), isTrue);
+    final loaded = controller.knowledge;
+    await controller.initialize();
+    expect(controller.knowledge, same(loaded));
+  });
+
   test('启动时支持目录暂不可读，离线检查时复用本地 TU 和 CU', () async {
     final first = ReferenceDataController(rootBundle);
     try {

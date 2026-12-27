@@ -35,7 +35,9 @@ class ReferenceDataController extends OwnedNotifier {
     try {
       var restored = false;
       try {
-        restored = await _updates.restore();
+        final result = await _updates.restore();
+        restored = result.complete;
+        storageUnavailable = result.retryStorage;
       } catch (_) {
         // Don't pin a transient path-provider failure for the whole session.
         // Reuse the fallback while offline storage itself is still unavailable.
@@ -43,6 +45,15 @@ class ReferenceDataController extends OwnedNotifier {
         if (_kb != null) return;
       }
       if (disposed) return;
+      // Repeated failure of one storage lookup must not replace the other
+      // protocol's live handles with another copy of the same partial result.
+      if (storageUnavailable &&
+          _kb != null &&
+          _updates.active.entries.every(
+            (entry) => _kb!.packageHashes[entry.key] == entry.value['sha256'],
+          )) {
+        return;
+      }
       var loaded = await KnowledgeBase.load(
         _updates.active.isEmpty
             ? bundle

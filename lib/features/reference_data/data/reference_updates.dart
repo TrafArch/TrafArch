@@ -58,11 +58,12 @@ class ReferenceUpdates {
     return StationPackageBundle(assets, packages);
   }
 
-  /// False when a stored activation could not be verified. Keep its identity
-  /// and cache copies for repair without blocking other reference streams.
-  Future<bool> restore() async {
+  /// An unverified activation prevents pruning. Only temporary storage errors
+  /// merit retrying local recovery before the next check.
+  Future<({bool complete, bool retryStorage})> restore() async {
     final directory = await _directory();
     var complete = true;
+    var retryStorage = false;
     for (final protocol in ['TU', 'CU']) {
       try {
         final record = await _readRecord(directory, protocol);
@@ -79,12 +80,16 @@ class ReferenceUpdates {
           stat.modified,
           stat.changed,
         );
-      } catch (_) {
-        // Corrupt or incompatible installed package: keep other streams usable.
+      } catch (error) {
         complete = false;
+        if (error is PlatformException ||
+            error is MissingPlatformDirectoryException ||
+            error is FileSystemException && error is! PathNotFoundException) {
+          retryStorage = true;
+        }
       }
     }
-    return complete;
+    return (complete: complete, retryStorage: retryStorage);
   }
 
   Future<AssetBundle> stage(
