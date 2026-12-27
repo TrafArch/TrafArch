@@ -171,22 +171,69 @@ void main() {
     expect(await repo.watchBatches(complete.card.id).first, complete.batches);
   });
 
+  CardArchiveDocument otherOwner(CardArchiveDocument complete) =>
+      CardArchiveDocument(
+        card: complete.card.copyWith(
+          id: 'second',
+          cardFingerprint: 'test:second',
+        ),
+        batches: [
+          complete.batches.last.copyWith(
+            cardId: 'second',
+            cardFingerprint: 'test:second',
+            payloadJson: '{"v":99,"data":"other"}',
+          ),
+        ],
+        fieldObservationTimes: const {},
+      );
+
+  test('撤回期间另一个备份占用档案独有批次时保留新卡，解除冲突后可重试', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final deletion = (await repo.deleteCardWithUndo(complete.card.id))!;
+    final other = otherOwner(complete);
+    await repo.importDocuments([other]);
+    await expectLater(repo.undoCardDeletion(deletion), throwsFormatException);
+    expect((await repo.exportDocuments()).single.encode(), other.encode());
+    await repo.deleteCard(other.card.id);
+    expect(await repo.undoCardDeletion(deletion), isTrue);
+    expect((await repo.exportDocuments()).single.encode(), complete.encode());
+  });
+
+  test('撤回时不把损坏或未来版本档案里的同名字段解释为当前批次', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final id = complete.card.id;
+    for (final raw in [
+      '{broken',
+      '{"format":"trafarch.card","version":99,"batches":[{"id":"previous-capture"}]}',
+    ]) {
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [raw, id],
+      );
+      final deletion = (await repo.deleteCardWithUndo(id))!;
+      final other = otherOwner(complete);
+      await repo.importDocuments([other]);
+      expect(await repo.undoCardDeletion(deletion), isTrue);
+      final restored = await db
+          .customSelect('SELECT payload_json FROM archive_documents')
+          .get();
+      expect(restored.map((r) => r.read<String>('payload_json')), contains(raw));
+      await repo.deleteCard(other.card.id);
+    }
+  });
+
   test('恢复备份不能占用另一张卡未入索引的批次，也不能借补齐操作覆盖它', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     final repo = CardRepository(db);
     final complete = await withUnindexedBatch(repo);
-    final other = CardArchiveDocument(
-      card: complete.card.copyWith(id: 'second', cardFingerprint: 'test:second'),
-      batches: [
-        complete.batches.last.copyWith(
-          cardId: 'second',
-          cardFingerprint: 'test:second',
-          payloadJson: '{"v":99,"data":"other"}',
-        ),
-      ],
-      fieldObservationTimes: const {},
-    );
+    final other = otherOwner(complete);
     await expectLater(
       repo.previewImportDocuments([other]),
       throwsFormatException,

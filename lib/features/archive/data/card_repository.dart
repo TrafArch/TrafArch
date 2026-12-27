@@ -616,6 +616,30 @@ class CardRepository {
             ))
             .get();
     if (existing.isNotEmpty) return false;
+    final document = deletion._document;
+    if (document != null && document.read<int>('dirty') == 0) {
+      // A clean document can own more batches than the rows below. Check
+      // those IDs as well, leaving opaque and unsupported undo bytes intact.
+      final occupied = await db
+          .customSelect(
+            r'''
+        SELECT 1 FROM card_read_batches WHERE id IN (
+          SELECT json_extract(CASE WHEN b.type='object' THEN b.value END, '$.id')
+          FROM json_each(
+            CASE WHEN json_valid(?1) THEN
+              CASE WHEN json_extract(?1,'$.format')='trafarch.card'
+                AND json_extract(?1,'$.version')=1 THEN ?1 END
+            END, '$.batches'
+          ) b
+        ) LIMIT 1
+        ''',
+            variables: [Variable(document.read<String>('payload_json'))],
+          )
+          .getSingleOrNull();
+      if (occupied != null) {
+        throw const FormatException('读取批次已被其他卡片使用，未撤回删除');
+      }
+    }
     if (!keepBothSources && await _hasUndoSourceConflict(deletion)) {
       throw const ArchiveUndoSourceConflict();
     }
