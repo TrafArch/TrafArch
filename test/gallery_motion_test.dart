@@ -510,6 +510,27 @@ void main() {
     },
   );
 
+  testWidgets('卡包切换到行程途中立即切回，仍可见的卡片不会闪空一帧', (tester) async {
+    c.navigate(GalleryPage.cards);
+    await mount(tester);
+    final wallet = find.byKey(const ValueKey(GalleryPage.cards));
+    double opacity() => tester.widget<Opacity>(wallet).opacity;
+    await tester.tap(find.byKey(const ValueKey('nav-trips')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 24));
+    final partial = opacity();
+    expect(partial, inExclusiveRange(.5, 1));
+    await tester.tap(find.byKey(const ValueKey('nav-cards')));
+    await tester.pump();
+    expect(opacity(), closeTo(partial, .001));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(opacity(), greaterThan(partial));
+    await tester.pumpAndSettle();
+    expect(opacity(), 1);
+    expect(c.page, GalleryPage.cards);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'main tabs switch without translation when reduced motion is enabled',
     (tester) async {

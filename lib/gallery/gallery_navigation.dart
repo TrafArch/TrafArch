@@ -1041,21 +1041,15 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
             ? -direction
             : (pages.indexOf(item.key) < targetIndex ? -1 : 1);
       }
-      final incoming = _slots.putIfAbsent(
-        widget.page,
-        () => _GalleryMainSlot(
-          widget.builder(widget.page),
-          0,
-          1,
-          incomingOffset,
-          0,
-        ),
-      );
-      incoming.child = widget.builder(widget.page);
-      incoming.begin = 0;
-      incoming.end = 1;
-      incoming.offsetBegin = incomingOffset;
-      incoming.offsetEnd = 0;
+      // The loop sampled the opacity of every mounted page. Only a new
+      // page starts transparent, including when switching back mid-flight.
+      final incoming = _slots[widget.page];
+      final child = widget.builder(widget.page);
+      if (incoming == null) {
+        _slots[widget.page] = _GalleryMainSlot(child, 0, 1, incomingOffset, 0);
+      } else {
+        incoming.child = child;
+      }
       _animation.forward(from: 0);
     } else {
       for (final item in _slots.entries) {
