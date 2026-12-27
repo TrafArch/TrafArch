@@ -172,18 +172,32 @@ void main() {
     });
   }
 
-  for (final prefix in <Map<String, Object>>[
-    {'source_field': 'M0.i0.a', 'source_key': '222'},
-    {'source_field': 'M0.i0.a', 'source_key': 222008},
-    {'source_key': '222008'},
-    {'source_field': '', 'source_key': '222008'},
+  for (final (section, item) in <(String, Map<String, Object>)>[
+    ('轨道前缀', {'source_field': 'M0.i0.a', 'source_key': '222'}),
+    ('轨道前缀', {'source_field': 'M0.i0.a', 'source_key': 222008}),
+    ('轨道前缀', {'source_key': '222008'}),
+    ('轨道前缀', {'source_field': '', 'source_key': '222008'}),
+    ('终端别名', {'source_key': '331000020099'}),
+    ('终端别名', {'source_field': 'M0.s.a', 'source_key': 331000020099}),
+    ('站名历史', {'source_key': '331000020001'}),
+    ('站名历史', {'source_field': 'history', 'source_key': 331000020001}),
   ]) {
-    test('TU 另一城市的轨道前缀缺少有效索引时保留本城站点和历史规则 $prefix', () async {
+    test('TU 另一城市的$section缺少有效索引时保留本城站点和历史规则 $item', () async {
       final app = await _readWithTu((data) {
         data.add('1000', '100008001900', 'M0.i0.a', '示例线', '新站名');
-        data.prefixes.add({
-          ...prefix,
+        final rows = switch (section) {
+          '终端别名' => data.aliases,
+          '站名历史' => data.history,
+          _ => data.prefixes,
+        };
+        rows.add({
+          ...item,
           'raw_value': ['轨道', '其他城市线路', ''],
+        });
+        data.aliases.add({
+          'source_field': 'M0.s.a',
+          'source_key': '331000020002',
+          'raw_value': '00020002',
         });
         data.prefixes.add({
           'source_key': '100008',
@@ -204,10 +218,12 @@ void main() {
         });
       });
       _expectRead(app);
-      expect(app.knowledgeBase!.tuStations!.queryIssue, isNull);
+      final repository = app.knowledgeBase!.tuStations!;
+      expect(repository.queryIssue, isNull);
+      expect(repository.railPrefixes.single.sourceKey, '100008');
       expect(
-        app.knowledgeBase!.tuStations!.railPrefixes.single.sourceKey,
-        '100008',
+        repository.terminalAliases('331000020002').single.rawValue,
+        '00020002',
       );
     });
   }
