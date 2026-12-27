@@ -157,11 +157,23 @@ String encodeArchiveRecords(
 }) {
   if (fields.isEmpty) throw ArgumentError('请至少选择一个导出字段');
   final ordered = ArchiveExportField.values.where(fields.contains).toList();
+  // Without its basis, a legacy timestamp rendered as UTC is indistinguishable
+  // from a confirmed card clock. Treat it as an omitted column, not a missing
+  // exit in an otherwise verified fare.
+  final omitBasis = !fields.contains(ArchiveExportField.timeBasis);
+  const clocks = {
+    ArchiveExportField.time,
+    ArchiveExportField.entryTime,
+    ArchiveExportField.exitTime,
+  };
   final selected = [
     for (final record in records)
       {
         for (final field in ordered)
-          if (record.containsKey(field.key))
+          if (record.containsKey(field.key) &&
+              !(omitBasis &&
+                  record['time_basis'] == 'stored_epoch_unverified' &&
+                  clocks.contains(field)))
             field.key: field == ArchiveExportField.amount
                 ? _selectedAmount(record, fields)
                 : record[field.key],
@@ -177,6 +189,7 @@ String encodeArchiveRecords(
         ArchiveExportField.recordType,
         ArchiveExportField.entryTime,
         ArchiveExportField.exitTime,
+        ArchiveExportField.timeBasis,
         ArchiveExportField.amountUnit,
       })) {
     for (final (i, row) in selected.indexed) {
