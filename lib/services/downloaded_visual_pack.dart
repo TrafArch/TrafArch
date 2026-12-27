@@ -83,6 +83,7 @@ class DownloadedVisualPackStore {
         // Never evict an intervening install or keep reopening malformed data.
         if (identical(_snapshot, pending) &&
             (error is PlatformException ||
+                error is MissingPlatformDirectoryException ||
                 error is FileSystemException &&
                     error is! PathNotFoundException)) {
           _snapshot = null;

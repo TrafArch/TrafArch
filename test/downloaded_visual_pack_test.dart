@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
@@ -361,6 +362,27 @@ void main() {
     expect(revisions, [12]);
     expect(await interrupted.load(), same(await retry));
     expect(requests, 2);
+  });
+
+  test('系统首次未返回应用支持目录，后续离线检查可重新载入本机视觉库', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var ready = false;
+    messenger.setMockMethodCallHandler(
+      pathChannel,
+      (_) async => ready ? cache.path : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    final restarted = DownloadedVisualPackStore(getApplicationSupportDirectory);
+    expect(await restarted.load(), isNull);
+    ready = true;
+    final session = await restarted.cachedRevision(verifyFile: false);
+    expect(session, (revision: 12, sha256: _hash(bytes), available: true));
+    expect((await restarted.load())!.systemSvg('下载城市'), isNotNull);
+    expect(restarted.changes.value, 12);
   });
 
   test('迟到的视觉目录错误不撤下已成功启用的新版', () async {
