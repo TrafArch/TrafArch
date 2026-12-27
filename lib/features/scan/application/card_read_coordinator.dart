@@ -41,6 +41,10 @@ class CardReadCoordinator {
 
     FelicaScanResult? fCard;
     IsoDepScan? aScan;
+    // A second radio can contribute only when the first result meets the
+    // same binding rule used below. Never restart discovery for an unrelated
+    // tag after the ISO-DEP application pass has finished.
+    late final canBindCompanion = _canBindCompanion(aScan);
     if (tag.felicaConnected) {
       fCard = await readF(tag);
       if (tag.isoDepConnected) {
@@ -58,7 +62,9 @@ class CardReadCoordinator {
       // Read the first live connection before switching so a random UID, card
       // removal or absent second interface cannot erase the first result.
       aScan = await readA();
-      if (selectRadio != null && aScan.terminalError == null) {
+      if (selectRadio != null &&
+          aScan.terminalError == null &&
+          canBindCompanion) {
         onStage('八达通 FeliCa');
         final next = await selectRadio(NfcProbeRadio.nfcF);
         if (next?.felicaConnected == true) {
@@ -79,11 +85,7 @@ class CardReadCoordinator {
                 (sameDiscovery ||
                     system.octopusPhysicalProfile ==
                         OctopusPhysicalProfile.chinaTUnion)));
-    var paired =
-        transit != null &&
-        canPair &&
-        BalanceInterpretation.fromParsedCard(transit.parsedCard)
-            .isOctopusTunion;
+    var paired = canPair && canBindCompanion;
     if (paired && selectRadio != null && !sameDiscovery) {
       // A Type F IDm and a Type A UID are different identifiers. Compare only
       // like with like after re-discovering the starting interface.
@@ -126,6 +128,12 @@ class CardReadCoordinator {
             felica: paired ? fCard : null,
             applications: apps,
           );
+  }
+
+  static bool _canBindCompanion(IsoDepScan? scan) {
+    final card = scan?.result?.parsedCard;
+    return card != null &&
+        BalanceInterpretation.fromParsedCard(card).isOctopusTunion;
   }
 
   static int? _discoverySystem(NfcScanResult tag) {

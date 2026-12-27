@@ -95,7 +95,30 @@ void main() {
     expect(app.hasCompletedRead, isTrue);
   });
 
-  test('普通 ISO-DEP 只连接一次，F 侧不存在也保留原钱包', () async {
+  for (final wallet in [true, false]) {
+    test('首页普通 ISO-DEP 不切换到无法关联的 NFC-F，已确认钱包=$wallet', () async {
+      final radio = _Radio(NfcProbeRadio.isoDep)
+        ..tuPresent = wallet
+        ..crossBorder = false;
+      final app = radio.app();
+      await app.scanOnceForGallery();
+      expect(radio.discoveries, [NfcProbeRadio.isoDep]);
+      expect(radio.activeId, isNull);
+      expect(radio.fCommands, isEmpty);
+      expect(app.hasCompletedRead, isTrue, reason: app.error);
+      expect(app.parsedCard?.info.balanceFen, wallet ? 4205 : null);
+      expect(
+        app.applications.singleWhere((a) => a.appId == 'octopus').probed,
+        isFalse,
+      );
+      expect(
+        app.applications.singleWhere((a) => a.appId == 'tu').probed,
+        isTrue,
+      );
+    });
+  }
+
+  test('全国通从 ISO-DEP 进入时，即使 F 侧不存在也保留原钱包', () async {
     final radio = _Radio(NfcProbeRadio.isoDep)..failCompanion = true;
     final app = radio.app();
     await app.scanOnce();
@@ -387,6 +410,8 @@ class _Radio implements NfcProbeChannel {
   String metadataSystem = '8008';
   final fCommands = <int>[];
   bool failCompanion = false;
+  bool tuPresent = true;
+  bool crossBorder = true;
   Completer<void>? blocked;
   final entered = Completer<void>();
   bool selected = false;
@@ -453,6 +478,7 @@ class _Radio implements NfcProbeChannel {
     const rejected = [0x6a, 0x82];
     if (apdu[1] == 0xa4) {
       selected =
+          tuPresent &&
           apdu.length >= 13 &&
           apdu.skip(5).take(8).join(',') == '160,0,0,6,50,1,1,5';
       return selected ? [0x90, 0] : rejected;
@@ -473,7 +499,7 @@ class _Radio implements NfcProbeChannel {
         0x03,
         0x10,
         0x48,
-        0x50,
+        crossBorder ? 0x50 : 0x51,
         0x00,
         0x20,
         0x01,
