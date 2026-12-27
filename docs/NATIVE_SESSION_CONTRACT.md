@@ -194,8 +194,11 @@ ISO-DEP-specific probe likewise requires `android.nfc.tech.IsoDep`.
 
 The dedicated session has a **55-second native discovery deadline**, starting
 when the session is registered. Its callback acts only on that same active,
-unstopped session in `WAITING` or `DISCOVERING`; success, stop, replacement or
-disposal makes the callback inert. Expiry returns `NFC_DISCOVERY_TIMEOUT` with
+unstopped session in `WAITING` or `DISCOVERING`. Both this deadline and the
+900 ms directed probe deadline leave the main queue on discovery success or
+retirement, including replacement, power loss and engine disposal. They do
+not cancel the separate physical close timeout. A dedicated NFC-F session
+that expires returns `NFC_DISCOVERY_TIMEOUT` with
 `sessionId` and the fixed `details.discoveryPhase` value, then retires the session:
 
 | `discoveryPhase` | Native state | Meaning |

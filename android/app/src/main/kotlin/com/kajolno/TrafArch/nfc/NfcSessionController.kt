@@ -30,6 +30,12 @@ internal class NfcSessionController(private val activity: Activity) {
         var state = State.WAITING // Main looper only.
         var connection: NfcConnection? = null // Installed on the main looper only.
         val replies = linkedSetOf<OnceResult>() // Main looper only.
+        var cancelDeadline: (() -> Unit)? = null
+
+        fun finishDiscovery() {
+            cancelDeadline?.invoke()
+            cancelDeadline = null
+        }
     }
 
     private class SessionWork(val session: Session, private val action: () -> Unit) : Runnable {
@@ -89,20 +95,11 @@ internal class NfcSessionController(private val activity: Activity) {
         active?.let { retire(it) }
         val session = Session(id, result, felicaOnly, silentRetry, probe)
         active = session
-        if (probe) {
-            // The preceding interface has already been released. A bounded
-            // window checks for a companion while the card remains in place.
-            main.postDelayed({
-                if (active === session &&
-                    (session.state == State.WAITING || session.state == State.DISCOVERING)) {
-                    session.discovery.success(null)
-                    retire(session)
-                }
-            }, PROBE_WINDOW_MS)
-        }
-        if (felicaOnly && !probe) {
-            NfcDiscoveryLifecycle.armTimeout(
-                schedule = { delay, action -> main.postDelayed({ action() }, delay) },
+        if (probe || felicaOnly) {
+            session.cancelDeadline = NfcDiscoveryLifecycle.armTimeout(
+                probe = probe,
+                schedule = { delay, action -> main.postDelayed(action, delay) },
+                remove = main::removeCallbacks,
                 currentPhase = {
                     if (disposed || active !== session || session.stopped) null else when (session.state) {
                         State.WAITING -> NfcDiscoveryPhase.WAITING_FOR_TAG
@@ -111,10 +108,14 @@ internal class NfcSessionController(private val activity: Activity) {
                     }
                 },
                 onTimeout = { phase ->
-                    session.discovery.error(
-                        "NFC_DISCOVERY_TIMEOUT", "NFC 接口发现超时，请重新贴卡。",
-                        mapOf("sessionId" to session.id, "discoveryPhase" to phase.diagnosticValue),
-                    )
+                    if (probe) {
+                        session.discovery.success(null)
+                    } else {
+                        session.discovery.error(
+                            "NFC_DISCOVERY_TIMEOUT", "NFC 接口发现超时，请重新贴卡。",
+                            mapOf("sessionId" to session.id, "discoveryPhase" to phase.diagnosticValue),
+                        )
+                    }
                     retire(session)
                 },
             )
@@ -176,6 +177,7 @@ internal class NfcSessionController(private val activity: Activity) {
                 val discovery = metadata.read(tag, session.access, preferFelica = session.felicaOnly)
                 main.post {
                     if (active === session && !session.stopped) {
+                        session.finishDiscovery()
                         session.connection = discovery.connection
                         session.state = if (discovery.connection == null) State.METADATA_ONLY else State.CONNECTED
                         discovery.metadata["sessionId"] = session.id
@@ -274,6 +276,7 @@ internal class NfcSessionController(private val activity: Activity) {
         val retirement = history.retire(session.id) { Retirement() }
         lastRetiredId = session.id
         val toAbort = session.access.stop(connecting = session.state == State.DISCOVERING)
+        session.finishDiscovery()
         session.state = State.CLOSED
         session.connection = null
         if (active === session) active = null
@@ -430,6 +433,5 @@ internal class NfcSessionController(private val activity: Activity) {
     companion object {
         private const val MAX_PENDING_COMMANDS = 64
         private const val CLOSE_ACK_TIMEOUT_MS = 10_000L
-        private const val PROBE_WINDOW_MS = 900L
     }
 }

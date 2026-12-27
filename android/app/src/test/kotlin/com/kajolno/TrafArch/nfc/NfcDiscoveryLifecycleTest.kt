@@ -292,15 +292,18 @@ class NfcDiscoveryLifecycleTest {
 
     private class Clock {
         var now = 0L
-        val work = mutableListOf<Pair<Long, () -> Unit>>()
-        fun schedule(delay: Long, action: () -> Unit) {
+        val work = mutableListOf<Pair<Long, Runnable>>()
+        fun schedule(delay: Long, action: Runnable) {
             work.add(now + delay to action)
+        }
+        fun remove(action: Runnable) {
+            work.removeAll { it.second === action }
         }
         fun advance(milliseconds: Long) {
             now += milliseconds
             val due = work.filter { it.first <= now }
             work.removeAll(due.toSet())
-            due.forEach { it.second() }
+            due.forEach { it.second.run() }
         }
     }
 
@@ -308,7 +311,7 @@ class NfcDiscoveryLifecycleTest {
     fun waitingTagTimesOutAt55SecondsBeforeDartFallback() {
         val clock = Clock()
         val failures = mutableListOf<NfcDiscoveryPhase>()
-        NfcDiscoveryLifecycle.armTimeout(clock::schedule,
+        NfcDiscoveryLifecycle.armTimeout(clock::schedule, clock::remove,
             { NfcDiscoveryPhase.WAITING_FOR_TAG }, failures::add)
         clock.advance(54_999)
         assertTrue(failures.isEmpty())
@@ -323,7 +326,7 @@ class NfcDiscoveryLifecycleTest {
         val clock = Clock()
         var phase: NfcDiscoveryPhase? = NfcDiscoveryPhase.WAITING_FOR_TAG
         val failures = mutableListOf<NfcDiscoveryPhase>()
-        NfcDiscoveryLifecycle.armTimeout(clock::schedule, { phase }, failures::add)
+        NfcDiscoveryLifecycle.armTimeout(clock::schedule, clock::remove, { phase }, failures::add)
         clock.advance(1_000)
         phase = NfcDiscoveryPhase.CONNECTING
         clock.advance(54_000)
@@ -331,15 +334,23 @@ class NfcDiscoveryLifecycleTest {
     }
 
     @Test
-    fun completedStoppedOrReplacedSessionInvalidatesItsDeadline() {
-        for (terminalState in listOf("success", "stopped", "replaced")) {
-            val clock = Clock()
-            var phase: NfcDiscoveryPhase? = NfcDiscoveryPhase.WAITING_FOR_TAG
-            val failures = mutableListOf<NfcDiscoveryPhase>()
-            NfcDiscoveryLifecycle.armTimeout(clock::schedule, { phase }, failures::add)
-            phase = null
-            clock.advance(60_000)
-            assertTrue(terminalState, failures.isEmpty())
-        }
+    fun finishedDiscoveryRemovesOnlyItsOwnDeadlineAndQueuedWorkCannotReply() {
+        val clock = Clock()
+        val failures = mutableListOf<NfcDiscoveryPhase>()
+        var phase: NfcDiscoveryPhase? = NfcDiscoveryPhase.WAITING_FOR_TAG
+        val cancel = NfcDiscoveryLifecycle.armTimeout(clock::schedule, clock::remove, { phase }, failures::add)
+        val old = clock.work.single().second
+        val cancelProbe = NfcDiscoveryLifecycle.armTimeout(clock::schedule, clock::remove,
+            { NfcDiscoveryPhase.CONNECTING }, failures::add, probe = true)
+        phase = null
+        cancel()
+        assertEquals(1, clock.work.size)
+        old.run()
+        clock.advance(899)
+        assertTrue(failures.isEmpty())
+        clock.advance(1)
+        assertEquals(listOf(NfcDiscoveryPhase.CONNECTING), failures)
+        cancelProbe()
+        assertTrue(clock.work.isEmpty())
     }
 }

@@ -10,7 +10,8 @@ internal enum class NfcDiscoveryPhase(val diagnosticValue: String) {
 
 /** Reader configuration and guarded activation on the main looper. */
 internal object NfcDiscoveryLifecycle {
-    const val TIMEOUT_MS = 55_000L
+    private const val TIMEOUT_MS = 55_000L
+    private const val PROBE_WINDOW_MS = 900L
     private const val ISO_DEP_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
         NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
     private const val FELICA_READER_FLAGS = NfcAdapter.FLAG_READER_NFC_F or
@@ -72,13 +73,17 @@ internal object NfcDiscoveryLifecycle {
     }
 
     fun armTimeout(
-        schedule: (Long, () -> Unit) -> Unit,
+        schedule: (Long, Runnable) -> Unit,
+        remove: (Runnable) -> Unit,
         currentPhase: () -> NfcDiscoveryPhase?,
         onTimeout: (NfcDiscoveryPhase) -> Unit,
-    ) {
-        schedule(TIMEOUT_MS) {
+        probe: Boolean = false,
+    ): () -> Unit {
+        val timeout = Runnable {
             // The owning session supplies null after discovery, stop or replacement.
             currentPhase()?.let(onTimeout)
         }
+        schedule(if (probe) PROBE_WINDOW_MS else TIMEOUT_MS, timeout)
+        return { remove(timeout) }
     }
 }
