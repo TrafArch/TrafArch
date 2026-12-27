@@ -17,6 +17,49 @@ import 'support/jt_t1179_sample.dart';
 import 'support/test_database.dart';
 
 void main() {
+  testWidgets('扫码页首帧前返回仍会释放获取入口，可以重新扫码', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final camera = _Camera()..starting.complete(_Camera.attributes);
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    final app = AppDependencies(
+      database: testDatabase(),
+      memoryPlatform: NoopMemoryPlatform(),
+      bundle: MissingTestAssets(),
+      logger: AppLogger(store: MemoryLogStore()),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final navigator = Navigator.of(context);
+    final first = scanQrAndParse(context, app);
+    await tester.idle();
+    expect(navigator.canPop(), isTrue);
+    expect(find.byType(QrScanPage), findsNothing);
+    // No PopScope exists yet. Drive the pop directly because Flutter's
+    // debug-only willPop assertion requires a mounted ModalScope.
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(camera.starts, 0);
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(app.qrAcquiring, isFalse);
+    await first;
+    final second = scanQrAndParse(context, app);
+    await tester.pumpAndSettle();
+    expect(camera.starts, 1);
+    final disposing = camera.disposing = Completer<void>();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(camera.stops, 1);
+    expect(find.byType(QrScanPage), findsNothing);
+    expect(app.qrAcquiring, isTrue);
+    disposing.complete();
+    await tester.pumpAndSettle();
+    expect(app.qrAcquiring, isFalse);
+    await second;
+  });
+
   testWidgets('拒绝相机权限后回到前台只显示授权提示，点重试才再次申请', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final frames = StreamController<BarcodeCapture?>.broadcast();
@@ -542,6 +585,7 @@ class _Camera extends MobileScannerPlatform {
   int starts = 0;
   int stops = 0;
   Completer<void>? stopping;
+  Completer<void>? disposing;
   static const attributes = MobileScannerViewAttributes(
     cameraDirection: CameraFacing.back,
     currentTorchMode: TorchState.off,
@@ -568,5 +612,7 @@ class _Camera extends MobileScannerPlatform {
   }
 
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    await disposing?.future;
+  }
 }
