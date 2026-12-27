@@ -3390,6 +3390,29 @@ void main() {
     });
   }
 
+  testWidgets('手机大字下可完整显示和取消电子现金来源筛选', (tester) async {
+    await _showGallery(tester, _CardKind.tu, reader: cashReader());
+    await _read(tester, '开始读取');
+    await _navigate(tester, 'trips');
+    await tester.tap(find.text('全部来源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-option-$cashSource')));
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(360, 820);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text(cashSource).hitTestable(), findsOneWidget);
+    await tester.tap(find.text(cashSource));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-option-全部来源')));
+    await tester.pumpAndSettle();
+    expect(_liveAdapter(tester).controller.filteredTrips, hasLength(2));
+    await _unmount(tester);
+  });
+
   testWidgets('电子现金同秒同额不重复计入钱包、今日笔数与花销', (tester) async {
     final fixture = await _showGallery(
       tester,

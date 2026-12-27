@@ -657,7 +657,7 @@ extension _GalleryPages on _GalleryViewState {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(label, style: GalleryTypography.caption),
+              Flexible(child: Text(label, style: GalleryTypography.caption)),
               const SizedBox(width: 7),
               const Icon(Icons.expand_more_rounded, size: 16),
             ],
