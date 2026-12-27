@@ -21,6 +21,7 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/online_reference_fixture.dart';
 import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,6 +35,38 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
       temp.deleteSync(recursive: true);
     });
+  });
+
+  test('CU 缺包区别于真实未命中，不能套用已装 TU 库的同码站', () async {
+    final fixture = stationScenario((data) {
+      data.add('2000', '200011023400', 'M0.i0.a', 'TU 线路', 'TU 车站');
+    });
+    final tuOnly = await KnowledgeBase.load(
+      StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
+    );
+    addTearDown(tuOnly.close);
+    expect(tuOnly.packageHashes, contains('TU'));
+    expect(tuOnly.packageHashes, isNot(contains('CU')));
+    for (final knowledge in [KnowledgeBase.empty(), tuOnly]) {
+      for (final tx in await _scan(knowledge, '200011023400')) {
+        expect(tx.location.status, ReferenceMatchStatus.unavailable);
+        expect(tx.location.candidates, isEmpty);
+        expect(tx.regionCode, '2000');
+        expect(tx.carrier, 2);
+        expect(describeCuTrip(tx).info.badges, ['参考数据不可用']);
+      }
+      for (final tx in await _scan(knowledge, '123456789012')) {
+        expect(tx.location.status, ReferenceMatchStatus.unknown);
+        expect(tx.regionCode, isNull);
+      }
+    }
+    final cuOnly = await _cuOnly(cuFixture());
+    for (final tx in await _scan(cuOnly, '200011012300')) {
+      expect(tx.location.status, ReferenceMatchStatus.unknown);
+    }
+    for (final tx in await _scan(cuOnly, '200011023400')) {
+      expect(tx.location.value?.station, '测试站');
+    }
   });
 
   for (final secondRoute in ['测试快线', '测试慢线']) {

@@ -31,14 +31,20 @@ class CuTerminalRule {
 }
 
 class CityUnionTerminalMatcher {
-  const CityUnionTerminalMatcher(this._rules) : _live = null;
+  const CityUnionTerminalMatcher(List<CuTerminalRule> rules)
+    : _rules = rules,
+      _live = null;
   const CityUnionTerminalMatcher.live(CityUnionRegionKnowledgeDb source)
-    : _rules = const [],
+    : _rules = null,
       _live = source;
-  static const empty = CityUnionTerminalMatcher([]);
-  final List<CuTerminalRule> _rules;
+  const CityUnionTerminalMatcher._unavailable() : _rules = null, _live = null;
+
+  /// No installed source. An explicitly supplied empty list still represents
+  /// a completed lookup with no matching terminal.
+  static const empty = CityUnionTerminalMatcher._unavailable();
+  final List<CuTerminalRule>? _rules;
   final CityUnionRegionKnowledgeDb? _live;
-  int get length => _live?.terminalRuleCount ?? _rules.length;
+  int get length => _live?.terminalRuleCount ?? _rules?.length ?? 0;
 
   ReferenceMatch<StationCodeEntry> resolve(
     String? terminal,
@@ -50,8 +56,12 @@ class CityUnionTerminalMatcher {
     if (key.isEmpty || context.regionCode.isEmpty) {
       return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
     }
+    final rules = _rules;
+    if (rules == null) {
+      return ReferenceMatch(ReferenceMatchStatus.unavailable, const []);
+    }
     final ranked = <(int, StationCodeEntry)>[];
-    for (final rule in _rules) {
+    for (final rule in rules) {
       if (rule.regionCode != context.regionCode ||
           (rule.requiredTxnType != -1 &&
               rule.requiredTxnType != context.decodedCarrierType)) {
