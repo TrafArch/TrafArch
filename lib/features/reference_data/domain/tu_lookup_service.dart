@@ -636,13 +636,13 @@ class TuLookupService {
     } on FormatException {
       return row;
     }
+    final pair = field == 'M0.n0.a' || field == 'M0.C.b';
     if (raw is! List ||
-        (raw.length != 2 && raw.length != 3) ||
-        raw[0] is! String ||
-        raw[1] is! String) {
+        raw.length != (pair ? 2 : 3) ||
+        raw.any((value) => value is! String)) {
       return row;
     }
-    if (field == 'M0.n0.a' || field == 'M0.C.b') {
+    if (pair) {
       final line = raw[0] as String;
       return _presentation(
         row,
@@ -652,7 +652,6 @@ class TuLookupService {
         kind: field == 'M0.n0.a' ? 'metro' : 'intercity_rail',
       );
     }
-    if (raw.length != 3 || raw[2] is! String) return row;
     return _presentation(
       row,
       type: raw[0] as String,

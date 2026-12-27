@@ -873,6 +873,41 @@ void main() {
     );
   }
 
+  for (final (city, field) in [('1610', 'M0.n0.a'), ('3370', 'M0.C.b')]) {
+    test('TU 双字段终端 $field 不把三字段附加值的类型、线路当作线路、站名', () async {
+      final terminal = '${city}12345678';
+      const extra = '["轨道","错位线路","错位站名"]';
+      final db = tuScenario((data) {
+        data.add(city, terminal, field, '独立线路', '独立站名', rawValueJson: extra);
+      });
+      addTearDown(db.close);
+      final lookup = TuLookupService(TuStationRepository(db));
+      final view = await readTerminal(
+        '0001000000000000C809${terminal}20240501083000',
+        KnowledgeBase(
+          cities: CityTable.fromInfos([CityInfo(code: city, name: '受理地')]),
+          issuers: IssuerTable.fromJson(const {}),
+          terminalRules: TerminalRuleSet.fromJson([
+            {
+              'id': 'terminal-city',
+              'match': {'terminalPrefix': city},
+              'layout': {'cityCode': [0, 4]},
+            },
+          ]),
+          tuLookup: lookup,
+        ),
+      );
+      final snapshot = snapshotOf(view);
+      for (final trip in [view.analysis!.trips.single, snapshot.trips.single]) {
+        expect(trip.terminalId, terminal);
+        expect(trip.lineLabel, '独立线路');
+        expect(trip.stationLabel, '独立站名');
+      }
+      final hit = lookup.resolveBasic(city: city, terminal: terminal);
+      expect(hit.entry!.rawValueJson, extra);
+    });
+  }
+
   for (final hasSlicedStation in [true, false]) {
     test('TU 异地终端整号和分段都命中时线路与车站使用同一条证据 $hasSlicedStation', () async {
       const terminal = '161012345678';
