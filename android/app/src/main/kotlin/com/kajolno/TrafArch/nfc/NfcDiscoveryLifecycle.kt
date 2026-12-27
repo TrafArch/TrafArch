@@ -53,8 +53,9 @@ internal object NfcDiscoveryLifecycle {
         enable(flags)
     }
 
-    /** Change feedback in place. Resetting reader mode here could lose the claimed tag. */
-    fun silenceAfterClaim(flags: Int, update: (Int) -> Unit) {
+    /** Queue I/O before a potentially slow reader-mode update on the main looper. */
+    fun onTagClaimed(flags: Int, enqueueConnection: () -> Unit, update: (Int) -> Unit) {
+        enqueueConnection()
         val silent = flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
         if (silent == flags) return
         try {

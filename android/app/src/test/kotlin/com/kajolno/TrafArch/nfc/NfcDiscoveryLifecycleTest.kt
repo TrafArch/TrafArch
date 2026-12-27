@@ -104,8 +104,8 @@ class NfcDiscoveryLifecycleTest {
             NfcDiscoveryLifecycle.activate(flags, { true }, reader::disable, enable)
             assertEquals(1, reader.sounds)
 
-            NfcDiscoveryLifecycle.silenceAfterClaim(flags, enable)
-            assertEquals(listOf("disable", "enable", "enable"), reader.events)
+            NfcDiscoveryLifecycle.onTagClaimed(flags, { reader.events.add("queue-connect") }, enable)
+            assertEquals(listOf("disable", "enable", "queue-connect", "enable"), reader.events)
             assertEquals(flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS, reader.activeFlags)
             assertEquals(1, reader.discoveries)
             reader.returnToField(technology)
@@ -125,20 +125,22 @@ class NfcDiscoveryLifecycleTest {
             NfcDiscoveryLifecycle.readerFlags(felicaOnly = false, probe = true),
         )
         for (flags in silentModes) {
+            var connections = 0
             var updates = 0
-            NfcDiscoveryLifecycle.silenceAfterClaim(flags) { updates++ }
+            NfcDiscoveryLifecycle.onTagClaimed(flags, { connections++ }) { updates++ }
+            assertEquals(1, connections)
             assertEquals(0, updates)
         }
     }
 
     @Test
-    fun rejectedFeedbackUpdateDoesNotAbortDiscoveryOrRetryRegistration() {
-        var updates = 0
-        NfcDiscoveryLifecycle.silenceAfterClaim(NfcDiscoveryLifecycle.READER_FLAGS) {
-            updates++
+    fun connectionIsQueuedBeforeAnAdapterCanBlockOrRejectTheSoundUpdate() {
+        val events = mutableListOf<String>()
+        NfcDiscoveryLifecycle.onTagClaimed(NfcDiscoveryLifecycle.READER_FLAGS, { events.add("connect") }) {
+            events.add("update")
             throw IllegalStateException("synthetic reader update refusal")
         }
-        assertEquals(1, updates)
+        assertEquals(listOf("connect", "update"), events)
     }
 
     @Test

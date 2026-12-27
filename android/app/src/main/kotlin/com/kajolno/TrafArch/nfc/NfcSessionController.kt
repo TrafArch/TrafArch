@@ -148,8 +148,7 @@ internal class NfcSessionController(private val activity: Activity) {
                         if (!isCurrent()) return@post
                         if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return@post
                         session.state = State.DISCOVERING
-                        NfcDiscoveryLifecycle.silenceAfterClaim(flags, ::register)
-                        connectTag(session, tag)
+                        NfcDiscoveryLifecycle.onTagClaimed(flags, { connectTag(session, tag) }, ::register)
                     }
                 }
             }

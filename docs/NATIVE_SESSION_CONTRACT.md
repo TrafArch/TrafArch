@@ -138,7 +138,9 @@ directions of a companion probe and the starting-radio UID recheck set
 filtering and the NFC-F presence-check delay are independent of this flag.
 The standalone NFC-F reader keeps its normal initial feedback.
 
-After claiming a tag, an audible reader updates only
+After claiming a tag, the controller first queues connection work on the NFC
+worker. A slow reader-mode update cannot hold up submission of that work.
+In the same main-loop callback an audible reader then updates only
 `FLAG_READER_NO_PLATFORM_SOUNDS` so another discovery during connect or
 exchange can stay quiet. The update uses the same callback, technology mask
 and presence-check options. It never disables reader mode or replaces the
