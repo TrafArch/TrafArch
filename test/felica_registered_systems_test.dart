@@ -361,7 +361,8 @@ void main() {
     await save(1, 1);
     final original = (await repository.exportDocuments()).single.batches.single;
     await save(2, 1);
-    final reread = (await repository.exportDocuments()).single.batches;
+    final saved = (await repository.exportDocuments()).single;
+    final reread = saved.batches;
     expect(reread.length, 1);
     expect(reread.single.id, original.id);
     expect(reread.single.readAt, original.readAt);
@@ -373,6 +374,22 @@ void main() {
     String? identity() => CardSessionSnapshot.contentIdentity(jsonEncode(data));
     final stable = identity();
     const otherTime = '2026-12-26T00:00:00.000';
+    suica['scannedAt'] = '2026-02-30T00:00:00.000';
+    final invalid = saved.copyWith(
+      batches: [reread.single.copyWith(payloadJson: jsonEncode(data))],
+    );
+    await expectLater(
+      repository.previewImportDocuments([invalid]),
+      throwsFormatException,
+    );
+    await expectLater(
+      repository.importDocuments([invalid]),
+      throwsFormatException,
+    );
+    expect(
+      (await repository.exportDocuments()).single.encode(),
+      saved.encode(),
+    );
     suica['scannedAt'] = otherTime;
     expect(identity(), stable);
     transaction['time'] = otherTime;

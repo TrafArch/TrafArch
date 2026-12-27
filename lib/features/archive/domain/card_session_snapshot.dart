@@ -6,6 +6,7 @@ import '../../reference_data/domain/station_codes.dart';
 import '../../reference_data/domain/tunion_terminal_decoder.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import 'archive_context.dart';
+import 'captured_archive_time.dart';
 import 'captured_transaction_balance.dart';
 import 'snapshot_diagnostics.dart';
 
@@ -352,12 +353,10 @@ class CardSessionSnapshot {
             continue;
           }
           final codes = system['systemCodes'];
-          final at = system['scannedAt'];
           if (codes is List &&
               codes.isNotEmpty &&
               codes.every((code) => code == known[key]) &&
-              at is String &&
-              DateTime.tryParse(at) != null) {
+              tryParseArchiveReadTime(system['scannedAt']) != null) {
             system.remove('scannedAt');
           }
         }
