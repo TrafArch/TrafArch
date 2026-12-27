@@ -463,6 +463,8 @@ TU 1E 的 mode 05 成功响应可能只是文件前缀。平铺 48 字节响应�
 
 共享 APDU engine 保留各族自己的 6100 / 6C00 / 6700、GET RESPONSE CLA、Le 修正顺序和资源上限。有效最终命令决定长度校验；Case 3 不把数据尾字节当 Le。共享 BER-TLV 树保留原始值、偏移与错误，深度 / 节点 / 字节有界。
 
+地方卡默认策略对原命令和每条 GET RESPONSE 分别校正一次 Le。续帧遇到 `6Cxx` 或 `6700` 时，按该帧的 CLA 重试并保留已有数据。再次拒绝不把长度提示用于重发原始余额或文件命令。岭南通 PAY.APPY 和 PAY.TICL 选择保持仅接受非零 `6Cxx` 校正的规则。
+
 TU 钱包与现金在 `selectTUnionFile` 内按最后一条物理命令区分 SELECT 拒绝和 GET RESPONSE 拒绝。只有前者按条件改用无 Le 选择。续帧收到非零 `6Cxx` 时只修正本条 GET RESPONSE。钱包与现金各自保留原有的 `6100`、`6C00` 和 CLA 规则，读文件与余额命令保持原策略。
 
 传输失败是 `TransportFailure`；只在平台层把准确的原生异常类映射为卡片离场，通用 TRANSCEIVE_FAILED 保持未知。FeliCa 保留已读取数据、服务访问结果和终止失败；不发明未公开服务。

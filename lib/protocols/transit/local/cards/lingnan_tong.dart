@@ -64,7 +64,7 @@ class LingnanTong {
       attempts.add(evidence);
       final result = await _apdu.exchange(
         command,
-        policy: const ExchangePolicy(),
+        policy: const ExchangePolicy(correctContinuationLe: true),
       );
       final response = result.response;
       evidence['statusWord'] = response?.statusWord;

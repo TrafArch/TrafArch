@@ -50,6 +50,7 @@ String _hex(List<int> bytes) =>
 
 class _Step {
   _Step(this.command, [String data = '']) : response = '${data}9000';
+  _Step.raw(this.command, this.response);
   _Step.reject(this.command) : response = '6A82';
   _Step.lost(this.command) : response = null;
   final String command;
@@ -530,6 +531,45 @@ void main() {
       replay.verify();
     });
   }
+
+  test('地方卡续帧要求校正长度时不重发余额、交易或选卡指令', () async {
+    const fare = '0001000000000000640912345678901200001201083011';
+    for (final rejected in [false, true]) {
+      final replay = _Replay([
+        if (rejected) ...[
+          _Step.raw(_appy, '6F0A84086110'),
+          _Step.raw('00C0000010', '6C08'),
+          _Step('00C0000008', '5041592E41505059'),
+        ] else
+          _Step(_appy),
+        _Step('00B0950046', '${'00' * 11}0000000123${'00' * 54}'),
+        _Step.reject('00B2014416'),
+        _Step(_ticl),
+        _Step.reject('00B2014416'),
+        _Step.raw('805C000204', '00006110'),
+        _Step.raw('80C0000010', '6C02'),
+        if (rejected)
+          _Step.raw('80C0000002', '6C03')
+        else
+          _Step('80C0000002', '01F4'),
+        _Step.raw('00B201C417', '${fare.substring(0, 34)}6110'),
+        _Step.raw('00C0000010', '6700'),
+        _Step('00C0000000', fare.substring(34)),
+        _Step.reject('00B202C417'),
+        ..._beforeTuWallet(),
+        ..._rejectTuWallet(),
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      expect(replay.commands, isNot(contains('805C000202')));
+      replay.verify();
+      expect(scan.result!.readResult.info.cardNumber, '0000000123');
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'lingnan');
+      expect(wallet.balanceFen, rejected ? null : 500);
+      expect(wallet.readSucceeded, !rejected);
+      expect(wallet.trips.single.rawBody, _bytes(fare));
+      expect(wallet.trips.single.balanceDelta, -100);
+    }
+  });
 
   test('TICL-only purse has a balance and no APPY identity', () async {
     final replay = _Replay([
