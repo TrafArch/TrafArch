@@ -5,12 +5,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/recovery/recovery_state.dart';
+import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
 import 'support/test_database.dart';
 
@@ -65,6 +67,49 @@ void main() {
     expect(app.parsedCard?.info.balanceFen, 4205);
     expect(radio.fCommands, [0, 12, 6]);
   });
+
+  for (final system in ['80 08', '08 80']) {
+    test('首页 NFC-F 元数据 $system 首次 Polling 离场时保留失败帧，不切换到 ISO-DEP', () async {
+      final radio = _Radio(NfcProbeRadio.nfcF)
+        ..metadataSystem = system
+        ..lostAtFCommand = 0;
+      final app = radio.app();
+      await app.scanOnceForGallery();
+      expect(radio.discoveries, [NfcProbeRadio.nfcF]);
+      expect(radio.activeId, isNull);
+      expect(radio.fCommands, [0]);
+      expect(app.hasCompletedRead, isFalse);
+      expect(app.pendingCardSave, isNull);
+      expect(app.scan.error, contains('TRANSCEIVE_FAILED'));
+      final frame = app.scan.frames.single;
+      expect(frame.command, [6, 0, 0x80, 8, 1, 0]);
+      expect(frame.response, isNull);
+      expect(frame.errorCode, 'TRANSCEIVE_FAILED');
+      final card = (app.scan.outcome as FelicaReadOutcome).card;
+      expect(
+        card.frames.single.transportFailure?.kind,
+        TransportFailureKind.tagLost,
+      );
+    });
+  }
+
+  test('首页 NFC-F 已确认全国通特征后余额读取离场，仍核对并保留 ISO-DEP 钱包和失败帧', () async {
+    final radio = _Radio(NfcProbeRadio.nfcF)..lostAtFCommand = 6;
+    final app = radio.app();
+    await app.scanOnceForGallery();
+    expect(radio.discoveries, [
+      NfcProbeRadio.nfcF,
+      NfcProbeRadio.isoDep,
+      NfcProbeRadio.nfcF,
+    ]);
+    expect(radio.activeId, isNull);
+    expect(app.parsedCard?.info.balanceFen, 4205);
+    expect(app.currentOctopusResult, isNull);
+    expect(app.scan.frames[2].errorCode, 'TRANSCEIVE_FAILED');
+    expect(app.scan.frames[2].response, isNull);
+    expect(app.scan.frames[3].transport, 'iso-dep');
+  });
+
   test('先读 A 时 FeliCa 原始帧不继承 ISO-DEP AID 或目录', () async {
     final app = _Radio(NfcProbeRadio.isoDep).app();
     await app.settings.initialize();
@@ -409,6 +454,7 @@ class _Radio implements NfcProbeChannel {
   int ic = 0x043b;
   String metadataSystem = '8008';
   final fCommands = <int>[];
+  int? lostAtFCommand;
   bool failCompanion = false;
   bool tuPresent = true;
   bool crossBorder = true;
@@ -542,6 +588,12 @@ class _F implements SessionFelicaChannel {
     expect(radio.activeId, id);
     expect(radio.discoveries.last, NfcProbeRadio.nfcF);
     radio.fCommands.add(frame[1]);
+    if (frame[1] == radio.lostAtFCommand) {
+      throw PlatformException(
+        code: 'TRANSCEIVE_FAILED',
+        details: {'exception': 'android.nfc.TagLostException'},
+      );
+    }
     if (frame[1] == 0 && frame.join(',') != '6,0,128,8,1,0') {
       throw PlatformException(code: 'TRANSCEIVE_FAILED');
     }

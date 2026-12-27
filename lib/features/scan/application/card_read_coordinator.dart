@@ -50,6 +50,7 @@ class CardReadCoordinator {
       if (tag.isoDepConnected) {
         aScan = await readA();
       } else if (selectRadio != null &&
+          !_stoppedBeforeResponse(fCard) &&
           (_octopusEvidence(fCard).confirmed ||
               _discoverySystem(tag) == 0x8008)) {
         onStage('探测 ISO-DEP 应用');
@@ -134,6 +135,14 @@ class CardReadCoordinator {
     final card = scan?.result?.parsedCard;
     return card != null &&
         BalanceInterpretation.fromParsedCard(card).isOctopusTunion;
+  }
+
+  static bool _stoppedBeforeResponse(FelicaScanResult card) {
+    // Discovery metadata alone cannot bind the other interface. A later
+    // failure can still leave enough product evidence for a companion read.
+    final frame = card.frames.singleOrNull;
+    return frame?.response == null &&
+        frame?.transportFailure?.stopsSession == true;
   }
 
   static int? _discoverySystem(NfcScanResult tag) {
