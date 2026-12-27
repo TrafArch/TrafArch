@@ -318,7 +318,11 @@ class CardRepository {
     final indexed = await (db.select(
       db.cardReadBatches,
     )..where((t) => t.cardId.equals(previous.card.id))).get();
-    final byId = {for (final batch in indexed) batch.id: batch};
+    final byId = <String, CardReadBatch>{};
+    for (final batch in indexed) {
+      CardArchiveDocument.checkBatchOwner(previous.card, batch);
+      byId[batch.id] = batch;
+    }
     final missing = <CardReadBatch>[];
     for (final batch in previous.batches) {
       final stored = byId[batch.id];
@@ -706,13 +710,16 @@ class CardRepository {
 
   /// 单张档案的读取批次流（新批次优先）：详情页历史累积与按批重解析入口。
   Stream<List<CardReadBatch>> watchBatches(String cardId) {
-    return (db.select(db.cardReadBatches)
-          ..where((t) => t.cardId.equals(cardId))
-          ..orderBy([
-            (t) => OrderingTerm.desc(t.readAt),
-            (t) => OrderingTerm.desc(t.id),
-          ]))
-        .watch();
+    return db
+        .customSelect(
+          'SELECT b.* FROM card_read_batches b JOIN saved_cards s '
+          'ON s.id=b.card_id AND s.card_fingerprint=b.card_fingerprint '
+          'WHERE b.card_id=? ORDER BY b.read_at DESC, b.id DESC',
+          variables: [Variable(cardId)],
+          readsFrom: {db.cardReadBatches, db.savedCards},
+        )
+        .watch()
+        .map((rows) => [for (final row in rows) db.cardReadBatches.map(row.data)]);
   }
 
   // Drift invalidates by table. Watching a constant avoids transferring card
@@ -1223,14 +1230,17 @@ class CardRepository {
     final indexedCard = entry.card;
     final indexedBatches = entry.batches;
     final payload = entry.payload;
-    if (payload == null) {
-      return ArchiveRows(
-        card: indexedCard,
-        batches: indexedBatches,
-        balanceObservedAt: entry.indexedBalanceAt,
-      );
-    }
     try {
+      for (final batch in indexedBatches) {
+        CardArchiveDocument.checkBatchOwner(indexedCard, batch);
+      }
+      if (payload == null) {
+        return ArchiveRows(
+          card: indexedCard,
+          batches: indexedBatches,
+          balanceObservedAt: entry.indexedBalanceAt,
+        );
+      }
       final document = CardArchiveDocument.decode(payload);
       if (document.card.id != indexedCard.id ||
           document.card.cardFingerprint != indexedCard.cardFingerprint) {

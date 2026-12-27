@@ -37,7 +37,14 @@ class ArchiveDocumentStore {
       await db.backfillLegacySnapshots(onlyWithoutDocument: true);
     }
     for (final row in ids) {
-      await refresh(row.read<String>('id'));
+      try {
+        await refresh(row.read<String>('id'));
+      } on FormatException {
+        // Leave this document dirty or absent. Reading this card will surface
+        // the validation error, without making unrelated cards inaccessible.
+        // Storage and migration failures still abort the transaction.
+        continue;
+      }
     }
   }
 
@@ -146,6 +153,9 @@ class ArchiveDocumentStore {
                 (t) => OrderingTerm.desc(t.id),
               ]))
             .get();
+    for (final batch in batches) {
+      CardArchiveDocument.checkBatchOwner(card, batch);
+    }
     final timeRows = await db
         .customSelect(
           'SELECT field_name,observed_at FROM archive_field_observation_times WHERE card_id=?',

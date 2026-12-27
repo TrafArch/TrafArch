@@ -79,6 +79,14 @@ class CardArchiveDocument {
   factory CardArchiveDocument.decode(String text) =>
       CardArchiveDocument.fromJson(_object(jsonDecode(text), '卡片档案'));
 
+  /// Relational indexes and full backups must agree on both owner fields.
+  static void checkBatchOwner(SavedCard card, CardReadBatch batch) {
+    if (batch.cardId != card.id ||
+        batch.cardFingerprint != card.cardFingerprint) {
+      throw const FormatException('读取批次不属于所在卡片');
+    }
+  }
+
   factory CardArchiveDocument.fromJson(Map<String, dynamic> json) {
     if (json['format'] != format || json['version'] != version) {
       throw const FormatException('不支持的卡片 JSON 档案格式或版本');
@@ -99,10 +107,7 @@ class CardArchiveDocument {
       _integer(fields, 'readAt', required: true, timestamp: true);
       _integer(fields, 'parseVersion', required: true, minimum: 1);
       final batch = CardReadBatch.fromJson(fields);
-      if (batch.cardId != card.id ||
-          batch.cardFingerprint != card.cardFingerprint) {
-        throw const FormatException('读取批次不属于所在卡片');
-      }
+      checkBatchOwner(card, batch);
       if (!ids.add(batch.id)) throw const FormatException('卡片中存在重复批次 ID');
       batches.add(batch);
       final extra = _extras(fields, batch.toJson().keys.toSet());
