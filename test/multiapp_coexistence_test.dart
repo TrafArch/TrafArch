@@ -67,6 +67,62 @@ void main() {
     });
   }
 
+  for (final (scenario, accepted) in [
+    ('首次已收到完整序列号', true),
+    ('续帧中补齐序列号', true),
+    ('分次读取再续帧', true),
+    ('序列号差一字节', false),
+    ('已收前缀与 FCI 冲突', false),
+  ]) {
+    test('TU 公共文件 GET RESPONSE 断场保留已收字节，$scenario', () async {
+      const full = _ChipLink._tuPublic;
+      final conflict = scenario == '已收前缀与 FCI 冲突';
+      final prefix = switch (scenario) {
+        '已收前缀与 FCI 冲突' => 'FF${full.substring(2, 24)}',
+        '序列号差一字节' => full.substring(0, 38),
+        _ => full.substring(0, 40),
+      };
+      final link = _ChipLink(cashPresent: true);
+      final scan = await LocalCardReader((command) async {
+        final result = await link.call(command);
+        final hex = _hex(command);
+        if (conflict && hex.contains(_ChipLink._tuAid)) {
+          return _ChipLink._ok('6F2B8408${_ChipLink._tuAid}9F0C1E$full');
+        }
+        if (link.selected != 'tu') return result;
+        if (hex == '00B0950000') {
+          if (scenario == '续帧中补齐序列号') {
+            return _bytes('${prefix.substring(0, 24)}6112');
+          }
+          if (scenario == '分次读取再续帧') {
+            return _ChipLink._ok(prefix.substring(0, 24));
+          }
+          return [..._bytes(prefix), 0x61, 30 - prefix.length ~/ 2];
+        }
+        if ((hex == '00C0000012' && !conflict) || hex == '00B0950C12') {
+          return _bytes('${prefix.substring(24)}610A');
+        }
+        if (command[1] == 0xC0) {
+          throw const TransportFailure(
+            kind: TransportFailureKind.tagLost,
+            message: 'fixture',
+          );
+        }
+        return result;
+      }).scan();
+      final wallet = scan.applications.singleWhere((a) => a.appId == 'tu');
+      expect(wallet.transportFailure?.kind, TransportFailureKind.tagLost);
+      expect(
+        scan.result?.parsedCard.info.applicationSerial,
+        accepted ? _ChipLink._serial : null,
+      );
+      expect(wallet.observations['SFI 0x15'], prefix);
+      expect(wallet.balanceFen, isNull);
+      expect(link.commands.last, startsWith('00C00000'));
+      expect(scan.applications.last.probed, isFalse);
+    });
+  }
+
   test('TU wallet completes a short public file only from consistent SELECT data', () async {
     const full = _ChipLink._tuPublic;
     final prefix = full.substring(0, 24);
