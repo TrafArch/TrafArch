@@ -543,6 +543,52 @@ void main() {
     );
   });
 
+  test('内存回收时同一份大快照只占一份空间，恢复后仍可保存完整原文', () async {
+    final original = _state();
+    final capture = original.capture!;
+    final item = capture.pending!;
+    final snapshot = jsonEncode({
+      ...jsonDecode(capture.snapshotJson!) as Map,
+      'futureEvidence': 'A' * (4 * 1024 * 1024),
+    });
+    final memory = _Memory();
+    final app = appFor(memory);
+    await app.init();
+    app.recoveredCapture = RecoveryCapture(
+      readAt: capture.readAt,
+      summary: capture.summary,
+      frames: capture.frames,
+      snapshotJson: snapshot,
+      canSave: true,
+      pending: PendingCardSave(
+        pendingSaveId: item.pendingSaveId,
+        readAt: item.readAt,
+        fingerprint: item.fingerprint,
+        identity: item.identity,
+        sessionDataJson: snapshot,
+      ),
+    );
+    expect(await app.handleMemoryPressure(true), isTrue);
+    final restored = RecoveryState.decode(memory.text!).capture!;
+    expect(restored.canSave, isTrue);
+    expect(restored.snapshotJson == snapshot, isTrue);
+    expect(restored.pending!.sessionDataJson == snapshot, isTrue);
+    expect(restored.frames, capture.frames);
+  });
+
+  test('去重后仍超过 8 MiB 的现场不截断原文，按 UTF-8 字节拒绝写入', () {
+    final state = RecoveryState(
+      savedAt: DateTime.now(),
+      tab: 0,
+      capture: RecoveryCapture(
+        readAt: DateTime.now(),
+        summary: {'cardName': '卡' * (3 * 1024 * 1024)},
+        frames: const [],
+      ),
+    );
+    expect(state.encode, throwsFormatException);
+  });
+
   for (final missing in ['snapshot', 'snapshotJson']) {
     test('现场缺少 $missing 时用另一份原始快照恢复和保存', () async {
       final original = _state();
@@ -550,6 +596,8 @@ void main() {
       final wire = jsonDecode(original.encode()) as Map;
       final capture = wire['capture'] as Map;
       final pending = capture['pending'] as Map;
+      // Legacy checkpoints put the same text on both sides.
+      pending['snapshot'] = text;
       (missing == 'snapshot' ? pending : capture).remove(missing);
       final memory = _Memory()..text = jsonEncode(wire);
       final app = appFor(memory);

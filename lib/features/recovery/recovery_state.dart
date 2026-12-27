@@ -68,7 +68,10 @@ class RecoveryCapture {
         'currencyCode': item.currencyCode,
         'transactionCount': item.transactionCount,
         'readAt': item.readAt?.toUtc().toIso8601String(),
-        'snapshot': item.sessionDataJson,
+        // The reader already shares a single validated snapshot between
+        // preview and save. Keep unequal copies so a conflict is still caught.
+        if (item.sessionDataJson != snapshotJson)
+          'snapshot': item.sessionDataJson,
         'identity': {
           'cardType': item.identity.cardType,
           'officialName': item.identity.officialName,
