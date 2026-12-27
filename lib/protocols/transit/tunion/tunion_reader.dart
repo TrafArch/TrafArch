@@ -377,7 +377,7 @@ class CommonUnitTu {
           ),
         );
       } on ApduTransportException catch (error) {
-        final prefix = _interruptedPrefix(error);
+        final prefix = error.interruptedPrefix;
         if (prefix != null) {
           final source = bulk ? '批量' : '#$number';
           observations['SFI 0x18 $source（续帧中断）'] = TUnionCodec.hexBytes(
@@ -810,21 +810,6 @@ class CommonUnitTu {
     return _fileContents(out, length);
   }
 
-  /// The engine keeps the last assembled 61xx prefix when GET RESPONSE
-  /// fails. The failed frame itself and its status bytes are never file data.
-  static List<int>? _interruptedPrefix(ApduTransportException error) {
-    final result = error.result;
-    final response = result.response;
-    if (!error.failure.stopsSession ||
-        response == null ||
-        response.sw1 != 0x61 ||
-        response.data.isEmpty ||
-        result.frames.last.command[1] != 0xC0) {
-      return null;
-    }
-    return response.data;
-  }
-
   Future<void> _readTransparentBytes(int sfi, int length, List<int> out) async {
     try {
       final whole = await _exchange(
@@ -849,7 +834,7 @@ class CommonUnitTu {
         if (chunk.length < want) break;
       }
     } on ApduTransportException catch (error) {
-      final prefix = _interruptedPrefix(error);
+      final prefix = error.interruptedPrefix;
       if (prefix != null && !_matchesFromStart(out, prefix)) {
         out.addAll(prefix);
       }

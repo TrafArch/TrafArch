@@ -86,14 +86,8 @@ class WuhanTongCard {
     List<ApduRecord> records, [
     CardExtras? extras,
   ]) async {
-    final whole = await _apdu(
-      const [0x00, 0xB2, 0x01, (_sfiLog << 3) | 0x05, 0x00],
-      '0x18#WHCTC',
-      records: records,
-    );
-    var nextRecord = 1;
     final logStart = records.length;
-    if (whole != null && whole.length >= _recordLength) {
+    int appendBulk(List<int> whole) {
       final count = (whole.length ~/ _recordLength).clamp(0, _maxLogs);
       for (var i = 0; i < count; i++) {
         _appendLog(
@@ -104,7 +98,30 @@ class WuhanTongCard {
       }
       // A short response can end exactly at a record boundary. Empty slots
       // still count when determining the next physical record number.
-      nextRecord = count + 1;
+      return count + 1;
+    }
+
+    const bulkSelector = (_sfiLog << 3) | 0x05;
+    final int nextRecord;
+    try {
+      final whole = await _apdu(
+        const [0x00, 0xB2, 0x01, bulkSelector, 0x00],
+        '0x18#WHCTC',
+        records: records,
+      );
+      nextRecord = whole == null ? 1 : appendBulk(whole);
+    } on ApduTransportException catch (error) {
+      if (error.interruptedPrefix case final prefix?) {
+        appendBulk(prefix);
+        records.add(
+          ApduRecord()
+            ..fileSelector = bulkSelector
+            ..response = prefix
+            ..hasError = true
+            ..label = '0x18#WHCTC（批量续帧中断）',
+        );
+      }
+      rethrow;
     }
 
     final firstBulkLog = records.skip(logStart).firstOrNull?.response;

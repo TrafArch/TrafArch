@@ -163,6 +163,54 @@ void main() {
       }
     });
 
+    test('武汉通整批续帧中断时仅保留完整槽位，空槽和尾部碎片原样可查', () async {
+      for (final length in [70, 23, 22]) {
+        final prefix = [
+          ..._logRecord,
+          ...List.filled(23, 0),
+          ...(List.of(_logRecord)..[1] = 2),
+          0xA5,
+        ].take(length).toList();
+        final commands = <String>[];
+        final link = _CardLink((cmd) {
+          final key = _hex(cmd);
+          commands.add(key);
+          if (key == '00B201C500') return [...prefix.take(11), 0x61, 0x40];
+          if (key == '00C0000040') return [...prefix.skip(11), 0x61, 0x16];
+          if (key == '00C0000016') {
+            if (length == 23) return [0x90];
+            throw _tagLost;
+          }
+          return _whctcResponse(cmd);
+        });
+        final scan = await LocalCardReader(link.call).scan();
+        final app = scan.applications.singleWhere((a) => a.appId == 'wuhan');
+        expect(app.trips.map((r) => r.recordNumber), [
+          if (length >= 23) 1,
+          if (length == 70) 3,
+        ]);
+        expect(app.trips.map((r) => r.balanceDelta), everyElement(-1000));
+        expect(app.balanceFen, 1000);
+        expect(app.state, ApplicationProbeState.partial);
+        expect(
+          app.transportFailure?.kind,
+          length == 23
+              ? TransportFailureKind.malformedFrame
+              : TransportFailureKind.tagLost,
+        );
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        expect(
+          restored.records.singleWhere((r) => r.hasError).response,
+          prefix,
+        );
+        expect(commands.last, '00C0000016');
+        expect(
+          scan.applications.singleWhere((a) => a.appId == 'cu').probed,
+          isFalse,
+        );
+      }
+    });
+
     test('整批前缀补读时移卡保留已读流水，不再探测后续应用', () async {
       final link = _CardLink((cmd) {
         if (_hex(cmd) == '00B201C500') return _ok(_logRecord);
