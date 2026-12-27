@@ -303,7 +303,7 @@ internal class NfcSessionController(private val activity: Activity) {
             if (task is SessionWork && task.session === session) io.remove(task)
         }
         val abort = closer.submit {
-            toAbort.run().forEach { Log.w("NFC", "Abort close failed: $it") }
+            if (toAbort.run().isNotEmpty()) Log.w("NFC", "Abort close failed")
         }
         // FIFO: no successor connect may run until BOTH abort and the old worker have finished.
         // Captured only after the old worker and abort have drained. A failed
@@ -377,7 +377,7 @@ internal class NfcSessionController(private val activity: Activity) {
         if (session?.state == State.WAITING) enableDiscovery(session)
         else if (session == null) {
             try { enableIdleReaderMode() } catch (error: Exception) {
-                Log.w("NFC", "Failed to enable idle reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to enable idle reader mode", error))
             }
         }
     }
@@ -387,7 +387,7 @@ internal class NfcSessionController(private val activity: Activity) {
         // Keep DISCOVERING / CONNECTED reads alive as before; suspend idle and waiting discovery.
         if (active == null || active?.state == State.WAITING) {
             try { adapter?.disableReaderMode(activity) } catch (error: Exception) {
-                Log.w("NFC", "Failed to pause reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to pause reader mode", error))
             }
         }
     }
@@ -399,7 +399,7 @@ internal class NfcSessionController(private val activity: Activity) {
         active?.let { retire(it) }
         if (!hadActiveSession && foreground) {
             try { adapter?.disableReaderMode(activity) } catch (error: Exception) {
-                Log.w("NFC", "Failed to dispose idle reader mode: ${error.message}")
+                Log.w("NFC", nfcWarning("Failed to dispose idle reader mode", error))
             }
         }
         // Finish channel replies before the messenger is detached. Physical

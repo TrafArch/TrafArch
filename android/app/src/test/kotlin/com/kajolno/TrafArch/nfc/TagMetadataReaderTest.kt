@@ -55,6 +55,11 @@ class TagMetadataReaderTest {
         assertEquals(listOf("connect"), technology.events)
     }
 
+    @Test fun androidWarningDoesNotIncludeAnExpiredTagsIdentifier() {
+        val error = SecurityException("Permission Denial: Tag ( ID: 01 02 03 04 ) is out of date")
+        assertEquals("ISO-DEP: SecurityException", nfcWarning("ISO-DEP", error))
+    }
+
     @Test fun felicaSendsOnceAfterTheSessionCheckAndPreservesTheTransportFailure() {
         val technology = Technology { true }
         technology.connect()

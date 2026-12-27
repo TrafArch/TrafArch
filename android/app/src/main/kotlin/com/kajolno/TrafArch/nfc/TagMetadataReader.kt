@@ -12,6 +12,9 @@ import android.util.Log
 import java.io.IOException
 import java.util.Locale
 
+/** Android's expired-tag errors can include a UID. Keep messages in the channel reply only. */
+internal fun nfcWarning(stage: String, error: Exception) = "$stage: ${error.javaClass.simpleName}"
+
 /** A returned connect() can already have lost the link. Let the owning
  * interface record its usual connection issue and release the handle. */
 internal fun TagTechnology.connectChecked(reuse: Boolean = false): Boolean {
@@ -228,7 +231,7 @@ internal class TagMetadataReader {
 
     private fun issue(issues: MutableList<Map<String, String?>>, stage: String, error: Exception) {
         if (error is NfcSessionClosed) throw error
-        Log.w("NFC", "$stage: ${error.message}")
+        Log.w("NFC", nfcWarning(stage, error))
         issues.add(mapOf("stage" to stage, "exception" to error.javaClass.name, "message" to error.message))
     }
 

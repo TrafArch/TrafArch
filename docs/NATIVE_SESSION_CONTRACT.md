@@ -413,6 +413,11 @@ successful frames. Native keeps exception class/message rather than guessing a
 protocol diagnosis. Full typed failure translation and partial archive retention
 belong to the parent Dart integration.
 
+Android NFC warnings in system logs use fixed operation names and optionally
+the exception class. The framework may include a tag identifier in an exception
+message. Original metadata issues and close errors remain in the private channel
+replies. This does not change the separate debug-only ISO-DEP trace.
+
 ## QR and file channels
 
 | Channel | Methods | Preserved results |
