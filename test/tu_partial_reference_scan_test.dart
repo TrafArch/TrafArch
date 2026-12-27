@@ -172,6 +172,46 @@ void main() {
     });
   }
 
+  for (final prefix in <Map<String, Object>>[
+    {'source_field': 'M0.i0.a', 'source_key': '222'},
+    {'source_field': 'M0.i0.a', 'source_key': 222008},
+    {'source_key': '222008'},
+    {'source_field': '', 'source_key': '222008'},
+  ]) {
+    test('TU 另一城市的轨道前缀缺少有效索引时保留本城站点和历史规则 $prefix', () async {
+      final app = await _readWithTu((data) {
+        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '新站名');
+        data.prefixes.add({
+          ...prefix,
+          'raw_value': ['轨道', '其他城市线路', ''],
+        });
+        data.prefixes.add({
+          'source_key': '100008',
+          'source_field': 'M0.i0.a',
+          'raw_value': ['轨道', '示例线', ''],
+        });
+        data.history.add({
+          'source_key': '100008001900',
+          'source_field': 'history',
+          'raw_value': [
+            [
+              {r'$date_literal': '2026-01-01'},
+              '*',
+              '*',
+              '示例站',
+            ],
+          ],
+        });
+      });
+      _expectRead(app);
+      expect(app.knowledgeBase!.tuStations!.queryIssue, isNull);
+      expect(
+        app.knowledgeBase!.tuStations!.railPrefixes.single.sourceKey,
+        '100008',
+      );
+    });
+  }
+
   for (final value in [
     ['轨道', '不完整线路'],
     ['轨道', '不完整线路', null],

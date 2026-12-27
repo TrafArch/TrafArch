@@ -71,6 +71,11 @@ class TuStationRepository
             'rail_history',
           ]) {
             for (final raw in document[section] as List) {
+              // One unindexable prefix must not invalidate all cities' keys,
+              // aliases and history. The source document remains untouched.
+              if (section == 'rail_prefixes' && !_canIndexRailPrefix(raw)) {
+                continue;
+              }
               final item = TuLookupValue(
                 raw['source_field'] as String,
                 raw['source_key'] as String,
@@ -90,6 +95,12 @@ class TuStationRepository
     }
     return _lookupValues = values;
   }
+
+  static bool _canIndexRailPrefix(Object? raw) => switch (raw) {
+    {'source_key': String key, 'source_field': String field} =>
+      key.length >= 5 && field.trim().isNotEmpty,
+    _ => false,
+  };
 
   /// 发布包 tu_lookup 文档中的原始轨道前缀，含只有线路条目的城市。
   Iterable<TuLookupValue> get railPrefixes => _lookup.entries
