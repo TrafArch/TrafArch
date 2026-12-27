@@ -79,6 +79,7 @@ class TuLookupService {
     required String? city,
     required String key,
     DateTime? time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     if (!_validCity(city)) return StationMatch.unmatched;
     final normalized = key.toUpperCase();
@@ -93,14 +94,20 @@ class TuLookupService {
     );
     if (source.queryIssue != null) return StationMatch.unavailable;
     if (rows.isEmpty) return _miss;
-    return _datedRailMatch(rows, normalized, time);
+    return _datedRailMatch(
+      rows,
+      normalized,
+      time,
+      wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
+    );
   }
 
   StationMatch _datedRailMatch(
     List<StationCodeEntry> rows,
     String key,
-    DateTime? time,
-  ) {
+    DateTime? time, {
+    bool wallClockUsesUtcCarrier = false,
+  }) {
     final evidence = <StationMatchEvidence>[];
     var candidates = rows;
     if (time != null) {
@@ -109,6 +116,10 @@ class TuLookupService {
       final history = source.railHistory(key);
       if (source.queryIssue != null) return StationMatch.unavailable;
       if (history.isNotEmpty) {
+        // Local TU values carry the card's civil fields. Comparing their
+        // device epoch against an instant would change names when travelling.
+        final instant = time.isUtc && !wallClockUsesUtcCarrier;
+        final clock = time.toUtc().add(time.timeZoneOffset);
         final longest = history
             .map((e) => e.sourceKey.length)
             .reduce((a, b) => a > b ? a : b);
@@ -129,7 +140,15 @@ class TuLookupService {
               break;
             }
             final cutoff = _historyCutoff((rule[0] as Map)[r'$date_literal']);
-            if (cutoff == null || !time.isBefore(cutoff)) break;
+            if (cutoff == null) break;
+            // Two instants or two civil clocks are comparable directly. If
+            // only one is zoned, apply a historical label only when the order
+            // is certain for every supported offset. Otherwise keep the
+            // verified base label, just as for a missing transaction clock.
+            final margin = instant == cutoff.zoned
+                ? Duration.zero
+                : _maxHistoryOffset;
+            if (cutoff.clock.difference(clock) <= margin) break;
             candidates = [
               for (final row in candidates)
                 // User presentation overrides keep priority over dated names.
@@ -156,24 +175,31 @@ class TuLookupService {
   static final _historyTimestamp = RegExp(
     r'^(\d{4})-?(\d{2})-?(\d{2})'
     r'(?:[ T](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,]\d+)?)?)?'
-    r'(?: ?(?:[zZ]|[+-](\d{2})(?::?(\d{2}))?))?)?$',
+    r'(?: ?(?<zone>[zZ]|[+-](?<offsetHour>\d{2})(?::?(?<offsetMinute>\d{2}))?))?)?$',
   );
 
-  static DateTime? _historyCutoff(Object? value) {
+  static const _maxHistoryOffset = Duration(hours: 14);
+
+  static ({DateTime clock, bool zoned})? _historyCutoff(Object? value) {
     if (value is! String) return null;
     final fields = _historyTimestamp.firstMatch(value);
     if (fields == null) return null;
     int part(int index) => int.parse(fields[index] ?? '0');
     final (year, month, day) = (part(1), part(2), part(3));
     final (hour, minute, second) = (part(4), part(5), part(6));
-    final (offsetHour, offsetMinute) = (part(7), part(8));
+    final offsetHour = int.parse(fields.namedGroup('offsetHour') ?? '0');
+    final offsetMinute = int.parse(fields.namedGroup('offsetMinute') ?? '0');
     if (hour > 23 || minute > 59 || second > 59) return null;
-    if (offsetMinute > 59 || offsetHour * 60 + offsetMinute > 14 * 60) {
+    if (offsetMinute > 59 ||
+        offsetHour * 60 + offsetMinute > _maxHistoryOffset.inMinutes) {
       return null;
     }
     final date = DateTime.utc(year, month, day);
     if (year == 0 || month != date.month || day != date.day) return null;
-    return DateTime.tryParse(value);
+    if (fields[4] == null) return (clock: date, zoned: false);
+    final zoned = fields.namedGroup('zone') != null;
+    final clock = DateTime.tryParse(zoned ? value : '${value}Z');
+    return clock == null ? null : (clock: clock, zoned: zoned);
   }
 
   /// Original m762p exact key: city + 16-character process terminal in M0.S.a.
@@ -494,6 +520,7 @@ class TuLookupService {
     required String? city,
     required String terminal,
     DateTime? time,
+    bool wallClockUsesUtcCarrier = false,
   }) {
     if (!_validCity(city)) return StationMatch.unmatched;
     final key = terminal.toUpperCase();
@@ -525,6 +552,7 @@ class TuLookupService {
           city: city,
           key: '$city${targets.single}',
           time: time,
+          wallClockUsesUtcCarrier: wallClockUsesUtcCarrier,
         );
         return StationMatch(
           hit.entry,

@@ -256,7 +256,7 @@ class AnalysisEngine {
       // 原 m761o：0x1E / 0x1A 均未命中时，按 0x18 基础终端查本地映射。
       final localTerminalMatch =
           !isBus && (processMatch == null || processMatch.isUnmatched)
-          ? _lookupBasicTerminal(txn.terminalId, terminalLookupCity, txn.time)
+          ? _lookupBasicTerminal(txn, terminalLookupCity)
           : null;
       final tuStationMatch =
           shanghaiLocal?.match ??
@@ -438,16 +438,16 @@ class AnalysisEngine {
 
   /// 原 m761o 基础终端映射：仅 0x1E / 0x1A 未命中时调用；未知城市不猜测。
   StationMatch? _lookupBasicTerminal(
-    String terminalId,
+    TUnionTransaction transaction,
     String? cityCode,
-    DateTime time,
   ) {
     final service = knowledge.tuLookup;
     if (service == null || cityCode == null || cityCode.isEmpty) return null;
     return service.resolveBasic(
       city: cityCode,
-      terminal: terminalId,
-      time: time,
+      terminal: transaction.terminalId,
+      time: transaction.time,
+      wallClockUsesUtcCarrier: transaction.wallClockUsesUtcCarrier,
     );
   }
 

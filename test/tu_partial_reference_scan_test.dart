@@ -108,6 +108,49 @@ void main() {
     });
   }
 
+  // The card records 08:30 without an offset. The first three boundaries
+  // are one instant; the test phone's time zone cannot settle their order.
+  for (final (cutoff, previous) in [
+    ('2024-05-01T10:00:00+08:00', false),
+    ('2024-05-01T02:00:00Z', false),
+    ('2024-05-01T02:00:00+00:00', false),
+    ('2024-05-01T12:00:00Z', false),
+    ('2024-05-01T22:30:00Z', false),
+    ('2024-05-01T22:30:01Z', true),
+    ('2024-05-01T10:00:00', true),
+    ('2024-05-01T08:30:00', false),
+  ]) {
+    test('TU 未核实时区的交易不会借用手机时区选择旧名 $cutoff', () async {
+      final app = await _readWithTu((data) {
+        data.add(
+          '1000',
+          '100008001900',
+          'M0.i0.a',
+          '示例线',
+          previous ? '基础站名' : '示例站',
+        );
+        data.history.add({
+          'source_key': '100008001900',
+          'source_field': 'history',
+          'raw_value': [
+            [
+              {r'$date_literal': cutoff},
+              '*',
+              '*',
+              previous ? '示例站' : '旧站名',
+            ],
+          ],
+        });
+      });
+      _expectRead(app);
+      final snapshot = CardSessionSnapshot.decode(
+        app.completedCardCapture!.sessionDataJson!,
+      )!;
+      expect(snapshot.context.timeZoneOffsetMinutes, isNull);
+      expect(app.analysis!.trips.single.time.hour, 8);
+    });
+  }
+
   for (final zone in ['+08:00', '+14:00', '-14:00']) {
     test('TU 有效历史名称按来源时区执行，保留原始记录 $zone', () async {
       final app = await _readWithTu((data) {

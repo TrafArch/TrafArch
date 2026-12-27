@@ -85,6 +85,13 @@ void main() {
         time: cutoff.subtract(const Duration(microseconds: 1)),
       );
       expect(before.stationName, '旧站');
+      final floating = lookup.resolveBasic(
+        city: '3310',
+        terminal: 'ABC000000001',
+        time: cutoff.subtract(const Duration(microseconds: 1)),
+        wallClockUsesUtcCarrier: true,
+      );
+      expect(floating.stationName, '新站');
       expect(before.lineName, '测试线');
       expect(
         before.evidence.map((e) => e.sourceField),
