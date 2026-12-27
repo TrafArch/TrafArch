@@ -230,6 +230,49 @@ void main() {
     );
   });
 
+  test('旧天府通次卡与主钱包仅留目录标签时，相同槽号和原文仍保留两笔', () async {
+    final app = await _scan({
+      ('TFT', '00B201C417'): _sale,
+      ('1002', '00B201C417'): _sale,
+    });
+    expect(app.trips.map((r) => r.tripDelta), [null, -291]);
+    final batch = _batch(
+      'legacy',
+      CardSessionSnapshot(
+        context: const ArchiveContext(
+          systemId: 'local_card',
+          currencyCode: 'CNY',
+          minorUnitDigits: 2,
+        ),
+        extensions: {
+          'localCardTrips': {
+            'cardKindLabel': '天府通',
+            'records': [
+              for (final row in app.trips.reversed)
+                {
+                  'recordNumber': row.recordNumber,
+                  'fileSelector': row.fileSelector,
+                  'timestamp': row.timestamp.millisecondsSinceEpoch,
+                  'label': row.label,
+                  'balanceDelta': row.balanceDelta,
+                  'rawBody': row.rawBody,
+                },
+            ],
+          },
+        },
+      ),
+    );
+    final history = _history([batch, batch]);
+    expect(
+      history.localCardRecords.map((row) => row.fields['label']),
+      unorderedEquals(['TFT / 0x18 #1', '1002 / 0x18 #1']),
+    );
+    expect(projectGalleryArchiveSpending(history).total, 291);
+    final fields = await reimportArchiveFields(batch.decoded.rawJson);
+    expect(fields.importedRecords, hasLength(2));
+    expect(projectGalleryArchiveSpending(fields).total, 291);
+  });
+
   test('旧天府通独立档案用原目录标签和同钱包币种识别人民币流水', () {
     for (final system in ['local_card', 'tunion']) {
       final batch = _batch(

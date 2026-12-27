@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../../protocols/transit/local/cards/macau_pass_card.dart';
+import '../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../protocols/transit/local/cards/wuhan_tong_card.dart';
 import '../../protocols/transit/local/local_card_models.dart';
 import '../../protocols/transit/multiapp/local_application_capture.dart'
@@ -134,15 +135,16 @@ bool hasLocalWalletAmount(
 
 bool isTftCnyPurseRecord(ApduRecord record, String? walletCurrency) {
   if (walletCurrency != 'CNY' || record.tripDelta != null) return false;
-  if (record.directory != null) return record.directory == 'TFT';
-  // Old captures retained the selected directory only in the file/slot label.
-  if (record.recordNumber < 1 || record.recordNumber > 31) return false;
-  return const [TripFile.metro, TripFile.bus, TripFile.suxinTx].any((file) {
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-    return record.fileSelector == file.p2 &&
-        record.label == 'TFT / 0x$sfi #${record.recordNumber}';
-  });
+  return _tftDirectory(record) == 'TFT';
 }
+
+String? _tftDirectory(ApduRecord record) =>
+    record.directory ??
+    TftLocalCard.legacyDirectory(
+      record.label,
+      record.fileSelector,
+      record.recordNumber,
+    );
 
 String localTripCountText(int count) => '${count > 0 ? '+' : ''}$count 次';
 

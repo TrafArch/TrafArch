@@ -8,6 +8,7 @@ import '../../../protocols/bytes.dart' show bytesEqual;
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
 import '../../../protocols/transit/local/card_aid.dart' show CardAid;
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
+import '../../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
 import '../../../protocols/transit/tunion/tunion_models.dart'
@@ -738,7 +739,14 @@ class ArchiveHistory {
             LingnanTong.isBlankFare(raw.cast<int>())) {
           return;
         }
-        final directory = fields['directory'];
+        final directory = fields['directory'] ??
+            (tft
+                ? TftLocalCard.legacyDirectory(
+                    fields['label'],
+                    fields['fileSelector'],
+                    fields['recordNumber'],
+                  )
+                : null);
         final String key;
         if (section == 'macauPass') {
           key = jsonEncode([section, fields['walletCardNumber'], raw]);
@@ -802,7 +810,8 @@ class ArchiveHistory {
               if (directory != null || tft)
                 'fileSelector': fields['fileSelector'],
               if (tft) 'walletCardNumber': walletNumber,
-              if (tft && directory == null) 'tripDelta': ?fields['tripDelta'],
+              if (tft && fields['directory'] == null)
+                'tripDelta': ?fields['tripDelta'],
               'recordNumber': fields['recordNumber'],
               'rawBody': raw,
               if (raw == null) 'timestamp': fields['timestamp'],
