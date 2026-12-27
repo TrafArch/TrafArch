@@ -224,6 +224,39 @@ void main() {
     }
   }
 
+  for (final (field, expected) in [
+    ('0000000000', null),
+    ('FFFFFFFFFF', null),
+    ('0000000001', '0000000001'),
+  ]) {
+    test('岭南通身份文件的卡号仅排除未写入值，保留钱包和前导零 $field', () async {
+      final body = realInfo.replaceRange(22, 32, field);
+      final replay = _Replay([
+        _Step(_appy),
+        _Step('00B0950046', body),
+        ..._lnt().skip(2),
+        ..._beforeTuWallet(),
+        ..._rejectTuWallet(),
+      ]);
+      final scan = await LocalCardReader(replay.call).scan();
+      replay.verify();
+      final appy = scan.applications.singleWhere(
+        (a) => a.appId == 'lingnan_appy',
+      );
+      expect(appy.cardNumber, expected);
+      expect(appy.readSucceeded, expected != null);
+      expect(appy.records[1].response, _bytes('${body}9000'));
+      final result = scan.result!;
+      expect(result.parsedCard.info.applicationSerial, expected);
+      expect(result.readResult.info.observedBalance, 3840);
+      expect(result.readResult.trips.single.balanceDelta, -100);
+      final identity = CardIdentificationService(
+        KnowledgeBase.empty(),
+      ).identify(result.parsedCard);
+      expect(identity?.cardNumber, expected);
+    });
+  }
+
   for (final cuFragment in [false, true]) {
     test('先选中的空地方应用不遮住后续有卡号和余额的钱包 CU 残片=$cuFragment', () async {
       const directory = '00A40400075041592E535A54';

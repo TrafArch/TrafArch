@@ -6,6 +6,7 @@ import '../../../bytes.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
 import '../local_card_models.dart';
+import '../local_hex.dart';
 
 class LingnanTong {
   LingnanTong(this._apdu, {DateTime Function()? today})
@@ -155,7 +156,10 @@ class LingnanTong {
     String? issuerCode,
   })
   decodeAppyInfo(List<int> body) {
-    final number = body.length < 16 ? null : compactHex(body.sublist(11, 16));
+    final serial = body.length < 16 ? null : body.sublist(11, 16);
+    final number = serial == null || LocalHex.isUnwrittenIdentifier(serial)
+        ? null
+        : compactHex(serial);
     return (
       cardNumber: number != null && RegExp(r'^[0-9]+$').hasMatch(number)
           ? number
