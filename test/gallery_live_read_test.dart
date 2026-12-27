@@ -4742,6 +4742,45 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('冷启动卡包按同次逐应用结果同时展示 TU 和 CU 标志', (tester) async {
+    final database = testDatabase();
+    final source = await _showGallery(
+      tester,
+      _CardKind.tu,
+      database: database,
+      reader: _Reader(
+        _CardKind.tu,
+        replayApdu: qingdaoMetroReplay(withExitClock: true),
+      ),
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final repo = source.app.cardRepository;
+    final saved = (await tester.runAsync(repo.getAllCards))!.single;
+    final observed = source.app.applications
+        .where((app) => app.confirmed)
+        .toList();
+    expect(observed.map((app) => app.appId), containsAll(['tu', 'cu']));
+    await _unmount(tester);
+    final cold = await _showGallery(tester, _CardKind.tu, database: database);
+    await _navigate(tester, 'cards');
+    await _settleIo(tester);
+    for (final badge in ['tunion', 'cu']) {
+      expect(find.byKey(ValueKey('wallet-$badge-${saved.id}')), findsOneWidget);
+    }
+    final preview = await tester.runAsync(() => repo.walletPreview(saved.id));
+    final evidence =
+        preview!.card.sessionSnapshot!.extensions['applicationEvidence'];
+    expect(
+      ApplicationEvidence.parseList(evidence)
+          .where((app) => app.confirmed)
+          .map((app) => (app.appId, app.cardNumber)),
+      observed.map((app) => (app.appId, app.cardNumber)),
+    );
+    expect(cold.native.discoveries, 0);
+    expect((await tester.runAsync(repo.getAllCards))!.single, saved);
+    await _unmount(tester);
+  });
+
   testWidgets('冷启动卡包使用本次观察的标志，卡面保留早期批次中的副应用卡号', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;

@@ -896,10 +896,10 @@ class CardRepository {
             WHEN json_type(j, '$.recordProvenance')='object' THEN json('{}')
             ELSE j -> '$.recordProvenance' END,
           'applicationEvidence', CASE WHEN json_type(j, '$.applicationEvidence')='array'
-            THEN (SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
+            THEN json((SELECT json_group_array(CASE WHEN e.type='object' THEN json_object(
               'appId', e.value -> '$.appId', 'displayName', e.value -> '$.displayName',
               'confirmed', e.value -> '$.confirmed', 'cardNumber', e.value -> '$.cardNumber'
-            ) END) FROM json_each(j,'$.applicationEvidence') e) END,
+            ) END) FROM json_each(j,'$.applicationEvidence') e)) END,
           'trips', json('[]'), 'rails', json('[]'), 'buses', json('[]'),
           'cycle', json('[]'), 'rawEvidence', json('[]')
         ) END END AS session_data_json
