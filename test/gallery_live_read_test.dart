@@ -3811,6 +3811,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.annual);
     expect(find.text('2026 年'), findsOneWidget);
+    final annualTicket = find.byKey(const ValueKey('annual-ticket'));
+    final annualScene = find.byKey(const ValueKey('annual-ticket-scene'));
+    for (final (mode, paper, sky) in [
+      (ThemeMode.light, const Color(0xffffffff), const Color(0xffd7e9fc)),
+      (ThemeMode.dark, const Color(0xff202b37), const Color(0xff223a56)),
+    ]) {
+      controller.update(() => controller.themeMode = mode);
+      await tester.pumpAndSettle();
+      expect(
+        (tester.widget<Container>(annualTicket).decoration as BoxDecoration)
+            .color,
+        paper,
+      );
+      final svg = find.descendant(
+        of: annualScene,
+        matching: find.byType(SvgPicture),
+      );
+      expect(svg, findsOneWidget);
+      expect(tester.widget<SvgPicture>(svg).fit, BoxFit.fill);
+      expect(
+        tester
+            .widgetList<DecoratedBox>(
+              find.descendant(
+                of: annualScene,
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .map((box) => (box.decoration as BoxDecoration).gradient)
+            .whereType<LinearGradient>()
+            .single
+            .colors
+            .first,
+        sky,
+      );
+      expect(tester.takeException(), isNull);
+    }
     expect(find.text('7 月乘车最多，共 2 趟'), findsOneWidget);
     expect(find.text('统计说明'), findsNothing);
     expect(find.text('已确认的交通支出'), findsNothing);

@@ -151,6 +151,7 @@ part 'gallery_live_read.dart';
 part 'gallery_annual_archive.dart';
 part 'gallery_annual_state.dart';
 part 'gallery_annual_page.dart';
+part 'gallery_annual_ticket_art.dart';
 part 'gallery_foreground_read.dart';
 part 'gallery_live_archive.dart';
 part 'gallery_live_knowledge.dart';

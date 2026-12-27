@@ -331,72 +331,127 @@ extension _GalleryAnnualPage on _GalleryViewState {
   );
 
   Widget _annualTicket(AnnualFootprintYear year, DateTime today) {
-    final title = switch (year.cities.length) {
-      0 => '${year.year} 年出行记录',
-      1 => '在${year.cities.single.place.label}的出行记录',
-      final count => '在 $count 座城市乘过车',
-    };
+    final palette = Theme.of(context).brightness == Brightness.dark
+        ? _AnnualTicketPalette.dark
+        : _AnnualTicketPalette.light;
+    final cities = year.cities.length;
     final period = year.year == today.year
         ? '截至 ${_annualShortDate(today)}'
         : '1 月至 12 月';
     final rail = (year.modeCounts[TripModeFilter.rail] ?? 0) > 0;
     final bus = (year.modeCounts[TripModeFilter.bus] ?? 0) > 0;
-    return _panel(
-      Column(
+    return Container(
+      key: const ValueKey('annual-ticket'),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: palette.paper,
+        border: Border.all(color: palette.border),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: t.shadows(GalleryElevation.card),
+      ),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ColoredBox(
-            color: t.tone,
-            child: Stack(
-              children: [
-                PositionedDirectional(
-                  start: 0,
-                  end: 0,
-                  bottom: 0,
-                  height: 92,
-                  child: CustomPaint(
-                    painter: _AnnualScenePainter(t, bus: bus && !rail),
+          LayoutBuilder(
+            builder: (_, constraints) {
+              final compact = constraints.maxWidth < 340;
+              return Stack(
+                key: const ValueKey('annual-ticket-scene'),
+                children: [
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [palette.sky, palette.haze],
+                        ),
+                      ),
+                      child: SvgPicture.string(
+                        palette.scene(bus: bus && !rail),
+                        fit: BoxFit.fill,
+                        excludeFromSemantics: true,
+                      ),
+                    ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 93),
-                  child: _text(
-                    title,
-                    role: GalleryTypography.section,
-                    color: t.onTone,
+                  ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: compact ? 134 : 149),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
+                      child: Text.rich(
+                        TextSpan(
+                          children: switch (cities) {
+                            0 => [TextSpan(text: '${year.year} 年出行记录')],
+                            1 => [
+                              TextSpan(
+                                text: '在${year.cities.single.place.label}的出行记录',
+                              ),
+                            ],
+                            _ => [
+                              const TextSpan(text: '在 '),
+                              TextSpan(
+                                text: '$cities',
+                                style: const TextStyle(
+                                  fontSize: 25,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const TextSpan(text: ' 座城市乘过车'),
+                            ],
+                          },
+                        ),
+                        style: GalleryTypography.section.copyWith(
+                          fontSize: compact ? 18 : 20,
+                          height: 1.32,
+                          letterSpacing: .2,
+                          color: palette.title,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              );
+            },
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+            padding: const EdgeInsets.fromLTRB(10, 15, 10, 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final (value, label) in [
+                for (final (index, (value, label)) in [
                   ('${year.tripCount}', '乘车趟数'),
                   ('${year.dayCount}', '出行天数'),
                   (
                     year.stations.isEmpty ? '—' : '${year.stations.length}',
                     '到访站点',
                   ),
-                ])
+                ].indexed)
                   Expanded(
-                    child: Padding(
+                    child: Container(
+                      decoration: index == 0
+                          ? null
+                          : BoxDecoration(
+                              border: BorderDirectional(
+                                start: BorderSide(color: palette.split),
+                              ),
+                            ),
                       padding: const EdgeInsets.symmetric(horizontal: 3),
                       child: Column(
                         children: [
                           _text(
                             value,
                             role: GalleryTypography.stat,
+                            size: 26,
+                            height: 30 / 26,
+                            color: palette.ink,
                             align: TextAlign.center,
                           ),
                           _gap(2),
                           _text(
                             label,
                             role: GalleryTypography.caption,
-                            color: t.muted,
+                            height: 1.5,
+                            color: palette.muted,
                             align: TextAlign.center,
                           ),
                         ],
@@ -407,20 +462,25 @@ extension _GalleryAnnualPage on _GalleryViewState {
             ),
           ),
           SizedBox(
-            height: 12,
-            child: CustomPaint(painter: _AnnualTicketDivider(t)),
+            height: 1,
+            child: CustomPaint(painter: _AnnualTicketDivider(palette)),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 5, 16, 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                Icon(Icons.credit_card_outlined, size: 17, color: t.muted),
-                const SizedBox(width: 7),
+                Icon(
+                  Icons.credit_card_outlined,
+                  size: 16,
+                  color: palette.muted,
+                ),
+                const SizedBox(width: 6),
                 Expanded(
                   child: _text(
                     '${year.cards.length} 张卡 · $period',
                     role: GalleryTypography.caption,
-                    color: t.muted,
+                    height: 1.5,
+                    color: palette.muted,
                   ),
                 ),
               ],
@@ -428,8 +488,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
           ),
         ],
       ),
-      padding: EdgeInsets.zero,
-      radius: 20,
     );
   }
 
@@ -906,115 +964,34 @@ String _annualDateKey(DateTime value) =>
     '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}';
 
 class _AnnualTicketDivider extends CustomPainter {
-  const _AnnualTicketDivider(this.tokens);
+  const _AnnualTicketDivider(this.palette);
 
-  final GalleryTokens tokens;
+  final _AnnualTicketPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
     final y = size.height / 2;
-    final ink = Paint()..color = tokens.outline;
-    for (double x = 9; x < size.width - 9; x += 8) {
+    final ink = Paint()..color = palette.dotted;
+    for (double x = 6; x < size.width - 6; x += 8) {
       canvas.drawLine(
         Offset(x, y),
-        Offset(math.min(x + 4, size.width - 9), y),
+        Offset(math.min(x + 4, size.width - 6), y),
         ink,
       );
     }
     for (final x in [0.0, size.width]) {
-      canvas.drawCircle(Offset(x, y), 5, Paint()..color = tokens.canvas);
-      canvas.drawCircle(Offset(x, y), 5, ink..style = PaintingStyle.stroke);
+      canvas.drawCircle(Offset(x, y), 6, Paint()..color = palette.canvas);
+      canvas.drawCircle(
+        Offset(x, y),
+        6,
+        Paint()
+          ..color = palette.border
+          ..style = PaintingStyle.stroke,
+      );
     }
   }
 
   @override
   bool shouldRepaint(_AnnualTicketDivider oldDelegate) =>
-      oldDelegate.tokens != tokens;
-}
-
-/// An original, decorative skyline and transit silhouette; all colors follow
-/// Gallery tokens rather than the fixed palette used by the HTML mock-up.
-class _AnnualScenePainter extends CustomPainter {
-  const _AnnualScenePainter(this.tokens, {required this.bus});
-
-  final GalleryTokens tokens;
-  final bool bus;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
-    canvas.save();
-    canvas.clipRect(Offset.zero & size);
-    final scale = math.min(size.width / 350, size.height / 92);
-    canvas.translate((size.width - 350 * scale) / 2, size.height - 92 * scale);
-    canvas.scale(scale);
-    final paint = Paint();
-    void paintColor(Color value) => paint.color = value;
-    void block(double x, double y, double w, double h, [double radius = 0]) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(x, y, w, h),
-          Radius.circular(radius),
-        ),
-        paint,
-      );
-    }
-
-    paintColor(Color.lerp(tokens.tone, tokens.action, .17)!);
-    canvas.drawCircle(const Offset(279, 31), 27, paint);
-    const skyline = [
-      (4.0, 34.0, 18.0),
-      (19.0, 30.0, 30.0),
-      (43.0, 19.0, 21.0),
-      (60.0, 31.0, 42.0),
-      (86.0, 30.0, 33.0),
-      (111.0, 34.0, 45.0),
-      (140.0, 20.0, 32.0),
-      (156.0, 27.0, 17.0),
-      (178.0, 19.0, 31.0),
-      (197.0, 36.0, 47.0),
-      (228.0, 37.0, 29.0),
-      (258.0, 24.0, 24.0),
-      (282.0, 24.0, 47.0),
-      (303.0, 29.0, 35.0),
-      (326.0, 24.0, 23.0),
-    ];
-    for (final (index, (x, width, height)) in skyline.indexed) {
-      paintColor(
-        Color.lerp(tokens.tone, tokens.action, index.isEven ? .26 : .18)!,
-      );
-      block(x, 74 - height, width, height, 2);
-    }
-    paintColor(Color.lerp(tokens.tone, tokens.action, .48)!);
-    block(-500, 74, 1350, 5);
-    if (!bus) {
-      block(-500, 84, 1350, 3);
-      for (double x = 6; x < 350; x += 27) {
-        block(x, 78, 4, 6, 1);
-      }
-    }
-    final x = bus ? 158.0 : 93.0;
-    final width = bus ? 108.0 : 195.0;
-    paintColor(tokens.surface);
-    block(x, 39, width, 34, bus ? 8 : 13);
-    paintColor(tokens.action);
-    block(x + 4, 63, width - 8, 3, 1.5);
-    paintColor(tokens.onTone);
-    for (double left = x + 12; left <= x + width - 24; left += 24) {
-      block(left, 45, 17, 12, 3);
-    }
-    if (bus) {
-      for (final left in [x + 22, x + width - 22]) {
-        canvas.drawCircle(Offset(left, 73), 6, paint);
-        paintColor(tokens.surfaceContainerHigh);
-        canvas.drawCircle(Offset(left, 73), 2, paint);
-        paintColor(tokens.onTone);
-      }
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_AnnualScenePainter oldDelegate) =>
-      oldDelegate.tokens != tokens || oldDelegate.bus != bus;
+      oldDelegate.palette != palette;
 }
