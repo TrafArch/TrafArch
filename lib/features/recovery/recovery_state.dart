@@ -126,13 +126,24 @@ class RecoveryCapture {
     final disposition = CaptureSaveDisposition.values
         .where((value) => value.name == json['saveDisposition'])
         .firstOrNull;
+    // The summary and frame list are auxiliary views of a verified snapshot.
+    // Neither participates in the archive write. Keep valid frames in order,
+    // without relaxing the checks on a standalone legacy capture.
+    final summary = json['summary'];
+    final source = json['frames'];
+    final frames = [
+      if (source is List)
+        for (final frame in source.whereType<Map<String, dynamic>>())
+          Map<String, dynamic>.of(frame),
+    ];
+    if (snapshot == null &&
+        (summary is! Map || source is! List || source.length != frames.length)) {
+      throw const FormatException('Invalid recovery evidence');
+    }
     return RecoveryCapture(
       readAt: captureTime,
-      summary: Map<String, Object?>.from(json['summary'] as Map),
-      frames: [
-        for (final frame in json['frames'] as List)
-          Map<String, dynamic>.from(frame as Map),
-      ],
+      summary: summary is Map ? Map<String, Object?>.from(summary) : const {},
+      frames: frames,
       snapshotJson: snapshot,
       pending: pending,
       canSave:

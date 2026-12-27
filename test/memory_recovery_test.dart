@@ -1217,6 +1217,54 @@ void main() {
     });
   }
 
+  for (final damaged in ['summary', 'frames', 'one-frame']) {
+    test('现场展示数据损坏时仍可显式保存完整快照和独立证据 $damaged', () async {
+      final state = _state();
+      final wire = jsonDecode(state.encode()) as Map;
+      final capture = wire['capture'] as Map;
+      switch (damaged) {
+        case 'summary':
+          capture['summary'] = 'unavailable';
+        case 'frames':
+          capture.remove('frames');
+        case 'one-frame':
+          (capture['frames'] as List).insert(0, null);
+      }
+      final app = appFor(_Memory()..text = jsonEncode(wire));
+      await app.init();
+      final restored = app.recoveredCapture;
+      expect(restored?.canSave, isTrue, reason: app.recoveryNotice);
+      expect(restored!.snapshotJson, state.capture!.snapshotJson);
+      expect(
+        restored.frames,
+        damaged == 'frames' ? isEmpty : state.capture!.frames,
+      );
+      expect(
+        restored.summary,
+        damaged == 'summary' ? isEmpty : state.capture!.summary,
+      );
+      expect(await app.cardRepository.getAllCards(), isEmpty);
+      expect(await app.saveRecoveredCapture(), ArchiveSaveResult.created);
+      final saved = (await app.cardRepository.exportDocuments()).single;
+      expect(saved.card.cardFingerprint, 'TU::001234');
+      final batch = saved.batches.single;
+      expect(batch.readAt, state.capture!.readAt.millisecondsSinceEpoch);
+      expect(jsonDecode(batch.payloadJson)['futureField'], 17);
+      expect(jsonDecode(batch.payloadJson)['rawEvidence'], [
+        {'raw': '0010'},
+      ]);
+    });
+  }
+
+  test('没有独立快照时不接受已损坏的展示帧', () {
+    final wire = jsonDecode(_state().encode()) as Map;
+    final capture = wire['capture'] as Map;
+    capture.remove('snapshotJson');
+    (capture['pending'] as Map).remove('snapshot');
+    capture['frames'] = [false];
+    expect(() => RecoveryState.decode(jsonEncode(wire)), throwsFormatException);
+  });
+
   testWidgets('恢复时异常的可选摘要不阻断首页或丢弃有效待保存快照', (tester) async {
     final wire = jsonDecode(_state().encode()) as Map;
     wire['tab'] = 0;
