@@ -467,6 +467,124 @@ void main() {
     expect(link.commands.last, _secondCashRecord);
   });
 
+  test('钱包无 Le 选择后的 6Cxx 修正 GET RESPONSE，保留完整应用名', () async {
+    const noLe = '00A4040008A000000632010105';
+    final link = _ChipLink(cashPresent: true);
+    final sent = <String>[];
+    final scan = await LocalCardReader((command) async {
+      final hex = _hex(command);
+      sent.add(hex);
+      if (hex == walletSelect) return [0x67, 0];
+      if (hex == noLe) return _bytes('6F0A84086110');
+      if (hex == '00C0000010') return [0x6C, 8];
+      if (hex == '00C0000008') {
+        link.selected = 'tu';
+        return _ChipLink._ok(_ChipLink._tuAid);
+      }
+      if (hex.contains(_ChipLink._tuAid)) return [0x6E, 0];
+      return link.call(command);
+    }).scan();
+    expect(
+      sent.skip(sent.indexOf(walletSelect)).take(5),
+      [walletSelect, noLe, '00C0000010', '00C0000008', '00B0950000'],
+    );
+    final wallet = scan.applications.singleWhere((app) => app.appId == 'tu');
+    expect(wallet.observations['SELECT FCI'], '6F0A8408${_ChipLink._tuAid}');
+    expect(wallet.balanceFen, 10000);
+    expect(scan.applications.last.recordCount, 1);
+    _expectNoBankCommands(link);
+  });
+
+  test('钱包选择的续帧拒绝不触发无 Le 重选', () async {
+    for (final status in ['6700', '6A86', '6A82']) {
+      final link = _ChipLink(tuPresent: false, cashPresent: true);
+      final scan = await LocalCardReader((command) async {
+        final hex = _hex(command);
+        if (hex == _ChipLink._mf) return _ChipLink._ok(dualDirectory);
+        if (hex == walletSelect) return [0x61, 8];
+        if (hex == '00C0000008') return _bytes(status);
+        if (hex.startsWith('80A4040008${_ChipLink._tuAid}')) {
+          return [0x6E, 0];
+        }
+        return link.call(command);
+      }).scan();
+      expect(link.commands, isNot(contains('00A4040008A000000632010105')));
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('现金应用及回退 MF 选择收到长度或参数拒绝时只省略 Le', () async {
+    for (final fromMf in [true, false]) {
+      const noLeCash = '00A4040008A000000632010106';
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) {
+          if (link.selected == 'tu') return [0x6A, 0x86];
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (link.selected == 'tu' && command == '00A40000023F00') {
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (command == _cashSelect) {
+          if (fromMf && link.selected == 'tu') return [0x6A, 0x82];
+          return [0x67, 0];
+        }
+        if (command == noLeCash) {
+          link.selected = 'tuCash';
+          return _ChipLink._ok(link.cashFci);
+        }
+        return link.call(apdu);
+      }).scan();
+      expect(sent.skip(sent.indexOf(_cashSelect)), [
+        _cashSelect,
+        if (fromMf) ...[_ChipLink._mf, '00A40000023F00', _cashSelect],
+        noLeCash,
+        _cashFormat,
+        _cashRecord,
+      ]);
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.applications.last.recordCount, 1);
+      _expectNoBankCommands(link);
+    }
+  });
+
+  test('现金无 Le 选择不能借用钱包 FCI，续帧中断保留完整钱包', () async {
+    for (final lost in [false, true]) {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final hex = _hex(apdu);
+        sent.add(hex);
+        if (hex == _cashSelect) return [0x6A, 0x86];
+        if (hex == '00A4040008A000000632010106') return [0x61, 0x16];
+        if (hex == '00C0000016') {
+          if (lost) {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+          return _ChipLink._ok(
+            link.cashFci.replaceFirst('A000000632010106', _ChipLink._tuAid),
+          );
+        }
+        return link.call(apdu);
+      }).scan();
+      expect(sent.last, '00C0000016');
+      expect(sent, isNot(contains(_cashFormat)));
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.result!.parsedCard.transactions.single.amountFen, 200);
+      expect(scan.applications.last.confirmed, isFalse);
+      expect(scan.terminalError != null, lost);
+      _expectNoBankCommands(link);
+    }
+  });
+
   test('CU 探测后 MF 报 6A86，按无 Le 复位再选钱包，最后探测现金', () async {
     final link = _ChipLink(cashPresent: true);
     final sent = <String>[];

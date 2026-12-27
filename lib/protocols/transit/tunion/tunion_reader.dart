@@ -7,6 +7,7 @@ import 'tunion_apdu.dart';
 import 'tunion_codec.dart';
 import 'tunion_models.dart';
 import 'tunion_process_parser.dart';
+import 'tunion_selection.dart';
 import '../local/apdu_exchange.dart';
 import '../local/local_card_models.dart';
 
@@ -247,15 +248,9 @@ class CommonUnitTu {
 
   // ---- TU 应用与文件读取 ----
 
-  // Case 3 omits only the trailing Le. A plain "not found" on another
-  // card should not cost extra scans without evidence of this wallet.
   Future<List<int>> _selectFile(List<int> withLe, {bool listed = false}) async {
-    final response = await _exchange(withLe);
-    final sw = ApduSw.of(response);
-    if (sw == 0x6700 || sw == 0x6A86 || (listed && sw == 0x6A82)) {
-      return _exchange(withLe.sublist(0, withLe.length - 1));
-    }
-    return response;
+    final result = await selectTUnionFile(_apdu, withLe, walletListed: listed);
+    return result.response?.raw ?? const [];
   }
 
   Future<bool> _selectApplication(List<int> aid) async {

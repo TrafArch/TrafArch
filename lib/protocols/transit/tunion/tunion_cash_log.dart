@@ -5,6 +5,7 @@ import '../local/local_hex.dart';
 import 'tunion_apdu.dart';
 import 'tunion_codec.dart';
 import 'tunion_reader.dart';
+import 'tunion_selection.dart';
 
 const _purchaseLogSfi = 0x0B;
 const _maxRecords = 0xFE;
@@ -114,7 +115,7 @@ class TUnionCashLogReader {
     final records = <TUnionCashLogRecord>[];
     try {
       final command = TUnionApdu.select(CommonUnitTu.cashAid);
-      final attempt = await _apdu.exchange(command, policy: _exchangePolicy);
+      final attempt = await _select(command);
       var selection = _response(attempt);
       // Some cards expose sibling applications only from MF. Do not add
       // extra commands for a normal miss or for a GET RESPONSE rejection.
@@ -122,8 +123,8 @@ class TUnionCashLogReader {
           selection.statusWord == 0x6A82 &&
           attempt.frames.last.command[1] == 0xA4) {
         final mf = TUnionApdu.selectFile(const [0x3F, 0]);
-        final master = await _exchange(mf);
-        if (master.isSuccess) selection = await _exchange(command);
+        final master = _response(await _select(mf));
+        if (master.isSuccess) selection = _response(await _select(command));
       }
       if (!selection.isSuccess) {
         return TUnionCashLog(issue: '电子现金选择失败（${_status(selection)}）');
@@ -200,6 +201,9 @@ class TUnionCashLogReader {
       );
     }
   }
+
+  Future<ApduExchangeResult> _select(List<int> command) =>
+      selectTUnionFile(_apdu, command, policy: _exchangePolicy);
 
   Future<ResponseApdu> _exchange(List<int> command) async {
     final result = await _apdu.exchange(command, policy: _exchangePolicy);
