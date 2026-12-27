@@ -17,7 +17,7 @@ import 'support/jt_t1179_sample.dart';
 import 'support/test_database.dart';
 
 void main() {
-  testWidgets('相机权限异常只显示授权提示，隐藏平台详情并允许重试', (tester) async {
+  testWidgets('拒绝相机权限后回到前台只显示授权提示，点重试才再次申请', (tester) async {
     final previous = MobileScannerPlatform.instance;
     final frames = StreamController<BarcodeCapture?>.broadcast();
     addTearDown(frames.close);
@@ -26,6 +26,7 @@ void main() {
     addTearDown(() => MobileScannerPlatform.instance = previous);
     await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
     await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     camera.starting.completeError(
       const MobileScannerException(
         errorCode: MobileScannerErrorCode.permissionDenied,
@@ -34,7 +35,13 @@ void main() {
         ),
       ),
     );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
+    expect(camera.starts, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(camera.starts, 1);
     expect(find.textContaining('/data/user'), findsNothing);
     expect(find.textContaining('MobileScannerException'), findsNothing);
     expect(find.textContaining('相机权限'), findsOneWidget);

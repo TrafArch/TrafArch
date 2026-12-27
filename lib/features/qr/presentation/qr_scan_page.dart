@@ -34,6 +34,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
   int? _startedRequest;
   bool _finishing = false;
   bool _stopFailed = false;
+  bool _permissionDenied = false;
   bool _frameFailed = false;
   List<int>? _pendingPayload;
   String? _cameraError;
@@ -54,6 +55,11 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     _syncCamera();
   }
 
+  void _retryCamera() {
+    _permissionDenied = false;
+    _syncCamera();
+  }
+
   void _syncCamera() {
     // Invalidate old frames synchronously. Keep a queued stop even if the
     // window regains focus before the next microtask runs.
@@ -61,7 +67,9 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
     if (_frameFailed) setState(() => _frameFailed = false);
     final start = _cameraWanted;
     _cameraWork = _cameraWork.then((_) async {
-      if (!mounted || _handled) return;
+      // Dismissing the permission dialog can queue a resume before the
+      // denial arrives. Only an explicit retry may request access again.
+      if (!mounted || _handled || _permissionDenied) return;
       try {
         if (_stopFailed || !start) await _stopCamera();
         if (!mounted || _handled || request != _cameraRequest) return;
@@ -77,6 +85,10 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         // usable and provide a retry instead of leaving an unhandled Future.
         if (mounted) {
           setState(() {
+            _permissionDenied =
+                !_stopFailed &&
+                error is MobileScannerException &&
+                error.errorCode == MobileScannerErrorCode.permissionDenied;
             _cameraError = _stopFailed
                 ? '相机尚未确认关闭，请重试。'
                 : _cameraFailureMessage(error);
@@ -261,7 +273,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                     onDetectError: _onDetectError,
                     errorBuilder: (context, error) => _ScanErrorView(
                       message: _cameraFailureMessage(error),
-                      onRetry: _syncCamera,
+                      onRetry: _retryCamera,
                     ),
                     overlayBuilder: (context, constraints) => Stack(
                       fit: StackFit.expand,
@@ -297,7 +309,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                         message: error,
                         onRetry: _handled
                             ? () => _finish(_pendingPayload)
-                            : _syncCamera,
+                            : _retryCamera,
                       ),
                     ),
                   if (_finishing)
