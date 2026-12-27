@@ -194,7 +194,12 @@ class RecoveryState {
     }
     final data = jsonDecode(text) as Map<String, dynamic>;
     if (data['version'] != 1) throw const FormatException('Recovery version');
-    final savedAt = DateTime.parse(data['savedAt'] as String);
+    // Reject impossible dates before checking the checkpoint lifetime.
+    // DateTime.parse alone normalizes e.g. February 30 into March.
+    final savedAt = tryParseArchiveReadTime(data['savedAt'])?.toUtc();
+    if (savedAt == null) {
+      throw const FormatException('Invalid recovery save time');
+    }
     final age = (now ?? DateTime.now()).difference(savedAt);
     if (age > maxAge || age < const Duration(minutes: -5)) {
       throw const FormatException('Recovery expired');
@@ -226,9 +231,9 @@ class RecoveryState {
           ? null
           : RecoveryCapture.fromJson(data['capture'] as Map<String, dynamic>),
       qrBytes: qr,
-      qrCapturedAt: qr != null && data['qrCapturedAt'] is String
-          ? DateTime.tryParse(data['qrCapturedAt'] as String)?.toUtc()
-          : null,
+      qrCapturedAt: qr == null
+          ? null
+          : tryParseArchiveReadTime(data['qrCapturedAt'])?.toUtc(),
       filters: filters,
     );
   }

@@ -905,6 +905,43 @@ void main() {
     });
   }
 
+  for (final time in [
+    '2026-02-30T08:00:00Z',
+    '2026-11-04T25:00:00+08:00',
+    '2026-11-04T12:30:00+08:99',
+  ]) {
+    test('乘车码获取时间越界时不推断有效期，保留原码和同一现场的待保存卡片 $time', () async {
+      final data = jsonDecode(_state().encode());
+      data['qrBytes'] = sampleQr();
+      data['qrCapturedAt'] = time;
+      final memory = _Memory()..text = jsonEncode(data);
+      final app = appFor(memory);
+      await app.init();
+      expect(app.qr.capturedAt, isNull, reason: time);
+      expect(app.qrRaw, sampleQr());
+      expect(app.hasQrData, isTrue);
+      expect(app.recoveredCapture?.canSave, isTrue);
+      expect(await app.handleMemoryPressure(true), isTrue);
+      expect(jsonDecode(memory.text!).containsKey('qrCapturedAt'), isFalse);
+    });
+  }
+
+  test('现场的保存日期越界时不自动进位绕过有效期，正确的时区偏移仍可还原', () {
+    final now = DateTime.utc(2026, 3, 2, 9);
+    final data = jsonDecode(_state(savedAt: now).encode());
+    data['savedAt'] = '2026-02-30T09:00:00Z';
+    expect(
+      () => RecoveryState.decode(jsonEncode(data), now: now),
+      throwsFormatException,
+    );
+    data['savedAt'] = '2026-03-02T17:00:00+08:00';
+    data['qrBytes'] = sampleQr();
+    data['qrCapturedAt'] = '2026-03-02T16:59:00+08:00';
+    final valid = RecoveryState.decode(jsonEncode(data), now: now);
+    expect(valid.savedAt.toUtc(), now);
+    expect(valid.qrCapturedAt, DateTime.utc(2026, 3, 2, 8, 59));
+  });
+
   test('字节范围内但无法解析的二维码仍能与卡片一起恢复供查看原始数据', () async {
     final data = jsonDecode(_state().encode());
     data['qrBytes'] = [0, 255, 1];
