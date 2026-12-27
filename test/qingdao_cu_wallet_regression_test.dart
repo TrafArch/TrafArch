@@ -317,6 +317,50 @@ void main() {
     );
   });
 
+  for (final scenario in ['时钟齐全', '缺出站时钟', '后续中断']) {
+    test('CU 0x19 不重复请求已取得的时钟，$scenario', () async {
+      final interrupted = scenario == '后续中断';
+      final chip = _Chip(
+        metroPair: true,
+        interruptAt: interrupted ? '00B208CC00' : null,
+      );
+      final result = (await LocalCardReader((apdu) async {
+        final response = await chip.call(apdu);
+        if (chip._selected == 'cu' &&
+            apdu[1] == 0xB2 &&
+            apdu[3] == 0xCC &&
+            apdu[4] == 0) {
+          if (apdu[2] == 7 && scenario == '缺出站时钟') return [0x6A, 0x83];
+          if (apdu[2] == 3 || apdu[2] == 7) return [0x6C, 0x20];
+          if (apdu[2] < 8) return [...List.filled(32, 0), 0x90, 0];
+        }
+        return response;
+      }).read())!;
+      for (final slot in [3, 7]) {
+        final command = '00B20${slot}CC20';
+        expect(chip.commands.where((c) => c == command), hasLength(1));
+      }
+      final files = result.parsedCard.cityUnionFiles;
+      expect(files.where((f) => f.sfi == 0x19), hasLength(2));
+      final views = analyzeCuTransactions(files, KnowledgeBase.empty());
+      expect(completeQingdaoMetroLinks(views), hasLength(1));
+      expect(views.first.amountText(), '-¥1.80');
+      final archived = projectCuArchive(
+        ArchiveHistoryResult(card: null, batches: [_batch('read', views)]),
+      );
+      expect(completeQingdaoMetroLinks(archived.transactions), hasLength(1));
+      if (interrupted) {
+        expect(chip.commands.last, '00B208CC00');
+        expect(
+          result.readResult.transportFailure?.kind,
+          TransportFailureKind.tagLost,
+        );
+      } else {
+        expect(chip.commands, contains(_tuSelect));
+      }
+    });
+  }
+
   test(
     'Qingdao latest metro clocks pair only the matching wallet rows',
     () async {

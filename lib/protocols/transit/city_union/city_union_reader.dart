@@ -119,7 +119,7 @@ class CommonUnitCu {
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
     if (_matchesTuIdentity(public, tuWallet)) return;
     if (readBalance) await _readBalance();
-    for (final sfi in const [0x18, 0x10, 0x1A, 0x06, 0x19]) {
+    for (final sfi in const [0x18, 0x10, 0x1A, 0x06]) {
       await _readRecords(sfi, files);
     }
     final debits = _resolveMirrors(files, public, tuWallet)
@@ -128,27 +128,27 @@ class CommonUnitCu {
           (r) =>
               r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
         );
-    if (debits.any((r) => r.amountRaw == 0) &&
-        debits.any((r) => r.amountRaw > 0)) {
-      for (final slot in const [3, 7]) {
-        final resp = await _exchange(
-          TUnionApdu.readRecord(0x19, slot, le: 0x20),
+    final pendingClocks = <int>{
+      if (debits.any((r) => r.amountRaw == 0) &&
+          debits.any((r) => r.amountRaw > 0)) ...[3, 7],
+    };
+    await _readRecords(0x19, files, pendingClocks: pendingClocks);
+    for (final slot in pendingClocks) {
+      final resp = await _exchange(TUnionApdu.readRecord(0x19, slot, le: 0x20));
+      if (!_isSuccess(resp)) continue;
+      final data = _stripSw(resp);
+      final tap = QingdaoMetroTap(slot, data);
+      if (tap.clock != null) {
+        files.add(tap);
+      } else if (data.length != 23 && !_isBlankRecord(data)) {
+        files.add(
+          CityUnionRawFileView(
+            sfi: 0x19,
+            recordNumber: slot,
+            raw: data,
+            reason: '第 $slot 槽未确认时间布局',
+          ),
         );
-        if (!_isSuccess(resp)) continue;
-        final data = _stripSw(resp);
-        final tap = QingdaoMetroTap(slot, data);
-        if (tap.clock != null) {
-          files.add(tap);
-        } else if (data.length != 23 && !_isBlankRecord(data)) {
-          files.add(
-            CityUnionRawFileView(
-              sfi: 0x19,
-              recordNumber: slot,
-              raw: data,
-              reason: '第 $slot 槽未确认时间布局',
-            ),
-          );
-        }
       }
     }
     if (public != null) await _readDisplayNumber(public, files);
@@ -345,7 +345,11 @@ class CommonUnitCu {
   /// 0x1A may hold standard recharge or a consumption channel. 0x19
   /// may hold foreign transactions or 32-byte statistics. A file number
   /// alone provides neither a transaction type nor a debit/credit sign.
-  Future<void> _readRecords(int sfi, List<CityUnionFileView> out) async {
+  Future<void> _readRecords(
+    int sfi,
+    List<CityUnionFileView> out, {
+    Set<int>? pendingClocks,
+  }) async {
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
       final resp = await _exchange(
@@ -357,6 +361,16 @@ class CommonUnitCu {
       if (_isBlankRecord(data)) continue;
       if (firstData != null && bytesEqual(firstData, data)) break;
       firstData ??= data;
+      // The ordinary read (including a 6C20 retry) can already supply the
+      // complete statistics slot. Preserve it even if a later slot fails.
+      if (pendingClocks != null && pendingClocks.contains(slot)) {
+        final tap = QingdaoMetroTap(slot, data);
+        if (tap.clock != null) {
+          out.add(tap);
+          pendingClocks.remove(slot);
+          continue;
+        }
+      }
       final kind = CityUnionFileParser.walletRecordKind(sfi, data);
       CityUnionWalletTransaction? record;
       String? reason;
