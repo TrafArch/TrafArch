@@ -531,6 +531,33 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('惯性滚动时切走行程，返回时保留切换时的阅读位置', (tester) async {
+    final sample = c.trips.first;
+    c.trips = [
+      for (var i = 0; i < 40; i++) {...sample, 'exitStation': '终点$i'},
+    ];
+    c.hasRead = true;
+    c.navigate(GalleryPage.trips);
+    await mount(tester);
+    final trips = find.byKey(const ValueKey(GalleryPage.trips));
+    ScrollPosition position() => tester
+        .state<ScrollableState>(galleryVerticalScroll(within: trips))
+        .position;
+    await tester.fling(trips, const Offset(0, -320), 2000);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final before = position().pixels;
+    expect(before, greaterThan(300));
+    expect(position().isScrollingNotifier.value, isTrue);
+    await tester.tap(find.byKey(const ValueKey('nav-cards')));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(trips, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('nav-trips')));
+    await tester.pumpAndSettle();
+    expect(position().pixels, closeTo(before, .1));
+  });
+
   testWidgets('连续切换三页再点回卡包，仍可见的卡片从当前位置返回', (tester) async {
     c.navigate(GalleryPage.cards);
     await mount(tester);

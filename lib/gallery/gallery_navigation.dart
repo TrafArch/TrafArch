@@ -989,6 +989,18 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
         }
       });
   final Map<GalleryPage, _GalleryMainSlot> _slots = {};
+  ScrollableState? _scrolling;
+
+  bool _trackScroll(ScrollNotification event) {
+    if (event.depth != 0 || event.metrics.axis != Axis.vertical) return false;
+    if (event is ScrollStartNotification && event.context != null) {
+      _scrolling = Scrollable.maybeOf(event.context!);
+    } else if (event is ScrollEndNotification) {
+      _scrolling = null;
+    }
+    return false;
+  }
+
   double get _value => _GalleryMotion.curve.transform(_animation.value);
 
   @override
@@ -1006,6 +1018,18 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
   @override
   void didUpdateWidget(_GalleryMainTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.page != oldWidget.page) {
+      // End the fling before TickerMode suspends it. This also lets the
+      // scrollable save its live offset before the outgoing slot is removed.
+      final scroll = _scrolling;
+      _scrolling = null;
+      if (scroll != null && scroll.mounted) {
+        final position = scroll.position;
+        if (position.isScrollingNotifier.value) {
+          position.jumpTo(position.pixels);
+        }
+      }
+    }
     if (widget.reduceMotion) {
       _animation.stop();
       _slots.clear();
@@ -1088,7 +1112,12 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
                         child: RepaintBoundary(
                           child: ColoredBox(
                             color: Theme.of(context).scaffoldBackgroundColor,
-                            child: item.value.child,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: item.key == widget.page
+                                  ? _trackScroll
+                                  : null,
+                              child: item.value.child,
+                            ),
                           ),
                         ),
                       ),
