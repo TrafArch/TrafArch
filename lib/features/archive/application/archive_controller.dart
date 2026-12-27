@@ -667,14 +667,16 @@ class ArchiveController extends OwnedNotifier {
     String? initialCustomName,
   ) async {
     var payload = item.sessionDataJson;
+    final at = item.readAt?.millisecondsSinceEpoch;
     if (item.balanceFen == null &&
         existing?.balanceFen != null &&
         payload != null) {
       final source = (await ArchiveHistory(repository).load(existing!.id))
           .balanceSource;
-      if (source != null) payload = withRetainedBalanceSource(payload, source);
+      if (source != null && (at == null || source.observedAt <= at)) {
+        payload = withRetainedBalanceSource(payload, source);
+      }
     }
-    final at = item.readAt?.millisecondsSinceEpoch;
     final mayKeepPartialEnvelope =
         item.balanceFen == null ||
         (at != null &&

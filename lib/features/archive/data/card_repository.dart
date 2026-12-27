@@ -226,6 +226,7 @@ class CardRepository {
       matched = _newestEquivalentBatch(
         backfill ? await _orderedReadBatches(cardId) : previousBatches,
         payload,
+        latePartialAt: !latest && balanceFen == null ? at : null,
       );
       // Equal-time retries retain the original batch envelope. Keep the same
       // envelope in the summary so it cannot be mistaken for a legacy read.
@@ -418,17 +419,38 @@ class CardRepository {
 
   CardReadBatch? _newestEquivalentBatch(
     List<CardReadBatch> batches,
-    String payload,
-  ) {
+    String payload, {
+    int? latePartialAt,
+  }) {
     // The ownership check already fetched these rows in replay priority.
     // A byte-identical latest batch needs no extra snapshot decoding.
     late final incoming = CardSessionSnapshot.contentIdentity(payload);
     for (final batch in batches) {
+      late final stored = CardSessionSnapshot.contentIdentity(batch.payloadJson);
       if (batch.payloadJson == payload ||
-          incoming != null &&
-              CardSessionSnapshot.contentIdentity(batch.payloadJson) ==
-                  incoming) {
+          incoming != null && stored == incoming) {
         return batch;
+      }
+      // Retrying a partial read after another balance arrived must not
+      // attach that future balance or duplicate the original observation.
+      // This path cannot refresh a batch or replace its original link.
+      if (batch.readAt == latePartialAt &&
+          batch.payloadJson.contains('"retainedBalanceSource"') &&
+          !payload.contains('"retainedBalanceSource"') &&
+          incoming != null &&
+          stored != null) {
+        final previous = CardSessionSnapshot.decode(batch.payloadJson);
+        final link = ArchiveBalanceSource.fromJson(
+          previous?.extensions['retainedBalanceSource'],
+        );
+        if (link != null &&
+            link.observedAt <= batch.readAt &&
+            CardSessionSnapshot.contentIdentity(
+                  withRetainedBalanceSource(payload, link),
+                ) ==
+                stored) {
+          return batch;
+        }
       }
     }
     return null;

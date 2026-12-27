@@ -138,7 +138,51 @@ void main() {
     expect(history.balanceSource!.observedAt, 100);
     expect(history.batches, hasLength(2));
     await save('next', 300, 800);
-    expect((await repo.exportDocuments()).single.batches, hasLength(3));
+    final changed = (await repo.exportDocuments()).single;
+    expect(changed.batches, hasLength(3));
+    await save('retry-partial', 200, null);
+    final late = (await repo.exportDocuments()).single;
+    expect(late.batches.map((b) => b.readAt), [300, 200, 100]);
+    expect(late.batches, changed.batches);
+    expect(late.card.balanceText, 'JP￥800');
+  });
+
+  test('补存旧的部分读取不引用未来余额，重试不会重复入批', () async {
+    final app = _app(testDatabase());
+    await app.init();
+    final repo = app.cardRepository;
+    Future<void> save(String attempt, int at, int? balance) async {
+      await _complete(
+        app,
+        _read(balance: balance),
+        attempt,
+        DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
+      );
+      expect(await app.acceptPendingSave(attempt), isTrue);
+    }
+
+    await save('partial', 100, null);
+    await save('measured', 200, 900);
+    final first = (await repo.exportDocuments()).single;
+    await save('retry', 100, null);
+    final retry = (await repo.exportDocuments()).single;
+    expect(retry.batches.map((b) => b.readAt), [200, 100]);
+    expect(retry.batches, first.batches);
+    expect(retry.card, first.card);
+    expect(retry.card.balanceText, 'JP￥900');
+
+    await _complete(
+      app,
+      _read(balance: null, history: false),
+      'different',
+      DateTime.fromMillisecondsSinceEpoch(100, isUtc: true),
+    );
+    expect(await app.acceptPendingSave('different'), isTrue);
+    final changed = (await repo.exportDocuments()).single;
+    expect(changed.batches, hasLength(3));
+    final added = changed.batches.singleWhere((b) => !first.batches.contains(b));
+    expect(added.payloadJson, isNot(contains('"retainedBalanceSource"')));
+    expect(changed.card, first.card);
   });
 
   test('合并独立备份时较新一次漏读余额，摘要与详情都保留原日元精度', () async {
