@@ -1,4 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/local_card_reader.dart';
 import 'package:transit_card_analyzer/features/scan/application/registered_local_wallets.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
@@ -18,6 +20,49 @@ const common = '0123456789ABCDEF00009876543210112233445520200101202911300000';
 const sale = '0001000000000001230911223344556620261124173859';
 
 void main() {
+  for (final aid in [suxin, tft]) {
+    test('$aid 空白应用号不能合档，独立展示号、余额和原始数据仍保留', () async {
+      final service = CardIdentificationService(KnowledgeBase.empty());
+      for (final serial in ['FF' * 10, '00' * 10, '00FF' * 5]) {
+        final valid = serial == '00FF' * 5;
+        final display = valid ? 'FF' * 8 : '0123456789ABCDEF';
+        final body = LocalHex.hexToBytes('${display}0000${serial}20200101202911300000');
+        var selected = false;
+        final result = (await LocalCardReader((bytes) async {
+          final cmd = LocalHex.bytesToHex(bytes);
+          if (bytes[1] == 0xA4) {
+            selected = cmd == aid;
+            return selected ? ok : missing;
+          }
+          if (!selected) return missing;
+          return switch (cmd) {
+            suzhouPinVerify => ok,
+            '00B095001E' => [...body, ...ok],
+            '805C000104' || '805C000204' => [0, 0, 0, 56, ...ok],
+            '00B201C417' => [...LocalHex.hexToBytes(sale), ...ok],
+            _ => missing,
+          };
+        }).read())!;
+        final app = result.applications.singleWhere((a) => a.confirmed);
+        final restored = ApplicationEvidence.tryParse(app.toJson())!;
+        final info = (restored.payload as ReadResult).info;
+        expect(info.rawInfo, body);
+        expect(info.observedBalance, 56);
+        expect(restored.trips.single.balanceDelta, -291);
+        final identity = service.identify(result.parsedCard);
+        if (valid) {
+          expect(identity?.fingerprint, 'local_card::$serial');
+          expect(identity?.cardNumber, serial);
+          expect(restored.cardNumber, serial);
+        } else {
+          expect(identity, isNull);
+          expect(info.cardNumber, isEmpty);
+          expect(restored.cardNumber, aid == suxin ? display : null);
+        }
+      }
+    });
+  }
+
   for (final aid in [suxin, cika, tft]) {
     test('$aid 单槽短读保留原文并继续读取后续有效流水', () async {
       var selected = false;

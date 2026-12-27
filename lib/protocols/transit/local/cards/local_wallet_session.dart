@@ -81,10 +81,16 @@ class LocalWalletSession {
     if (raw != null) {
       info.rawInfo = raw;
       info.issuerCode2 = LocalHex.bytesToHex(raw.sublist(0, 4));
-      info.cardNumber = LocalHex.bytesToHex(raw.sublist(10, 20));
-      info.displayCardNumber = suxin
-          ? LocalHex.bytesToHex(raw.sublist(0, 8))
-          : info.cardNumber;
+      final serial = raw.sublist(10, 20);
+      if (LocalHex.isUnwrittenIdentifier(serial)) {
+        issues.add('$directory / 0x15 · 应用序列号未写入');
+      } else {
+        info.cardNumber = LocalHex.bytesToHex(serial);
+      }
+      final display = suxin ? raw.sublist(0, 8) : serial;
+      if (!LocalHex.isUnwrittenIdentifier(display)) {
+        info.displayCardNumber = LocalHex.bytesToHex(display);
+      }
       if (suxin) {
         info.cityCode = 2150;
         info.issueDate = TUnionCodec.parseBcdDate(raw.sublist(20, 24));
