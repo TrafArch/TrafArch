@@ -241,6 +241,35 @@ void main() {
     });
   }
 
+  for (final recovered in [false, true]) {
+    testWidgets('查询和停用都失败后撤回授权仍会确认停用状态，通道恢复=$recovered', (tester) async {
+      final store = MemorySettingsStore({
+        SettingsKeys.legalConsent: 'v3:analytics-on',
+      });
+      failQuery = true;
+      failDisabling = true;
+      await tester.pumpWidget(withPreference(store));
+      await tester.pumpAndSettle();
+      final preference = AnalyticsPreferenceScope.maybeOf(
+        tester.element(tile),
+      )!;
+      final before = preference.failureRevision!();
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+      failQuery = false;
+      failDisabling = !recovered;
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(changes, recovered ? [false] : isEmpty);
+      expect(preference.failureRevision!(), recovered ? before : before + 1);
+      expect(
+        find.textContaining('未能确认 Firebase 分析已停止'),
+        recovered ? findsNothing : findsOneWidget,
+      );
+    });
+  }
+
   testWidgets('未配置 Firebase 的构建显示不可用，不尝试采集也不阻塞使用', (tester) async {
     available = false;
     final store = MemorySettingsStore();
