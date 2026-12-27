@@ -204,6 +204,7 @@ void main() {
 
   for (final raw in [
     '{"format":"other","version":1,"batches":[{"id":"previous-capture"}]}',
+    '{"format":"trafarch.card","version":true,"batches":[{"id":"previous-capture"}]}',
     '{"format":"trafarch.card","version":99,"batches":[{"id":"previous-capture"}]}',
     '{"format":"trafarch.card","version":1,"batches":{"extra":{"id":"previous-capture"}}}',
   ]) {
@@ -235,6 +236,7 @@ void main() {
     final id = complete.card.id;
     for (final raw in [
       '{broken',
+      '{"format":"trafarch.card","version":true,"batches":[{"id":"previous-capture"}]}',
       '{"format":"trafarch.card","version":99,"batches":[{"id":"previous-capture"}]}',
       '{"format":"trafarch.card","version":1,"batches":{"extra":{"id":"previous-capture"}}}',
     ]) {
@@ -252,6 +254,85 @@ void main() {
       expect(restored.map((r) => r.read<String>('payload_json')), contains(raw));
       await repo.deleteCard(other.card.id);
     }
+  });
+
+  for (final (rawId, textId) in [
+    (true, '1'),
+    (1, '1'),
+    ([1], '[1]'),
+    ({'n': 1}, '{"n":1}'),
+  ]) {
+    test('恢复和撤回时不把非文本批次 ID $rawId 当成另一张卡的文本 ID', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = CardRepository(db);
+      final complete = await withUnindexedBatch(repo);
+      final other = otherOwner(complete);
+      final incoming = other.copyWith(
+        batches: [other.batches.single.copyWith(id: textId)],
+      );
+      // The exact same spelling as a genuine text ID still reserves it.
+      await ArchiveDocumentStore(db).put(
+        complete.copyWith(
+          batches: [complete.batches.last.copyWith(id: textId)],
+        ),
+      );
+      await expectLater(
+        repo.previewImportDocuments([incoming]),
+        throwsFormatException,
+      );
+      final raw = jsonEncode({
+        'format': CardArchiveDocument.format,
+        'version': CardArchiveDocument.version,
+        'batches': [
+          'not JSON',
+          {'id': rawId},
+        ],
+      });
+      await db.customStatement(
+        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+        [raw, complete.card.id],
+      );
+      expect((await repo.previewImportDocuments([incoming])).insertedCards, 1);
+      expect((await repo.importDocuments([incoming])).insertedCards, 1);
+      final deleted = await repo.deleteCardWithUndo(complete.card.id);
+      expect(await repo.undoCardDeletion(deleted!), isTrue);
+      expect(await repo.watchBatches(incoming.card.id).first, incoming.batches);
+      final stored = await db
+          .customSelect('SELECT payload_json FROM archive_documents')
+          .get();
+      expect(stored.map((r) => r.read<String>('payload_json')), contains(raw));
+    });
+  }
+
+  test('数值版本 1.0 和转义的字段名、批次 ID 仍阻止跨卡恢复和撤回', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    final raw = complete
+        .encode()
+        .replaceFirst('"version":1', '"version":1.0')
+        .replaceFirst('"batches"', r'"\u0062atches"')
+        .replaceFirst(
+          '"id":"previous-capture"',
+          r'"i\u0064":"previous-\u0063apture"',
+        );
+    expect(CardArchiveDocument.decode(raw).toJson(), complete.toJson());
+    await db.customStatement(
+      'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
+      [raw, complete.card.id],
+    );
+    final other = otherOwner(complete);
+    await expectLater(
+      repo.previewImportDocuments([other]),
+      throwsFormatException,
+    );
+    await expectLater(repo.importDocuments([other]), throwsFormatException);
+    final deleted = await repo.deleteCardWithUndo(complete.card.id);
+    await repo.importDocuments([other]);
+    await expectLater(repo.undoCardDeletion(deleted!), throwsFormatException);
+    expect((await repo.exportDocuments()).single.toJson(), other.toJson());
   });
 
   test('恢复备份不能占用另一张卡未入索引的批次，也不能借补齐操作覆盖它', () async {

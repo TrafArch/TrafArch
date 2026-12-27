@@ -47,14 +47,22 @@ class ArchiveDocumentStore {
     jsonb_each(
       CASE WHEN json_valid(d.payload_json) THEN
         CASE WHEN json_extract(d.payload_json,'\$.format')='${CardArchiveDocument.format}'
+          AND json_type(d.payload_json,'\$.version') IN ('integer','real')
           AND json_extract(d.payload_json,'\$.version')=${CardArchiveDocument.version}
           AND json_type(d.payload_json,'\$.batches')='array'
         THEN jsonb_extract(d.payload_json,'\$.batches') END
       END
     ) b
   ''';
-  static const _batchId =
-      r"json_extract(CASE WHEN b.type='object' THEN b.value END, '$.id')";
+  // SQLite exposes JSON true as 1 and arrays/objects as text. Match only
+  // the JSON types accepted by CardArchiveDocument.fromJson. A scalar batch
+  // can be arbitrary text, so never pass its value to the JSON functions.
+  static const _batchId = r'''
+    CASE WHEN b.type='object' THEN
+      CASE WHEN json_type(b.value,'$.id')='text'
+        THEN json_extract(b.value,'$.id') END
+    END
+  ''';
 
   Future<bool> hasIndexedBatch(String payload) async {
     final row = await db
