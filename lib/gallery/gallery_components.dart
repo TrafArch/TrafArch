@@ -1,5 +1,67 @@
 part of 'gallery_app.dart';
 
+/// Fires one selection click when a user-driven vertical scroll reaches the end.
+class _GalleryScrollEndHaptic extends StatefulWidget {
+  const _GalleryScrollEndHaptic({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_GalleryScrollEndHaptic> createState() =>
+      _GalleryScrollEndHapticState();
+}
+
+class _GalleryScrollEndHapticState extends State<_GalleryScrollEndHaptic> {
+  final _userScrolling = <Object>{};
+  final _fired = <Object>{};
+
+  Object _scrollId(ScrollNotification notification) =>
+      notification.context ?? notification.metrics;
+
+  bool _markUserScroll(ScrollNotification notification) {
+    if (notification is ScrollStartNotification) {
+      return notification.dragDetails != null;
+    }
+    if (notification is ScrollUpdateNotification) {
+      return notification.dragDetails != null;
+    }
+    if (notification is OverscrollNotification) {
+      return notification.dragDetails != null;
+    }
+    return false;
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification.metrics.maxScrollExtent <= 0.5) return false;
+    final id = _scrollId(notification);
+    if (_markUserScroll(notification)) {
+      _userScrolling.add(id);
+    }
+    final atEnd =
+        notification.metrics.pixels >=
+        notification.metrics.maxScrollExtent - 0.5;
+    if (_userScrolling.contains(id) && atEnd && !_fired.contains(id)) {
+      _fired.add(id);
+      if (widget.enabled) HapticFeedback.selectionClick();
+    } else if (!atEnd) {
+      _fired.remove(id);
+    }
+    if (notification is ScrollEndNotification) {
+      _userScrolling.remove(id);
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      NotificationListener<ScrollNotification>(
+        onNotification: _onScroll,
+        child: widget.child,
+      );
+}
+
 /// Match the two red channel values in app_mark.svg to the animated colours.
 /// Applying the filter at paint time keeps a single cached SVG picture.
 ColorFilter _galleryBrandFilter(Color foreground, Color background) {

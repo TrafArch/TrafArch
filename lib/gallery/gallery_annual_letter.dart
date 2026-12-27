@@ -144,6 +144,7 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
   int? _pointer;
   bool _dragging = false;
   bool _opening = false;
+  bool _pullReadyHaptic = false;
 
   @override
   void initState() {
@@ -152,6 +153,7 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
         AnimationController(vsync: this, duration: GalleryMotion.letterRebound)
           ..addListener(() {
             setState(() => _distance = _rebound.value * _reboundStart);
+            _syncPullHaptic();
           });
   }
 
@@ -183,11 +185,28 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
     _rebound.stop();
     if (immediate || _distance == 0) {
       _distance = 0;
+      _pullReadyHaptic = false;
       return;
     }
     _reboundStart = _distance;
     _rebound.value = 1;
     _rebound.animateTo(0, curve: GalleryMotion.decelerate);
+  }
+
+  void _syncPullHaptic() {
+    final ready = _distance >= annualLetterPullThreshold;
+    if (ready && !_pullReadyHaptic) {
+      _pullReadyHaptic = true;
+      final hapticEnabled =
+          context
+              .findAncestorStateOfType<_GalleryViewState>()
+              ?.c
+              .hapticEnabled ??
+          false;
+      if (hapticEnabled) HapticFeedback.selectionClick();
+    } else if (!ready) {
+      _pullReadyHaptic = false;
+    }
   }
 
   void _settle() {
@@ -217,10 +236,12 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
       setState(() {
         _distance = (_distance - dy).clamp(0, annualLetterPullThreshold + 30);
       });
+      _syncPullHaptic();
     } else if (dy > 0 && _distance > 0) {
       setState(() {
         _distance = (_distance - dy).clamp(0, annualLetterPullThreshold + 30);
       });
+      _syncPullHaptic();
     }
   }
 
@@ -628,8 +649,6 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
   bool _saving = false;
   int _saveSerial = 0;
   String? _nicknameError;
-  var _letterEndHaptic = false;
-  var _letterUserScroll = false;
 
   GalleryController get _c =>
       context.findAncestorStateOfType<_GalleryViewState>()!.c;
@@ -829,35 +848,6 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
     );
   }
 
-  bool _onLetterScroll(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is ScrollStartNotification &&
-        notification.dragDetails != null) {
-      _letterUserScroll = true;
-    }
-    if (notification is ScrollUpdateNotification &&
-        notification.dragDetails != null) {
-      _letterUserScroll = true;
-    }
-    if (notification is OverscrollNotification &&
-        notification.dragDetails != null) {
-      _letterUserScroll = true;
-    }
-    final atEnd =
-        notification.metrics.pixels >=
-        notification.metrics.maxScrollExtent - 0.5;
-    if (_letterUserScroll && atEnd && !_letterEndHaptic) {
-      _letterEndHaptic = true;
-      if (_c.hapticEnabled) HapticFeedback.selectionClick();
-    } else if (!atEnd) {
-      _letterEndHaptic = false;
-    }
-    if (notification is ScrollEndNotification) {
-      _letterUserScroll = false;
-    }
-    return false;
-  }
-
   Widget _letterBody() {
     final snapshot = widget.snapshot;
     final letter = _LetterPalette.of(context);
@@ -868,130 +858,124 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
       height: 2,
       fontFamily: 'serif',
     );
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onLetterScroll,
-      child: ListView(
-        key: const ValueKey('annual-letter-scroll'),
-        controller: _letterScroll,
-        padding: EdgeInsets.fromLTRB(
-          pad,
-          8,
-          pad,
-          24 + MediaQuery.paddingOf(context).bottom,
-        ),
-        children: [
-          Text(
-            'TRAFARCH · ${snapshot.year}',
-            style: TextStyle(
-              color: letter.muted,
-              fontSize: 10,
-              letterSpacing: 1.8,
-            ),
+    return ListView(
+      key: const ValueKey('annual-letter-scroll'),
+      controller: _letterScroll,
+      padding: EdgeInsets.fromLTRB(
+        pad,
+        8,
+        pad,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        Text(
+          'TRAFARCH · ${snapshot.year}',
+          style: TextStyle(
+            color: letter.muted,
+            fontSize: 10,
+            letterSpacing: 1.8,
           ),
-          const SizedBox(height: 22),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
+        ),
+        const SizedBox(height: 22),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                '写给这一年\n仍在路上的你',
+                style: TextStyle(
+                  color: letter.title,
+                  fontSize: 28,
+                  height: 1.2,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'serif',
+                ),
+              ),
+            ),
+            Transform.rotate(
+              angle: 0.12,
+              child: Container(
+                width: 58,
+                height: 58,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: letter.seal.withValues(alpha: 0.56),
+                  ),
+                ),
                 child: Text(
-                  '写给这一年\n仍在路上的你',
+                  '年末\n见信',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: letter.title,
-                    fontSize: 28,
+                    color: letter.seal,
+                    fontSize: 13,
                     height: 1.2,
-                    fontWeight: FontWeight.w600,
                     fontFamily: 'serif',
                   ),
                 ),
               ),
-              Transform.rotate(
-                angle: 0.12,
-                child: Container(
-                  width: 58,
-                  height: 58,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: letter.seal.withValues(alpha: 0.56),
-                    ),
-                  ),
-                  child: Text(
-                    '年末\n见信',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: letter.seal,
-                      fontSize: 13,
-                      height: 1.2,
-                      fontFamily: 'serif',
-                    ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 28),
+        CustomPaint(
+          key: const ValueKey('annual-letter-rules'),
+          painter: _LetterRulePainter(letter.rule),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                annualLetterSalutation,
+                style: bodyStyle.copyWith(fontSize: 16),
+              ),
+              const SizedBox(height: 16),
+              for (final paragraph in [
+                annualLetterFirstParagraph(snapshot),
+                ...annualLetterBody,
+              ]) ...[
+                Text(annualLetterIndented(paragraph), style: bodyStyle),
+                const SizedBox(height: 18),
+              ],
+              Text(annualLetterIndented(annualLetterClosing), style: bodyStyle),
+              Text(annualLetterClosingSalute, style: bodyStyle),
+              const SizedBox(height: 18),
+              Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  '$annualLetterSignature\n$annualLetterSignatureHonorific\n${annualLetterDate(snapshot.year)}',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    color: letter.signature,
+                    fontSize: 18,
+                    height: 1.5,
+                    fontFamily: 'serif',
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 28),
-          CustomPaint(
-            key: const ValueKey('annual-letter-rules'),
-            painter: _LetterRulePainter(letter.rule),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  annualLetterSalutation,
-                  style: bodyStyle.copyWith(fontSize: 16),
-                ),
-                const SizedBox(height: 16),
-                for (final paragraph in [
-                  annualLetterFirstParagraph(snapshot),
-                  ...annualLetterBody,
-                ]) ...[
-                  Text(annualLetterIndented(paragraph), style: bodyStyle),
-                  const SizedBox(height: 18),
-                ],
-                Text(
-                  annualLetterIndented(annualLetterClosing),
-                  style: bodyStyle,
-                ),
-                Text(annualLetterClosingSalute, style: bodyStyle),
-                const SizedBox(height: 18),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    '$annualLetterSignature\n$annualLetterSignatureHonorific\n${annualLetterDate(snapshot.year)}',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                      color: letter.signature,
-                      fontSize: 18,
-                      height: 1.5,
-                      fontFamily: 'serif',
-                    ),
-                  ),
-                ),
-              ],
-            ),
+        ),
+        const SizedBox(height: 24),
+        SizedBox(
+          height: 48,
+          child: FilledButton(
+            key: const ValueKey('annual-letter-make-card'),
+            onPressed: () {
+              _c.enterAnnualLetterCard();
+              unawaited(_ensureArt());
+            },
+            child: const Text('生成卡片'),
           ),
-          const SizedBox(height: 24),
-          SizedBox(
-            height: 48,
-            child: FilledButton(
-              key: const ValueKey('annual-letter-make-card'),
-              onPressed: () {
-                _c.enterAnnualLetterCard();
-                unawaited(_ensureArt());
-              },
-              child: const Text('生成卡片'),
-            ),
+        ),
+        if (snapshot.coverageNote != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            snapshot.coverageNote!,
+            style: TextStyle(color: letter.muted, fontSize: 13),
           ),
-          if (snapshot.coverageNote != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              snapshot.coverageNote!,
-              style: TextStyle(color: letter.muted, fontSize: 13),
-            ),
-          ],
         ],
-      ),
+      ],
     );
   }
 
