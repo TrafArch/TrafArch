@@ -489,6 +489,7 @@ class ArchiveDocumentStore {
       };
       for (final sourceBatch in source.batches) {
         final incoming = sourceBatch.copyWith(cardId: targetId);
+        final inDocument = combinedBatches.containsKey(incoming.id);
         final stored = storedBatches[incoming.id];
         if (stored != null) {
           final extras = _mergeExtras(
@@ -527,16 +528,18 @@ class ArchiveDocumentStore {
               }
               extras[key] = retained;
             }
+          } else if (!inDocument) {
+            // The backup explicitly restores a batch only the index retained.
+            combinedBatches[incoming.id] = incoming;
           }
           batchExtras[incoming.id] = extras;
-          skippedBatches++;
         } else {
           combinedBatches[incoming.id] = incoming;
           if (source.batchExtensions[incoming.id] case final extra?) {
             batchExtras[incoming.id] = extra;
           }
-          addedBatches++;
         }
+        inDocument ? skippedBatches++ : addedBatches++;
       }
       final rows = List<Map<String, dynamic>>.of(
         existing?.importedRecords ?? const [],

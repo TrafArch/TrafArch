@@ -211,6 +211,25 @@ void main() {
     );
   });
 
+  test('恢复备份中只存在于旧索引的相同批次，原文和扩展都回到完整档案', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final complete = await withUnindexedBatch(repo);
+    await repo.importDocuments([complete]);
+    final partial = complete.copyWith(batches: [complete.batches.first]);
+    await ArchiveDocumentStore(db).put(partial);
+    expect(await repo.watchBatches(complete.card.id).first, complete.batches);
+    await repo.importDocuments([partial]);
+    expect((await repo.exportDocuments()).single.batches, partial.batches);
+    final restoredReport = await repo.importDocuments([complete]);
+    final restored = (await repo.exportDocuments()).single;
+    expect(restored.batches, complete.batches);
+    expect(restored.batchExtensions, complete.batchExtensions);
+    expect(restoredReport.addedBatches, 1);
+    expect((await repo.importDocuments([complete])).addedBatches, 0);
+  });
+
   test('与档案独有批次完全相同的读取仍复用原来的 ID 和首次时间', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
