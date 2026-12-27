@@ -109,12 +109,21 @@ class TuLookupService {
         for (final item in history.where(
           (e) => e.sourceKey.length == longest,
         )) {
-          for (final rawRule in item.rawValue! as List) {
-            final rule = rawRule as List;
-            final cutoff = DateTime.parse(
-              (rule[0] as Map)[r'$date_literal'] as String,
-            );
-            if (!time.isBefore(cutoff)) break;
+          final rules = item.rawValue;
+          if (rules is! List) continue;
+          for (final rule in rules) {
+            // An incomplete cutoff breaks the ordering of this rename chain.
+            // Keep the last verified labels and the original source values.
+            if (rule is! List ||
+                rule.length < 4 ||
+                rule[0] is! Map ||
+                rule[1] is! String ||
+                rule[2] is! String ||
+                rule[3] is! String) {
+              break;
+            }
+            final cutoff = _historyCutoff((rule[0] as Map)[r'$date_literal']);
+            if (cutoff == null || !time.isBefore(cutoff)) break;
             candidates = [
               for (final row in candidates)
                 // User presentation overrides keep priority over dated names.
@@ -134,6 +143,31 @@ class TuLookupService {
       }
     }
     return StationMatch.fromCandidates(candidates, evidence: evidence);
+  }
+
+  // DateTime.tryParse can carry overflowing fields into the next day.
+  // Validate the written fields before applying the source's UTC offset.
+  static final _historyTimestamp = RegExp(
+    r'^(\d{4})-?(\d{2})-?(\d{2})'
+    r'(?:[ T](\d{2})(?::?(\d{2})(?::?(\d{2})(?:[.,]\d+)?)?)?'
+    r'(?: ?(?:[zZ]|[+-](\d{2})(?::?(\d{2}))?))?)?$',
+  );
+
+  static DateTime? _historyCutoff(Object? value) {
+    if (value is! String) return null;
+    final fields = _historyTimestamp.firstMatch(value);
+    if (fields == null) return null;
+    int part(int index) => int.parse(fields[index] ?? '0');
+    final (year, month, day) = (part(1), part(2), part(3));
+    final (hour, minute, second) = (part(4), part(5), part(6));
+    final (offsetHour, offsetMinute) = (part(7), part(8));
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    if (offsetMinute > 59 || offsetHour * 60 + offsetMinute > 14 * 60) {
+      return null;
+    }
+    final date = DateTime.utc(year, month, day);
+    if (year == 0 || month != date.month || day != date.day) return null;
+    return DateTime.tryParse(value);
   }
 
   /// Original m762p exact key: city + 16-character process terminal in M0.S.a.

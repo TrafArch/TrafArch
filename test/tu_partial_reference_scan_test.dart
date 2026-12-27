@@ -21,6 +21,84 @@ const _cycle =
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final value in <Object>[
+    '缺少规则',
+    [
+      [
+        {r'$date_literal': '2026-01-01T00:00:00Z'},
+        '*',
+        '*',
+      ],
+    ],
+    [
+      [
+        {r'$date_literal': '2026-01-01T00:00:00Z'},
+        '*',
+        '*',
+        null,
+      ],
+    ],
+    for (final cutoff in [
+      '错误日期',
+      '2026-02-31T00:00:00Z',
+      '2026-01-01T25:00:00Z',
+      '2026-01-01T01:60:00+08:00',
+      '2026-01-01T10:00:60.123Z',
+      '2026-01-01T10:00:00+08:99',
+      '2026-01-01T10:00:00+14:30',
+      '2026-01-01T10:00:00-15:00',
+      '20260101T100000-2400',
+    ])
+      [
+        [
+          {r'$date_literal': cutoff},
+          '*',
+          '*',
+          '错误站名',
+        ],
+      ],
+  ]) {
+    test('TU 历史名称规则不完整时沿用原站名和已读流水 $value', () async {
+      final app = await _readWithTu((data) {
+        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站');
+        data.history.add({
+          'source_key': '100008001900',
+          'source_field': 'history',
+          'raw_value': value,
+        });
+      });
+      _expectRead(app);
+      expect(
+        app.knowledgeBase!.tuStations!
+            .railHistory('100008001900')
+            .single
+            .rawValue,
+        value,
+      );
+    });
+  }
+
+  for (final zone in ['+08:00', '+14:00', '-14:00']) {
+    test('TU 有效历史名称按来源时区执行，保留原始记录 $zone', () async {
+      final app = await _readWithTu((data) {
+        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '现名');
+        data.history.add({
+          'source_key': '100008001900',
+          'source_field': 'history',
+          'raw_value': [
+            [
+              {r'$date_literal': '2026-01-01T00:00:00$zone'},
+              '*',
+              '*',
+              '示例站',
+            ],
+          ],
+        });
+      });
+      _expectRead(app);
+    });
+  }
+
   for (final value in [
     ['轨道', '不完整线路'],
     ['轨道', '不完整线路', null],
