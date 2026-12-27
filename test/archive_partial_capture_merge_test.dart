@@ -48,6 +48,30 @@ void main() {
     );
   });
 
+  test('无效的重读时间不会让更早的卡片有效期覆盖新观察', () {
+    String capture(String? date, [String? at]) => CardSessionSnapshot(
+      context: const ArchiveContext(
+        systemId: 'tunion',
+        applicationId: 'wallet',
+      ),
+      extensions: {'cardExpiryDate': ?date, 'capturedAt': ?at},
+    ).encode();
+    for (final badTime in [
+      '2026-02-30T08:30:00Z',
+      '2026-03-01T25:10:00+08:00',
+      '2026-03-01T08:30:00+08:70',
+    ]) {
+      final first = capture('2029-12-31', badTime);
+      final history = _history([
+        first,
+        capture('2032-03-04', '2026-02-28T12:00:00Z'),
+        capture(null),
+      ]);
+      expect(history.expiryDate, DateTime(2032, 3, 4), reason: badTime);
+      expect(history.batches.map((b) => b.decoded.rawJson), contains(first));
+    }
+  });
+
   test('哈尔滨重读补足同笔异地地铁的站名，旧流水与新批次共用一个展示条目', () {
     final old = _harbinRecord();
     final current = _harbinRecord(mirror: true);

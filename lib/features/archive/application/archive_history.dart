@@ -259,11 +259,10 @@ class ArchiveHistoryResult {
       final observed = capturedCardExpiryDate(snapshot);
       if (observed == null) continue;
       // Equivalent reads replace a batch's payload but keep its original readAt.
-      final capturedAt = snapshot.extensions['capturedAt'];
-      final at = capturedAt is String
-          ? DateTime.tryParse(capturedAt)?.millisecondsSinceEpoch ??
-                batch.readAt
-          : batch.readAt;
+      final capturedAt = tryParseArchiveReadTime(
+        snapshot.extensions['capturedAt'],
+      );
+      final at = capturedAt?.millisecondsSinceEpoch ?? batch.readAt;
       if (lastObservedAt == null || at > lastObservedAt) {
         lastObservedAt = at;
         lastDate = observed;
