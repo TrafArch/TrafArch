@@ -66,7 +66,19 @@ extension _GalleryAnnualPage on _GalleryViewState {
       ]);
     }
 
-    return _annualScroll(_annualHeading(year, report?.years ?? const []), [
+    final letterEligible =
+        summary != null && annualLetterAvailable(year, summary.tripCount);
+    final letterNote = () {
+      final notes = <String>[
+        if (report != null &&
+            (report.unreadableCardIds.isNotEmpty ||
+                (live?.annualUnresolvedCardCount ?? 0) > 0))
+          '仅统计已核实的行程',
+        if (live?.annualFailed == true && report != null) '使用上次统计结果',
+      ];
+      return notes.isEmpty ? null : notes.join('；');
+    }();
+    final page = _annualScroll(_annualHeading(year, report?.years ?? const []), [
       SliverToBoxAdapter(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -163,12 +175,27 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     padding: EdgeInsets.zero,
                   ),
                 ],
+                if (letterEligible)
+                  const _AnnualLetterFooter(
+                    key: ValueKey('annual-letter-footer'),
+                  ),
               ],
             ],
           ],
         ),
       ),
     ]);
+    if (!letterEligible) return page;
+    return _AnnualLetterHost(
+      year: year,
+      snapshot: AnnualLetterSnapshot.fromYear(
+        summary,
+        coverageNote: letterNote,
+      ),
+      reduceMotion: _reduceMotion,
+      blocked: c.overlay != null,
+      child: page,
+    );
   }
 
   Widget _annualScroll(Widget header, List<Widget> slivers) => Column(
@@ -185,19 +212,22 @@ extension _GalleryAnnualPage on _GalleryViewState {
         ),
       ),
       Expanded(
-        child: CustomScrollView(
-          key: PageStorageKey('gallery-annual-${_entry.id}'),
-          slivers: [
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                0,
-                16,
-                30 + MediaQuery.paddingOf(context).bottom,
+        child: Builder(
+          builder: (context) => CustomScrollView(
+            key: PageStorageKey('gallery-annual-${_entry.id}'),
+            controller: _AnnualLetterScroll.maybeOf(context)?.controller,
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  0,
+                  16,
+                  30 + MediaQuery.paddingOf(context).bottom,
+                ),
+                sliver: SliverMainAxisGroup(slivers: slivers),
               ),
-              sliver: SliverMainAxisGroup(slivers: slivers),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ],

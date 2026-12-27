@@ -25,6 +25,12 @@ internal object ArchiveDocumentIo {
         return name
     }
 
+    fun validatePngFileName(name: String): String {
+        require(name.isNotBlank() && name.length <= 240 && name.endsWith(".png", ignoreCase = true) &&
+            name.none { it.code < 32 || it in "\\/:*?\"<>|" }) { "需要有效的 PNG 文件名" }
+        return name
+    }
+
     fun readUtf8(input: InputStream, maxBytes: Int = MAX_BYTES, cancelled: () -> Boolean = { false }): String {
         val bytes = readBytes(input, maxBytes, cancelled)
         return Charsets.UTF_8.newDecoder()

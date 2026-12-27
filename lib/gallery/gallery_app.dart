@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File;
 import 'dart:math' as math;
-import 'dart:ui' as ui show FrameInfo;
+import 'dart:ui' as ui show FrameInfo, Picture;
 import 'dart:ui'
     show
         ImageDescriptor,
@@ -91,6 +91,7 @@ import '../platform/browser/feedback_browser.dart';
 import '../platform/nfc/nfc_models.dart';
 import '../platform/qr/qr_image_picker.dart';
 import '../platform/storage/archive_document_store.dart';
+import '../platform/storage/image_document_store.dart';
 import '../protocols/felica/models/felica_card_type.dart';
 import '../protocols/felica/models/felica_capture.dart';
 import '../protocols/felica/models/jpy_amount_formatter.dart';
@@ -106,6 +107,8 @@ import '../protocols/transit/tunion/tunion_process_parser.dart'
 import '../shared/app_support.dart';
 import '../shared/presentation/application_evidence_panel.dart';
 import '../shared/domain/archive_conflict_policy.dart';
+import 'annual_letter.dart';
+import 'annual_letter_export.dart';
 import 'gallery_controller.dart';
 import 'gallery_balance_presentation.dart';
 import 'gallery_chart_palette.dart';
@@ -151,6 +154,7 @@ part 'gallery_live_read.dart';
 part 'gallery_annual_archive.dart';
 part 'gallery_annual_state.dart';
 part 'gallery_annual_page.dart';
+part 'gallery_annual_letter.dart';
 part 'gallery_annual_ticket_art.dart';
 part 'gallery_foreground_read.dart';
 part 'gallery_live_archive.dart';

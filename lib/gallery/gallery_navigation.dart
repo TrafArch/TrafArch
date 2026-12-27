@@ -417,6 +417,15 @@ class _GalleryNavigatorState extends State<_GalleryNavigator>
       controller.exitFaceCrop();
       return;
     }
+    if (identical(route, _routes[entry.id]) &&
+        entry.overlay == GalleryOverlay.annualLetter &&
+        (controller.annualLetterCardMode ||
+            controller.annualLetterNicknameEditing) &&
+        route.popDisposition == RoutePopDisposition.pop &&
+        !route.willHandlePopInternally) {
+      controller.back();
+      return;
+    }
     unawaited(route.navigator?.maybePop());
   }
 
@@ -752,6 +761,8 @@ class _GalleryPopupRoute extends PopupRoute<void>
   @override
   Color get barrierColor => _menu
       ? Colors.transparent
+      : configuration.entry.overlay == GalleryOverlay.annualLetter
+      ? _letterScrim
       : _sheet
       ? GalleryMotion.sheetScrim
       : const Color(0x99000000);
@@ -863,10 +874,16 @@ class _GalleryPopupRoute extends PopupRoute<void>
       configuration.entry.overlay == GalleryOverlay.face &&
       configuration.controller.faceCrop?.editing == true;
 
+  bool get _letterInner =>
+      configuration.entry.overlay == GalleryOverlay.annualLetter &&
+      (configuration.controller.annualLetterCardMode ||
+          configuration.controller.annualLetterNicknameEditing);
+
   /// True from the start of a predictive gesture that began in crop mode
   /// until the route animation settles, so committing the gesture (which
   /// exits crop mode) never switches mid-flight to the sheet slide.
   bool _cropGesture = false;
+  bool _letterGesture = false;
 
   void _cropGestureSettled(AnimationStatus status) {
     if (status == AnimationStatus.completed ||
@@ -882,11 +899,26 @@ class _GalleryPopupRoute extends PopupRoute<void>
       _cropGesture = true;
       controller?.addStatusListener(_cropGestureSettled);
     }
+    if (_letterInner) {
+      _letterGesture = true;
+    }
     super.handleStartBackGesture(progress: progress);
   }
 
   @override
   void handleCommitBackGesture() {
+    if (_letterGesture && _letterInner) {
+      configuration.controller.back();
+      if (isCurrent) {
+        controller?.animateTo(
+          1,
+          duration: transitionDuration * (1 - controller!.value),
+          curve: _GalleryMotion.curve,
+        );
+      }
+      _settleGesture();
+      return;
+    }
     if (_cropGesture && _faceCropping) {
       configuration.controller.exitFaceCrop();
       if (isCurrent) {

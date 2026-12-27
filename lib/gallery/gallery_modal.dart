@@ -5,7 +5,8 @@ enum _GalleryModalPresentation { sheet, drawer, dialog, menu }
 bool _usesAdaptiveModalShell(GalleryOverlay overlay) => switch (overlay) {
   GalleryOverlay.contributors ||
   GalleryOverlay.licenseDetail ||
-  GalleryOverlay.trip => true,
+  GalleryOverlay.trip ||
+  GalleryOverlay.annualLetter => true,
   _ => false,
 };
 
@@ -54,7 +55,8 @@ class _GalleryModalLayout {
         maximum: 420,
         maxRatio: .38,
       ),
-      GalleryOverlay.licenseDetail => const _GalleryDrawerSizing(
+      GalleryOverlay.licenseDetail ||
+      GalleryOverlay.annualLetter => const _GalleryDrawerSizing(
         minimum: 360,
         preferred: 500,
         maximum: 640,

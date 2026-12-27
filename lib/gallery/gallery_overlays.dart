@@ -5,6 +5,9 @@ extension _GalleryOverlays on _GalleryViewState {
     final type = _entry.overlay!;
     final nameForm =
         type == GalleryOverlay.save || type == GalleryOverlay.rename;
+    if (type == GalleryOverlay.annualLetter) {
+      return [_annualLetterSheet()];
+    }
     if (_usesAdaptiveModalShell(type)) {
       return [_gallerySheet(type)];
     }
@@ -179,6 +182,7 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.importPreview => _entry.exportTitle,
     GalleryOverlay.contributors => '贡献者',
     GalleryOverlay.licenseDetail => '许可证详情',
+    GalleryOverlay.annualLetter => c.annualLetterCardMode ? '年度总结卡片' : '年末来信',
   };
 
   Widget _overlayBody(
@@ -265,6 +269,7 @@ extension _GalleryOverlays on _GalleryViewState {
     ),
     GalleryOverlay.contributors => _contributorSheetBody(scrollController!),
     GalleryOverlay.licenseDetail => _licenseDetailSheetBody(scrollController!),
+    GalleryOverlay.annualLetter => const SizedBox.shrink(),
   };
 
   Widget _deleteConfirmation() => Column(
