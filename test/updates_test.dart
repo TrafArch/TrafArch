@@ -86,6 +86,67 @@ void main() {
     expect(presentations, 1);
   });
 
+  for (final waitingForPresenter in [false, true]) {
+    testWidgets('手动检查自定义源切到后台不弹窗，返回后可重新检查（已收到清单=$waitingForPresenter）', (
+      tester,
+    ) async {
+      final response = Completer<Uint8List>();
+      final resumePresentation = Completer<void>();
+      var requests = 0;
+      var presentations = 0;
+      final service = UpdateService(
+        currentBuild: 1,
+        manifestUrl: 'https://example.com/manifest',
+        fetch: (_, _) {
+          requests++;
+          return response.future;
+        },
+      );
+      void lifecycle(AppLifecycleState state) =>
+          tester.binding.handleAppLifecycleStateChanged(state);
+      lifecycle(AppLifecycleState.resumed);
+      addTearDown(() => lifecycle(AppLifecycleState.resumed));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UpdateCheckButton(
+              service: service,
+              presenter: (show) async {
+                presentations++;
+                await resumePresentation.future;
+                await show();
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('检查更新'));
+      await tester.pump();
+      if (!waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      response.complete(
+        Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+      );
+      await tester.pump();
+      if (waitingForPresenter) lifecycle(AppLifecycleState.inactive);
+      resumePresentation.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(presentations, waitingForPresenter ? 1 : 0);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(requests, 1);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('发现新版本 next'), findsOneWidget);
+      expect(requests, 2);
+      expect(presentations, waitingForPresenter ? 2 : 1);
+      await tester.tap(find.text('暂不更新'));
+      await tester.pumpAndSettle();
+    });
+  }
+
   testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
     final response = Completer<Uint8List>();
     var requests = 0;

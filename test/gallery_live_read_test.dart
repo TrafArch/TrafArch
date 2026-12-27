@@ -8277,6 +8277,61 @@ void main() {
     }
   });
 
+  testWidgets('手动检查自定义源不能打断启动恢复，恢复完成后可再次查看', (tester) async {
+    _size(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final memory = _RecoveryMemory()..delayRead = Completer<void>();
+    var requests = 0;
+    final fixture = _Fixture(
+      _CardKind.suica,
+      memoryPlatform: memory,
+      updateService: UpdateService(
+        currentBuild: 1,
+        manifestUrl: 'https://example.com/manifest.json',
+        fetch: (_, _) async => Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'format_version': 1,
+              'app': {
+                'build': ++requests == 1 ? 1 : 2,
+                'version': '2.0.0',
+                'notes': '更新说明',
+                'download_url': 'https://example.com/app.apk',
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      TransitCardAnalyzerApp(createDependencies: () => fixture.app),
+    );
+    await pumpUntilGalleryReady(tester, () => requests == 1, '初始清单已返回');
+    final check = find.text('检查更新');
+    await _openSettingsControl(tester, check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(fixture.app.recoveryReady, isFalse);
+    expect(requests, 2);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('请先完成当前操作，再查看更新'), findsOneWidget);
+    memory.delayRead!.complete();
+    await pumpUntilGalleryReady(
+      tester,
+      () => fixture.app.recoveryReady,
+      '启动恢复完成',
+    );
+    await _dismissFeedback(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本 2.0.0'), findsOneWidget);
+    expect(requests, 3);
+    await tester.tap(find.text('暂不更新'));
+    await tester.pumpAndSettle();
+    await _unmount(tester);
+  });
+
   testWidgets(
     '2.x offers configured updates and only prompts once per launch',
     (tester) async {

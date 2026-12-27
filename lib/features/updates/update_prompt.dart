@@ -12,6 +12,11 @@ import 'update_service.dart';
 
 typedef UpdatePresenter = Future<bool> Function(Future<void> Function() show);
 
+bool get _appInForeground {
+  final state = WidgetsBinding.instance.lifecycleState;
+  return state == null || state == AppLifecycleState.resumed;
+}
+
 class UpdatePrompt extends StatefulWidget {
   const UpdatePrompt({
     super.key,
@@ -122,7 +127,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
     UpdateService service,
   ) async {
     if (controller != null) {
-      controller.setForeground(_foreground);
+      controller.setForeground(_appInForeground);
       await controller.coldStart();
       return;
     }
@@ -140,15 +145,10 @@ class _UpdatePromptState extends State<UpdatePrompt>
   bool get _pending =>
       widget.controller?.automaticPending ?? (_pendingLink != null);
 
-  bool get _foreground {
-    final state = WidgetsBinding.instance.lifecycleState;
-    return state == null || state == AppLifecycleState.resumed;
-  }
-
   bool get _ready =>
       mounted &&
       _pending &&
-      (widget.controller?.foreground ?? _foreground) &&
+      (widget.controller?.foreground ?? _appInForeground) &&
       ModalRoute.isCurrentOf(context) != false &&
       widget.canPresent?.call() != false;
 
@@ -207,7 +207,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
       !_presenting &&
       !_pending &&
       widget.controller?.checking != true &&
-      _foreground &&
+      _appInForeground &&
       ModalRoute.isCurrentOf(context) != false &&
       widget.canPresent?.call() != false;
 
@@ -301,18 +301,23 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
     // If the user handles the running download while this request waits,
     // its result no longer owns the dialog, banner or release-page action.
     final revision = _taskRevision;
+    final service = widget.service;
+    final controller = widget.controller;
+    bool current() =>
+        _current &&
+        identical(service, widget.service) &&
+        identical(controller, widget.controller) &&
+        (controller?.foreground ?? _appInForeground) &&
+        revision == _taskRevision;
     setState(() {
       _checking = true;
       _offerReleasePage = false;
       _openingReleasePage = null;
     });
     try {
-      final controller = widget.controller;
       if (controller != null) {
         final result = await controller.check();
-        if (!_current || !controller.foreground || revision != _taskRevision) {
-          return;
-        }
+        if (!current()) return;
         setState(() => _checking = false);
         if (result == UpdateCheck.available || result == UpdateCheck.task) {
           await _openTask(controller);
@@ -323,25 +328,36 @@ class _UpdateCheckButtonState extends State<UpdateCheckButton>
         }
         return;
       }
-      final manifest = await widget.service.checkNow();
-      if (!mounted || !_current || manifest == null) return;
-      setState(() => _checking = false);
-      if (manifest.isNewerThan(widget.service.currentBuild)) {
-        await showUpdateDialog(
-          context,
-          manifest,
-          openUrl: widget.openUrl,
-          onDownloadFailure: (message) => _feedback(message, isError: true),
-        );
+      final manifest = await service.checkNow();
+      if (!current() || manifest == null) return;
+      if (manifest.isNewerThan(service.currentBuild)) {
+        Future<void> present() async {
+          // Recheck after the host has released passive NFC listening.
+          if (!current()) return;
+          setState(() => _checking = false);
+          await showUpdateDialog(
+            context,
+            manifest,
+            openUrl: widget.openUrl,
+            onDownloadFailure: (message) => _feedback(message, isError: true),
+          );
+        }
+
+        final presenter = widget.presenter;
+        if (presenter == null) {
+          await present();
+        } else if (!await presenter(present) && current()) {
+          _feedback('请先完成当前操作，再查看更新');
+        }
       } else {
         _feedback(
-          manifest.build < widget.service.currentBuild
+          manifest.build < service.currentBuild
               ? '当前版本高于公开发布版本'
               : latestVersionMessage,
         );
       }
     } catch (error) {
-      if (_current && revision == _taskRevision) {
+      if (current()) {
         _offerReleasePage = widget.controller != null;
         _feedback(
           error is UpdateFailure ? error.message : '检查更新失败，请稍后重试',
