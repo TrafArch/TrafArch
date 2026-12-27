@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
+import 'package:transit_card_analyzer/features/archive/application/octopus_archive_capture.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/recovery/capture_read_result.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/application/card_read_coordinator.dart';
@@ -123,6 +125,35 @@ void main() {
         expect(view.octopusSystem, isNull);
         expect(view.applications.single.readError, isNotNull);
       }
+    }
+  });
+
+  test('八达通 0117 整块填充保留原文且不记录余额，计数非空的零金额仍可读', () async {
+    const idm = [1, 1, 3, 4, 5, 6, 7, 8];
+    for (final fill in [0xFF, 0, null]) {
+      final block = fill == null
+          ? [...List.filled(15, 0), 1]
+          : List.filled(16, fill);
+      final view = await _readF(
+        (cmd) async => _packet(switch (cmd[1]) {
+          0 => [1, ...idm, 4, 0x3B, ...List.filled(6, 0), 0x80, 8],
+          12 => [13, ...idm, 1, 0x80, 8],
+          6 => [7, ...idm, 0, 0, 1, ...block],
+          _ => fail('非预期命令 $cmd'),
+        }),
+        system: '8008',
+      );
+      final raw = view.octopusSystem!.rawBlocks.single;
+      expect(raw.bytes, block);
+      expect(view.octopusBalance?.balanceMinor, fill == null ? -3500 : null);
+      expect(raw.isSuccess, fill == null);
+      expect(view.applications.single.readSucceeded, fill == null);
+      final pending = captureOctopusArchive(
+        view, 'read', DateTime.utc(2026, 12, 27), const [], const [],
+      )!;
+      final saved = CardSessionSnapshot.decode(pending.sessionDataJson!)!;
+      expect(saved.context.observedFields['balanceFen'], fill == null);
+      expect(saved.extensions.containsKey('octopusPurse'), fill == null);
     }
   });
 

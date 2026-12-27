@@ -290,7 +290,9 @@ OctopusPurseValue? _legacyOctopusBlock(
       !bytes.every((b) => b is int && b >= 0 && b <= 255)) {
     return null;
   }
-  return OctopusBalanceReader.decodeBalanceBlock(bytes.cast<int>());
+  final data = bytes.cast<int>();
+  if (OctopusBalanceReader.isBlankBalanceBlock(data)) return null;
+  return OctopusBalanceReader.decodeBalanceBlock(data);
 }
 
 OctopusPurseValue? _capturedOctopusRaw(Map entry) {

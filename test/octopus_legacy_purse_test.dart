@@ -8,16 +8,18 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 void main() {
   test('旧快照只有 0117 原始块时只恢复本卡的含额度金额', () {
     const idm = '0101010203040506';
-    CardSessionSnapshot captured(String systemIdm) => CardSessionSnapshot(
+    CardSessionSnapshot captured(String id, {int? fill}) => CardSessionSnapshot(
       context: const ArchiveContext(systemId: 'felica_octopus'),
       extensions: {
         'felicaSystems': {
           '8008': {
-            'idm': systemIdm,
+            'idm': id,
             'rawBlocks': [
               {
                 'label': '0117 / 0',
-                'bytes': [0, 0, 1, 0x5e, ...List.filled(12, 0)],
+                'bytes': fill == null
+                    ? [0, 0, 1, 0x5e, ...List.filled(12, 0)]
+                    : List.filled(16, fill),
               },
             ],
           },
@@ -33,6 +35,12 @@ void main() {
       identificationSource: 'parser_only',
     );
     expect(archivedOctopusInclusiveBalanceMinor(card, captured(idm)), 3500);
+    for (final fill in [0xFF, 0]) {
+      expect(
+        archivedOctopusInclusiveBalanceMinor(card, captured(idm, fill: fill)),
+        isNull,
+      );
+    }
     expect(
       archivedOctopusInclusiveBalanceMinor(card, captured('0101010203040599')),
       isNull,
