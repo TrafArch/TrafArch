@@ -19,12 +19,13 @@ class QrScanPage extends StatefulWidget {
 }
 
 class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
-  final MobileScannerController _controller = MobileScannerController(
+  static MobileScannerController _newController() => MobileScannerController(
     autoStart: false,
     formats: const [BarcodeFormat.qrCode],
     detectionSpeed: DetectionSpeed.noDuplicates,
     autoZoom: true,
   );
+  MobileScannerController _controller = _newController();
 
   /// 防止 onDetect 连续多帧回调重复触发返回。
   bool _handled = false;
@@ -65,7 +66,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         if (_stopFailed || !start) await _stopCamera();
         if (!mounted || _handled || request != _cameraRequest) return;
         if (start) {
-          await _controller.start();
+          await _startCamera();
           if (_controller.value.isRunning) _startedRequest = request;
         }
         if (mounted && _cameraError != null) {
@@ -83,6 +84,27 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
         }
       }
     });
+  }
+
+  Future<void> _startCamera() async {
+    try {
+      await _controller.start();
+      if (_controller.value.error case final error?) throw error;
+    } catch (_) {
+      if (!mounted) rethrow;
+      // The plugin subscribes before requesting permission. A failed start
+      // can leave those subscriptions or the starting flag on the controller.
+      // stop() is a no-op on it, so retire it before allowing another start.
+      final failed = _controller;
+      setState(() => _controller = _newController());
+      try {
+        await failed.dispose();
+      } catch (_) {
+        _stopFailed = true;
+        rethrow;
+      }
+      rethrow;
+    }
   }
 
   Future<void> _stopCamera() async {
@@ -233,6 +255,7 @@ class _QrScanPageState extends State<QrScanPage> with WidgetsBindingObserver {
                 fit: StackFit.expand,
                 children: [
                   MobileScanner(
+                    key: ObjectKey(_controller),
                     controller: _controller,
                     onDetect: _onDetect,
                     onDetectError: _onDetectError,

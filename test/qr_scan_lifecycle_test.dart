@@ -19,7 +19,9 @@ import 'support/test_database.dart';
 void main() {
   testWidgets('相机权限异常只显示授权提示，隐藏平台详情并允许重试', (tester) async {
     final previous = MobileScannerPlatform.instance;
-    final camera = _Camera();
+    final frames = StreamController<BarcodeCapture?>.broadcast();
+    addTearDown(frames.close);
+    final camera = _Camera()..barcodesStream = frames.stream;
     MobileScannerPlatform.instance = camera;
     addTearDown(() => MobileScannerPlatform.instance = previous);
     await tester.pumpWidget(const MaterialApp(home: QrScanPage()));
@@ -36,12 +38,45 @@ void main() {
     expect(find.textContaining('/data/user'), findsNothing);
     expect(find.textContaining('MobileScannerException'), findsNothing);
     expect(find.textContaining('相机权限'), findsOneWidget);
+    expect(frames.hasListener, isFalse);
     await tester.tap(find.text('重试相机'));
     await tester.pumpAndSettle();
     expect(camera.starts, 2);
     expect(find.text('重试相机'), findsNothing);
+    expect(frames.hasListener, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+    expect(frames.hasListener, isFalse);
+  });
+
+  testWidgets('相机启动抛出平台异常时仍可重试并识别新画面', (tester) async {
+    final previous = MobileScannerPlatform.instance;
+    final frames = StreamController<BarcodeCapture?>.broadcast();
+    addTearDown(frames.close);
+    final camera = _Camera()..barcodesStream = frames.stream;
+    MobileScannerPlatform.instance = camera;
+    addTearDown(() => MobileScannerPlatform.instance = previous);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final result = navigator.push<List<int>>(
+      MaterialPageRoute(builder: (_) => const QrScanPage()),
+    );
+    await tester.pumpAndSettle();
+    camera.starting.completeError(
+      PlatformException(code: 'START', message: 'content://private'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('content://private'), findsNothing);
+    expect(find.textContaining('相机暂时不可用'), findsOneWidget);
+    await tester.tap(find.text('重试相机'));
+    await tester.pumpAndSettle();
+    expect(camera.starts, 2);
+    expect(find.text('重试相机'), findsNothing);
+    frames.add(const BarcodeCapture(barcodes: [Barcode(rawValue: 'fresh')]));
+    await tester.pumpAndSettle();
+    expect(await result, 'fresh'.codeUnits);
+    expect(camera.stops, 1);
+    expect(frames.hasListener, isFalse);
   });
 
   testWidgets('相机暂停异常不显示原始错误，重新回到前台仍可扫码', (tester) async {
