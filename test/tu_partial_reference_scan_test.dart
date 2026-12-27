@@ -1,0 +1,116 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
+import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
+import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
+import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
+
+import 'support/test_database.dart';
+import 'support/tu_scenario.dart';
+
+const _walletRecord = '0001000000000000C80912345678901220240501083000';
+const _cycle =
+    '0400001234567890120108001900300000000000C800000E01'
+    '20240501083000100001011000FFFFFFFF000000000000';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final value in [
+    ['轨道', '不完整线路'],
+    ['轨道', '不完整线路', null],
+    '错误类型',
+  ]) {
+    test('TU 可选轨道前缀缺失字段不影响同城有效站点和钱包 $value', () async {
+      final app = await _readWithTu((data) {
+        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站');
+        data.prefixes.add({
+          'source_key': '100099',
+          'source_field': 'M0.i0.a',
+          'raw_value': value,
+        });
+      });
+      _expectRead(app);
+      expect(
+        app.knowledgeBase!.tuStations!.railPrefixes.single.rawValue,
+        value,
+      );
+    });
+  }
+}
+
+void _expectRead(AppDependencies app) {
+  expect(app.knowledgeBase!.packageHashes, contains('TU'));
+  expect(app.knowledgeBase!.packageHashes, isNot(contains('CU')));
+  expect(app.error, isNull);
+  final capture = app.completedCardCapture!;
+  expect(capture.balanceFen, 10000);
+  final snapshot = CardSessionSnapshot.decode(capture.sessionDataJson!)!;
+  for (final trip in [app.analysis!.trips.single, snapshot.trips.single]) {
+    expect(trip.rawHex, _walletRecord);
+    expect(trip.amountFen, 200);
+    expect(trip.lineLabel, '示例线');
+    expect(trip.stationLabel, '示例站');
+    expect(trip.matchedProcessTrip!.rawHex, _cycle);
+  }
+}
+
+Future<AppDependencies> _readWithTu(TuSetup setup) async {
+  final temp = Directory.systemTemp.createTempSync('trafarch-tu-lookup-');
+  const channel = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    temp.deleteSync(recursive: true);
+  });
+  final fixture = stationScenario(setup);
+  final app = AppDependencies(
+    channel: _RailWallet(),
+    bundle: StationPackageBundle(rootBundle, {'TU': fixture.packages['TU']!}),
+    database: testDatabase(),
+    settingsStore: MemorySettingsStore(),
+  );
+  addTearDown(app.dispose);
+  await app.scan.scanOnce();
+  return app;
+}
+
+class _RailWallet implements NfcChannel {
+  bool selected = false;
+
+  @override
+  Future<NfcScanResult> scanOnce() async => NfcScanResult(
+    uid: '01020304',
+    technologies: const ['IsoDep'],
+    isoDepConnected: true,
+    timestamp: DateTime.utc(2026, 12, 27),
+  );
+
+  @override
+  Future<void> stopScan() async {}
+
+  @override
+  Future<List<int>> transceive(List<int> bytes) async {
+    final command = LocalHex.bytesToHex(bytes);
+    if (bytes[1] == 0xA4) {
+      selected = command == '00A4040008A00000063201010500';
+      return selected ? [0x90, 0] : [0x6A, 0x82];
+    }
+    if (!selected) return [0x6A, 0x82];
+    return LocalHex.hexToBytes(switch (command) {
+      '00B0950000' =>
+        '02002900123456780101031000000000000000012024010120291231AABB9000',
+      '805C000204' => '000027109000',
+      '00B201C500' => '${_walletRecord}9000',
+      '00B201F500' => '${_cycle}9000',
+      _ => '6A83',
+    });
+  }
+}

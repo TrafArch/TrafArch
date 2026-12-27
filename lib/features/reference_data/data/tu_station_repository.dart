@@ -109,7 +109,16 @@ class TuStationRepository
     }
     for (final value
         in _lookup['rail_prefixes|$city'] ?? const <TuLookupValue>[]) {
-      final raw = value.rawValue! as List;
+      // This optional prefix list is scanned city-wide, even for an
+      // unrelated terminal. Only complete labels are lookup candidates.
+      final raw = value.rawValue;
+      if (raw is! List ||
+          raw.length < 3 ||
+          raw[0] is! String ||
+          raw[1] is! String ||
+          raw[2] is! String) {
+        continue;
+      }
       yield StationCodeEntry(
         code: value.sourceKey,
         sourceKey: value.sourceKey,
