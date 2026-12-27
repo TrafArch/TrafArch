@@ -320,6 +320,33 @@ void main() {
     );
   }
 
+  for (final foreground in [true, false]) {
+    test('会话 ID 登记失败不留下阻止下一次发现的关闭错误，前台=$foreground', () async {
+      final channel = _ForegroundSessions()
+        ..closeFailure = PlatformException(code: 'STALE_SESSION')
+        ..closeGate.complete();
+      final scan = _scan(channel, const CardReadCoordinator());
+      addTearDown(scan.dispose);
+      final attempt = foreground
+          ? expectLater(scan.waitForTag(), throwsA(isA<PlatformException>()))
+          : scan.scanOnce();
+      channel.pending.values.single.completeError(
+        PlatformException(code: 'NFC_SCAN_FAILED', message: '无法登记 NFC 会话，请重试'),
+      );
+      await attempt;
+      expect(scan.releaseError, isNull);
+      expect(channel.closed, isEmpty);
+      channel.closeFailure = null;
+      final next = scan.waitForTag();
+      expect(channel.pending, hasLength(2));
+      final id = channel.pending.keys.last;
+      channel.pending[id]!.complete(_tag(id));
+      await scan.scanOnce(discovered: await next);
+      expect(scan.phase, ScanPhase.complete);
+      expect(channel.closed, [id]);
+    });
+  }
+
   for (final closeFirst in [true, false]) {
     test('前台等卡被拒绝登记后可重新等卡 closeFirst=$closeFirst', () async {
       final channel = _ForegroundSessions()
@@ -494,7 +521,7 @@ void main() {
   );
 }
 
-ScanController _scan(_Sessions channel, _Coordinator coordinator) =>
+ScanController _scan(_Sessions channel, CardReadCoordinator coordinator) =>
     ScanController(
       channel: channel,
       felicaChannel: const MethodChannelFelicaChannel(),

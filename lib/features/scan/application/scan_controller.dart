@@ -76,6 +76,15 @@ class ScanController extends OwnedNotifier {
   static bool _adapterError(String? code) =>
       code == 'NFC_DISABLED' || code == 'NFC_UNAVAILABLE';
 
+  // Only Android's explicit registration rejection proves this ID never
+  // owned a handle. Older discovery failures can omit session details too.
+  bool _rejectedBeforeRegistration(PlatformException failure) =>
+      failure.details == null &&
+      (_adapterError(failure.code) ||
+          (channel is SessionNfcChannel &&
+              failure.code == 'NFC_SCAN_FAILED' &&
+              failure.message == '无法登记 NFC 会话，请重试'));
+
   bool get failedForNfcAdapter => _adapterError(_errorCode);
 
   /// Only a failed connection or a lost first exchange can be retried without
@@ -124,7 +133,7 @@ class ScanController extends OwnedNotifier {
       }
       return result;
     } on PlatformException catch (failure) {
-      final rejected = _adapterError(failure.code) && failure.details == null;
+      final rejected = _rejectedBeforeRegistration(failure);
       if (!_current(id)) {
         if (rejected) _clearUnregisteredClose(id);
         return null;
@@ -143,7 +152,7 @@ class ScanController extends OwnedNotifier {
     }
   }
 
-  // A concurrent stop can receive STALE_SESSION before the adapter reports
+  // A concurrent stop can receive STALE_SESSION before discovery reports
   // that discovery never registered this ID. Never retire another attempt.
   void _clearUnregisteredClose(String id) {
     if (disposed || _closing != id || _session != null) return;
@@ -422,10 +431,8 @@ class ScanController extends OwnedNotifier {
       phase = error == null ? ScanPhase.complete : ScanPhase.failed;
       if (error == null && releaseError == null) progress = 100;
     } on PlatformException catch (e) {
-      // Native rejects an unavailable adapter before registering this ID.
-      // An adapter shut down after registration includes the session details.
       rejectedBeforeRegistration =
-          !discoveryReturned && _adapterError(e.code) && e.details == null;
+          !discoveryReturned && _rejectedBeforeRegistration(e);
       recording.failure(e.code, '$e', details: e.details);
       if (e.code == 'NFC_STOPPED') recording.cancelled = true;
       if (_current(id) && e.code != 'NFC_STOPPED') {
@@ -503,8 +510,7 @@ class ScanController extends OwnedNotifier {
     try {
       next = await native.probeSession(physicalId, radio);
     } on PlatformException catch (failure) {
-      if (_adapterError(failure.code) &&
-          failure.details == null &&
+      if (_rejectedBeforeRegistration(failure) &&
           _probeSessions[id] == physicalId) {
         // The preceding radio has already acknowledged its close and the
         // replacement never registered. There is no remaining physical ID.

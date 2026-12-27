@@ -153,7 +153,7 @@ session. A rejected update leaves the first tag eligible for reading. Silent
 retries and directed probes require no additional registration. A new manual
 read starts with its own normal feedback flags.
 
-If the adapter rejects a directed probe before registering its physical ID,
+If Android rejects a directed probe before registering its physical ID,
 the previous radio has already closed. That rejection leaves no live handle.
 A registered probe still requires its own close acknowledgement.
 
@@ -282,6 +282,11 @@ If `scanOnce` or `waitForTag` rejects an attempt before registration with
 `NFC_DISABLED` or `NFC_UNAVAILABLE` and no details, there is no session to
 close. A concurrent stop of that same ID can receive `STALE_SESSION` first.
 Once rejection is known, the unregistered ID no longer blocks a fresh attempt.
+The session-aware discovery calls also recognize the native ID history's
+specific registration rejection (`NFC_SCAN_FAILED`, message
+`无法登记 NFC 会话，请重试`, no details). An ordinary discovery failure,
+even one with no details or an empty foreground reply, still requires an
+acknowledged close. The same rules apply to directed probes and UID rechecks.
 If power is lost after
 registration, pending discovery or exchange replies carry `NFC_DISABLED` with
 `details.sessionId`. The accepted session still goes through normal retirement
@@ -404,7 +409,7 @@ transport does not consult the bundled provider registry or add a new MethodChan
 | `NFC_STOPPED` | `扫描已停止` | Cancelled/replaced/disposed scan or accepted outstanding command |
 | `STALE_SESSION` | `NFC 会话已失效`; `sessionId`, optional `activeSessionId` | Added: stale/unknown ID or reused scan ID; no current-session mutation |
 | `NFC_BUSY` | `NFC 指令队列已满`; `sessionId` | Added: bounded command queue full; command was not sent |
-| `NFC_SCAN_FAILED` | Exception message, fallback `无法启动 NFC 扫描`; session/exception details | Added: reader-mode setup or fatal discovery error |
+| `NFC_SCAN_FAILED` | `无法登记 NFC 会话，请重试` without details, or exception message with session/exception details | Rejected session registration, reader-mode setup or fatal discovery error |
 | `NFC_DISCOVERY_TIMEOUT` | `八达通 NFC-F 发现超时，请重新贴卡。`; `sessionId`, fixed `discoveryPhase` | Dedicated NFC-F discovery/connection deadline; retires the session, not a close-success acknowledgement |
 | `NFC_CLOSE_FAILED` | `NFC 连接关闭失败`; `sessionId`, `closing`, plus `errors` or timeout `reason` | Added: truthful incomplete/failed close acknowledgement |
 

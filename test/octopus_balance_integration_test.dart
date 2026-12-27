@@ -369,13 +369,13 @@ void main() {
 
   for (final stopped in [false, true]) {
     test('逐应用切换接口时拒绝登记不会阻塞下次读取 stopped=$stopped', () async {
-      final radio = _PowerOffProbe();
+      final radio = _RejectedProbe();
       final app = radio.app();
       final reading = app.scanOnce();
       await radio.switching.future;
       expect(radio.activeId, isNull);
       if (stopped) await app.stop();
-      radio.powerOff.complete();
+      radio.reject.complete();
       await reading;
       expect(app.nfcReleaseFailed, isFalse);
       expect(app.pendingCardSave, isNull);
@@ -388,12 +388,25 @@ void main() {
     });
   }
 
+  test('定向寻卡登记失败保留已关闭接口的读数，不关闭未登记的 ID', () async {
+    final radio = _RejectedProbe()..registrationFailed = true;
+    final app = radio.app();
+    final reading = app.scanOnceForGallery();
+    await radio.switching.future;
+    radio.reject.complete();
+    await reading;
+    expect(app.nfcReleaseFailed, isFalse);
+    expect(app.hasCompletedRead, isTrue, reason: app.error);
+    expect(app.pendingCardSave?.balanceFen, 4205);
+    expect(radio.closed, [radio.sessionIds.first]);
+  });
+
   test('逐应用切换已登记后断电必须关闭新接口', () async {
-    final radio = _PowerOffProbe()..registered = true;
+    final radio = _RejectedProbe()..registered = true;
     final app = radio.app();
     final reading = app.scanOnce();
     await radio.switching.future;
-    radio.powerOff.complete();
+    radio.reject.complete();
     await reading;
     expect(radio.closed, [radio.sessionIds.first, radio.rejected]);
     expect(app.nfcReleaseFailed, isTrue);
@@ -461,14 +474,15 @@ class _CloseFailureRadio extends _Radio {
   }
 }
 
-class _PowerOffProbe extends _Radio {
-  _PowerOffProbe() : super(NfcProbeRadio.isoDep);
+class _RejectedProbe extends _Radio {
+  _RejectedProbe() : super(NfcProbeRadio.isoDep);
 
   final switching = Completer<void>();
-  final powerOff = Completer<void>();
+  final reject = Completer<void>();
   final closed = <String>[];
   String? rejected;
   bool registered = false;
+  bool registrationFailed = false;
 
   @override
   Future<NfcScanResult?> probeSession(
@@ -478,7 +492,13 @@ class _PowerOffProbe extends _Radio {
     if (rejected != null) return super.probeSession(sessionId, radio);
     rejected = sessionId;
     switching.complete();
-    await powerOff.future;
+    await reject.future;
+    if (registrationFailed) {
+      throw PlatformException(
+        code: 'NFC_SCAN_FAILED',
+        message: '无法登记 NFC 会话，请重试',
+      );
+    }
     throw PlatformException(
       code: 'NFC_DISABLED',
       details: registered ? {'sessionId': sessionId} : null,
