@@ -16,6 +16,7 @@ import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dar
 import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
 import 'package:transit_card_analyzer/features/trips/cu_trip_presenter.dart';
 import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
+import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/online_reference_fixture.dart';
@@ -34,6 +35,52 @@ void main() {
       temp.deleteSync(recursive: true);
     });
   });
+
+  for (final secondRoute in ['测试快线', '测试慢线']) {
+    test('CU 同一时段的深圳历史公交线路须一致才能显示 $secondRoute', () async {
+      final bytes = cuFixture(
+        addRows: (db) {
+          db.execute('INSERT INTO bus_routes VALUES(?,?,?,?,?,?,?,?,?,?)', [
+            '5180',
+            '20ABCDEF',
+            secondRoute,
+            'M0.J.a',
+            2,
+            1,
+            1735675200000,
+            1,
+            1,
+            jsonEncode(secondRoute),
+          ]);
+        },
+      );
+      final knowledge = await _cuOnly(bytes);
+      for (final tx in await _scan(knowledge, '518020ABCDEF')) {
+        expect(tx.location.candidates, hasLength(2));
+        expect(
+          tx.location.candidates.map((e) => e.line),
+          unorderedEquals(['测试快线', secondRoute]),
+        );
+        expect(tx.record.terminalHex, '518020ABCDEF');
+        if (secondRoute == '测试快线') {
+          expect(tx.location.status, ReferenceMatchStatus.matched);
+          expect(tx.location.value?.line, '测试快线');
+        } else {
+          expect(tx.location.status, ReferenceMatchStatus.ambiguous);
+          expect(tx.location.value, isNull);
+          expect(describeCuTrip(tx).info.line, isNull);
+        }
+      }
+      for (final tx in await _scan(
+        knowledge,
+        '518020ABCDEF',
+        time: '20260501083000',
+      )) {
+        expect(tx.location.status, ReferenceMatchStatus.unknown);
+        expect(tx.location.candidates, isEmpty);
+      }
+    });
+  }
 
   for (final reverse in [false, true]) {
     test('CU 最长前缀同级站名冲突时保留候选，不取首项或退回较短前缀 $reverse', () async {
@@ -123,7 +170,8 @@ Future<List<CuTransactionView>> _scan(
     TransitReadOutcome(result.parsedCard, applications: result.applications),
     knowledge,
   );
-  final repository = CardRepository(testDatabase());
+  final database = testDatabase();
+  final repository = CardRepository(database);
   final archive = ArchiveController(
     repository,
     const MethodChannelLogExporter(),
@@ -134,6 +182,7 @@ Future<List<CuTransactionView>> _scan(
   expect(await archive.accept('cu'), isTrue);
   final saved = (await repository.getAllCards()).single;
   final history = await ArchiveHistory(repository).load(saved.id);
+  await database.close();
   final rows = [
     view.cityUnionTransactions.single,
     projectCuArchive(history).transactions.single,

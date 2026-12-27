@@ -105,6 +105,15 @@ class CityUnionTerminalMatcher {
         .where((r) => r.$1 == ranked.first.$1)
         .map((r) => r.$2)
         .toList();
+    return _resolveEqualPriority(entries);
+  }
+
+  static ReferenceMatch<StationCodeEntry> _resolveEqualPriority(
+    List<StationCodeEntry> entries,
+  ) {
+    if (entries.isEmpty) {
+      return ReferenceMatch(ReferenceMatchStatus.unknown, const []);
+    }
     final identities = entries
         .map((e) => (e.lineCode, e.stationCode, e.line, e.station))
         .toSet();
@@ -302,12 +311,9 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
           // route_number is a display route identifier, not an invented encoded line code.
         ),
     ];
-    return ReferenceMatch(
-      entries.isEmpty
-          ? ReferenceMatchStatus.unknown
-          : ReferenceMatchStatus.matched,
-      entries,
-    );
+    // Every row passed the same terminal, carrier and validity constraints.
+    // Database row order cannot disambiguate overlapping route names.
+    return CityUnionTerminalMatcher._resolveEqualPriority(entries);
   }
 
   ReferenceMatch<Map<String, Object?>> lookupRoute({
