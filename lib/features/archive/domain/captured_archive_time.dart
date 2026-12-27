@@ -1,6 +1,28 @@
 /// A clock retained by the capture, with the original timezone evidence.
 typedef CapturedArchiveTime = ({String text, String basis});
 
+// Both archive envelopes require a zone. Keep the compact dates and shorter
+// clocks accepted by earlier imports, but reject normalized overflow.
+final _exportIso = RegExp(
+  r'^([+-]?\d{4,6})-?(\d\d)-?(\d\d)[ T](?:[01]\d|2[0-3])'
+  r'(?::?[0-5]\d(?::?[0-5]\d(?:[.,]\d+)?)?)?'
+  r' ?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$',
+);
+
+DateTime? tryParseArchiveExportTime(Object? value) {
+  if (value is! String) return null;
+  final stamp = _exportIso.firstMatch(value);
+  if (stamp == null) return null;
+  // Validate the printed day before applying an offset that may change it.
+  final date = DateTime.tryParse('${stamp[1]}-${stamp[2]}-${stamp[3]}T00:00Z');
+  if (date == null ||
+      date.month != int.parse(stamp[2]!) ||
+      date.day != int.parse(stamp[3]!)) {
+    return null;
+  }
+  return DateTime.tryParse(value);
+}
+
 final _civilIso = RegExp(
   r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?'
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',

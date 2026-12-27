@@ -236,10 +236,8 @@ ArchiveRecordsDocument archiveRecordsFromJson(Object? decoded) {
   if (decoded.keys.any((key) => !keys.contains(key))) {
     throw const FormatException('记录 JSON 含有未声明的顶层字段');
   }
-  final exportedAt = decoded['exportedAt'];
-  final time = exportedAt is String ? DateTime.tryParse(exportedAt) : null;
-  if (time == null ||
-      !RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(exportedAt as String)) {
+  final time = tryParseArchiveExportTime(decoded['exportedAt']);
+  if (time == null) {
     throw const FormatException('导出时间应为带时区的 ISO 8601 时间');
   }
   final fields = decoded['fields'];

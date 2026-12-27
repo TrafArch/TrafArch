@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../data/app_database.dart';
+import 'captured_archive_time.dart';
 
 /// Versioned complete card archive. Captured payload strings are never decoded
 /// or rewritten by this envelope, including unsupported or malformed snapshots.
@@ -206,10 +207,8 @@ class CardArchiveBundle {
     if (json['format'] != format || json['version'] != version) {
       throw const FormatException('不支持的卡片备份格式或版本');
     }
-    final at = json['exportedAt'];
-    final exportedAt = at is String ? DateTime.tryParse(at) : null;
-    if (exportedAt == null ||
-        !RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(at as String)) {
+    final exportedAt = tryParseArchiveExportTime(json['exportedAt']);
+    if (exportedAt == null) {
       throw const FormatException('exportedAt 应为带时区的 ISO 8601 时间');
     }
     final rows = json['cards'];

@@ -101,6 +101,8 @@ TU 使用保存时的关联证据合并 18/1A/1E，未关联过程独立保留�
 
 ## 完整备份：trafarch.archive v1
 
+两种文件的 `exportedAt` 均需包含真实存在的日期、合法时刻和明确时区。先核对原始日历日，再按偏移换算时间，避免越界日期顺延后变成错误的建档时间。
+
 外层为 `format, version, exportedAt, cards`。cards 每项是 `trafarch.card` v1：
 
 - `card`：完整卡片摘要、用户名称及时间。内部标识作为字符串。
