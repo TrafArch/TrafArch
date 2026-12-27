@@ -19,6 +19,12 @@ import 'support/test_database.dart';
 
 List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
 
+List<int> _blocks(List<int> cmd, List<int> idm, List<int> blockZero) => [
+  7, ...idm, 0, 0, cmd[13],
+  for (var i = 0; i < cmd[13]; i++)
+    ...(cmd[15 + i * 2] == 0 ? blockZero : List.filled(16, 0)),
+];
+
 Future<ScanPresentation> _readF(
   Future<List<int>> Function(List<int>) exchange, {
   String? system,
@@ -62,11 +68,7 @@ void main() {
             0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...systemBytes],
             12 => [13, ...idm, 1, ...systemBytes],
             2 => [3, ...idm, 1, 0, 0],
-            6 => [
-              7, ...idm, 0, 0, cmd[13],
-              for (var i = 0; i < cmd[13]; i++)
-                ...(cmd[15 + i * 2] == 0 ? block : List.filled(16, 0)),
-            ],
+            6 => _blocks(cmd, idm, block),
             _ => fail('非预期命令 $cmd'),
           }),
           system: FelicaHex.bytesToHex(systemBytes),
@@ -312,11 +314,7 @@ void main() {
         0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...[0, 3]],
         12 => [13, ...idm, 3, 0, 3, 0x80, 8, 0x88, 0xB4],
         2 => [3, ...idm, 1, 0, 0],
-        6 => [
-          7, ...idm, 0, 0, cmd[13],
-          for (var i = 0; i < cmd[13]; i++)
-            ...(cmd[15 + i * 2] == 0 ? block : List.filled(16, 0)),
-        ],
+        6 => _blocks(cmd, idm, block),
         _ => fail('非预期命令 $cmd'),
       });
     });
@@ -326,6 +324,65 @@ void main() {
     expect(card.systemResults[0x8008]!.state, FelicaReadState.malformed);
     expect(card.wallets.single.balanceMinorUnits, 500);
     expect(card.frames.last.response!.sublist(18), [0, 3]);
+  });
+
+  test('多系统同内容重读只更新采集时钟，其他钱包或交易时刻变化仍可区分', () async {
+    final repository = CardRepository(testDatabase());
+    final archive = ArchiveController(
+      repository,
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(archive.dispose);
+    final date = DateTime.utc(2026, 12, 27);
+    final block = FelicaHex.hexToBytes('12070000351600000000F40100000100');
+    Future<void> save(int minute, int counter) async {
+      var system = 0;
+      final view = await _readF((cmd) async {
+        if (cmd[1] == 0) system = (cmd[2] << 8) | cmd[3];
+        final idm = [1, ...List.filled(7, system & 255)];
+        return _packet(switch (cmd[1]) {
+          0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...[0x80, 8]],
+          12 => [13, ...idm, 2, 0, 3, 0x80, 8],
+          2 => [3, ...idm, 1, 0, 0],
+          6 when system == 0x8008 => [
+            7, ...idm, 0, 0, 1, 0, 0, 1, 0x5E, ...List.filled(11, 0), counter,
+          ],
+          6 => _blocks(cmd, idm, block),
+          _ => fail('非预期命令 $cmd'),
+        });
+      });
+      archive.clearSession();
+      final at = date.add(Duration(minutes: minute));
+      archive.stage(view, 'read-$minute', at, const []);
+      expect(await archive.accept('read-$minute'), isTrue);
+    }
+
+    await save(1, 1);
+    final original = (await repository.exportDocuments()).single.batches.single;
+    await save(2, 1);
+    final reread = (await repository.exportDocuments()).single.batches;
+    expect(reread.length, 1);
+    expect(reread.single.id, original.id);
+    expect(reread.single.readAt, original.readAt);
+    expect(reread.single.payloadJson, contains('read-2'));
+    final data = jsonDecode(reread.single.payloadJson) as Map;
+    final systems = data['felicaSystems'] as Map;
+    final suica = systems['0003'] as Map;
+    final transaction = (suica['transactions'] as List).single as Map;
+    String? identity() => CardSessionSnapshot.contentIdentity(jsonEncode(data));
+    final stable = identity();
+    const otherTime = '2026-12-26T00:00:00.000';
+    suica['scannedAt'] = otherTime;
+    expect(identity(), stable);
+    transaction['time'] = otherTime;
+    expect(identity(), isNot(stable));
+    systems['1234'] = {...suica, 'systemCodes': [0x1234]};
+    final unknown = identity();
+    systems['1234']['scannedAt'] = date.toIso8601String();
+    expect(identity(), isNot(unknown));
+    await save(3, 2);
+    expect((await repository.exportDocuments()).single.batches, hasLength(2));
   });
 
   test('later terminal failure retains earlier system data and skips remaining systems', () async {

@@ -341,6 +341,27 @@ class CardSessionSnapshot {
       if (value['octopusPurse'] case final Map<String, dynamic> purse) {
         ignoreText(purse, 'capturedAt');
       }
+      // Each adapter supplies a device clock to captureFelicaSystems.
+      // Only that system's capture clock is volatile, never a transaction
+      // time or a similarly named field in an unknown extension.
+      if (value['felicaSystems'] case final Map<String, dynamic> systems) {
+        const known = {'0003': 0x0003, '8008': 0x8008, '88B4': 0x88B4};
+        for (final key in known.keys) {
+          final system = systems[key];
+          if (system is! Map<String, dynamic> || system['frames'] is! List) {
+            continue;
+          }
+          final codes = system['systemCodes'];
+          final at = system['scannedAt'];
+          if (codes is List &&
+              codes.isNotEmpty &&
+              codes.every((code) => code == known[key]) &&
+              at is String &&
+              DateTime.tryParse(at) != null) {
+            system.remove('scannedAt');
+          }
+        }
+      }
       if (value['rawEvidence'] case final List evidence) {
         for (final frame in evidence.whereType<Map<String, dynamic>>()) {
           if (frame['kind'] == 'physical_frame') {
