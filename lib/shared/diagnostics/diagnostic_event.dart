@@ -127,13 +127,20 @@ class DiagnosticSession {
   DiagnosticEvent? get first => events.isEmpty ? null : events.first;
   DiagnosticEvent? get last => events.isEmpty ? null : events.last;
   DateTime? get startedAt => first?.at;
-  late final String? _kind = _recordedKind();
-  String? _recordedKind() {
-    if (first?.type == 'session_start') {
-      final kind = first?.data['kind'];
-      return kind is String ? kind : null;
-    }
-    // The first write can fail independently of later frames or QR records.
+  String? get _declaredKind {
+    final start = first;
+    if (start == null || start.type != 'session_start') return null;
+    final value = start.data['kind'];
+    return value is String &&
+            DiagnosticSessionKind.values.any((kind) => kind.name == value)
+        ? value
+        : null;
+  }
+
+  late final String? _kind = _declaredKind ?? _inferKind();
+  String? _inferKind() {
+    // Only recover from later evidence if no valid declaration survived.
+    // An explicit application log stays excluded even if it mentions a card.
     for (final event in events) {
       if (event.type == 'qr_source' ||
           event.data['parserId'] == 'jt_t1179_qr') {
@@ -168,7 +175,7 @@ class DiagnosticSession {
   bool get incomplete =>
       damaged ||
       storageIncomplete ||
-      first?.type != 'session_start' ||
+      _declaredKind == null ||
       (outcome == null && !running) ||
       outcome == 'recordingStopped' ||
       events.any((e) => e.type == 'capture_gap');

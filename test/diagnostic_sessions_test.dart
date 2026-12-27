@@ -90,6 +90,44 @@ void main() {
     expect(store.sessions, contains('old-application'));
   });
 
+  test('开头的类型字段损坏时按读卡事件恢复管理和导出，明确的旧应用会话仍排除', () async {
+    final store = MemoryLogStore();
+    final logger = AppLogger(store: store)..enabled = true;
+    addTearDown(logger.close);
+    const kinds = {
+      'missing': null,
+      'damaged': 'sc\uFFFDn',
+      'excluded': 'application',
+    };
+    for (final id in kinds.keys) {
+      final sink = logger.startSession(id);
+      sink.event('card_info', data: {'cardName': '合成样例'});
+      sink.end(DiagnosticOutcome.success);
+    }
+    await logger.flush();
+    for (final entry in kinds.entries) {
+      store.sessions[entry.key] = store.sessions[entry.key]!.replaceFirst(
+        '"kind":"scan"',
+        '"kind":${jsonEncode(entry.value)}',
+      );
+    }
+    final exporter = _Exporter();
+    final controller = DiagnosticsController(logger, exporter);
+    addTearDown(controller.dispose);
+    final visible = await controller.sessions();
+    expect(visible.map((s) => s.id), unorderedEquals(['missing', 'damaged']));
+    expect(visible.every((s) => s.isScan && s.incomplete), isTrue);
+    await controller.exportLog(sessionIds: {'missing', 'damaged'});
+    final sessions = jsonDecode(exporter.content!)['sessions'] as List;
+    expect(sessions, hasLength(2));
+    for (final session in sessions) {
+      expect(session['incomplete'], isTrue);
+      expect(session['rawJsonl'], store.sessions[session['sessionId']]);
+    }
+    expect(exporter.content, isNot(contains('excluded')));
+    expect(store.sessions, contains('excluded'));
+  });
+
   test('损坏结束字段标记不完整，不阻断其他会话读取', () async {
     final store = MemoryLogStore();
     final logger = AppLogger(store: store)..enabled = true;
