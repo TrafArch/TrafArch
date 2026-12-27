@@ -202,6 +202,23 @@ void main() {
         fFirst ? 'nfc-f' : 'iso-dep',
       });
     });
+
+    test('${first.name} 重复出现全 FF 的 UID 时仍只归档原接口', () async {
+      final fFirst = first == NfcProbeRadio.nfcF;
+      final radio = _Radio(first)..firstUid = 'FF ' * (fFirst ? 8 : 4);
+      final app = radio.app();
+      await app.scanOnce();
+      expect(app.hasCompletedRead, isTrue, reason: app.error);
+      expect(app.currentOctopusResult?.balanceMinor, fFirst ? 0 : null);
+      expect(app.parsedCard?.info.balanceFen, fFirst ? null : 4205);
+      final snapshot = CardSessionSnapshot.decode(
+        app.pendingCardSave!.sessionDataJson!,
+      )!;
+      expect(snapshot.extensions.containsKey('octopusPurse'), fFirst);
+      expect(app.scan.frames.map((f) => f.transport).toSet(), {
+        fFirst ? 'nfc-f' : 'iso-dep',
+      });
+    });
   }
 
   for (final ic in [0x0332, 0x0144, 0x0999]) {
@@ -363,6 +380,7 @@ class _Radio implements NfcProbeChannel {
   final discoveries = <NfcProbeRadio>[];
   final sessionIds = <String>[];
   String? activeId;
+  String? firstUid;
   bool differentOnReturn = false;
   bool staleDiscovery = false;
   int ic = 0x043b;
@@ -410,6 +428,8 @@ class _Radio implements NfcProbeChannel {
       sessionId: staleDiscovery && discoveries.length == 2 ? 'wrong' : id,
       uid: differentOnReturn && discoveries.length == 3
           ? 'DEADBEEF'
+          : radio == first && firstUid != null
+          ? firstUid!
           : f
           ? '0101020304050607'
           : '12345678',

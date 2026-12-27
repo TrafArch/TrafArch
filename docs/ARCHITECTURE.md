@@ -73,6 +73,8 @@ Android 版本码直接使用 pubspec 的构建号，`force-version-code-ignorin
 
 Android 开始普通读卡时重新启动寻卡，同时轮询 NFC-A、B、F、V。系统先交付 ISO-DEP 时，先在该连接上完成逐应用探测，再尝试 NFC-F。先交付 NFC-F 时，先读取 FeliCa，发现八达通证据后再探测 ISO-DEP。组合全国通结果需要两侧产品证据相符，并重新发现起始接口核对其 UID。单侧成功的读数可独立保留。跨制式核对以一次只贴一张卡为前提；两张相同产品同时在场时，公开字段不足以唯一对应两侧卡号。
 
+复核起始接口时，UID 须为完整的十六进制字节串，NFC-F 标识须为 8 字节。全 00 或全 FF 即使重复出现也不用于关联，仅保留起始接口的读数与归档证据。
+
 16 字节余额块的前四字节为大端无符号数，单位为 0.1 港元，包含可透支额度。原始整数乘 10 得含额度港仙数，减去已识别产品的额度后得净余额，允许为零或负数。卡面号位数不参与计算。系统号、IDm 厂商部分与 PMm 芯片型号的组合用于匹配已有实卡样本；芯片型号本身不编码租售属性。匹配不到卡类时保留含额度的金额，净余额及额度显示未确认。[Sony FeliCa 技术资料](https://www.sony.co.jp/en/Products/felica/business/tech-support/) · [实卡样本表](https://github.com/ry4000/ptdex#felicity-cards-felica)
 
 全国通实体卡为销售版，额度 HK$35。租用卡以 2017-10-01 为官方发行日期分界，此前 HK$35，当日起 HK$50。对已匹配为租用版但发行日期未知的卡，现按开发组指定的临时口径取 HK$50，等待后续讨论。这个数是按卡类推定的额度。[八达通种类](https://www.octopus.com.hk/en/consumer/customer-service/faq/get-your-octopus/octopus-types.html) · [全国通说明](https://www.octopus.com.hk/en/consumer/customer-service/faq/get-your-octopus/china-t-union.html)

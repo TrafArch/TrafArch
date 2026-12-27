@@ -145,8 +145,10 @@ class CardReadCoordinator {
       return false;
     }
     final uid = first.uid.replaceAll(' ', '').toUpperCase();
-    return uid.isNotEmpty &&
-        !RegExp(r'^0+$').hasMatch(uid) &&
+    // Repeated placeholder bytes are not evidence of the same physical tag.
+    return (!first.felicaConnected || uid.length == 16) &&
+        RegExp(r'^(?:[0-9A-F]{2})+$').hasMatch(uid) &&
+        !RegExp(r'^(?:0+|F+)$').hasMatch(uid) &&
         uid == last.uid.replaceAll(' ', '').toUpperCase();
   }
 
