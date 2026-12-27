@@ -10,6 +10,8 @@ class LogStoreEntry {
   final DateTime modifiedAt;
 }
 
+typedef LogSnapshot = ({String raw, bool damaged, int bytes});
+
 abstract interface class LogStore {
   Future<void> append(String id, String jsonLines);
   Future<List<LogStoreEntry>> entries();
@@ -126,21 +128,32 @@ class FileLogStore implements LogStore {
   }
 
   @override
-  Future<String> read(String id) async {
+  Future<String> read(String id) async => (await readWithIntegrity(id)).raw;
+
+  Future<LogSnapshot> readWithIntegrity(String id) async {
     final text = StringBuffer();
     final files = await _files(id);
+    var damaged = false;
+    var size = 0;
     for (var i = 0; i < files.length; i++) {
-      // A power loss may tear a UTF-8 character as well as the final JSON line.
-      final part = utf8.decode(
-        await files[i].readAsBytes(),
-        allowMalformed: true,
-      );
+      final bytes = await files[i].readAsBytes();
+      size += bytes.length;
+      String part;
+      try {
+        part = utf8.decode(bytes);
+      } on FormatException {
+        // A replacement character inside a JSON string can still parse.
+        // Remember the loss without guessing from legitimate U+FFFD text.
+        damaged = true;
+        part = utf8.decode(bytes, allowMalformed: true);
+      }
       text.write(part);
-      if (i < files.length - 1 && part.isNotEmpty && !part.endsWith('\n')) {
-        text.write('\n');
+      if (part.isEmpty || !part.endsWith('\n')) {
+        damaged = true;
+        if (i < files.length - 1 && part.isNotEmpty) text.write('\n');
       }
     }
-    return text.toString();
+    return (raw: text.toString(), damaged: damaged, bytes: size);
   }
 
   @override

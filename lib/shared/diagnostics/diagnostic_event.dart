@@ -197,9 +197,11 @@ class DiagnosticSession {
     String raw, {
     bool running = false,
     bool storageIncomplete = false,
+    bool sourceDamaged = false,
+    int? storedBytes,
   }) {
     final events = <DiagnosticEvent>[];
-    var damaged = raw.isNotEmpty && !raw.endsWith('\n');
+    var damaged = sourceDamaged || raw.isNotEmpty && !raw.endsWith('\n');
     var expected = 0;
     // A torn last line never discards its intact prefix.
     for (final line in const LineSplitter().convert(raw)) {
@@ -221,7 +223,7 @@ class DiagnosticSession {
       id: id,
       raw: raw,
       events: List.unmodifiable(events),
-      bytes: utf8.encode(raw).length,
+      bytes: storedBytes ?? utf8.encode(raw).length,
       running: running,
       damaged: damaged,
       storageIncomplete: storageIncomplete,

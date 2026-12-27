@@ -209,6 +209,47 @@ void main() {
     ]);
   });
 
+  for (final tornUtf8 in [true, false]) {
+    test('日志分段损坏但仍能解析 JSON 时标记不完整并保留后续记录 utf8=$tornUtf8', () async {
+      final dir = await Directory.systemTemp.createTemp('trafarch-log-parts-');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = FileLogStore(directory: () async => dir, segmentBytes: 1);
+      final logger = AppLogger(store: store)..enabled = true;
+      addTearDown(logger.close);
+      final sink = logger.startSession('parts');
+      await logger.flush();
+      sink.event('note', data: {'text': '合法替代字符\uFFFD~'});
+      await logger.flush();
+      sink.end(DiagnosticOutcome.success);
+      await logger.flush();
+      expect((await logger.readSessions()).single.damaged, isFalse);
+      final segment = File(
+        '${dir.path}/trafarch_diagnostics_v1/parts.000001.jsonl',
+      );
+      final bytes = (await segment.readAsBytes()).toList();
+      if (tornUtf8) {
+        bytes[bytes.indexOf(0x7e)] = 0xff;
+      } else {
+        expect(bytes.removeLast(), 10);
+      }
+      await segment.writeAsBytes(bytes);
+      final session = (await logger.readSessions()).single;
+      expect(session.damaged, isTrue);
+      expect(session.incomplete, isTrue);
+      expect(session.bytes, (await store.entries()).single.bytes);
+      expect(session.first?.type, 'session_start');
+      expect(session.last?.type, 'session_end');
+      final full = jsonDecode(
+        buildFullDiagnostics([session], DateTime.utc(2026)),
+      );
+      final exported = full['sessions'].single;
+      expect(exported['damaged'], isTrue);
+      expect(exported['incomplete'], isTrue);
+      expect(exported['rawJsonl'], session.raw);
+      expect(await segment.readAsBytes(), bytes);
+    });
+  }
+
   test('写入失败可见，恢复后继续，丢失序号持久标记不完整', () async {
     final store = _FailingStore();
     final logger = AppLogger(store: store)..enabled = true;

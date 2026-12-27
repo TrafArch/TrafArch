@@ -190,9 +190,15 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
-        String raw;
+        final LogSnapshot snapshot;
         try {
-          raw = await _store.read(entry.id);
+          snapshot = _store is FileLogStore
+              ? await _store.readWithIntegrity(entry.id)
+              : (
+                  raw: await _store.read(entry.id),
+                  damaged: false,
+                  bytes: entry.bytes,
+                );
         } catch (_) {
           // Only the manager may substitute a placeholder. Export and raw
           // reads must fail instead of delivering an empty session.
@@ -213,7 +219,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         sessions.add(
           await _parseStoredSession(
             entry.id,
-            raw,
+            snapshot,
             active.contains(entry.id),
             _incomplete.contains(entry.id),
           ),
@@ -356,18 +362,20 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
 
 Future<DiagnosticSession> _parseStoredSession(
   String id,
-  String raw,
+  LogSnapshot snapshot,
   bool running,
   bool incomplete,
 ) async {
   DiagnosticSession parse() => DiagnosticSession.parse(
     id,
-    raw,
+    snapshot.raw,
     running: running,
     storageIncomplete: incomplete,
+    sourceDamaged: snapshot.damaged,
+    storedBytes: snapshot.bytes,
   );
   // A frozen text snapshot is safe to send without the logger or its file queue.
-  return raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
+  return snapshot.raw.length >= 64 * 1024 ? Isolate.run(parse) : parse();
 }
 
 class _SessionSink implements DiagnosticSessionSink {
