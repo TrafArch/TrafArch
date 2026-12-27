@@ -534,9 +534,21 @@ class TuLookupService {
     StationCodeEntry row,
     String field,
   ) {
-    if (row.userOverride) return row;
-    final raw = row.rawValueJson == null ? null : jsonDecode(row.rawValueJson!);
-    if (raw is! List || (raw.length != 2 && raw.length != 3)) return row;
+    if (row.userOverride || row.rawValueJson == null) return row;
+    // The region's line and station columns are independent of this optional
+    // source representation. Keep them if its layout cannot be verified.
+    final Object? raw;
+    try {
+      raw = jsonDecode(row.rawValueJson!);
+    } on FormatException {
+      return row;
+    }
+    if (raw is! List ||
+        (raw.length != 2 && raw.length != 3) ||
+        raw[0] is! String ||
+        raw[1] is! String) {
+      return row;
+    }
     if (field == 'M0.n0.a' || field == 'M0.C.b') {
       final line = raw[0] as String;
       return _presentation(
@@ -547,6 +559,7 @@ class TuLookupService {
         kind: field == 'M0.n0.a' ? 'metro' : 'intercity_rail',
       );
     }
+    if (raw.length != 3 || raw[2] is! String) return row;
     return _presentation(
       row,
       type: raw[0] as String,

@@ -81,6 +81,7 @@ class TuScenario {
     String kind = 'metro',
     String? owner,
     String? prefix,
+    String? rawValueJson,
   }) {
     city(code);
     final role = owner == null ? 'native' : 'compatibility';
@@ -96,11 +97,12 @@ class TuScenario {
       key,
       owner ?? code,
       _cities[code],
-      jsonEncode(
-        field == 'M0.n0.a' || field == 'M0.C.b'
-            ? [line, station]
-            : ['', line, station],
-      ),
+      rawValueJson ??
+          jsonEncode(
+            field == 'M0.n0.a' || field == 'M0.C.b'
+                ? [line, station]
+                : ['', line, station],
+          ),
       'high',
       'TU',
       role,
