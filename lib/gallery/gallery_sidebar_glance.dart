@@ -61,6 +61,8 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   final _spending = GalleryArchiveSpendingCache();
   (GalleryCurrency?, List<GalleryRecord>)? _directSpendingInput;
   GallerySpendingSummary? _directSpending;
+  (GallerySpendingSummary, DateTime)? _mixedInput;
+  final _mixedTotals = <GalleryGlanceType, _GlanceValue>{};
   List<GalleryRecord>? _countedTrips;
   DateTime? _countedDay;
   int _todayTrips = 0;
@@ -228,10 +230,30 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
             trips,
             const GallerySpendingSelection.all(),
           );
+    final today = _today;
+    final mixed = summary.hasMixedCurrencies ? (summary, today) : null;
+    if (_mixedInput != mixed) {
+      _mixedInput = mixed;
+      _mixedTotals.clear();
+    }
+    if (mixed != null) {
+      // A second currency outside this period cannot invalidate its total.
+      // Filter once per period, including during the rail expansion animation.
+      return _mixedTotals.putIfAbsent(type, () {
+        final start = type == GalleryGlanceType.todaySpending
+            ? today
+            : DateTime.utc(today.year, today.month);
+        final range = summary.inRange(
+          GallerySpendingSelection.between(start, today),
+        );
+        return range.currency == null
+            ? _GlanceValue.unknown
+            : _GlanceValue(range.format(range.total));
+      });
+    }
     if (summary.currency == null) {
       return trips.isEmpty ? _GlanceValue.empty : _GlanceValue.unknown;
     }
-    final today = _today;
     final total = type == GalleryGlanceType.todaySpending
         ? summary.daily[today]
         : summary.daily.entries

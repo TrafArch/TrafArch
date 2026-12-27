@@ -5281,6 +5281,81 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('侧栏花销只核对本时段币种，历史混币不影响今日或本月', (tester) async {
+    final reader = _Reader(_CardKind.tu)
+      ..transactions = [_Reader._transaction.toList()..[19] = 2];
+    final fixture = await _showGallery(
+      tester,
+      _CardKind.tu,
+      reader: reader,
+      now: () => DateTime(2024, 5, 2, 12),
+    );
+    await _read(tester, '开始读取', saveNew: true);
+    final app = fixture.app;
+    final capture = app.completedCardCapture!;
+    final controller = _liveAdapter(tester).controller;
+    tester.view.physicalSize = const Size(1200, 900);
+    await fixture.preferences.setGlance(
+      GalleryGlanceConfig(
+        types: const [
+          GalleryGlanceType.todaySpending,
+          GalleryGlanceType.monthSpending,
+        ],
+        hideAmounts: false,
+      ),
+    );
+    await _settleIo(tester);
+    final today = find.byKey(const ValueKey('gallery-glance-todaySpending'));
+    final month = find.byKey(const ValueKey('gallery-glance-monthSpending'));
+    void expectAmount(Finder item, String amount) {
+      expect(
+        find.descendant(of: item, matching: find.text(amount)),
+        findsOneWidget,
+      );
+    }
+
+    expectAmount(today, '¥10.00');
+    expectAmount(month, '¥10.00');
+    for (final (i, date) in [
+      DateTime.utc(2024, 4, 30),
+      DateTime.utc(2024, 5, 1),
+      DateTime.utc(2024, 5, 2),
+    ].indexed) {
+      final snapshot = CardSessionSnapshot(
+        context: const ArchiveContext(currencyCode: 'HKD', minorUnitDigits: 2),
+        trips: [
+          TransitTrip(
+            time: date,
+            amountFen: 220,
+            currency: Currency.hkd,
+            overdraftLimitFen: 0,
+            isConsume: true,
+            typeName: '消费',
+            sequence: i + 2,
+            terminalId: '010203040506',
+          ),
+        ],
+      );
+      await tester.runAsync(
+        () => app.cardRepository.saveIdentity(
+          fingerprint: capture.fingerprint,
+          identity: capture.identity,
+          readAt: date,
+          sessionDataJson: snapshot.encode(),
+        ),
+      );
+      await pumpUntilGalleryReady(
+        tester,
+        () => controller.trips.length == i + 2,
+        '当前卡片应收到完整交易历史',
+      );
+      await tester.pumpAndSettle();
+      expectAmount(today, i < 2 ? '¥10.00' : '?');
+      expectAmount(month, i < 1 ? '¥10.00' : '?');
+    }
+    await _unmount(tester);
+  });
+
   testWidgets('重读中断后侧栏花销不打开已失效的临时卡档案', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     await _read(tester, '开始读取');
