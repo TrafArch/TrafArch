@@ -665,6 +665,15 @@ void main() {
       return fixture;
     }
 
+    void coverHome(WidgetTester tester) {
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byKey(const ValueKey('nav-home'))),
+          builder: (_) => const AlertDialog(title: Text('其他操作')),
+        ),
+      );
+    }
+
     for (final action in ['切页', '弹窗遮挡']) {
       testWidgets('首页本地整理时$action，返回后仍可保存已读完的卡片', (tester) async {
         final reader = _ForegroundReader();
@@ -685,12 +694,7 @@ void main() {
         if (action == '切页') {
           await tester.tap(find.byKey(const ValueKey('nav-trips')));
         } else {
-          unawaited(
-            showDialog<void>(
-              context: tester.element(find.byKey(const ValueKey('nav-home'))),
-              builder: (_) => const AlertDialog(title: Text('其他操作')),
-            ),
-          );
+          coverHome(tester);
         }
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
@@ -844,7 +848,7 @@ void main() {
       await _unmount(tester);
     });
 
-    for (final end in ['再次失败', '超时', '切页', '后台', '取消', '系统停止']) {
+    for (final end in ['再次失败', '超时', '切页', '后台', '弹窗遮挡', '取消', '系统停止']) {
       testWidgets('首页自动重连遇到$end，不自行重开', (tester) async {
         final reader = _ForegroundReader();
         final fixture = await startForegroundRead(tester, reader);
@@ -872,6 +876,14 @@ void main() {
               tester.binding.handleAppLifecycleStateChanged(state);
               await tester.pump();
             }
+          case '弹窗遮挡':
+            coverHome(tester);
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(reader.armed, isFalse);
+            await tester.binding.handlePopRoute();
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
           case '取消':
             c.cancelRead();
           case '系统停止':
@@ -880,12 +892,22 @@ void main() {
             waiting.completeError(PlatformException(code: 'NFC_STOPPED'));
         }
         await tester.pump();
+        expect(reader.silentWaits, [false, true]);
         if (end != '超时') expect(reader.armed, isFalse);
         await tester.pump(const Duration(seconds: 3));
         expect(reader.armed, isFalse);
         expect(reader.closes, 2);
         expect(c.readState, GalleryReadState.failed);
         expect(fixture.app.pendingCardSave, isNull);
+        if (end == '弹窗遮挡') {
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('重新读取'));
+          await tester.pump();
+          expect(reader.silentWaits, [false, true, false]);
+          expect(reader.tap(), isTrue);
+          await _settleIo(tester);
+          expect(fixture.app.pendingCardSave?.balanceFen, 10000);
+        }
         await _unmount(tester);
       });
     }

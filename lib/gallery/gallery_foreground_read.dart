@@ -76,6 +76,12 @@ extension _ForegroundReading on _GalleryLiveRead {
         });
       }
       if (!_eligible) {
+        // A bounded reconnect owns a single silent discovery. Suspending it
+        // must not start another one when a covering route is dismissed.
+        if (_reconnectWindow != null) {
+          _endGuide();
+          _refreshReadUi();
+        }
         if (app.scan.listening) unawaited(_stopWaiting());
         if (!_hostVisible && _needsNfcSession) {
           unawaited(cancel());
