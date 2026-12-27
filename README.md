@@ -126,7 +126,7 @@ python -X utf8 -m unittest discover -s .cnb
 | <img src="assets/contributors/mitkimi.jpg" width="56" alt="mitkimi 的头像"> | [mitkimi](https://www.mitkimi.com/) | 钻石赞助商，澳门通与岭南通模块开发者 |
 | <img src="assets/contributors/daoshige.png" width="56" alt="倒是哥哥BG7LLA 的头像"> | 倒是哥哥BG7LLA | 钻石赞助商，赞助了腾讯云边缘安全加速 EO |
 | <img src="assets/contributors/eyu.jpg" width="56" alt="鳄鱼宝宝的头像"> | 鳄鱼宝宝 | 热心网友，2.0 界面设计顾问 |
-| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa 的头像"> | [DearVa](https://github.com/DearVa) | 全栈开发者，为 2.0 界面设计顾问 |
+| <img src="assets/contributors/dearva-profile.jpg" width="56" alt="DearVa 的头像"> | [DearVa](https://github.com/DearVa) | 全能开发者，2.0界面设计顾问 |
 
 ## 致谢
 
