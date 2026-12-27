@@ -58,31 +58,39 @@ class CommonUnitTu {
   /// Only consider direct application entries in an already returned PPSE.
   /// This is a retry hint, never a substitute for the wallet SELECT or
   /// for its identity file. No extra payment directory is selected.
-  static bool directoryListsWallet(List<int> directory) {
-    if (directory.isEmpty) return false;
+  static ({bool wallet, bool cash}) directoryEntries(List<int> directory) {
+    const none = (wallet: false, cash: false);
+    if (directory.isEmpty) return none;
     final parsed = BerTlvParser.parse(directory);
     final fci = parsed.roots.singleOrNull;
     if (!parsed.accepted ||
         parsed.diagnostics.isNotEmpty ||
         fci == null ||
         fci.tagHex != '6F') {
-      return false;
+      return none;
     }
     RawBerTlv? child(RawBerTlv? node, String tag) =>
         node?.children.where((c) => c.tagHex == tag).singleOrNull;
     final name = child(fci, '84');
     if (name == null || !bytesEqual(name.value, '2PAY.SYS.DDF01'.codeUnits)) {
-      return false;
+      return none;
     }
     final entries = child(child(fci, 'A5'), 'BF0C');
-    if (entries == null) return false;
+    if (entries == null) return none;
+    var wallet = false;
+    var cash = false;
     for (final entry in entries.children) {
       if (entry.tagHex != '61') continue;
       final aid = child(entry, '4F');
-      if (aid != null && bytesEqual(aid.value, walletAid)) return true;
+      if (aid == null) continue;
+      if (bytesEqual(aid.value, walletAid)) wallet = true;
+      if (bytesEqual(aid.value, cashAid)) cash = true;
     }
-    return false;
+    return (wallet: wallet, cash: cash);
   }
+
+  static bool directoryListsWallet(List<int> directory) =>
+      directoryEntries(directory).wallet;
 
   /// 电子钱包应用标准文件 SFI。
   static const _publicFileSfi = 0x15; // 公共应用信息文件
@@ -156,10 +164,13 @@ class CommonUnitTu {
 
   List<int>? _selectedAid;
   List<int>? _fciDiscretionary;
+  bool _cashListed = false;
+  bool get cashListed => _cashListed;
 
   Future<bool> select(CardInfo info, List<ApduRecord> records) async {
     _selectedAid = null;
     _fciDiscretionary = null;
+    _cashListed = false;
     _lastCardInfo = null;
     parsedCard = null;
     observations.clear();
@@ -249,9 +260,11 @@ class CommonUnitTu {
 
   Future<bool> _selectApplication(List<int> aid) async {
     final master = await _selectFile(TUnionApdu.selectFile(const [0x3F, 0x00]));
-    final listed =
-        walletAdvertised ||
-        (_isSuccess(master) && directoryListsWallet(_stripSw(master)));
+    final entries = directoryEntries(
+      _isSuccess(master) ? _stripSw(master) : const [],
+    );
+    _cashListed = entries.cash;
+    final listed = walletAdvertised || entries.wallet;
     for (final cla in const [0x00, 0x80]) {
       final resp = await _selectFile(
         TUnionApdu.select(aid, cla: cla),

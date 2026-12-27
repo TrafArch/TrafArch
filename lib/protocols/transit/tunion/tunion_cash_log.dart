@@ -107,15 +107,24 @@ class TUnionCashLogReader {
     continuationCla: 0,
   );
 
-  Future<TUnionCashLog> read() async {
+  Future<TUnionCashLog> read({bool retryFromMaster = false}) async {
     var confirmed = false;
     String? formatHex;
     String? issue;
     final records = <TUnionCashLogRecord>[];
     try {
-      final selection = await _exchange(
-        TUnionApdu.select(CommonUnitTu.cashAid),
-      );
+      final command = TUnionApdu.select(CommonUnitTu.cashAid);
+      final attempt = await _apdu.exchange(command, policy: _exchangePolicy);
+      var selection = _response(attempt);
+      // Some cards expose sibling applications only from MF. Do not add
+      // extra commands for a normal miss or for a GET RESPONSE rejection.
+      if (retryFromMaster &&
+          selection.statusWord == 0x6A82 &&
+          attempt.frames.last.command[1] == 0xA4) {
+        final mf = TUnionApdu.selectFile(const [0x3F, 0]);
+        final master = await _exchange(mf);
+        if (master.isSuccess) selection = await _exchange(command);
+      }
       if (!selection.isSuccess) {
         return TUnionCashLog(issue: '电子现金选择失败（${_status(selection)}）');
       }
@@ -194,6 +203,10 @@ class TUnionCashLogReader {
 
   Future<ResponseApdu> _exchange(List<int> command) async {
     final result = await _apdu.exchange(command, policy: _exchangePolicy);
+    return _response(result);
+  }
+
+  static ResponseApdu _response(ApduExchangeResult result) {
     final response = result.response;
     if (result.failure?.stopsSession == true || response == null) {
       throw ApduTransportException(result);

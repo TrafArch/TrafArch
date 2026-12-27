@@ -35,13 +35,20 @@ class TuCuWalletScanResult {
 /// Remember public transit AIDs, never the directory or unrelated entries.
 class TransitDirectoryHints {
   bool _walletListed = false;
+  bool _cashListed = false;
 
   void observe(ApduExchangeResult result) {
-    if (_walletListed || !result.isSuccess) return;
+    if (!result.isSuccess || (_walletListed && _cashListed)) return;
     if (result.command.bytes
         case [0, 0xA4, 0, 0, 2, 0x3F, 0] || [0, 0xA4, 0, 0, 2, 0x3F, 0, _]) {
-      _walletListed = CommonUnitTu.directoryListsWallet(result.response!.data);
+      _remember(result.response!.data);
     }
+  }
+
+  void _remember(List<int> data) {
+    final listed = CommonUnitTu.directoryEntries(data);
+    _walletListed |= listed.wallet;
+    _cashListed |= listed.cash;
   }
 }
 
@@ -55,6 +62,7 @@ class TuCuWalletScan {
   Future<TuCuWalletScanResult> read() async {
     final tu = _WalletAttempt('tu', CommonUnitTu.moduleName);
     final cu = _WalletAttempt('cu', CommonUnitCu.moduleName);
+    final hints = directory ?? TransitDirectoryHints();
     final cuReader = CommonUnitCu(apdu);
     onStage?.call(cu.name);
     cu.probed = true;
@@ -70,11 +78,12 @@ class TuCuWalletScan {
     // Finish the wallet while its files are selected. Some chips cannot
     // return from electronic cash to MF, even when no directory was reported.
     if (cu.failure?.stopsSession != true) {
+      if (!hints._walletListed || !hints._cashListed) {
+        hints._remember(cuReader.directoryFci);
+      }
       final tuReader = CommonUnitTu(
         apdu,
-        walletAdvertised:
-            directory?._walletListed == true ||
-            CommonUnitTu.directoryListsWallet(cuReader.directoryFci),
+        walletAdvertised: hints._walletListed,
       );
       onStage?.call(tu.name);
       tu.probed = true;
@@ -86,6 +95,7 @@ class TuCuWalletScan {
       }
       tu.observations.addAll(tuReader.observations);
       tu.card = tuReader.parsedCard;
+      hints._cashListed |= tuReader.cashListed;
     }
 
     const cashName = '交通联合电子现金';
@@ -95,7 +105,8 @@ class TuCuWalletScan {
     );
     if (tu.probed && tu.failure?.stopsSession != true) {
       onStage?.call('交通联合电子现金（消费日志）');
-      final log = await TUnionCashLogReader(apdu).read();
+      final log = await TUnionCashLogReader(apdu)
+          .read(retryFromMaster: tu.confirmed && hints._cashListed);
       cash = log.confirmed
           ? ApplicationEvidence.succeeded(
               'tuCash',

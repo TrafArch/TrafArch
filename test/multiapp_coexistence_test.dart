@@ -363,6 +363,89 @@ void main() {
     });
   }
 
+  for (final loseTag in [false, true]) {
+    test('已声明的电子现金只能从 MF 选择，钱包读完后尝试复位，断场=$loseTag', () async {
+      final link = _ChipLink(cashPresent: true);
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) {
+          if (loseTag && link.selected == 'tu') {
+            throw const TransportFailure(
+              kind: TransportFailureKind.tagLost,
+              message: 'fixture',
+            );
+          }
+          link.selected = null;
+          return _ChipLink._ok(dualDirectory);
+        }
+        if (link.selected == 'tu' && command == _cashSelect) {
+          return [0x6A, 0x82];
+        }
+        return link.call(apdu);
+      }).scan();
+
+      expect(
+        sent,
+        containsAllInOrder([
+          walletSelect,
+          '00B201C500',
+          '00B201F400',
+          _cashSelect,
+          _ChipLink._mf,
+          if (!loseTag) ...[_cashSelect, _cashFormat, _cashRecord],
+        ]),
+      );
+      final wallet = scan.result!.parsedCard;
+      expect(wallet.info.balanceFen, 10000);
+      expect(wallet.transactions.single.amountFen, 200);
+      final cash = scan.applications.singleWhere((app) => app.appId == 'tuCash');
+      if (loseTag) {
+        expect(sent.last, _ChipLink._mf);
+        expect(cash.transportFailure?.kind, TransportFailureKind.tagLost);
+        expect(scan.terminalError, isNotNull);
+      } else {
+        expect((cash.payload as TUnionCashLog).records.single.amountFen, 180);
+        expect(scan.terminalError, isNull);
+      }
+      _expectNoBankCommands(link);
+    });
+  }
+
+  test('现金未声明、拒绝访问或续帧失败时不重复选卡', () async {
+    for (final (directory, status) in [
+      ('', '6A82'),
+      (
+        dualDirectory.replaceFirst(
+          '4F08A000000632010106',
+          '5008A000000632010106',
+        ),
+        '6A82',
+      ),
+      (dualDirectory, '6982'),
+      (dualDirectory, '6101'),
+    ]) {
+      final link = _ChipLink();
+      final sent = <String>[];
+      final scan = await LocalCardReader((apdu) async {
+        final command = _hex(apdu);
+        sent.add(command);
+        if (command == _ChipLink._mf) return _ChipLink._ok(directory);
+        if (command == _cashSelect) return _bytes(status);
+        if (command == '00C0000001') return [0x6A, 0x82];
+        return link.call(apdu);
+      }).scan();
+      expect(sent.skip(sent.indexOf(_cashSelect)), [
+        _cashSelect,
+        if (status == '6101') '00C0000001',
+      ]);
+      expect(scan.result!.parsedCard.info.balanceFen, 10000);
+      expect(scan.applications.last.confirmed, isFalse);
+      _expectNoBankCommands(link);
+    }
+  });
+
   test('双应用钱包已读完后现金日志断场，保留钱包和中断证据', () async {
     final link = _ChipLink(
       cashPresent: true,
