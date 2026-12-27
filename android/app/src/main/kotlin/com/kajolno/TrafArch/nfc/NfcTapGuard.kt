@@ -1,31 +1,32 @@
 package com.kajolno.TrafArch.nfc
 
-/** A reader reset can immediately rediscover either interface of a held card.
- * Keep the physical IDs in memory only, for the most recent logical capture. */
+import android.nfc.NfcAdapter
+
+/** An immediate foreground retry may need the very same tag. Suppress only
+ * the second sound, never the tag or its connection. Main looper only. */
 internal class NfcTapGuard {
-    private val interfaces = mutableListOf<ByteArray>()
-    private var armedAt = 0L
-    private var ignored: ByteArray? = null
+    private var quietUntil = 0L
 
-    fun arm(now: Long) {
-        armedAt = now
+    fun released(now: Long, interrupted: Boolean) {
+        quietUntil = if (interrupted) now + 550L else 0L
     }
 
-    fun repeated(uid: ByteArray, now: Long): Boolean {
-        if (now - armedAt > 550 || interfaces.none { it.contentEquals(uid) }) return false
-        ignored = uid
-        return true
-    }
-
-    fun removed(uid: ByteArray) {
-        if (ignored !== uid) return
-        ignored = null
-        interfaces.clear()
-    }
-
-    fun accept(uid: ByteArray, probe: Boolean) {
-        ignored = null
-        if (!probe) interfaces.clear()
-        interfaces.add(uid.copyOf())
+    fun register(
+        flags: Int,
+        now: Long,
+        isCurrent: () -> Boolean,
+        schedule: (Long, () -> Unit) -> Unit,
+        enable: (Int) -> Unit,
+    ) {
+        val remaining = quietUntil - now
+        if (remaining <= 0) {
+            enable(flags)
+            return
+        }
+        enable(flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS)
+        // Update feedback in place only if this registration still awaits a tag.
+        schedule(remaining) {
+            if (isCurrent()) enable(flags)
+        }
     }
 }

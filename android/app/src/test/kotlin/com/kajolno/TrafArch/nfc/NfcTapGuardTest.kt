@@ -1,36 +1,63 @@
 package com.kajolno.TrafArch.nfc
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import android.nfc.NfcAdapter
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NfcTapGuardTest {
-    @Test fun heldCardDoesNotRestartAfterRadioProbeOrDialog() {
-        val taps = NfcTapGuard()
-        val first = byteArrayOf(1)
-        val companion = byteArrayOf(2)
-        taps.accept(first, probe = false)
-        taps.accept(companion, probe = true)
-        taps.arm(10000)
-        assertTrue(taps.repeated(first.copyOf(), 10010))
-        assertTrue(taps.repeated(companion, 10020))
-        assertFalse(taps.repeated(byteArrayOf(3), 10030))
-        taps.removed(companion)
-        assertFalse(taps.repeated(first, 10400))
+    private val taps = NfcTapGuard()
+    private val flags = NfcDiscoveryLifecycle.READER_FLAGS
+    private val silent = flags or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+    private val registrations = mutableListOf<Int>()
+    private val timers = mutableListOf<Pair<Long, () -> Unit>>()
+
+    private fun waitForTag(now: Long, current: () -> Boolean = { true }) {
+        taps.register(
+            flags, now, current,
+            schedule = { delay, action -> timers.add(delay to action) },
+            enable = registrations::add,
+        )
     }
 
-    @Test fun delayedRemovalCannotUnlockTheNextCard() {
-        val taps = NfcTapGuard()
-        val old = byteArrayOf(1)
-        val next = byteArrayOf(2)
-        taps.accept(old, false)
-        taps.arm(100)
-        assertTrue(taps.repeated(old, 110))
-        taps.accept(next, false)
-        taps.removed(old)
-        taps.arm(200)
-        assertTrue(taps.repeated(next, 210))
-        assertFalse(taps.repeated(old, 211))
-        assertFalse(taps.repeated(next, 1200))
+    @Test fun firstWaitAndLaterManualReadsHaveImmediateNormalFeedback() {
+        waitForTag(0)
+        taps.released(100, interrupted = true)
+        waitForTag(650)
+        waitForTag(30_100)
+        assertEquals(listOf(flags, flags, flags), registrations)
+        assertEquals(0, timers.size)
+    }
+
+    @Test fun immediateRetryPollsAllRadiosSilentlyAndLeavesClaimedTagAlone() {
+        var waiting = true
+        taps.released(100, interrupted = true)
+        waitForTag(100) { waiting }
+        assertEquals(listOf(silent), registrations)
+        waiting = false
+        timers.single().second()
+        assertEquals(listOf(silent), registrations)
+    }
+
+    @Test fun rearmingDoesNotExtendSilenceOrLetAnOldTimerChangeReaderMode() {
+        val registration = NfcDiscoveryLifecycle.Registration()
+        taps.released(100, interrupted = true)
+        waitForTag(110, registration.begin { true })
+        waitForTag(500, registration.begin { true })
+        assertEquals(listOf(540L, 150L), timers.map { it.first })
+        timers[0].second()
+        assertEquals(listOf(silent, silent), registrations)
+        timers[1].second()
+        assertEquals(listOf(silent, silent, flags), registrations)
+    }
+
+    @Test fun successRestoresTheNextManualTapEvenIfAnEarlierRetryWasQuiet() {
+        var waiting = true
+        taps.released(100, interrupted = true)
+        waitForTag(101) { waiting }
+        waiting = false
+        taps.released(200, interrupted = false)
+        waitForTag(201)
+        timers.single().second()
+        assertEquals(listOf(silent, flags), registrations)
     }
 }

@@ -97,12 +97,24 @@ Keep a successful release acknowledgement for each outstanding scan until
 its final callback returns, even if a later scan has also closed. A failed
 close remains eligible for retry.
 
+For a manual home read, Dart can retry discovery once if ISO-DEP or NFC-F
+could not connect, or if the link was lost before any response arrived.
+The retry requires a successful physical close and uses the existing
+`waitForTag` method with a fresh session ID. The rediscovery window lasts
+at most two seconds. A received response or failed close prevents this
+automatic retry. A retry does not replay exchanges on the old connection.
+
 Reader reactivation can immediately rediscover a card still in range.
-`NfcTapGuard` remembers the most recent capture's radio IDs in memory and
-filters matching callbacks in the first 550 ms of passive reactivation.
-Android `NfcAdapter.ignore` requests 350 ms of removal before redispatch.
-A directed companion probe always has access to the held tag. Removal uses
-the captured callback identity so a late callback cannot clear a newer tap.
+After a foreground tag yields only metadata or its last transport exchange
+fails, `NfcTapGuard` starts a 550 ms quiet period upon successful physical
+release. A normal read clears this period, so another manual tap can sound
+immediately. A foreground wait started within the quiet period
+can connect immediately, including to the same card. Android suppresses the
+discovery sound during that short window for any card. If the same reader
+registration is still waiting at expiry, normal feedback resumes without a
+reader reset. Closing an empty wait or resuming it never extends the window.
+No previous UID is retained or passed to `NfcAdapter.ignore`. Each waiting
+session still claims just one discovery.
 
 ### Application probe discovery
 

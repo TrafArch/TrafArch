@@ -30,6 +30,7 @@ internal class NfcSessionController(private val activity: Activity) {
         val registration = NfcDiscoveryLifecycle.Registration()
         @Volatile var stopped = false
         var state = State.WAITING // Main looper only.
+        var lastExchangeFailed = false // Main looper only.
         var connection: NfcConnection? = null // Installed on the main looper only.
         val replies = linkedSetOf<OnceResult>() // Main looper only.
         val technologies = linkedSetOf<TagTechnology>() // Protected by gate; never do I/O under it.
@@ -135,25 +136,44 @@ internal class NfcSessionController(private val activity: Activity) {
                     putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 500)
                 }
             } else null
-            if (session.passive) taps.arm(SystemClock.elapsedRealtime())
             val isCurrent = session.registration.begin {
                 !disposed && foreground && active === session &&
                     !session.stopped && session.state == State.WAITING
+            }
+            val callback = NfcAdapter.ReaderCallback { tag ->
+                main.post { if (isCurrent()) discovered(session, tag) }
+            }
+            fun enable(flags: Int) {
+                adapter?.enableReaderMode(activity, callback, flags, options)
             }
             NfcDiscoveryLifecycle.activate(
                 flags = NfcDiscoveryLifecycle.readerFlags(session.felicaOnly, session.probe),
                 isCurrent = isCurrent,
                 disable = { adapter?.disableReaderMode(activity) },
                 enable = { flags ->
-                    adapter?.enableReaderMode(activity, { tag ->
-                        main.post { if (isCurrent()) discovered(session, tag) }
-                    }, flags, options)
+                    if (session.passive) {
+                        taps.register(
+                            flags, SystemClock.elapsedRealtime(), isCurrent,
+                            schedule = ::scheduleFeedbackRestore, enable = ::enable,
+                        )
+                    } else enable(flags)
                 },
             )
         } catch (error: Exception) {
             session.discovery.error("NFC_SCAN_FAILED", error.message ?: "无法启动 NFC 扫描", details(session, error))
             retire(session)
         }
+    }
+
+    private fun scheduleFeedbackRestore(delay: Long, restore: () -> Unit) {
+        main.postDelayed({
+            try {
+                restore()
+            } catch (_: Exception) {
+                // The silent reader is already active. Don't fail a wait over feedback.
+                Log.w("NFC", "Unable to restore discovery feedback")
+            }
+        }, delay)
     }
 
     private fun enableIdleReaderMode() {
@@ -166,18 +186,6 @@ internal class NfcSessionController(private val activity: Activity) {
 
     private fun discovered(session: Session, tag: Tag) {
         if (!NfcDiscoveryLifecycle.acceptsTag(session.felicaOnly, session.probe, tag.techList)) return
-        val uid = tag.id ?: byteArrayOf()
-        if (session.passive && taps.repeated(uid, SystemClock.elapsedRealtime())) {
-            // Only the new passive discovery may ignore a held tag. During a
-            // radio switch the next probe still needs to communicate with it.
-            try {
-                adapter?.ignore(tag, 350, { taps.removed(uid) }, main)
-            } catch (_: RuntimeException) {
-                // Reader mode still checks presence until the tag leaves.
-            }
-            return
-        }
-        taps.accept(uid, session.probe)
         session.state = State.DISCOVERING
         io.execute(SessionWork(session) {
             try {
@@ -238,7 +246,7 @@ internal class NfcSessionController(private val activity: Activity) {
         io.execute(SessionWork(session) {
             try {
                 if (!connection.isConnected) {
-                    complete(session, result) { disconnected(felica, result) }
+                    complete(session, result, failed = true) { disconnected(felica, result) }
                 } else {
                     if (logRaw) Log.d("TrafArchNfcRaw", ">> ${bytes.toHex()}")
                     val response = connection.transceive(bytes)
@@ -248,7 +256,7 @@ internal class NfcSessionController(private val activity: Activity) {
                 }
             } catch (error: Exception) {
                 if (logRaw) Log.e("TrafArchNfcRaw", "transceive failed", error)
-                complete(session, result) {
+                complete(session, result, failed = true) {
                     result.error("TRANSCEIVE_FAILED", error.message, details(session, error))
                 }
             }
@@ -257,9 +265,12 @@ internal class NfcSessionController(private val activity: Activity) {
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02X".format(it.toInt() and 0xFF) }
 
-    private fun complete(session: Session, result: OnceResult, reply: () -> Unit) {
+    private fun complete(session: Session, result: OnceResult, failed: Boolean = false, reply: () -> Unit) {
         main.post {
-            if (session.replies.remove(result) && active === session && !session.stopped) reply()
+            if (session.replies.remove(result) && active === session && !session.stopped) {
+                session.lastExchangeFailed = failed
+                reply()
+            }
         }
     }
 
@@ -300,6 +311,9 @@ internal class NfcSessionController(private val activity: Activity) {
             session.stopped = true
             session.technologies.toList()
         }
+        val claimedTag = session.state != State.WAITING
+        val interrupted = session.passive &&
+            (session.state == State.METADATA_ONLY || session.lastExchangeFailed)
         session.state = State.CLOSED
         session.connection = null
         if (active === session) active = null
@@ -363,6 +377,9 @@ internal class NfcSessionController(private val activity: Activity) {
                     retirement.completed = true
                     history.settle(session.id, success = errors.isEmpty())
                     if (errors.isEmpty()) {
+                        if (claimedTag && !adapterDisabled && lastRetiredId == session.id && active == null) {
+                            taps.released(SystemClock.elapsedRealtime(), interrupted)
+                        }
                         retirement.retry = null
                     } else {
                         retirement.retry = { sweep(readerMode.run()) }
