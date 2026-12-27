@@ -904,8 +904,8 @@ Set<String>? _backupObservations(TuReaderFields row) {
   final raw = <String>{};
   final identities = <Object>{};
   final numbers = <String>{};
-  final rows = <(int, int)>{};
-  final dates = <Object?>{};
+  final dated = <(int, int)>{};
+  final undated = <(int, int)>{};
   for (final source in sources) {
     final data = source['data'] as Map;
     final aid = tuReaderHex(source['selectedAid']);
@@ -922,14 +922,18 @@ Set<String>? _backupObservations(TuReaderFields row) {
         !raw.add(jsonEncode(source))) {
       return null;
     }
+    final rows = data['resolved_date'] == null ? undated : dated;
     rows.add((data['app_id'] as int, data['row_id'] as int));
-    dates.add(data['resolved_date']);
-    if (dates.length > 1 && rows.length > 1) return null;
     identities.add((source['cardId'], aid, sfi, hex, tuReaderSourceDay(source)));
     if (tuReaderText(source['applicationNumber']) case final number?) {
       numbers.add(number);
     }
     if (identities.length > 1 || numbers.length > 1) return null;
+  }
+  // A payment may already have moved to another row in an earlier backup.
+  // Only the same application row can witness a missing date being filled.
+  if (dated.isNotEmpty && undated.isNotEmpty && !undated.any(dated.contains)) {
+    return null;
   }
   return raw;
 }

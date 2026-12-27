@@ -187,6 +187,66 @@ void main() {
     });
   }
 
+  test('同笔交易换过行号后再补存缺日期的原行，双向恢复备份不增加扣款', () async {
+    Future<CardArchiveDocument> collect(int row, String? day) async {
+      picker.file = _createFixture(
+        temp.createTempSync(),
+        firstRowId: row,
+        firstDay: day,
+      );
+      await transfer.pickImport();
+      await transfer.confirmImport(
+        await transfer.previewTuReader(excluded: {'unselected'}),
+      );
+      return (await repository.exportDocuments()).single;
+    }
+
+    await collect(1, '20240828');
+    final before = await collect(4, '20240828');
+    final after = await collect(1, null);
+    final payment = after.importedRecords.first;
+    final sources = tuReaderOriginals(payment);
+    expect(sources.map((s) => s['data']['row_id']), [1, 4, 1]);
+    expect(sources.map((s) => s['data']['resolved_date']), [
+      '20240828',
+      '20240828',
+      null,
+    ]);
+    for (final backup in [before, after]) {
+      final preview = await repository.previewImportDocuments([backup]);
+      final result = await repository.importDocuments([backup]);
+      final history = await ArchiveHistory(repository).load(before.card.id);
+      expect(projectGalleryArchiveSpending(history).total, 420);
+      expect(preview.addedRecords, 0);
+      expect(result.addedRecords, 0);
+      expect(history.importedRecords, after.importedRecords);
+      await repository.deleteCard(before.card.id);
+      await repository.importDocuments([before]);
+    }
+    for (final change in [
+      {'row_id': 7},
+      {'app_id': 2},
+      {'resolved_date': '20240829'},
+    ]) {
+      final other = {
+        ...sources.last,
+        'data': {...sources.last['data'] as Map, ...change},
+      };
+      final uncertain = after.copyWith(
+        importedRecords: [
+          {
+            ...payment,
+            'tu_reader_originals': jsonEncode([...sources.take(2), other]),
+          },
+        ],
+      );
+      expect(
+        (await repository.previewImportDocuments([uncertain])).addedRecords,
+        1,
+      );
+    }
+  });
+
   test('截断流水无法核实原始日期，不把另一份带日期的归档直接并入', () async {
     for (final day in [null, '20240828']) {
       picker.file = _createFixture(
@@ -1756,6 +1816,7 @@ PickedArchiveFile _createFixture(
   String? publicHex,
   int appReadAt = 2,
   int firstLastSeen = 2,
+  int firstRowId = 1,
   String? firstDay = '20240828',
   bool tuWallet = false,
   bool truncatedFirst = false,
@@ -1777,8 +1838,8 @@ PickedArchiveFile _createFixture(
       INSERT INTO raw_records VALUES (1,1,'0x18','$_debit',1,'test-hash',1,2);
     ''');
     source.execute(
-      "INSERT INTO transactions_archive VALUES (1,1,'0x18',?,?,'test-hash',1,?)",
-      [truncatedFirst ? '01' : _debit, firstDay, firstLastSeen],
+      "INSERT INTO transactions_archive VALUES (?,1,'0x18',?,?,'test-hash',1,?)",
+      [firstRowId, truncatedFirst ? '01' : _debit, firstDay, firstLastSeen],
     );
     source.execute(
       "INSERT INTO cards VALUES (?,'测试卡',?,NULL,0,0,0,0), ('unselected','第二张卡','CU',NULL,0,0,0,0)",
