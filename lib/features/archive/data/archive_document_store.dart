@@ -649,54 +649,23 @@ class ArchiveDocumentStore {
         }
         inDocument ? skippedBatches++ : addedBatches++;
       }
-      final rows = List<Map<String, dynamic>>.of(
-        existing?.importedRecords ?? const [],
-      );
-      final available = <String, List<int>>{};
-      for (final (index, row) in rows.indexed) {
-        final key = _canonical(tuReaderRecordEvidence(row));
-        (available[key] ??= []).add(index);
-      }
-      final imported = source.importedRecords;
-      final exact = List<int?>.filled(imported.length, null);
-      for (final (i, row) in imported.indexed) {
-        final matches = available[_canonical(tuReaderRecordEvidence(row))];
-        if (matches != null && matches.isNotEmpty) {
-          exact[i] = matches.removeLast();
-        }
-      }
-      final covered = _pairTuReaderObservations(
-        rows,
-        available.values.expand((indexes) => indexes),
-        imported,
-        exact,
-      );
-      for (final (i, row) in imported.indexed) {
-        final pair = covered[i];
-        final index = exact[i] ?? pair?.$1;
-        if (index == null) {
-          rows.add(row);
-          addedRecords++;
-          continue;
-        }
-        if (rows[index]['tu_reader_status'] == 'unavailable' &&
-            row['tu_reader_status'] != 'unavailable') {
-          rows[index] = row;
-        }
-        if (pair != null) {
-          rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
-        }
-        skippedRecords++;
-      }
       final CardArchiveDocument document;
       if (existing == null) {
+        // The bundle already validated and froze every row. A new card has
+        // no local matches to compute, but still needs the batch checks above
+        // and the TU-Reader ownership checks below.
         inserted++;
-        document = source.copyWith(
-          batches: combinedBatches.values.toList(),
-          importedRecords: rows,
-        );
+        addedRecords += source.importedRecords.length;
+        document = source;
       } else {
         merged++;
+        final rows = _mergeImportedRecords(
+          existing.importedRecords,
+          source.importedRecords,
+        );
+        final added = rows.length - existing.importedRecords.length;
+        addedRecords += added;
+        skippedRecords += source.importedRecords.length - added;
         final summary = mergedSummary!;
         document = existing.copyWith(
           card: changedFingerprint && source.card.lastReadAt != null
@@ -838,6 +807,49 @@ List<Map<String, dynamic>> _mergeSummaries(
     }
   }
   return summaries.values.toList();
+}
+
+List<TuReaderFields> _mergeImportedRecords(
+  List<TuReaderFields> stored,
+  List<TuReaderFields> imported,
+) {
+  if (stored.isEmpty) return imported;
+  if (imported.isEmpty) return stored;
+  final rows = List.of(stored);
+  final available = <String, List<int>>{};
+  for (final (index, row) in rows.indexed) {
+    final key = _canonical(tuReaderRecordEvidence(row));
+    (available[key] ??= []).add(index);
+  }
+  final exact = List<int?>.filled(imported.length, null);
+  for (final (i, row) in imported.indexed) {
+    final matches = available[_canonical(tuReaderRecordEvidence(row))];
+    if (matches != null && matches.isNotEmpty) {
+      exact[i] = matches.removeLast();
+    }
+  }
+  final covered = _pairTuReaderObservations(
+    rows,
+    available.values.expand((indexes) => indexes),
+    imported,
+    exact,
+  );
+  for (final (i, row) in imported.indexed) {
+    final pair = covered[i];
+    final index = exact[i] ?? pair?.$1;
+    if (index == null) {
+      rows.add(row);
+      continue;
+    }
+    if (rows[index]['tu_reader_status'] == 'unavailable' &&
+        row['tu_reader_status'] != 'unavailable') {
+      rows[index] = row;
+    }
+    if (pair != null) {
+      rows[index] = {...rows[index], 'tu_reader_originals': pair.$2};
+    }
+  }
+  return rows;
 }
 
 // Re-importing a database can add observations to an existing payment. A

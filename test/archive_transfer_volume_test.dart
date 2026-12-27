@@ -142,6 +142,70 @@ void main() {
     );
   });
 
+  test('混合备份新增卡逐行保留重复记录和扩展，不能占用待合并卡的旧批次', () async {
+    final local = cards.first;
+    final partial = local.copyWith(batches: const []);
+    final fresh = _document(999);
+    final incoming = fresh.copyWith(
+      importedRecords: [
+        for (var i = 0; i < 1000; i++)
+          {'amount': '-1.00', if (i.isEven) 'station': null, 'future': i % 3},
+      ],
+      batchExtensions: {
+        fresh.batches.single.id: {'extra': '保留批次扩展'},
+      },
+    );
+    final collision = incoming.copyWith(
+      batches: [fresh.batches.single.copyWith(id: local.batches.single.id)],
+    );
+    await expectLater(
+      repository.previewImportDocuments([partial, collision]),
+      throwsFormatException,
+    );
+    await expectLater(
+      repository.importDocuments([partial, collision]),
+      throwsFormatException,
+    );
+    expect(trace.writes, 0);
+    for (final result in [
+      await repository.previewImportDocuments([partial, incoming]),
+      await repository.importDocuments([partial, incoming]),
+    ]) {
+      expect(result.insertedCards, 1);
+      expect(result.mergedCards, 1);
+      expect(result.addedRecords, incoming.importedRecords.length);
+      expect(result.skippedRecords, 0);
+      expect(result.addedBatches, 1);
+    }
+    final restored = await repository.exportDocuments(
+      cardIds: {incoming.card.id},
+    );
+    expect(restored.single.toJson(), incoming.toJson());
+    final again = await repository.previewImportDocuments([incoming]);
+    expect(again.addedRecords, 0);
+    expect(again.skippedRecords, incoming.importedRecords.length);
+  });
+
+  test('同卡仅一侧有字段明细时保留原顺序和笔数，只统计文件里的记录', () async {
+    final original = cards.first;
+    final rows = original.copyWith(
+      importedRecords: const [
+        {'amount': '-3.00'},
+        {'amount': '-2.00', 'station': null},
+        {'amount': '-3.00'},
+      ],
+    );
+    for (final input in [rows, original]) {
+      final result = await repository.importDocuments([input]);
+      expect(result.addedRecords, input.importedRecords.length);
+      expect(result.skippedRecords, 0);
+      final saved = await repository.exportDocuments(
+        cardIds: {original.card.id},
+      );
+      expect(saved.single.importedRecords, rows.importedRecords);
+    }
+  });
+
   for (final foreignBatch in [false, true]) {
     test('指纹命中时不读取同 ID 的另一张卡，批次也属于该卡=$foreignBatch', () async {
       final selected = cards.first;
