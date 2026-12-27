@@ -24,6 +24,7 @@
 ## 数据来源与边界
 
 - 在 Android 上省略 `UPDATE_MANIFEST_URL` 时使用[官方清单](https://cnb.cool/TrafArch/TrafArch/-/releases/latest/download/latest.json)。显式传空关闭入口。其他自定义源保留旧版检查和外部下载方式。TU/CU 更新器独立运行。
+- 自定义源的自动提示与默认更新共用前台和业务空闲判断。等待期间保留清单结果，恢复时只展示一次，手动检查已打开同版弹窗时不再重复提示。
 - `app.build` 与 Android 实装的 versionCode 比较。清单必须包含完整的四种安装包元数据、匹配的 tag、官方发布页、最低 SDK 和手工校验清单信息。所有文件名由固定格式校对。应用内更新直接使用对应的大小和 SHA-256。
 - [设备 ABI](https://developer.android.com/reference/android/os/Build#SUPPORTED_ABIS) 按系统偏好依次匹配 `arm64-v8a`、`armeabi-v7a`、`x86_64` 专用包。只有确认兼容其中一种时，才提供 `universal` 选项。没有可靠匹配时不猜测，也不自动改包。
 - 清单读取最多 256 KiB，连接 10 秒、整次 30 秒。APK 不超过 256 MiB，连接 10 秒、读取空闲 30 秒、整次 20 分钟。只接受 HTTPS 有效证书及默认端口。手动处理 301、302、303、307、308 的 Location，最多三跳。留在 `cnb.cool` 时路径必须匹配预期，也允许清单跳至本仓库固定标签并核对正文标签。进入 `asset.cnb.cool` 后不能再换域。每跳使用新连接，无登录态，不保存签名 URL。最终必须是 200，拒绝网页、压缩响应、超长、截断和不符的摘要。

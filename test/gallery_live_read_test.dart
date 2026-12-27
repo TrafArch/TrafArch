@@ -8275,6 +8275,7 @@ void main() {
     '2.x offers configured updates and only prompts once per launch',
     (tester) async {
       _size(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       var checks = 0;
       final service = UpdateService(
         currentBuild: 1,
@@ -8293,13 +8294,31 @@ void main() {
           ),
         ),
       );
-      final fixture = _Fixture(_CardKind.suica, updateService: service);
+      final memory = _RecoveryMemory()..delayRead = Completer<void>();
+      final fixture = _Fixture(
+        _CardKind.suica,
+        updateService: service,
+        memoryPlatform: memory,
+      );
       await tester.pumpWidget(
         TransitCardAnalyzerApp(createDependencies: () => fixture.app),
+      );
+      await pumpUntilGalleryReady(tester, () => checks == 1, '启动检查已收到自定义清单');
+      await tester.pumpAndSettle();
+      expect(fixture.app.recoveryReady, isFalse);
+      expect(find.byType(AlertDialog), findsNothing);
+      memory.delayRead!.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            fixture.app.recoveryReady &&
+            find.byType(AlertDialog).evaluate().isNotEmpty,
+        '自定义更新提示应在启动恢复完成后展示',
       );
       await tester.pumpAndSettle();
       final updateDialog = find.byType(AlertDialog);
       expect(find.text('发现新版本 2.0.0'), findsOneWidget);
+      expect(checks, 1);
       expect(
         Theme.of(tester.element(updateDialog)).extension<GalleryTokens>(),
         isNotNull,

@@ -29,6 +29,63 @@ Map<String, dynamic> appManifest(int build) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('自定义更新提示等待读卡结束且应用回到前台后只展示一次', (tester) async {
+    final idle = ValueNotifier(false);
+    addTearDown(idle.dispose);
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    final result = Completer<Uint8List>();
+    var requests = 0;
+    var presentations = 0;
+    final service = UpdateService(
+      currentBuild: 1,
+      manifestUrl: 'https://example.com/manifest',
+      fetch: (_, _) {
+        requests++;
+        return result.future;
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: UpdatePrompt(
+          service: service,
+          readiness: idle,
+          canPresent: () => idle.value,
+          presenter: (show) async {
+            presentations++;
+            await show();
+            return true;
+          },
+          child: const Scaffold(),
+        ),
+      ),
+    );
+    result.complete(
+      Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(presentations, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本 next'), findsOneWidget);
+    await tester.tap(find.text('暂不更新'));
+    await tester.pumpAndSettle();
+    idle.value = false;
+    idle.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(requests, 1);
+    expect(presentations, 1);
+  });
+
   testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
     final response = Completer<Uint8List>();
     var requests = 0;

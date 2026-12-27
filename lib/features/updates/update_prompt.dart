@@ -42,6 +42,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
     with WidgetsBindingObserver {
   bool _scheduled = false;
   bool _presenting = false;
+  UpdateManifest? _pendingLink;
   bool _apkCheckSettled = false;
   bool _referenceScheduled = false;
   bool _referencePresenting = false;
@@ -63,9 +64,11 @@ class _UpdatePromptState extends State<UpdatePrompt>
       oldWidget.readiness?.removeListener(_schedule);
       widget.readiness?.addListener(_schedule);
     }
-    if (widget.controller != oldWidget.controller) {
+    if (widget.controller != oldWidget.controller ||
+        widget.service != oldWidget.service) {
       oldWidget.controller?.removeListener(_schedule);
       widget.controller?.addListener(_schedule);
+      _pendingLink = null;
       _apkCheckSettled = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _check());
     }
@@ -95,62 +98,95 @@ class _UpdatePromptState extends State<UpdatePrompt>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     widget.controller?.setForeground(state == AppLifecycleState.resumed);
-    _scheduleReference();
+    _schedule();
   }
 
   Future<void> _check() async {
     if (!mounted) return;
     final controller = widget.controller;
+    final service = widget.service;
     try {
-      await _checkApk(controller);
+      await _checkApk(controller, service);
     } finally {
-      if (mounted && identical(widget.controller, controller)) {
+      if (mounted &&
+          identical(widget.controller, controller) &&
+          identical(widget.service, service)) {
         _apkCheckSettled = true;
         _schedule();
       }
     }
   }
 
-  Future<void> _checkApk(UpdateController? controller) async {
+  Future<void> _checkApk(
+    UpdateController? controller,
+    UpdateService service,
+  ) async {
     if (controller != null) {
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      controller.setForeground(
-        lifecycle == null || lifecycle == AppLifecycleState.resumed,
-      );
+      controller.setForeground(_foreground);
       await controller.coldStart();
       return;
     }
-    final manifest = await widget.service.checkOnce();
+    final manifest = await service.checkOnce();
     if (!mounted ||
+        widget.controller != null ||
+        !identical(widget.service, service) ||
         manifest == null ||
-        !manifest.isNewerThan(widget.service.currentBuild) ||
-        widget.shouldShow?.call() == false) {
+        !manifest.isNewerThan(service.currentBuild)) {
       return;
     }
-    await showUpdateDialog(context, manifest, openUrl: widget.openUrl);
+    _pendingLink = manifest;
+  }
+
+  bool get _pending =>
+      widget.controller?.automaticPending ?? (_pendingLink != null);
+
+  bool get _foreground {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
   }
 
   bool get _ready =>
       mounted &&
-      widget.controller?.automaticPending == true &&
-      widget.controller!.foreground &&
+      _pending &&
+      (widget.controller?.foreground ?? _foreground) &&
       ModalRoute.isCurrentOf(context) != false &&
       widget.canPresent?.call() != false;
 
   void _schedule() {
     _scheduleReference();
-    if (_scheduled ||
-        _presenting ||
-        !mounted ||
-        widget.controller?.automaticPending != true) {
-      return;
-    }
+    if (_scheduled || _presenting || !mounted || !_pending) return;
     _scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       _scheduled = false;
+      if (!mounted) return;
+      final link = _pendingLink;
+      // A manual check may already be showing this same custom release.
+      if (link != null) {
+        final root = Navigator.of(context, rootNavigator: true);
+        if (_visibleUpdates[root]?.containsKey(link.build) == true) {
+          _pendingLink = null;
+          return;
+        }
+      }
       if (!_ready) return;
       _presenting = true;
       try {
+        if (link != null) {
+          Future<void> present() async {
+            if (!_ready || !identical(link, _pendingLink)) return;
+            _pendingLink = null;
+            if (widget.shouldShow?.call() == false) return;
+            await showUpdateDialog(context, link, openUrl: widget.openUrl);
+          }
+
+          final presenter = widget.presenter;
+          if (presenter == null) {
+            await present();
+          } else {
+            await presenter(present);
+          }
+          return;
+        }
         await _showRelease(
           context,
           widget.controller!,
@@ -169,11 +205,9 @@ class _UpdatePromptState extends State<UpdatePrompt>
       mounted &&
       _apkCheckSettled &&
       !_presenting &&
-      widget.controller?.automaticPending != true &&
+      !_pending &&
       widget.controller?.checking != true &&
-      (WidgetsBinding.instance.lifecycleState == null ||
-          WidgetsBinding.instance.lifecycleState ==
-              AppLifecycleState.resumed) &&
+      _foreground &&
       ModalRoute.isCurrentOf(context) != false &&
       widget.canPresent?.call() != false;
 
