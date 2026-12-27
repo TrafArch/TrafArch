@@ -302,8 +302,11 @@ main looper, completes its pending scan/commands with `NFC_STOPPED`, and removes
 its queued work. A separate background close worker can interrupt the exact old
 technology while its I/O is blocked; no monitor is held across that I/O. A FIFO
 retirement barrier waits off-main for abort and the old worker, then sweeps remaining
-handles. This second sweep is intentional: cancellation may have closed a handle
-just before an already-entered `connect()` completed. **A successor cannot connect
+handles. Once discovery has finished, an acknowledged close removes its handle
+from the sweep so a later rediscovery cannot turn that success into a failure.
+During discovery the sweep still covers an interrupted handle because an
+already-entered `connect()` can complete after abort. Failed closes remain
+eligible for the sweep and retry. **A successor cannot connect
 until this sweep finishes**, and background cleanup never disables successor reader
 mode or reads successor handles. No tag `connect`, `transceive`, `readBlock` or
 `close` runs on the main looper.

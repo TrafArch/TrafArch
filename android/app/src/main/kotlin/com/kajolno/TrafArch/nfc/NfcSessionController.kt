@@ -3,7 +3,6 @@ package com.kajolno.TrafArch.nfc
 import android.app.Activity
 import android.nfc.NfcAdapter
 import android.nfc.Tag
-import android.nfc.tech.TagTechnology
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,13 +24,12 @@ internal class NfcSessionController(private val activity: Activity) {
         val id: String, val discovery: OnceResult, val felicaOnly: Boolean,
         val silentRetry: Boolean, val probe: Boolean,
     ) {
-        val gate = Any()
+        val access = SessionTagAccess()
         val registration = NfcDiscoveryLifecycle.Registration()
-        @Volatile var stopped = false
+        val stopped get() = access.stopped
         var state = State.WAITING // Main looper only.
         var connection: NfcConnection? = null // Installed on the main looper only.
         val replies = linkedSetOf<OnceResult>() // Main looper only.
-        val technologies = linkedSetOf<TagTechnology>() // Protected by gate; never do I/O under it.
     }
 
     private class SessionWork(val session: Session, private val action: () -> Unit) : Runnable {
@@ -175,7 +173,7 @@ internal class NfcSessionController(private val activity: Activity) {
     private fun connectTag(session: Session, tag: Tag) {
         io.execute(SessionWork(session) {
             try {
-                val discovery = metadata.read(tag, access(session), preferFelica = session.felicaOnly)
+                val discovery = metadata.read(tag, session.access, preferFelica = session.felicaOnly)
                 main.post {
                     if (active === session && !session.stopped) {
                         session.connection = discovery.connection
@@ -193,21 +191,6 @@ internal class NfcSessionController(private val activity: Activity) {
                 }
             }
         })
-    }
-
-    private fun access(session: Session) = object : SessionTagAccess {
-        override fun checkActive() { if (session.stopped) throw NfcSessionClosed() }
-        override fun own(technology: TagTechnology) {
-            synchronized(session.gate) {
-                checkActive()
-                session.technologies.add(technology)
-            }
-        }
-        override fun release(technology: TagTechnology) {
-            // Worker only. Keep a failed close registered for the retirement sweep.
-            technology.close()
-            synchronized(session.gate) { session.technologies.remove(technology) }
-        }
     }
 
     fun transceive(id: String?, felica: Boolean, bytes: ByteArray, result: OnceResult) {
@@ -290,10 +273,7 @@ internal class NfcSessionController(private val activity: Activity) {
         history.unresolved[session.id]?.let { return it }
         val retirement = history.retire(session.id) { Retirement() }
         lastRetiredId = session.id
-        val toAbort = synchronized(session.gate) {
-            session.stopped = true
-            session.technologies.toList()
-        }
+        val toAbort = session.access.stop(connecting = session.state == State.DISCOVERING)
         session.state = State.CLOSED
         session.connection = null
         if (active === session) active = null
@@ -320,11 +300,7 @@ internal class NfcSessionController(private val activity: Activity) {
             if (task is SessionWork && task.session === session) io.remove(task)
         }
         val abort = closer.submit {
-            toAbort.forEach { technology ->
-                try { technology.close() } catch (error: Exception) {
-                    Log.w("NFC", "Abort close failed: ${error.message}")
-                }
-            }
+            toAbort.run().forEach { Log.w("NFC", "Abort close failed: $it") }
         }
         // FIFO: no successor connect may run until BOTH abort and the old worker have finished.
         // Captured only after the old worker and abort have drained. A failed
@@ -343,10 +319,7 @@ internal class NfcSessionController(private val activity: Activity) {
                 val errors = readerErrors.toMutableList()
                 try {
                     abort.get()
-                    val actions = physical ?: synchronized(session.gate) {
-                        NfcCloseActions(session.technologies.map { technology -> { technology.close() } })
-                            .also { session.technologies.clear(); physical = it }
-                    }
+                    val actions = physical ?: session.access.sweep().also { physical = it }
                     errors.addAll(actions.run())
                 } catch (error: Exception) {
                     errors.add(error.message ?: error.javaClass.simpleName)
