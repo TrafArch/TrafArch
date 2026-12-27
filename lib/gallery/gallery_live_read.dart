@@ -1788,15 +1788,12 @@ class _GalleryLiveRead extends ChangeNotifier
       if (app.nfcReleaseFailed) {
         // Retry the same retirement first. A fresh passive wait must not
         // consume the previous card's evidence before a tag is promoted.
+        final guide = _guideRevision;
         await cancel();
         if (_disposed ||
+            guide != _guideRevision ||
             app.nfcReleaseFailed ||
-            app.nfcUnavailableMessage != null ||
-            !_foreground ||
-            !_hostVisible ||
-            _sensitive ||
-            _presentingUpdate ||
-            navigation.page != GalleryPage.home) {
+            !_homeRetryVisible) {
           return;
         }
       }

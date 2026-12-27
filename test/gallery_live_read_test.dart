@@ -1001,6 +1001,45 @@ void main() {
       await _unmount(tester);
     });
 
+    for (final interrupt in ['切页', '后台']) {
+      testWidgets('重新读取等待旧连接关闭时$interrupt，返回后不自动寻卡', (tester) async {
+        final reader = _ForegroundReader()..closeFails = true;
+        final fixture = await startForegroundRead(tester, reader);
+        expect(reader.tap(issue: connectionIssue), isTrue);
+        await tester.pumpAndSettle();
+        expect(fixture.app.nfcReleaseFailed, isTrue);
+        final failed = reader.current;
+        reader.closeFails = false;
+        final closing = reader.close = Completer<void>();
+        await tester.tap(find.text('重新读取'));
+        await tester.pump();
+        expect(reader.closeRequests, [failed, failed]);
+        if (interrupt == '切页') {
+          await _navigate(tester, 'trips');
+          await _navigate(tester, 'home');
+        } else {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        }
+        closing.complete();
+        await tester.pump();
+        expect(fixture.app.nfcReleaseFailed, isFalse);
+        expect(reader.armed, isFalse);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('重新读取'));
+        await tester.pump();
+        expect(reader.silentWaits, [false, false]);
+        expect(reader.tap(), isTrue);
+        await _settleIo(tester);
+        expect(fixture.app.pendingCardSave?.balanceFen, 10000);
+        await _unmount(tester);
+      });
+    }
+
     testWidgets('等卡断电后在关闭回执前重新开启 NFC，迟到错误不遮住读取入口', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final states = StreamController<NfcAdapterState>.broadcast(sync: true);

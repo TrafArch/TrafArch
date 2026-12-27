@@ -35,10 +35,23 @@ extension _ForegroundReading on _GalleryLiveRead {
       // listening resumes. Do not discard the next tag for that UI work.
       (navigation.page == GalleryPage.home ? !busy && _guiding : continuous);
 
+  bool get _homeRetryVisible =>
+      _hostVisible &&
+      _foreground &&
+      navigation.page == GalleryPage.home &&
+      navigation.overlay == null &&
+      !_sensitive &&
+      !_presentingUpdate &&
+      app.nfcUnavailableMessage == null;
+
   // Coalesce navigation, lifecycle and app notifications. In particular a
   // stop must settle before a resumed reader can claim a fresh session ID.
   void _scheduleListening() {
-    if (_disposed || _scheduled || !app.foregroundSupported) return;
+    if (_disposed || !app.foregroundSupported) return;
+    // A retry can still be waiting for the old handle's close. Remember even
+    // a brief trip away before coalescing navigation or lifecycle changes.
+    if (_closing && !_homeRetryVisible) _guideRevision++;
+    if (_scheduled) return;
     _scheduled = true;
     scheduleMicrotask(() {
       _scheduled = false;
