@@ -37,7 +37,7 @@ class CityUnionCodec {
     if (bytes.isEmpty) {
       return const CardNumberDecode(error: '序列号字段为空');
     }
-    if (bytes.every((b) => b == 0x00 || b == 0xFF)) {
+    if (bytes.every((b) => b == 0x00) || bytes.every((b) => b == 0xFF)) {
       return const CardNumberDecode(error: '序列号未写入（全 00 / 全 FF）');
     }
 

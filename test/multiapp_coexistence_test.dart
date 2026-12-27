@@ -745,6 +745,77 @@ void main() {
     }
   });
 
+  Future<ScanPresentation> scanCuSerial(
+    String serial, {
+    String city = '7100',
+    bool withTu = false,
+  }) async {
+    final link = _ChipLink(tuPresent: withTu, cuPresent: true);
+    final raw = '8622${city}010100000101$city${serial}20240101202912310000';
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'cu' && _hex(command) == '00B095001E') {
+        return _ChipLink._ok(raw);
+      }
+      if (city == '2120' && _hex(command) == '00B085002C') {
+        return [...List.filled(32, 0), ...'012345678901'.codeUnits, 0x90, 0];
+      }
+      return link.call(command);
+    }).read())!;
+    final view = ScanPresentation(
+      TransitReadOutcome(result.parsedCard, applications: result.applications),
+      KnowledgeBase.empty(),
+    );
+    final public = view.cityUnionPublicInfo!;
+    expect(public.rawHex.replaceAll(' ', ''), raw);
+    expect(public.applicationSerialNumberRawHex, serial);
+    expect(view.applications.singleWhere((a) => a.appId == 'cu').balanceFen, 500);
+    return view;
+  }
+
+  for (final fill in ['FF', '00']) {
+    test('CU 序列号全 $fill 保留原文和余额，不派生卡号或生成档案指纹', () async {
+      final view = await scanCuSerial(fill * 8);
+      final controller = ArchiveController(
+        CardRepository(testDatabase()),
+        const MethodChannelLogExporter(),
+        (_) {},
+      );
+      addTearDown(controller.dispose);
+      controller.stage(view, 'empty-cu', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, isNull);
+      expect(controller.pending, isNull);
+      expect(view.cityUnionPublicInfo!.cityCardNumber, isNull);
+      expect(view.applications.singleWhere((a) => a.appId == 'cu').cardNumber, isNull);
+      final number = await scanCuSerial(fill * 8, city: '2120');
+      expect(number.cityUnionPublicInfo!.cityCardNumber, '012345678901');
+      controller.stage(number, 'mf-cu', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.pending, isNull);
+      final dual = await scanCuSerial(fill * 8, withTu: true);
+      controller.stage(dual, 'dual', DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, startsWith('tunion:'));
+    });
+  }
+
+  test('CU 独立序列号保留完整八字节指纹，末四字节相同也分开建档', () async {
+    final repository = CardRepository(testDatabase());
+    final controller = ArchiveController(
+      repository,
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(controller.dispose);
+    for (final serial in ['11223344FFFFFFFF', '00FF00FFFFFFFFFF']) {
+      final view = await scanCuSerial(serial);
+      expect(view.cityUnionPublicInfo!.applicationSerialNumber, isNotNull);
+      expect(view.cityUnionPublicInfo!.cityCardNumber, '4294967295');
+      controller.clearSession();
+      controller.stage(view, serial, DateTime.utc(2026, 12, 27), const []);
+      expect(controller.fingerprint, 'city_union:8622:$serial');
+      expect(await controller.accept(controller.pending!.pendingSaveId), isTrue);
+    }
+    expect(await repository.getAllCards(), hasLength(2));
+  });
+
   test('普通 TU + CU：合并双应用卡并保留逐应用证据', () async {
     final link = _ChipLink(cuPresent: true);
     final result = (await LocalCardReader(link.call).read())!;

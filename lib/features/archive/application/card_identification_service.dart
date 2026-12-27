@@ -211,15 +211,19 @@ class CardIdentificationService {
         break;
       }
     }
+    // An erased CU serial still has raw bytes, but cannot identify a card.
+    if (publicInfo == null || publicInfo.applicationSerialNumber == null) {
+      return null;
+    }
     final catalog = knowledge.cityUnionCards.resolveCard(
-      cityCode: publicInfo?.cityCode,
-      rawHex: publicInfo?.rawHex.replaceAll(' ', ''),
+      cityCode: publicInfo.cityCode,
+      rawHex: publicInfo.rawHex.replaceAll(' ', ''),
     );
     final officialName = catalog?.cardName;
     final catalogCity = catalog?.city.trim();
     final cityName = catalogCity != null && catalogCity.isNotEmpty
         ? catalogCity
-        : _cuCityNameOf(publicInfo?.cityCode);
+        : _cuCityNameOf(publicInfo.cityCode);
     final source = officialName != null
         ? CardIdentificationSources.cardCatalog
         : cityName != null
@@ -233,16 +237,16 @@ class CardIdentificationService {
     );
     final fingerprint = CardFingerprint.build(
       system: CardParserIds.cityUnion,
-      issuerId: publicInfo?.issuerCode,
+      issuerId: publicInfo.issuerCode,
       // 指纹必须用序列号原始字节：解码口径升级时指纹不变，
       // 同一张卡重新读卡会命中已有档案而不是新建。
-      cardNumber: publicInfo?.applicationSerialNumberRawHex,
+      cardNumber: publicInfo.applicationSerialNumberRawHex,
     );
     if (fingerprint == null) return null;
     return IdentifiedCard(
       fingerprint: fingerprint,
       identity: identity,
-      cardNumber: publicInfo?.cityCardNumber,
+      cardNumber: publicInfo.cityCardNumber,
     );
   }
 
