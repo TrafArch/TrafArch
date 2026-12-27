@@ -576,6 +576,33 @@ void main() {
     });
   }
 
+  testWidgets('系统取消已超过阈值的右滑时，不替用户跳过待确认的读卡结果', (tester) async {
+    await mount(tester, reduced: true);
+    var updates = 0;
+    var skips = 0;
+    GalleryFeedbackHost.readStatus(
+      pageContext,
+      Object(),
+      '通勤卡已在卡包中',
+      actionLabel: '更新',
+      onAction: () => updates++,
+      onClosed: () => skips++,
+    );
+    await tester.pump();
+    final origin = tester.getTopLeft(surface);
+    final gesture = await tester.startGesture(origin + const Offset(40, 12));
+    await gesture.moveBy(const Offset(160, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(surface).dx, greaterThan(origin.dx + 96));
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    expect(skips, 0);
+    expect(tester.getTopLeft(surface), origin);
+    await tester.tap(find.text('更新'));
+    await tester.pumpAndSettle();
+    expect((updates, skips), (1, 0));
+  });
+
   testWidgets('读卡中的顶部提示不能右滑划走', (tester) async {
     await mount(tester, reduced: true);
     final read = Object();

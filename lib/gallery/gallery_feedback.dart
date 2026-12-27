@@ -391,11 +391,13 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
     setState(() => _swipe = math.max(0, _swipe + delta));
   }
 
-  void _endSwipe(double velocity) {
+  void _endSwipe(double? velocity) {
     if (!_swipeDragging || _dismissing) return;
     _swipeDragging = false;
     final width = context.size?.width ?? 360;
-    final commit = _swipe >= math.min(96, width * .28) || velocity >= 700;
+    final commit =
+        velocity != null &&
+        (_swipe >= math.min(96, width * .28) || velocity >= 700);
     if (commit) {
       _dismiss(swipe: true);
       return;
@@ -551,17 +553,24 @@ class _GalleryFeedbackHostState extends State<GalleryFeedbackHost>
                                   _endSwipe(details.primaryVelocity ?? 0),
                         onHorizontalDragCancel: message.loading
                             ? null
-                            : () => _endSwipe(0),
-                        child: _FeedbackBanner(
-                          remaining: _remaining,
-                          message: message,
-                          onAction: message.onAction == null
-                              ? null
-                              : () => _performAction(message),
-                          onDismiss: () {
-                            // A pointer can lift before the next frame.
-                            if (_current == message) _dismiss();
+                            : () => _endSwipe(null),
+                        child: Listener(
+                          // Once the drag wins the arena, a platform cancel
+                          // can arrive as a normal drag end. Roll back first.
+                          onPointerCancel: (_) {
+                            if (_current == message) _endSwipe(null);
                           },
+                          child: _FeedbackBanner(
+                            remaining: _remaining,
+                            message: message,
+                            onAction: message.onAction == null
+                                ? null
+                                : () => _performAction(message),
+                            onDismiss: () {
+                              // A pointer can lift before the next frame.
+                              if (_current == message) _dismiss();
+                            },
+                          ),
                         ),
                       ),
                     ),
