@@ -99,7 +99,12 @@ RecoveredProcessEvidence recoveredProcessEvidence(
               source['recordNumber'] == row.number
         : row.number == 1;
     final rail = group == 'rails' && matchesRail ? rails[key] : null;
-    final bus = group == 'buses' ? buses[key] : null;
+    var bus = group == 'buses' ? buses[key] : null;
+    if (bus != null &&
+        (bus.transactionAmountFen != null || bus.mileage != null) &&
+        TUnionProcessParser.isBusTailOnly(payload)) {
+      bus = null;
+    }
     final trip = group == 'cycle' ? cycles[key] : null;
     final record = trip ?? rail ?? bus;
     final data = fields[group]?[key];

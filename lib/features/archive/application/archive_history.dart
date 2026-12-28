@@ -11,8 +11,10 @@ import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/cards/tft_local_card.dart';
 import '../../../protocols/transit/local/local_card_models.dart'
     show currentLocalCardLabel, suzhouCitizenCardName;
+import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart'
     show TUnionTripRecord;
+import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
@@ -1072,6 +1074,17 @@ class ArchiveHistory {
           if (original is! Map<String, dynamic> ||
               !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
+          }
+          // 旧批次可能已把空公交槽尾部保存成扣款。只核对原始记录体，
+          // 不改写快照，也不因时间缺失而丢弃其他公交记录。
+          if (section.value == ArchiveRecordKind.bus &&
+              archiveRecordEpoch(original, 'entryTime') == null &&
+              archiveRecordEpoch(original, 'exitTime') == null) {
+            final hex = _evidenceHex(original['rawHex']);
+            if (hex != null &&
+                TUnionProcessParser.isBusTailOnly(LocalHex.hexToBytes(hex))) {
+              continue;
+            }
           }
           final fields = section.value == ArchiveRecordKind.transaction
               ? _projectWalletDirection(original, snapshot, cycle)

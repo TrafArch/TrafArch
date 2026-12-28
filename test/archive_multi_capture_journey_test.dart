@@ -11,6 +11,7 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_journey_merge.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+import 'package:transit_card_analyzer/features/expert/recovered_process_evidence.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
@@ -32,6 +33,87 @@ import 'support/test_database.dart';
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
 
 void main() {
+  test('泉城通旧档案多次捕获的空白公交槽只保留原始证据 (#153)', () {
+    final body = '${'00' * 81}AB869AD43230305A${'00' * 25}';
+    final slot = '27027D0101${'00' * 9}$body';
+    final payloads = [
+      for (final missingTime in [null, 0])
+        jsonEncode({
+          'v': 3,
+          'parseVersion': 12,
+          'context': _context.toJson(),
+          'trips': [],
+          'rails': [],
+          'cycle': [],
+          'buses': [
+            {
+              'status': 0,
+              'rawHex': body,
+              'hasRecordHeader': true,
+              'entryTime': missingTime,
+              'exitTime': missingTime,
+              'amountFen': 2258293810,
+              'mileage': 12336,
+            },
+          ],
+          'rawEvidence': [
+            {
+              'kind': 'tu_process_record',
+              'sfi': 0x1A,
+              'recordNumber': 2,
+              'rawHex': slot,
+            },
+          ],
+        }),
+    ];
+    final history = _history(payloads);
+    expect(_journeys(history), isEmpty);
+    expect(history.records, isEmpty);
+    expect(projectArchiveRecords([history]), isEmpty);
+    for (final batch in history.batches) {
+      final restored = recoveredProcessEvidence(
+        batch.decoded.snapshot,
+        null,
+        includeShanghaiOverdraft: false,
+      ).records.single;
+      expect(_hex(restored.raw), slot);
+      expect(restored.busTransit, isNull);
+      expect(batch.issues, isEmpty);
+    }
+    _expectUnchanged(history, payloads, '[]');
+  });
+
+  test('旧公交记录保留有效终端、可核实的零时刻及原文不足的记录', () {
+    final tail = '${'00' * 7}000000C80003';
+    final noStops = '${'00' * 75}$tail';
+    final history = _history([
+      CardSessionSnapshot(
+        parseVersion: 12,
+        context: _context,
+        buses: [
+          for (final raw in [noStops, '${'00' * 74}01$tail', 'CAFE', null])
+            BusTransitRecord(
+              statusCode: 0,
+              rawHex: raw,
+              transactionAmountFen: 200,
+              mileage: 3,
+            ),
+          BusTransitRecord(
+            statusCode: 0,
+            rawHex: noStops,
+            exitTime: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+            transactionAmountFen: 200,
+            mileage: 3,
+          ),
+        ],
+      ).encode(),
+    ]);
+    expect(
+      history.records.map((r) => r.sources.single.path),
+      unorderedEquals(['buses[1]', 'buses[2]', 'buses[3]', 'buses[4]']),
+    );
+  });
+
   test('重复证据按规范化原文筛选，仍逐笔保留来源、金额差异和未知字段', () {
     final history = _history([
       for (var i = 0; i < 6; i++)
