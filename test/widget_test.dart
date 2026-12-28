@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
+import 'package:transit_card_analyzer/app/startup_placeholder.dart';
 import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_color_engine.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
@@ -30,6 +31,97 @@ import 'support/test_database.dart';
 void main() {
   const gold = Color(0xfffbc02d);
   const green = Color(0xff448860);
+  testWidgets('初次确认后外观仍在等待时，协议画布连续保留至真实首页', (tester) async {
+    _mockAnalytics(tester);
+    _wallpaper(tester, () async => gold);
+    final store = _Store()..values.clear();
+    final database = testDatabase();
+    var created = 0;
+    tester.binding.resetFirstFrameSent();
+    await tester.pumpWidget(
+      LegalConsentGate(
+        settingsStore: store,
+        child: TransitCardAnalyzerApp(
+          enableUpdateChecks: false,
+          createDependencies: () {
+            created++;
+            return AppDependencies(
+              database: database,
+              channel: _NoopNfcChannel(),
+              settingsStore: store,
+              bundle: MissingTestAssets(),
+              nfcAdapterStates: const Stream.empty(),
+              felicaReaderSupport: () async => false,
+              logger: AppLogger(store: MemoryLogStore()),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final title = find.text(LegalConsentPrompt.title);
+    final theme = Theme.of(tester.element(title));
+    expect(created, 0);
+    expect(tester.binding.sendFramesToEngine, isTrue);
+    await tester.tap(find.text('同意并继续'));
+    await tester.pump();
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (find.byType(StartupPlaceholder).evaluate().isNotEmpty) {
+        final background = tester.widget<ColoredBox>(
+          find.descendant(
+            of: find.byType(StartupPlaceholder),
+            matching: find.byType(ColoredBox),
+          ),
+        );
+        expect(background.color, theme.scaffoldBackgroundColor);
+        expect(background.color.a, 1);
+      } else {
+        expect(title, findsOneWidget);
+      }
+      expect(find.byKey(const ValueKey('nav-bar')), findsNothing);
+    }
+    expect(find.byType(StartupPlaceholder), findsOneWidget);
+    expect(created, 1);
+    store.mode.complete('light');
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, seed: gold);
+    expect(created, 1);
+    await _stop(tester, store);
+  });
+
+  testWidgets('手动配色恢复前台时不重复请求壁纸', (tester) async {
+    final store = _Store()..values[SettingsKeys.manualPalette] = 'teal';
+    var calls = 0;
+    _wallpaper(tester, () async {
+      calls++;
+      return green;
+    });
+    await _start(tester, store, Brightness.light, GlobalKey());
+    store.mode.complete('light');
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    _resume(tester);
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, palette: 'teal');
+    await _stop(tester, store);
+    expect(calls, 1);
+  });
+
+  testWidgets('莫奈和外观均已就绪时，第一次绘制的首页立即提交', (tester) async {
+    final store = _Store()..values[SettingsKeys.monetEnabled] = 'true';
+    _wallpaper(tester, () async => gold);
+    await _start(tester, store, Brightness.dark, GlobalKey());
+    store.mode.complete('light');
+    await tester.idle();
+    bool? submitted;
+    final binding = tester.binding;
+    binding.addPostFrameCallback((_) => submitted = binding.sendFramesToEngine);
+    await tester.pump();
+    _expectHome(tester, Brightness.light, seed: gold);
+    await _stop(tester, store);
+    expect(submitted, isTrue);
+  });
   for (final (mode, system, target) in [
     (ThemeMode.light, Brightness.dark, Brightness.light),
     (ThemeMode.dark, Brightness.light, Brightness.dark),
@@ -93,6 +185,55 @@ void main() {
     secondary: null,
     tertiary: null,
   ));
+  testWidgets('外观读取和系统取色同时超时，只等两者中更慢的一项', (tester) async {
+    final store = _Store()
+      ..values[SettingsKeys.monetEnabled] = 'true'
+      ..values[SettingsKeys.galleryMonetPalette] = cachedGold;
+    final pending = Completer<Color?>();
+    _wallpaper(tester, () => pending.future);
+    await _start(tester, store, Brightness.dark, GlobalKey());
+    await tester.pump(const Duration(milliseconds: 900));
+    await tester.pump();
+    _expectHome(tester, Brightness.dark, seed: gold);
+    // Neither a stale platform response nor a timed-out setting repaints home.
+    store.mode.complete('light');
+    pending.complete(green);
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.dark, seed: gold);
+    await _stop(tester, store);
+  });
+
+  testWidgets('取色等待结束但外观仍在读取时，首帧可用刚到的真实系统色', (tester) async {
+    final store = _Store()
+      ..values[SettingsKeys.monetEnabled] = 'true'
+      ..values[SettingsKeys.galleryMonetPalette] = cachedGold;
+    final pending = Completer<Color?>();
+    _wallpaper(tester, () => pending.future);
+    await _start(tester, store, Brightness.light, GlobalKey());
+    await tester.pump(galleryStartupColorTimeout);
+    expect(tester.binding.sendFramesToEngine, isFalse);
+    pending.complete(green);
+    await tester.pump();
+    store.mode.complete('dark');
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.dark, seed: green);
+    expect(store.paletteWrites, 1);
+    await _stop(tester, store);
+  });
+
+  testWidgets('系统取色在慢外观读取期间已完成，首次展示不重复写未变化的缓存', (tester) async {
+    final store = _Store()
+      ..values[SettingsKeys.monetEnabled] = 'true'
+      ..values[SettingsKeys.galleryMonetPalette] = cachedGold;
+    _wallpaper(tester, () async => gold);
+    await _start(tester, store, Brightness.light, GlobalKey());
+    store.mode.complete('light');
+    await tester.pumpAndSettle();
+    _expectHome(tester, Brightness.light, seed: gold);
+    expect(store.paletteWrites, 0);
+    await _stop(tester, store);
+  });
+
   testWidgets('莫奈首帧：缓存阻塞不挡系统色，迟到旧缓存不能覆盖', (tester) async {
     final cache = Completer<String?>();
     final store = _Store()
@@ -400,6 +541,13 @@ class _Store extends MemorySettingsStore {
   final mode = Completer<String?>();
   final other = Completer<void>();
   int reads = 0;
+  int paletteWrites = 0;
+
+  @override
+  Future<void> write(String key, String value) {
+    if (key == SettingsKeys.galleryMonetPalette) paletteWrites++;
+    return super.write(key, value);
+  }
 
   @override
   Future<String?> read(String key) async {

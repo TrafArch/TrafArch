@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -29,6 +31,7 @@ class UpdatePrompt extends StatefulWidget {
     this.openUrl,
     this.shouldShow,
     this.referenceUpdates,
+    this.checkReferenceUpdates,
   });
   final UpdateService service;
   final UpdateController? controller;
@@ -39,6 +42,7 @@ class UpdatePrompt extends StatefulWidget {
   final Future<bool> Function(Uri)? openUrl;
   final bool Function()? shouldShow;
   final ReferenceUpdateCoordinator? referenceUpdates;
+  final Future<void> Function()? checkReferenceUpdates;
   @override
   State<UpdatePrompt> createState() => _UpdatePromptState();
 }
@@ -51,6 +55,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
   bool _apkCheckSettled = false;
   bool _referenceScheduled = false;
   bool _referencePresenting = false;
+  bool _started = false;
 
   @override
   void initState() {
@@ -59,7 +64,21 @@ class _UpdatePromptState extends State<UpdatePrompt>
     widget.readiness?.addListener(_schedule);
     widget.controller?.addListener(_schedule);
     widget.referenceUpdates?.addListener(_scheduleReference);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+    WidgetsBinding.instance.addPostFrameCallback(_afterFirstFrame);
+  }
+
+  void _afterFirstFrame(Duration _) {
+    if (!mounted) return;
+    final binding = WidgetsBinding.instance;
+    // The home tree can mount during a deferred frame. allowFirstFrame will
+    // schedule the next one, so do not keep requesting frames while blocked.
+    if (!binding.sendFramesToEngine) {
+      binding.addPostFrameCallback(_afterFirstFrame);
+      return;
+    }
+    _started = true;
+    unawaited(widget.checkReferenceUpdates?.call());
+    unawaited(_check());
   }
 
   @override
@@ -75,7 +94,9 @@ class _UpdatePromptState extends State<UpdatePrompt>
       widget.controller?.addListener(_schedule);
       _pendingLink = null;
       _apkCheckSettled = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+      if (_started) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _check());
+      }
     }
     if (widget.referenceUpdates != oldWidget.referenceUpdates) {
       oldWidget.referenceUpdates?.removeListener(_scheduleReference);

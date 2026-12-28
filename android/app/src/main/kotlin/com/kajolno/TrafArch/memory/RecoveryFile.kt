@@ -6,8 +6,13 @@ import java.io.File
 import java.io.IOException
 
 /** Separate from every SQLite file and manifest. noBackupFilesDir is supplied by Application. */
-internal class RecoveryFile(directory: File) {
-    private val file = AtomicFile(File(directory, "memory_recovery.json"))
+internal class RecoveryFile(directory: () -> File) {
+    constructor(directory: File) : this({ directory })
+
+    // Only the serial storage executor accesses the file, including directory lookup.
+    private val file by lazy(LazyThreadSafetyMode.NONE) {
+        AtomicFile(File(directory(), "memory_recovery.json"))
+    }
 
     fun read(): String? {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null

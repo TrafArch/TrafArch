@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -33,6 +34,11 @@ class SuicaStationRepository {
   static const _assetRoot = 'assets/suica';
   static final _cacheInstallations = <String, Future<void>>{};
 
+  // Keep the asset bundle, cache reservation and SQLite handle in their
+  // owning isolate. Only the CPU-bound digest needs to run off the UI thread.
+  static Future<bool> _matchesDigest(Uint8List bytes, String hash) =>
+      Isolate.run(() => sha256.convert(bytes).toString() == hash);
+
   static Future<SuicaStationRepository> load(AssetBundle bundle) async {
     final manifest = jsonDecode(
       await bundle.loadString('$_assetRoot/manifest.json'),
@@ -61,7 +67,7 @@ class SuicaStationRepository {
       data.offsetInBytes,
       data.lengthInBytes,
     );
-    if (bytes.length != length || sha256.convert(bytes).toString() != hash) {
+    if (bytes.length != length || !await _matchesDigest(bytes, hash)) {
       throw const FormatException('Suica reference asset digest mismatch');
     }
 
@@ -81,38 +87,52 @@ class SuicaStationRepository {
     String hash,
     int expectedRows,
   ) async {
-    final directory = installed.parent;
-    await directory.create(recursive: true);
-    Future<bool> cacheVerified() async =>
-        await installed.exists() &&
-        await installed.length() == bytes.length &&
-        sha256.convert(await installed.readAsBytes()).toString() == hash;
+    Future<bool> cacheVerified() async {
+      if (!await installed.exists()) return false;
+      final before = await installed.stat();
+      if (before.type != FileSystemEntityType.file) {
+        throw FileSystemException('Suica cache unavailable', installed.path);
+      }
+      if (before.size != bytes.length) return false;
+      final valid = await _matchesDigest(await installed.readAsBytes(), hash);
+      // The digest covers the bytes we read. If the file changed while they
+      // were being checked, neither open nor delete the replacement.
+      final after = await installed.stat();
+      if (before.type != after.type ||
+          before.size != after.size ||
+          before.modified != after.modified ||
+          before.changed != after.changed) {
+        throw const FormatException('Suica cache changed during verification');
+      }
+      return valid;
+    }
 
     // Readers in this isolate share one installation/recovery. In particular,
     // simultaneous loads must not race while deleting the same damaged cache.
     final installation = _cacheInstallations.putIfAbsent(
       installed.path,
       () async {
-        if (!await cacheVerified()) {
-          final staging = await directory.createTemp('install-');
-          final temporary = File('${staging.path}/$_filename');
-          try {
-            await temporary.writeAsBytes(bytes, flush: true);
-            if (await installed.exists() && !await cacheVerified()) {
-              await installed.delete();
-            }
-            try {
-              if (!await installed.exists()) {
-                await temporary.rename(installed.path);
-              }
-            } on FileSystemException {
-              // A separate initializer may have installed the same valid bytes.
-              if (!await cacheVerified()) rethrow;
-            }
-          } finally {
-            if (await temporary.exists()) await temporary.delete();
-            await staging.delete();
+        if (await cacheVerified()) return;
+        final directory = installed.parent;
+        await directory.create(recursive: true);
+        final staging = await directory.createTemp('install-');
+        final temporary = File('${staging.path}/$_filename');
+        try {
+          await temporary.writeAsBytes(bytes, flush: true);
+          if (await installed.exists() && !await cacheVerified()) {
+            await installed.delete();
           }
+          try {
+            if (!await installed.exists()) {
+              await temporary.rename(installed.path);
+            }
+          } on FileSystemException {
+            // A separate initializer may have installed the same valid bytes.
+            if (!await cacheVerified()) rethrow;
+          }
+        } finally {
+          if (await temporary.exists()) await temporary.delete();
+          await staging.delete();
         }
         if (!await cacheVerified()) {
           throw const FormatException('Suica reference cache digest mismatch');

@@ -101,6 +101,14 @@ void main() {
         expect(find.text('导入卡片 JSON'), findsOneWidget);
         await tester.tap(find.widgetWithText(FilledButton, '导入'));
         await tester.pumpAndSettle();
+        // The dialog can finish animating while the import worker is still
+        // preparing the transaction. Let its real event queue make progress.
+        await pumpUntilGalleryReady(
+          tester,
+          () => !app.archiveTransfer.busy,
+          '重新选择文件后应完成导入',
+        );
+        await tester.pumpAndSettle();
         expect(
           await tester.runAsync(app.cardRepository.getAllCards),
           hasLength(1),

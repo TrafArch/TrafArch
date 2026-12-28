@@ -99,12 +99,15 @@ Future<AppDependencies> _openArchive(
   );
   await tester.pumpAndSettle();
   await tester.tap(find.text('轨道测试卡'));
+  // Sections become selectable before the final archive revision check.
+  // The export action and verified ledger appear together.
   await pumpUntilGalleryReady(
     tester,
-    () => find.text('最近交易').evaluate().isNotEmpty,
+    () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
     '等待已保存的行程',
   );
   await tester.pumpAndSettle();
+  expect(find.text('最近交易'), findsOneWidget);
   return app;
 }
 

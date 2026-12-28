@@ -26,9 +26,10 @@ internal object UpdateWork {
 internal const val INSTALL_RESULT = "com.kajolno.TrafArch.UPDATE_RESULT"
 
 internal class ApkInstaller(private val context: Context) {
-    val verifier = ApkVerifier(context)
-    val cache = UpdateCache(context.cacheDir)
-    private val installer = context.packageManager.packageInstaller
+    // Registered on the main thread. Only UpdateWork.queue uses these resources.
+    val verifier by lazy(LazyThreadSafetyMode.NONE) { ApkVerifier(context) }
+    val cache = UpdateCache { context.cacheDir }
+    private val installer by lazy(LazyThreadSafetyMode.NONE) { context.packageManager.packageInstaller }
     private var prepared: InstallRecord? = null
 
     private fun session(record: InstallRecord): PackageInstaller.SessionInfo? {

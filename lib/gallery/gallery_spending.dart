@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../features/trips/trip_filters.dart';
 import 'gallery_calendar.dart';
 import 'gallery_data.dart';
@@ -126,6 +128,33 @@ typedef GallerySpendingGroup = ({
 /// The aggregation a trend bar represents; it follows the selected range.
 enum GallerySpendingBucketUnit { day, month, year }
 
+typedef GallerySpendingDay = ({
+  DateTime date,
+  int start,
+  int count,
+  int rides,
+  Map<String, int> categories,
+});
+
+class _DebitRange extends ListBase<GallerySpendingEntry> {
+  _DebitRange(this._entries, this._start, this.length);
+  final List<GallerySpendingEntry> _entries;
+  final int _start;
+  @override
+  final int length;
+  @override
+  GallerySpendingEntry operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    return _entries[_start + index];
+  }
+
+  @override
+  void operator []=(int index, GallerySpendingEntry value) =>
+      throw UnsupportedError('只读消费明细');
+  @override
+  set length(int value) => throw UnsupportedError('只读消费明细');
+}
+
 /// A read-only projection of retained debits. No inferred dates or currencies.
 class GallerySpendingSummary {
   factory GallerySpendingSummary(
@@ -193,6 +222,99 @@ class GallerySpendingSummary {
     : _groups = const [],
       amountOutOfRange = false;
 
+  /// Store contiguous calendar slices when each ride is confined to one day.
+  /// A shared ride spanning days must still be counted only once per range.
+  List<GallerySpendingDay>? indexDays() {
+    if (currency == null || _groups.isNotEmpty) return null;
+    final days = <GallerySpendingDay>[];
+    var rides = 0;
+    var start = 0;
+    while (start < entries.length) {
+      final date = entries[start].date;
+      var end = start + 1;
+      while (end < entries.length && entries[end].date == date) {
+        end++;
+      }
+      final group = GallerySpendingSummary.fromEntries(
+        currency,
+        entries.getRange(start, end),
+      );
+      rides += group.rideCount;
+      if (date != null) {
+        days.add((
+          date: date,
+          start: start,
+          count: end - start,
+          rides: group.rideCount,
+          categories: group.categories,
+        ));
+      }
+      start = end;
+    }
+    return rides == rideCount ? days : null;
+  }
+
+  /// Restore an all-time projection in descending calendar and clock order.
+  factory GallerySpendingSummary.fromIndexed(
+    List<GallerySpendingGroup> groups, {
+    required bool amountOutOfRange,
+    required int total,
+    required int datedTotal,
+    required int rideCount,
+    required int undatedCount,
+    required Map<DateTime, int> daily,
+    required Map<String, int> categories,
+    List<GallerySpendingDay>? dayGroups,
+  }) {
+    const all = GallerySpendingSelection.all();
+    if (amountOutOfRange ||
+        groups.length > 1 ||
+        (groups.isNotEmpty && groups.single.currency == null)) {
+      return GallerySpendingSummary._unavailable(
+        groups,
+        all,
+        amountOutOfRange: amountOutOfRange,
+      );
+    }
+    final group = groups.singleOrNull;
+    final summary = GallerySpendingSummary._single(group?.currency, all)
+      .._sorted = group?.entries ?? const []
+      .._days = dayGroups
+      ..total = total
+      ..datedTotal = datedTotal
+      ..rideCount = rideCount
+      ..undatedCount = undatedCount
+      ..daily.addAll(daily)
+      ..categories.addAll(categories);
+    DateTime? start, end;
+    for (final day in daily.keys) {
+      if (start == null || day.isBefore(start)) start = day;
+      if (end == null || day.isAfter(end)) end = day;
+    }
+    summary.firstDay = start;
+    summary.lastDay = end;
+    if (dayGroups != null) {
+      var offset = 0;
+      DateTime? previous;
+      for (final day in dayGroups) {
+        if (day.start != offset ||
+            day.count <= 0 ||
+            previous != null && !day.date.isBefore(previous) ||
+            daily[day.date] !=
+                day.categories.values.fold<int>(0, (a, b) => a + b)) {
+          throw const FormatException('消费日期分组与明细不一致');
+        }
+        offset += day.count;
+        previous = day.date;
+      }
+      if (dayGroups.length != daily.length ||
+          offset + undatedCount != summary.entries.length) {
+        throw const FormatException('消费分组数量不符');
+      }
+    }
+    return summary;
+  }
+
   bool _accumulate(Iterable<GallerySpendingEntry> debits) {
     DateTime? earliest, latest;
     final countedRides = <int>{};
@@ -234,6 +356,16 @@ class GallerySpendingSummary {
   final List<GallerySpendingGroup> _groups;
   final bool amountOutOfRange;
 
+  /// Preserve each monetary unit and ride association in the archive index.
+  /// The displayed total alone loses mixed-currency and overflow ranges.
+  Iterable<GallerySpendingGroup> get debitGroups sync* {
+    if (_groups.isNotEmpty) {
+      yield* _groups;
+    } else if (_debits.isNotEmpty) {
+      yield (currency: currency, entries: _debits);
+    }
+  }
+
   bool get hasMixedCurrencies => _groups.length > 1;
 
   // An unsupported unit still establishes activity in the selected period.
@@ -243,22 +375,25 @@ class GallerySpendingSummary {
         (group) => group.entries.any((entry) => selection.contains(entry.date)),
       );
 
-  final _debits = <GallerySpendingEntry>[];
+  List<GallerySpendingDay>? _days;
+  List<GallerySpendingEntry>? _sorted;
+  late final List<GallerySpendingEntry> _debits = _sorted ?? [];
   // Totals, charts and date filtering do not need a chronological list.
-  late final List<GallerySpendingEntry> entries = _debits
-    ..sort((a, b) {
-      if (a.date == null && b.date != null) return 1;
-      if (a.date != null && b.date == null) return -1;
-      final date = a.date == null ? 0 : b.date!.compareTo(a.date!);
-      if (date != 0) return date;
-      if (a.date != null) {
-        final time = (b.record['time'] as String? ?? '').compareTo(
-          a.record['time'] as String? ?? '',
-        );
-        if (time != 0) return time;
-      }
-      return a.index.compareTo(b.index);
-    });
+  late final List<GallerySpendingEntry> entries =
+      _sorted ??
+      (_debits..sort((a, b) {
+        if (a.date == null && b.date != null) return 1;
+        if (a.date != null && b.date == null) return -1;
+        final date = a.date == null ? 0 : b.date!.compareTo(a.date!);
+        if (date != 0) return date;
+        if (a.date != null) {
+          final time = (b.record['time'] as String? ?? '').compareTo(
+            a.record['time'] as String? ?? '',
+          );
+          if (time != 0) return time;
+        }
+        return a.index.compareTo(b.index);
+      }));
 
   /// Apply a date filter to the already interpreted debits of the entire card.
   GallerySpendingSummary inRange(GallerySpendingSelection range) {
@@ -266,6 +401,30 @@ class GallerySpendingSummary {
     if (range.period == GallerySpendingPeriod.all) return this;
     if (_groups.isNotEmpty) {
       return GallerySpendingSummary.fromGroups(_groups, selection: range);
+    }
+    if (_days case final days?) {
+      final result = GallerySpendingSummary._single(currency, range)
+        ..firstDay = range.start
+        ..lastDay = range.end
+        ..undatedCount = undatedCount;
+      int? start;
+      var length = 0;
+      for (final day in days) {
+        if (day.date.isBefore(range.start!)) break;
+        if (day.date.isAfter(range.end!)) continue;
+        start ??= day.start;
+        length += day.count;
+        result.rideCount += day.rides;
+        final amount = daily[day.date]!;
+        result.daily[day.date] = amount;
+        result.total += amount;
+        for (final e in day.categories.entries) {
+          result.categories[e.key] = (result.categories[e.key] ?? 0) + e.value;
+        }
+      }
+      result.datedTotal = result.total;
+      result._sorted = _DebitRange(entries, start ?? 0, length);
+      return result;
     }
     return GallerySpendingSummary.fromEntries(
       currency,

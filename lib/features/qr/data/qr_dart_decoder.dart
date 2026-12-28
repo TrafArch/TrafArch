@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -19,33 +19,43 @@ class QrDartDecode {
 /// [rgba] 为每像素 4 字节（依次 R、G、B、A）的预乘透明度像素数据；
 /// 返回 null 表示未识别到二维码或入参无效。
 QrDartDecode? decodeQrFromRgba(Uint8List rgba, int width, int height) {
-  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+  if (width <= 0 || height <= 0 || width > rgba.length ~/ 4 ~/ height) {
     return null;
   }
   try {
-    final pixels = Int32List(width * height);
+    // Use ZXing's (R + 2G + B) / 4 directly. Its crop constructor accepts
+    // luminance bytes, avoiding a full ARGB image and a second conversion.
+    final luma = Int8List(width * height);
     var hasTransparency = false;
-    for (var i = 0; i < pixels.length; i++) {
+    var anyLight = 0;
+    for (var i = 0; i < luma.length; i++) {
       final offset = i * 4;
       if (rgba[offset + 3] != 0xff) hasTransparency = true;
-      pixels[i] =
-          0xFF000000 |
-          (rgba[offset] << 16) |
-          (rgba[offset + 1] << 8) |
-          rgba[offset + 2];
+      final gray =
+          (rgba[offset] + 2 * rgba[offset + 1] + rgba[offset + 2]) >> 2;
+      luma[i] = gray;
+      anyLight |= gray;
     }
     Result? decodePixels() {
-      final source = RGBLuminanceSource(width, height, pixels);
+      final source = RGBLuminanceSource.crop(
+        luma,
+        width,
+        height,
+        0,
+        0,
+        width,
+        height,
+      );
       return _tryDecode(source) ?? _tryDecode(source.invert());
     }
 
-    var result = decodePixels();
+    // Black ink on transparency gives a solid black image on the first pass.
+    var result = anyLight == 0 ? null : decodePixels();
     if (result == null && hasTransparency) {
-      // rawRgba is premultiplied. The first pass sees a black background.
-      // Composite over white in the same buffer to reveal dark modules.
-      for (var i = 0; i < pixels.length; i++) {
-        final white = 0xff - rgba[i * 4 + 3];
-        pixels[i] += white * 0x010101;
+      // White adds 255 - alpha equally to all three premultiplied channels,
+      // so it adds exactly the same amount to their weighted average.
+      for (var i = 0; i < luma.length; i++) {
+        luma[i] += 0xff - rgba[i * 4 + 3];
       }
       result = decodePixels();
     }
@@ -141,23 +151,42 @@ Result? _tryDecode(LuminanceSource source) {
 ///
 /// 返回二维码原始载荷字节；未识别到二维码或图片无法读取时返回 null。
 Future<List<int>?> decodeQrFromImageFile(String path) async {
+  if (path.isEmpty || path.contains('\x00')) return null;
+  try {
+    final pixels = await _readQrPixels(path);
+    if (pixels == null) return null;
+    return await Isolate.run(
+      () => decodeQrFromRgba(
+        pixels.rgba.materialize().asUint8List(),
+        pixels.width,
+        pixels.height,
+      )?.payload,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+// Finish with the engine resources before starting the CPU-bound QR reader.
+Future<({int width, int height, TransferableTypedData rgba})?> _readQrPixels(
+  String path,
+) async {
   ui.ImmutableBuffer? buffer;
   ui.ImageDescriptor? descriptor;
   ui.Codec? codec;
   ui.Image? image;
   try {
-    final fileBytes = await File(path).readAsBytes();
-    buffer = await ui.ImmutableBuffer.fromUint8List(fileBytes);
+    buffer = await ui.ImmutableBuffer.fromFilePath(path);
     descriptor = await ui.ImageDescriptor.encoded(buffer);
 
     var targetWidth = descriptor.width;
     var targetHeight = descriptor.height;
     const maxSide = 1800;
-    final longest = targetWidth > targetHeight ? targetWidth : targetHeight;
+    final longest = math.max(targetWidth, targetHeight);
     if (longest > maxSide) {
       final scale = maxSide / longest;
-      targetWidth = (targetWidth * scale).round();
-      targetHeight = (targetHeight * scale).round();
+      targetWidth = math.max(1, (targetWidth * scale).round());
+      targetHeight = math.max(1, (targetHeight * scale).round());
     }
 
     codec = await descriptor.instantiateCodec(
@@ -169,18 +198,11 @@ Future<List<int>?> decodeQrFromImageFile(String path) async {
     final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
 
     if (byteData == null) return null;
-    final rgba = Uint8List.fromList(
-      byteData.buffer.asUint8List(
-        byteData.offsetInBytes,
-        byteData.lengthInBytes,
-      ),
+    return (
+      width: image.width,
+      height: image.height,
+      rgba: TransferableTypedData.fromList([byteData]),
     );
-    final decode = await Isolate.run(
-      () => decodeQrFromRgba(rgba, targetWidth, targetHeight),
-    );
-    return decode?.payload;
-  } catch (_) {
-    return null;
   } finally {
     // 无论成功或中途抛异常，均已创建的原生资源必须全部释放，避免泄漏
     image?.dispose();

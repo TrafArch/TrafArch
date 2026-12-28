@@ -38,6 +38,17 @@ void main() {
     await tester.pumpWidget(_gate(MemorySettingsStore()));
     await tester.pump();
     final title = find.text(LegalConsentPrompt.title);
+    final transitions = tester.widgetList<FadeTransition>(
+      find.ancestor(of: title, matching: find.byType(FadeTransition)),
+    );
+    expect(transitions, isNotEmpty);
+    for (final transition in transitions) {
+      expect(
+        transition.opacity.value,
+        greaterThan(0),
+        reason: '首个可交互帧已有可见的协议内容',
+      );
+    }
     final expected = GalleryTokens.forPalette(
       'blue',
       dark: false,
@@ -207,6 +218,42 @@ void main() {
     expect(store.values, isEmpty);
     expect(find.byKey(_home), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('首次协议在短窗可用键盘翻页，焦点按顺序到达全部操作', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 295);
+    addTearDown(tester.view.reset);
+    final store = MemorySettingsStore();
+    await tester.pumpWidget(_gate(store));
+    await tester.pumpAndSettle();
+
+    final scroll = tester.state<ScrollableState>(find.byType(Scrollable));
+    expect(scroll.position.maxScrollExtent, greaterThan(0));
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, greaterThan(0));
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, 0);
+
+    for (final label in [
+      AppSupport.eulaLabel,
+      '隐私政策',
+      'Firebase 分析',
+      '不同意并退出',
+      '同意并继续',
+    ]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      final button = find.text(label);
+      expect(Focus.of(tester.element(button)).hasFocus, isTrue, reason: label);
+      expect(button.hitTestable(), findsOneWidget);
+    }
+    expect(store.values, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_home), findsOneWidget);
   });
 
   testWidgets('保存成功后退出弹窗，重启沿用同意记录', (tester) async {

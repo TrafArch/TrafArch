@@ -581,6 +581,33 @@ void main() {
     expect(await open(), null);
   });
 
+  test('年度输入冷开只取一次 SQLite 快照，未建索引的档案仍完整可读', () async {
+    final documents = [
+      for (final id in ['one', 'two']) _document(id, fingerprint: 'test:$id'),
+    ];
+    await repository.importDocuments(documents);
+    read.selects = 0;
+    final report = await repository.watchReportInputs().first;
+    expect(report.decodeRows().map((row) => row.card!.id), ['one', 'two']);
+    expect(read.selects, 1);
+  });
+
+  test('冷开大档案只搬运一次完整文档，解码后按文档修订复核', () async {
+    final document = _document('selected', fingerprint: 'felica:test').copyWith(
+      importedRecords: [
+        {'note': 'x' * (256 * 1024)},
+      ],
+    );
+    await repository.importDocuments([document]);
+    read.values.clear();
+    final rows = await repository.watchArchiveRowsForDetail('selected').first;
+    expect(rows.single.importedRecords, document.importedRecords);
+    expect(
+      read.values.whereType<String>().where((s) => s.length >= 256 * 1024),
+      hasLength(1),
+    );
+  });
+
   test('大档案解码期间可改名，详情返回重新核对过的读取结果', () async {
     final document = _document('selected', fingerprint: 'felica:test').copyWith(
       importedRecords: [
@@ -1012,7 +1039,7 @@ void main() {
       (await reader.customSelect('PRAGMA user_version').getSingle()).read<int>(
         'user_version',
       ),
-      8,
+      9,
     );
     final canonical = await reader
         .customSelect('SELECT card_id,payload_json FROM archive_documents')

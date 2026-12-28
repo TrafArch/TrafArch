@@ -20,6 +20,11 @@ import '../domain/suica_manual_number.dart';
 /// This value can travel to the existing export isolate without a DB handle.
 final class ArchiveDocumentInput {
   const ArchiveDocumentInput._(this._id, this._fingerprint, this._json);
+  const ArchiveDocumentInput.fromIndex({
+    required String id,
+    required String fingerprint,
+    required String payload,
+  }) : this._(id, fingerprint, payload);
 
   final String _id, _fingerprint, _json;
   int get length => _json.length;
@@ -276,14 +281,15 @@ class ArchiveDocumentStore {
     db.invalidateDeletion(document.card.id);
   }
 
-  void _enqueueDocument(
+  String _enqueueDocument(
     Batch batch,
     CardArchiveDocument document,
     ({Set<String> imports, Set<String> captures}) keys,
   ) {
     final id = document.card.id;
-    batch.customStatement(_upsert, [id, document.encode()]);
-    if (keys.imports.isEmpty && keys.captures.isEmpty) return;
+    final payload = document.encode();
+    batch.customStatement(_upsert, [id, payload]);
+    if (keys.imports.isEmpty && keys.captures.isEmpty) return payload;
     // Use evidence already in memory. The document trigger invalidates old keys.
     batch.customStatement(
       'DELETE FROM archive_import_pending WHERE card_id=?',
@@ -295,6 +301,7 @@ class ArchiveDocumentStore {
     );
     ArchiveIdentityIndex.addKeys(batch, 'import', id, keys.imports);
     ArchiveIdentityIndex.addKeys(batch, 'capture', id, keys.captures);
+    return payload;
   }
 
   /// Resolve source IDs independently of the archive ID and fingerprint.
@@ -354,12 +361,18 @@ class ArchiveDocumentStore {
   Future<ArchiveImportResult> preview(
     List<CardArchiveDocument> input, {
     Map<String, String> legacyFields = const {},
-  }) async => (await _plan(input, legacyFields)).result;
+    void Function(List<CardArchiveDocument>)? onPlanned,
+  }) async {
+    final plan = await _plan(input, legacyFields);
+    onPlanned?.call(plan.documents);
+    return plan.result;
+  }
 
   Future<ArchiveImportResult> import(
     List<CardArchiveDocument> input, {
     Set<ArchiveSourceOwner> confirmedSources = const {},
     Map<String, String> legacyFields = const {},
+    void Function(Batch, String, String)? enqueueDisplay,
   }) async {
     final plan = await _plan(input, legacyFields);
     final conflicts = plan.result.sourceConflicts;
@@ -392,7 +405,7 @@ class ArchiveDocumentStore {
           [document.card.id, entry.key, entry.value],
         );
       }
-    });
+    }, enqueueDisplay: enqueueDisplay);
     return plan.result;
   }
 
@@ -405,15 +418,21 @@ class ArchiveDocumentStore {
   // SQL parameters while avoiding an isolate round trip per row or field.
   Future<void> _writeImportBatches(
     List<CardArchiveDocument> documents,
-    void Function(Batch, CardArchiveDocument) enqueueIndexes,
-  ) async {
+    void Function(Batch, CardArchiveDocument) enqueueIndexes, {
+    void Function(Batch, String, String)? enqueueDisplay,
+  }) async {
     const batchSize = 64;
     for (var start = 0; start < documents.length; start += batchSize) {
       final end = math.min(start + batchSize, documents.length);
       await db.batch((writes) {
         for (final document in documents.getRange(start, end)) {
           enqueueIndexes(writes, document);
-          _enqueueDocument(writes, document, _identityKeys(document));
+          final payload = _enqueueDocument(
+            writes,
+            document,
+            _identityKeys(document),
+          );
+          enqueueDisplay?.call(writes, document.card.id, payload);
         }
       });
     }

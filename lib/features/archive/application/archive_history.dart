@@ -424,6 +424,65 @@ class ArchiveHistoryResult {
   bool get hasDiagnostics => batches.any((b) => b.issues.isNotEmpty);
 }
 
+/// Detached work for a single capture. The merge needs the original slots
+/// in wire order, while pairing needs them in chronological order. Preserve
+/// both views of the same slots, even for equal records in a single batch.
+class ArchivePreparedBatch {
+  ArchivePreparedBatch._(this._source, this._decoded, this.records, this._wire);
+
+  final CardReadBatch _source;
+  final SnapshotDecodeResult _decoded;
+  final List<ArchiveHistoryRecord> records;
+  final List<(String, ArchiveHistoryRecord)> _wire;
+
+  factory ArchivePreparedBatch.decode(CardReadBatch row) {
+    final decoded = CardSessionSnapshot.decodeResult(row.payloadJson);
+    final evidence = ArchiveBatchEvidence(
+      id: row.id,
+      readAt: row.readAt,
+      storedParseVersion: row.parseVersion,
+      origin: 'capture',
+      timeSource: 'read_at',
+      decoded: decoded,
+      issues: decoded.issues,
+    );
+    final slots = ArchiveBatchRecords();
+    final wire = <(String, ArchiveHistoryRecord)>[];
+    ArchiveHistory._projectRecords(
+      [evidence],
+      freshlyDecoded: true,
+      batchRecords: slots,
+      collect: wire,
+    );
+    return ArchivePreparedBatch._(
+      row,
+      decoded,
+      slots[evidence] ?? const [],
+      wire,
+    );
+  }
+}
+
+/// Optional, short-lived output for immediately pairing original captures.
+/// Key by the actual batch object, never by a possibly repeated external ID.
+/// This is intentionally not retained by the history returned to the UI.
+class ArchiveBatchRecords {
+  final _slots =
+      Map<ArchiveBatchEvidence, List<ArchiveHistoryRecord>>.identity();
+  final _input = Map<CardReadBatch, ArchivePreparedBatch>.identity();
+  final _prepared = Map<ArchiveBatchEvidence, ArchivePreparedBatch>.identity();
+
+  void attach(CardReadBatch source, ArchivePreparedBatch batch) {
+    if (source != batch._source) {
+      throw ArgumentError('读取批次与预处理结果不一致');
+    }
+    _input[source] = batch;
+  }
+
+  List<ArchiveHistoryRecord>? operator [](ArchiveBatchEvidence batch) =>
+      _slots[batch];
+}
+
 /// One authoritative card-scoped query for detail and export. Database failures
 /// propagate; a successfully loaded missing card is represented explicitly.
 class ArchiveHistory {
@@ -461,6 +520,7 @@ class ArchiveHistory {
     ArchiveRows rows, {
     int? balanceObservedAt,
     bool includeRecords = true,
+    ArchiveBatchRecords? batchRecords,
   }) {
     final card = rows.card;
     if (card == null) return const ArchiveHistoryResult(card: null);
@@ -468,7 +528,11 @@ class ArchiveHistory {
     final scalar = card.sessionDataJson;
     final latest = scalar == null
         ? null
-        : CardSessionSnapshot.decodeResult(scalar);
+        : batchRecords?._input.values
+                  .where((b) => b._source.payloadJson == scalar)
+                  .firstOrNull
+                  ?._decoded ??
+              CardSessionSnapshot.decodeResult(scalar);
     var hasScalarBatch = false;
     void add(
       String id,
@@ -513,6 +577,7 @@ class ArchiveHistory {
     final captures = <String, List<ArchiveBatchEvidence>>{};
     for (final batch in rows.batches) {
       final samePayload = latest != null && batch.payloadJson == scalar;
+      final ready = batchRecords?._input[batch];
       if (samePayload) hasScalarBatch = true;
       add(
         batch.id,
@@ -520,8 +585,13 @@ class ArchiveHistory {
         batch.parseVersion,
         samePayload
             ? latest
-            : CardSessionSnapshot.decodeResult(batch.payloadJson),
+            : ready?._decoded ??
+                  CardSessionSnapshot.decodeResult(batch.payloadJson),
       );
+      if (ready != null && ready._decoded.snapshot != null) {
+        batchRecords!._prepared[batches.last] = ready;
+        batchRecords._slots[batches.last] = ready.records;
+      }
       if (rows.retainedSummaries.isNotEmpty) {
         (captures[batch.payloadJson] ??= []).add(batches.last);
       }
@@ -621,7 +691,11 @@ class ArchiveHistory {
       card: card,
       batches: List.unmodifiable(batches),
       records: includeRecords
-          ? _projectRecords(batches, freshlyDecoded: true)
+          ? _projectRecords(
+              batches,
+              freshlyDecoded: true,
+              batchRecords: batchRecords,
+            )
           : const [],
       localCardRecords: includeRecords
           ? projectLocalCardRecords(batches)
@@ -1031,6 +1105,8 @@ class ArchiveHistory {
     Iterable<ArchiveBatchEvidence> batches, {
     bool preserveOccurrences = false,
     bool freshlyDecoded = false,
+    ArchiveBatchRecords? batchRecords,
+    List<(String, ArchiveHistoryRecord)>? collect,
   }) {
     final byIdentity = <String, List<ArchiveRecordSource>>{};
     final sorted = <ArchiveHistoryRecord>[];
@@ -1043,6 +1119,27 @@ class ArchiveHistory {
     for (final batch in batches) {
       final snapshot = batch.decoded.snapshot;
       if (snapshot == null) continue;
+      if (batchRecords?._prepared[batch] case final prepared?) {
+        // Batches have now been sorted by the original capture clock. Only
+        // this pass decides which display fields win and accumulates sources.
+        for (final (key, slot) in prepared._wire) {
+          final sources = byIdentity[key] ??= <ArchiveRecordSource>[];
+          if (sources.isEmpty) {
+            sorted.add(
+              ArchiveHistoryRecord(
+                kind: slot.kind,
+                fields: slot.fields,
+                context: slot.context,
+                cardCityCode: slot.cardCityCode,
+                sources: UnmodifiableListView(sources),
+              ),
+            );
+          }
+          sources.add(slot.sources.single);
+        }
+        continue;
+      }
+      final slots = batchRecords == null ? null : <ArchiveHistoryRecord>[];
       // decodeResult retains the complete envelope, including unknown keys.
       // Only reuse it inside project(), before callers can access nested maps.
       final envelope = freshlyDecoded
@@ -1149,13 +1246,14 @@ class ArchiveHistory {
                   }),
                 );
           final sources = byIdentity[key] ??= <ArchiveRecordSource>[];
+          late final capturedFields = Map<String, dynamic>.unmodifiable(fields);
           if (sources.isEmpty) {
             // Keep the newest capture's fields and parser interpretation.
             // Grow its source list once, never copy every preceding source.
             sorted.add(
               ArchiveHistoryRecord(
                 kind: section.value,
-                fields: Map.unmodifiable(fields),
+                fields: capturedFields,
                 context: context,
                 cardCityCode: snapshot.cardCityCode,
                 sources: UnmodifiableListView(sources),
@@ -1190,18 +1288,36 @@ class ArchiveHistory {
                   : null,
             ),
           );
+          // Use this slot's own fields, context and provenance even if the
+          // aggregate already has a newer capture of the same raw record.
+          slots?.add(
+            ArchiveHistoryRecord(
+              kind: section.value,
+              fields: capturedFields,
+              context: context,
+              cardCityCode: snapshot.cardCityCode,
+              sources: List.unmodifiable([sources.last]),
+            ),
+          );
+          collect?.add((key, slots!.last));
         }
       }
+      if (slots != null) {
+        slots.sort(_recordOrder);
+        batchRecords!._slots[batch] = List.unmodifiable(slots);
+      }
     }
-    sorted.sort((a, b) {
-      final time = (b._timeMillis ?? -8640000000000000).compareTo(
-        a._timeMillis ?? -8640000000000000,
-      );
-      return time != 0
-          ? time
-          : a.sources.first.path.compareTo(b.sources.first.path);
-    });
+    sorted.sort(_recordOrder);
     return List.unmodifiable(sorted);
+  }
+
+  static int _recordOrder(ArchiveHistoryRecord a, ArchiveHistoryRecord b) {
+    final time = (b._timeMillis ?? -8640000000000000).compareTo(
+      a._timeMillis ?? -8640000000000000,
+    );
+    return time != 0
+        ? time
+        : a.sources.first.path.compareTo(b.sources.first.path);
   }
 }
 

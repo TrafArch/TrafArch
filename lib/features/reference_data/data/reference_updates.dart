@@ -29,10 +29,10 @@ class ReferenceUpdates {
   Future<Directory> _directory() async {
     final support = await getApplicationSupportDirectory();
     return Directory('${support.path}/trafarch_reference_updates')
-      ..createSync(recursive: true);
+        .create(recursive: true);
   }
 
-  Future<AssetBundle> bundleFor(
+  Future<StationPackageBundle> bundleFor(
     Map<String, Map<String, dynamic>> updates, {
     String? installing,
     Map<String, String> loadedHashes = const {},
@@ -68,7 +68,9 @@ class ReferenceUpdates {
 
   /// An unverified activation prevents pruning. Only temporary storage errors
   /// merit retrying local recovery before the next check.
-  Future<({bool complete, bool retryStorage})> restore() async {
+  Future<({bool complete, bool retryStorage})> restore({
+    RestoredStationBundle? forLoad,
+  }) async {
     final directory = await _directory();
     var complete = true;
     var retryStorage = false;
@@ -77,10 +79,29 @@ class ReferenceUpdates {
         final record = await _readRecord(directory, protocol);
         if (record == null) continue;
         final digest = record.spec['sha256'] as String;
-        final stat = await File('${directory.path}/$digest.sqlite').stat();
-        final bundle = await bundleFor({protocol: record.spec});
-        final package = await ReferencePackage.open(protocol, bundle: bundle);
-        package.close();
+        final payload = File('${directory.path}/$digest.sqlite');
+        final stat = await payload.stat();
+        if (stat.size > ReferenceUpdate.maxPackageBytes) {
+          throw const FormatException('Stored package too large');
+        }
+        final package =
+            forLoad != null &&
+                stat.size >= ReferencePackage.backgroundVerificationBytes
+            ? await ReferencePackage.openDownloaded(
+                protocol,
+                record.spec,
+                payload,
+                stat.size,
+              )
+            : await ReferencePackage.open(
+                protocol,
+                bundle: await bundleFor({protocol: record.spec}),
+              );
+        if (forLoad == null) {
+          package.close();
+        } else {
+          forLoad.retain(package);
+        }
         active[protocol] = record.spec;
         _activeRevisions[protocol] = record.revision;
         _verifiedFiles[protocol] = (
@@ -108,13 +129,15 @@ class ReferenceUpdates {
   Future<({AssetBundle bundle, Map<String, dynamic> spec})> stageProtected(
     String protocol,
     String sha256,
-    Uint8List bytes,
-  ) async {
+    Uint8List bytes, {
+    RestoredStationBundle? forLoad,
+  }) async {
     checkProtocol(protocol);
+    final large = bytes.length >= ReferencePackage.backgroundVerificationBytes;
     if (bytes.isEmpty ||
         bytes.length > ReferenceUpdate.maxPackageBytes ||
         !_digest.hasMatch(sha256) ||
-        crypto.sha256.convert(bytes).toString() != sha256) {
+        (!large && crypto.sha256.convert(bytes).toString() != sha256)) {
       throw const FormatException(
         'Protected reference size or digest mismatch',
       );
@@ -123,50 +146,121 @@ class ReferenceUpdates {
     final scratch = await directory.createTemp('inspect-');
     late Map<String, dynamic> spec;
     try {
+      final handoff = large ? forLoad : null;
       final file = await File('${scratch.path}/candidate.sqlite')
-          .writeAsBytes(bytes);
-      final db = sqlite3.open(file.path, mode: OpenMode.readOnly);
-      try {
-        db.execute('PRAGMA trusted_schema = OFF');
-        final metadata = {
-          for (final row in db.select(
-            'SELECT key, value FROM reference_package',
-          ))
-            row['key']: row['value'],
-        };
-        final version = metadata['content_version'];
-        if (metadata['protocol'] != protocol ||
-            metadata['format_version'] != '1' ||
-            version is! String ||
-            version.isEmpty) {
-          throw FormatException('$protocol package metadata mismatch');
+          .writeAsBytes(bytes, flush: handoff != null);
+      final stamp = handoff == null ? null : await file.stat();
+      spec = large
+          ? await _inspectLarge(protocol, sha256, bytes.length, file.path)
+          : _inspect(protocol, sha256, bytes.length, file.path);
+      if (handoff != null) {
+        // Keep the fully checked connection reserved until KnowledgeBase
+        // claims it. A bare stageProtected call must never own a live handle.
+        handoff.retain(await _openCandidate(protocol, spec, bytes));
+        final peers = Map.of(active)..remove(protocol);
+        if (peers.isNotEmpty) {
+          handoff.includePeers(await bundleFor(peers, installing: protocol));
         }
-        final counts = <String, int>{};
-        for (final row in db.select('PRAGMA main.table_list')) {
-          final name = row['name'] as String;
-          if (row['type'] != 'table' || name.startsWith('sqlite_')) continue;
-          final quoted = name.replaceAll('"', '""');
-          counts[name] =
-              db.select('SELECT COUNT(*) AS n FROM "$quoted"').single['n']
-                  as int;
+        // Publish the flushed inspection file instead of writing it again.
+        // A same-revision repair must still verify the actual final path.
+        final payload = File('${directory.path}/$sha256.sqlite');
+        if (!await ReferencePackage.verifyPayload(
+          payload,
+          sha256,
+          bytes.length,
+        )) {
+          ReferencePackage.requireUnchanged(file, stamp!);
+          await file.rename(payload.path);
+          if (!await ReferencePackage.verifyPayload(
+            payload,
+            sha256,
+            bytes.length,
+          )) {
+            throw const FormatException('Protected reference digest mismatch');
+          }
         }
-        spec = {
-          'file': '$protocol-$sha256.sqlite',
-          'sha256': sha256,
-          'bytes': bytes.length,
-          'content_version': version,
-          'tables': counts,
-        };
-      } on SqliteException catch (error) {
-        throw FormatException('Invalid $protocol reference SQLite', error);
-      } finally {
-        db.close();
+        return (bundle: handoff, spec: spec);
       }
     } finally {
       await scratch.delete(recursive: true);
     }
     return (bundle: await _stage(protocol, spec, bytes), spec: spec);
   }
+
+  // Only send the path and signed identity to the worker. Verify the exact
+  // private scratch file before SQLite sees it, and return just its metadata.
+  static Future<Map<String, dynamic>> _inspectLarge(
+    String protocol,
+    String hash,
+    int length,
+    String path,
+  ) => Isolate.run(() async {
+    final file = File(path);
+    final before = await file.stat();
+    if (before.type != FileSystemEntityType.file ||
+        before.size != length ||
+        (await crypto.sha256.bind(file.openRead(0, length)).first).toString() !=
+            hash) {
+      throw const FormatException(
+        'Protected reference size or digest mismatch',
+      );
+    }
+    ReferencePackage.requireUnchanged(file, before);
+    return _inspect(protocol, hash, length, path);
+  });
+
+  static Map<String, dynamic> _inspect(
+    String protocol,
+    String sha256,
+    int length,
+    String path,
+  ) {
+    final db = sqlite3.open(path, mode: OpenMode.readOnly);
+    try {
+      db.execute('PRAGMA trusted_schema = OFF');
+      final metadata = {
+        for (final row in db.select('SELECT key, value FROM reference_package'))
+          row['key']: row['value'],
+      };
+      final version = metadata['content_version'];
+      if (metadata['protocol'] != protocol ||
+          metadata['format_version'] != '1' ||
+          version is! String ||
+          version.isEmpty) {
+        throw FormatException('$protocol package metadata mismatch');
+      }
+      final counts = <String, int>{};
+      for (final row in db.select('PRAGMA main.table_list')) {
+        final name = row['name'] as String;
+        if (row['type'] != 'table' || name.startsWith('sqlite_')) continue;
+        final quoted = name.replaceAll('"', '""');
+        counts[name] =
+            db.select('SELECT COUNT(*) AS n FROM "$quoted"').single['n'] as int;
+      }
+      return {
+        'file': '$protocol-$sha256.sqlite',
+        'sha256': sha256,
+        'bytes': length,
+        'content_version': version,
+        'tables': counts,
+      };
+    } on SqliteException catch (error) {
+      throw FormatException('Invalid $protocol reference SQLite', error);
+    } finally {
+      db.close();
+    }
+  }
+
+  Future<ReferencePackage> _openCandidate(
+    String protocol,
+    Map<String, dynamic> spec,
+    Uint8List bytes,
+  ) => ReferencePackage.open(
+    protocol,
+    bundle: StationPackageBundle(assets, {
+      protocol: (spec: spec, bytes: bytes),
+    }),
+  );
 
   Future<AssetBundle> _stage(
     String protocol,
@@ -178,10 +272,7 @@ class ReferenceUpdates {
       throw const FormatException('Reference download size mismatch');
     }
     // Validate before persisting any candidate bytes using the same package path.
-    final overlay = StationPackageBundle(assets, {
-      protocol: (spec: spec, bytes: bytes),
-    });
-    final package = await ReferencePackage.open(protocol, bundle: overlay);
+    final package = await _openCandidate(protocol, spec, bytes);
     package.close();
     final directory = await _directory();
     final file = File('${directory.path}/${spec['sha256']}.sqlite');

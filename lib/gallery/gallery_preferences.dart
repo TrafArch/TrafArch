@@ -54,13 +54,25 @@ class GalleryFaceSnapshot extends GalleryFaceBackup {
 /// Files live in the application documents directory and are associated with
 /// a stable card id. Filenames never contain raw card identifiers.
 class FileGalleryFaceStore implements GalleryFaceStore {
-  Future<Directory> _directory({bool create = true}) async {
-    final root = await getApplicationDocumentsDirectory();
-    final directory = Directory(
-      '${root.path}${Platform.pathSeparator}gallery_faces',
-    );
-    if (create) await directory.create(recursive: true);
-    return directory;
+  // Share the application path for this store, including concurrent lookups.
+  // A transient platform failure must not poison later reads or saves.
+  Future<Directory>? _location;
+
+  Future<Directory> _directory() => _location ??= _resolveDirectory();
+
+  Future<Directory> _resolveDirectory() async {
+    try {
+      final root = await getApplicationDocumentsDirectory();
+      return Directory('${root.path}${Platform.pathSeparator}gallery_faces');
+    } catch (_) {
+      _location = null;
+      rethrow;
+    }
+  }
+
+  Future<Directory> _writableDirectory() async {
+    final dir = await _directory();
+    return dir.create(recursive: true);
   }
 
   String _key(String id) =>
@@ -70,7 +82,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
 
   /// List committed files once. No per-card file probes for a large wallet.
   Future<Set<String>> savedFaceIds() async {
-    final dir = await _directory(create: false);
+    final dir = await _directory();
     final ids = <String>{};
     if (!await dir.exists()) return ids;
     await for (final entry in dir.list(followLinks: false)) {
@@ -109,14 +121,60 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   Future<GalleryFaceSnapshot?> read(String cardId) async =>
       await _read(cardId, forUndo: false) as GalleryFaceSnapshot?;
 
+  // Rows mounted in the same frame can share a directory listing. Detach
+  // the batch before I/O, so a later read never reuses a negative result.
+  Future<Set<String>?>? _listing;
+  int _readers = 0;
+
+  Future<bool> _mayHaveFace(Directory dir, String id) async {
+    _readers++;
+    final names = await (_listing ??= _listForReaders(dir));
+    if (names == null) return true;
+    final key = _key(id);
+    return names.contains('$key.face') ||
+        names.contains('$key.json') ||
+        names.contains('$key.img');
+  }
+
+  Future<Set<String>?> _listForReaders(Directory dir) async {
+    await Future<void>.value();
+    final readers = _readers;
+    _listing = null;
+    _readers = 0;
+    if (readers == 1) return null;
+    try {
+      if (!await dir.exists()) return const {};
+      final names = <String>{};
+      // A full scan of a dense wallet can cost more than the three possible
+      // file probes per card. A partial listing cannot rule out a saved face.
+      await for (final entry in dir.list(followLinks: false)) {
+        if (entry is! File || names.length >= 3 * readers) return null;
+        names.add(entry.uri.pathSegments.last);
+      }
+      return names;
+    } on FileSystemException {
+      // A known file may still be readable when listing the directory fails.
+      return null;
+    }
+  }
+
+  Future<Uint8List?> _readCommitted(File file) async {
+    try {
+      return await file.readAsBytes();
+    } on PathNotFoundException {
+      return null;
+    }
+  }
+
   Future<GalleryFaceBackup?> _read(String cardId, {required bool forUndo}) =>
       _withCard(cardId, () async {
         final dir = await _directory();
+        if (!forUndo && !await _mayHaveFace(dir, cardId)) return null;
         final file = File(_path(dir, cardId, 'face'));
         late final String header;
         late final Uint8List bytes;
-        if (await file.exists()) {
-          final contents = await file.readAsBytes();
+        final contents = await _readCommitted(file);
+        if (contents != null) {
           if (forUndo) return _FaceFileBackup({'face': contents});
           final end = contents.indexOf(0x0a);
           if (end < 0) throw const FormatException('Invalid card face header');
@@ -125,8 +183,10 @@ class FileGalleryFaceStore implements GalleryFaceStore {
         } else {
           final metadata = File(_path(dir, cardId, 'json'));
           final image = File(_path(dir, cardId, 'img'));
-          final hasMetadata = await metadata.exists();
-          final hasImage = await image.exists();
+          final [hasMetadata, hasImage] = await Future.wait([
+            metadata.exists(),
+            image.exists(),
+          ]);
           if (forUndo && (hasMetadata || hasImage)) {
             // Undo depends on being able to copy the files, not on being able
             // to decode the metadata or render the selected picture.
@@ -179,7 +239,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
     String cardId,
     GalleryFaceSnapshot snapshot,
   ) => _withCard(cardId, () async {
-    final dir = await _directory();
+    final dir = await _writableDirectory();
     Map<String, double> encodedCrop(GalleryFaceCrop crop) => {
       'scale': crop.scale,
       'x': crop.offsetX,
@@ -221,7 +281,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   Future<bool> _restoreFiles(String id, _FaceFileBackup backup) => _withCard(
     id,
     () async {
-      final dir = await _directory();
+      final dir = await _writableDirectory();
       final missing = Map.of(backup.files);
       // Check all siblings before publishing either half of a legacy face.
       for (final extension in ['face', 'img', 'json']) {
@@ -271,6 +331,7 @@ class FileGalleryFaceStore implements GalleryFaceStore {
   @override
   Future<void> delete(String cardId) => _withCard(cardId, () async {
     final dir = await _directory();
+    if (!await dir.exists()) return;
     // Remove legacy data first so clearing the committed face cannot revive it.
     await _remove(dir, cardId, const [
       'json',
@@ -334,6 +395,13 @@ class GalleryGlanceConfig {
   });
 }
 
+class _FaceRead {
+  _FaceRead(this.future);
+
+  final Future<GalleryFaceSnapshot?> future;
+  int waiters = 0;
+}
+
 /// The host supplies preference persistence; card-face persistence defaults to
 /// app-private storage and can be replaced by an in-memory test store.
 class GalleryPreferences extends ChangeNotifier {
@@ -358,7 +426,7 @@ class GalleryPreferences extends ChangeNotifier {
   Future<void> _glanceWrites = Future.value();
   final GalleryFaceStore faceStore;
   String? faceError;
-  final Map<String, Future<GalleryFaceSnapshot?>> _faceReads = {};
+  final _faceReads = <String, _FaceRead>{};
   // Mounted cards hold their own image. Keep recently used persisted images
   // within both bounds, independent of how far the user scrolls.
   static const _faceCacheBytes = 16 * 1024 * 1024;
@@ -515,13 +583,17 @@ class GalleryPreferences extends ChangeNotifier {
     }
   }
 
-  /// Only the temporary warm-up projection changes. A missing or damaged file
-  /// can still be retried by the visible row, without a startup error banner.
-  Future<void> preloadFaceImage(GalleryCard card) => _applyFaceImage(
+  /// A stopped warm-up must not retain a late image. A visible row can still
+  /// join the same read, or retry a failed read without a startup error banner.
+  Future<void> preloadFaceImage(
+    GalleryCard card, {
+    bool Function()? isCurrent,
+  }) => _applyFaceImage(
     card,
     card.id,
     _faceRevisions[card.id] ?? 0,
     preload: true,
+    isCurrent: isCurrent,
   );
 
   // A visible page shares attempts across rebuilds for the duration of one
@@ -578,12 +650,20 @@ class GalleryPreferences extends ChangeNotifier {
     int revision, {
     bool replacingSource = false,
     bool preload = false,
+    bool Function()? isCurrent,
   }) async {
-    if (_disposed) return;
-    final read = _faceReads[id] ??= Future.sync(() => faceStore.read(id));
+    if (_disposed || isCurrent?.call() == false) return;
+    final read = _faceReads[id] ??= _FaceRead(
+      Future.sync(() => faceStore.read(id)),
+    );
+    read.waiters++;
     try {
-      final saved = await read;
-      if (_disposed || revision != (_faceRevisions[id] ?? 0)) return;
+      final saved = await read.future;
+      if (_disposed ||
+          revision != (_faceRevisions[id] ?? 0) ||
+          isCurrent?.call() == false) {
+        return;
+      }
       if (identical(_faceReads[id], read) && !_unpersisted.contains(id)) {
         // Preload in display order. A large image further down the wallet
         // must not evict a row that will be visible above it.
@@ -592,7 +672,6 @@ class GalleryPreferences extends ChangeNotifier {
             (_cachedBytes + (saved?.image?.lengthInBytes ?? 0) >
                     _faceCacheBytes ||
                 _cachedFaces.length >= _faceCacheEntries)) {
-          _faceReads.remove(id);
           return;
         }
         _cacheFace(id, saved);
@@ -612,6 +691,17 @@ class GalleryPreferences extends ChangeNotifier {
       // A later rebuild may retry. Repeated failures must not trigger another rebuild.
       if (faceError == '无法恢复已保存的卡面图片。') return;
       faceError = '无法恢复已保存的卡面图片。';
+    } finally {
+      // A cancelled or over-budget preload may share its read with a row.
+      // Release only unclaimed results, never a cached face or a local edit.
+      read.waiters--;
+      if (preload &&
+          read.waiters == 0 &&
+          identical(_faceReads[id], read) &&
+          !_cachedFaces.containsKey(id) &&
+          !_unpersisted.contains(id)) {
+        _faceReads.remove(id);
+      }
     }
     notifyListeners();
   }
@@ -676,7 +766,7 @@ class GalleryPreferences extends ChangeNotifier {
     _faceRevisions[id] = revision;
     _forgetCachedFace(id);
     _unpersisted.add(id);
-    _faceReads[id] = Future.value(snapshot);
+    _faceReads[id] = _FaceRead(Future.value(snapshot));
     // Serialize writes for one card so a late replacement cannot undo a clear.
     return _faceWrites[id] = (_faceWrites[id] ?? Future.value(true)).then((
       _,

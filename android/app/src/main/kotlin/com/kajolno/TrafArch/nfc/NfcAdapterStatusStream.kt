@@ -23,9 +23,7 @@ internal class NfcAdapterStatusStream(
         sink = null
     }
 
-    fun refresh() {
-        update(readEnabled())
-    }
+    fun refresh(): Boolean? = readEnabled().also(::update)
 
     fun onAdapterState(state: Int) {
         when (state) {

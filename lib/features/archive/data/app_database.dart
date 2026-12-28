@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:ffi' show IntPtr, sizeOf;
 
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 
 import 'tables/card_read_batches.dart';
 import 'tables/saved_cards.dart';
+import 'archive_display_index.dart';
 import 'archive_document_store.dart';
 import 'archive_identity_index.dart';
 
@@ -33,7 +35,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 8;
+  int get schemaVersion => 9;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -42,19 +44,45 @@ class AppDatabase extends _$AppDatabase {
     // Also repairs files whose user_version was advanced by an older,
     // incomplete migration. Failure aborts opening; never replace the DB.
     beforeOpen: (details) async {
+      // Bound the address space for reads of large, contiguous display blobs
+      // in the app's private database. This is local to the connection. A
+      // VFS without mmap support keeps ordinary page reads, as do 32-bit apps.
+      if (sizeOf<IntPtr>() == 8) {
+        // Keep room for both original batches and document copies before
+        // the display pages. The limit need not be resident in memory.
+        const maxMappedBytes = 1024 * 1024 * 1024;
+        await customStatement('PRAGMA main.mmap_size=$maxMappedBytes');
+      }
       if (!details.hadUpgrade) await _prepareArchive();
     },
   );
 
   Future<void> _prepareArchive() => transaction(() async {
-    await _repairArchiveSchema();
-    await ArchiveIdentityIndex(this).ensureInstalled();
+    // The first wallet/report request may be waiting on this connection.
+    // Inspect the schema once, without sending each no-op DDL statement to
+    // the database worker on every launch. Still repair incomplete upgrades.
+    final schema = await customSelect('''
+      SELECT 'column' AS kind, name FROM pragma_table_info('saved_cards')
+      UNION ALL
+      SELECT type AS kind, name FROM main.sqlite_master
+      WHERE name GLOB 'archive_*' OR name='card_read_batches'
+    ''').get();
+    final columns = <String>{};
+    final objects = <String>{};
+    for (final row in schema) {
+      final target = row.read<String>('kind') == 'column' ? columns : objects;
+      target.add(row.read<String>('name'));
+    }
+    await _repairArchiveSchema(columns, objects);
+    await ArchiveIdentityIndex(this).ensureInstalled(schemaObjects: objects);
+    await ArchiveDisplayIndex(this).ensureInstalled(objects);
     await ArchiveDocumentStore(this).backfill();
   });
 
-  Future<void> _repairArchiveSchema() async {
-    final columns = await customSelect('PRAGMA table_info(saved_cards)').get();
-    final names = columns.map((row) => row.read<String>('name')).toSet();
+  Future<void> _repairArchiveSchema(
+    Set<String> names,
+    Set<String> objects,
+  ) async {
     // Literal historical SQL: no table rebuild and no masked -> full inference.
     const additions = <String, String>{
       'card_number': 'TEXT NULL',
@@ -70,6 +98,25 @@ class AppDatabase extends _$AppDatabase {
           'ALTER TABLE saved_cards ADD COLUMN ${entry.key} ${entry.value}',
         );
       }
+    }
+    const tables = [
+      'saved_cards',
+      'card_read_batches',
+      'archive_field_observation_times',
+    ];
+    const operations = ['INSERT', 'UPDATE', 'DELETE'];
+    String triggerName(String table, String operation) =>
+        'archive_json_${table}_${operation.toLowerCase()}';
+    if (objects.containsAll([
+      'card_read_batches',
+      'archive_batches_card_read',
+      'archive_field_observation_times',
+      'archive_documents',
+      'archive_dirty_documents',
+      for (final table in tables)
+        for (final operation in operations) triggerName(table, operation),
+    ])) {
+      return;
     }
     await customStatement('''
       CREATE TABLE IF NOT EXISTS card_read_batches (
@@ -109,14 +156,10 @@ class AppDatabase extends _$AppDatabase {
     // A few legacy paths update the indexes directly. Mark their complete JSON
     // document dirty in that same SQLite transaction; reads materialize it
     // before exposing data, preserving any JSON-only imported rows/extensions.
-    for (final table in [
-      'saved_cards',
-      'card_read_batches',
-      'archive_field_observation_times',
-    ]) {
+    for (final table in tables) {
       final key = table == 'saved_cards' ? 'id' : 'card_id';
-      for (final operation in ['INSERT', 'UPDATE', 'DELETE']) {
-        final name = 'archive_json_${table}_${operation.toLowerCase()}';
+      for (final operation in operations) {
+        final name = triggerName(table, operation);
         final reference = operation == 'DELETE' ? 'OLD' : 'NEW';
         final statement = table == 'saved_cards' && operation == 'DELETE'
             ? 'DELETE FROM archive_documents WHERE card_id=OLD.id;'

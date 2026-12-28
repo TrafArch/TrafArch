@@ -12,9 +12,97 @@ import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 class _Documents extends PathProviderPlatform {
   _Documents(this.directory);
   final Directory directory;
+  int lookups = 0;
+  bool available = true;
 
   @override
-  Future<String?> getApplicationDocumentsPath() async => directory.path;
+  Future<String?> getApplicationDocumentsPath() async {
+    lookups++;
+    if (!available) throw const FileSystemException('unavailable');
+    return directory.path;
+  }
+}
+
+// Count file operations while still exercising the real temporary directory.
+final class _FaceIO extends IOOverrides {
+  int probes = 0;
+  int reads = 0;
+  int creates = 0;
+  int directoryChecks = 0;
+  int scans = 0;
+  int entries = 0;
+  bool failListing = false;
+  bool failReads = false;
+
+  @override
+  File createFile(String path) => _ObservedFile(super.createFile(path), this);
+
+  @override
+  Directory createDirectory(String path) {
+    final dir = super.createDirectory(path);
+    return path.endsWith('gallery_faces') ? _ObservedDirectory(dir, this) : dir;
+  }
+}
+
+class _ObservedDirectory extends Fake implements Directory {
+  _ObservedDirectory(this.dir, this.io);
+  final Directory dir;
+  final _FaceIO io;
+
+  @override
+  String get path => dir.path;
+
+  @override
+  Future<bool> exists() {
+    io.directoryChecks++;
+    return dir.exists();
+  }
+
+  @override
+  Future<Directory> create({bool recursive = false}) {
+    io.creates++;
+    return dir.create(recursive: recursive);
+  }
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) {
+    expect(followLinks, isFalse);
+    io.scans++;
+    if (io.failListing) {
+      return Stream.error(const FileSystemException('listing unavailable'));
+    }
+    return dir.list(recursive: recursive, followLinks: followLinks).map((
+      entry,
+    ) {
+      io.entries++;
+      return entry;
+    });
+  }
+}
+
+class _ObservedFile extends Fake implements File {
+  _ObservedFile(this.file, this.io);
+  final File file;
+  final _FaceIO io;
+
+  @override
+  Uri get uri => file.uri;
+
+  @override
+  Future<bool> exists() {
+    io.probes++;
+    return file.exists();
+  }
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    io.reads++;
+    if (io.failReads) throw const FileSystemException('read failed');
+    return file.readAsBytes();
+  }
 }
 
 GalleryFaceSnapshot _snapshot(int value) => GalleryFaceSnapshot(
@@ -28,16 +116,177 @@ GalleryFaceSnapshot _snapshot(int value) => GalleryFaceSnapshot(
 void main() {
   late Directory root;
   late String base;
+  late _Documents documents;
   setUp(() async {
     root = await Directory.systemTemp.createTemp('trafarch_face_');
     final original = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _Documents(root);
+    documents = _Documents(root);
+    PathProviderPlatform.instance = documents;
     addTearDown(() async {
       PathProviderPlatform.instance = original;
       await root.delete(recursive: true);
     });
     final dir = await Directory('${root.path}/gallery_faces').create();
     base = '${dir.path}/Y2FyZA';
+  });
+
+  test('未设置卡面时一批可见行共用目录检查，读取与清除均不建目录', () async {
+    final faces = Directory('${root.path}/gallery_faces');
+    await faces.delete();
+    final store = FileGalleryFaceStore();
+    final io = _FaceIO();
+    await IOOverrides.runWithIOOverrides(() async {
+      final results = await Future.wait([
+        for (var i = 0; i < 12; i++) store.read('card-$i'),
+      ]);
+      expect(results, everyElement(isNull));
+      expect(io.directoryChecks, 1);
+      await store.delete('card');
+    }, io);
+    expect(documents.lookups, 1);
+    expect((io.creates, io.probes, io.reads), (0, 0, 0));
+    expect(await faces.exists(), isFalse);
+
+    await FileGalleryFaceStore().write('card', _snapshot(2));
+    expect((await store.read('card'))?.image, [2]);
+    await FileGalleryFaceStore().delete('card');
+    expect(await store.read('card'), isNull);
+  });
+
+  test('预热后每张新版卡面仅直接读取一次，复用应用目录路径', () async {
+    final store = FileGalleryFaceStore();
+    final writer = FileGalleryFaceStore();
+    for (var i = 1; i <= 8; i++) {
+      await writer.write('card-$i', _snapshot(i));
+    }
+    final before = documents.lookups;
+    final io = _FaceIO();
+    await IOOverrides.runWithIOOverrides(() async {
+      expect(await store.savedFaceIds(), hasLength(8));
+      for (var i = 1; i <= 8; i++) {
+        expect((await store.read('card-$i'))?.image, [i]);
+      }
+    }, io);
+    expect(documents.lookups - before, 1);
+    expect((io.creates, io.probes, io.reads), (0, 0, 8));
+    expect((io.directoryChecks, io.scans), (1, 1));
+  });
+
+  test('旧版留下的空目录或稀疏目录每批只枚举一次，下一批检测新文件', () async {
+    final store = FileGalleryFaceStore();
+    final io = _FaceIO();
+    Future<List<GalleryFaceSnapshot?>> visible() =>
+        IOOverrides.runWithIOOverrides(
+          () => Future.wait([
+            store.read('card'),
+            for (var i = 0; i < 11; i++) store.read('other-$i'),
+          ]),
+          io,
+        );
+    expect(await visible(), everyElement(isNull));
+    expect((io.scans, io.probes, io.reads), (1, 0, 0));
+    await FileGalleryFaceStore().write('card', _snapshot(3));
+    final results = await visible();
+    expect(results.first?.image, [3]);
+    expect(results.skip(1), everyElement(isNull));
+    expect((io.scans, io.probes, io.reads), (2, 0, 1));
+    await File('$base.face').delete();
+    await File('$base.img').writeAsBytes([4]);
+    await expectLater(visible(), throwsFormatException);
+    expect(io.scans, 3);
+  });
+
+  test('目录解析临时失败只影响当前批次，后续读取与写入可重试', () async {
+    final store = FileGalleryFaceStore();
+    documents.available = false;
+    await Future.wait([
+      for (final id in ['a', 'b'])
+        expectLater(store.read(id), throwsA(isA<FileSystemException>())),
+    ]);
+    expect(documents.lookups, 1);
+    documents.available = true;
+    expect(await store.read('card'), isNull);
+    await Directory('${root.path}/gallery_faces').delete();
+    await store.write('card', _snapshot(3));
+    expect((await store.read('card'))?.image, [3]);
+    expect(documents.lookups, 2);
+  });
+
+  test('枚举后新增的旧卡面残件仍报损坏，补齐后立即可读', () async {
+    final store = FileGalleryFaceStore();
+    expect(await store.savedFaceIds(), isEmpty);
+    final metadata = File('$base.json');
+    final image = File('$base.img');
+    final crop = {'scale': 1, 'x': 0, 'y': 0, 'rotation': 0};
+    final header = jsonEncode({
+      'width': 1,
+      'height': 1,
+      'detail': crop,
+      'list': crop,
+    });
+    await image.writeAsBytes([4]);
+    await expectLater(store.read('card'), throwsFormatException);
+    await metadata.writeAsString(header);
+    expect((await store.read('card'))?.image, [4]);
+    await image.delete();
+    await expectLater(store.read('card'), throwsFormatException);
+  });
+
+  test('大目录只枚举部分条目就改为逐卡读取，不漏掉已保存的图片', () async {
+    final store = FileGalleryFaceStore();
+    for (var i = 0; i < 10; i++) {
+      await File('$base.$i.tmp').writeAsBytes([0]);
+    }
+    await FileGalleryFaceStore().write('card', _snapshot(7));
+    final io = _FaceIO();
+    await IOOverrides.runWithIOOverrides(() async {
+      final results = await Future.wait([
+        store.read('card'),
+        store.read('other'),
+      ]);
+      expect(results.first?.image, [7]);
+      expect(results.last, isNull);
+      expect(io.entries, lessThan(11));
+      expect(io.reads, 2);
+    }, io);
+  });
+
+  test('目录临时无法枚举时仍可直接打开卡面，下一批重新检查目录', () async {
+    final store = FileGalleryFaceStore();
+    await FileGalleryFaceStore().write('card', _snapshot(5));
+    final io = _FaceIO();
+    await IOOverrides.runWithIOOverrides(() async {
+      for (final blocked in [true, false]) {
+        io.failListing = blocked;
+        final faces = await Future.wait([
+          store.read('card'),
+          store.read('other'),
+        ]);
+        expect(faces.first?.image, [5]);
+        expect(faces.last, isNull);
+      }
+      expect(io.scans, 2);
+    }, io);
+  });
+
+  test('卡面文件读取失败时保留提示和删除前检查，恢复后可重试', () async {
+    final store = FileGalleryFaceStore();
+    await store.write('card', _snapshot(7));
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final io = _FaceIO()..failReads = true;
+    await IOOverrides.runWithIOOverrides(() async {
+      await expectLater(
+        store.read('card'),
+        throwsA(isA<FileSystemException>()),
+      );
+      await expectLater(
+        prefs.snapshotForUndo('card'),
+        throwsA(isA<FileSystemException>()),
+      );
+      io.failReads = false;
+      expect((await store.read('card'))?.image, [7]);
+    }, io);
   });
 
   test('旧卡面仅提取原图和两套裁切，再次保存时丢弃附加贴图', () async {

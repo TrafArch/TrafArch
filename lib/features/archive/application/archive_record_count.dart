@@ -50,7 +50,7 @@ class ArchiveRecordCount {
           latestTransactionCount: history.card?.transactionCount,
         );
       }
-      rows = projectArchiveRecords([history]).length;
+      rows = countArchiveRecords(history);
     } on FormatException {
       return ArchiveRecordCount.unavailable(
         latestTransactionCount: history.card?.transactionCount,

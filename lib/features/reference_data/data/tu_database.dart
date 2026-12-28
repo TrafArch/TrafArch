@@ -13,6 +13,9 @@ class TuDatabase {
   final TuStationRepository repository;
   String? userStorageError;
   static Future<TuDatabase> open({AssetBundle? bundle}) async {
+    if (!ReferencePackage.hasSource('TU', bundle: bundle)) {
+      throw const ReferencePackageMissing('TU');
+    }
     ReferenceUserStore? users;
     String? error;
     // Extract legacy edits before opening a downloaded package. Failed migration

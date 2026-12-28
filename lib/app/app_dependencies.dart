@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:flutter/painting.dart';
 
@@ -335,16 +336,49 @@ class AppDependencies extends OwnedNotifier {
     notifyListeners();
   }
 
-  Future<void> init() => _initializing ??= () async {
-    await Future.wait([
+  Future<void> init({Future<void>? afterFirstFrame}) =>
+      _initializing ??= Future.wait<void>([
+        _restoreStartupSession(),
+        _loadBackgroundResources(afterFirstFrame),
+      ]);
+
+  // Only the UI entry point defers maintenance. A direct call to init, an
+  // explicit lookup or a completed NFC read never requires a Flutter frame.
+  Future<void> _loadBackgroundResources(Future<void>? afterFirstFrame) async {
+    if (afterFirstFrame != null) await afterFirstFrame;
+    if (disposed) return;
+    await Future.wait<void>([
       references.initialize(),
-      settings.initialize(),
       _logger.prune().catchError((Object _) {}),
-      _restoreRecovery(),
     ]);
-    recoveryReady = true;
-    notifyListeners();
-  }();
+  }
+
+  // Navigation and an explicit request to wait for a tag only need the user's
+  // settings and checkpoint. Full init still joins maintenance, and _complete
+  // waits for verified reference data before it interprets a new read.
+  Future<void> _restoreStartupSession() async {
+    final preferences = settings.initialize();
+    final restored = _withRecoveryStore(_restoreRecovery);
+    final ready = Future.wait<void>([preferences, restored]).then((_) {
+      if (disposed) return;
+      recoveryReady = true;
+      notifyListeners();
+    });
+    // Reserve cleanup before QR edits or a KILL triggered by the notification.
+    // Keep the file until a new checkpoint can be written, but never make
+    // discovery wait for deletion. An empty store can release the queue now.
+    final cleanup = _withRecoveryStore(() async {
+      if (!await restored) return;
+      await ready;
+      if (disposed) return;
+      try {
+        await _retryRecoveryIo(_memory.clearRecovery);
+      } catch (_) {
+        // Cleanup cannot invalidate a successfully restored capture.
+      }
+    });
+    await Future.wait([ready, cleanup]);
+  }
 
   Future<void> checkReferenceUpdatesAtStartup() => _startupReferenceUpdates
       ? referenceUpdates.checkAtStartup()
@@ -371,22 +405,32 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  Future<void> _restoreRecovery() async {
-    final String? text;
+  static RecoveryState? _decodeCheckpoint(String text) {
     try {
-      text = await _withRecoveryStore(() async {
-        final saved = await _retryRecoveryIo(_memory.readRecovery);
-        if (saved != null && !disposed) {
-          try {
-            await _retryRecoveryIo(_memory.clearRecovery);
-          } catch (_) {
-            // The bytes were read successfully. Cleanup cannot invalidate them.
-          }
-        }
-        return saved;
-      });
+      return RecoveryState.decode(text);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  // A successfully read checkpoint is consumed even if invalid or expired.
+  // A missing file or a failed read must never schedule a deletion.
+  Future<bool> _restoreRecovery() async {
+    final RecoveryState? state;
+    try {
+      final saved = await _retryRecoveryIo(_memory.readRecovery);
+      if (saved == null || disposed) return false;
+      state = saved.length > 32 * 1024
+          ? await compute(
+              _decodeCheckpoint,
+              saved,
+              debugLabel: 'TrafArch restore checkpoint',
+            )
+          : _decodeCheckpoint(saved);
     } on MissingPluginException {
-      return;
+      return false;
     } catch (_) {
       // The file may still contain the only copy of a pending read. Never
       // clear it or write an empty checkpoint over it on a storage failure.
@@ -394,15 +438,20 @@ class AppDependencies extends OwnedNotifier {
         _unreadRecovery = true;
         recoveryNotice = '暂时无法读取上次现场。请重启应用重试，再次贴卡会替换上次现场。';
       }
-      return;
+      return false;
     }
-    if (text == null || disposed) return;
+    if (disposed) return false;
+    if (state == null) {
+      if (!_tagDiscoveredDuringStartup) {
+        recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
+      }
+      return true;
+    }
     try {
-      final state = RecoveryState.decode(text);
       if (state.qrBytes case final bytes? when _qrContentRevision == 0) {
         qr.restoreQrBytes(bytes, state.qrCapturedAt);
       }
-      if (_tagDiscoveredDuringStartup) return;
+      if (_tagDiscoveredDuringStartup) return true;
       recoveredCapture = state.capture;
       if (!_startupNavigationClaimed) {
         recoveryTab = state.tab;
@@ -427,6 +476,7 @@ class AppDependencies extends OwnedNotifier {
         recoveryNotice = '上次现场无法恢复或已过期，请重新读取。';
       }
     }
+    return true;
   }
 
   /// Standard Android pressure and HONOR TRIM share safe, rebuildable caches.

@@ -6,19 +6,22 @@ class GalleryRailLineCatalog {
   GalleryRailLineCatalog._(
     this._local,
     Map<String, dynamic> palette, [
-    this._darkAssets = const {},
     this._downloaded,
   ]) : _cities = _jsonObject(palette['cities']),
        _cuToTu = _jsonObject(palette['cuToTu']),
-       _rmgCities = _jsonObject(palette['rmgCities']) {
+       _rmgCities = _jsonObject(palette['rmgCities']);
+
+  Map<String, String?> _indexNames() {
+    final names = <String, String?>{};
     for (final code in {..._cities.keys, ..._local.keys}) {
       final name =
           _jsonObject(_local[code])['name'] ??
           _jsonObject(_cities[code])['name'];
       if (name is! String) continue;
       final key = _cityKey(name);
-      _names[key] = _names.containsKey(key) ? null : code;
+      names[key] = names.containsKey(key) ? null : code;
     }
+    return names;
   }
 
   factory GalleryRailLineCatalog.empty() =>
@@ -32,9 +35,11 @@ class GalleryRailLineCatalog {
   final Map<String, dynamic> _cities;
   final Map<String, dynamic> _cuToTu;
   final Map<String, dynamic> _rmgCities;
-  final Set<String> _darkAssets;
   final DownloadedVisualPack? _downloaded;
-  final _names = <String, String?>{};
+  late final _names = _indexNames();
+
+  // Catalogs are shared by badges but must not keep superseded packs alive.
+  static final _byPack = Expando<GalleryRailLineCatalog>();
 
   static Future<GalleryRailLineCatalog> load() async {
     final downloaded = await loadDownloadedVisualPack();
@@ -45,16 +50,14 @@ class GalleryRailLineCatalog {
 
   factory GalleryRailLineCatalog.fromDownloaded(
     DownloadedVisualPack downloaded,
-  ) => GalleryRailLineCatalog._(
+  ) => _byPack[downloaded] ??= GalleryRailLineCatalog._(
     downloaded.lineCities,
     downloaded.fallbackPalette,
-    downloaded.linePaths.toSet(),
     downloaded,
   );
 
   String? tuCode(String? code, String? name, String? system) {
-    final nameKey = name == null ? null : _cityKey(name);
-    final byName = _names[nameKey];
+    final byName = name == null ? null : _names[_cityKey(name)];
     if (code == null) return byName;
     final byCode = system?.toLowerCase() == 'cu' ? _cuToTu[code] : code;
     if (byCode is! String ||
@@ -90,7 +93,7 @@ class GalleryRailLineCatalog {
       final darkPath = path.replaceFirst(_svgExtension, _darkSuffix);
       return (
         path: path,
-        darkPath: _darkAssets.contains(darkPath) ? darkPath : null,
+        darkPath: downloadedLineSvg(darkPath) != null ? darkPath : null,
         aspectRatio: width / height,
       );
     }

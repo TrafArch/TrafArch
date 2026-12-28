@@ -55,7 +55,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     label: item.place.label,
                     subtitle: subtitle,
                     count: item.count,
-                    onTap: () {},
                   ),
                   padding: EdgeInsets.zero,
                 ),
@@ -72,7 +71,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     label: item.place.label,
                     subtitle: subtitle,
                     count: item.count,
-                    onTap: () {},
                   ),
                   padding: EdgeInsets.zero,
                 ),
@@ -101,12 +99,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (live?.annualLoading == true && report == null)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(
-                  child: CircularProgressIndicator(semanticsLabel: '正在整理年度足迹'),
-                ),
-              )
+              _annualTicket(null, today)
             else if (live?.annualFailed == true && report == null)
               _annualEmpty(
                 '暂时无法读取卡包档案',
@@ -185,7 +178,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                               subtitle:
                                   '${summary.stationCountsByCity[item.place.id] ?? 0} 个已识别站点',
                               count: item.count,
-                              onTap: () {},
                             ),
                             destination: GalleryPage.annualList,
                             onOpen: () => _annualOpenList(
@@ -200,7 +192,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                               subtitle:
                                   '${summary.stationCountsByCity[item.place.id] ?? 0} 个已识别站点',
                               count: item.count,
-                              onTap: () {},
                             ),
                           ),
                         ],
@@ -397,18 +388,20 @@ extension _GalleryAnnualPage on _GalleryViewState {
     padding: EdgeInsets.fromLTRB(14, 12, 14, retry == null ? 12 : 4),
   );
 
-  Widget _annualTicket(AnnualFootprintYear year, DateTime today) {
+  Widget _annualTicket(AnnualFootprintYear? year, DateTime today) {
     final palette = Theme.of(context).brightness == Brightness.dark
         ? _AnnualTicketPalette.dark
         : _AnnualTicketPalette.light;
-    final cities = year.cities.length;
-    final period = year.year == today.year
+    final cities = year?.cities.length;
+    final period = year?.year == today.year
         ? '截至 ${_annualShortDate(today)}'
         : '1 月至 12 月';
-    final rail = (year.modeCounts[TripModeFilter.rail] ?? 0) > 0;
-    final bus = (year.modeCounts[TripModeFilter.bus] ?? 0) > 0;
+    final rail = (year?.modeCounts[TripModeFilter.rail] ?? 0) > 0;
+    final bus = (year?.modeCounts[TripModeFilter.bus] ?? 0) > 0;
     return Container(
-      key: const ValueKey('annual-ticket'),
+      key: year == null
+          ? const ValueKey('annual-opening-scene')
+          : const ValueKey('annual-ticket'),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: palette.paper,
@@ -435,7 +428,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
                         ),
                       ),
                       child: SvgPicture.string(
-                        palette.scene(bus: bus && !rail),
+                        palette.scene(bus: year == null ? null : bus && !rail),
                         fit: BoxFit.fill,
                         excludeFromSemantics: true,
                       ),
@@ -445,114 +438,129 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     constraints: BoxConstraints(minHeight: compact ? 134 : 149),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
-                      child: Text.rich(
-                        TextSpan(
-                          children: switch (cities) {
-                            0 => [TextSpan(text: '${year.year} 年出行记录')],
-                            1 => [
-                              TextSpan(
-                                text: '在${year.cities.single.place.label}的出行记录',
-                              ),
-                            ],
-                            _ => [
-                              const TextSpan(text: '在 '),
-                              TextSpan(
-                                text: '$cities',
-                                style: const TextStyle(
-                                  fontSize: 25,
-                                  fontWeight: FontWeight.w600,
+                      child: year == null
+                          ? _ArchiveLoadFeedback(
+                              key: const ValueKey('pending-annual-report'),
+                              child: Semantics(
+                                liveRegion: true,
+                                child: _text(
+                                  '正在整理年度足迹',
+                                  role: GalleryTypography.label,
+                                  color: palette.title,
                                 ),
                               ),
-                              const TextSpan(text: ' 座城市乘过车'),
-                            ],
-                          },
-                        ),
-                        style: GalleryTypography.section.copyWith(
-                          fontSize: compact ? 18 : 20,
-                          height: 1.32,
-                          letterSpacing: .2,
-                          color: palette.title,
-                        ),
-                      ),
+                            )
+                          : Text.rich(
+                              TextSpan(
+                                children: switch (cities) {
+                                  0 => [TextSpan(text: '${year.year} 年出行记录')],
+                                  1 => [
+                                    TextSpan(
+                                      text:
+                                          '在${year.cities.single.place.label}的出行记录',
+                                    ),
+                                  ],
+                                  _ => [
+                                    const TextSpan(text: '在 '),
+                                    TextSpan(
+                                      text: '$cities',
+                                      style: const TextStyle(
+                                        fontSize: 25,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const TextSpan(text: ' 座城市乘过车'),
+                                  ],
+                                },
+                              ),
+                              style: GalleryTypography.section.copyWith(
+                                fontSize: compact ? 18 : 20,
+                                height: 1.32,
+                                letterSpacing: .2,
+                                color: palette.title,
+                              ),
+                            ),
                     ),
                   ),
                 ],
               );
             },
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 15, 10, 12),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final (index, (value, label)) in [
-                  ('${year.tripCount}', '乘车趟数'),
-                  ('${year.dayCount}', '出行天数'),
-                  (
-                    year.stations.isEmpty ? '—' : '${year.stations.length}',
-                    '到访站点',
-                  ),
-                ].indexed)
-                  Expanded(
-                    child: Container(
-                      decoration: index == 0
-                          ? null
-                          : BoxDecoration(
-                              border: BorderDirectional(
-                                start: BorderSide(color: palette.split),
+          if (year != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 15, 10, 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final (index, (value, label)) in [
+                    ('${year.tripCount}', '乘车趟数'),
+                    ('${year.dayCount}', '出行天数'),
+                    (
+                      year.stations.isEmpty ? '—' : '${year.stations.length}',
+                      '到访站点',
+                    ),
+                  ].indexed)
+                    Expanded(
+                      child: Container(
+                        decoration: index == 0
+                            ? null
+                            : BoxDecoration(
+                                border: BorderDirectional(
+                                  start: BorderSide(color: palette.split),
+                                ),
                               ),
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        child: Column(
+                          children: [
+                            _text(
+                              value,
+                              role: GalleryTypography.stat,
+                              size: 26,
+                              height: 30 / 26,
+                              color: palette.ink,
+                              align: TextAlign.center,
                             ),
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: Column(
-                        children: [
-                          _text(
-                            value,
-                            role: GalleryTypography.stat,
-                            size: 26,
-                            height: 30 / 26,
-                            color: palette.ink,
-                            align: TextAlign.center,
-                          ),
-                          _gap(2),
-                          _text(
-                            label,
-                            role: GalleryTypography.caption,
-                            height: 1.5,
-                            color: palette.muted,
-                            align: TextAlign.center,
-                          ),
-                        ],
+                            _gap(2),
+                            _text(
+                              label,
+                              role: GalleryTypography.caption,
+                              height: 1.5,
+                              color: palette.muted,
+                              align: TextAlign.center,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          SizedBox(
-            height: 1,
-            child: CustomPaint(painter: _AnnualTicketDivider(palette)),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.credit_card_outlined,
-                  size: 16,
-                  color: palette.muted,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: _text(
-                    '${year.cards.length} 张卡 · $period',
-                    role: GalleryTypography.caption,
-                    height: 1.5,
+            SizedBox(
+              height: 1,
+              child: CustomPaint(painter: _AnnualTicketDivider(palette)),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.credit_card_outlined,
+                    size: 16,
                     color: palette.muted,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: _text(
+                      '${year.cards.length} 张卡 · $period',
+                      role: GalleryTypography.caption,
+                      height: 1.5,
+                      color: palette.muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -822,7 +830,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     label: item.place.label,
                     subtitle: item.place.subtitle ?? '',
                     count: item.count,
-                    onTap: () {},
                   ),
                   destination: GalleryPage.annualList,
                   onOpen: () => _annualOpenList(
@@ -838,7 +845,6 @@ extension _GalleryAnnualPage on _GalleryViewState {
                     label: item.place.label,
                     subtitle: item.place.subtitle ?? '',
                     count: item.count,
-                    onTap: () {},
                   ),
                 ),
               ],
@@ -855,47 +861,43 @@ extension _GalleryAnnualPage on _GalleryViewState {
     required String label,
     required String subtitle,
     required int count,
-    required VoidCallback onTap,
-  }) => InkWell(
-    onTap: onTap,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
-      child: Row(
-        children: [
-          Container(
-            constraints: const BoxConstraints(minWidth: 29, minHeight: 29),
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: index == 0 ? t.action : t.surfaceContainer,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: _text(
-              '${index + 1}',
-              role: GalleryTypography.label,
-              color: index == 0 ? t.onAction : t.text,
-            ),
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+    child: Row(
+      children: [
+        Container(
+          constraints: const BoxConstraints(minWidth: 29, minHeight: 29),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: index == 0 ? t.action : t.surfaceContainer,
+            borderRadius: BorderRadius.circular(10),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _text(label, role: GalleryTypography.card),
-                if (subtitle.trim().isNotEmpty)
-                  _text(
-                    subtitle,
-                    role: GalleryTypography.caption,
-                    color: t.muted,
-                  ),
-              ],
-            ),
+          child: _text(
+            '${index + 1}',
+            role: GalleryTypography.label,
+            color: index == 0 ? t.onAction : t.text,
           ),
-          const SizedBox(width: 8),
-          _text('$count 趟', role: GalleryTypography.label),
-          Icon(Icons.chevron_right_rounded, size: 18, color: t.muted),
-        ],
-      ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _text(label, role: GalleryTypography.card),
+              if (subtitle.trim().isNotEmpty)
+                _text(
+                  subtitle,
+                  role: GalleryTypography.caption,
+                  color: t.muted,
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        _text('$count 趟', role: GalleryTypography.label),
+        Icon(Icons.chevron_right_rounded, size: 18, color: t.muted),
+      ],
     ),
   );
 
@@ -906,17 +908,12 @@ extension _GalleryAnnualPage on _GalleryViewState {
     Map<String, GalleryRecord> records,
     Map<String, GalleryCard> cards,
   ) {
-    final trip = id == null ? null : records[id];
-    final card = id == null
-        ? null
-        : year.trips
-              .where((item) => item.id == id)
-              .firstOrNull
-              ?.cards
-              .keys
-              .map((key) => cards[key])
-              .nonNulls
-              .firstOrNull;
+    final first = year.earliest?.trip;
+    final trip = first == null ? null : _annualRecord(first, records);
+    final card = first?.cards.keys
+        .map((key) => cards[key])
+        .nonNulls
+        .firstOrNull;
     final content = Padding(
       padding: const EdgeInsets.all(14),
       child: Row(
@@ -995,30 +992,23 @@ extension _GalleryAnnualPage on _GalleryViewState {
     Map<String, GalleryRecord> records,
     Map<String, GalleryCard> cards,
   ) {
-    Set<String> matching(List<AnnualFootprintRank> ranks) => ranks
-        .where((rank) => rank.place.id == filter.key)
-        .expand((rank) => rank.tripIds)
-        .toSet();
-    final month = int.tryParse(filter.key ?? '');
-    final ids = switch (filter.kind) {
-      AnnualTripFilterKind.all ||
-      AnnualTripFilterKind.month ||
-      AnnualTripFilterKind.earliestDay => null,
+    List<AnnualFootprintTrip> matching(List<AnnualFootprintRank> ranks) =>
+        ranks.where((rank) => rank.place.id == filter.key).firstOrNull?.trips ??
+        const [];
+    final trips = switch (filter.kind) {
+      AnnualTripFilterKind.all => year.trips,
+      AnnualTripFilterKind.month => year.inMonth(
+        int.tryParse(filter.key ?? '') ?? 0,
+      ),
+      AnnualTripFilterKind.earliestDay =>
+        year.earliest != null &&
+                _annualDateKey(year.earliest!.date) == filter.key
+            ? year.earliestTrips
+            : const <AnnualFootprintTrip>[],
       AnnualTripFilterKind.station => matching(year.stations),
       AnnualTripFilterKind.line => matching(year.lines),
       AnnualTripFilterKind.city => matching(year.cities),
     };
-    final trips = year.trips
-        .where(
-          (trip) =>
-              (ids == null || ids.contains(trip.id)) &&
-              (filter.kind != AnnualTripFilterKind.month ||
-                  trip.clock.value.month == month) &&
-              (filter.kind != AnnualTripFilterKind.earliestDay ||
-                  _annualDateKey(trip.clock.value) == filter.key) &&
-              records.containsKey(trip.id),
-        )
-        .toList();
     return _annualScroll(_header(filter.title, back: true), [
       SliverToBoxAdapter(
         child: Padding(
@@ -1053,7 +1043,7 @@ extension _GalleryAnnualPage on _GalleryViewState {
             final lastOfDay =
                 index == trips.length - 1 ||
                 !DateUtils.isSameDay(date, trips[index + 1].clock.value);
-            final record = records[trip.id]!;
+            final record = _annualRecord(trip, records);
             final card = trip.cards.keys
                 .map((id) => cards[id])
                 .nonNulls

@@ -65,8 +65,8 @@ void main() {
       await tester.tap(archivedCard);
       await pumpUntilGalleryReady(
         tester,
-        () => find.text('最近交易').evaluate().isNotEmpty,
-        '已保存的卡片应显示最近交易',
+        () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
+        '档案核验完成后再核对终端明细',
       );
       await tester.pumpAndSettle();
       expect(find.text('最近交易'), findsOneWidget);

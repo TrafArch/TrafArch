@@ -14,13 +14,10 @@ const galleryStartupColorTimeout = Duration(milliseconds: 400);
 Future<GalleryMonetColors?> readGallerySystemMonet() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
   try {
-    final palette = await DynamicColorPlugin.getCorePalette();
-    if (palette == null) return null;
-    return galleryMonetColors(
-      palette.primary,
-      palette.secondary,
-      palette.tertiary,
+    final colors = await DynamicColorPlugin.channel.invokeMethod<Object?>(
+      DynamicColorPlugin.methodName,
     );
+    return colors is List<int> ? galleryMonetColorsFromList(colors) : null;
   } catch (_) {
     // A missing plugin or an invalid vendor palette uses the Indigo fallback.
     return null;
@@ -383,7 +380,7 @@ class GalleryTokens extends ThemeExtension<GalleryTokens> {
   }
 }
 
-/// Flutter selects the target for system brightness and contrast. This tween
+/// The root selects the target for system brightness and contrast. This tween
 /// applies the same perceived colours to Material widgets and Gallery tokens
 /// while keeping the existing navigator and its routes mounted.
 class GalleryThemeTransition extends StatelessWidget {

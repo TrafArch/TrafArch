@@ -17,14 +17,53 @@ class _AnnualArchiveProjection {
 }
 
 Future<_AnnualArchiveProjection> _projectAnnualArchives(
-  List<ArchiveRows> rows,
-) => compute(
-  _annualArchiveProjection,
-  rows,
-  debugLabel: 'TrafArch annual archives',
-);
+  ArchiveReportInput input,
+  CardRepository repository,
+  Future<void> Function(ArchiveDisplayKey) discard,
+) async {
+  try {
+    return await compute(
+      _annualArchiveProjection,
+      input,
+      debugLabel: 'TrafArch annual archives',
+    );
+  } on _InvalidAnnualIndex catch (error) {
+    try {
+      for (final key in error.keys) {
+        await discard(key);
+      }
+      // Reacquire a coherent snapshot. A damaged card should not require
+      // reading the full capture history of every other card in the wallet.
+      return await compute(
+        _annualArchiveProjection,
+        await repository.reportInput(),
+        debugLabel: 'TrafArch annual index recovery',
+      );
+    } on Object {
+      // A damaged derived index is not evidence of a damaged archive.
+    }
+  } on FormatException {
+    // A broken envelope still needs the checked legacy scalar and diagnostics.
+  }
+  return compute(
+    _annualArchiveProjection,
+    await repository.reportInput(full: true),
+    debugLabel: 'TrafArch annual archive recovery',
+  );
+}
 
-_AnnualArchiveProjection _annualArchiveProjection(List<ArchiveRows> rows) {
+class _InvalidAnnualIndex implements Exception {
+  const _InvalidAnnualIndex(this.keys);
+  final List<ArchiveDisplayKey> keys;
+}
+
+Future<_AnnualArchiveProjection> _annualArchiveProjection(
+  ArchiveReportInput input,
+) async {
+  final rows = input.decodeRows();
+  final captures = _PreparedCaptures();
+  if (rows.isNotEmpty) await captures.prepare(rows, true);
+  final slots = captures.slots;
   final histories = <String, ArchiveHistoryResult>{};
   final unreadable = <String>{};
   final readable = <String>{};
@@ -43,7 +82,7 @@ _AnnualArchiveProjection _annualArchiveProjection(List<ArchiveRows> rows) {
       if (card.sessionDataJson == null && row.batches.isEmpty) continue;
     }
     try {
-      final history = ArchiveHistory.project(row);
+      final history = ArchiveHistory.project(row, batchRecords: slots);
       cards[id] = _LiveArchiveCard.header(true, card, history, null);
       if (history.cardExtensions['tuReaderDatabase'] is Map &&
           (card.identificationSource == 'tu_reader' ||
@@ -93,6 +132,28 @@ _AnnualArchiveProjection _annualArchiveProjection(List<ArchiveRows> rows) {
 
   final trips = <AnnualFootprintTrip>[];
   final records = <String, GalleryRecord>{};
+  final prepared = <AnnualFootprintYear>[];
+  final damaged = <ArchiveDisplayKey>[];
+  var indexedCount = 0;
+  for (final entry in input.indexed) {
+    try {
+      final id = entry.key.id;
+      if (ArchiveProjectionPages.matches(entry.body)) {
+        final view = _AnnualPages.read(entry);
+        cards[id] = view.card;
+        prepared.addAll(view.years);
+      } else {
+        final view = _ArchiveDisplayCodec.annual(entry);
+        cards[id] = view.card;
+        _appendAnnualRides(id, view.card.name, view.capture, trips, records);
+      }
+      readable.add(id);
+      indexedCount++;
+    } on Object {
+      damaged.add(entry.key);
+    }
+  }
+  if (damaged.isNotEmpty) throw _InvalidAnnualIndex(damaged);
   final competingImports = {
     for (final ids in byFingerprint.values)
       if (ids.length > 1) ...ids,
@@ -131,6 +192,8 @@ _AnnualArchiveProjection _annualArchiveProjection(List<ArchiveRows> rows) {
             : _includeTuReaderHistory(history, histories[linked]!),
         true,
         annual: capture,
+        batchRecords: slots,
+        prepared: captures.bySlots,
       );
     } on Object {
       unreadable.add(id);
@@ -141,36 +204,26 @@ _AnnualArchiveProjection _annualArchiveProjection(List<ArchiveRows> rows) {
     }
     if (capture.partial) unreadable.add(id);
     if (capture.unresolvedImport) unresolved.add(linked ?? id);
-    final occurrences = <String, int>{};
-    for (final MapEntry(key: row, value: ride) in capture.rides.entries) {
-      final ordinal = occurrences.update(
-        ride.key,
-        (n) => n + 1,
-        ifAbsent: () => 0,
-      );
-      final rideId = jsonEncode([id, ride.key, ordinal]);
-      records[rideId] = Map.unmodifiable(row);
-      trips.add(
-        AnnualFootprintTrip(
-          id: rideId,
-          cards: {id: cards[id]!.name},
-          clock: ride.clock,
-          mode: ride.mode,
-          endpoints: ride.endpoints,
-        ),
-      );
-    }
+    _appendAnnualRides(id, cards[id]!.name, capture, trips, records);
   }
 
+  final remaining = AnnualFootprints.fromTrips(trips);
+  final report = AnnualFootprints.combine(
+    [...prepared, for (final year in remaining.years) remaining.forYear(year)],
+    readableCardIds: readable,
+    unreadableCardIds: unreadable,
+  );
+  // Prime the most recent milestone while still on the report worker.
+  // Ambiguous dates need no individual ticket.
+  if (report.years.firstOrNull case final latest?) {
+    final first = report.forYear(latest).earliest?.trip;
+    if (first != null) _annualRecord(first, records);
+  }
   return _AnnualArchiveProjection(
-    report: AnnualFootprints.fromTrips(
-      trips,
-      readableCardIds: readable,
-      unreadableCardIds: unreadable,
-    ),
+    report: report,
     recordsById: Map.unmodifiable(records),
     cardsById: Map.unmodifiable(cards),
-    savedCardCount: rows.where((row) => row.card != null).length,
+    savedCardCount: indexedCount + rows.where((row) => row.card != null).length,
     unresolvedCardIds: Set.unmodifiable(unresolved),
   );
 }

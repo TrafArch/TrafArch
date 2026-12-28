@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
+import 'package:transit_card_analyzer/features/settings/application/settings_controller.dart';
 import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/gallery_scroll.dart';
@@ -152,6 +154,155 @@ void main() {
       home: Scaffold(key: Key('home'), body: FirebaseAnalyticsTile()),
     ),
   );
+
+  for (final enabled in [true, false]) {
+    testWidgets('已同意时首页首帧不等分析查询或应用回执，保留本机选择 enabled=$enabled', (tester) async {
+      final query = Completer<bool>();
+      final applied = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return query.future;
+        changes.add(call.arguments as bool);
+        await applied.future;
+        return null;
+      });
+      final receipt = enabled ? 'v3:analytics-on' : 'v3:analytics-off';
+      final store = MemorySettingsStore({SettingsKeys.legalConsent: receipt});
+      tester.binding.resetFirstFrameSent();
+      await tester.pumpWidget(withPreference(store));
+      await tester.pump();
+      expect(tester.binding.sendFramesToEngine, isTrue);
+      final home = tester.element(find.byKey(const Key('home')));
+      expect(tester.widget<SwitchListTile>(tile).value, enabled);
+      expect(tester.widget<SwitchListTile>(tile).onChanged != null, enabled);
+      expect(find.textContaining('此版本未启用'), findsNothing);
+      expect(changes, isEmpty);
+      query.complete(true);
+      await tester.pump();
+      expect(changes, [enabled]);
+      expect(tester.element(find.byKey(const Key('home'))), same(home));
+      expect(tester.widget<SwitchListTile>(tile).value, enabled);
+      expect(tester.widget<SwitchListTile>(tile).onChanged != null, enabled);
+      applied.complete();
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byKey(const Key('home'))), same(home));
+      expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+      expect(store.values[SettingsKeys.legalConsent], receipt);
+    });
+  }
+
+  for (final hasSdk in [true, false]) {
+    testWidgets('查询期间撤回先保存关闭选择，迟到查询不会启动采集 hasSdk=$hasSdk', (tester) async {
+      final query = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return query.future;
+        changes.add(call.arguments as bool);
+        return null;
+      });
+      final store = MemorySettingsStore({
+        SettingsKeys.legalConsent: 'v3:analytics-on',
+      });
+      await tester.pumpWidget(withPreference(store));
+      await tester.pump();
+      final preference = AnalyticsPreferenceScope.maybeOf(
+        tester.element(tile),
+      )!;
+      await tester.tap(tile);
+      await tester.pump();
+      final write = preference.pendingWrite!();
+      expect(write, isNotNull);
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(changes, isEmpty);
+      query.complete(hasSdk);
+      await tester.pumpAndSettle();
+      expect(await write, isTrue);
+      expect(changes, hasSdk ? [false] : isEmpty);
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(tester.widget<SwitchListTile>(tile).onChanged != null, hasSdk);
+      expect(preference.pendingWrite!(), isNull);
+    });
+  }
+
+  testWidgets('查询期间撤回写入失败，迟到查询不执行旧授权并保留重试', (tester) async {
+    final query = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') return query.future;
+      changes.add(call.arguments as bool);
+      return null;
+    });
+    final store = _RollbackFailingStore()
+      ..values[SettingsKeys.legalConsent] = 'v3:analytics-on';
+    await tester.pumpWidget(withPreference(store));
+    await tester.pump();
+    await tester.tap(tile);
+    await tester.pump();
+    query.complete(true);
+    await tester.pumpAndSettle();
+    expect(changes, isNot(contains(true)));
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    expect(find.textContaining('请重试'), findsOneWidget);
+    store.canDisable = true;
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+    expect(changes.last, isFalse);
+    expect(find.textContaining('请重试'), findsNothing);
+  });
+
+  for (final fail in [false, true]) {
+    testWidgets('恢复开启和新撤回串行，回收与更新等待最终停用回执 fail=$fail', (tester) async {
+      final enabling = Completer<void>();
+      final disabling = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'isAvailable') return true;
+        final enabled = call.arguments as bool;
+        changes.add(enabled);
+        if (enabled) {
+          await enabling.future;
+        } else {
+          await disabling.future;
+          if (fail) throw PlatformException(code: 'FAIL');
+        }
+        return null;
+      });
+      final store = MemorySettingsStore({
+        SettingsKeys.legalConsent: 'v3:analytics-on',
+      });
+      await tester.pumpWidget(withPreference(store));
+      await tester.pump();
+      expect(changes, [true]);
+      final preference = AnalyticsPreferenceScope.maybeOf(
+        tester.element(tile),
+      )!;
+      final logger = AppLogger(store: MemoryLogStore());
+      final settings = SettingsController(store, logger)
+        ..pendingConsentWrite = preference.pendingWrite
+        ..consentFailureRevision = preference.failureRevision;
+      addTearDown(settings.dispose);
+      await tester.tap(tile);
+      bool? finished;
+      unawaited(settings.finishWrites().then((ok) => finished = ok));
+      await tester.pump();
+      expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
+      expect(changes, [true]);
+      expect(finished, isNull);
+      enabling.complete();
+      await tester.pump();
+      expect(changes, [true, false]);
+      expect(finished, isNull);
+      disabling.complete();
+      await tester.pumpAndSettle();
+      expect(finished, !fail);
+      expect(preference.failureRevision!(), fail ? 1 : 0);
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      expect(
+        find.textContaining('未能确认 Firebase 分析已停止'),
+        fail ? findsOneWidget : findsNothing,
+      );
+      expect(await settings.finishWrites(), isTrue);
+      await logger.close();
+    });
+  }
 
   for (final enable in [true, false]) {
     testWidgets('已保存首次同意时应用分析选择异常，不再要求重复同意 enable=$enable', (tester) async {

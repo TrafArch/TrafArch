@@ -57,7 +57,8 @@ internal class NfcSessionController(private val activity: Activity) {
     private var active: Session? = null
     private var foreground = false
     private var disposed = false
-    private val defaultIds = NfcSessionIds()
+    // Only legacy requests without a Dart session ID need a native UUID scope.
+    private val defaultIds by lazy(LazyThreadSafetyMode.NONE) { NfcSessionIds() }
     private val history = NfcSessionHistory<Retirement> { activity.cacheDir.toPath() }
     private var lastRetiredId: String? = null
     private val adapter: NfcAdapter? by lazy { NfcAdapter.getDefaultAdapter(activity) }
@@ -366,9 +367,9 @@ internal class NfcSessionController(private val activity: Activity) {
         }
     }
 
-    fun onResume() {
+    fun onResume(adapterOn: Boolean) {
         foreground = true
-        if (adapterEnabled() == true) restoreForegroundReader()
+        if (adapterOn) restoreForegroundReader()
         else onAdapterPowerChanged(false)
     }
 

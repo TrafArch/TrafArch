@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import '../../updates/update_service.dart';
 import '../data/reference_cache.dart';
+import '../data/reference_package.dart';
 import '../data/reference_updates.dart';
 import '../data/tunion_knowledge_base.dart';
 import '../data/tunion_bus_location.dart';
@@ -32,10 +33,15 @@ class ReferenceDataController extends OwnedNotifier {
 
   Future<void> _load() async {
     var storageUnavailable = false;
+    // On a cold start the restored handles are the entire active set.
+    // A retry may also need a previously loaded peer whose download is gone.
+    final initialPackages = _kb == null && _updates.active.isEmpty
+        ? RestoredStationBundle(bundle)
+        : null;
     try {
       var restored = false;
       try {
-        final result = await _updates.restore();
+        final result = await _updates.restore(forLoad: initialPackages);
         restored = result.complete;
         storageUnavailable = result.retryStorage;
       } catch (_) {
@@ -55,13 +61,16 @@ class ReferenceDataController extends OwnedNotifier {
         return;
       }
       final interrupted = <String>{};
-      Future<KnowledgeBase> loadActive() async => KnowledgeBase.load(
+      Future<KnowledgeBase> loadActive([
+        RestoredStationBundle? verified,
+      ]) async => KnowledgeBase.load(
         _updates.active.isEmpty
             ? bundle
-            : await _updates.bundleFor(
-                _updates.active,
-                loadedHashes: _kb?.packageHashes ?? const {},
-              ),
+            : verified ??
+                  await _updates.bundleFor(
+                    _updates.active,
+                    loadedHashes: _kb?.packageHashes ?? const {},
+                  ),
         onStationLoadError: (protocol, error) {
           if (ReferenceUpdates.isTemporaryStorageError(error)) {
             interrupted.add(protocol);
@@ -69,7 +78,7 @@ class ReferenceDataController extends OwnedNotifier {
           }
         },
       );
-      var loaded = await loadActive();
+      var loaded = await loadActive(initialPackages);
       final failed = _updates.active.keys
           .where(
             (key) =>
@@ -116,6 +125,7 @@ class ReferenceDataController extends OwnedNotifier {
       }
       if (!disposed) error = '$e';
     } finally {
+      initialPackages?.closeUnclaimed();
       _retryStorage = storageUnavailable;
     }
     notifyListeners();
@@ -158,27 +168,37 @@ class ReferenceDataController extends OwnedNotifier {
     required int revision,
     required String sha256,
     required Uint8List sqliteBytes,
-  }) => _install(protocol, () async {
-    final current = await cachedStationReference(protocol);
-    final repair =
-        revision > 0 &&
-        revision == current.revision &&
-        !current.available &&
-        sha256 == current.sha256;
-    if (revision <= current.revision && !repair) {
-      throw const FormatException('Protected reference revision is not newer');
-    }
-    final staged = await _updates.stageProtected(protocol, sha256, sqliteBytes);
-    return (
-      overlay: staged.bundle,
-      commit: () => _updates.activateProtected(
+  }) {
+    final prepared = RestoredStationBundle(bundle);
+    return _install(protocol, () async {
+      final current = await cachedStationReference(protocol);
+      final repair =
+          revision > 0 &&
+          revision == current.revision &&
+          !current.available &&
+          sha256 == current.sha256;
+      if (revision <= current.revision && !repair) {
+        throw const FormatException(
+          'Protected reference revision is not newer',
+        );
+      }
+      final staged = await _updates.stageProtected(
         protocol,
-        staged.spec,
-        revision,
-        repair: repair,
-      ),
-    );
-  });
+        sha256,
+        sqliteBytes,
+        forLoad: prepared,
+      );
+      return (
+        overlay: staged.bundle,
+        commit: () => _updates.activateProtected(
+          protocol,
+          staged.spec,
+          revision,
+          repair: repair,
+        ),
+      );
+    }).whenComplete(prepared.closeUnclaimed);
+  }
 
   Future<void> _install(
     String protocol,

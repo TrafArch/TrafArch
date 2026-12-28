@@ -1,0 +1,170 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/tu_database.dart';
+
+import 'support/online_reference_fixture.dart';
+
+final class _DirectoryAccess extends IOOverrides {
+  final created = Completer<void>();
+  final resume = Completer<void>();
+  bool synchronous = false;
+
+  @override
+  Directory createDirectory(String path) {
+    final directory = super.createDirectory(path);
+    return path.endsWith('/trafarch_reference_updates')
+        ? _ObservedDirectory(directory, this)
+        : directory;
+  }
+}
+
+class _ObservedDirectory extends Fake implements Directory {
+  _ObservedDirectory(this.directory, this.access);
+  final Directory directory;
+  final _DirectoryAccess access;
+
+  @override
+  String get path => directory.path;
+
+  @override
+  void createSync({bool recursive = false}) {
+    access.synchronous = true;
+    access.created.complete();
+    directory.createSync(recursive: recursive);
+  }
+
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    access.created.complete();
+    await access.resume.future;
+    return directory.create(recursive: recursive);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Directory support;
+  late StationFixtureBundle fixture;
+
+  setUpAll(() => fixture = StationFixtureBundle());
+  setUp(() async {
+    support = await Directory.systemTemp.createTemp('reference-startup-');
+    messenger.setMockMethodCallHandler(paths, (_) async => support.path);
+  });
+  tearDown(() async {
+    messenger.setMockMethodCallHandler(paths, null);
+    await support.delete(recursive: true);
+  });
+
+  test('新装和仅有 CU 的重启不创建用户站点库，首次启用 TU 时照常打开', () async {
+    final users = File('${support.path}/reference_user.sqlite');
+    final first = ReferenceDataController(rootBundle);
+    try {
+      await first.initialize();
+      expect(first.knowledge!.packagePaths, isEmpty);
+      expect(await users.exists(), isFalse);
+      await first.activateVisualReference(
+        'CU',
+        revision: 1,
+        sha256: sha256.convert(fixture.cu).toString(),
+        sqliteBytes: fixture.cu,
+      );
+      expect(first.cuCityNameOf('0009'), '测试城市');
+      expect(await users.exists(), isFalse);
+    } finally {
+      first.dispose();
+    }
+    final restart = ReferenceDataController(rootBundle);
+    try {
+      await restart.initialize();
+      expect(restart.cuCityNameOf('0009'), '测试城市');
+      expect(await users.exists(), isFalse);
+      await restart.activateVisualReference(
+        'TU',
+        revision: 1,
+        sha256: sha256.convert(fixture.tu).toString(),
+        sqliteBytes: fixture.tu,
+      );
+      expect(restart.knowledge!.tuStations, isNotNull);
+      expect(restart.knowledge!.loadIssues, isEmpty);
+      expect(await users.exists(), isTrue);
+    } finally {
+      restart.dispose();
+    }
+  });
+
+  test('未提供 TU 时不访问用户目录，仍返回原有的未安装状态', () async {
+    var lookups = 0;
+    messenger.setMockMethodCallHandler(paths, (_) async {
+      lookups++;
+      throw PlatformException(code: 'TEMPORARY');
+    });
+    final cu = StationPackageBundle(rootBundle, {
+      'CU': fixture.packages['CU']!,
+    });
+    final restored = RestoredStationBundle(rootBundle)..includePeers(cu);
+    for (final bundle in [rootBundle, cu, restored]) {
+      await expectLater(
+        TuDatabase.open(bundle: bundle),
+        throwsA(isA<ReferencePackageMissing>()),
+      );
+    }
+    expect(lookups, 0);
+  });
+
+  test('冷启动移交和更新保留的 TU 都能打开用户站点库，连接互相独立', () async {
+    final package = await ReferencePackage.open('TU', bundle: fixture);
+    final cold = RestoredStationBundle(rootBundle)..retain(package);
+    final update = RestoredStationBundle(rootBundle)..includePeers(fixture);
+    try {
+      final db = await TuDatabase.open(bundle: cold);
+      try {
+        expect(db.package, same(package));
+        expect(db.users, isNotNull);
+        final peer = await TuDatabase.open(bundle: update);
+        try {
+          expect(peer.users, isNotNull);
+          expect(peer.package, isNot(same(package)));
+          expect(peer.package.hash, package.hash);
+        } finally {
+          peer.close();
+        }
+        expect(db.package.document('cities'), isA<Map>());
+      } finally {
+        db.close();
+      }
+    } finally {
+      update.closeUnclaimed();
+      cold.closeUnclaimed();
+    }
+  });
+
+  test('恢复异步等待更新目录创建完毕再读取激活记录', () async {
+    final directory = _DirectoryAccess();
+    var finished = false;
+    final loading = IOOverrides.runWithIOOverrides(
+      ReferenceUpdates(rootBundle).restore,
+      directory,
+    ).whenComplete(() => finished = true);
+    try {
+      await Future.any<void>([directory.created.future, loading.then((_) {})]);
+      expect(directory.synchronous, isFalse);
+      expect(finished, isFalse);
+    } finally {
+      directory.resume.complete();
+      final state = await loading;
+      expect(state.complete, isTrue);
+      expect(state.retryStorage, isFalse);
+    }
+  });
+}

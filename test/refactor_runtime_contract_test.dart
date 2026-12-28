@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
@@ -13,10 +14,12 @@ import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dar
 import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'support/published_reference_fixture.dart';
 import 'support/online_reference_fixture.dart';
+import 'support/test_database.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -59,6 +62,49 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, null);
     directory.deleteSync(recursive: true);
+  });
+
+  test('资料和日志仍在加载时，现场与设置就绪即可等卡，完整初始化仍等待两项', () async {
+    final assets = _SlowAssets();
+    final logs = _SlowLogStore();
+    final channel = _ForegroundSessions()..closeGate.complete();
+    final app = AppDependencies(
+      channel: channel,
+      bundle: assets,
+      database: testDatabase(),
+      logger: AppLogger(store: logs),
+      settingsStore: MemorySettingsStore(),
+    );
+    addTearDown(app.dispose);
+    var complete = false;
+    final init = app.init();
+    expect(app.init(), same(init));
+    final done = init.then((_) => complete = true);
+    try {
+      await Future.wait([
+        assets.started.future,
+        logs.started.future,
+        app.settings.initialize(),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(complete, isFalse);
+      expect(app.recoveryReady, isTrue);
+      expect(app.canListen, isTrue);
+      final waiting = app.waitForTag();
+      final id = channel.pending.keys.single;
+      channel.pending[id]!.complete(_tag(id));
+      expect((await waiting)?.sessionId, id);
+      await app.stopListening();
+      expect(channel.closed, [id]);
+      assets.ready.complete();
+      await app.references.initialize();
+      expect(complete, isFalse);
+    } finally {
+      if (!assets.ready.isCompleted) assets.ready.complete();
+      logs.ready.complete();
+      await done;
+    }
+    expect(complete, isTrue);
   });
 
   test(
@@ -536,6 +582,30 @@ NfcScanResult _tag(String id) => NfcScanResult(
   technologies: const [],
   timestamp: DateTime.utc(2026),
 );
+
+class _SlowAssets extends MissingTestAssets {
+  final started = Completer<void>();
+  final ready = Completer<void>();
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (!started.isCompleted) started.complete();
+    await ready.future;
+    return super.load(key);
+  }
+}
+
+class _SlowLogStore extends MemoryLogStore {
+  final started = Completer<void>();
+  final ready = Completer<void>();
+
+  @override
+  Future<List<LogStoreEntry>> entries() async {
+    started.complete();
+    await ready.future;
+    return super.entries();
+  }
+}
 
 class _Sessions implements SessionNfcChannel {
   final pending = <String, Completer<NfcScanResult?>>{};

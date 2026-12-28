@@ -192,13 +192,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
         if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
         final LogSnapshot snapshot;
         try {
-          snapshot = _store is FileLogStore
-              ? await _store.readWithIntegrity(entry.id)
-              : (
-                  raw: await _store.read(entry.id),
-                  damaged: false,
-                  bytes: entry.bytes,
-                );
+          snapshot = await _store.readEntry(entry);
         } catch (_) {
           // Only the manager may substitute a placeholder. Export and raw
           // reads must fail instead of delivering an empty session.
@@ -299,7 +293,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       bytes -= entry.bytes;
       count--;
       try {
-        await _store.delete(entry.id);
+        await _store.deleteEntry(entry);
       } catch (error, stack) {
         // Some segments may already be gone. Open managers need to reread
         // the surviving files, but this is not a completed deletion.

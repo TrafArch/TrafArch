@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import 'archive_identity_index.dart';
+import 'archive_display_index.dart';
 import '../application/tu_reader_card_info.dart';
 import 'app_database.dart';
 import 'archive_observation_times.dart';
@@ -927,7 +928,7 @@ class CardRepository {
   /// Skip oversized and dirty documents before transferring their payloads.
   /// Matching imports and resolving fallback batches remain foreground work.
   Future<WalletDetailInput?> walletDetailInput(String id) async {
-    final entry = await _walletDocument(id);
+    final entry = await _walletDocument(id, speculative: true);
     return entry == null ? null : WalletDetailInput._(entry);
   }
 
@@ -935,17 +936,23 @@ class CardRepository {
   // SQLite snapshot. Any uncertain match goes through the full transaction.
   Future<_ArchiveListInput?> _walletDocument(
     String id, {
+    bool speculative = false,
     Set<String> excludeImports = const {},
   }) async {
     const maxInputBytes = 2 * 1024 * 1024;
+    // Once a large card has a durable projection, a speculative decode of
+    // its original captures would compete with the requested report or tap.
+    const smallDocumentBytes = 128 * 1024;
     final row = await db
         .customSelect(
           '''
-      SELECT s.*, d.payload_json, d.dirty
+      SELECT s.*, d.payload_json, d.dirty, v.revision AS display_revision
       FROM saved_cards s JOIN archive_documents d ON d.card_id=s.id
+      LEFT JOIN archive_display_index v ON v.card_id=s.id
       WHERE s.id=? AND d.dirty=0
-        AND length(CAST(d.payload_json AS BLOB))
-            + coalesce(length(CAST(s.session_data_json AS BLOB)), 0) <= ?
+        AND octet_length(d.payload_json)
+            + coalesce(octet_length(s.session_data_json), 0) <= ?
+        ${speculative ? 'AND (v.body IS NULL OR octet_length(d.payload_json)<$smallDocumentBytes)' : ''}
         ${excludeImports.isEmpty ? '' : 'AND ${ArchiveIdentityIndex.noMatchingImport}'}
       ''',
           variables: [
@@ -1000,9 +1007,22 @@ class CardRepository {
               return (inputs: [entry], decoded: {id: selection.row});
             }
           }
+          _ArchiveListInput? decoding;
           return _withArchiveLookups((lookup) async {
-            final selected = await _listInputs(cardIds: {id});
+            // The large-document decode runs outside this transaction. A
+            // replacement (even equal length/time) or dirty index rotates
+            // the revision, so only changed inputs need a second transfer.
+            final previousInput = decoding;
+            final selected =
+                previousInput != null &&
+                    previousInput.dirty == 0 &&
+                    previousInput.revision != null &&
+                    await ArchiveDisplayIndex(db)
+                        .isCurrent((id: id, revision: previousInput.revision!))
+                ? [previousInput]
+                : await _listInputs(cardIds: {id});
             final entry = selected.singleOrNull;
+            decoding = entry;
             final previous = detail._selected;
             if (entry == null) {
               detail._selected = null;
@@ -1056,6 +1076,37 @@ class CardRepository {
   Stream<List<ArchiveRows>> watchAllArchiveRows() => _archiveChanges
       .asyncMap((_) => db.transaction(() => _listInputs()))
       .asyncMap((entries) => _listRows(entries));
+
+  ArchiveDisplayIndex get displayIndex => ArchiveDisplayIndex(db);
+
+  Stream<bool> watchDisplayRevision(ArchiveDisplayKey key) =>
+      _detailChanges.asyncMap((_) => displayIndex.matches(key)).distinct();
+
+  /// Keep all companion and ambiguous imports in the original matching pass.
+  /// Standalone indexed cards need neither a scalar nor a batch transfer.
+  Stream<ArchiveReportInput> watchReportInputs() =>
+      _detailChanges.asyncMap((_) => reportInput());
+
+  Future<ArchiveReportInput> reportInput({bool full = false}) async {
+    if (!full) {
+      final rows = await displayIndex.forReport();
+      if (rows.every((row) => row.body != null || row.document != null)) {
+        return ArchiveReportInput._(rows, const []);
+      }
+    }
+    // Reacquire the complete selection inside the fallback snapshot. Never
+    // join an earlier display result to a newer set of related imports.
+    return db.transaction(() async {
+      if (full) return ArchiveReportInput._(const [], await _listInputs());
+      await ArchiveIdentityIndex(db).prepare(captured: false);
+      final rows = await displayIndex.forReport();
+      final missing = {
+        for (final row in rows)
+          if (row.body == null && row.document == null) row.id,
+      };
+      return ArchiveReportInput._(rows, await _listInputs(cardIds: missing));
+    });
+  }
 
   /// Observe the saved card and every imported card whose application evidence
   /// matches this read. The caller can still reject ambiguous import matches.
@@ -1139,12 +1190,13 @@ class CardRepository {
     final rows = await db
         .customSelect(
           '''
-      SELECT s.*, d.payload_json, d.dirty,
+      SELECT s.*, d.payload_json, d.dirty, v.revision AS display_revision,
         CASE WHEN d.dirty=0 THEN NULL ELSE (
           SELECT observed_at FROM archive_field_observation_times
           WHERE card_id=s.id AND field_name='balanceFen'
         ) END AS indexed_balance_at
       FROM saved_cards s LEFT JOIN archive_documents d ON d.card_id=s.id
+      LEFT JOIN archive_display_index v ON v.card_id=s.id
       $filter
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
     ''',
@@ -1193,6 +1245,7 @@ class CardRepository {
     card: db.savedCards.map(row.data),
     payload: row.readNullable<String>('payload_json'),
     dirty: row.readNullable<int>('dirty'),
+    revision: row.readNullable<String>('display_revision'),
     indexedBalanceAt: indexedBalanceAt,
     batches: List<CardReadBatch>.unmodifiable(batches),
   );
@@ -1348,20 +1401,23 @@ class CardRepository {
   Future<ArchiveImportResult> previewImportDocuments(
     List<CardArchiveDocument> documents, {
     Map<String, String> legacyFields = const {},
+    void Function(List<CardArchiveDocument>)? onPlanned,
   }) => db.transaction(
-    () =>
-        ArchiveDocumentStore(db).preview(documents, legacyFields: legacyFields),
+    () => ArchiveDocumentStore(db)
+        .preview(documents, legacyFields: legacyFields, onPlanned: onPlanned),
   );
 
   Future<ArchiveImportResult> importDocuments(
     List<CardArchiveDocument> documents, {
     Set<ArchiveSourceOwner> confirmedSources = const {},
     Map<String, String> legacyFields = const {},
+    ArchiveImportDisplays? displays,
   }) => db.transaction(
     () => ArchiveDocumentStore(db).import(
       documents,
       confirmedSources: confirmedSources,
       legacyFields: legacyFields,
+      enqueueDisplay: displays?.enqueue,
     ),
   );
 
@@ -1439,6 +1495,7 @@ typedef _ArchiveListInput = ({
   SavedCard card,
   String? payload,
   int? dirty,
+  String? revision,
   int? indexedBalanceAt,
   List<CardReadBatch> batches,
 });
@@ -1448,6 +1505,31 @@ typedef _ArchiveListIdentity = ({
   Set<String> cu,
   Set<String> imported,
 });
+
+/// A single database snapshot. Decode any unindexed envelopes on the report
+/// worker instead of spawning one isolate per envelope and transferring the
+/// decoded objects through the UI isolate.
+class ArchiveReportInput {
+  const ArchiveReportInput._(this._rows, this._raw);
+
+  final List<ArchiveReportEntry> _rows;
+  final List<_ArchiveListInput> _raw;
+
+  Iterable<ArchiveDisplayEntry> get indexed sync* {
+    for (final row in _rows) {
+      if (row.body case final body?) {
+        yield (key: (id: row.id, revision: row.revision!), body: body);
+      }
+    }
+  }
+
+  List<ArchiveRows> decodeRows() => [
+    for (final row in _rows)
+      if (row.document case final input?)
+        ArchiveRows.fromDocument(input.decode()),
+    for (final entry in _raw) CardRepository._archiveRowsForList(entry),
+  ];
+}
 
 /// A detached, immutable input. Decode on the same worker as the journeys.
 /// Only [CardRepository.watchArchiveRowsForDetail] can verify it for display.

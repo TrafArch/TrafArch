@@ -21,6 +21,45 @@ abstract interface class LogStore {
   Future<void> deleteLegacy();
 }
 
+// Keep paths on the current listing only. A subsequent read or prune always
+// gets a fresh directory view, even if files changed outside the logger.
+class _FileLogEntry extends LogStoreEntry {
+  _FileLogEntry(
+    super.id,
+    super.bytes,
+    super.modifiedAt,
+    this._store,
+    this._files,
+  );
+
+  final FileLogStore _store;
+  final List<File> _files;
+
+  // Subclasses may override readWithIntegrity or delete. Keep their I/O and
+  // failure handling intact, even when they inherit FileLogStore.entries.
+  bool _canReuse(LogStore store) =>
+      identical(_store, store) && store.runtimeType == FileLogStore;
+}
+
+extension LogStoreEntryAccess on LogStore {
+  Future<LogSnapshot> readEntry(LogStoreEntry entry) async {
+    if (entry is _FileLogEntry && entry._canReuse(this)) {
+      return entry._store._readFiles(entry._files);
+    }
+    if (this case final FileLogStore store) {
+      return store.readWithIntegrity(entry.id);
+    }
+    return (raw: await read(entry.id), damaged: false, bytes: entry.bytes);
+  }
+
+  Future<void> deleteEntry(LogStoreEntry entry) {
+    if (entry is _FileLogEntry && entry._canReuse(this)) {
+      return entry._store._deleteFiles(entry.id, entry._files);
+    }
+    return delete(entry.id);
+  }
+}
+
 /// Private JSONL segments; no database or rewriting of captured lines.
 class FileLogStore implements LogStore {
   FileLogStore({
@@ -108,7 +147,7 @@ class FileLogStore implements LogStore {
   Future<List<LogStoreEntry>> entries() async {
     final root = await _root();
     if (!await root.exists()) return [];
-    final grouped = <String, LogStoreEntry>{};
+    final grouped = <String, _FileLogEntry>{};
     await for (final entity in root.list(followLinks: false)) {
       if (entity is! File) continue;
       final match = _segmentName.firstMatch(entity.uri.pathSegments.last);
@@ -116,23 +155,30 @@ class FileLogStore implements LogStore {
       final id = match.group(1)!;
       final stat = await entity.stat();
       final old = grouped[id];
-      grouped[id] = LogStoreEntry(
+      grouped[id] = _FileLogEntry(
         id,
         stat.size + (old?.bytes ?? 0),
         old != null && old.modifiedAt.isAfter(stat.modified)
             ? old.modifiedAt
             : stat.modified,
+        this,
+        (old?._files ?? <File>[])..add(entity),
       );
     }
-    return grouped.values.toList();
+    for (final entry in grouped.values) {
+      entry._files.sort((a, b) => a.path.compareTo(b.path));
+    }
+    return List<LogStoreEntry>.of(grouped.values);
   }
 
   @override
   Future<String> read(String id) async => (await readWithIntegrity(id)).raw;
 
-  Future<LogSnapshot> readWithIntegrity(String id) async {
+  Future<LogSnapshot> readWithIntegrity(String id) async =>
+      _readFiles(await _files(id));
+
+  Future<LogSnapshot> _readFiles(List<File> files) async {
     final text = StringBuffer();
-    final files = await _files(id);
     var damaged = false;
     var size = 0;
     for (var i = 0; i < files.length; i++) {
@@ -157,8 +203,10 @@ class FileLogStore implements LogStore {
   }
 
   @override
-  Future<void> delete(String id) async {
-    for (final file in await _files(id)) {
+  Future<void> delete(String id) async => _deleteFiles(id, await _files(id));
+
+  Future<void> _deleteFiles(String id, List<File> files) async {
+    for (final file in files) {
       await file.delete();
     }
     _tails.remove(id);

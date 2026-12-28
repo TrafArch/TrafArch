@@ -1,5 +1,75 @@
 part of 'gallery_app.dart';
 
+/// Reading and archive notifications need not rebuild the bottom bar. Keep
+/// only its current layout and the width of the widest destination label.
+class _GalleryBottomBar extends StatefulWidget {
+  const _GalleryBottomBar({
+    required this.inputs,
+    required this.measure,
+    required this.builder,
+  });
+
+  final ({
+    GalleryController controller,
+    GalleryPage page,
+    bool docked,
+    GalleryTokens tokens,
+    MediaQueryData media,
+    TextDirection direction,
+  })
+  inputs;
+  final double Function(String, TextStyle) measure;
+  final Widget Function(double minimumItemWidth) builder;
+
+  @override
+  State<_GalleryBottomBar> createState() => _GalleryBottomBarState();
+}
+
+class _GalleryBottomBarState extends State<_GalleryBottomBar> {
+  Widget? _bar;
+  double? _minimumItemWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
+  }
+
+  void _fontsChanged() => setState(() {
+    _minimumItemWidth = null;
+    _bar = null;
+  });
+
+  @override
+  void didUpdateWidget(_GalleryBottomBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = oldWidget.inputs;
+    final after = widget.inputs;
+    if (before == after) return;
+    _bar = null;
+    if (before.direction != after.direction ||
+        before.media.textScaler != after.media.textScaler) {
+      _minimumItemWidth = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _minimumItemWidth ??=
+        _galleryDestinationLabels
+            .map((label) => widget.measure(label, GalleryTypography.navigation))
+            .reduce(math.max) +
+        8;
+    return _bar ??= widget.builder(_minimumItemWidth!);
+  }
+}
+
 class _GalleryFloatingTrack extends StatefulWidget {
   const _GalleryFloatingTrack({
     required this.count,
@@ -34,6 +104,7 @@ class _GalleryFloatingTrackState extends State<_GalleryFloatingTrack>
     value: math.max(0, widget.selectedIndex).toDouble(),
   );
   late final _lift = AnimationController(vsync: this);
+  late final _motion = Listenable.merge([_position, _lift]);
   Offset? _dragOrigin;
   double _dragStartSlot = 0;
   int? _previewIndex;
@@ -177,7 +248,7 @@ class _GalleryFloatingTrackState extends State<_GalleryFloatingTrack>
     children: [
       if (widget.selectedIndex >= 0 || _previewIndex != null)
         AnimatedBuilder(
-          animation: Listenable.merge([_position, _lift]),
+          animation: _motion,
           builder: (context, _) {
             final inset = _restInset * (1 - _lift.value);
             return Positioned(
@@ -274,45 +345,31 @@ class _GalleryNavigationItemState extends State<_GalleryNavigationItem> {
                 curve: _GalleryMotion.curve,
                 builder: (context, highlight, _) {
                   final foreground = Color.lerp(t.muted, t.onTone, highlight)!;
+                  final icon = Icon(
+                    widget.icon,
+                    size: widget.docked ? 22 : 20,
+                    color: foreground,
+                    shadows: const [],
+                  );
                   return Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      AnimatedContainer(
-                        duration: widget.reduceMotion
-                            ? Duration.zero
-                            : _GalleryMotion.capsule,
-                        curve: _GalleryMotion.curve,
-                        width: widget.docked ? 56 : 20,
-                        height: widget.docked ? 28 : 20,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            TweenAnimationBuilder<double>(
-                              tween: Tween<double>(
-                                end: widget.docked && widget.selected ? 1 : 0,
-                              ),
-                              duration: widget.reduceMotion
-                                  ? Duration.zero
-                                  : _GalleryMotion.capsule,
-                              curve: _GalleryMotion.curve,
-                              builder: (context, opacity, _) => DecoratedBox(
-                                decoration: BoxDecoration(
-                                  // Fade only alpha: transparent black would
-                                  // darken the capsule during color interpolation.
-                                  color: t.tone.withValues(alpha: opacity),
-                                  borderRadius: BorderRadius.circular(28),
-                                ),
-                              ),
+                      // The floating bar already has one shared capsule.
+                      // Docked selection follows the glyph's own animation.
+                      if (widget.docked)
+                        SizedBox(
+                          width: 56,
+                          height: 28,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: t.tone.withValues(alpha: highlight),
+                              borderRadius: BorderRadius.circular(28),
                             ),
-                            Icon(
-                              widget.icon,
-                              size: widget.docked ? 22 : 20,
-                              color: foreground,
-                              shadows: const [],
-                            ),
-                          ],
-                        ),
-                      ),
+                            child: icon,
+                          ),
+                        )
+                      else
+                        SizedBox.square(dimension: 20, child: icon),
                       if (widget.showLabel) ...[
                         SizedBox(height: widget.docked ? 2 : 3),
                         Text(

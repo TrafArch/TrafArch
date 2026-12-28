@@ -2,6 +2,7 @@ package com.kajolno.TrafArch.updates
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
@@ -133,6 +134,34 @@ class UpdatePolicyTest {
         }
         for (state in listOf("installed", "superseded", "ended", "aborted", "incomplete")) {
             assertFalse(canAbandonInstall("pending", state))
+        }
+    }
+
+    @Test fun unusedCacheAndCancellationDoNotResolveTheDirectory() {
+        val cache = UpdateCache { throw AssertionError("unused cache must not access storage") }
+        cache.cancelInstaller()
+        cache.cancelAttempt()
+        assertThrows(UpdateRejected::class.java) { cache.takeInstaller("unknown") }
+    }
+
+    @Test fun cacheRetriesAStorageFailureAndReusesItsResolvedRoot() {
+        val dir = java.nio.file.Files.createTempDirectory("updates").toFile()
+        try {
+            var lookups = 0
+            val cache = UpdateCache {
+                if (++lookups == 1) throw IOException("storage unavailable")
+                dir
+            }
+            assertEquals(0, lookups)
+            assertThrows(IOException::class.java) { cache.prune(0, coldStart = true) }
+            cache.cancelAttempt()
+            assertEquals(1, lookups)
+            val apk = cache.candidate(target).apply { writeText("abc") }
+            assertEquals(File(dir.canonicalFile, "trafarch_updates"), apk.parentFile)
+            assertTrue(cache.isCached(target))
+            assertEquals(2, lookups)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

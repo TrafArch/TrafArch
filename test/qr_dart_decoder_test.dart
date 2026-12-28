@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr/qr.dart';
@@ -9,7 +11,57 @@ import 'package:zxing2/qrcode.dart' as zxing;
 
 import 'support/jt_t1179_sample.dart';
 
+class _ObservedImage extends Fake implements File {
+  _ObservedImage(this.file);
+  final File file;
+  int bytesRead = 0;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await file.readAsBytes();
+    bytesRead += bytes.length;
+    return bytes;
+  }
+}
+
 void main() {
+  group('decodeQrFromImageFile', () {
+    late Directory dir;
+    late File file;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('qr 选图 ');
+      file = File.fromUri(dir.uri.resolve('picked_123.img'));
+    });
+    tearDown(() => dir.delete(recursive: true));
+
+    test('横向大图缩放后保留透明底乘车码，不在 Dart 额外读取整个文件', () async {
+      final raw = Uint8List.fromList(sampleQr());
+      await file.writeAsBytes(await _transparentQrPng(raw));
+      final observed = _ObservedImage(file);
+      final decoded = await IOOverrides.runZoned(
+        () => decodeQrFromImageFile(file.path),
+        createFile: (path) {
+          expect(path, file.path);
+          return observed;
+        },
+      );
+      expect(decoded, raw);
+      expect(observed.bytesRead, 0);
+      // A native path must never be truncated to this valid image at a NUL.
+      expect(await decodeQrFromImageFile('${file.path}\x00.img'), isNull);
+      // The picker owns the file and can release it immediately after decoding.
+      await file.delete();
+    });
+
+    test('丢失和破损的图片返回空结果，原文件仍可清理', () async {
+      expect(await decodeQrFromImageFile(file.path), isNull);
+      await file.writeAsBytes([1, 2, 3]);
+      expect(await decodeQrFromImageFile(file.path), isNull);
+      await file.delete();
+    });
+  });
+
   group('decodeQrFromRgba', () {
     test('可识别二维码并还原原始字节', () {
       const text = 'TrafArch-qr-dart-fallback-2026';
@@ -24,6 +76,23 @@ void main() {
       final image = _renderPayload(QrPayload.fromTypedData(payload));
       final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
       expect(decoded?.payload, [0, 0x80, 0xFF, 0x54, 0, 0x7F]);
+    });
+
+    test('反色二维码仅绿色分量不同，允许未对齐的只读 RGBA 视图', () {
+      final image = _renderQr('GREEN');
+      final rgba = Uint8List.view(Uint8List(image.rgba.length + 1).buffer, 1);
+      for (var i = 0; i < rgba.length; i += 4) {
+        rgba[i] = 0x40;
+        rgba[i + 1] = 255 - image.rgba[i];
+        rgba[i + 2] = 0x20;
+        rgba[i + 3] = 255;
+      }
+      final decoded = decodeQrFromRgba(
+        rgba.asUnmodifiableView(),
+        image.side,
+        image.side,
+      );
+      expect(decoded?.payload, utf8.encode('GREEN'));
     });
 
     for (final whiteInk in [false, true]) {
@@ -135,6 +204,41 @@ void main() {
       expect(decodeQrFromRgba(Uint8List(4), 10, 10), isNull);
     });
   });
+}
+
+Future<Uint8List> _transparentQrPng(Uint8List raw) async {
+  final qr = QrImage(
+    QrCode(
+      payload: QrPayload.fromTypedData(raw),
+      errorCorrectLevel: QrErrorCorrectLevel.low,
+    ),
+  );
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final ink = ui.Paint()..color = const ui.Color(0xff000000);
+  const width = 2000, height = 1000, scale = 10.0;
+  final side = qr.moduleCount * scale;
+  canvas.translate((width - side) / 2, (height - side) / 2);
+  for (var y = 0; y < qr.moduleCount; y++) {
+    for (var x = 0; x < qr.moduleCount; x++) {
+      if (qr.isDark(y, x)) {
+        canvas.drawRect(
+          ui.Rect.fromLTWH(x * scale, y * scale, scale, scale),
+          ink,
+        );
+      }
+    }
+  }
+  final picture = recorder.endRecording();
+  ui.Image? image;
+  try {
+    image = await picture.toImage(width, height);
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    return Uint8List.sublistView(png!);
+  } finally {
+    image?.dispose();
+    picture.dispose();
+  }
 }
 
 /// 将二维码渲染为 RGBA 像素：每模块 [scale] 像素，四周 [quietZone] 模块静区。

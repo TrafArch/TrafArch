@@ -1,31 +1,28 @@
 part of 'gallery_app.dart';
 
 extension _GalleryPages on _GalleryViewState {
-  Widget _home() => _fade(
-    'home',
-    _list([
-      _GalleryReadFlow(
-        state: c.readState,
-        hasRead: c.hasRead,
-        builder: _homeContent,
-      ),
-    ]),
-  );
+  Widget _home() => _list([
+    _GalleryReadFlow(
+      state: c.readState,
+      hasRead: c.hasRead,
+      builder: _homeContent,
+    ),
+  ]);
 
   Widget _homeContent(GalleryReadState state, bool hasRead) {
     final live = _GalleryLiveScope.of(context);
     live?._walletPreload.homeBuilt();
-    final card = c.current;
+    late final card = c.current;
     final continuous = live?.continuous == true;
     final recovery = live?.app.recoveredCapture;
-    final disposition = recovery != null
+    late final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
-    final canSave =
+    late final canSave =
         live == null ||
         !live._away &&
             (recovery?.canSave ?? (live.app.pendingCardSave != null));
-    final saveBadge = switch (disposition) {
+    late final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
       _ when !card.saved => '未保存',
@@ -79,6 +76,7 @@ extension _GalleryPages on _GalleryViewState {
           child: !showResult
               ? _GalleryReadPrompt(
                   reading: reading,
+                  preparing: c.readState == GalleryReadState.reading,
                   ready:
                       !failed &&
                       !reading &&
@@ -1108,9 +1106,18 @@ extension _GalleryPages on _GalleryViewState {
   Widget _cards() {
     final live = c.live;
     if (live is _GalleryLiveRead && live._walletLoading) {
-      return const Center(
-        child: CircularProgressIndicator(semanticsLabel: '正在加载卡包'),
-      );
+      return _list([
+        _walletSummary(0, null),
+        const _ArchiveLoadFeedback(
+          key: ValueKey('pending-wallet-index'),
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(
+              child: CircularProgressIndicator(semanticsLabel: '正在加载卡包'),
+            ),
+          ),
+        ),
+      ]);
     }
     if (live is _GalleryLiveRead &&
         live._watchingWallet &&
@@ -1322,7 +1329,7 @@ extension _GalleryPages on _GalleryViewState {
                                         origin.attachRow(card.id, source);
                                       }
                                     }
-                                    return _walletCardSurface(
+                                    final surface = _walletCardSurface(
                                       card,
                                       id: 'wallet',
                                       trailing: (color) => canReorder
@@ -1363,6 +1370,10 @@ extension _GalleryPages on _GalleryViewState {
                                         );
                                       },
                                     );
+                                    return _ArchivePressTarget(
+                                      cardId: card.id,
+                                      child: surface,
+                                    );
                                   },
                                 ),
                               ),
@@ -1387,16 +1398,18 @@ extension _GalleryPages on _GalleryViewState {
     List<GalleryCard>? previous,
   ) {
     if (_reduceMotion) {
-      _clearWalletDepartures();
+      if (_walletDepartures.isNotEmpty) _clearWalletDepartures();
       return cards;
     }
     if (previous == null) return cards;
+    final singleRemoval = previous.length == cards.length + 1;
+    if (!singleRemoval && _walletDepartures.isEmpty) return cards;
     final ids = {for (final card in cards) card.id};
     for (final id in _walletDepartures.keys.where(ids.contains).toList()) {
       _walletDepartures.remove(id)!.dispose();
     }
     // Single removals animate without retaining a whole wallet during reloads.
-    if (previous.length == cards.length + 1) {
+    if (singleRemoval) {
       final index = previous.indexWhere((card) => !ids.contains(card.id));
       if (index != -1) {
         final card = previous[index];
@@ -1454,10 +1467,10 @@ extension _GalleryPages on _GalleryViewState {
 
   /// The wallet summary contracts into a pinned capsule while scrolling,
   /// mirroring the trips summary animation.
-  Widget _walletSummary(double progress, int count, {Key? key}) =>
+  Widget _walletSummary(double progress, int? count, {Key? key}) =>
       KeyedSubtree(key: key, child: _walletSummaryContent(progress, count));
 
-  Widget _walletSummaryContent(double progress, int count) => Container(
+  Widget _walletSummaryContent(double progress, int? count) => Container(
     key: const ValueKey('wallet-summary'),
     padding: EdgeInsets.symmetric(
       horizontal: 16 + 2 * progress,
@@ -1499,15 +1512,16 @@ extension _GalleryPages on _GalleryViewState {
             color: t.onTone,
           ),
         ),
-        _text(
-          '$count 张',
-          role: TextStyle.lerp(
-            GalleryTypography.section,
-            GalleryTypography.caption,
-            progress,
-          )!,
-          color: t.onTone,
-        ),
+        if (count != null)
+          _text(
+            '$count 张',
+            role: TextStyle.lerp(
+              GalleryTypography.section,
+              GalleryTypography.caption,
+              progress,
+            )!,
+            color: t.onTone,
+          ),
       ],
     ),
   );
@@ -1904,150 +1918,152 @@ extension _GalleryPages on _GalleryViewState {
         padding: EdgeInsets.zero,
       ),
       _sectionTitle('界面与外观'),
-      _panel(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _text('外观主题', size: 14),
-                  _gap(10),
-                  _tabs(
-                    ['跟随系统', '浅色', '深色'],
-                    ThemeMode.values.indexOf(c.themeMode),
-                    (i) => c.setThemeMode(ThemeMode.values[i]),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(),
-            _switch(
-              '莫奈取色',
-              c.monet,
-              c.setMonet,
-              subtitle: c.monet
-                  ? (t.dynamic ? '跟随 Android 系统动态配色' : '系统动态配色不可用，使用默认靛蓝')
-                  : '使用手动选择的主题配色',
-            ),
-            _collapse(
-              !c.monet,
-              (_) => Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
-                child: Row(
-                  children: GalleryPalette.values.map((palette) {
-                    final roles = GalleryColorEngine.generate(
-                      palette.spec,
-                      dark: t.dark,
-                      highContrast: t.highContrast,
-                    ).roles;
-                    final swatch = roles.primary;
-                    return Expanded(
-                      child: Semantics(
-                        selected: c.palette == palette.id,
-                        child: TextButton(
-                          onPressed: () {
-                            if (c.palette != palette.id) _selectionClick();
-                            c.setManualPalette(palette.id);
-                          },
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            minimumSize: Size.zero,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: BorderSide(
-                                color: c.palette == palette.id
-                                    ? t.onTone
-                                    : Colors.transparent,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Container(
-                                width: 30,
-                                height: 30,
-                                decoration: BoxDecoration(
-                                  color: swatch,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: c.palette == palette.id
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        color: roles.onPrimary,
-                                        size: 18,
-                                      )
-                                    : null,
-                              ),
-                              _gap(7),
-                              _text(
-                                palette.name,
-                                role: GalleryTypography.caption,
-                                color: t.muted,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ),
-            const Divider(),
-            _switch(
-              '震动',
-              c.hapticEnabled,
-              c.setHaptic,
-              subtitle: '控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈',
-            ),
-            const Divider(),
-            _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),
-            _collapse(
-              _preferences.error != null,
-              (_) => Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Row(
+      Builder(
+        builder: (_) => _panel(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: _text(
-                        _preferences.error!,
-                        role: GalleryTypography.caption,
-                        color: t.warn,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _preferences.loading
-                          ? null
-                          : _preferences.retry,
-                      child: const Text('重试'),
+                    _text('外观主题', size: 14),
+                    _gap(10),
+                    _tabs(
+                      ['跟随系统', '浅色', '深色'],
+                      ThemeMode.values.indexOf(c.themeMode),
+                      (i) => c.setThemeMode(ThemeMode.values[i]),
                     ),
                   ],
                 ),
               ),
-            ),
-            const Divider(),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _text('底栏样式', size: 14),
-                  _gap(10),
-                  _tabs(
-                    ['悬浮', '下沉'],
-                    c.docked ? 1 : 0,
-                    (i) => c.setDockedNavigation(i == 1),
-                  ),
-                ],
+              const Divider(),
+              _switch(
+                '莫奈取色',
+                c.monet,
+                c.setMonet,
+                subtitle: c.monet
+                    ? (t.dynamic ? '跟随 Android 系统动态配色' : '系统动态配色不可用，使用默认靛蓝')
+                    : '使用手动选择的主题配色',
               ),
-            ),
-          ],
+              _collapse(
+                !c.monet,
+                (_) => Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                  child: Row(
+                    children: GalleryPalette.values.map((palette) {
+                      final roles = GalleryColorEngine.generate(
+                        palette.spec,
+                        dark: t.dark,
+                        highContrast: t.highContrast,
+                      ).roles;
+                      final swatch = roles.primary;
+                      return Expanded(
+                        child: Semantics(
+                          selected: c.palette == palette.id,
+                          child: TextButton(
+                            onPressed: () {
+                              if (c.palette != palette.id) _selectionClick();
+                              c.setManualPalette(palette.id);
+                            },
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              minimumSize: Size.zero,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: BorderSide(
+                                  color: c.palette == palette.id
+                                      ? t.onTone
+                                      : Colors.transparent,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 30,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: swatch,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: c.palette == palette.id
+                                      ? Icon(
+                                          Icons.check_rounded,
+                                          color: roles.onPrimary,
+                                          size: 18,
+                                        )
+                                      : null,
+                                ),
+                                _gap(7),
+                                _text(
+                                  palette.name,
+                                  role: GalleryTypography.caption,
+                                  color: t.muted,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+              const Divider(),
+              _switch(
+                '震动',
+                c.hapticEnabled,
+                c.setHaptic,
+                subtitle: '控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈',
+              ),
+              const Divider(),
+              _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),
+              _collapse(
+                _preferences.error != null,
+                (_) => Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _text(
+                          _preferences.error!,
+                          role: GalleryTypography.caption,
+                          color: t.warn,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _preferences.loading
+                            ? null
+                            : _preferences.retry,
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const Divider(),
+              Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _text('底栏样式', size: 14),
+                    _gap(10),
+                    _tabs(
+                      ['悬浮', '下沉'],
+                      c.docked ? 1 : 0,
+                      (i) => c.setDockedNavigation(i == 1),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          padding: EdgeInsets.zero,
         ),
-        padding: EdgeInsets.zero,
       ),
       _sectionTitle('隐私'),
       _panel(const FirebaseAnalyticsTile(), padding: EdgeInsets.zero),
@@ -2106,78 +2122,80 @@ extension _GalleryPages on _GalleryViewState {
         padding: EdgeInsets.zero,
       ),
       _sectionTitle('关于 TrafArch'),
-      _panel(
-        Column(
-          children: [
-            _aboutHero(live),
-            const Divider(),
-            if (live != null && live.app.updates.isConfigured) ...[
-              UpdateCheckButton(
-                service: live.app.updates,
-                controller: live.app.appUpdate,
-                presenter: live.presentUpdate,
-                canPresent: () =>
-                    mounted && c.navigationStack.last.id == _entry.id,
-                onFeedback: (message, isError) => _toast(
-                  message,
-                  type: isError
-                      ? GalleryFeedbackType.error
-                      : message == latestVersionMessage
-                      ? GalleryFeedbackType.updateSuccess
-                      : GalleryFeedbackType.info,
+      Builder(
+        builder: (context) => _panel(
+          Column(
+            children: [
+              _aboutHero(live),
+              const Divider(),
+              if (live != null && live.app.updates.isConfigured) ...[
+                UpdateCheckButton(
+                  service: live.app.updates,
+                  controller: live.app.appUpdate,
+                  presenter: live.presentUpdate,
+                  canPresent: () =>
+                      mounted && c.navigationStack.last.id == _entry.id,
+                  onFeedback: (message, isError) => _toast(
+                    message,
+                    type: isError
+                        ? GalleryFeedbackType.error
+                        : message == latestVersionMessage
+                        ? GalleryFeedbackType.updateSuccess
+                        : GalleryFeedbackType.info,
+                  ),
                 ),
+                const Divider(),
+              ],
+              if (live != null &&
+                  !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android) ...[
+                ListTileTheme.merge(
+                  titleTextStyle: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(fontSize: 14, color: t.text),
+                  subtitleTextStyle: GalleryTypography.caption.copyWith(
+                    color: t.muted,
+                  ),
+                  iconColor: t.onTone,
+                  child: ReferenceUpdateTile(
+                    updates: live.app.referenceUpdates,
+                    hostVisible: live._hostVisible,
+                  ),
+                ),
+                const Divider(),
+              ],
+              _settingRow(
+                '致谢',
+                () => _openInformationPage(GalleryPage.acknowledgements),
+                subtitle: '感谢读卡识途及数据贡献者',
+                icon: Icons.volunteer_activism_outlined,
               ),
               const Divider(),
-            ],
-            if (live != null &&
-                !kIsWeb &&
-                defaultTargetPlatform == TargetPlatform.android) ...[
-              ListTileTheme.merge(
-                titleTextStyle: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(fontSize: 14, color: t.text),
-                subtitleTextStyle: GalleryTypography.caption.copyWith(
-                  color: t.muted,
-                ),
-                iconColor: t.onTone,
-                child: ReferenceUpdateTile(
-                  updates: live.app.referenceUpdates,
-                  hostVisible: live._hostVisible,
-                ),
+              _settingRow(
+                '开放源代码许可',
+                () => _openInformationPage(GalleryPage.licenses),
+                subtitle: '查看本应用使用的开源软件与许可',
+                icon: Icons.code_rounded,
               ),
               const Divider(),
+              _contactRow(
+                '隐私政策',
+                '了解数据与隐私保护',
+                Icons.privacy_tip_outlined,
+                link: AppSupport.privacy,
+              ),
+              const Divider(),
+              _contactRow(
+                AppSupport.eulaLabel,
+                '查看 TrafArch 的使用条款',
+                Icons.description_outlined,
+                link: AppSupport.eula,
+              ),
+              const Divider(),
+              _contributorRow(),
             ],
-            _settingRow(
-              '致谢',
-              () => _openInformationPage(GalleryPage.acknowledgements),
-              subtitle: '感谢读卡识途及数据贡献者',
-              icon: Icons.volunteer_activism_outlined,
-            ),
-            const Divider(),
-            _settingRow(
-              '开放源代码许可',
-              () => _openInformationPage(GalleryPage.licenses),
-              subtitle: '查看本应用使用的开源软件与许可',
-              icon: Icons.code_rounded,
-            ),
-            const Divider(),
-            _contactRow(
-              '隐私政策',
-              '了解数据与隐私保护',
-              Icons.privacy_tip_outlined,
-              link: AppSupport.privacy,
-            ),
-            const Divider(),
-            _contactRow(
-              AppSupport.eulaLabel,
-              '查看 TrafArch 的使用条款',
-              Icons.description_outlined,
-              link: AppSupport.eula,
-            ),
-            const Divider(),
-            _contributorRow(),
-          ],
+          ),
+          padding: EdgeInsets.zero,
         ),
-        padding: EdgeInsets.zero,
       ),
       _gap(24),
       _text(
@@ -2228,23 +2246,17 @@ extension _GalleryPages on _GalleryViewState {
     var revision = widget.navigationRevision();
     var submitting = false;
     try {
-      preview = await transfer.pickImport();
-      if (!mounted || preview == null || !_ownsPageAction(revision)) return;
-      final selection = transfer.tuReaderSelection;
-      if (selection != null) {
+      preview = await transfer.pickImportWithSelection((selection) async {
+        if (!_ownsPageAction(revision)) return null;
         final configured = await showTuReaderCardSelection(context, selection);
-        if (!mounted || configured == null) return;
-        // The selection dialog itself changed the root navigation stack.
-        revision = widget.navigationRevision();
-        if (configured.excluded.isNotEmpty || configured.targets.isNotEmpty) {
-          preview = await transfer.previewTuReader(
-            excluded: configured.excluded,
-            targets: configured.targets,
-          );
-          if (!mounted || !_ownsPageAction(revision)) return;
-        }
-      }
+        if (!mounted || configured == null) return null;
+        // The chooser changes only the root stack. Keep the page revision.
+        revision = (widget.navigationRevision().$1, revision.$2);
+        return _ownsPageAction(revision) ? configured : null;
+      });
+      if (!mounted || preview == null || !_ownsPageAction(revision)) return;
       final ready = preview;
+      ready.prepareDisplays(_ArchiveDisplayCodec.project);
       final confirmed = await showGalleryDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -2472,10 +2484,7 @@ extension _GalleryPages on _GalleryViewState {
   }
 }
 
-typedef TuReaderCardChoices = ({
-  Set<String> excluded,
-  Map<String, String> targets,
-});
+typedef TuReaderCardChoices = TuReaderImportChoices;
 
 Future<TuReaderCardChoices?> showTuReaderCardSelection(
   BuildContext context,

@@ -44,7 +44,45 @@ class _DelayedPolicyRead extends MemorySettingsStore {
   }
 }
 
+class _DelayedLogRead extends MemorySettingsStore {
+  _DelayedLogRead()
+    : super({
+        SettingsKeys.autoSaveEnabled: 'true',
+        SettingsKeys.archiveConflictPolicy: 'skip',
+        SettingsKeys.hapticEnabled: 'false',
+      });
+
+  final logValue = Completer<String?>();
+
+  @override
+  Future<String?> read(String key) =>
+      key == SettingsKeys.loggingEnabled ? logValue.future : super.read(key);
+}
+
 void main() {
+  test('日志偏好阻塞时独立设置可恢复，迟到的日志偏好不覆盖最新选择', () async {
+    final store = _DelayedLogRead();
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(store, logger);
+    addTearDown(controller.dispose);
+    final init = controller.initialize();
+    // Drain the independent memory reads without releasing the logging read.
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.initialized, isFalse);
+    expect(controller.autoSaveEnabled, isTrue);
+    expect(controller.hapticEnabled, isFalse);
+    expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.skip);
+    expect(logger.enabled, isFalse);
+    await controller.setLoggingEnabled(true);
+    await controller.setLoggingEnabled(false);
+    store.logValue.complete('true');
+    await init;
+    expect(controller.initialized, isTrue);
+    expect(controller.loggingEnabled, isFalse);
+    expect(logger.enabled, isFalse);
+  });
+
   test('自动保存沿用旧偏好并持久化，已移除的随时读取偏好不再生效', () async {
     for (final legacy in [null, 'true', 'false', 'invalid']) {
       final store = MemorySettingsStore({

@@ -150,6 +150,7 @@ enum _ReadPromptStage {
 class _GalleryReadPrompt extends StatefulWidget {
   const _GalleryReadPrompt({
     required this.reading,
+    required this.preparing,
     this.ready = false,
     required this.failed,
     required this.compact,
@@ -160,7 +161,7 @@ class _GalleryReadPrompt extends StatefulWidget {
     required this.stage,
     this.progress,
   });
-  final bool reading, failed, ready;
+  final bool reading, preparing, failed, ready;
   final bool compact;
   final String? nfcMessage;
   final bool noNfc;
@@ -192,6 +193,7 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
     duration: _GalleryMotion.readFailure,
     value: widget.failed ? 1 : 0,
   );
+  Listenable? _contactMotion;
   bool _reduceMotion = false;
 
   @override
@@ -219,6 +221,8 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
     } else if (_morph.value != target) {
       _morph.animateTo(target, curve: _GalleryMotion.readCurve);
     }
+    if (_contactMotion == null && !widget.reading && !widget.failed) return;
+    _contactMotion ??= Listenable.merge([_morph, _loop, _failure]);
     if (widget.reading && !_reduceMotion) {
       if (!_loop.isAnimating) _loop.repeat();
     } else {
@@ -237,8 +241,10 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
   @override
   void dispose() {
     _morph.dispose();
-    _loop.dispose();
-    _failure.dispose();
+    if (_contactMotion != null) {
+      _loop.dispose();
+      _failure.dispose();
+    }
     super.dispose();
   }
 
@@ -277,10 +283,14 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
         RepaintBoundary(
           child: ExcludeSemantics(
             child: AnimatedBuilder(
-              animation: Listenable.merge([_morph, _loop, _failure]),
+              animation: _contactMotion ?? _morph,
               builder: (context, _) {
                 final morph = _morph.value;
-                final phase = _loop.value;
+                // The start tap precedes the stage change. Prepare the next
+                // pose during the outgoing caption, then keep it for the morph.
+                final showContact = morph > 0 || widget.preparing;
+                final phase = _contactMotion == null ? 0.0 : _loop.value;
+                final failure = _contactMotion == null ? 0.0 : _failure.value;
                 final approach = _reduceMotion || widget.ready
                     ? 1.0
                     : phase < .4
@@ -303,106 +313,114 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
                       child: Stack(
                         alignment: Alignment.center,
                         children: [
-                          Opacity(
-                            opacity: 1 - morph,
-                            child: Transform.scale(
-                              scale: 1 - .16 * morph,
-                              child: Container(
-                                width: 88,
-                                height: 88,
-                                decoration: BoxDecoration(
-                                  color: t.tone,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  widget.noNfc
-                                      ? Icons.portable_wifi_off_rounded
-                                      : widget.failed
-                                      ? Icons.contactless_outlined
-                                      : Icons.nfc_rounded,
-                                  size: 40,
-                                  color: t.onTone,
+                          if (morph < 1)
+                            Opacity(
+                              opacity: 1 - morph,
+                              child: Transform.scale(
+                                scale: 1 - .16 * morph,
+                                child: Container(
+                                  width: 88,
+                                  height: 88,
+                                  decoration: BoxDecoration(
+                                    color: t.tone,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    widget.noNfc
+                                        ? Icons.portable_wifi_off_rounded
+                                        : widget.failed
+                                        ? Icons.contactless_outlined
+                                        : Icons.nfc_rounded,
+                                    size: 40,
+                                    color: t.onTone,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          Opacity(
-                            opacity: morph,
-                            child: Transform.translate(
-                              offset: Offset(
-                                -12 * morph +
-                                    math.sin(_failure.value * math.pi * 4) *
-                                        (1 - _failure.value) *
-                                        5,
-                                12 * (1 - morph),
-                              ),
-                              child: Container(
-                                key: const ValueKey('home-read-phone'),
-                                width: 64,
-                                height: 116,
-                                decoration: BoxDecoration(
-                                  color: t.surface,
-                                  borderRadius: BorderRadius.circular(17),
-                                  border: Border.all(color: t.onTone, width: 2),
+                          if (showContact)
+                            Opacity(
+                              opacity: morph,
+                              child: Transform.translate(
+                                offset: Offset(
+                                  -12 * morph +
+                                      math.sin(failure * math.pi * 4) *
+                                          (1 - failure) *
+                                          5,
+                                  12 * (1 - morph),
                                 ),
-                                child: Stack(
-                                  children: [
-                                    Positioned(
-                                      top: 9,
-                                      left: 9,
-                                      child: Container(
-                                        width: 9,
-                                        height: 18,
-                                        decoration: BoxDecoration(
-                                          color: t.onTone,
-                                          borderRadius: BorderRadius.circular(
-                                            5,
+                                child: Container(
+                                  key: const ValueKey('home-read-phone'),
+                                  width: 64,
+                                  height: 116,
+                                  decoration: BoxDecoration(
+                                    color: t.surface,
+                                    borderRadius: BorderRadius.circular(17),
+                                    border: Border.all(
+                                      color: t.onTone,
+                                      width: 2,
+                                    ),
+                                  ),
+                                  child: Stack(
+                                    children: [
+                                      Positioned(
+                                        top: 9,
+                                        left: 9,
+                                        child: Container(
+                                          width: 9,
+                                          height: 18,
+                                          decoration: BoxDecoration(
+                                            color: t.onTone,
+                                            borderRadius: BorderRadius.circular(
+                                              5,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                    Center(
-                                      child: Icon(
-                                        Icons.nfc_rounded,
-                                        size: 24,
-                                        color: t.onTone,
+                                      Center(
+                                        child: Icon(
+                                          Icons.nfc_rounded,
+                                          size: 24,
+                                          color: t.onTone,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (showContact)
+                            Opacity(
+                              opacity: morph,
+                              child: Transform.translate(
+                                key: const ValueKey('home-read-card-position'),
+                                offset: Offset(
+                                  64 - 44 * approach,
+                                  27 - 13 * approach + 14 * (1 - morph),
+                                ),
+                                child: Transform.rotate(
+                                  angle: -.32 + .2 * approach,
+                                  child: Container(
+                                    width: 82,
+                                    height: 52,
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: t.action,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: t.onAction),
+                                      boxShadow: t.shadows(
+                                        GalleryElevation.card,
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          Opacity(
-                            opacity: morph,
-                            child: Transform.translate(
-                              key: const ValueKey('home-read-card-position'),
-                              offset: Offset(
-                                64 - 44 * approach,
-                                27 - 13 * approach + 14 * (1 - morph),
-                              ),
-                              child: Transform.rotate(
-                                angle: -.32 + .2 * approach,
-                                child: Container(
-                                  width: 82,
-                                  height: 52,
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: t.action,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: t.onAction),
-                                    boxShadow: t.shadows(GalleryElevation.card),
-                                  ),
-                                  alignment: Alignment.centerLeft,
-                                  child: Icon(
-                                    Icons.contactless_outlined,
-                                    color: t.onAction,
-                                    size: 25,
+                                    alignment: Alignment.centerLeft,
+                                    child: Icon(
+                                      Icons.contactless_outlined,
+                                      color: t.onAction,
+                                      size: 25,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
                           if (widget.failed)
                             Positioned(
                               right: 48,

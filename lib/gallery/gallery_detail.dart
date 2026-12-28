@@ -23,8 +23,11 @@ extension _GalleryDetail on _GalleryViewState {
       return _list([
         _header('卡片详情', back: true),
         if (archived && live._detailLoading)
-          const Center(
-            child: CircularProgressIndicator(semanticsLabel: '正在加载卡片档案'),
+          const _ArchiveLoadFeedback(
+            key: ValueKey('pending-wallet-detail'),
+            child: Center(
+              child: CircularProgressIndicator(semanticsLabel: '正在加载卡片档案'),
+            ),
           )
         else if (archived && live._detailIssue != null)
           _empty('卡片档案加载失败', '请返回后重新打开卡片详情。', icon: Icons.error_outline)
@@ -33,6 +36,7 @@ extension _GalleryDetail on _GalleryViewState {
       ]);
     }
     final loading = preview != null;
+    final canChooseTab = loading && live?._detailInputReady == true;
     final card = preview ?? target ?? _selectedCard;
     if (!loading && card.id == _entry.cardId) {
       final route = ModalRoute.settingsOf(context);
@@ -40,11 +44,28 @@ extension _GalleryDetail on _GalleryViewState {
     }
     final ledger = loading ? const <GalleryRecord>[] : c.ledger(card);
     final tuReaderArchiveId = live?.tuReaderArchiveIdFor(card.id);
-    final tripRows = c.detailTab == 0 ? _tripGroupRows(ledger) : const [];
+    final List<_GroupedTripRow> tripRows;
+    if (c.detailTab != 0) {
+      tripRows = const [];
+    } else if (ledger is _IndexedLedger && ledger.dayStarts != null) {
+      tripRows = _IndexedTripRows(
+        ledger,
+        ledger.dayStarts!,
+        live?._today ?? DateTime.now(),
+      );
+    } else {
+      tripRows = _tripGroupRows(ledger);
+    }
     final periods = !loading && c.detailTab == 1
         ? _spendingPeriods(live?._today ?? GalleryController.clock)
         : null;
     final body = switch (c.detailTab) {
+      _ when canChooseTab => <Widget>[
+        _ArchiveLoadFeedback(
+          key: const ValueKey('pending-wallet-verification'),
+          child: _detailLoadingStatus(textOnly: true),
+        ),
+      ],
       _ when loading => const <Widget>[],
       1 => _spendingChildren(card),
       2 => [_cardInformation(card)],
@@ -106,9 +127,13 @@ extension _GalleryDetail on _GalleryViewState {
           ),
         );
         final tabs = SizedBox(
+          key: canChooseTab ? const ValueKey('pending-wallet-detail') : null,
           height: tabsHeight,
-          child: loading
-              ? _WalletDetailFeedback(child: _detailLoadingStatus())
+          child: loading && !canChooseTab
+              ? _ArchiveLoadFeedback(
+                  key: const ValueKey('pending-wallet-detail'),
+                  child: _detailLoadingStatus(),
+                )
               : _tabs(
                   ['最近交易', '消费统计', '卡片信息'],
                   c.detailTab,
@@ -202,10 +227,10 @@ extension _GalleryDetail on _GalleryViewState {
     return '暂无交易记录';
   }
 
-  Widget _detailLoadingStatus() {
+  Widget _detailLoadingStatus({bool textOnly = false}) {
     const label = '正在加载卡片档案';
     return Center(
-      child: _reduceMotion
+      child: textOnly || _reduceMotion
           ? Semantics(
               liveRegion: true,
               child: _text(
@@ -568,6 +593,9 @@ extension _GalleryDetail on _GalleryViewState {
 
   List<Widget> _spendingChildren(GalleryCard card) {
     final live = _GalleryLiveScope.of(context);
+    if (live?.indexedSpendingFor(card.id) case final summary?) {
+      return _spendingWidgets(summary.inRange(_spendingSelection));
+    }
     final history = live?.historyFor(card.id);
     return _spendingWidgets(
       history == null
@@ -1032,17 +1060,16 @@ extension _GalleryDetail on _GalleryViewState {
 
 /// Keep the selected face and back button responsive during verification.
 /// Delay only the feedback, never the ledger or a failure message.
-class _WalletDetailFeedback extends StatefulWidget {
-  const _WalletDetailFeedback({required this.child})
-    : super(key: const ValueKey('pending-wallet-detail'));
+class _ArchiveLoadFeedback extends StatefulWidget {
+  const _ArchiveLoadFeedback({required this.child, required super.key});
 
   final Widget child;
 
   @override
-  State<_WalletDetailFeedback> createState() => _WalletDetailFeedbackState();
+  State<_ArchiveLoadFeedback> createState() => _ArchiveLoadFeedbackState();
 }
 
-class _WalletDetailFeedbackState extends State<_WalletDetailFeedback> {
+class _ArchiveLoadFeedbackState extends State<_ArchiveLoadFeedback> {
   Timer? _timer;
 
   @override
@@ -1058,8 +1085,19 @@ class _WalletDetailFeedbackState extends State<_WalletDetailFeedback> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _timer == null ? widget.child : const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    if (_timer != null) return const SizedBox.shrink();
+    // Never animate progress inside a moving card or annual ticket. Results
+    // can replace this widget on any frame, including during the transition.
+    final animation = ModalRoute.of(context)?.animation;
+    if (animation == null) return widget.child;
+    return AnimatedBuilder(
+      animation: animation,
+      child: widget.child,
+      builder: (_, child) =>
+          animation.isCompleted ? child! : const SizedBox.shrink(),
+    );
+  }
 }
 
 const _spendingPeriodHeight = 42.0;

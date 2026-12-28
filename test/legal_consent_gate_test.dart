@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,100 @@ void main() {
     messenger.setMockMethodCallHandler(analytics, null);
     messenger.setMockMethodCallHandler(browser, null);
     messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+
+  testWidgets('分析服务慢时可先阅读协议或拒绝，选项就绪前不能确认', (tester) async {
+    final query = Completer<bool>();
+    final stopped = Completer<void>();
+    final changes = <bool>[];
+    var exits = 0;
+    var opened = 0;
+    messenger.setMockMethodCallHandler(analytics, (call) async {
+      if (call.method == 'isAvailable') return query.future;
+      changes.add(call.arguments as bool);
+      await stopped.future;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(browser, (call) async {
+      opened++;
+      return 'default_browser';
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') exits++;
+      return null;
+    });
+    final store = MemorySettingsStore();
+    await tester.pumpWidget(gate(store));
+    await tester.pumpAndSettle();
+    final accept = find.widgetWithText(FilledButton, '同意并继续');
+    final title = find.text(LegalConsentPrompt.title);
+    final element = tester.element(title);
+    expect(find.text('正在确认 Firebase 分析状态。'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(tester.widget<FilledButton>(accept).onPressed, isNull);
+    await tester.tap(find.text('隐私政策'));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    await tester.tap(find.text('不同意并退出'));
+    await tester.pump();
+    expect(exits, 1);
+    expect(changes, isEmpty);
+    query.complete(true);
+    await tester.pump();
+    expect(changes, [false]);
+    expect(tester.widget<FilledButton>(accept).onPressed, isNull);
+    expect(find.byKey(home), findsNothing);
+    stopped.complete();
+    await tester.pumpAndSettle();
+    expect(tester.element(title), same(element));
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isTrue,
+    );
+    expect(tester.widget<FilledButton>(accept).onPressed, isNotNull);
+    expect(changes, [false]);
+    expect(store.values, isEmpty);
+    expect(find.byKey(home), findsNothing);
+  });
+
+  testWidgets('首次确认并行准备莫奈和分析状态，未同意仍不进入主界面或开启分析', (tester) async {
+    final query = Completer<bool>();
+    final colors = Completer<Object?>();
+    final changes = <bool>[];
+    var queryRequested = false;
+    var colorsRequested = false;
+    messenger.setMockMethodCallHandler(DynamicColorPlugin.channel, (_) async {
+      colorsRequested = true;
+      return colors.future;
+    });
+    messenger.setMockMethodCallHandler(analytics, (call) async {
+      if (call.method == 'isAvailable') {
+        queryRequested = true;
+        return query.future;
+      }
+      changes.add(call.arguments as bool);
+      return null;
+    });
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v2:analytics-off',
+    });
+    await tester.pumpWidget(gate(store));
+    await tester.pump();
+    expect(queryRequested, isTrue);
+    expect(colorsRequested, isTrue);
+    expect(changes, isEmpty);
+    expect(find.byKey(home), findsNothing);
+    colors.complete(null);
+    query.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text(LegalConsentPrompt.title), findsOneWidget);
+    expect(find.byKey(home), findsNothing);
+    expect(changes, [false]);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
+    expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
   });
 
   testWidgets('首次使用可以阅读两份全文；关闭网页、点按遮罩、返回和拒绝都不视为同意', (tester) async {

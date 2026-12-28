@@ -42,9 +42,10 @@ class _GalleryLiveRead extends ChangeNotifier
     navigation.attachLive(this);
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
+    _indexer.start();
     _restoreRoutes();
     _syncController();
-    unawaited(_preloadWalletFaces());
+    unawaited(_walletPreparation.preload(preferences, app.cardRepository));
   }
 
   final AppDependencies app;
@@ -65,15 +66,22 @@ class _GalleryLiveRead extends ChangeNotifier
   final _deletingCards = <String>{};
   final _faceSources = Expando<String>();
   final _knownSavedFaces = <String, ({String id, String face})>{};
-  final _walletPreparation = _FacePreparation(wallet: true);
+  final _walletPreparation = _WalletFacePreloader();
   final _homePreparation = _FacePreparation(wallet: false);
-  final _walletPreloaded = Completer<void>();
   Timer? _firstReadArchive;
   bool _receivedReadArchive = false;
   bool _resyncFromFace = false;
   DateTime? _today;
   Timer? _midnight;
-  late final _annual = _GalleryAnnualState(app.cardRepository, notifyListeners);
+  late final _annual = _GalleryAnnualState(
+    app.cardRepository,
+    _indexer.discard,
+    () {
+      _indexer.schedule();
+      notifyListeners();
+    },
+  );
+  late final _indexer = _GalleryArchiveIndexer(this);
 
   void refreshCalendarDay() {
     final now = _now().toLocal();
@@ -90,18 +98,21 @@ class _GalleryLiveRead extends ChangeNotifier
 
   StreamSubscription<List<_LiveArchiveCard>>? _archiveSubscription;
   StreamSubscription<List<SavedCard>>? _walletSubscription;
-  StreamSubscription<List<_LiveArchiveCard>>? _detailSubscription;
+  StreamSubscription<List<_WalletCardView>>? _detailSubscription;
   List<GalleryCard> _walletCards = const [];
   List<GalleryCard>? _syncedWallet;
-  Map<String, _LiveArchiveCard> _detail = const {};
-  Map<String, _LiveArchiveCard>? _syncedDetail;
+  Map<String, _WalletCardView> _detail = const {};
+  Map<String, _WalletCardView>? _syncedDetail;
   String? _detailId;
   bool? _detailOverdraft;
   GalleryCard? _detailPreview;
+  PointerDownEvent? _press;
+  _WalletOpen? _pressedCard;
   _WalletDetailCache? _lastDetail;
   late final _walletPreload = _WalletDetailPreloader(this);
   int _detailRequest = 0;
   bool _detailLoading = false;
+  bool _detailInputReady = false;
   String? _detailIssue;
   String? _walletIssue;
   bool _watchingWallet = false;
@@ -134,6 +145,9 @@ class _GalleryLiveRead extends ChangeNotifier
   bool _hostVisible = false;
   bool _foreground =
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  // A dependency can finish restoring in the zone that started it. Reader
+  // transitions belong to the same event queue as navigation and cancellation.
+  final Zone _listeningZone = Zone.current;
   bool _scheduled = false;
   bool _waiting = false;
   bool _guiding = false;
@@ -165,14 +179,14 @@ class _GalleryLiveRead extends ChangeNotifier
   ArchiveHistoryResult? get currentHistory => _current?.history;
   CardSessionSnapshot? get recoveredSnapshot => _current?.recoveredSnapshot;
   String? get archiveIssue => _detailIssue ?? _archiveIssue;
-  _LiveArchiveCard? _savedArchive(String id) => _detail[id] ?? _archiveById[id];
+  _WalletCardView? _savedArchive(String id) => _detail[id] ?? _archiveById[id];
   SavedCard? savedCardFor(String id) => _savedArchive(id)?.saved;
   String? tuReaderArchiveIdFor(String id) =>
       _savedArchive(id)?.tuReaderArchiveId;
 
   // The wallet may show a current read in place of its same-ID archive card.
   // Use the saved row, not the current read, for editable archive metadata.
-  _LiveArchiveCard? suicaArchiveFor(String id) {
+  _WalletCardView? suicaArchiveFor(String id) {
     final archive = _savedArchive(id);
     return archive?.saved.cardType == CardTypes.suica ? archive : null;
   }
@@ -282,6 +296,11 @@ class _GalleryLiveRead extends ChangeNotifier
           (id == _current?.card.id || id == _current?.relatedArchiveId)
       ? _current?.history
       : _savedArchive(id)?.history;
+  GallerySpendingSummary? indexedSpendingFor(String id) =>
+      _freshCurrent &&
+          (id == _current?.card.id || id == _current?.relatedArchiveId)
+      ? null
+      : _detail[id]?.spending;
   List<ApplicationEvidence> get currentApplications =>
       _current?.applications ?? const [];
 
@@ -332,11 +351,15 @@ class _GalleryLiveRead extends ChangeNotifier
       !_freshCurrent &&
       _readLedger?.connectionState == ConnectionState.waiting;
 
+  // Only the current NFC result needs artwork before its first success.
+  // A restored or retained card never owns the next discovery session.
+  bool get _liveResult => _freshCurrent && app.recoveredCapture == null;
+
   bool get busy =>
       (_attempt != null && !_deciding) ||
       (app.scanning && !app.nfcReleaseFailed) ||
       _firstReadArchive != null ||
-      _facePending.containsKey(_current?.card) ||
+      (_liveResult && _facePending.containsKey(_current?.card)) ||
       _preparingLedger;
   bool get closing => _closing;
 
@@ -415,22 +438,33 @@ class _GalleryLiveRead extends ChangeNotifier
       }
     }
     return compute(
-      _projectArchiveRows,
+      _projectInWorker,
       input,
       debugLabel: 'TrafArch archive journeys',
     );
   }
 
-  static List<_LiveArchiveCard> _projectArchiveRows(
+  static Future<List<_LiveArchiveCard>> _projectInWorker(
     (List<ArchiveRows>, bool) input,
-  ) {
+  ) async {
+    final prepared = _PreparedCaptures();
+    await prepared.prepare(input.$1, input.$2);
+    return _projectArchiveRows(input, prepared: prepared);
+  }
+
+  static List<_LiveArchiveCard> _projectArchiveRows(
+    (List<ArchiveRows>, bool) input, {
+    _PreparedCaptures? prepared,
+  }) {
     final (rows, includeOverdraft) = input;
     final archive = <_LiveArchiveCard>[];
     for (final row in rows) {
       final card = row.card;
       if (card == null) continue;
       try {
-        archive.add(_LiveArchiveCard.fromArchive(includeOverdraft, card, row));
+        archive.add(
+          _LiveArchiveCard.fromArchive(includeOverdraft, card, row, prepared),
+        );
       } catch (_) {
         continue;
       }
@@ -570,6 +604,7 @@ class _GalleryLiveRead extends ChangeNotifier
       _freshCurrent && selected == _current?.card.id ? null : selected,
     );
     _walletPreload.schedule();
+    _indexer.schedule();
     final preparing = _preparingLedger;
     final fingerprint = preparing
         ? app.lastCardFingerprint ?? app.pendingCardSave?.fingerprint
@@ -640,50 +675,6 @@ class _GalleryLiveRead extends ChangeNotifier
         );
   }
 
-  Future<void> _preloadWalletFaces() async {
-    try {
-      final store = preferences.faceStore;
-      final ids = store is FileGalleryFaceStore
-          ? await store.savedFaceIds()
-          : null;
-      if (_walletPreloaded.isCompleted) return;
-      final rows = await app.cardRepository.walletFaceCandidates(
-        ids: ids,
-        limit: _FaceInkMemory.walletPreloadLimit,
-      );
-      // Match the initial wallet row without loading balances or histories.
-      // Keep only one temporary card while the shared caches fill.
-      for (final row in rows) {
-        if (_walletPreloaded.isCompleted) return;
-        final card = _WalletIndexCard(row);
-        await preferences.preloadFaceImage(card);
-        if (_walletPreloaded.isCompleted) return;
-        if (card.image != null) await _walletPreparation.prepare(card);
-      }
-    } catch (_) {
-      // This optional pass must not block startup or a later wallet retry.
-    } finally {
-      _finishWalletPreload();
-    }
-  }
-
-  void _finishWalletPreload() {
-    if (_walletPreloaded.isCompleted) return;
-    _walletPreloaded.complete();
-    if (_walletPreparation.value case final card?) {
-      _walletPreparation.finish(card);
-    }
-  }
-
-  FutureOr<List<SavedCard>> _withStartupFaces(List<SavedCard> rows) {
-    if (rows.isEmpty || _walletPreloaded.isCompleted) return rows;
-    // A very early tap joins the ongoing pass under the existing wallet
-    // loading state. Never hold the list indefinitely on a missing file.
-    return _walletPreloaded.future
-        .timeout(const Duration(seconds: 1), onTimeout: _finishWalletPreload)
-        .then((_) => rows);
-  }
-
   void _watchWallet(bool enabled) {
     if (_watchingWallet == enabled) return;
     _watchingWallet = enabled;
@@ -702,7 +693,7 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!enabled) return;
     _walletSubscription = app.cardRepository
         .watchWalletIndex()
-        .asyncMap(_withStartupFaces)
+        .asyncMap(_walletPreparation.firstScreen)
         .listen(
           (rows) {
             if (_disposed || !_watchingWallet) return;
@@ -715,7 +706,11 @@ class _GalleryLiveRead extends ChangeNotifier
             _walletIssue = null;
             _detailPreview = null;
             if (_detailId == null) _lastDetail = null;
-            _walletCards = [for (final row in rows) _WalletIndexCard(row)];
+            _walletCards = List<GalleryCard>.generate(
+              rows.length,
+              (i) => _WalletIndexCard(rows[i]),
+              growable: false,
+            );
             _syncController();
             notifyListeners();
           },
@@ -733,6 +728,29 @@ class _GalleryLiveRead extends ChangeNotifier
         );
   }
 
+  void _beginArchivePress(PointerDownEvent event, String? id) {
+    if (_disposed) return;
+    _endArchivePress();
+    _press = event;
+    if (id == null) {
+      _annual.press();
+    } else if (_watchingWallet) {
+      _pressedCard = _WalletOpen(
+        app.cardRepository.displayIndex,
+        id,
+        app.includeShanghaiOverdraft,
+      );
+    }
+  }
+
+  void _endArchivePress([int? pointer]) {
+    if (_press == null || pointer != null && _press?.pointer != pointer) return;
+    _press = null;
+    _pressedCard?.cancelled = true;
+    _pressedCard = null;
+    if (_annual.cancelPress()) _indexer.schedule();
+  }
+
   void _watchDetail(String? id) {
     final includeOverdraft = app.includeShanghaiOverdraft;
     if (_detailId == id &&
@@ -746,6 +764,7 @@ class _GalleryLiveRead extends ChangeNotifier
     _detailId = id;
     _detailOverdraft = includeOverdraft;
     _detailLoading = id != null;
+    _detailInputReady = false;
     _detailIssue = null;
     _detail = const {};
     unawaited(_detailSubscription?.cancel());
@@ -759,6 +778,11 @@ class _GalleryLiveRead extends ChangeNotifier
     bool includeOverdraft,
     int request,
   ) async {
+    final pressed =
+        _pressedCard?.id == id && _pressedCard?.overdraft == includeOverdraft
+        ? _pressedCard
+        : null;
+    if (pressed != null) _pressedCard = null;
     if (_watchingWallet &&
         (_lastDetail?.id != id ||
             _lastDetail?.includeOverdraft != includeOverdraft)) {
@@ -770,42 +794,102 @@ class _GalleryLiveRead extends ChangeNotifier
       _lastDetail = ready ?? _WalletDetailCache(id, includeOverdraft);
     }
     final cache = _lastDetail;
-    final stream = app.cardRepository.watchArchiveRowsForDetail(
+    final views = _watchCardViews(
       id,
-      cache: cache?.input,
+      includeOverdraft,
+      cache,
+      request,
+      pressed,
     );
-    _detailSubscription = stream
-        .asyncMap(
-          (rows) => cache == null
-              ? _projectArchives(rows, includeOverdraft)
-              : cache.project(rows),
-        )
-        .listen(
-          (archive) {
-            if (_disposed || request != _detailRequest) return;
-            _detailPreview = null;
-            _detailLoading = false;
-            _detailIssue = null;
-            _detail = {for (final item in archive) item.card.id: item};
-            // Only a completed query establishes that the target disappeared.
-            // A refresh or transient load error must not discard edits.
-            if (navigation.faceCrop?.cardId == id && !_detail.containsKey(id)) {
-              navigation.faceCrop = null;
-            }
-            _syncController(publish: true);
-            notifyListeners();
-          },
-          onError: (Object error) {
-            if (_disposed || request != _detailRequest) return;
-            _detailPreview = null;
-            _lastDetail = null;
-            _detailLoading = false;
-            _detailIssue = '$error';
-            _detail = const {};
-            _syncController(publish: true);
-            notifyListeners();
-          },
-        );
+    _detailSubscription = views.listen(
+      (archive) {
+        if (_disposed || request != _detailRequest) return;
+        _detailPreview = null;
+        _detailLoading = false;
+        _detailIssue = null;
+        _detail = {for (final item in archive) item.card.id: item};
+        // Only a completed query establishes that the target disappeared.
+        // A refresh or transient load error must not discard edits.
+        if (navigation.faceCrop?.cardId == id && !_detail.containsKey(id)) {
+          navigation.faceCrop = null;
+        }
+        _syncController(publish: true);
+        notifyListeners();
+      },
+      onError: (Object error) {
+        if (_disposed || request != _detailRequest) return;
+        _detailPreview = null;
+        _lastDetail = null;
+        _detailLoading = false;
+        _detailIssue = '$error';
+        _detail = const {};
+        _syncController(publish: true);
+        notifyListeners();
+      },
+    );
+  }
+
+  Stream<List<_WalletCardView>> _watchCardViews(
+    String id,
+    bool overdraft,
+    _WalletDetailCache? cache,
+    int request,
+    _WalletOpen? pressed,
+  ) async* {
+    // The selected document or its stored projection is now available.
+    // Section choice can overlap pairing and verification. No records or
+    // management actions are published until the complete view arrives.
+    void allowSectionChoice() {
+      if (!_detailLoading || _detailInputReady || _detailPreview == null) {
+        return;
+      }
+      _detailInputReady = true;
+      notifyListeners();
+    }
+
+    final repository = app.cardRepository;
+    if (cache?._result == null) {
+      final opening =
+          pressed ?? _WalletOpen(repository.displayIndex, id, overdraft);
+      final entry = await opening.entry;
+      if (_disposed || request != _detailRequest) return;
+      if (entry != null) {
+        allowSectionChoice();
+        final item = await opening.view;
+        if (item == null) {
+          // An unreadable derived value cannot hide a valid document.
+          await _indexer.discard(entry.key);
+        }
+        if (_disposed || request != _detailRequest) return;
+        // Empty ledgers need the original capture diagnostics.
+        if (item != null && item.records.isNotEmpty) {
+          // Recheck after decoding, including edits and new companions that
+          // raced the worker. Unrelated changes never reload the view bytes.
+          await for (final valid in repository.watchDisplayRevision(
+            entry.key,
+          )) {
+            if (!valid) break;
+            yield [item];
+          }
+        }
+      }
+    }
+    if (_disposed || request != _detailRequest) return;
+    yield* repository
+        .watchArchiveRowsForDetail(id, cache: cache?.input)
+        .asyncMap((rows) {
+          if (_disposed || request != _detailRequest) {
+            return const <_LiveArchiveCard>[];
+          }
+          if (rows.any(
+            (row) => row.card?.id == id && row.documentReadIssue == null,
+          )) {
+            allowSectionChoice();
+          }
+          return cache == null
+              ? _projectArchives(rows, overdraft)
+              : cache.project(rows);
+        });
   }
 
   _LiveArchiveCard? _matchingTuReaderArchive(
@@ -831,7 +915,7 @@ class _GalleryLiveRead extends ChangeNotifier
     final source = card.saved ? null : _faceSources[card];
     final restore = card.saved || source != null;
     final brands =
-        _freshCurrent && navigation.readState == GalleryReadState.reading
+        _liveResult && navigation.readState == GalleryReadState.reading
         ? _faceBrands(card)
         : const <String>[];
     if (!restore && brands.isEmpty) {
@@ -914,8 +998,15 @@ class _GalleryLiveRead extends ChangeNotifier
       _firstReadArchive!.cancel();
       _firstReadArchive = null;
     }
+    // Keep warming a restored card, but publish both entry to and exit from
+    // the manual wait immediately, even when its old image is still loading.
+    final waitForFace =
+        _liveResult ||
+        (_freshCurrent &&
+            !_guiding &&
+            navigation.readState != GalleryReadState.reading);
     if (_firstReadArchive != null ||
-        (live != null && _prepareFace(live.card))) {
+        (live != null && _prepareFace(live.card) && waitForFace)) {
       _resyncFromFace = true;
       return;
     }
@@ -1903,26 +1994,32 @@ class _GalleryLiveRead extends ChangeNotifier
     }
     _scheduleListening();
     if (state == AppLifecycleState.resumed) {
+      _indexer.schedule();
       _walletPreload.schedule();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _endArchivePress();
       _walletPreload.clear();
     }
   }
 
   @override
   void didHaveMemoryPressure() {
+    _endArchivePress();
+    _indexer.pause();
     if (app.recoveredCapture case final capture?) _rawEvidence[capture] = null;
     _lastDetail = null;
     _walletPreload.clear(suspend: true);
-    _finishWalletPreload();
+    _walletPreparation.stop();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _endArchivePress();
     _lastDetail = null;
     _disposed = true;
+    _indexer.dispose();
     _annual.dispose();
     _retry?.cancel();
     _reconnectWindow?.cancel();
@@ -1931,7 +2028,6 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!app.disposed && app.scan.listening) unawaited(app.stopListening());
     _walletPreload.clear();
     _firstReadArchive?.cancel();
-    _finishWalletPreload();
     _walletPreparation.dispose();
     _homePreparation.dispose();
     for (final timer in _facePending.values) {
@@ -2267,26 +2363,37 @@ List<GalleryRecord> _withCashPurchases(
 /// rows request their capture's balance interpretation and imported brands.
 class _WalletIndexCard extends GalleryCard {
   _WalletIndexCard(SavedCard row)
-    : super.live(
+    : _lastReadAt = row.lastReadAt,
+      super.live(
         id: row.id,
         saved: true,
         name: row.displayName,
         pan: row.cardNumber ?? '未提供',
-        tail: _tail(row.cardNumber),
+        tail: '——',
         rawBalance: '——',
         currencyCode: null,
         city: row.cityName ?? '未知',
         type: cardTypeLabel(row.cardType),
         valid: '未知',
-        when: _readTime(
-          row.lastReadAt == null
-              ? null
-              : DateTime.fromMillisecondsSinceEpoch(row.lastReadAt!),
-        ),
+        when: '日期未记录',
         count: '未加载',
         applications: const [],
         face: 'blue',
       );
+
+  // Keep only the raw index values. A mounted row or a direct preview is
+  // the first consumer of these labels, even when the whole index refreshes.
+  final int? _lastReadAt;
+  late final _tailLabel = _tail(pan);
+  late final _timeLabel = _lastReadAt == null
+      ? super.when
+      : _readTime(DateTime.fromMillisecondsSinceEpoch(_lastReadAt));
+
+  @override
+  String get tail => _tailLabel;
+
+  @override
+  String get when => _timeLabel;
 }
 
 class _WalletCardPreview extends StatefulWidget {
@@ -2337,6 +2444,18 @@ class _WalletCardPreviewState extends State<_WalletCardPreview> {
 
   Future<GalleryCard?> _load(AppDependencies app, String id) async {
     final repo = app.cardRepository;
+    try {
+      final header = await repo.displayIndex.header(id);
+      if (header != null) {
+        return _ArchiveDisplayCodec.readHeader(
+          id,
+          jsonDecode(header) as GalleryRecord,
+          app.includeShanghaiOverdraft,
+        );
+      }
+    } on Object {
+      // A bad derived header must not prevent a wallet preview.
+    }
     final row = await repo.walletPreview(id);
     if (row == null) return null;
     final saved = row.card;
@@ -2483,12 +2602,12 @@ class _WalletDetailCache {
   }
 }
 
-class _LiveArchiveCard {
+class _LiveArchiveCard extends _WalletCardView {
   const _LiveArchiveCard({
-    required this.saved,
+    required super.saved,
     required this.history,
-    required this.card,
-    required this.records,
+    required super.card,
+    required super.records,
     required this.tuReaderArchiveId,
     required this.importedFingerprints,
   });
@@ -2497,9 +2616,16 @@ class _LiveArchiveCard {
     bool includeOverdraft,
     SavedCard saved,
     ArchiveRows row,
+    _PreparedCaptures? prepared,
   ) {
-    final history = ArchiveHistory.project(row);
-    final records = _galleryRecords(history, includeOverdraft);
+    final slots = prepared?.slots ?? ArchiveBatchRecords();
+    final history = ArchiveHistory.project(row, batchRecords: slots);
+    final records = _galleryRecords(
+      history,
+      includeOverdraft,
+      batchRecords: slots,
+      prepared: prepared?.bySlots,
+    );
     final count = ArchiveRecordCount.fromHistory(history);
     final card = header(
       includeOverdraft,
@@ -2620,10 +2746,9 @@ class _LiveArchiveCard {
     );
   }
 
-  final SavedCard saved;
+  @override
   final ArchiveHistoryResult history;
-  final GalleryCard card;
-  final List<GalleryRecord> records;
+  @override
   final String? tuReaderArchiveId;
   final Set<String> importedFingerprints;
 
@@ -2649,33 +2774,37 @@ class _LiveArchiveCard {
         : null;
   }
 
-  Object? get _manualNumberJson => history.cardExtensions['suicaManualNumber'];
-
+  @override
   SuicaManualNumber? get suicaManualNumber =>
-      SuicaManualNumber.fromJson(_manualNumberJson);
+      SuicaManualNumber.fromJson(history.cardExtensions['suicaManualNumber']);
 
-  String? get suicaManualNumberEditIssue {
-    if (history.cardExtensions.containsKey('suicaManualNumber') &&
-        !SuicaManualNumber.isSupportedJson(_manualNumberJson)) {
-      return '卡面编号格式暂不支持，原始资料已保留。';
-    }
-    final fingerprintIdentity = SuicaArchiveIdentity.resolve(
-      cardType: saved.cardType,
-      fingerprint: saved.cardFingerprint,
-    );
-    if (history.documentReadIssue != null ||
-        fingerprintIdentity.idm == null ||
-        SuicaArchiveIdentity.resolve(
-          cardType: saved.cardType,
-          fingerprint: saved.cardFingerprint,
-          snapshots: history.batches
-              .map((batch) => batch.decoded.snapshot)
-              .nonNulls,
-        ).hasConflict) {
-      return '无法确认档案身份，暂不能编辑卡面编号。';
-    }
-    return null;
+  @override
+  String? get suicaManualNumberEditIssue => _suicaEditingIssue(saved, history);
+}
+
+String? _suicaEditingIssue(SavedCard saved, ArchiveHistoryResult history) {
+  if (history.cardExtensions.containsKey('suicaManualNumber') &&
+      !SuicaManualNumber.isSupportedJson(
+        history.cardExtensions['suicaManualNumber'],
+      )) {
+    return '卡面编号格式暂不支持，原始资料已保留。';
   }
+  final fingerprintIdentity = SuicaArchiveIdentity.resolve(
+    cardType: saved.cardType,
+    fingerprint: saved.cardFingerprint,
+  );
+  if (history.documentReadIssue != null ||
+      fingerprintIdentity.idm == null ||
+      SuicaArchiveIdentity.resolve(
+        cardType: saved.cardType,
+        fingerprint: saved.cardFingerprint,
+        snapshots: history.batches
+            .map((batch) => batch.decoded.snapshot)
+            .nonNulls,
+      ).hasConflict) {
+    return '无法确认档案身份，暂不能编辑卡面编号。';
+  }
+  return null;
 }
 
 GalleryCard _liveCard({
@@ -2920,6 +3049,8 @@ List<GalleryRecord> _galleryRecords(
   ArchiveHistoryResult history,
   bool includeOverdraft, {
   _AnnualLedgerCapture? annual,
+  ArchiveBatchRecords? batchRecords,
+  Map<List<ArchiveHistoryRecord>, ArchiveBatchJourneys>? prepared,
 }) {
   final records = <GalleryRecord>[];
   final cardType = history.card?.cardType;
@@ -2929,6 +3060,8 @@ List<GalleryRecord> _galleryRecords(
   final tu = presentArchiveJourneys(
     history.records,
     batches: history.batches,
+    batchRecords: batchRecords,
+    prepared: prepared,
     includeShanghaiOverdraft: includeOverdraft,
     cardType: cardType,
     observations: observations,
@@ -3845,6 +3978,12 @@ String _dateLabel(DateTime date) => galleryTripDateLabel(date, DateTime.now());
 String _hhmm(DateTime date) =>
     '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
+typedef _ExpertRows = List<List<String>>;
+typedef _ExpertCuSection = ({
+  ExpertCuFileHeader header,
+  _ExpertRows Function() buildRows,
+});
+
 extension _GalleryLivePages on _GalleryViewState {
   Widget _liveReadHint(_GalleryLiveRead live, String subtitle, IconData icon) =>
       _empty(
@@ -3888,10 +4027,10 @@ extension _GalleryLivePages on _GalleryViewState {
           children: switch (tab) {
             ExpertReadTab.information || ExpertReadTab.transit => [
               for (final section in _liveExpertSections(live, tab))
-                _expand(
+                _expandLazy(
                   'live-expert:${tab.name}:${section['title']}',
                   section['title'] as String,
-                  _liveExpertSectionChildren(section),
+                  () => _liveExpertSectionChildren(section),
                   initiallyOpen: section['open'] == true,
                   collapsible: section['fixedOpen'] != true,
                 ),
@@ -3944,20 +4083,23 @@ extension _GalleryLivePages on _GalleryViewState {
 
   List<Widget> _liveExpertSectionChildren(GalleryRecord section) {
     final children = <Widget>[];
-    if (section['groups'] case final List groups) {
-      for (var index = 0; index < groups.length; index++) {
-        final group = groups[index] as Map;
+    final buildGroups =
+        section['buildGroups'] as List<GalleryRecord> Function()?;
+    if (buildGroups != null) {
+      for (final (index, group) in buildGroups().indexed) {
         children.add(
           _liveExpertGroupHeader(group['title'] as String, first: index == 0),
         );
-        for (final row in (group['rows'] as List).cast<List>()) {
-          children.add(_kv(row[0] as String, row[1] as String));
+        for (final row in group['rows'] as _ExpertRows) {
+          children.add(_kv(row[0], row[1]));
         }
       }
     }
-    if (section['rows'] case final List rows) {
-      for (final row in rows.cast<List>()) {
-        children.add(_kv(row[0] as String, row[1] as String));
+    final buildRows = section['buildRows'] as _ExpertRows Function()?;
+    final rows = buildRows?.call() ?? section['rows'] as _ExpertRows?;
+    if (rows != null) {
+      for (final row in rows) {
+        children.add(_kv(row[0], row[1]));
       }
     }
     return children;
@@ -4079,10 +4221,10 @@ extension _GalleryLivePages on _GalleryViewState {
     if (systems is Map)
       for (final entry in systems.entries)
         if (entry.value case final Map fields)
-          _expand(
+          _expandLazy(
             'felica-system-${entry.key}',
             'FeliCa ${entry.key} · ${fields['displayName'] ?? '未知系统'}',
-            [
+            () => [
               _kv('IDm', fields['idm']?.toString() ?? '未知'),
               _kv('识别状态', fields['stateText']?.toString() ?? '未知'),
               if (fields['wallets'] case final List wallets)
@@ -4214,14 +4356,18 @@ extension _GalleryLivePages on _GalleryViewState {
           );
         }
       }
-      final transactions = app.recoveredCapture == null
+      final restored = app.recoveredCapture != null;
+      final snapshot = live.recoveredSnapshot;
+      final decoded = live.recoveredDecoded;
+      late final transactions = !restored
           ? [for (final trip in trips) expertTransaction(trip)]
-          : recoveredExpertTransactions(
-              live.recoveredSnapshot,
-              live.recoveredDecoded,
-            );
-      if (transactions.isNotEmpty) {
-        sections.add(_liveTransactionsSection(transactions));
+          : recoveredExpertTransactions(snapshot, decoded);
+      // A decoded-only checkpoint can contain malformed rows. In that case
+      // keep validating them before offering the transaction section.
+      if (!restored
+          ? trips.isNotEmpty
+          : snapshot?.trips.isNotEmpty == true || transactions.isNotEmpty) {
+        sections.add(_liveTransactionsSection(() => transactions));
       }
     }
     if (app.recoveredCapture != null) {
@@ -4230,12 +4376,21 @@ extension _GalleryLivePages on _GalleryViewState {
         live.recoveredDecoded,
       );
       if (cu.files.isNotEmpty) {
-        sections.addAll(_liveCityUnionSections(cu.files, cu.balanceFen));
+        sections.addAll(
+          _liveCityUnionSections([
+            for (final file in cu.files)
+              (header: file, buildRows: () => file.rows),
+          ], cu.balanceFen),
+        );
       }
     } else if (app.cityUnionFiles.isNotEmpty) {
-      final files = [
+      final files = <_ExpertCuSection>[
         for (final file in app.cityUnionFiles)
-          ExpertCuFile.live(file, _liveCuStationName(app, file)),
+          (
+            header: ExpertCuFileHeader.live(file),
+            buildRows: () =>
+                ExpertCuFile.liveRows(file, _liveCuStationName(app, file)),
+          ),
       ];
       sections.addAll(
         _liveCityUnionSections(files, parsed?.cityUnionBalanceFen),
@@ -4244,14 +4399,16 @@ extension _GalleryLivePages on _GalleryViewState {
     return sections;
   }
 
-  GalleryRecord _liveTransactionsSection(List<ExpertTransaction> trips) => {
+  GalleryRecord _liveTransactionsSection(
+    List<ExpertTransaction> Function() transactions,
+  ) => {
     'title': '交易明细',
     'open': false,
-    'groups': <GalleryRecord>[
-      for (var index = 0; index < trips.length; index++)
+    'buildGroups': () => <GalleryRecord>[
+      for (final (index, trip) in transactions().indexed)
         {
-          'title': '交易 ${index + 1} · ${trips[index].time}',
-          'rows': _liveTransactionRows(trips[index]),
+          'title': '交易 ${index + 1} · ${trip.time}',
+          'rows': _liveTransactionRows(trip),
         },
     ],
   };
@@ -4310,20 +4467,21 @@ extension _GalleryLivePages on _GalleryViewState {
             ? '0x1A · ${railView!.recordName}'
             : '0x1A · 城市轨道应用信息记录',
         'open': false,
-        'rows': _liveRailRows(railView, rail, values),
+        'buildRows': () => _liveRailRows(railView, rail, values),
       },
       if (wholeVarBlob == null || busRecord != null)
         {
           'title': '0x1A · 公共汽电车应用信息记录',
           'open': false,
-          'rows': _liveBusRows(busRecord, busRecord?.busTransit, values),
+          'buildRows': () =>
+              _liveBusRows(busRecord, busRecord?.busTransit, values),
         },
     ];
     if (cycleRecords.isNotEmpty) {
       sections.add({
         'title': '0x1E · 循环记录（${cycleRecords.length} 条）',
         'open': false,
-        'groups': <GalleryRecord>[
+        'buildGroups': () => <GalleryRecord>[
           for (final record in cycleRecords)
             {
               'title':
@@ -4479,12 +4637,13 @@ extension _GalleryLivePages on _GalleryViewState {
   ];
 
   List<GalleryRecord> _liveCityUnionSections(
-    List<ExpertCuFile> files,
+    List<_ExpertCuSection> files,
     int? walletFen,
   ) {
-    final public = files.where((file) => file.sfi == 0x15);
-    List<ExpertCuFile> recordsOf(CityUnionTransactionKind? kind) =>
-        files.where((file) => file.sfi != 0x15 && file.kind == kind).toList();
+    final public = files.where((file) => file.header.sfi == 0x15);
+    List<_ExpertCuSection> recordsOf(CityUnionTransactionKind? kind) => files
+        .where((file) => file.header.sfi != 0x15 && file.header.kind == kind)
+        .toList();
     final local = recordsOf(CityUnionTransactionKind.consumption);
     final recharge = recordsOf(CityUnionTransactionKind.recharge);
     final foreign = recordsOf(CityUnionTransactionKind.foreignConsumption);
@@ -4504,15 +4663,15 @@ extension _GalleryLivePages on _GalleryViewState {
     sections.add({
       'title': '0x15 · 公共应用基本信息文件',
       'open': false,
-      'rows': publicView == null
-          ? <List<String>>[
-              ['说明', '未读取到公共应用基本信息文件（文件不存在或读取被拒）'],
-            ]
-          : publicView.rows,
+      'buildRows':
+          publicView?.buildRows ??
+          () => <List<String>>[
+            ['说明', '未读取到公共应用基本信息文件（文件不存在或读取被拒）'],
+          ],
     });
     void addRecords(
       String title,
-      List<ExpertCuFile> records, {
+      List<_ExpertCuSection> records, {
       String? emptyHint,
     }) {
       if (records.isEmpty) {
@@ -4530,9 +4689,9 @@ extension _GalleryLivePages on _GalleryViewState {
       for (var index = 0; index < records.length; index++) {
         final record = records[index];
         sections.add({
-          'title': '$title · ${record.source(index + 1)}',
+          'title': '$title · ${record.header.source(index + 1)}',
           'open': false,
-          'rows': record.rows,
+          'buildRows': record.buildRows,
         });
       }
     }
@@ -4597,16 +4756,15 @@ extension _GalleryLivePages on _GalleryViewState {
     final log = recovery?.log ?? live.app.apduLog;
     final records =
         recovery?.records ??
-        [
-          for (final record in live.app.transitProcessRecords)
-            expertRawProcessRecord(
-              sfi: record.sfi,
-              number: record.recordNumber,
-              rawHex: record.rawHex,
-              name: record.recordName,
-              reliable: record.recordNumberIsReliable,
-            ),
-        ];
+        live.app.transitProcessRecords.map(
+          (record) => expertRawProcessRecord(
+            sfi: record.sfi,
+            number: record.recordNumber,
+            rawHex: record.rawHex,
+            name: record.recordName,
+            reliable: record.recordNumberIsReliable,
+          ),
+        );
     return [
       _text(
         '以下为本次会话保留的原始命令、响应和应用记录。',
@@ -4614,14 +4772,17 @@ extension _GalleryLivePages on _GalleryViewState {
         color: t.muted,
       ),
       _gap(12),
-      _expand('live-expert:raw:apdu', 'APDU 命令 / 响应（${log.length} 项）', [
-        _hexBox(log.isEmpty ? '本次读取未保留 APDU 详细日志。' : log.join('\n')),
-      ], initiallyOpen: true),
+      _expandLazy(
+        'live-expert:raw:apdu',
+        'APDU 命令 / 响应（${log.length} 项）',
+        () => [_hexBox(log.isEmpty ? '本次读取未保留 APDU 详细日志。' : log.join('\n'))],
+        initiallyOpen: true,
+      ),
       _gap(10),
-      _expand(
+      _expandLazy(
         'live-expert:raw:process',
         '0x1A / 0x1E 原始记录（${records.length} 条）',
-        [
+        () => [
           if (records.isEmpty)
             _text('本次读取未保留过程记录。', color: t.muted)
           else

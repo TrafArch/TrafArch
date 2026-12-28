@@ -6,12 +6,19 @@ import java.util.UUID
 
 /** Only this channel owner can publish its verified attempt. All operations run
  * on UpdateWork.queue. Never visit user archives, references or public storage. */
-internal class UpdateCache(parent: File) {
-    private val root = File(parent.canonicalFile, "trafarch_updates")
-    private val pattern = Regex(
-        """([1-9]\d{0,9})-(?:arm64-v8a|armeabi-v7a|x86_64|universal)-[0-9a-f]{64}""" +
-            """(\.[0-9a-f-]{36}\.pending)?\.apk(\.part)?""",
-    )
+internal class UpdateCache(parent: () -> File) {
+    constructor(parent: File) : this({ parent })
+
+    // Disposing an unused channel must not resolve or create a cache directory.
+    private val root by lazy(LazyThreadSafetyMode.NONE) {
+        File(parent().canonicalFile, "trafarch_updates")
+    }
+    private val pattern by lazy(LazyThreadSafetyMode.NONE) {
+        Regex(
+            """([1-9]\d{0,9})-(?:arm64-v8a|armeabi-v7a|x86_64|universal)-[0-9a-f]{64}""" +
+                """(\.[0-9a-f-]{36}\.pending)?\.apk(\.part)?""",
+        )
+    }
     private var pending: Pair<ApkTarget, File>? = null
     private data class Handoff(val token: String, val target: ApkTarget, val modified: Long)
     private var handoff: Handoff? = null

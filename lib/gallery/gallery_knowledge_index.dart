@@ -23,6 +23,16 @@ class GalleryKnowledgeCity {
   final _lines = <String, GalleryKnowledgeLine>{};
   final _aliases = <String>{};
   int _codeCount = 0;
+  // 生成体系概况时统计一次。按原站名在同一城市内去重，换乘站不重复计数。
+  late final int _stationCount = {
+    for (final line in _lines.values) ...line._stations.keys,
+  }.length;
+
+  // 只在首次打开这座城市时排序。声明的线路数可能随后才由样例补齐，
+  // 因此只复用不变的线路列表，每次打开仍读取当前声明值。
+  late final _lineViews = _orderedCityLines([
+    for (final line in lines) GalleryKnowledgeLineView._indexed(line),
+  ]);
 
   /// 设计快照（样例 fixtures）声明的线路数。发布包索引本身没有该字段，
   /// 样例模式由 [GalleryKnowledgeIndex.applyDeclaredLineCounts] 补齐；
@@ -39,6 +49,17 @@ class GalleryKnowledgeLine {
   final String name;
   final _stations = <String, GalleryKnowledgeStation>{};
   final _codes = <String>{};
+
+  // 列表中收起的线路只需要数量，站点原码在展开该线路时才去重。
+  late final _stationViews = List<GalleryKnowledgeStationView>.unmodifiable([
+    for (final station in stations)
+      GalleryKnowledgeStationView(
+        name: station.name,
+        codes: List.unmodifiable({
+          for (final (code, _) in station._codes) code,
+        }),
+      ),
+  ]);
 
   Iterable<GalleryKnowledgeStation> get stations => _stations.values;
   Set<String> get codes => UnmodifiableSetView(_codes);
@@ -66,7 +87,7 @@ class GalleryKnowledgeCityView {
     required this.codeCount,
     required this.lines,
     required this.hasStationData,
-  });
+  }) : _indexedStationCount = null;
 
   final String system, name, code, province;
   final String? packagePath;
@@ -81,10 +102,12 @@ class GalleryKnowledgeCityView {
 
   /// 数据源是否提供了线路内站点列表；没有则为 null 而不是 0。
   final bool hasStationData;
+  final int? _indexedStationCount;
 
   /// 同城同名站点只计一次。
   int? get stationCount {
     if (!hasStationData) return null;
+    if (_indexedStationCount case final count?) return count;
     final names = <String>{};
     for (final line in lines) {
       for (final station in line.stations) {
@@ -94,40 +117,21 @@ class GalleryKnowledgeCityView {
     return names.length;
   }
 
-  factory GalleryKnowledgeCityView.fromCity(GalleryKnowledgeCity city) {
-    final lines = [
-      for (final line in city.lines)
-        GalleryKnowledgeLineView(
-          name: line.name,
-          stations: List.unmodifiable([
-            for (final station in line.stations)
-              GalleryKnowledgeStationView(
-                name: station.name,
-                codes: List.unmodifiable({
-                  for (final (code, _) in station.codes) code,
-                }),
-              ),
-          ]),
-          codes: List.unmodifiable(line.codes),
-        ),
-    ];
-    return GalleryKnowledgeCityView(
-      packagePath: city.packagePath,
-      system: city.system.toUpperCase(),
-      name: city.name,
-      code: city.code,
-      province: city.province,
-      lineCount: resolveKnowledgeLineCount(
+  GalleryKnowledgeCityView.fromCity(GalleryKnowledgeCity city)
+    : packagePath = city.packagePath,
+      system = city.system.toUpperCase(),
+      name = city.name,
+      code = city.code,
+      province = city.province,
+      lineCount = resolveKnowledgeLineCount(
         declared: city.declaredLineCount,
         listed: city.lines.length,
       ),
-      codeCount: city.codeCount,
-      lines: _orderedCityLines(lines),
-      // 发布包可能只有线路行（如 CU 的 routes 表）而没有站点行；此时站点数
-      // 不可得，不能当成 0。
-      hasStationData: lines.any((line) => line.stations.isNotEmpty),
-    );
-  }
+      codeCount = city.codeCount,
+      lines = city._lineViews,
+      // 发布包可能只有线路行（如 CU 的 routes 表），此时站点数不可得。
+      hasStationData = city._stationCount > 0,
+      _indexedStationCount = city._stationCount;
 
   /// 从样例快照的城市记录构造。
   factory GalleryKnowledgeCityView.fromRegion(
@@ -228,12 +232,22 @@ int? knowledgeLineCountOfRegion(Map<String, dynamic> region) {
 class GalleryKnowledgeLineView {
   const GalleryKnowledgeLineView({
     required this.name,
-    required this.stations,
+    required List<GalleryKnowledgeStationView> this._stations,
     this.codes = const <String>[],
-  });
+  }) : _line = null;
+
+  GalleryKnowledgeLineView._indexed(GalleryKnowledgeLine line)
+    : name = line.name,
+      codes = List.unmodifiable(line._codes),
+      _line = line,
+      _stations = null;
 
   final String name;
-  final List<GalleryKnowledgeStationView> stations;
+  final GalleryKnowledgeLine? _line;
+  final List<GalleryKnowledgeStationView>? _stations;
+  List<GalleryKnowledgeStationView> get stations =>
+      _stations ?? _line!._stationViews;
+  int get stationCount => _stations?.length ?? _line!._stations.length;
 
   /// 线路编号（原始值，按数据源顺序）。样例快照不含线路编号，保持空列表，
   /// 界面显示「线路编号未知」而不猜测。
@@ -281,12 +295,26 @@ class GalleryKnowledgeResult {
   };
 }
 
+/// 与当前资料索引同生命周期。首页统计不再为每次重建遍历所有站点。
+class GalleryKnowledgeOverview {
+  const GalleryKnowledgeOverview._(
+    this.cities,
+    this.lineCount,
+    this.stationCount,
+  );
+
+  final List<GalleryKnowledgeCity> cities;
+  final int lineCount, stationCount;
+}
+
 class GalleryKnowledgeIndex {
   GalleryKnowledgeIndex._(
     Iterable<GalleryKnowledgeCity> regions,
     Iterable<GalleryKnowledgeResult> codes,
   ) : cities = List.unmodifiable(regions) {
+    final systems = <String, List<GalleryKnowledgeCity>>{};
     for (final city in cities) {
+      (systems[city.system] ??= []).add(city);
       _add(GalleryKnowledgeResult(GalleryKnowledgeKind.city, city), [
         city.code,
         ...city._aliases,
@@ -309,13 +337,34 @@ class GalleryKnowledgeIndex {
         }
       }
     }
+    for (final system in systems.entries) {
+      final group = system.value;
+      _overviews[system.key] = GalleryKnowledgeOverview._(
+        List.unmodifiable(group),
+        group.fold(0, (sum, city) => sum + city._lines.length),
+        group.fold(0, (sum, city) => sum + city._stationCount),
+      );
+    }
     for (final result in codes) {
-      _add(result, const []);
+      // 编码只按原码全等或前缀匹配。短查询按首位取候选，较长查询
+      // 再按前四位缩小范围。每组仍保持原始顺序，完整匹配由 rank 判断。
+      final term = _SearchTerm(result, const []);
+      final code = term.title;
+      if (code.isEmpty) continue;
+      (_codePrefixes[code[0]] ??= []).add(term);
+      if (code.length >= 4) {
+        (_codePrefixes[code.substring(0, 4)] ??= []).add(term);
+      }
     }
   }
 
   final _postings = <int, List<_SearchTerm>>{};
+  final _codePrefixes = <String, List<_SearchTerm>>{};
+  final _overviews = <String, GalleryKnowledgeOverview>{};
   final List<GalleryKnowledgeCity> cities;
+
+  GalleryKnowledgeOverview overview(String system) =>
+      _overviews[system] ?? const GalleryKnowledgeOverview._([], 0, 0);
 
   /// 补齐设计快照声明的线路数（`{system: {code: lineCount}}`，system 小写）。
   /// 发布包索引本身没有这个字段，样例模式由界面层从 fixtures 传入；重复调用
@@ -461,12 +510,14 @@ class GalleryKnowledgeIndex {
 
         // Some CU packages expose a compact station view. Use the validated
         // lookup rows for missing fields, collapsing repeated lookup modes.
-        final columns = tu
-            ? const <String>{}
-            : db
-                  .select('PRAGMA table_info("stations")')
-                  .map((row) => row['name'] as String)
-                  .toSet();
+        final columns = db
+            .select(
+              tu
+                  ? 'PRAGMA table_info("all_records")'
+                  : 'PRAGMA table_info("stations")',
+            )
+            .map((row) => row['name'] as String)
+            .toSet();
         final stations =
             columns.containsAll([
               'station_id',
@@ -479,12 +530,23 @@ class GalleryKnowledgeIndex {
             ? 'stations'
             : '(SELECT DISTINCT station_id, region_code, line_name, station_name, '
                   'source_key, source_field FROM station_lookup)';
-        for (final row in db.select(
-          tu
-              ? 'SELECT * FROM all_records ORDER BY station_id'
-              : 'SELECT region_code, line_name, station_name, source_key, '
-                    'source_field FROM $stations ORDER BY station_id',
-        )) {
+        // TU 的精简视图可能没有线路段判断字段，只取实际存在且用于检索的列。
+        const tuFields = [
+          'region_id',
+          'line_name',
+          'station_name',
+          'source_key',
+          'source_field',
+          'record_kind',
+          'lookup_key_namespace',
+          'transport_type',
+          'source_region_code',
+        ];
+        final stationQuery = tu
+            ? 'SELECT ${tuFields.where(columns.contains).join(', ')} FROM all_records ORDER BY station_id'
+            : 'SELECT region_code, line_name, station_name, source_key, '
+                  'source_field FROM $stations ORDER BY station_id';
+        _readRows(db, stationQuery, (row) {
           final city = tu
               ? regions[row['region_id']]
               : byCode[row['region_code']];
@@ -513,7 +575,7 @@ class GalleryKnowledgeIndex {
               if (segment != null) addLineCode(city, line, segment, source);
             }
           }
-        }
+        });
         if (tu) {
           final repository = TuStationRepository(db);
           for (final prefix in repository.railPrefixes) {
@@ -530,11 +592,24 @@ class GalleryKnowledgeIndex {
           if (repository.queryIssue case final issue?) throw StateError(issue);
         } else {
           // 先取线路表的原码。济南等城市只在站点行明确登记线路键。
-          final routes = db.select(
+          void addRoute(Row row) {
+            final city = routeCity(
+              _field(row, 'region_code'),
+              _field(row, 'region_name'),
+            );
+            final line = _field(row, 'line_name');
+            final source = _field(row, 'source_field');
+            addLineCode(city, line, _field(row, 'line_key'), source);
+            addLineCode(city, line, _field(row, 'line_code'), source);
+          }
+
+          _readRows(
+            db,
             'SELECT r.region_code, c.region_name, r.line_name, r.line_key, '
             'r.line_code, r.source_field FROM routes r '
             'LEFT JOIN region_codes c ON c.region_code = r.region_code '
             'ORDER BY r.region_code, r.source_entry_index',
+            addRoute,
           );
           final lineSource =
               columns.containsAll([
@@ -548,37 +623,29 @@ class GalleryKnowledgeIndex {
               ])
               ? 'stations'
               : 'station_lookup';
-          final stationLines = db.select(
+          _readRows(
+            db,
             'SELECT region_code, line_name, line_key, line_code, source_field '
             'FROM $lineSource WHERE line_name_matches_prefix = 1 '
             'GROUP BY region_code, line_name, line_key, line_code, source_field '
             'ORDER BY MIN(station_id)',
+            addRoute,
           );
-          for (final row in routes.followedBy(stationLines)) {
-            final city = routeCity(
-              _field(row, 'region_code'),
-              _field(row, 'region_name'),
-            );
-            final line = _field(row, 'line_name');
-            final source = _field(row, 'source_field');
-            addLineCode(city, line, _field(row, 'line_key'), source);
-            addLineCode(city, line, _field(row, 'line_code'), source);
-          }
-          for (final row in db.select(
+          _readRows(
+            db,
             'SELECT station.region_code, station.line_name, station.station_name, '
             'terminal.match_key AS source_key, station.source_field '
             'FROM terminal_index AS terminal JOIN $stations AS station '
             'ON station.station_id = terminal.station_id '
             'ORDER BY terminal.region_code, terminal.match_key',
-          )) {
-            addRecord(
+            (row) => addRecord(
               byCode[row['region_code']],
               lineName: _field(row, 'line_name'),
               stationName: _field(row, 'station_name'),
               code: _field(row, 'source_key'),
               source: _field(row, 'source_field'),
-            );
-          }
+            ),
+          );
         }
         cities.addAll(
           byCode.values.toList()..sort((a, b) => a.code.compareTo(b.code)),
@@ -591,6 +658,19 @@ class GalleryKnowledgeIndex {
   }
 
   static String _field(Row row, String key) => row[key]?.toString() ?? '';
+
+  // 大表逐行并入索引，避免 SQLite 全量结果集与索引同时驻留内存。
+  static void _readRows(Database db, String sql, void Function(Row) read) {
+    final statement = db.prepare(sql);
+    try {
+      final cursor = statement.selectCursor();
+      while (cursor.moveNext()) {
+        read(cursor.current);
+      }
+    } finally {
+      statement.close();
+    }
+  }
 
   static final _hexCode = RegExp(r'^[0-9A-Fa-f]+$');
 
@@ -655,7 +735,9 @@ class GalleryKnowledgeIndex {
         .reduce(
           (first, second) => first.length <= second.length ? first : second,
         );
-    for (final term in candidates) {
+    final prefix = query.length >= 4 ? query.substring(0, 4) : query[0];
+    final codes = _codePrefixes[prefix] ?? const <_SearchTerm>[];
+    for (final term in candidates.followedBy(codes)) {
       final rank = term.rank(query);
       if (rank == null) continue;
       ((matches[term.result.kind] ??= {})[rank] ??= []).add(term.result);
@@ -663,26 +745,33 @@ class GalleryKnowledgeIndex {
     return {
       for (final kind in GalleryKnowledgeKind.values)
         if (matches[kind] case final ranks?)
-          kind: [for (var rank = 0; rank <= 3; rank++) ...?ranks[rank]],
+          kind: ranks.length == 1
+              ? ranks.values.single
+              : [for (var rank = 0; rank <= 3; rank++) ...?ranks[rank]],
     };
   }
 }
 
-String _normalize(String value) => String.fromCharCodes(
-  value.trim().runes.map(
-    (character) => character >= 0xff01 && character <= 0xff5e
-        ? character - 0xfee0
-        : character,
-  ),
-).toLowerCase();
+final _fullWidth = RegExp(r'[\uFF01-\uFF5E]');
+
+String _normalize(String value) {
+  final trimmed = value.trim();
+  if (!_fullWidth.hasMatch(trimmed)) return trimmed.toLowerCase();
+  return String.fromCharCodes(
+    trimmed.runes.map(
+      (character) => character >= 0xff01 && character <= 0xff5e
+          ? character - 0xfee0
+          : character,
+    ),
+  ).toLowerCase();
+}
 
 class _SearchTerm {
   _SearchTerm(this.result, Iterable<String> aliases)
     : title = _normalize(result.title),
-      aliases = aliases
-          .map(_normalize)
-          .where((alias) => alias.isNotEmpty)
-          .toList();
+      aliases = aliases.isEmpty
+          ? const []
+          : aliases.map(_normalize).where((alias) => alias.isNotEmpty).toList();
 
   final GalleryKnowledgeResult result;
   final String title;

@@ -415,6 +415,97 @@ void main() {
     );
   });
 
+  test('冷启动并发检查只读一次目录，徽章可复用快照，后续检查仍核对原件', () async {
+    final bytes = visualFixture(work);
+    final digest = _hash(bytes);
+    await install(12, bytes);
+    var requests = 0;
+    final restarted = DownloadedVisualPackStore(() async {
+      requests++;
+      return cache;
+    });
+    final pending = restarted.cachedRevision();
+    expect(restarted.cachedRevision(), same(pending));
+    expect(await pending, (revision: 12, sha256: digest, available: true));
+    final pack = (await restarted.load())!;
+    expect(pack.systemSvg('下载城市'), isNotNull);
+    expect(requests, 1);
+    final catalog = GalleryRailLineCatalog.fromDownloaded(pack);
+    expect(GalleryRailLineCatalog.fromDownloaded(pack), same(catalog));
+    await File.fromUri(cache.uri.resolve('$digest.sqlite'))
+        .writeAsBytes(Uint8List(bytes.length));
+    expect((await restarted.cachedRevision()).available, isFalse);
+    expect(await restarted.load(), same(pack));
+    expect(
+      (await restarted.cachedRevision(verifyFile: false)).available,
+      isTrue,
+    );
+    expect(requests, 2);
+  });
+
+  test('徽章与更新检查同时首次读取时共用同一次目录和资料读取', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    for (final badgeFirst in [false, true]) {
+      final gate = Completer<Directory>();
+      var requests = 0;
+      final restarted = DownloadedVisualPackStore(() {
+        requests++;
+        return gate.future;
+      });
+      final early = badgeFirst ? restarted.load() : null;
+      final check = restarted.cachedRevision();
+      final badge = early ?? restarted.load();
+      expect(restarted.load(), same(badge));
+      gate.complete(cache);
+      expect((await check).available, isTrue);
+      expect((await badge)?.revision, 12);
+      expect(requests, 1, reason: 'badgeFirst=$badgeFirst');
+    }
+  });
+
+  test('旧检查尚未结束时启用新版，后续检查和线路索引立即使用新快照', () async {
+    final bytes = visualFixture(work);
+    final replacement = visualFixture(work, secondLine: true);
+    await install(12, bytes);
+    final old = GalleryRailLineCatalog.fromDownloaded((await store.load())!);
+    final updated = Directory.fromUri(work.uri.resolve('updated/'));
+    final gate = Completer<Directory>();
+    var requests = 0;
+    final restarted = DownloadedVisualPackStore(() {
+      if (++requests == 1) return gate.future;
+      return Future.value(updated);
+    });
+    final pending = restarted.cachedRevision();
+    await restarted.install(
+      revision: 13,
+      sha256: _hash(replacement),
+      sqliteBytes: replacement,
+    );
+    final fresh = restarted.cachedRevision();
+    expect(fresh, isNot(same(pending)));
+    expect((await fresh).revision, 13);
+    gate.complete(cache);
+    expect((await pending).revision, 12);
+    final pack = (await restarted.load())!;
+    final current = GalleryRailLineCatalog.fromDownloaded(pack);
+    expect(current.icon('0100', '2号线'), isNotNull);
+    expect(old.icon('0100', '2号线'), isNull);
+    expect(pack.revision, 13);
+  });
+
+  test('视觉库检查遇到损坏的版本指针不能当成未安装，修复后可重新检查', () async {
+    final bytes = visualFixture(work);
+    await install(12, bytes);
+    final pointer = File.fromUri(cache.uri.resolve('active.json'));
+    final saved = await pointer.readAsBytes();
+    await pointer.writeAsString('{}');
+    final restarted = DownloadedVisualPackStore(() async => cache);
+    await expectLater(restarted.cachedRevision(), throwsFormatException);
+    await pointer.writeAsBytes(saved);
+    expect((await restarted.cachedRevision()).available, isTrue);
+  });
+
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
     final bytes = visualFixture(work);
     await install(12, bytes);

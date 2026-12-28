@@ -60,31 +60,132 @@ abstract class SettingsStore {
   Future<void> write(String key, String value);
 }
 
+typedef _SettingsSnapshot = ({
+  String path,
+  Map<String, String> values,
+  List<int> damaged,
+});
+typedef _SettingsRead = ({int revision, Future<_SettingsSnapshot?> snapshot});
+
 /// 文件实现：应用私有文档目录下的 app_settings.txt。
 class FileSettingsStore implements SettingsStore {
   static const fileName = 'app_settings.txt';
-  static Future<void> _writes = Future.value();
+  // Keep a future only while a write is outstanding. A completed future
+  // would retain its originating zone and add a hop to every cold read.
+  static Future<void>? _writes;
+  static int _writeRevision = 0;
+  static int _consentRevision = 0;
+  int? _checkedConsentRevision;
+  _SettingsRead? _pendingRead;
+  _SettingsRead? _startupRead;
+  _SettingsSnapshot? _startupSnapshot;
 
   Future<File> _file() async {
     final dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}${Platform.pathSeparator}$fileName');
   }
 
+  Future<_SettingsSnapshot?> _readSnapshot(int revision) async {
+    try {
+      final pending = _writes;
+      if (pending != null) await pending;
+      final file = await _file();
+      try {
+        final (values, damaged) = await _readValues(file);
+        return (path: file.path, values: values, damaged: damaged);
+      } on PathNotFoundException {
+        return null;
+      }
+    } finally {
+      // A newer read may already be waiting for a subsequent write.
+      if (_pendingRead?.revision == revision) _pendingRead = null;
+    }
+  }
+
+  _SettingsRead _batch() {
+    var batch = _pendingRead;
+    if (batch == null || batch.revision != _writeRevision) {
+      batch = (
+        revision: _writeRevision,
+        snapshot: _readSnapshot(_writeRevision),
+      );
+      _pendingRead = batch;
+    }
+    return batch;
+  }
+
+  /// Keep the consent read for the first group of settings requests only.
+  /// A queued write, even in another instance, invalidates the handoff.
+  Future<String?> readStartupConsent() async {
+    _startupSnapshot = null;
+    while (true) {
+      final batch = _startupRead = _batch();
+      try {
+        final snapshot = await batch.snapshot;
+        if (!identical(_startupRead?.snapshot, batch.snapshot)) return null;
+        if (batch.revision != _writeRevision) continue;
+        final receipt = _value(snapshot, SettingsKeys.legalConsent);
+        _checkedConsentRevision = _consentRevision;
+        _startupSnapshot = snapshot;
+        return receipt;
+      } catch (_) {
+        if (identical(_startupRead?.snapshot, batch.snapshot)) {
+          finishStartupRead();
+        }
+        rethrow;
+      }
+    }
+  }
+
+  void finishStartupRead() {
+    _startupRead = null;
+    _startupSnapshot = null;
+  }
+
+  bool get hasStartupRead => _startupRead?.revision == _writeRevision;
+
+  /// A later gate or settings instance may have revoked consent while the
+  /// platform was answering. Unrelated writes (e.g. the palette) do not count.
+  bool get startupConsentChanged => _checkedConsentRevision != _consentRevision;
+
+  Future<String?> readLatestConsent() async {
+    final revision = _consentRevision;
+    final current = await read(SettingsKeys.legalConsent);
+    return revision == _consentRevision ? current : null;
+  }
+
+  /// Only a completed, still-current launch read can satisfy these keys
+  /// synchronously. Use the regular per-key checks, never the raw map.
+  Map<String, String>? startupValues(List<String> keys) {
+    final snapshot = _startupSnapshot;
+    if (snapshot == null || !hasStartupRead) return null;
+    return {for (final key in keys) key: ?_value(snapshot, key)};
+  }
+
   @override
   Future<String?> read(String key) async {
-    await _writes;
-    final file = await _file();
-    if (!await file.exists()) return null;
-    final (values, damaged) = await _readValues(file);
+    final startup = _startupRead;
+    final batch =
+        key != SettingsKeys.legalConsent &&
+            startup != null &&
+            startup.revision == _writeRevision
+        ? startup
+        : _batch();
+    return _value(await batch.snapshot, key);
+  }
+
+  String? _value(_SettingsSnapshot? snapshot, String key) {
+    if (snapshot == null) return null;
+    final (:path, :values, :damaged) = snapshot;
     if (key == SettingsKeys.legalConsent &&
         values[key] == null &&
         damaged.isNotEmpty) {
-      throw FileSystemException('无法确认已有的同意记录', file.path);
+      throw FileSystemException('无法确认已有的同意记录', path);
     }
     if (key == SettingsKeys.archiveConflictPolicy &&
         values[key] == null &&
         _hasDamagedPolicy(damaged)) {
-      throw FileSystemException('无法读取已有卡片的保存策略', file.path);
+      throw FileSystemException('无法读取已有卡片的保存策略', path);
     }
     return values[key];
   }
@@ -141,9 +242,22 @@ class FileSettingsStore implements SettingsStore {
 
   @override
   Future<void> write(String key, String value) {
-    final pending = _writes.then((_) => _write(key, value));
+    if (key == SettingsKeys.legalConsent) _consentRevision++;
+    _writeRevision++;
+    final pending = (_writes ?? Future<void>.value()).then(
+      (_) => _write(key, value),
+    );
     // Keep later writes usable while returning this failure to the controller.
-    _writes = pending.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    late final Future<void> tail;
+    void release() {
+      if (identical(_writes, tail)) _writes = null;
+    }
+
+    tail = pending.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
+    );
+    _writes = tail;
     return pending;
   }
 

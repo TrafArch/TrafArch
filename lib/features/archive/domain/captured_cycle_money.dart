@@ -14,7 +14,11 @@ import 'archive_context.dart';
   if (context.systemId != CardParserIds.tunion ||
       context.applicationId != 'A000000632010105' ||
       context.currencyCode != 'CNY' ||
-      context.minorUnitDigits != 2) {
+      context.minorUnitDigits != 2 ||
+      // Both captured identifiers must agree with the decoded layout below.
+      // Reject unrelated records before allocating and parsing the 48 bytes.
+      fields['cityCode'] != '2210' ||
+      fields['acquirerId'] != '1217221000000000') {
     return null;
   }
   final raw = fields['rawHex'];

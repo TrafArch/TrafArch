@@ -66,11 +66,10 @@ abstract final class GalleryColorSpace {
     );
   }
 
-  static bool _inGamut(({double r, double g, double b}) channels) => [
-    channels.r,
-    channels.g,
-    channels.b,
-  ].every((value) => value >= -1e-7 && value <= 1 + 1e-7);
+  static bool _inGamut(({double r, double g, double b}) channels) {
+    bool valid(double value) => value >= -1e-7 && value <= 1 + 1e-7;
+    return valid(channels.r) && valid(channels.g) && valid(channels.b);
+  }
 
   static Color fromOklch(OklchColor color, {double alpha = 1}) {
     final l = color.l.clamp(0.0, 1.0);
@@ -116,20 +115,24 @@ abstract final class GalleryColorSpace {
     ), alpha: lerpDouble(a.a, b.a, t)!);
   }
 
-  static double contrast(Color a, Color b) {
-    final la = a.computeLuminance();
-    final lb = b.computeLuminance();
-    return (math.max(la, lb) + .05) / (math.min(la, lb) + .05);
-  }
+  static double _ratio(double a, double b) =>
+      (math.max(a, b) + .05) / (math.min(a, b) + .05);
+
+  static double contrast(Color a, Color b) =>
+      _ratio(a.computeLuminance(), b.computeLuminance());
 
   /// Move only as far as needed toward the most legible end of the gamut.
   static Color readable(Color base, Color background, {double target = 4.5}) {
-    if (contrast(base, background) >= target) return base;
+    final luminance = background.computeLuminance();
+    double ratio(Color color) => _ratio(color.computeLuminance(), luminance);
+    if (ratio(base) >= target) return base;
     const white = Color(0xffffffff);
     const black = Color(0xff000000);
-    final useWhite = contrast(white, background) > contrast(black, background);
+    final whiteRatio = ratio(white);
+    final blackRatio = ratio(black);
+    final useWhite = whiteRatio > blackRatio;
     final endpoint = useWhite ? white : black;
-    if (contrast(endpoint, background) <= target) return endpoint;
+    if ((useWhite ? whiteRatio : blackRatio) <= target) return endpoint;
     final (l: l, c: c, h: h) = toOklch(base);
     var result = endpoint;
     var low = 0.0;
@@ -141,7 +144,7 @@ abstract final class GalleryColorSpace {
         c: c,
         h: h,
       ));
-      if (contrast(color, background) >= target) {
+      if (ratio(color) >= target) {
         result = color;
         high = mid;
       } else {

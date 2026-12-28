@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart' show Size, SizedBox;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_card_info.dart';
@@ -16,11 +18,34 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
+import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
+import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
+import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_async.dart';
+import 'support/gallery_scroll.dart';
 import 'support/online_reference_fixture.dart';
+import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
+
+class _ImportApp extends AppDependencies {
+  _ImportApp(this._transfer)
+    : super(
+        database: _transfer.repository.db,
+        bundle: MissingTestAssets(),
+        settingsStore: MemorySettingsStore(),
+        logger: AppLogger(store: MemoryLogStore()),
+      ) {
+    super.archiveTransfer.dispose();
+  }
+
+  final ArchiveTransferController _transfer;
+
+  @override
+  ArchiveTransferController get archiveTransfer => _transfer;
+}
 
 final class _Picker implements ArchiveDocumentStore, ArchiveFilePicker {
   PickedArchiveFile? file;
@@ -69,6 +94,119 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathProvider, null);
     await temp.delete(recursive: true);
+  });
+
+  testWidgets('行旅录选卡取消不匹配，确认选卡后仅预览勾选的交易一次', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 892);
+    addTearDown(tester.view.reset);
+    picker.file = _createFixture(temp, secondTransaction: true);
+    var matches = 0;
+    final app = _ImportApp(
+      ArchiveTransferController(
+        repository,
+        picker,
+        knowledge: () {
+          matches++;
+          return knowledge;
+        },
+      ),
+    );
+    addTearDown(app.dispose);
+    await tester.runAsync(app.init);
+    await tester.pumpWidget(GalleryApp(liveApp: app));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    final import = find.text('导入卡片记录');
+    await tester.scrollUntilVisible(
+      import,
+      150,
+      scrollable: galleryVerticalScroll(),
+    );
+    Future<void> openSelection() async {
+      await tester.tap(import);
+      await pumpUntilGalleryReady(
+        tester,
+        () => find.text('选择行旅录卡片').evaluate().isNotEmpty,
+        '应先显示可选择的行旅录卡片',
+      );
+      await tester.pumpAndSettle();
+      expect(app.archiveTransfer.busy, isFalse);
+      expect(app.archiveTransfer.hasPendingImport, isTrue);
+      expect(matches, 0);
+    }
+
+    await openSelection();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(app.archiveTransfer.hasPendingImport, isFalse);
+    expect(matches, 0);
+    await openSelection();
+    await tester.tap(find.text('第二张卡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('匹配并预览'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 张卡片 · 3 条交易'), findsOneWidget);
+    expect(matches, 1);
+    expect(await tester.runAsync(repository.getAllCards), isEmpty);
+    await tester.tap(find.text('导入'));
+    await tester.pumpAndSettle();
+    expect(await tester.runAsync(repository.getAllCards), hasLength(1));
+    expect(app.archiveTransfer.hasPendingImport, isFalse);
+    expect(matches, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  for (final reopen in [false, true]) {
+    test('行旅录弹窗释放文件操作，旧选择不能替换新预览 重新选文件=$reopen', () async {
+      picker.file = _createFixture(temp, secondTransaction: true);
+      late ArchiveImportPreview current;
+      final stale = await transfer.pickImportWithSelection((_) async {
+        expect(transfer.busy, isFalse);
+        await transfer.finishWrites();
+        current = reopen
+            ? (await transfer.pickImport())!
+            : await transfer.previewTuReader();
+        return (excluded: {'unselected'}, targets: <String, String>{});
+      });
+      expect(stale, isNull);
+      expect(current.cardCount, 2);
+      await transfer.confirmImport(current);
+      expect(await repository.getAllCards(), hasLength(2));
+    });
+  }
+
+  test('行旅录选卡异常或目标失效时释放档案并允许重试', () async {
+    picker.file = _createFixture(temp);
+    await expectLater(
+      transfer.pickImportWithSelection((_) async => throw StateError('关闭')),
+      throwsStateError,
+    );
+    expect(transfer.hasPendingImport, isFalse);
+    await expectLater(
+      transfer.pickImportWithSelection(
+        (_) async =>
+            (excluded: {'unselected'}, targets: {'card-fixture': 'missing'}),
+      ),
+      throwsFormatException,
+    );
+    expect(transfer.hasPendingImport, isFalse);
+    expect(transfer.busy, isFalse);
+    expect(await repository.getAllCards(), isEmpty);
+  });
+
+  test('行旅录全部来源冲突时保留原错误，不打开无法提交的选择框', () async {
+    picker.file = _createFixture(temp, sourceId: ' unselected ');
+    await expectLater(
+      transfer.pickImportWithSelection((_) async => fail('没有可选卡片')),
+      throwsA(
+        isA<FormatException>().having((e) => e.message, '原因', contains('标识冲突')),
+      ),
+    );
+    expect(transfer.hasPendingImport, isFalse);
+    expect(await repository.getAllCards(), isEmpty);
   });
 
   test('行旅录字段导出金额可直接按十进制解析', () async {

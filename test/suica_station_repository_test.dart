@@ -196,6 +196,88 @@ void main() {
     );
   });
 
+  test('a verified cache is read once on reopen', () async {
+    final bundle = _fixture(temporary, [
+      [0, 1, 1, 'a', 'line', 'station'],
+    ]);
+    (await SuicaStationRepository.load(bundle)).close();
+    final observed = _CacheReads();
+    final reopened = await IOOverrides.runWithIOOverrides(
+      () => SuicaStationRepository.load(bundle),
+      observed,
+    );
+    addTearDown(reopened.close);
+    expect(
+      reopened.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
+      'station',
+    );
+    expect(observed.reads, 1);
+  });
+
+  test('a valid cache cannot mask a corrupt bundled database', () async {
+    final bundle = _fixture(temporary, [
+      [0, 1, 1, 'a', 'line', 'station'],
+    ]);
+    (await SuicaStationRepository.load(bundle)).close();
+    bundle.bytes.last ^= 1;
+    await expectLater(
+      SuicaStationRepository.load(bundle),
+      throwsFormatException,
+    );
+  });
+
+  test('a cache replaced during verification is rejected before use', () async {
+    final bundle = _fixture(temporary, [
+      [0, 1, 1, 'a', 'line', 'station'],
+    ]);
+    (await SuicaStationRepository.load(bundle)).close();
+    late File cached;
+    final changed = Uint8List.fromList(bundle.bytes)..last ^= 1;
+    final observed = _CacheReads()
+      ..afterFirstRead = (file) async {
+        cached = file;
+        await file.writeAsBytes(changed, flush: true);
+        await file.setLastModified(DateTime.utc(2001));
+      };
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => SuicaStationRepository.load(bundle),
+        observed,
+      ),
+      throwsFormatException,
+    );
+    expect(await cached.readAsBytes(), changed);
+    final repaired = await SuicaStationRepository.load(bundle);
+    addTearDown(repaired.close);
+    expect(await cached.readAsBytes(), bundle.bytes);
+    expect(
+      repaired.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
+      'station',
+    );
+  });
+
+  test('a transient cache read failure does not prevent retry', () async {
+    final bundle = _fixture(temporary, [
+      [0, 1, 1, 'a', 'line', 'station'],
+    ]);
+    (await SuicaStationRepository.load(bundle)).close();
+    final observed = _CacheReads()
+      ..afterFirstRead = (_) async => throw const FileSystemException('busy');
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => SuicaStationRepository.load(bundle),
+        observed,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    final reopened = await SuicaStationRepository.load(bundle);
+    addTearDown(reopened.close);
+    expect(
+      reopened.lookup(areaCode: 0, lineCode: 1, stationCode: 1)?.stationName,
+      'station',
+    );
+  });
+
   test(
     'bad cached bytes are replaced only with verified source bytes',
     () async {
@@ -266,6 +348,47 @@ void main() {
       }
     }
   });
+}
+
+final class _CacheReads extends IOOverrides {
+  int reads = 0;
+  Future<void> Function(File)? afterFirstRead;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (!RegExp(r'^[0-9a-f]{64}\.db$').hasMatch(file.uri.pathSegments.last)) {
+      return file;
+    }
+    return _ObservedCache(file, this);
+  }
+}
+
+class _ObservedCache extends Fake implements File {
+  _ObservedCache(this.file, this.observed);
+  final File file;
+  final _CacheReads observed;
+
+  @override
+  String get path => file.path;
+  @override
+  Directory get parent => file.parent;
+  @override
+  File get absolute => file.absolute;
+  @override
+  Uri get uri => file.uri;
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Future<int> length() => file.length();
+  @override
+  Future<FileStat> stat() => file.stat();
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await file.readAsBytes();
+    if (++observed.reads == 1) await observed.afterFirstRead?.call(file);
+    return bytes;
+  }
 }
 
 class _PublishedBundle extends CachingAssetBundle {

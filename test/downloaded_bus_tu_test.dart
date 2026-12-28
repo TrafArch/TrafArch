@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -42,6 +43,111 @@ void main() {
     }
     return copy.readAsBytes();
   }
+
+  test(
+    'overlapping checks and scans share verification but own their readers',
+    () async {
+      await install(8, original);
+      for (final scanFirst in [false, true]) {
+        final directory = Completer<Directory>();
+        var requests = 0;
+        final restarted = DownloadedBusTuStore(() {
+          requests++;
+          return directory.future;
+        });
+        final early = scanFirst ? restarted.openWithIdentity() : null;
+        final check = restarted.cachedRevision();
+        final first = early ?? restarted.openWithIdentity();
+        final second = restarted.open();
+        directory.complete(work);
+
+        final reader = (await first)!;
+        reader.database.close();
+        final peer = (await second)!;
+        try {
+          expect((reader.revision, reader.sha256), (8, digest));
+          expect(await check, (revision: 8, sha256: digest, available: true));
+          expect(peer.select('PRAGMA query_only').single.values.single, 1);
+          expect(requests, 1, reason: 'scanFirst=$scanFirst');
+        } finally {
+          peer.close();
+        }
+      }
+    },
+  );
+
+  test(
+    'a repair detaches an unfinished check, including across stores',
+    () async {
+      await install(8, original);
+      final payload = File.fromUri(work.uri.resolve('$digest.sqlite'));
+      await payload.delete();
+      final previous = Completer<Directory>();
+      final current = Completer<Directory>();
+      var requests = 0;
+      final restarted = DownloadedBusTuStore(
+        () => ++requests == 1 ? previous.future : current.future,
+      );
+      final old = restarted.cachedRevision();
+      await install(8, original);
+      final reader = restarted.openWithIdentity();
+      previous.complete(Directory.fromUri(work.uri.resolve('unavailable/')));
+      expect((await old).available, isFalse);
+      final check = restarted.cachedRevision();
+      current.complete(work);
+      final opened = (await reader)!;
+      try {
+        expect((opened.revision, opened.sha256), (8, digest));
+        expect((await check).available, isTrue);
+        expect(requests, 2);
+      } finally {
+        opened.database.close();
+      }
+    },
+  );
+
+  test(
+    'each new read rechecks the whole file even with unchanged attributes',
+    () async {
+      final bytes = await editCopy(
+        "INSERT INTO metadata VALUES('padding', hex(zeroblob(150000)))",
+      );
+      await install(9, bytes);
+      final hash = _digest(bytes);
+      final payload = File.fromUri(work.uri.resolve('$hash.sqlite'));
+      final modified = await payload.lastModified();
+      expect((await store.cachedRevision()).available, isTrue);
+      final changed = Uint8List.fromList(bytes);
+      final offset = changed.lastIndexOf(0x30);
+      expect(offset, greaterThan(256 * 1024));
+      changed[offset] = 0x31;
+      await payload.writeAsBytes(changed);
+      await payload.setLastModified(modified);
+      expect(await store.open(), isNull);
+      expect(await store.cachedRevision(), (
+        revision: 9,
+        sha256: hash,
+        available: false,
+      ));
+      await install(9, bytes);
+      expect((await store.cachedRevision()).available, isTrue);
+    },
+  );
+
+  test(
+    'concurrent callers handle a bad pointer independently and retry',
+    () async {
+      await install(8, original);
+      final pointer = File.fromUri(work.uri.resolve('active.json'));
+      final saved = await pointer.readAsString();
+      await pointer.writeAsString('{');
+      final scan = store.open();
+      await expectLater(store.cachedRevision(), throwsFormatException);
+      expect(await scan, isNull);
+      await pointer.writeAsString(saved);
+      expect((await store.cachedRevision()).available, isTrue);
+    },
+  );
 
   test(
     'persisted identity survives a missing payload and permits exact repair',

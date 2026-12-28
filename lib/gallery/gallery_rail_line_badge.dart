@@ -2,17 +2,24 @@ part of 'gallery_app.dart';
 
 bool _isBrtLine(String? line) => line?.trim().toUpperCase() == 'BRT';
 
-class _GalleryRailLineCatalogScope extends InheritedWidget {
-  const _GalleryRailLineCatalogScope({
-    required this.catalog,
-    required super.child,
-  });
+class _GalleryRailLineCatalogScope
+    extends InheritedNotifier<ValueListenable<DownloadedVisualPack?>> {
+  _GalleryRailLineCatalogScope({required this.catalog, required super.child})
+    : super(notifier: catalog == null ? downloadedVisualSnapshot : null);
 
-  final GalleryRailLineCatalog catalog;
+  final GalleryRailLineCatalog? catalog;
 
-  static GalleryRailLineCatalog? of(BuildContext context) => context
-      .dependOnInheritedWidgetOfExactType<_GalleryRailLineCatalogScope>()
-      ?.catalog;
+  static GalleryRailLineCatalog? of(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_GalleryRailLineCatalogScope>();
+    if (scope == null || scope.catalog != null) return scope?.catalog;
+    final pack = scope.notifier!.value;
+    if (pack != null) return GalleryRailLineCatalog.fromDownloaded(pack);
+    // Only a visible badge needs this read. Simultaneous requests, including
+    // city logos, share the store's pending load.
+    unawaited(loadDownloadedVisualPack());
+    return null;
+  }
 
   @override
   bool updateShouldNotify(_GalleryRailLineCatalogScope oldWidget) =>
@@ -61,7 +68,7 @@ class _GalleryRailLineBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = theme.extension<GalleryTokens>()!;
-    final neutral =
+    late final neutral =
         labelFallback ?? _label(tokens.tripBadgeRail, tokens.tripBadgeOnRail);
     if (cityCode == null && cityName == null) return neutral;
     final catalog = _GalleryRailLineCatalogScope.of(context);
