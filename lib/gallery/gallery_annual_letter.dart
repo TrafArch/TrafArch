@@ -1220,32 +1220,39 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Row(
-            children: [
-              for (final nightChoice in [false, true])
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: nightChoice ? 0 : 8),
-                    child: OutlinedButton.icon(
-                      onPressed: _saving
-                          ? null
-                          : () {
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 410),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: widget.tokens.canvas,
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(color: widget.tokens.line),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Row(
+                    children: [
+                      for (final nightChoice in [false, true])
+                        Expanded(
+                          child: _AnnualLetterModeButton(
+                            label: nightChoice ? '夜间' : '昼间',
+                            selected: night == nightChoice,
+                            enabled: !_saving,
+                            tokens: widget.tokens,
+                            onTap: () {
                               _c.update(
                                 () => _c.annualLetterNight = nightChoice,
                               );
                               setState(() {});
                             },
-                      icon: Icon(
-                        night == nightChoice
-                            ? Icons.check_rounded
-                            : Icons.circle_outlined,
-                        size: 18,
-                      ),
-                      label: Text(nightChoice ? '暗色' : '亮色'),
-                    ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-            ],
+              ),
+            ),
           ),
         ),
         Expanded(
@@ -1273,71 +1280,63 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                   ],
                 )
               else if (_art != null)
-                Semantics(
-                  label: annualLetterSemantics(widget.snapshot, nickname),
-                  image: true,
-                  child: AspectRatio(
-                    aspectRatio: annualLetterCardWidth / layout.height,
-                    child: CustomPaint(
-                      painter: _AnnualLetterCardPainter(
-                        layout: layout,
-                        art: _art!.picture(night),
-                        snapshot: widget.snapshot,
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 410),
+                    child: Semantics(
+                      label: annualLetterSemantics(widget.snapshot, nickname),
+                      image: true,
+                      child: AspectRatio(
+                        aspectRatio: annualLetterCardWidth / layout.height,
+                        child: CustomPaint(
+                          painter: _AnnualLetterCardPainter(
+                            layout: layout,
+                            art: _art!.picture(night),
+                            artSize: _art!.size(night),
+                            snapshot: widget.snapshot,
+                            cutout: widget.tokens.raised,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              const SizedBox(height: 8),
-              if (_c.annualLetterNicknameEditing)
-                TextField(
-                  key: const ValueKey('annual-letter-nickname'),
-                  controller: _nickname,
-                  focusNode: _nicknameFocus,
-                  enabled: !_saving,
-                  decoration: InputDecoration(
-                    labelText: '昵称',
-                    hintText: '填写你的昵称',
-                    errorText: _nicknameError,
-                    suffixIcon: _nickname.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清除昵称',
-                            icon: const Icon(Icons.clear_rounded),
-                            onPressed: () {
-                              _nickname.clear();
-                              _c.annualLetterNickname = '';
-                              setState(() => _nicknameError = null);
-                            },
-                          ),
-                  ),
-                  onChanged: (value) {
-                    _c.annualLetterNickname = value;
-                    setState(() {
-                      _nicknameError = annualLetterNicknameError(value);
-                    });
-                  },
-                  onSubmitted: (_) {
-                    _nicknameFocus.unfocus();
-                    _c.update(() => _c.annualLetterNicknameEditing = false);
-                  },
-                )
-              else
-                ListTile(
-                  key: const ValueKey('annual-letter-nickname-row'),
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    annualLetterCardTitle(widget.snapshot.year, nickname),
-                  ),
-                  trailing: const Icon(Icons.edit_outlined),
-                  onTap: _saving
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('annual-letter-nickname'),
+                controller: _nickname,
+                focusNode: _nicknameFocus,
+                enabled: !_saving,
+                decoration: InputDecoration(
+                  labelText: '昵称（选填）',
+                  hintText: '输入昵称，预览会同步更新',
+                  errorText: _nicknameError,
+                  suffixIcon: _nickname.text.isEmpty
                       ? null
-                      : () {
-                          _c.update(
-                            () => _c.annualLetterNicknameEditing = true,
-                          );
-                          _nicknameFocus.requestFocus();
-                        },
+                      : IconButton(
+                          tooltip: '清除昵称',
+                          icon: const Icon(Icons.clear_rounded),
+                          onPressed: () {
+                            _nickname.clear();
+                            _c.annualLetterNickname = '';
+                            setState(() => _nicknameError = null);
+                          },
+                        ),
                 ),
+                onTap: () {
+                  _c.update(() => _c.annualLetterNicknameEditing = true);
+                },
+                onChanged: (value) {
+                  _c.annualLetterNickname = value;
+                  setState(() {
+                    _nicknameError = annualLetterNicknameError(value);
+                  });
+                },
+                onSubmitted: (_) {
+                  _nicknameFocus.unfocus();
+                  _c.update(() => _c.annualLetterNicknameEditing = false);
+                },
+              ),
             ],
           ),
         ),
@@ -1367,12 +1366,16 @@ class _AnnualLetterCardPainter extends CustomPainter {
   const _AnnualLetterCardPainter({
     required this.layout,
     required this.art,
+    required this.artSize,
     required this.snapshot,
+    required this.cutout,
   });
 
   final AnnualLetterCardLayout layout;
   final ui.Picture art;
+  final Size artSize;
   final AnnualLetterSnapshot snapshot;
+  final Color cutout;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1382,11 +1385,56 @@ class _AnnualLetterCardPainter extends CustomPainter {
       canvas: canvas,
       layout: layout,
       art: art,
+      artSize: artSize,
       snapshot: snapshot,
+      cutout: cutout,
     );
   }
 
   @override
   bool shouldRepaint(_AnnualLetterCardPainter oldDelegate) =>
-      layout != oldDelegate.layout || art != oldDelegate.art;
+      layout != oldDelegate.layout ||
+      art != oldDelegate.art ||
+      artSize != oldDelegate.artSize ||
+      cutout != oldDelegate.cutout;
+}
+
+class _AnnualLetterModeButton extends StatelessWidget {
+  const _AnnualLetterModeButton({
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.tokens,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final GalleryTokens tokens;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? tokens.surface : Colors.transparent,
+      borderRadius: BorderRadius.circular(11),
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(11),
+        child: SizedBox(
+          height: 36,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? tokens.text : tokens.muted,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

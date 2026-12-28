@@ -165,7 +165,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('年度总结卡片'), findsOneWidget);
     expect(find.text('保存图片'), findsOneWidget);
-    expect(find.text('我的 2026 年度足迹'), findsOneWidget);
+    expect(find.text('昼间'), findsOneWidget);
+    expect(find.text('夜间'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('annual-letter-nickname')),
+      findsOneWidget,
+    );
+    expect(find.text('昵称（选填）'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回来信'));
     await tester.pumpAndSettle();
