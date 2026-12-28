@@ -44,7 +44,7 @@ class ArchiveIdentityIndex {
 
   // Installation, initial seeding and any repair run in the migration
   // transaction. Only the primary keys are needed until someone asks to match.
-  Future<void> ensureInstalled() async {
+  Future<void> ensureInstalled({Set<String>? schemaObjects}) async {
     const clearNew = '''
       DELETE FROM archive_identity_keys WHERE card_id = NEW.card_id;
       DELETE FROM archive_import_pending WHERE card_id = NEW.card_id;
@@ -126,13 +126,18 @@ class ArchiveIdentityIndex {
       ...queues,
       ...triggers.keys,
     ];
-    final installed = await db
-        .customSelect(
-          "SELECT count(*) AS n FROM main.sqlite_master WHERE name IN (SELECT value FROM json_each(?))",
-          variables: [Variable(jsonEncode(names))],
-        )
-        .getSingle();
-    if (installed.read<int>('n') == names.length) return;
+    final installed =
+        schemaObjects ??
+        {
+          for (final row
+              in await db
+                  .customSelect(
+                    "SELECT name FROM main.sqlite_master WHERE name GLOB 'archive_*'",
+                  )
+                  .get())
+            row.read<String>('name'),
+        };
+    if (installed.containsAll(names)) return;
 
     await db.customStatement('''
       CREATE TABLE IF NOT EXISTS archive_identity_keys (

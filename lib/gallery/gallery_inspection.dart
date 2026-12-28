@@ -102,16 +102,21 @@ extension _GalleryInspection on _GalleryViewState {
                     ],
                   ),
                   _gap(14),
-                  _expand('expert:raw-process', '过程记录原始数据 0x1A / 0x1E', [
-                    _kv('0x1A 城市轨道 / 公交', '未保留'),
-                    _kv('0x1E 循环记录 1', '42 字节'),
-                    _gap(10),
-                    _hexBox(
-                      _spacedHex(
-                        (c.data.raw['shanghai'] as Map)['sfi1e'] as String,
+                  _expandLazy(
+                    'expert:raw-process',
+                    '过程记录原始数据 0x1A / 0x1E',
+                    () => [
+                      _kv('0x1A 城市轨道 / 公交', '未保留'),
+                      _kv('0x1E 循环记录 1', '42 字节'),
+                      _gap(10),
+                      _hexBox(
+                        _spacedHex(
+                          (c.data.raw['shanghai'] as Map)['sfi1e'] as String,
+                        ),
                       ),
-                    ),
-                  ], initiallyOpen: true),
+                    ],
+                    initiallyOpen: true,
+                  ),
                 ],
               },
           ],
@@ -127,7 +132,7 @@ extension _GalleryInspection on _GalleryViewState {
     String kind,
   ) => (c.data.expert[kind] as List).cast<GalleryRecord>().indexed.map((item) {
     final section = item.$2;
-    final rows = (section['rows'] as List).cast<List>();
+    final title = section['title'] as String;
     String value(List row) {
       final label = row[0] as String;
       if (['余额', '记录余额'].contains(label)) {
@@ -144,13 +149,21 @@ extension _GalleryInspection on _GalleryViewState {
       return row.length > 1 && row[1] != null ? row[1].toString() : '未知';
     }
 
-    return _expand('expert:$kind:${item.$1}', section['title'] as String, [
-      ...rows.map((row) => _kv(row[0] as String, value(row))),
+    List<Widget> buildRows() => [
+      for (final row in (section['rows'] as List).cast<List>())
+        _kv(row[0] as String, value(row)),
       if ((section['extra'] as String? ?? '').contains('hexbox')) ...[
         _gap(12),
         _hexBox(_spacedHex((c.data.raw['shanghai'] as Map)['sfi1e'] as String)),
       ],
-    ], initiallyOpen: section['open'] as bool? ?? true);
+    ];
+
+    return _expandLazy(
+      'expert:$kind:${item.$1}',
+      title,
+      buildRows,
+      initiallyOpen: section['open'] as bool? ?? true,
+    );
   }).toList();
 
   Widget _compliance() {
@@ -264,15 +277,21 @@ extension _GalleryInspection on _GalleryViewState {
 
   Widget _knowledgePage(
     GalleryRecord data, {
-    Map<String, GalleryKnowledgeCity>? indexedCities,
+    GalleryKnowledgeOverview? overview,
   }) {
     final name = data['name'] as String? ?? '参考数据';
     final rawRegions = data['regions'];
     final regions = rawRegions is List
         ? rawRegions.whereType<GalleryRecord>().toList(growable: false)
         : null;
-    final stats = _knowledgeStats(regions);
-    final cities = regions ?? const <GalleryRecord>[];
+    final stats = overview == null
+        ? _knowledgeStats(regions)
+        : (
+            cities: overview.cities.length,
+            lines: overview.lineCount,
+            stations: overview.stationCount,
+          );
+    final cityCount = stats.cities;
     final unavailable = data['unavailable'] == true;
     return _knowledgeHomeList([
       _gap(2),
@@ -316,7 +335,7 @@ extension _GalleryInspection on _GalleryViewState {
             _text(
               unavailable
                   ? '$_knowledgeDownloadHint仍可读卡和查看档案。'
-                  : indexedCities != null
+                  : overview != null
                   ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
                   : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
               role: GalleryTypography.caption,
@@ -329,36 +348,50 @@ extension _GalleryInspection on _GalleryViewState {
         radius: 20,
       ),
       _gap(6),
-      _expand('knowledge:meta', '数据来源与版本', [
-        _kv('资料来源', data['source'] as String?),
-        _kv('数据库版本', data['version']?.toString()),
-        _kv('数据包版本', data['formatVersion']?.toString()),
-        _kv('来源 SHA256', data['sha256'] as String?),
-        for (final pair in [
-          ('cities', '城市码表'),
-          ('cards', '机构指纹'),
-          ('catalog', '卡片目录'),
-          ('terminals', '终端规则'),
-          ('routes', '线路规则'),
-          ('bus', '公交资料'),
-          ('prefixes', '前缀规则'),
-        ])
-          if (data[pair.$1] != null)
-            _kv(pair.$2, _groupNumber(data[pair.$1] as int)),
-      ], initiallyOpen: c.knowledgeMetadata),
+      _expandLazy(
+        'knowledge:meta',
+        '数据来源与版本',
+        () => [
+          _kv('资料来源', data['source'] as String?),
+          _kv('数据库版本', data['version']?.toString()),
+          _kv('数据包版本', data['formatVersion']?.toString()),
+          _kv('来源 SHA256', data['sha256'] as String?),
+          for (final pair in [
+            ('cities', '城市码表'),
+            ('cards', '机构指纹'),
+            ('catalog', '卡片目录'),
+            ('terminals', '终端规则'),
+            ('routes', '线路规则'),
+            ('bus', '公交资料'),
+            ('prefixes', '前缀规则'),
+          ])
+            if (data[pair.$1] != null)
+              _kv(pair.$2, _groupNumber(data[pair.$1] as int)),
+        ],
+        initiallyOpen: c.knowledgeMetadata,
+      ),
       _sectionTitle(
         '城市列表',
-        trailing: regions == null ? '未知' : '${cities.length} 个城市',
+        trailing: cityCount == null ? '未知' : '$cityCount 个城市',
       ),
-      if (cities.isEmpty)
+      if (cityCount == null || cityCount == 0)
         _empty(
           '暂无城市数据',
           unavailable ? '当前没有该体系的可用资料。' : '当前参考数据未收录该体系的城市与线路。',
           icon: Icons.location_city_outlined,
         )
       else
-        for (final (index, region) in cities.indexed)
-          _knowledgeCityCard(index, region, indexedCities?[region['code']]),
+        for (var index = 0; index < cityCount; index++)
+          Builder(
+            builder: (_) {
+              final city = overview?.cities[index];
+              return _knowledgeCityCard(
+                index,
+                city == null ? regions![index] : _liveKnowledgeRegion(city),
+                city,
+              );
+            },
+          ),
       _gap(4),
     ]);
   }
@@ -824,10 +857,10 @@ extension _GalleryInspection on _GalleryViewState {
         if (q.result != null)
           ..._qrResult(q.result!)
         else if (q.raw.isNotEmpty)
-          _expand(
+          _expandLazy(
             'qr:failed-raw',
             '原始数据（${q.raw.length} 字节）',
-            [_hexBox(galleryHex(q.raw))],
+            () => [_hexBox(galleryHex(q.raw))],
             initiallyOpen: true,
             surface: false,
           )
@@ -864,7 +897,7 @@ extension _GalleryInspection on _GalleryViewState {
 
   Widget _liveQr(AppDependencies app) {
     final qr = app.qrData;
-    final issuer = qr == null
+    late final issuer = qr == null
         ? '未知'
         : app.cardPrefixByIssuerId(qr.issuerIdText)?.cardName ?? '未知';
     final certificate = qr?.issuerCertificate;
@@ -983,10 +1016,10 @@ extension _GalleryInspection on _GalleryViewState {
           ),
         ),
         _gap(14),
-        _expand(
+        _expandLazy(
           'live-qr:info',
           '乘车码信息',
-          [
+          () => [
             _kv('版本', qr.versionHex),
             _kv('声明长度', '${qr.declaredLength} 字节'),
             _kv('数据总长', '${qr.raw.length} 字节'),
@@ -1011,10 +1044,10 @@ extension _GalleryInspection on _GalleryViewState {
           initiallyOpen: true,
           surface: false,
         ),
-        _expand(
+        _expandLazy(
           'live-qr:time',
           '时间信息',
-          [
+          () => [
             _kv('授权过期时间', _qrClock(qr.authorizationExpiryUtc)),
             _kv('二维码有效时间', '${qr.qrValiditySeconds} 秒'),
             _kv('二维码生成时间', _qrClock(qr.generationTimeUtc)),
@@ -1031,10 +1064,10 @@ extension _GalleryInspection on _GalleryViewState {
           surface: false,
         ),
         if (certificate != null)
-          _expand(
+          _expandLazy(
             'live-qr:certificate',
             '证书信息',
-            [
+            () => [
               _kv(
                 '记录头',
                 '0x${certificate.recordHeader.toRadixString(16).padLeft(2, '0').toUpperCase()}',
@@ -1061,18 +1094,18 @@ extension _GalleryInspection on _GalleryViewState {
             initiallyOpen: false,
             surface: false,
           ),
-        _expand(
+        _expandLazy(
           'live-qr:raw',
           '原始数据（${qr.raw.length} 字节）',
-          [_hexBox(hexBytes(qr.raw))],
+          () => [_hexBox(hexBytes(qr.raw))],
           initiallyOpen: false,
           surface: false,
         ),
-      ] else if (app.qrRaw != null)
-        _expand(
+      ] else if (app.qrRaw case final raw?)
+        _expandLazy(
           'live-qr:failed-raw',
-          '原始数据（${app.qrRaw!.length} 字节）',
-          [_hexBox(hexBytes(app.qrRaw!))],
+          '原始数据（${raw.length} 字节）',
+          () => [_hexBox(hexBytes(raw))],
           initiallyOpen: true,
           surface: false,
         )
@@ -1120,8 +1153,8 @@ extension _GalleryInspection on _GalleryViewState {
   List<Widget> _qrResult(GalleryRecord r) {
     final expired = r['expired'] == true;
     final raw = r['raw'] as List;
-    final certificate = r['certificate'] as List;
-    final basic = <List<String>>[
+    late final certificate = r['certificate'] as List;
+    late final basic = <List<String>>[
       ['版本', '0x80'],
       ['声明长度', '${raw.length - 3} 字节（数据体，自证书起）'],
       ['数据总长', '${raw.length} 字节'],
@@ -1134,13 +1167,13 @@ extension _GalleryInspection on _GalleryViewState {
       ['用户账户类型', '0x01'],
       ['单次消费金额上限', '20.00 元'],
     ];
-    final timing = <List<String>>[
+    late final timing = <List<String>>[
       ['授权过期时间', _qrTime(2000000000)],
       ['二维码有效时间', '300 秒'],
       ['二维码生成时间', _qrTime(r['generation'] as int)],
       ['二维码状态', expired ? '已超出生成时间 + 有效时间窗口' : '有效期内（获取时）'],
     ];
-    final cert = <List<String>>[
+    late final cert = <List<String>>[
       ['记录头', '0x24'],
       ['服务标识', '01010000（交通电子现金应用）'],
       ['中心 CA 公钥索引', '1'],
@@ -1192,17 +1225,17 @@ extension _GalleryInspection on _GalleryViewState {
         ),
       ),
       _gap(14),
-      _expand(
+      _expandLazy(
         'qr:info',
         '乘车码信息',
-        basic.map((row) => _kv(row[0], row[1])).toList(),
+        () => basic.map((row) => _kv(row[0], row[1])).toList(),
         initiallyOpen: true,
         surface: false,
       ),
-      _expand(
+      _expandLazy(
         'qr:time',
         '时效信息',
-        [
+        () => [
           ...timing.map((row) => _kv(row[0], row[1])),
           _gap(8),
           _text(
@@ -1214,20 +1247,33 @@ extension _GalleryInspection on _GalleryViewState {
         initiallyOpen: true,
         surface: false,
       ),
-      _expand('qr:key', '用户公钥与自定义域', [
-        _kv('支付账户用户公钥', galleryHex(r['userKey'] as List)),
-        _kv('发卡机构自定义域', '3 字节'),
-        _gap(8),
-        _hexBox(galleryHex(r['custom'] as List)),
-      ], surface: false),
-      _expand('qr:certificate', '发卡机构公钥证书（117 字节）', [
-        ...cert.map((row) => _kv(row[0], row[1])),
-        _gap(10),
-        _hexBox(galleryHex(certificate)),
-      ], surface: false),
-      _expand('qr:raw', '二维码原始数据（${raw.length} 字节）', [
-        _hexBox(galleryHex(raw)),
-      ], surface: false),
+      _expandLazy(
+        'qr:key',
+        '用户公钥与自定义域',
+        () => [
+          _kv('支付账户用户公钥', galleryHex(r['userKey'] as List)),
+          _kv('发卡机构自定义域', '3 字节'),
+          _gap(8),
+          _hexBox(galleryHex(r['custom'] as List)),
+        ],
+        surface: false,
+      ),
+      _expandLazy(
+        'qr:certificate',
+        '发卡机构公钥证书（117 字节）',
+        () => [
+          ...cert.map((row) => _kv(row[0], row[1])),
+          _gap(10),
+          _hexBox(galleryHex(certificate)),
+        ],
+        surface: false,
+      ),
+      _expandLazy(
+        'qr:raw',
+        '二维码原始数据（${raw.length} 字节）',
+        () => [_hexBox(galleryHex(raw))],
+        surface: false,
+      ),
       _text(
         '仅展示解析信息，未进行密码学签名验证。',
         role: GalleryTypography.caption,

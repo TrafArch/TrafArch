@@ -83,7 +83,7 @@ void main() {
               expect(
                 (await db.customSelect('PRAGMA user_version').getSingle())
                     .read<int>('user_version'),
-                8,
+                9,
               );
               final columns = await db
                   .customSelect('PRAGMA table_info(saved_cards)')

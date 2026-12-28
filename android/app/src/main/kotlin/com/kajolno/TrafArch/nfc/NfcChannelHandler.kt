@@ -115,8 +115,8 @@ internal class NfcChannelHandler(private val activity: Activity, messenger: Bina
     }
 
     fun onResume() {
-        status.refresh()
-        sessions.onResume()
+        // Use one live adapter query for this main-loop callback only.
+        sessions.onResume(status.refresh() == true)
     }
     fun onPause() = sessions.onPause()
 

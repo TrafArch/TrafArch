@@ -45,18 +45,18 @@ extension _GalleryFacePreparation on _GalleryViewState {
     left: 0,
     right: 0,
     top: 0,
-    child: Offstage(
-      child: ExcludeFocus(
-        child: TickerMode(
-          enabled: false,
-          child: GalleryReadingSurface(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: ValueListenableBuilder(
-                valueListenable: slot,
-                builder: (_, card, _) {
-                  if (card == null) return const SizedBox.shrink();
-                  return KeyedSubtree(
+    child: ValueListenableBuilder(
+      valueListenable: slot,
+      builder: (_, card, _) {
+        if (card == null) return const SizedBox.shrink();
+        return Offstage(
+          child: ExcludeFocus(
+            child: TickerMode(
+              enabled: false,
+              child: GalleryReadingSurface(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: KeyedSubtree(
                     key: ObjectKey(card),
                     child: _withFaceInk(
                       card,
@@ -72,13 +72,13 @@ extension _GalleryFacePreparation on _GalleryViewState {
                       wallet: slot.wallet,
                       onPrepared: () => slot.finish(card),
                     ),
-                  );
-                },
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     ),
   );
 }

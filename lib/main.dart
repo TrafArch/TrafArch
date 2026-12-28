@@ -9,7 +9,12 @@ import 'app/third_party_licenses.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerThirdPartyLicenses();
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  // Send the request before drawing, but let the local consent lookup start
+  // while Android acknowledges the window mode.
+  final edgeToEdge = SystemChrome.setEnabledSystemUIMode(
+    SystemUiMode.edgeToEdge,
+  );
   installReleaseErrorPresentation();
   runApp(const LegalConsentGate(child: TransitCardAnalyzerApp()));
+  await edgeToEdge;
 }

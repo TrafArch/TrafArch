@@ -33,6 +33,68 @@ import 'support/test_database.dart';
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
 
 void main() {
+  test('单次投影保留同批重复槽位、跨批不同名称和每个来源的独立证据', () {
+    CardReadBatch batch(int n, String label) {
+      final raw = jsonDecode(
+        _snapshot(
+          processes: [_cycle(entry: false), _cycle(entry: false)],
+          marker: 'read-$n',
+        ),
+      ) as Map<String, dynamic>;
+      for (final item in raw['cycle'] as List) {
+        item['capturedDisplay'] = {'station': label};
+      }
+      return CardReadBatch(
+        id: 'batch-$n',
+        cardId: 'card',
+        cardFingerprint: 'test:card',
+        readAt: n,
+        parseVersion: 12,
+        payloadJson: jsonEncode(raw),
+      );
+    }
+
+    final prepared = ArchiveBatchRecords();
+    final history = ArchiveHistory.project(
+      ArchiveRows(
+        card: const SavedCard(
+          id: 'card',
+          cardFingerprint: 'test:card',
+          cardType: 'china_tunion',
+          identificationSource: 'test',
+          createdAt: 1,
+          updatedAt: 2,
+        ),
+        batches: [batch(1, '原站名'), batch(2, '新站名')],
+      ),
+      batchRecords: prepared,
+    );
+    final merged = history.records.single;
+    expect(merged.sources, hasLength(4));
+    expect(merged.capturedDisplay('station'), '新站名');
+    for (final capture in history.batches) {
+      final slots = prepared[capture]!;
+      expect(slots.map((row) => row.sources.single.path), [
+        'cycle[0]',
+        'cycle[1]',
+      ]);
+      for (final row in slots) {
+        expect(row.sources.single.batchId, capture.id);
+        expect(merged.sources, contains(same(row.sources.single)));
+        expect(
+          row.capturedDisplay('station'),
+          capture.readAt == 2 ? '新站名' : '原站名',
+        );
+      }
+    }
+    final journeys = presentArchiveJourneys(
+      history.records,
+      batches: history.batches,
+      batchRecords: prepared,
+    ).journeys;
+    expect(journeys, hasLength(4), reason: '同批相同原文的两个槽不建立唯一跨批配对');
+  });
+
   test('泉城通旧档案多次捕获的空白公交槽只保留原始证据 (#153)', () {
     final body = '${'00' * 81}AB869AD43230305A${'00' * 25}';
     final slot = '27027D0101${'00' * 9}$body';

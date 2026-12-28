@@ -14,6 +14,37 @@ class NfcAdapterStatusStreamTest {
     }
 
     @Test
+    fun resumeGetsOneLiveSnapshotEvenWhenTheStatusDidNotChange() {
+        val snapshots = listOf(true, true, false, null, true)
+        var reads = 0
+        val changes = mutableListOf<Boolean>()
+        val stream = NfcAdapterStatusStream({ snapshots[reads++] }, { changes.add(it) })
+        for ((index, enabled) in snapshots.withIndex()) {
+            assertEquals(enabled, stream.refresh())
+            assertEquals(index + 1, reads)
+        }
+        assertEquals(listOf(true, false, false, true), changes)
+    }
+
+    @Test
+    fun resumeSubscriptionAndUnknownBroadcastEachTakeTheirOwnSnapshot() {
+        var enabled: Boolean? = false
+        var reads = 0
+        val stream = NfcAdapterStatusStream({ reads++; enabled }, {})
+        assertEquals(false, stream.refresh())
+        enabled = true
+        val sink = Sink()
+        stream.onListen(null, sink)
+        enabled = null
+        stream.onAdapterState(-1)
+        stream.onAdapterState(NfcAdapter.STATE_TURNING_ON)
+        enabled = true
+        assertEquals(true, stream.refresh())
+        assertEquals(4, reads)
+        assertEquals(listOf("enabled", "unavailable", "disabled", "enabled"), sink.events)
+    }
+
+    @Test
     fun quickSettingsStopsWaitingOnTurningOffAndAllowsReadingOnlyWhenFullyOn() {
         val readerEnabled = mutableListOf<Boolean>()
         val stream = NfcAdapterStatusStream({ true }, { readerEnabled.add(it) })

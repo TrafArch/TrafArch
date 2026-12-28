@@ -35,47 +35,27 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
             ),
           ]);
         }
-        final index = snapshot.requireData;
-        final cities = {
-          for (final city in index.cities)
-            if (city.system == system) city.code: city,
-        };
         return _knowledgePage(
-          _liveKnowledgeRecord(cities.values, system, active),
-          indexedCities: cities,
+          _liveKnowledgeRecord(system, active),
+          overview: snapshot.requireData.overview(system),
         );
       },
     );
   }
 
-  GalleryRecord _liveKnowledgeRecord(
-    Iterable<GalleryKnowledgeCity> cities,
-    String system,
-    KnowledgeBase? active,
-  ) {
-    // regions 与样例数据同构：首页概况的三项统计（城市数量、线路数量、
-    // 站点数量）由页面按这些真实结构推导，站点按同城同名去重；结构缺失的
-    // 维度返回 null 并显示「未知」。version/sha256 来自已校验发布包。
-    final regions = [
-      for (final city in cities)
-        {
-          'code': city.code,
-          'name': city.name,
-          'province': city.province,
-          'lineCount': city.lines.length,
-          'entries': city.codeCount,
-          'lines': [
-            for (final line in city.lines)
-              {
-                'name': line.name,
-                'stations': [for (final station in line.stations) station.name],
-              },
-          ],
-        },
-    ];
-    final coverage = active?.coverageDatasets.where(
-      (dataset) => dataset.system.toUpperCase() == system,
-    );
+  // 首页简介只显示前三条线路。完整线路和站点由详情页直接从索引读取。
+  GalleryRecord _liveKnowledgeRegion(GalleryKnowledgeCity city) => {
+    'code': city.code,
+    'name': city.name,
+    'province': city.province,
+    'lineCount': city.lines.length,
+    'entries': city.codeCount,
+    'lines': [
+      for (final line in city.lines.take(3)) {'name': line.name},
+    ],
+  };
+
+  GalleryRecord _liveKnowledgeRecord(String system, KnowledgeBase? active) {
     final available = active?.packagePaths.containsKey(system) == true;
     return {
       'name': system == 'TU' ? '交通联合' : '城市一卡通',
@@ -84,16 +64,6 @@ extension _GalleryLiveKnowledge on _GalleryViewState {
       'version': active?.packageVersions[system] ?? '不可用',
       'source': available ? '$system 在线更新' : '未启用',
       'sha256': active?.packageHashes[system] ?? '未提供',
-      'regions': regions,
-      'entries':
-          coverage?.fold<int>(
-            0,
-            (total, item) => total + item.entryCountOverride,
-          ) ??
-          regions.fold<int>(
-            0,
-            (total, item) => total + (item['entries'] as int),
-          ),
       if (active != null && available)
         if (system == 'TU') ...{
           'cities': active.cities.length,

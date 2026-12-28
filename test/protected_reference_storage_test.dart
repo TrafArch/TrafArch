@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -6,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_cache.dart';
+import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/reference_updates.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
@@ -32,6 +35,87 @@ class _InterruptedAssets extends MissingTestAssets {
   Future<ByteData> load(String key) {
     onLoad?.call();
     return super.load(key);
+  }
+}
+
+// Observe the actual reads of downloaded and installed fixture files. SQLite
+// still opens the real paths, and all metadata comes from the filesystem.
+final class _PackageReads extends IOOverrides {
+  final counts = <String, int>{};
+  Future<void> Function(String name)? beforeRead;
+  void Function(String name, bool syncStat)? beforeAccess;
+  Uint8List? inspectionReplacement;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    final name = file.uri.pathSegments.last;
+    if (name == 'candidate.sqlite' && inspectionReplacement != null) {
+      return _ReplacedCandidate(file, inspectionReplacement!);
+    }
+    if (!RegExp(r'^(?:tu-|cu-)?[0-9a-f]{64}\.sqlite$').hasMatch(name)) {
+      return file;
+    }
+    return _ObservedPackage(file, () async {
+      counts.update(name, (n) => n + 1, ifAbsent: () => 1);
+      await beforeRead?.call(name);
+    }, (syncStat) => beforeAccess?.call(name, syncStat));
+  }
+}
+
+class _ReplacedCandidate extends Fake implements File {
+  _ReplacedCandidate(this.file, this.replacement);
+  final File file;
+  final Uint8List replacement;
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) => file.writeAsBytes(replacement, mode: mode, flush: flush);
+}
+
+class _ObservedPackage extends Fake implements File {
+  _ObservedPackage(this.file, this.beforeRead, this.beforeAccess);
+  final File file;
+  final Future<void> Function() beforeRead;
+  final void Function(bool syncStat) beforeAccess;
+
+  @override
+  String get path {
+    beforeAccess(false);
+    return file.path;
+  }
+
+  @override
+  Directory get parent => file.parent;
+  @override
+  File get absolute => file.absolute;
+  @override
+  Uri get uri => file.uri;
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Future<FileStat> stat() => file.stat();
+  @override
+  FileStat statSync() {
+    beforeAccess(true);
+    return file.statSync();
+  }
+
+  @override
+  Future<int> length() => file.length();
+  @override
+  Future<Uint8List> readAsBytes() async {
+    await beforeRead();
+    return file.readAsBytes();
+  }
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) async* {
+    await beforeRead();
+    yield* file.openRead(start, end);
   }
 }
 
@@ -188,6 +272,362 @@ void main() {
       first.dispose();
     }
   }
+
+  test('并发初始化共用一次 TU/CU 原件和运行副本校验，直接用已核验的连接查询', () async {
+    await installPair();
+    final reads = _PackageReads();
+    final controller = ReferenceDataController(MissingTestAssets());
+    addTearDown(controller.dispose);
+    await IOOverrides.runWithIOOverrides(
+      () => Future.wait([controller.initialize(), controller.initialize()]),
+      reads,
+    );
+    expect(controller.error, isNull);
+    final knowledge = controller.knowledge!;
+    expect(knowledge.packageHashes, {'TU': digest(tu), 'CU': digest(cu)});
+    expect(knowledge.tuStations!.db.select('SELECT 1'), hasLength(1));
+    expect(
+      knowledge.cuRepository!.package.document('card_catalog'),
+      isA<Map>(),
+    );
+    expect(reads.counts, {
+      '${digest(tu)}.sqlite': 1,
+      'tu-${digest(tu)}.sqlite': 1,
+      '${digest(cu)}.sqlite': 1,
+      'cu-${digest(cu)}.sqlite': 1,
+    });
+  });
+
+  Uint8List largeCu({String city = '测试城市', int tables = 0}) => cuFixture(
+    addRows: (db) {
+      db.execute(
+        'CREATE TABLE padding(data BLOB);'
+        'INSERT INTO padding VALUES(zeroblob(1048576))',
+      );
+      db.execute(
+        "UPDATE region_codes SET region_name=? WHERE region_code='0009'",
+        [city],
+      );
+      for (var i = 0; i < tables; i++) {
+        db.execute('CREATE TABLE sample_$i (id INTEGER)');
+      }
+    },
+  );
+
+  test('热更新大包复用已验证的运行库，不在主线程回读原件，保留缺原件的同版另一库', () async {
+    final large = largeCu(tables: 16);
+    final hash = digest(large);
+    final controller = ReferenceDataController(MissingTestAssets());
+    addTearDown(controller.dispose);
+    await install(controller, 'TU', 5, tu);
+    await installed('${digest(tu)}.sqlite').delete();
+    final reads = _PackageReads();
+    await IOOverrides.runWithIOOverrides(
+      () => install(controller, 'CU', 9, large),
+      reads,
+    );
+    final knowledge = controller.knowledge!;
+    expect(knowledge.packageHashes, {'TU': digest(tu), 'CU': hash});
+    expect(controller.cuCityNameOf('0009'), '测试城市');
+    expect(knowledge.tuStations!.db.select('SELECT 1'), hasLength(1));
+    expect(reads.counts['$hash.sqlite'], isNull);
+    expect(digest(await installed('$hash.sqlite').readAsBytes()), hash);
+    expect((await controller.cachedStationReference('CU')).available, isTrue);
+  });
+
+  test('热更新交接时退出，未领用的运行副本可清理且不切换发布记录', () async {
+    final large = largeCu();
+    final hash = digest(large);
+    final controller = ReferenceDataController(MissingTestAssets());
+    await controller.initialize();
+    var stopped = false;
+    final reads = _PackageReads()
+      ..beforeAccess = (name, _) {
+        if (!stopped && name == '$hash.sqlite') {
+          stopped = true;
+          controller.dispose();
+        }
+      };
+    addTearDown(() {
+      if (!stopped) controller.dispose();
+    });
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => install(controller, 'CU', 9, large),
+        reads,
+      ),
+      throwsStateError,
+    );
+    expect(stopped, isTrue);
+    expect(await installed('CU.json').exists(), isFalse);
+    await ReferenceCache.prune(const {});
+    expect(
+      await File('${support.path}/trafarch_reference/cu-$hash.sqlite').exists(),
+      isFalse,
+    );
+  });
+
+  for (final changeRuntimeCopy in [false, true]) {
+    test('热更新核验实际发布文件和交接副本，失败仍用旧库 runtime=$changeRuntimeCopy', () async {
+      final controller = ReferenceDataController(MissingTestAssets());
+      addTearDown(controller.dispose);
+      await install(controller, 'CU', 7, cu);
+      final previous = controller.knowledge;
+      final large = largeCu();
+      final hash = digest(large);
+      final payload = installed('$hash.sqlite');
+      final runtime = File(
+        '${support.path}/trafarch_reference/cu-$hash.sqlite',
+      );
+      var changed = false;
+      final reads = _PackageReads()
+        ..beforeAccess = (name, finalStat) {
+          if (changed || name != '$hash.sqlite' || !payload.existsSync()) {
+            return;
+          }
+          if (changeRuntimeCopy) {
+            if (!finalStat) return;
+            // Invalidate the checked runtime file between verification and
+            // handoff, even though its length and table counts still match.
+            runtime.setLastModifiedSync(DateTime.utc(2020));
+          } else {
+            final altered = Uint8List.fromList(large)..[large.length - 1] ^= 1;
+            payload.writeAsBytesSync(altered, flush: true);
+          }
+          changed = true;
+        };
+      await expectLater(
+        IOOverrides.runWithIOOverrides(
+          () => install(controller, 'CU', 8, large),
+          reads,
+        ),
+        throwsFormatException,
+      );
+      expect(changed, isTrue);
+      expect(controller.knowledge, same(previous));
+      expect((await controller.cachedStationReference('CU')).revision, 7);
+      await install(controller, 'CU', 8, large);
+      expect(controller.knowledge!.packageHashes['CU'], hash);
+      expect(digest(await payload.readAsBytes()), hash);
+      expect(controller.cuCityNameOf('0009'), '测试城市');
+    });
+  }
+
+  test('大包热更新校验实际写入的临时文件，等长替换不进入安装目录', () async {
+    final large = largeCu();
+    final hash = digest(large);
+    final other = largeCu(city: '替换城市');
+    expect(other.length, large.length);
+    final store = ReferenceUpdates(MissingTestAssets());
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => store.stageProtected('CU', hash, large),
+        _PackageReads()..inspectionReplacement = other,
+      ),
+      throwsFormatException,
+    );
+    expect(await installed('$hash.sqlite').exists(), isFalse);
+    expect(await installed('CU.json').exists(), isFalse);
+    expect(await installed('CU.json').parent.list().isEmpty, isTrue);
+    expect(
+      await File('${support.path}/trafarch_reference/cu-$hash.sqlite').exists(),
+      isFalse,
+    );
+  });
+
+  test('大包内存摘要处理让出事件循环，仍核验到最后一字节', () async {
+    final large = largeCu();
+    final hash = digest(large);
+    large[large.length - 1] ^= 1;
+    final bundle = StationPackageBundle(MissingTestAssets(), {
+      'CU': (spec: {'sha256': hash, 'bytes': large.length}, bytes: large),
+    });
+    var processed = false;
+    Timer.run(() => processed = true);
+    await expectLater(
+      ReferencePackage.open('CU', bundle: bundle),
+      throwsFormatException,
+    );
+    expect(processed, isTrue);
+    expect(await support.list().isEmpty, isTrue);
+  });
+
+  test('大包逐表核验期间可以处理事件，仍拒绝末表计数错误', () async {
+    final large = largeCu(tables: 64);
+    final spec = <String, dynamic>{
+      'sha256': digest(large),
+      'bytes': large.length,
+      'content_version': 'fixture-v1',
+      'tables': {for (var i = 0; i < 64; i++) 'sample_$i': 0, 'regions': 2},
+    };
+    final bundle = StationPackageBundle(MissingTestAssets(), {
+      'CU': (spec: spec, bytes: large),
+    });
+    var processed = false;
+    final access = _PackageReads()
+      ..beforeAccess = (_, syncStat) {
+        // Queue an event after the final digest and immediately before SQLite.
+        if (syncStat) Timer.run(() => processed = true);
+      };
+    await expectLater(
+      IOOverrides.runWithIOOverrides(
+        () => ReferencePackage.open('CU', bundle: bundle),
+        access,
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          contains('table count mismatch: regions'),
+        ),
+      ),
+    );
+    expect(processed, isTrue);
+  });
+
+  test('大包后台核验结束到打开连接前等长替换副本，不发布错误资料并可重试', () async {
+    final large = largeCu();
+    final hash = digest(large);
+    final store = ReferenceUpdates(MissingTestAssets());
+    final staged = await store.stageProtected('CU', hash, large);
+    await store.activateProtected('CU', staged.spec, 12);
+    final copy = File('${support.path}/trafarch_reference/cu-$hash.sqlite');
+    final replacement = await File('${support.path}/replacement.sqlite')
+        .writeAsBytes(largeCu(city: '替换城市'));
+    expect(await replacement.length(), large.length);
+    await replacement.setLastModified(
+      (await copy.lastModified()).subtract(const Duration(minutes: 1)),
+    );
+    var verifying = false;
+    var replaced = false;
+    final access = _PackageReads()
+      ..beforeAccess = (name, _) {
+        // The worker receives both paths synchronously. Replace the file at
+        // the first owner-side check or SQLite open after its result arrives.
+        if (name == '$hash.sqlite') {
+          scheduleMicrotask(() => verifying = true);
+        } else if (verifying && !replaced && name == 'cu-$hash.sqlite') {
+          replacement.renameSync(copy.path);
+          replaced = true;
+        }
+      };
+    final controller = ReferenceDataController(MissingTestAssets());
+    addTearDown(controller.dispose);
+    await IOOverrides.runWithIOOverrides(controller.initialize, access);
+    expect(replaced, isTrue);
+    expect(controller.cuCityNameOf('0009'), isNull);
+    expect(controller.knowledge!.packagePaths, isEmpty);
+    await controller.initialize();
+    expect(controller.cuCityNameOf('0009'), '测试城市');
+    expect(digest(await copy.readAsBytes()), hash);
+  });
+
+  test('大包在后台核验原件和副本，修复损坏副本但拒绝同长度损坏的原件', () async {
+    final large = largeCu();
+    final hash = digest(large);
+    final store = ReferenceUpdates(MissingTestAssets());
+    final staged = await store.stageProtected('CU', hash, large);
+    await store.activateProtected('CU', staged.spec, 12);
+    final payload = installed('$hash.sqlite');
+    final copy = File('${support.path}/trafarch_reference/cu-$hash.sqlite');
+    final reads = _PackageReads();
+    final first = ReferenceDataController(MissingTestAssets());
+    try {
+      await IOOverrides.runWithIOOverrides(first.initialize, reads);
+      expect(first.knowledge!.packageHashes, {'CU': hash});
+      expect(first.cuCityNameOf('2000'), '测试城市');
+      expect(reads.counts, isEmpty);
+    } finally {
+      first.dispose();
+    }
+
+    final corrupt = Uint8List.fromList(large)..[large.length - 1] ^= 1;
+    await copy.writeAsBytes(corrupt, flush: true);
+    final repaired = [
+      for (var i = 0; i < 3; i++) ReferenceDataController(MissingTestAssets()),
+    ];
+    final other = await File('${support.path}/other.sqlite')
+        .writeAsBytes(corrupt);
+    try {
+      await Future.wait([
+        for (final controller in repaired) controller.initialize(),
+        // A concurrent caller with the same declared digest must still verify
+        // its own source, even while the valid callers are repairing the copy.
+        expectLater(
+          ReferencePackage.openDownloaded(
+            'CU',
+            staged.spec,
+            other,
+            large.length,
+          ).then((package) => package.close()),
+          throwsFormatException,
+        ),
+      ]);
+      while (repaired.isNotEmpty) {
+        final knowledge = repaired.last.knowledge!;
+        expect(knowledge.packageHashes, {'CU': hash});
+        expect(
+          knowledge.cuRepository!.package.document('card_catalog'),
+          isA<Map>(),
+        );
+        repaired.removeLast().dispose();
+      }
+      expect(digest(await copy.readAsBytes()), hash);
+    } finally {
+      for (final controller in repaired) {
+        controller.dispose();
+      }
+    }
+
+    await payload.writeAsBytes(corrupt, flush: true);
+    final rejected = ReferenceDataController(MissingTestAssets());
+    addTearDown(rejected.dispose);
+    expect(await rejected.cachedStationReference('CU'), (
+      revision: 12,
+      sha256: hash,
+      available: false,
+    ));
+    expect(rejected.knowledge!.packagePaths, isEmpty);
+    expect(digest(await copy.readAsBytes()), hash);
+  });
+
+  test('恢复期间已验证的连接防止其他控制器误删，提前销毁后释放全部副本', () async {
+    await installPair();
+    final tuCopy = File(
+      '${support.path}/trafarch_reference/tu-${digest(tu)}.sqlite',
+    );
+    final cuCopy = File(
+      '${support.path}/trafarch_reference/cu-${digest(cu)}.sqlite',
+    );
+    final waiting = Completer<void>();
+    final resume = Completer<void>();
+    final reads = _PackageReads()
+      ..beforeRead = (name) async {
+        if (name == '${digest(cu)}.sqlite' && !waiting.isCompleted) {
+          waiting.complete();
+          await resume.future;
+        }
+      };
+    final controller = ReferenceDataController(MissingTestAssets());
+    final loading = IOOverrides.runWithIOOverrides(
+      controller.initialize,
+      reads,
+    );
+    try {
+      await Future.any([waiting.future, loading]);
+      expect(waiting.isCompleted, isTrue);
+      await ReferenceCache.prune({'CU': digest(cu)});
+      expect(await tuCopy.exists(), isTrue);
+    } finally {
+      controller.dispose();
+      resume.complete();
+      await loading;
+    }
+    expect(controller.knowledge, isNull);
+    await ReferenceCache.prune(const {});
+    expect(await tuCopy.exists(), isFalse);
+    expect(await cuCopy.exists(), isFalse);
+  });
 
   test('离线补载 TU 时 CU 原件已丢失，保留本次会话已验证的 CU', () async {
     await installPair();

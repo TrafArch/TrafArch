@@ -36,7 +36,7 @@ void main() {
 
   AppDependencies appFor(
     _Memory memory, {
-    _Nfc? nfc,
+    NfcChannel? nfc,
     SettingsStore? settings,
     AppDatabase? database,
   }) {
@@ -575,6 +575,110 @@ void main() {
     expect(restored.snapshotJson == snapshot, isTrue);
     expect(restored.pending!.sessionDataJson == snapshot, isTrue);
     expect(restored.frames, capture.frames);
+  });
+
+  String largeCheckpoint() {
+    final checkpoint = jsonDecode(_state().encode()) as Map;
+    final wire = checkpoint['capture'] as Map;
+    final original = jsonDecode(wire['snapshotJson'] as String) as Map;
+    wire['snapshotJson'] = jsonEncode({
+      ...original,
+      'futureEvidence': '读' * 128000,
+    });
+    checkpoint['route'] = '/settings';
+    return jsonEncode(checkpoint);
+  }
+
+  test('启动恢复大快照时允许先处理用户导航，保留完整待保存证据', () async {
+    final text = largeCheckpoint();
+    final snapshot = jsonDecode(text)['capture']['snapshotJson'];
+    final memory = _Memory()..text = text;
+    final app = appFor(memory);
+    await app.settings.initialize();
+    final initializing = app.init();
+    // Simulate a navigation event in the first turn after storage responded.
+    await Future<void>.delayed(Duration.zero);
+    expect(memory.text == text, isTrue);
+    expect(app.recoveredCapture, isNull);
+    app.claimStartupNavigation();
+    await initializing;
+    expect(memory.text, isNull);
+    expect(app.pendingRecoveryNavigation, isFalse);
+    final restored = app.recoveredCapture!;
+    expect(restored.canSave, isTrue);
+    expect(restored.snapshotJson == snapshot, isTrue);
+    expect(restored.pending!.sessionDataJson == snapshot, isTrue);
+    expect(restored.frames, _state().capture!.frames);
+  });
+
+  test('后台还在解码时退出，下一实例仍可恢复原来的大快照', () async {
+    final text = largeCheckpoint();
+    final memory = _Memory()..text = text;
+    final archive = testDatabase();
+    final first = appFor(memory, database: archive);
+    await first.settings.initialize();
+    final loading = first.init();
+    await Future<void>.delayed(Duration.zero);
+    expect(await first.handleMemoryPressure(true), isFalse);
+    first.dispose();
+    await loading;
+    expect(first.recoveryReady, isFalse);
+    expect(memory.writes, 0);
+    expect(memory.text == text, isTrue);
+    final next = appFor(memory, database: archive);
+    await next.init();
+    expect(next.recoveredCapture?.canSave, isTrue);
+    expect(next.recoveredCapture?.snapshotJson?.contains('读' * 128000), isTrue);
+    expect(memory.text, isNull);
+  });
+
+  test('冷启动等待设置时退出，下一实例仍能恢复待保存的现场', () async {
+    final previous = _state();
+    final memory = _Memory()..text = previous.encode();
+    final settings = _DelayedSettings();
+    final archive = testDatabase();
+    final first = appFor(memory, settings: settings, database: archive);
+    final loading = first.init();
+    await Future<void>.delayed(Duration.zero);
+    expect(first.pendingRecoveryNavigation, isTrue);
+    expect(first.recoveryReady, isFalse);
+    expect(await first.handleMemoryPressure(true), isFalse);
+    first.dispose();
+    settings.ready.complete();
+    await loading;
+    final next = appFor(memory, database: archive);
+    await next.init();
+    expect(next.recoveredCapture?.toJson(), previous.capture!.toJson());
+    expect(next.recoveryTab, previous.tab);
+    expect(memory.text, isNull);
+  });
+
+  test('冷启动清理旧现场不阻塞等卡，就绪时的回收写入不会被清除', () async {
+    final previous = _state();
+    final memory = _SlowClear()..text = previous.encode();
+    final app = appFor(memory, nfc: _ForegroundNfc());
+    bool? canListen;
+    Future<bool>? checkpoint;
+    app.addListener(() {
+      if (!app.recoveryReady || canListen != null) return;
+      canListen = app.canListen;
+      app.recoveryRoute = '/settings';
+      checkpoint = app.handleMemoryPressure(true);
+    });
+    final loading = app.init();
+    try {
+      await memory.clearing.future;
+      await Future<void>.delayed(Duration.zero);
+      expect(canListen, isTrue);
+      expect(memory.writes, 0);
+    } finally {
+      memory.release.complete();
+      await loading;
+    }
+    expect(await checkpoint, isTrue);
+    final saved = RecoveryState.decode(memory.text!);
+    expect(saved.route, '/settings');
+    expect(saved.capture?.toJson(), previous.capture!.toJson());
   });
 
   test('去重后的唯一快照缺失时不把不完整读取当作旧现场保存', () async {
@@ -1873,6 +1977,20 @@ class _Memory implements MemoryPlatform {
     text = content;
   }
 }
+
+class _SlowClear extends _Memory {
+  final clearing = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> clearRecovery() async {
+    if (!clearing.isCompleted) clearing.complete();
+    await release.future;
+    await super.clearRecovery();
+  }
+}
+
+class _ForegroundNfc extends Fake implements ForegroundNfcChannel {}
 
 class _Nfc implements NfcChannel {
   int scans = 0;

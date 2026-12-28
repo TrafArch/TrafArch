@@ -91,12 +91,14 @@ enum _AnnualTicketPalette {
   Color get dotted => Color(_dotted);
   Color get canvas => Color(_canvas);
 
-  static final _scenes = <(_AnnualTicketPalette, bool), String>{};
+  static final _scenes = <(_AnnualTicketPalette, bool?), String>{};
 
-  String scene({required bool bus}) =>
+  // The skyline can open with the page. Only a completed report identifies
+  // which vehicle should be on the bridge.
+  String scene({required bool? bus}) =>
       _scenes.putIfAbsent((this, bus), () => _buildScene(bus));
 
-  String _buildScene(bool bus) {
+  String _buildScene(bool? bus) {
     String hex(int color) =>
         '#${(color & 0xffffff).toRadixString(16).padLeft(6, '0')}';
     String rect(num x, num y, num w, num h, int color) =>
@@ -119,7 +121,9 @@ enum _AnnualTicketPalette {
         '<path d="M6 118H74" stroke="${hex(wheel)}" stroke-width="3"/>'
         '<circle cx="12" cy="119" r="3" fill="${hex(wheel)}"/>'
         '<circle cx="65" cy="119" r="3" fill="${hex(wheel)}"/></g>';
-    final vehicle = bus
+    final vehicle = bus == null
+        ? ''
+        : bus
         ? '<g>${rect(0, 116, 354, 9, bridge)}'
               '<rect x="133" y="80" width="72" height="6" rx="2" fill="${hex(bridge)}"/>'
               '<path d="M105 84h126q8 0 9 9l3 20q0 5-5 5H105q-5 0-5-6V90q0-6 5-6" fill="${hex(car)}" stroke="${hex(bridge)}"/>'

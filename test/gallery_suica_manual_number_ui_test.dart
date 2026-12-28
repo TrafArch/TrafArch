@@ -51,10 +51,11 @@ void main() {
       await tester.tap(_walletCard(card));
       await pumpUntilGalleryReady(
         tester,
-        () => find.text('卡片信息').evaluate().isNotEmpty,
+        () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
         '打开卡片详情',
       );
       await tester.pumpAndSettle();
+      expect(find.text('卡片信息'), findsOneWidget);
       expect(
         find.text('暂无交易记录'),
         observed == true ? findsOneWidget : findsNothing,
@@ -434,6 +435,11 @@ Future<void> _openInformation(WidgetTester tester, SavedCard card) async {
   );
   await tester.pumpAndSettle();
   await tester.tap(find.text('卡片信息'));
+  await pumpUntilGalleryReady(
+    tester,
+    () => find.text('完整卡号').evaluate().isNotEmpty,
+    '已选栏目在档案核验通过后显示资料',
+  );
   await tester.pumpAndSettle();
   expect(find.text('完整卡号'), findsOneWidget);
 }

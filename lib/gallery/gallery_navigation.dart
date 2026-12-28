@@ -1163,9 +1163,29 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
       }
       _animation.forward(from: 0);
     } else {
-      for (final item in _slots.entries) {
-        item.value.child = widget.builder(item.key);
+      // A departing tab keeps the content it left with. Selecting it again
+      // always builds the latest content before the first frame back.
+      _slots[widget.page]!.child = widget.builder(widget.page);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Page builders resolve colours and layout in the parent view's context.
+    // Keep visible departures in sync with theme and window changes too.
+    MediaQuery.of(context);
+    final live = context
+        .getInheritedWidgetOfExactType<_GalleryLiveScope>()
+        ?.notifier;
+    for (final item in _slots.entries) {
+      if (item.key == widget.page) continue;
+      // Leaving the live wallet releases its index immediately. Its existing
+      // layout still has the departing rows, but a new build would lose them.
+      if (item.key == GalleryPage.cards && live?._watchingWallet == false) {
+        continue;
       }
+      item.value.child = widget.builder(item.key);
     }
   }
 
@@ -1175,48 +1195,68 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) => ClipRect(
-    child: AnimatedBuilder(
-      animation: _animation,
-      builder: (context, _) => Stack(
-        fit: StackFit.expand,
-        children: [
-          for (final item in _slots.entries)
-            Opacity(
-              key: ValueKey(item.key),
-              opacity: item.value.position(_value),
-              child: FractionalTranslation(
-                translation: Offset(item.value.offset(_value), 0),
-                child: IgnorePointer(
-                  ignoring: item.key != widget.page,
-                  child: ExcludeFocus(
-                    excluding: item.key != widget.page,
-                    child: ExcludeSemantics(
-                      excluding: item.key != widget.page,
-                      child: TickerMode(
-                        enabled: item.key == widget.page,
-                        child: RepaintBoundary(
-                          child: ColoredBox(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: item.key == widget.page
-                                  ? _trackScroll
-                                  : null,
-                              child: item.value.child,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+  Widget _body(Widget child, Color background, {required bool active}) =>
+      IgnorePointer(
+        ignoring: !active,
+        child: ExcludeFocus(
+          excluding: !active,
+          child: ExcludeSemantics(
+            excluding: !active,
+            child: TickerMode(
+              enabled: active,
+              child: RepaintBoundary(
+                child: ColoredBox(
+                  color: background,
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: active ? _trackScroll : null,
+                    child: child,
                   ),
                 ),
               ),
             ),
-        ],
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final background = Theme.of(context).scaffoldBackgroundColor;
+    // Only translation and opacity change on animation ticks.
+    final layers = [
+      for (final item in _slots.entries)
+        (
+          key: ValueKey(item.key),
+          slot: item.value,
+          body: _body(
+            item.value.child,
+            background,
+            active: item.key == widget.page,
+          ),
+        ),
+    ];
+    return ClipRect(
+      child: AnimatedBuilder(
+        animation: _animation,
+        builder: (context, _) {
+          final progress = _value;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              for (final layer in layers)
+                Opacity(
+                  key: layer.key,
+                  opacity: layer.slot.position(progress),
+                  child: FractionalTranslation(
+                    translation: Offset(layer.slot.offset(progress), 0),
+                    child: layer.body,
+                  ),
+                ),
+            ],
+          );
+        },
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _GalleryFade extends StatelessWidget {

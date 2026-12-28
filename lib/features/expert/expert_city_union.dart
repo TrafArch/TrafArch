@@ -5,12 +5,11 @@ import '../archive/domain/card_session_snapshot.dart';
 
 /// Presentation only. A CU SFI can carry different wallet roles depending on
 /// the confirmed application, so keep the reader's role and slot together.
-class ExpertCuFile {
-  const ExpertCuFile(this.sfi, this.slot, this.kind, this.rows);
+class ExpertCuFileHeader {
+  const ExpertCuFileHeader(this.sfi, this.slot, this.kind);
   final int sfi;
   final int? slot;
   final CityUnionTransactionKind? kind;
-  final List<List<String>> rows;
 
   String source(int ordinal) {
     final number = slot;
@@ -20,16 +19,35 @@ class ExpertCuFile {
     return '${CityUnionCodec.sfiLabel(sfi)} · $label';
   }
 
-  factory ExpertCuFile.live(CityUnionFileView file, String? station) {
+  factory ExpertCuFileHeader.live(CityUnionFileView file) {
     final slot = switch (file) {
       CityUnionWalletTransaction r => r.recordNumber,
       CityUnionRawFileView r => r.recordNumber,
       _ => null,
     };
-    return ExpertCuFile(
+    return ExpertCuFileHeader(
       file.sfi,
       slot,
       file is CityUnionWalletTransaction ? file.kind : null,
+    );
+  }
+}
+
+class ExpertCuFile extends ExpertCuFileHeader {
+  const ExpertCuFile(super.sfi, super.slot, super.kind, this.rows);
+  final List<List<String>> rows;
+
+  factory ExpertCuFile.live(CityUnionFileView file, String? station) {
+    final header = ExpertCuFileHeader.live(file);
+    return ExpertCuFile(
+      header.sfi,
+      header.slot,
+      header.kind,
+      liveRows(file, station),
+    );
+  }
+
+  static List<List<String>> liveRows(CityUnionFileView file, String? station) =>
       [
         if (file.fields.isEmpty)
           ['说明', file.sfi == 0x15 ? '未按标准解析（保留原始数据）' : file.errors.join('；')],
@@ -40,9 +58,7 @@ class ExpertCuFile {
           ],
         if (station != null) ['站点（终端解析）', station],
         if (file.rawHex.isNotEmpty) ['原始数据', file.rawHex],
-      ],
-    );
-  }
+      ];
 }
 
 String _fieldValue(String base, Object? note, Object? error) {

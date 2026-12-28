@@ -20,22 +20,35 @@ GalleryMonetColors? galleryMonetColors(
   TonalPalette secondary,
   TonalPalette tertiary,
 ) {
-  Color? anchor(TonalPalette palette) {
-    for (final tone in [40, 80, 60, 30, 50, 70]) {
-      final argb = palette.get(tone);
+  final palettes = [primary, secondary, tertiary];
+  return _monetAnchors((band, tone) => palettes[band].get(tone));
+}
+
+/// Android dynamic_color 1.9.x supplies three accents then two neutrals in
+/// Material's common tone order. Keep the original ARGB values. Deriving five
+/// HCT key colours and an error palette is unnecessary for these anchors.
+GalleryMonetColors? galleryMonetColorsFromList(List<int> colors) {
+  const tones = TonalPalette.commonTones;
+  if (colors.length != 5 * tones.length) return null;
+  return _monetAnchors((band, tone) {
+    final index = tones.indexOf(tone);
+    return index < 0 ? 0 : colors[band * tones.length + index];
+  });
+}
+
+GalleryMonetColors? _monetAnchors(int Function(int band, int tone) read) {
+  Color? anchor(int band) {
+    for (final tone in const [40, 80, 60, 30, 50, 70]) {
+      final argb = read(band, tone);
       if ((argb & 0xff000000) == 0xff000000) return Color(argb);
     }
     return null;
   }
 
-  final seed = anchor(primary);
+  final seed = anchor(0);
   return seed == null
       ? null
-      : (
-          primary: seed,
-          secondary: anchor(secondary),
-          tertiary: anchor(tertiary),
-        );
+      : (primary: seed, secondary: anchor(1), tertiary: anchor(2));
 }
 
 /// Round-trip the resolved wallpaper palette through the settings store.
@@ -86,9 +99,28 @@ class _ThemeColorContext {
   double get chroma => seed.chroma < 5 ? 0 : seed.chroma;
 }
 
+/// Gallery only needs fixed tones. TonalPalette.of also searches for a key
+/// colour, which none of these roles use. Keep the original hue and chroma
+/// until HCT maps each requested tone into sRGB.
+class _Tones {
+  _Tones(this.hue, this.chroma);
+
+  factory _Tones.fromColor(Color color) {
+    final seed = GalleryColorSpace.toHct(color);
+    return _Tones(seed.hue, seed.chroma);
+  }
+
+  final double hue, chroma;
+  final _cache = <int, Color>{};
+
+  Color at(int tone) => _cache[tone] ??= GalleryColorSpace.fromHct(
+    Hct.from(hue, chroma, tone.toDouble()),
+  );
+}
+
 class _HctPalette {
   _HctPalette(_ThemeColorContext context)
-    : primary = TonalPalette.of(context.seed.hue, context.chroma),
+    : primary = _Tones(context.seed.hue, context.chroma),
       secondary = _accent(
         context.key.monet?.secondary,
         context.seed.hue,
@@ -99,25 +131,17 @@ class _HctPalette {
         context.seed.hue + 60,
         context.chroma * .70,
       ),
-      neutral = TonalPalette.of(
-        context.seed.hue,
-        math.min(4, context.chroma * .14),
-      ),
-      neutralVariant = TonalPalette.of(
+      neutral = _Tones(context.seed.hue, math.min(4, context.chroma * .14)),
+      neutralVariant = _Tones(
         context.seed.hue,
         math.min(9, context.chroma * .30),
       );
 
-  final TonalPalette primary, secondary, tertiary, neutral, neutralVariant;
-  static final error = _statusPalette(GallerySemantic.error);
+  final _Tones primary, secondary, tertiary, neutral, neutralVariant;
+  static final error = _Tones.fromColor(GallerySemantic.error);
 
-  static TonalPalette _statusPalette(Color seed) =>
-      TonalPalette.fromHct(GalleryColorSpace.toHct(seed));
-
-  static TonalPalette _accent(Color? source, double hue, double chroma) =>
-      source == null
-      ? TonalPalette.of(hue % 360, chroma)
-      : _statusPalette(source);
+  static _Tones _accent(Color? source, double hue, double chroma) =>
+      source == null ? _Tones(hue % 360, chroma) : _Tones.fromColor(source);
 }
 
 typedef _AccentColors = ({
@@ -292,9 +316,9 @@ typedef GalleryGeneratedColors = ({
 abstract final class GalleryColorEngine {
   static const _version = 14;
   static final _cache = <_ThemeKey, GalleryGeneratedColors>{};
-  static final _success = _HctPalette._statusPalette(GallerySemantic.success);
-  static final _warning = _HctPalette._statusPalette(GallerySemantic.warning);
-  static final _info = _HctPalette._statusPalette(GallerySemantic.info);
+  static final _success = _Tones.fromColor(GallerySemantic.success);
+  static final _warning = _Tones.fromColor(GallerySemantic.warning);
+  static final _info = _Tones.fromColor(GallerySemantic.info);
 
   static OklchColor oklch(Color color) => GalleryColorSpace.toOklch(color);
   static Color readable(Color base, Color surface, {double target = 4.5}) =>
@@ -337,21 +361,21 @@ abstract final class GalleryColorEngine {
       surfaces.elevated,
     );
     final textContrast = highContrast ? 7.0 : 4.5;
-    Color tone(TonalPalette palette, int tone) => Color(palette.get(tone));
-    Color foreground(TonalPalette palette, int value, Color background) =>
-        readable(tone(palette, value), background, target: textContrast);
+    Color foreground(_Tones palette, int value, Color background) =>
+        readable(palette.at(value), background, target: textContrast);
 
-    _AccentColors accent(TonalPalette palette) {
-      final fill = tone(
-        palette,
+    final containerTone = dark ? 29 : 92;
+    final onContainerTone = dark ? 92 : 23;
+    _AccentColors accent(_Tones palette) {
+      final fill = palette.at(
         dark ? (highContrast ? 86 : 80) : (highContrast ? 32 : 40),
       );
-      final container = tone(palette, dark ? 29 : 92);
+      final container = palette.at(containerTone);
       return (
         fill: fill,
         onFill: foreground(palette, dark ? 12 : 100, fill),
         container: container,
-        onContainer: foreground(palette, dark ? 92 : 23, container),
+        onContainer: foreground(palette, onContainerTone, container),
       );
     }
 
@@ -360,8 +384,8 @@ abstract final class GalleryColorEngine {
         accent(palette.primary);
     final secondary = accent(palette.secondary);
     final tertiary = accent(palette.tertiary);
-    final error = accent(_HctPalette.error);
-    Color status(TonalPalette palette) =>
+    final errorContainer = _HctPalette.error.at(containerTone);
+    Color status(_Tones palette) =>
         foreground(palette, dark ? 77 : 36, foregroundSurface);
     final errorText = status(_HctPalette.error);
     final scheme = ColorScheme(
@@ -380,8 +404,12 @@ abstract final class GalleryColorEngine {
       onTertiaryContainer: tertiary.onContainer,
       error: errorText,
       onError: foreground(_HctPalette.error, dark ? 10 : 100, errorText),
-      errorContainer: error.container,
-      onErrorContainer: error.onContainer,
+      errorContainer: errorContainer,
+      onErrorContainer: foreground(
+        _HctPalette.error,
+        onContainerTone,
+        errorContainer,
+      ),
       surface: surfaces.surface,
       onSurface: dark
           ? readable(
@@ -406,9 +434,9 @@ abstract final class GalleryColorEngine {
       surfaceContainerHighest: surfaces.high,
       outline: surfaces.outlineStrong,
       outlineVariant: surfaces.outlineSoft,
-      inverseSurface: tone(palette.neutral, dark ? 90 : 20),
-      onInverseSurface: tone(palette.neutral, dark ? 15 : 95),
-      inversePrimary: tone(palette.primary, dark ? 38 : 82),
+      inverseSurface: palette.neutral.at(dark ? 90 : 20),
+      onInverseSurface: palette.neutral.at(dark ? 15 : 95),
+      inversePrimary: palette.primary.at(dark ? 38 : 82),
       surfaceTint: primary.fill,
     );
     final chartContext = (
@@ -441,7 +469,7 @@ abstract final class GalleryColorEngine {
     _ThemeColorContext context,
     _HctPalette palette,
   ) {
-    final accent = oklch(Color(palette.primary.get(40)));
+    final accent = oklch(palette.primary.at(40));
     final neutral = context.chroma == 0;
     Color role(double l, double c) =>
         GalleryColorSpace.fromOklch((l: l, c: neutral ? 0 : c, h: accent.h));

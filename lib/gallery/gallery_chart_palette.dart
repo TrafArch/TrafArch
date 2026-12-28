@@ -23,22 +23,37 @@ typedef GalleryChartContext = ({
   bool highContrast,
 });
 
-class GalleryChartPalette {
-  const GalleryChartPalette._({
-    required this.categorical,
-    required this.sequential,
-    required this.diverging,
-    required this.surface,
-    required this.axis,
-    required this.grid,
-    required this.label,
-    required this.track,
-    required this.tooltipSurface,
-    required this.tooltipText,
-  });
+typedef _ChartColors = ({
+  List<Color> categorical,
+  List<Color> sequential,
+  List<Color> diverging,
+  Color surface,
+  Color axis,
+  Color grid,
+  Color label,
+  Color track,
+  Color tooltipSurface,
+  Color tooltipText,
+});
 
-  final List<Color> categorical, sequential, diverging;
-  final Color surface, axis, grid, label, track, tooltipSurface, tooltipText;
+class GalleryChartPalette {
+  GalleryChartPalette._(this._resolve);
+
+  // Themes carry both palettes, but most screens never paint a chart.
+  // Resolve the requested surface once, including on intermediate frames.
+  final _ChartColors Function() _resolve;
+  late final _ChartColors _colors = _resolve();
+
+  List<Color> get categorical => _colors.categorical;
+  List<Color> get sequential => _colors.sequential;
+  List<Color> get diverging => _colors.diverging;
+  Color get surface => _colors.surface;
+  Color get axis => _colors.axis;
+  Color get grid => _colors.grid;
+  Color get label => _colors.label;
+  Color get track => _colors.track;
+  Color get tooltipSurface => _colors.tooltipSurface;
+  Color get tooltipText => _colors.tooltipText;
 
   Color category(GalleryChartCategory category) => categorical[category.index];
 
@@ -52,6 +67,12 @@ class GalleryChartPalette {
   }
 
   static GalleryChartPalette lerp(
+    GalleryChartPalette a,
+    GalleryChartPalette b,
+    double t,
+  ) => GalleryChartPalette._(() => _lerp(a, b, t));
+
+  static _ChartColors _lerp(
     GalleryChartPalette a,
     GalleryChartPalette b,
     double t,
@@ -72,7 +93,7 @@ class GalleryChartPalette {
       for (var i = 0; i < a.length; i++) foreground(a[i], b[i], surface, 3),
     ]);
 
-    return GalleryChartPalette._(
+    return (
       categorical: series(a.categorical, b.categorical),
       sequential: series(a.sequential, b.sequential),
       diverging: series(a.diverging, b.diverging),
@@ -94,10 +115,10 @@ abstract final class GalleryChartPaletteGenerator {
     final cached = _cache[context];
     if (cached != null) return cached;
     if (_cache.length >= 64) _cache.remove(_cache.keys.first);
-    return _cache[context] = _generate(context);
+    return _cache[context] = GalleryChartPalette._(() => _generate(context));
   }
 
-  static GalleryChartPalette _generate(GalleryChartContext context) {
+  static _ChartColors _generate(GalleryChartContext context) {
     final surface = context.surface;
     final darkSurface = surface.computeLuminance() < .18;
     final markContrast = context.highContrast ? 4.5 : 3.0;
@@ -161,7 +182,7 @@ abstract final class GalleryChartPaletteGenerator {
         : (context.highContrast
               ? [45.0, 37.0, 29.0, 20.0, 12.0]
               : [58.0, 48.0, 38.0, 28.0, 18.0]);
-    return GalleryChartPalette._(
+    return (
       categorical: List.unmodifiable(categorical),
       sequential: List.unmodifiable([
         for (final tone in sequentialTones) mark(hue, chroma, tone),

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:collection' show ListBase;
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show File, Platform, ZLibCodec;
 import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui' as ui show FrameInfo, Picture;
 import 'dart:ui'
     show
@@ -38,6 +40,8 @@ import '../features/archive/application/archive_record_count.dart';
 import '../features/archive/application/cu_archive_projection.dart';
 import '../features/archive/application/suica_archive_projection.dart';
 import '../features/archive/data/app_database.dart';
+import '../features/archive/data/archive_display_index.dart';
+import '../features/archive/data/archive_projection_pages.dart';
 import '../features/archive/data/card_repository.dart';
 import '../features/archive/domain/archive_balance.dart';
 import '../features/archive/domain/archive_export_options.dart';
@@ -147,11 +151,15 @@ part 'gallery_navigation_item.dart';
 part 'gallery_read_prompt.dart';
 part 'gallery_wallet_item.dart';
 part 'gallery_wallet_preload.dart';
+part 'gallery_archive_index.dart';
+part 'gallery_archive_pages.dart';
+part 'gallery_archive_batches.dart';
 part 'gallery_detail.dart';
 part 'gallery_face_crop.dart';
 part 'gallery_card_scrim.dart';
 part 'gallery_live_read.dart';
 part 'gallery_annual_archive.dart';
+part 'gallery_annual_index.dart';
 part 'gallery_annual_state.dart';
 part 'gallery_annual_page.dart';
 part 'gallery_annual_letter.dart';
@@ -185,6 +193,7 @@ class GalleryApp extends StatefulWidget {
     this.controller,
     this.liveApp,
     this.claimStartupUpdatePrompt,
+    this.checkReferenceUpdates,
     this.now = DateTime.now,
     this.openWebLink,
     this.openEmail,
@@ -196,6 +205,7 @@ class GalleryApp extends StatefulWidget {
   final AppDependencies? liveApp;
   final DateTime Function() now;
   final bool Function()? claimStartupUpdatePrompt;
+  final Future<void> Function()? checkReferenceUpdates;
   final Future<void> Function(Uri)? openWebLink;
   final Future<bool> Function(String)? openEmail;
   final GalleryPreferences? preferences;
@@ -208,7 +218,6 @@ class GalleryApp extends StatefulWidget {
 
 class _GalleryAppState extends State<GalleryApp> {
   late final Future<GalleryController> _ready;
-  late Future<GalleryRailLineCatalog> _railLineCatalog;
   GalleryController? _owned;
   _GalleryLiveRead? _liveRead;
   late final GalleryPreferences _preferences;
@@ -216,7 +225,8 @@ class _GalleryAppState extends State<GalleryApp> {
   GalleryMonetColors? _systemMonet;
   int _systemColorRequest = 0;
   Completer<void>? _startupMonet;
-  bool _monetEnabled = false;
+  // Null while bootstrapping or when there is no live preference listener.
+  bool? _monetEnabled;
 
   /// The encoded palette persisted by an earlier run; `null` until it is read.
   String? _cachedMonet;
@@ -274,14 +284,10 @@ class _GalleryAppState extends State<GalleryApp> {
   @override
   void initState() {
     super.initState();
-    _railLineCatalog = widget.railLineCatalog == null
-        ? GalleryRailLineCatalog.load()
-        : Future.value(widget.railLineCatalog);
-    downloadedVisualChanges.addListener(_reloadRailLineCatalog);
     _systemColorLifecycle = AppLifecycleListener(
       onResume: () {
         _liveRead?.refreshCalendarDay();
-        unawaited(_refreshSystemMonet());
+        if (_monetEnabled != false) _refreshSystemMonet();
       },
     );
     // Both production entry points hand off from the consent gate, including
@@ -292,14 +298,26 @@ class _GalleryAppState extends State<GalleryApp> {
         context.findAncestorWidgetOfExactType<LegalConsentGate>() != null) {
       _startupMonet = Completer<void>();
     }
-    unawaited(_refreshSystemMonet());
+    final earlyColors = _startupMonet == null
+        ? null
+        : LegalConsentGate.takeStartupColors(
+            context,
+            widget.liveApp!.settings.store,
+          );
+    _refreshSystemMonet(initial: earlyColors);
     _preferences = widget.preferences ?? GalleryPreferences();
+    _ready = _createController().then((controller) {
+      if (mounted) _appearance.watch(controller);
+      return controller;
+    });
+  }
+
+  Future<GalleryController> _createController() {
     if (widget.liveApp case final app?) {
       final controller = _owned = GalleryController(GalleryData.live());
-      _ready = _prepareLive(app, controller);
-      return;
+      return _prepareLive(app, controller);
     }
-    _ready = widget.controller != null
+    return widget.controller != null
         ? Future.value(widget.controller!)
         : GalleryData.load().then((data) {
             final controller = GalleryController(data);
@@ -315,30 +333,60 @@ class _GalleryAppState extends State<GalleryApp> {
   Future<GalleryController> _prepareLive(
     AppDependencies app,
     GalleryController controller,
-  ) async {
-    // The adapter's first projection must already have the final theme mode.
-    // Recovery and reference data can finish after the home page is usable.
-    if (!app.settings.initialized) await app.settings.initializeAppearance();
-    if (mounted && _startupMonet != null) {
-      _monetEnabled = app.monetEnabled;
-      app.settings.addListener(_onMonetChanged);
-      if (_monetEnabled) {
-        await _restoreStartupMonet(app);
-      } else {
+  ) {
+    final startup = _startupMonet;
+    if (startup != null) unawaited(_readStartupPalette(app, startup));
+    // Start both budgets together. The ordinary file-backed launch may have
+    // already resolved both inputs while the gate was scheduling this build.
+    final colorsReady = startup != null && !startup.isCompleted
+        ? startup.future.timeout(galleryStartupColorTimeout, onTimeout: () {})
+        : null;
+    Future<GalleryController> appearanceReady() {
+      if (mounted && startup != null) {
+        _monetEnabled = app.monetEnabled;
+        app.settings.addListener(_onMonetChanged);
+        if (app.monetEnabled && !startup.isCompleted && colorsReady != null) {
+          return colorsReady.then((_) => _attachLive(app, controller));
+        }
+      }
+      return SynchronousFuture(_attachLive(app, controller));
+    }
+
+    if (!app.settings.appearanceReady) {
+      return app.settings.initializeAppearance().then((_) => appearanceReady());
+    }
+    try {
+      return appearanceReady();
+    } catch (error, stack) {
+      return Future.error(error, stack);
+    }
+  }
+
+  GalleryController _attachLive(
+    AppDependencies app,
+    GalleryController controller,
+  ) {
+    if (!mounted) return controller;
+    if (_startupMonet case final startup?) {
+      if (!app.monetEnabled) {
         ++_systemColorRequest;
+        _finishStartupMonet();
         _systemMonet = null;
+      } else if (!startup.isCompleted) {
+        ++_systemColorRequest;
+        _systemMonet = decodeGalleryMonetColors(_cachedMonet);
+      } else {
+        unawaited(_cacheSystemMonet(app, _systemMonet));
       }
       _startupMonet = null;
     }
-    if (mounted) {
-      _liveRead = _GalleryLiveRead(
-        app,
-        controller,
-        widget.now,
-        _preferences,
-        (brand) => _precacheBrand(context, brand),
-      );
-    }
+    _liveRead = _GalleryLiveRead(
+      app,
+      controller,
+      widget.now,
+      _preferences,
+      (brand) => _precacheBrand(context, brand),
+    );
     return controller;
   }
 
@@ -347,7 +395,7 @@ class _GalleryAppState extends State<GalleryApp> {
     if (_monetEnabled == enabled) return;
     _monetEnabled = enabled;
     if (enabled) {
-      unawaited(_refreshSystemMonet());
+      _refreshSystemMonet();
     } else {
       ++_systemColorRequest;
       _finishStartupMonet();
@@ -359,28 +407,21 @@ class _GalleryAppState extends State<GalleryApp> {
     if (startup != null && !startup.isCompleted) startup.complete();
   }
 
-  // Only sample the cache while waiting for the in-flight platform request.
-  // Disk I/O never gates the first frame or updates the visible palette.
-  Future<void> _restoreStartupMonet(AppDependencies app) async {
-    String? raw;
-    unawaited(() async {
-      try {
-        raw = await app.settings.store.read(SettingsKeys.galleryMonetPalette);
-      } catch (_) {
-        // The cache is optional.
-      }
-    }());
+  Future<void> _readStartupPalette(
+    AppDependencies app,
+    Completer<void> startup,
+  ) async {
     try {
-      await _startupMonet!.future.timeout(galleryStartupColorTimeout);
-    } on TimeoutException {
-      ++_systemColorRequest;
-      _cachedMonet = raw;
-      _systemMonet = decodeGalleryMonetColors(raw);
-      return;
+      final store = app.settings.store;
+      const key = SettingsKeys.galleryMonetPalette;
+      final saved = store is FileSettingsStore
+          ? store.startupValues(const [key])
+          : null;
+      final raw = saved == null ? await store.read(key) : saved[key];
+      if (mounted && identical(startup, _startupMonet)) _cachedMonet = raw;
+    } catch (_) {
+      // An unavailable cache never delays or repaints the first visible frame.
     }
-    if (!mounted || !app.monetEnabled) return;
-    _cachedMonet = raw;
-    unawaited(_cacheSystemMonet(app, _systemMonet));
   }
 
   /// Persist the palette for the next cold start. Only a real change is
@@ -400,33 +441,29 @@ class _GalleryAppState extends State<GalleryApp> {
     }
   }
 
-  Future<void> _refreshSystemMonet() async {
+  void _refreshSystemMonet({Future<GalleryMonetColors?>? initial}) {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final request = ++_systemColorRequest;
-    final monet = await readGallerySystemMonet();
-    if (!mounted || request != _systemColorRequest) return;
-    if (_startupMonet != null) {
-      _systemMonet = monet;
-      _finishStartupMonet();
-      return;
-    }
-    if (monet != _systemMonet) setState(() => _systemMonet = monet);
-    if (widget.liveApp case final app?) {
-      unawaited(_cacheSystemMonet(app, monet));
-    }
-  }
-
-  void _reloadRailLineCatalog() {
-    if (widget.railLineCatalog != null) return;
-    setState(() => _railLineCatalog = GalleryRailLineCatalog.load());
+    (initial ?? readGallerySystemMonet()).then((monet) {
+      if (!mounted || request != _systemColorRequest) return;
+      if (_startupMonet != null) {
+        _systemMonet = monet;
+        _finishStartupMonet();
+        return;
+      }
+      if (monet != _systemMonet) setState(() => _systemMonet = monet);
+      if (widget.liveApp case final app?) {
+        unawaited(_cacheSystemMonet(app, monet));
+      }
+    });
   }
 
   @override
   void dispose() {
-    downloadedVisualChanges.removeListener(_reloadRailLineCatalog);
     _systemColorLifecycle.dispose();
     widget.liveApp?.settings.removeListener(_onMonetChanged);
     _finishStartupMonet();
+    _appearance.dispose();
     _liveRead?.dispose();
     _owned?.dispose();
     if (widget.preferences == null) _preferences.dispose();
@@ -440,7 +477,9 @@ class _GalleryAppState extends State<GalleryApp> {
       final c = snapshot.data;
       if (c == null) {
         if (widget.liveApp != null && !snapshot.hasError) {
-          return const StartupPlaceholder();
+          return StartupPlaceholder(
+            background: LegalConsentGate.transitionCanvasOf(context),
+          );
         }
         return MaterialApp(
           home: Scaffold(
@@ -452,115 +491,125 @@ class _GalleryAppState extends State<GalleryApp> {
           ),
         );
       }
-      return FutureBuilder<GalleryRailLineCatalog>(
-        future: _railLineCatalog,
-        builder: (context, railSnapshot) {
-          final railCatalog = railSnapshot.data;
-          return _GalleryRailLineCatalogScope(
-            catalog: railCatalog ?? GalleryRailLineCatalog.empty(),
-            child: AnimatedBuilder(
-              animation: c,
-              builder: (context, _) {
-                final monet = c.monet ? _systemMonet : null;
-                final home = _GalleryLiveScope(
-                  notifier: _liveRead,
-                  child: _GalleryNavigator(
-                    key: ValueKey(c.generation),
-                    controller: c,
-                    preferences: _preferences,
-                    rootBackStack: _rootBackStack,
-                    loadKnowledge: _loadKnowledge,
-                    openWebLink: widget.openWebLink,
-                    openEmail: widget.openEmail,
-                  ),
-                );
-                final updates = widget.liveApp?.updates;
-                final claimStartupUpdate = widget.claimStartupUpdatePrompt;
-                return MaterialApp(
-                  navigatorObservers: _rootObservers,
-                  title: 'TrafArch',
-                  debugShowCheckedModeBanner: false,
-                  locale: const Locale('zh', 'CN'),
-                  supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
-                  localizationsDelegates: GlobalMaterialLocalizations.delegates,
-                  themeMode: c.themeMode,
-                  themeAnimationDuration: Duration.zero,
-                  themeAnimationCurve: GalleryMotion.standard,
-                  theme: _appearance.theme(c, false, monet),
-                  darkTheme: _appearance.theme(c, true, monet),
-                  highContrastTheme: _appearance.theme(
-                    c,
-                    false,
-                    monet,
-                    highContrast: true,
-                  ),
-                  highContrastDarkTheme: _appearance.theme(
-                    c,
-                    true,
-                    monet,
-                    highContrast: true,
-                  ),
-                  builder: (context, child) => GalleryThemeTransition(
-                    builder: (tokens, child) =>
-                        AnnotatedRegion<SystemUiOverlayStyle>(
-                          value: _gallerySystemOverlayStyle(
-                            tokens,
-                            c.docked && c.isMainPage
-                                ? tokens.dockedNavigationSurface
-                                : tokens.canvas,
-                          ),
-                          child: ColoredBox(
-                            color: tokens.canvas,
-                            child: GalleryWindow(
-                              child: GalleryFeedbackHost(
-                                key: ValueKey(c.generation),
-                                mainPage: c.isMainPage,
-                                docked: c.docked,
-                                child: child,
-                              ),
-                            ),
+      return _GalleryRailLineCatalogScope(
+        catalog: widget.railLineCatalog,
+        child: AnimatedBuilder(
+          animation: _appearance,
+          builder: (context, _) {
+            final monet = c.monet ? _systemMonet : null;
+            final home = _GalleryLiveScope(
+              notifier: _liveRead,
+              child: _GalleryNavigator(
+                key: ValueKey(c.generation),
+                controller: c,
+                preferences: _preferences,
+                rootBackStack: _rootBackStack,
+                loadKnowledge: _loadKnowledge,
+                openWebLink: widget.openWebLink,
+                openEmail: widget.openEmail,
+              ),
+            );
+            final updates = widget.liveApp?.updates;
+            final claimStartupUpdate = widget.claimStartupUpdatePrompt;
+            return MaterialApp(
+              navigatorObservers: _rootObservers,
+              title: 'TrafArch',
+              debugShowCheckedModeBanner: false,
+              locale: const Locale('zh', 'CN'),
+              supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              themeMode: c.themeMode,
+              themeAnimationDuration: Duration.zero,
+              themeAnimationCurve: GalleryMotion.standard,
+              theme: _appearance.theme(context, c, monet),
+              builder: (context, child) => GalleryThemeTransition(
+                builder: (tokens, child) =>
+                    AnnotatedRegion<SystemUiOverlayStyle>(
+                      value: _gallerySystemOverlayStyle(
+                        tokens,
+                        c.docked && c.isMainPage
+                            ? tokens.dockedNavigationSurface
+                            : tokens.canvas,
+                      ),
+                      child: ColoredBox(
+                        color: tokens.canvas,
+                        child: GalleryWindow(
+                          child: GalleryFeedbackHost(
+                            key: ValueKey(c.generation),
+                            mainPage: c.isMainPage,
+                            docked: c.docked,
+                            child: child,
                           ),
                         ),
-                    child: child!,
-                  ),
-                  home: updates != null && claimStartupUpdate != null
-                      ? UpdatePrompt(
-                          service: updates,
-                          controller: widget.liveApp?.appUpdate,
-                          readiness: Listenable.merge([
-                            c,
-                            _liveRead,
-                            widget.liveApp,
-                          ]),
-                          canPresent: () => _liveRead?.canPresentUpdate == true,
-                          presenter: _liveRead?.presentUpdate,
-                          shouldShow: claimStartupUpdate,
-                          referenceUpdates: widget.liveApp?.referenceUpdates,
-                          child: home,
-                        )
-                      : home,
-                );
-              },
-            ),
-          );
-        },
+                      ),
+                    ),
+                child: child!,
+              ),
+              home: updates != null && claimStartupUpdate != null
+                  ? UpdatePrompt(
+                      service: updates,
+                      controller: widget.liveApp?.appUpdate,
+                      readiness: Listenable.merge([
+                        c,
+                        _liveRead,
+                        widget.liveApp,
+                      ]),
+                      canPresent: () => _liveRead?.canPresentUpdate == true,
+                      presenter: _liveRead?.presentUpdate,
+                      shouldShow: claimStartupUpdate,
+                      referenceUpdates: widget.liveApp?.referenceUpdates,
+                      checkReferenceUpdates: widget.checkReferenceUpdates,
+                      child: home,
+                    )
+                  : home,
+            );
+          },
+        ),
       );
     },
   );
 }
 
-/// Cache the four MaterialApp themes for the active source. Controller updates
-/// then reuse the same tokens and cannot start a new colour transition.
-class _GalleryAppearance {
+/// Only root-level changes rebuild MaterialApp. The navigator, individual
+/// routes and update prompt listen to their own data and navigation changes.
+class _GalleryAppearance extends ChangeNotifier {
   (String, GalleryMonetColors?)? _source;
   final _themes = <(bool, bool), ThemeData>{};
+  VoidCallback? _unwatch;
 
+  void watch(GalleryController c) {
+    (int, ThemeMode, bool, String, bool, bool) current() =>
+        (c.generation, c.themeMode, c.monet, c.palette, c.docked, c.isMainPage);
+    var previous = current();
+    void changed() {
+      final next = current();
+      if (next == previous) return;
+      previous = next;
+      notifyListeners();
+    }
+
+    c.addListener(changed);
+    _unwatch = () => c.removeListener(changed);
+  }
+
+  @override
+  void dispose() {
+    _unwatch?.call();
+    super.dispose();
+  }
+
+  // Construct only the active variant. MediaQuery rebuilds the root when a
+  // system setting changes, and returning to a variant reuses its tokens.
   ThemeData theme(
+    BuildContext context,
     GalleryController controller,
-    bool dark,
-    GalleryMonetColors? monet, {
-    bool highContrast = false,
-  }) {
+    GalleryMonetColors? monet,
+  ) {
+    final dark =
+        controller.themeMode == ThemeMode.dark ||
+        controller.themeMode == ThemeMode.system &&
+            MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
     final palette = controller.monet
         ? GalleryThemeSpec.indigo.id
         : controller.palette;
@@ -1066,6 +1115,9 @@ class _GalleryViewState extends State<_GalleryView>
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   _bodySize = constraints.biggest;
+                  if (c.live case final _GalleryLiveRead live when _isMain) {
+                    live._walletPreparation.layoutChanged(_bodySize.height);
+                  }
                   return NotificationListener<ScrollNotification>(
                     onNotification: (event) {
                       final live = c.live;

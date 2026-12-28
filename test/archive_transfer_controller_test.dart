@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_transfer_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/archive_document_store.dart'
     as archive;
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
@@ -16,6 +18,23 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
+
+ArchiveDisplayData _projectImport(
+  ArchiveDisplayKey key,
+  CardArchiveDocument doc,
+) {
+  return ArchiveDisplayData(
+    identities: {doc.card.cardFingerprint},
+    header: key.id,
+    body: Uint8List.fromList(utf8.encode(key.revision)),
+    annual: Uint8List.fromList([doc.importedRecords.length]),
+  );
+}
+
+ArchiveDisplayData _failedImport(
+  ArchiveDisplayKey key,
+  CardArchiveDocument doc,
+) => throw StateError('worker failed');
 
 void main() {
   late AppDatabase db;
@@ -32,6 +51,50 @@ void main() {
     if (!controller.disposed) controller.dispose();
     await controller.finishWrites();
     await db.close();
+  });
+
+  Future<ArchiveImportPreview> planLarge() async {
+    store.next = PickedArchiveDocument(
+      name: 'large.json',
+      content: _rows().replaceAll('001号站', '长名称' * 1700),
+    );
+    return (await controller.pickImport())!;
+  }
+
+  test('预览可提前投影，取消不落库，导入提交时展示索引已与修订一致', () async {
+    final cancelled = await planLarge();
+    cancelled.prepareDisplays(_projectImport);
+    controller.discardPreview(cancelled);
+    expect(await repository.getAllCards(), isEmpty);
+    final preview = await planLarge();
+    preview.prepareDisplays(_projectImport);
+    expect(await repository.getAllCards(), isEmpty);
+    await controller.confirmImport(preview);
+    final card = (await repository.getAllCards()).single;
+    final index = repository.displayIndex;
+    expect(await index.pending(), isEmpty);
+    final view = (await index.read(card.id))!;
+    expect(utf8.decode(view.body), view.key.revision);
+    expect((await index.forReport()).single.body, [2]);
+    expect(
+      (await repository.exportDocuments()).single.importedRecords,
+      hasLength(2),
+    );
+  });
+
+  test('确认前本机改名使预览投影失效，后台故障也不能阻止正常导入', () async {
+    final first = await planLarge();
+    first.prepareDisplays(_failedImport);
+    await controller.confirmImport(first);
+    final card = (await repository.getAllCards()).single;
+    expect(await repository.displayIndex.pending(), hasLength(1));
+    final next = await planLarge();
+    next.prepareDisplays(_projectImport);
+    await repository.renameCard(card.id, '改名后');
+    await controller.confirmImport(next);
+    expect((await repository.getAllCards()).single.customName, '改名后');
+    expect(await repository.displayIndex.read(card.id), isNull);
+    expect(await repository.displayIndex.pending(), hasLength(1));
   });
 
   test('字段导入示例仅将通勤卡的一笔确定扣款计入消费统计', () async {

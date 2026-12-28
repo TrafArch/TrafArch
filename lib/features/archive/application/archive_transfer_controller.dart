@@ -9,6 +9,7 @@ import '../../../platform/storage/archive_document_store.dart';
 import '../../../shared/application/owned_notifier.dart';
 import '../../reference_data/data/tunion_knowledge_base.dart';
 import '../data/app_database.dart';
+import '../data/archive_display_index.dart';
 import '../data/archive_document_store.dart' show ArchiveDocumentInput;
 import '../data/card_repository.dart';
 import '../domain/archive_export_options.dart';
@@ -21,12 +22,22 @@ import 'tu_reader_card_info.dart';
 import 'tu_reader_import.dart';
 import 'tu_reader_location.dart';
 
+typedef TuReaderImportChoices = ({
+  Set<String> excluded,
+  Map<String, String> targets,
+});
+
+ArchiveImportDisplays _projectPreview(
+  (List<CardArchiveDocument>, ArchiveDisplayBuilder) request,
+) => ArchiveImportDisplays.build(request.$1, request.$2);
+
 class ArchiveImportPreview {
   ArchiveImportPreview._({
     required this.name,
     required this.isPartial,
     required this.recordCount,
     required List<CardArchiveDocument> documents,
+    this._planned,
     Map<String, String> legacyFields = const {},
     required this.result,
     this.tuReaderPlan,
@@ -40,6 +51,25 @@ class ArchiveImportPreview {
   final TuReaderImportPlan? tuReaderPlan;
   final List<CardArchiveDocument> _documents;
   final Map<String, String> _legacyFields;
+  List<CardArchiveDocument>? _planned;
+  Future<ArchiveImportDisplays?>? _displays;
+
+  /// Start during the confirmation dialog, outside either database
+  /// transaction. An unsupported projection never blocks a valid import.
+  void prepareDisplays(ArchiveDisplayBuilder project) {
+    final planned = _planned;
+    if (planned == null) return;
+    _planned = null;
+    _displays =
+        compute(_projectPreview, (
+          planned,
+          project,
+        ), debugLabel: 'TrafArch import display').then<ArchiveImportDisplays?>(
+          (output) => output,
+          onError: (Object _) => null,
+        );
+  }
+
   int get cardCount => _documents.length;
   int get batchCount =>
       _documents.fold(0, (count, card) => count + card.batches.length);
@@ -111,7 +141,38 @@ class ArchiveTransferController extends OwnedNotifier {
     _tuReaderName = null;
   }
 
-  Future<ArchiveImportPreview?> pickImport() => _run(() async {
+  Future<ArchiveImportPreview?> pickImport() => _run(_pickImport);
+
+  /// Wait for card choices outside the file operation. The dialog only needs
+  /// source ownership and conflicts, not a match for every transaction.
+  Future<ArchiveImportPreview?> pickImportWithSelection(
+    Future<TuReaderImportChoices?> Function(TuReaderImport selection) choose,
+  ) async {
+    final (preview, selection) = await _run(() async {
+      final preview = await _pickImport(deferTuReader: true);
+      return (preview, tuReaderSelection);
+    });
+    if (selection == null) return preview;
+
+    // Another picker or preview may have taken over while the dialog was open.
+    bool awaitingChoice() =>
+        identical(tuReaderSelection, selection) && _pending == null;
+    if (!awaitingChoice()) return null;
+    try {
+      final choices = await choose(selection);
+      if (choices == null || !awaitingChoice()) return null;
+      return await previewTuReader(
+        excluded: choices.excluded,
+        targets: choices.targets,
+      );
+    } finally {
+      if (awaitingChoice()) _clearImport();
+    }
+  }
+
+  Future<ArchiveImportPreview?> _pickImport({
+    bool deferTuReader = false,
+  }) async {
     _clearImport();
     final picker = documents;
     final PickedArchiveFile? file;
@@ -133,19 +194,28 @@ class ArchiveTransferController extends OwnedNotifier {
     }
     if (isTuReaderSqlite(file.bytes)) {
       final cards = await readTuReaderDatabase(file.bytes);
+      _ensureAlive();
       final existing = await repository.exportDocuments();
       _ensureAlive();
-      tuReaderSelection = TuReaderImport(cards, existing);
+      final selection = TuReaderImport(cards, existing);
+      tuReaderSelection = selection;
       _tuReaderName = file.name;
+      // An empty or fully blocked file still reports the original plan error.
+      if (deferTuReader &&
+          selection.blockedReasons.length < selection.sourceCount) {
+        return null;
+      }
       return _previewTuReader();
     }
     final parsed = file.bytes.length >= _backgroundJsonSize
         ? await compute(_parseBackup, file.bytes)
         : _parseBackup(file.bytes);
     _ensureAlive();
+    List<CardArchiveDocument>? planned;
     final result = await repository.previewImportDocuments(
       parsed.cards,
       legacyFields: parsed.legacyFields,
+      onPlanned: (documents) => planned = documents,
     );
     _ensureAlive();
     return _pending = ArchiveImportPreview._(
@@ -153,10 +223,11 @@ class ArchiveTransferController extends OwnedNotifier {
       isPartial: parsed.partial,
       recordCount: parsed.records,
       documents: parsed.cards,
+      planned: planned,
       legacyFields: parsed.legacyFields,
       result: result,
     );
-  });
+  }
 
   Future<ArchiveImportPreview> previewTuReader({
     Set<String> excluded = const {},
@@ -270,8 +341,11 @@ class ArchiveTransferController extends OwnedNotifier {
         _clearImport();
         return plan.result;
       }
+      final displays = await preview._displays;
+      _ensureAlive();
       return await repository.importDocuments(
         preview._documents,
+        displays: displays,
         legacyFields: preview._legacyFields,
         confirmedSources: keepBothSources
             ? preview.result.sourceConflicts

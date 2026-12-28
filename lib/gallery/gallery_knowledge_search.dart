@@ -16,6 +16,25 @@ extension _GalleryKnowledgeKindLabel on GalleryKnowledgeKind {
   };
 }
 
+// 最多四组。按可见下标查组和标题，避免为宽泛查询的每一条命中再复制一行。
+extension _GalleryKnowledgeGroups
+    on Map<GalleryKnowledgeKind, List<GalleryKnowledgeResult>> {
+  int get rowCount =>
+      values.fold(0, (count, group) => count + 1 + group.length);
+
+  (GalleryKnowledgeKind, GalleryKnowledgeResult?) rowAt(int index) {
+    var offset = index;
+    for (final group in entries) {
+      if (offset == 0) return (group.key, null);
+      if (offset <= group.value.length) {
+        return (group.key, group.value[offset - 1]);
+      }
+      offset -= group.value.length + 1;
+    }
+    throw RangeError.index(index, this, 'index', null, rowCount);
+  }
+}
+
 class _GalleryKnowledgeSearchBar extends StatelessWidget {
   const _GalleryKnowledgeSearchBar({this.onOpen});
 
@@ -88,14 +107,13 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
   bool _loading = false;
   bool _failed = false;
   bool _searched = false;
-  List<(GalleryKnowledgeKind, GalleryKnowledgeResult?)> _rows = [];
+  Map<GalleryKnowledgeKind, List<GalleryKnowledgeResult>> _groups = const {};
 
   @override
   void didUpdateWidget(covariant _GalleryKnowledgeSearch oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (identical(oldWidget.packages, widget.packages)) return;
     _index = null;
-    _rows = [];
     _changed(_field.text, immediate: true);
   }
 
@@ -105,7 +123,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
     setState(() {
       _failed = false;
       _loading = false;
-      _rows = [];
+      _groups = const {};
       _searched = false;
     });
     if (input.trim().isEmpty || widget.packages?.isEmpty == true) return;
@@ -131,12 +149,7 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
       setState(() {
         _loading = false;
         _searched = true;
-        _rows = [
-          for (final group in groups.entries) ...[
-            (group.key, null),
-            for (final result in group.value) (group.key, result),
-          ],
-        ];
+        _groups = groups;
       });
       if (_scroll.hasClients) _scroll.jumpTo(0);
     } catch (_) {
@@ -235,15 +248,16 @@ class _GalleryKnowledgeSearchState extends State<_GalleryKnowledgeSearch> {
 
   Widget _body(GalleryTokens colors) {
     final bottom = 20 + MediaQuery.paddingOf(context).bottom;
-    if (!_loading && !_failed && _rows.isNotEmpty) {
+    final groups = _groups;
+    if (!_loading && !_failed && groups.isNotEmpty) {
       return ListView.builder(
         key: const ValueKey('knowledge-search-results'),
         controller: _scroll,
         padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        itemCount: _rows.length,
+        itemCount: groups.rowCount,
         itemBuilder: (context, index) {
-          final (kind, result) = _rows[index];
+          final (kind, result) = groups.rowAt(index);
           return result == null
               ? Padding(
                   padding: const EdgeInsets.only(top: 18, bottom: 8),
@@ -524,14 +538,14 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
         ? _entry.knowledge
         : null;
     final cityCodeMatch = selection?.line == null ? selection?.code : null;
-    final targetIndex = selection?.line == null
-        ? -1
-        : city.lines.indexWhere((line) => line.name == selection?.line);
     // 每次搜索定位只消费一次：换新的 GlobalKey，旧卡片同帧释放，不会出现
     // 两个 widget 共用同一个 GlobalKey。
     if (selection != null && selection.reveal != _knowledgeRevealToken) {
+      final hasTargetLine =
+          selection.line != null &&
+          city.lines.any((line) => line.name == selection.line);
       _knowledgeRevealToken = selection.reveal;
-      _knowledgeRevealKey = targetIndex < 0 && cityCodeMatch == null
+      _knowledgeRevealKey = !hasTargetLine && cityCodeMatch == null
           ? null
           : GlobalKey(debugLabel: 'knowledge-city-target');
       _knowledgeStationRevealKey = selection.station == null
@@ -544,6 +558,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
       'CU' => '城市一卡通 CU',
       final other => other,
     };
+    final stationCount = city.stationCount;
     final header = <Widget>[
       _text(
         [system, if (city.province.isNotEmpty) city.province].join(' · '),
@@ -562,10 +577,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
               ),
             if (cityCodeMatch != null) ..._matchedCodeSource(),
             _kv('线路', city.lineCount == null ? '未知' : '${city.lineCount}'),
-            _kv(
-              '站点',
-              city.stationCount == null ? '未知' : '${city.stationCount}',
-            ),
+            _kv('站点', stationCount == null ? '未知' : '$stationCount'),
             _kv('编码', city.codeCount == null ? '未知' : '${city.codeCount}'),
           ],
         ),
@@ -676,7 +688,7 @@ extension _GalleryKnowledgeDetails on _GalleryViewState {
                     const SizedBox(width: 10),
                     _text(
                       stationsKnown
-                          ? _knowledgeStationCountLabel(line.stations.length)
+                          ? _knowledgeStationCountLabel(line.stationCount)
                           : '站点未知',
                       role: GalleryTypography.caption,
                       color: t.muted,

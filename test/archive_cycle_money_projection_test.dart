@@ -1,8 +1,10 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+import 'package:transit_card_analyzer/features/archive/domain/captured_cycle_money.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
@@ -23,7 +25,25 @@ const _context = ArchiveContext(
   clockBasis: 'device-local-card-time-unverified',
 );
 
+class _Fields extends MapView<String, dynamic> {
+  _Fields(super.map);
+
+  int bodyReads = 0;
+
+  @override
+  dynamic operator [](Object? key) {
+    if (key == 'rawHex') bodyReads++;
+    return super[key];
+  }
+}
+
 void main() {
+  test('受理城市不符时无需逐次解包 48 字节流水核对沈阳金额', () {
+    final fields = _Fields({..._capture().record.fields, 'cityCode': '1000'});
+    expect(verifiedArchivedCycleMoney(fields, _context), isNull);
+    expect(fields.bodyReads, 0);
+  });
+
   test('旧档案详情文本从完整沈阳EP原文展示2.70元和15.50元记录余额', () {
     final capture = _capture();
     final original = jsonEncode(capture.record.fields);

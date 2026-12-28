@@ -6,6 +6,19 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
 import 'support/gallery_knowledge_fixture.dart';
 
+class _TrackedLabel {
+  _TrackedLabel(this.label);
+
+  final String label;
+  int reads = 0;
+
+  @override
+  String toString() {
+    reads++;
+    return label;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -199,6 +212,40 @@ void main() {
     controller.update(() => controller.knowledgeTab = 'cu');
     await tester.pumpAndSettle();
     expect(offset(), closeTo(cu, .1));
+  });
+
+  testWidgets('浏览页只为接近视口的城市构建简介', (tester) async {
+    final data = fixture();
+    final cities = regionData(data, 'tu');
+    final last = _TrackedLabel('最后一座城市');
+    cities.last['name'] = last;
+    final controller = await open(tester, data: data);
+    expect(last.reads, 0);
+    final list = find.byKey(
+      PageStorageKey('gallery-${controller.generation}-knowledge'),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(ValueKey('knowledge-city-tu:${cities.length - 1}')),
+      350,
+      scrollable: find
+          .descendant(of: list, matching: find.byType(Scrollable))
+          .first,
+    );
+    expect(last.reads, greaterThan(0));
+    expect(find.text('最后一座城市'), findsOneWidget);
+  });
+
+  testWidgets('收起数据来源时不预先整理版本字段', (tester) async {
+    final data = fixture();
+    final systems = (data['knowledge'] as Map)['systems'] as Map;
+    final version = _TrackedLabel('测试版本');
+    (systems['tu'] as Map)['version'] = version;
+    await open(tester, data: data);
+    expect(version.reads, 0);
+    await tester.tap(find.text('数据来源与版本'));
+    await tester.pumpAndSettle();
+    expect(version.reads, greaterThan(0));
+    expect(find.text('测试版本'), findsOneWidget);
   });
 
   testWidgets('city card opens the city page skeleton and back returns home', (

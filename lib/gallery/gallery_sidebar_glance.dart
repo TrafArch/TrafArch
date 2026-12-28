@@ -1,6 +1,10 @@
 part of 'gallery_app.dart';
 
 extension on GalleryGlanceType {
+  bool get isAmount =>
+      this == GalleryGlanceType.todaySpending ||
+      this == GalleryGlanceType.monthSpending;
+
   String get label => switch (this) {
     GalleryGlanceType.cardCount => '卡片数量',
     GalleryGlanceType.todaySpending => '今日花销',
@@ -74,18 +78,35 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   Timer? _highlightTimer;
   bool _editing = false;
 
+  void _syncWallet() {
+    final prefs = widget.preferences;
+    // The default layout includes both wallet items. Wait for the saved
+    // selection before subscribing to the full index on a wide launch.
+    final types = prefs.glance.types;
+    if (prefs.glanceLoading ||
+        (!types.contains(GalleryGlanceType.cardCount) &&
+            !types.contains(GalleryGlanceType.recentCard))) {
+      _wallet = null;
+    } else {
+      _wallet ??= _live?.app.cardRepository.watchWalletIndex();
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final live = _GalleryLiveScope.of(context);
     if (identical(_live, live)) return;
     _live = live;
-    _wallet = live?.app.cardRepository.watchWalletIndex();
+    _wallet = null;
+    _syncWallet();
   }
 
   @override
   void didUpdateWidget(_GallerySidebarGlance oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // _GalleryNavigator already rebuilds the rail on preference changes.
+    _syncWallet();
     if (!widget.enabled || widget.progress < oldWidget.progress) {
       _pending = null;
       _highlight = null;
@@ -288,8 +309,10 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   _GlanceValue _value(
     GalleryGlanceType type,
     AsyncSnapshot<List<SavedCard>> wallet,
-    GalleryGlanceConfig config,
   ) {
+    final prefs = widget.preferences;
+    if (prefs.glance.hideAmounts && type.isAmount) return _GlanceValue.hidden;
+    if (prefs.glanceLoading) return _GlanceValue.loading;
     switch (type) {
       case GalleryGlanceType.cardCount:
       case GalleryGlanceType.recentCard:
@@ -299,8 +322,6 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
       case GalleryGlanceType.todayTrips:
       case GalleryGlanceType.todaySpending:
       case GalleryGlanceType.monthSpending:
-        final amount = type != GalleryGlanceType.todayTrips;
-        if (amount && config.hideAmounts) return _GlanceValue.hidden;
         final controller = widget.controller;
         if (controller.readState == GalleryReadState.reading) {
           return _GlanceValue.loading;
@@ -311,7 +332,7 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
         }
         if (!_hasTripResult) return _GlanceValue.empty;
         final trips = _live?.trips ?? controller.trips;
-        return amount ? _spendingValue(type, trips) : _rideValue(trips);
+        return type.isAmount ? _spendingValue(type, trips) : _rideValue(trips);
     }
   }
 
@@ -363,65 +384,63 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
   }
 
   @override
-  Widget build(BuildContext context) => StreamBuilder<List<SavedCard>>(
-    stream: _wallet,
-    builder: (context, wallet) => ListenableBuilder(
-      listenable: widget.preferences,
-      builder: (context, child) {
-        final prefs = widget.preferences;
-        final config = prefs.glance;
-        final tokens = Theme.of(context).extension<GalleryTokens>()!;
-        final progress = widget.progress.clamp(0.0, 1.0);
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: SingleChildScrollView(
-            primary: false,
-            clipBehavior: Clip.hardEdge,
-            child: Column(
-              key: const ValueKey('gallery-sidebar-glance'),
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Divider(height: 12, color: tokens.line),
-                for (final type in config.types)
-                  Builder(
-                    key: _itemKeys[type],
-                    builder: (context) {
-                      final value = _value(type, wallet, config);
-                      return _GlanceItem(
-                        type: type,
-                        value: value,
-                        progress: progress,
-                        highlighted: _highlight == type,
-                        onTap: widget.enabled
-                            ? () => _activate(type, value)
-                            : null,
-                      );
-                    },
-                  ),
-                Align(
-                  alignment: Alignment.lerp(
-                    Alignment.center,
-                    Alignment.centerRight,
-                    progress,
-                  )!,
-                  child: IconButton(
-                    key: const ValueKey('gallery-sidebar-glance-customize'),
-                    tooltip: '自定义侧栏速览',
-                    color: tokens.muted,
-                    onPressed: widget.enabled && !prefs.glanceLoading
-                        ? _customize
-                        : null,
-                    icon: const Icon(Icons.tune_rounded, size: 19),
-                  ),
+  Widget build(BuildContext context) {
+    final prefs = widget.preferences;
+    final tokens = Theme.of(context).extension<GalleryTokens>()!;
+    final progress = widget.progress.clamp(0.0, 1.0);
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: SingleChildScrollView(
+        primary: false,
+        clipBehavior: Clip.hardEdge,
+        child: StreamBuilder<List<SavedCard>>(
+          // Drop the previous index and errors as soon as it is disconnected.
+          key: ObjectKey(_wallet),
+          stream: _wallet,
+          builder: (context, wallet) => Column(
+            key: const ValueKey('gallery-sidebar-glance'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Divider(height: 12, color: tokens.line),
+              for (final type in prefs.glance.types)
+                Builder(
+                  key: _itemKeys[type],
+                  builder: (context) {
+                    final value = _value(type, wallet);
+                    return _GlanceItem(
+                      type: type,
+                      value: value,
+                      progress: progress,
+                      highlighted: _highlight == type,
+                      onTap: widget.enabled
+                          ? () => _activate(type, value)
+                          : null,
+                    );
+                  },
                 ),
-              ],
-            ),
+              Align(
+                alignment: Alignment.lerp(
+                  Alignment.center,
+                  Alignment.centerRight,
+                  progress,
+                )!,
+                child: IconButton(
+                  key: const ValueKey('gallery-sidebar-glance-customize'),
+                  tooltip: '自定义侧栏速览',
+                  color: tokens.muted,
+                  onPressed: widget.enabled && !prefs.glanceLoading
+                      ? _customize
+                      : null,
+                  icon: const Icon(Icons.tune_rounded, size: 19),
+                ),
+              ),
+            ],
           ),
-        );
-      },
-    ),
-  );
+        ),
+      ),
+    );
+  }
 }
 
 class _GlanceItem extends StatelessWidget {
@@ -442,10 +461,7 @@ class _GlanceItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
-    final amount =
-        type == GalleryGlanceType.todaySpending ||
-        type == GalleryGlanceType.monthSpending;
-    final label = amount || type == GalleryGlanceType.todayTrips
+    final label = type.isAmount || type == GalleryGlanceType.todayTrips
         ? '${type.label} · 当前卡片'
         : [type.label, ?value.detail].join(' · ');
     final description = value == _GlanceValue.hidden ? '金额已隐藏' : value.expanded;

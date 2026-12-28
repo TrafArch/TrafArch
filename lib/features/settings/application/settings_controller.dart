@@ -25,6 +25,8 @@ class SettingsController extends OwnedNotifier {
   bool _archiveConflictPolicyChosen = false;
   Future<void>? _initialization;
   Future<void>? _appearance;
+  bool _appearanceReady = false;
+  bool get appearanceReady => _appearanceReady;
   bool _initialized = false;
   bool get initialized => _initialized;
   Future<void> _writes = Future.value();
@@ -117,15 +119,33 @@ class SettingsController extends OwnedNotifier {
   // Start the first-frame read independently of unrelated settings and share
   // it with the live UI. Apply the timeout to the read, not the assignment:
   // a late disk response must never repaint the already visible theme.
-  Future<void> initializeAppearance() => _appearance ??= Future.wait<void>([
-    for (final key in [
+  Future<void> initializeAppearance() => _appearance ??= _restoreAppearance();
+
+  Future<void> _restoreAppearance() async {
+    const keys = [
       SettingsKeys.themeMode,
       SettingsKeys.monetEnabled,
       SettingsKeys.manualPalette,
       SettingsKeys.dockedNavigation,
-    ])
-      _restore(key, timeout: const Duration(seconds: 1)),
-  ]);
+    ];
+    final source = store;
+    final values = source is FileSettingsStore
+        ? source.startupValues(keys)
+        : null;
+    if (values == null) {
+      await Future.wait<void>([
+        for (final key in keys)
+          _restore(key, timeout: const Duration(seconds: 1)),
+      ]);
+    } else if (!disposed) {
+      for (final entry in values.entries) {
+        if (!_revisions.containsKey(entry.key)) {
+          _values[entry.key] = entry.value;
+        }
+      }
+    }
+    if (!disposed) _appearanceReady = true;
+  }
 
   Future<void> _restore(String key, {Duration? timeout}) async {
     try {
@@ -145,19 +165,26 @@ class SettingsController extends OwnedNotifier {
   }
 
   Future<void> initialize() => _initialization ??= () async {
-    final appearance = initializeAppearance();
-    for (final key in [
-      SettingsKeys.loggingEnabled,
-      SettingsKeys.autoSaveEnabled,
-      SettingsKeys.includeShanghaiOverdraft,
-      SettingsKeys.includeOctopusOverdraft,
-      SettingsKeys.hapticEnabled,
-    ]) {
-      await _restore(key);
-      if (disposed) return;
-    }
-    await appearance;
+    // Start independent reads together so the file store can share one read.
+    // Appearance and logging still take effect as soon as each is ready.
+    await Future.wait<void>([
+      initializeAppearance(),
+      for (final key in [
+        SettingsKeys.loggingEnabled,
+        SettingsKeys.autoSaveEnabled,
+        SettingsKeys.includeShanghaiOverdraft,
+        SettingsKeys.includeOctopusOverdraft,
+        SettingsKeys.hapticEnabled,
+      ])
+        _restore(key),
+      _restoreArchiveConflictPolicy(),
+    ]);
     if (disposed) return;
+    _initialized = true;
+    notifyListeners();
+  }();
+
+  Future<void> _restoreArchiveConflictPolicy() async {
     try {
       final raw = await store.read(SettingsKeys.archiveConflictPolicy);
       if (!disposed && !_archiveConflictPolicyChosen && raw != null) {
@@ -169,10 +196,7 @@ class SettingsController extends OwnedNotifier {
         _archiveConflictPolicy = null;
       }
     }
-    if (disposed) return;
-    _initialized = true;
-    notifyListeners();
-  }();
+  }
 
   Future<void> setLoggingEnabled(bool value) async {
     if (disposed || value == loggingEnabled) return;

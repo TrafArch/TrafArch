@@ -16,34 +16,54 @@ extension _GalleryAnnualRead on _GalleryLiveRead {
   void retryAnnual() => _annual.retry();
 }
 
-/// Only watch the full archive while the report stack is open. Session and
+/// Start on a press or direct navigation and stop on cancellation or exit. Session and
 /// revision guards keep delayed projections from repopulating a closed page
 /// or publishing older results after an archive change.
 class _GalleryAnnualState {
-  _GalleryAnnualState(this._repository, this._notify);
+  _GalleryAnnualState(this._repository, this._discard, this._notify);
 
   final CardRepository _repository;
+  final Future<void> Function(ArchiveDisplayKey) _discard;
   final VoidCallback _notify;
-  StreamSubscription<List<ArchiveRows>>? _subscription;
+  StreamSubscription<ArchiveReportInput>? _subscription;
   _AnnualArchiveProjection? result;
   bool loading = false;
   bool failed = false;
   bool _open = false;
-  bool _projecting = false;
+  bool _pressed = false;
+  int? _projecting;
   int _revision = 0;
   int _session = 0;
-  ({List<ArchiveRows> rows, int session, int revision})? _pending;
+  ({ArchiveReportInput rows, int session, int revision})? _pending;
+
+  void press() {
+    if (_open || _pressed) return;
+    _pressed = true;
+    _start();
+  }
+
+  bool cancelPress() {
+    if (!_pressed) return false;
+    _pressed = false;
+    _clear();
+    return true;
+  }
+
+  void _clear() {
+    _stop();
+    result = null;
+    loading = false;
+    failed = false;
+  }
 
   void setOpen(bool value) {
     if (_open == value) return;
     _open = value;
     if (_open) {
-      _start();
+      if (!_pressed || failed) _start();
+      _pressed = false;
     } else {
-      _stop();
-      result = null;
-      loading = false;
-      failed = false;
+      _clear();
     }
   }
 
@@ -58,11 +78,16 @@ class _GalleryAnnualState {
     loading = true;
     failed = false;
     final session = _session;
-    _subscription = _repository.watchAllArchiveRows().listen(
+    _subscription = _repository.watchReportInputs().listen(
       (rows) {
         if (session != _session) return;
+        if (!_open) {
+          result = null;
+          loading = true;
+          failed = false;
+        }
         _pending = (rows: rows, session: session, revision: ++_revision);
-        if (!_projecting) unawaited(_project());
+        if (_projecting != session) unawaited(_project(session));
       },
       onError: (Object _) {
         if (session != _session) return;
@@ -73,10 +98,10 @@ class _GalleryAnnualState {
     );
   }
 
-  Future<void> _project() async {
-    _projecting = true;
+  Future<void> _project(int session) async {
+    _projecting = session;
     try {
-      while (true) {
+      while (session == _session) {
         final input = _pending;
         if (input == null) break;
         _pending = null;
@@ -84,7 +109,11 @@ class _GalleryAnnualState {
             input.session == _session && input.revision == _revision;
         final _AnnualArchiveProjection next;
         try {
-          next = await _projectAnnualArchives(input.rows);
+          next = await _projectAnnualArchives(
+            input.rows,
+            _repository,
+            _discard,
+          );
         } catch (_) {
           if (current()) _onError();
           continue;
@@ -93,17 +122,17 @@ class _GalleryAnnualState {
         result = next;
         loading = false;
         failed = false;
-        _notify();
+        if (_open) _notify();
       }
     } finally {
-      _projecting = false;
+      if (_projecting == session) _projecting = null;
     }
   }
 
   void _onError() {
     loading = false;
     failed = true;
-    _notify();
+    if (_open) _notify();
   }
 
   void _stop() {
@@ -113,5 +142,8 @@ class _GalleryAnnualState {
     _subscription = null;
   }
 
-  void dispose() => setOpen(false);
+  void dispose() {
+    cancelPress();
+    setOpen(false);
+  }
 }

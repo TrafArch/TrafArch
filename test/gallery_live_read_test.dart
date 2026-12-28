@@ -26,6 +26,7 @@ import 'package:transit_card_analyzer/features/archive/application/card_records_
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_import.dart';
 import 'package:transit_card_analyzer/features/archive/application/tu_reader_location.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
+import 'package:transit_card_analyzer/features/archive/data/archive_display_index.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/data/tu_reader_backup.dart';
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
@@ -78,6 +79,7 @@ import 'support/jt_t1179_sample.dart';
 
 class _WalletDetailReads extends QueryInterceptor {
   final selected = <String>[];
+  int largeTransfers = 0;
 
   @override
   Future<List<Map<String, Object?>>> runSelect(
@@ -86,11 +88,33 @@ class _WalletDetailReads extends QueryInterceptor {
     List<Object?> args,
   ) async {
     final rows = await executor.runSelect(statement, args);
+    for (final row in rows) {
+      if (row.values.whereType<String>().any((s) => s.length > 256 * 1024)) {
+        largeTransfers++;
+      }
+    }
     if (statement.contains('s.*, d.payload_json, d.dirty')) {
       selected.addAll(rows.map((row) => row['id'] as String));
     }
     return rows;
   }
+}
+
+Future<void> _awaitStoredView(
+  WidgetTester tester,
+  AppDatabase db,
+  String id,
+) async {
+  final index = ArchiveDisplayIndex(db);
+  for (var i = 0; i < 250; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    final indexed = await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      return await index.read(id) != null;
+    });
+    if (indexed == true) return;
+  }
+  fail('保存后无需点开详情就能生成跨进程投影');
 }
 
 CardArchiveDocument _journeyCard(
@@ -190,8 +214,14 @@ CardArchiveDocument _journeyCard(
 }
 
 class _BlockedArchiveRead extends QueryInterceptor {
-  _BlockedArchiveRead({this.fingerprintOnly = false});
+  _BlockedArchiveRead({
+    this.fingerprintOnly = false,
+    this.revisionOnly = false,
+    this.holdAll = false,
+  });
   final bool fingerprintOnly;
+  final bool revisionOnly;
+  final bool holdAll;
   bool armed = false;
   final entered = Completer<void>();
   final release = Completer<void>();
@@ -203,9 +233,10 @@ class _BlockedArchiveRead extends QueryInterceptor {
     List<Object?> args,
   ) async {
     if (armed &&
-        !entered.isCompleted &&
+        (!entered.isCompleted || (holdAll && !release.isCompleted)) &&
+        (!revisionOnly || statement.contains('v.revision=? AND')) &&
         (!fingerprintOnly || statement.contains('card_fingerprint'))) {
-      entered.complete();
+      if (!entered.isCompleted) entered.complete();
       await release.future;
     }
     return executor.runSelect(statement, args);
@@ -273,26 +304,26 @@ class _ObservedDetailFields extends MapView<String, dynamic> {
 class _ObservedDetailRepository extends CardRepository {
   _ObservedDetailRepository(super.db, this.report);
   final SendPort report;
+  bool delivered = false;
 
   @override
   Stream<List<ArchiveRows>> watchArchiveRowsForDetail(
     String id, {
     ArchiveDetailCache? cache,
-  }) => super
-      .watchArchiveRowsForDetail(id, cache: cache)
-      .map(
-        (rows) => [
-          for (final row in rows)
-            ArchiveRows(
-              card: row.card,
-              batches: row.batches,
-              importedRecords: [
-                _ObservedDetailFields(row.importedRecords.first, report),
-                ...row.importedRecords.skip(1),
-              ],
-            ),
-        ],
-      );
+  }) => super.watchArchiveRowsForDetail(id, cache: cache).map((rows) {
+    delivered = true;
+    return [
+      for (final row in rows)
+        ArchiveRows(
+          card: row.card,
+          batches: row.batches,
+          importedRecords: [
+            _ObservedDetailFields(row.importedRecords.first, report),
+            ...row.importedRecords.skip(1),
+          ],
+        ),
+    ];
+  });
 }
 
 class _FailSavedCardLookup extends CardRepository {
@@ -410,11 +441,14 @@ class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
   final reads = <String>[];
   Completer<void>? readGate;
+  final readGates = <String, Completer<void>>{};
+  void Function(String id)? onRead;
 
   @override
   Future<GalleryFaceSnapshot?> read(String cardId) async {
     reads.add(cardId);
-    if (readGate case final gate?) await gate.future;
+    onRead?.call(cardId);
+    if (readGates[cardId] ?? readGate case final gate?) await gate.future;
     if (failReads) throw StateError('face storage temporarily unavailable');
     return values[cardId];
   }
@@ -1761,31 +1795,33 @@ void main() {
     await _unmount(tester);
   });
 
+  String previousCardCheckpoint({int tab = 0, String? route}) => RecoveryState(
+    savedAt: DateTime.now(),
+    tab: tab,
+    route: route,
+    qrBytes: const [1, 2, 3],
+    capture: RecoveryCapture(
+      readAt: DateTime.now(),
+      summary: const {'cardName': '旧卡'},
+      frames: const [],
+      canSave: true,
+      pending: const PendingCardSave(
+        pendingSaveId: 'previous',
+        fingerprint: 'test-previous',
+        identity: CardArchiveIdentity(
+          cardType: CardTypes.chinaTunion,
+          officialName: '旧卡',
+        ),
+      ),
+    ),
+  ).encode();
+
   testWidgets('冷启动点开始读取保留首页等卡，取消后仍有待保存卡片和乘车码', (tester) async {
     _size(tester);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final memory = _RecoveryMemory()
       ..delayRead = Completer<void>()
-      ..checkpoint = RecoveryState(
-        savedAt: DateTime.now(),
-        tab: 2,
-        route: '/settings',
-        qrBytes: const [1, 2, 3],
-        capture: RecoveryCapture(
-          readAt: DateTime.now(),
-          summary: const {'cardName': '旧卡'},
-          frames: const [],
-          canSave: true,
-          pending: const PendingCardSave(
-            pendingSaveId: 'previous',
-            fingerprint: 'test-previous',
-            identity: CardArchiveIdentity(
-              cardType: CardTypes.chinaTunion,
-              officialName: '旧卡',
-            ),
-          ),
-        ),
-      ).encode();
+      ..checkpoint = previousCardCheckpoint(tab: 2, route: '/settings');
     final reader = _ForegroundReader();
     final app = _Fixture(
       _CardKind.tu,
@@ -1822,6 +1858,111 @@ void main() {
     expect(find.text('保存卡片'), findsOneWidget);
     await _unmount(tester);
   });
+
+  for (final action in ['发起等卡', '保持等卡', '接收新卡']) {
+    testWidgets('冷启动旧卡面仍在加载时可以$action', (tester) async {
+      _size(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final reader = _ForegroundReader();
+      final repo = _HeldSavedRead(testDatabase());
+      final app = _ObservedDetailApp(repo, channel: reader);
+      addTearDown(app.dispose);
+      await tester.runAsync(app.init);
+      final state = RecoveryState.decode(previousCardCheckpoint());
+      app.recoveredCapture = state.capture;
+      app.qr.restoreQrBytes(state.qrBytes!, state.qrCapturedAt);
+      final previous = state.capture!.pending!;
+      final saved = await tester.runAsync(() async {
+        await repo.saveIdentity(
+          fingerprint: previous.fingerprint,
+          identity: previous.identity,
+          readAt: DateTime.now().subtract(const Duration(days: 1)),
+        );
+        return repo.cardByFingerprint(previous.fingerprint);
+      });
+      final gate = Completer<void>();
+      final store = _MemoryFaceStore()..readGate = gate;
+      store.values[saved!.id] = GalleryFaceSnapshot(
+        image: File('assets/icon/app_icon.png').readAsBytesSync(),
+        width: 512,
+        height: 512,
+        detail: const GalleryFaceCrop(),
+        list: const GalleryFaceCrop(),
+      );
+      final preferences = GalleryPreferences(faceStore: store);
+      addTearDown(preferences.dispose);
+      await tester.pumpWidget(
+        GalleryApp(liveApp: app, preferences: preferences),
+      );
+      await pumpUntilGalleryReady(
+        tester,
+        () => repo.inserted.isCompleted,
+        '旧现场对应的档案已查到，等待交给首页',
+      );
+      await tester.pumpAndSettle();
+      final adapter = _liveAdapter(tester);
+      final controller = adapter.controller;
+      final restored = controller.current;
+      Future<void> startWaiting() async {
+        await tester.tap(find.text('再次读取'));
+        await tester.pump();
+        expect(reader.armed, isTrue);
+        expect(controller.readState, GalleryReadState.reading);
+      }
+
+      if (action != '发起等卡') await startWaiting();
+      // The wallet can warm up the same image. Wait for the Home projection
+      // to receive the matching row as well, before testing the next tap.
+      repo.release.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () =>
+            store.reads.contains(saved.id) &&
+            ((adapter.notifier as dynamic).savedCards as List).isNotEmpty,
+        '已开始读取旧现场卡面',
+      );
+      // Check before the one-second artwork fallback can hide a lost tap.
+      if (action == '发起等卡') {
+        expect(controller.current, same(restored));
+        await startWaiting();
+        controller.cancelRead();
+        await tester.pump();
+        expect(reader.armed, isFalse);
+        expect(controller.readState, GalleryReadState.success);
+        expect(app.recoveredCapture?.pending?.pendingSaveId, 'previous');
+        expect(app.qrRaw, [1, 2, 3]);
+      } else {
+        if (action == '保持等卡') {
+          await app.setHapticEnabled(!app.hapticEnabled);
+          await tester.pump();
+          expect(reader.closeRequests, isEmpty);
+        }
+        expect(reader.tap(), isTrue);
+        await tester.pump();
+        expect(reader.commands, isNotEmpty);
+        expect(app.recoveredCapture, isNull);
+        await pumpUntilGalleryReady(
+          tester,
+          () =>
+              app.hasCompletedRead &&
+              controller.readState == GalleryReadState.success,
+          '旧卡面返回前已展示新卡',
+        );
+      }
+      gate.complete();
+      await _settleIo(tester);
+      if (action == '发起等卡') {
+        expect(find.text('保存卡片'), findsOneWidget);
+        expect(controller.current.image, store.values[saved.id]!.image);
+      } else {
+        expect(reader.silentWaits, [false]);
+        expect(app.pendingCardSave?.balanceFen, 10000);
+        expect(controller.current.rawBalance, contains('100.00'));
+        expect(controller.current.image, isNull);
+      }
+      await _unmount(tester);
+    });
+  }
 
   test('冷启动手动读取新卡后保留新卡和待保存操作', () async {
     final memory = _RecoveryMemory()
@@ -3850,7 +3991,7 @@ void main() {
     expect(find.text('7 月乘车最多，共 2 趟'), findsOneWidget);
     expect(find.text('统计说明'), findsNothing);
     expect(find.text('已确认的交通支出'), findsNothing);
-    final all = find.text('全部行程');
+    final all = find.byKey(const ValueKey('annual-all-trips'));
     await tester.ensureVisible(all);
     await tester.tap(all);
     await tester.pumpAndSettle();
@@ -6156,6 +6297,121 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('首屏图片已就绪时，屏外卡面的慢读取不拖住整页卡包', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        for (final id in 'abcdefgh'.split('')) walletCard(id),
+      ]),
+    );
+    final face = customFace();
+    final gate = Completer<void>();
+    final initial = debugFaceAnalysisCounts;
+    int? analyzedAtSecondRead;
+    final store = _MemoryFaceStore()
+      ..values['a'] = face
+      ..values['h'] = customFace()
+      ..readGates['h'] = gate
+      ..onRead = (id) {
+        if (id == 'b') analyzedAtSecondRead = debugFaceAnalysisCounts.viewports;
+      };
+    await _showGallery(tester, _CardKind.tu, database: db, faceStore: store);
+    try {
+      await pumpUntilGalleryReady(
+        tester,
+        () => store.reads.contains('h'),
+        '最后一张仍在读图',
+      );
+      expect(analyzedAtSecondRead, initial.viewports, reason: '首图分析尚未结束即预读下一张');
+      expect(debugFaceAnalysisCounts.viewports, greaterThan(initial.viewports));
+      final controller = _liveAdapter(tester).controller;
+      expect(controller.savedCards, isEmpty);
+      controller.navigate(GalleryPage.cards);
+      await tester.pump();
+      await tester.runAsync(() => repo.watchWalletIndex().first);
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pump();
+      final row = find.byKey(const ValueKey('wallet-card-a'));
+      expectPaintedImage(tester, row, MemoryImage(face.image!));
+      expect(controller.savedCards, hasLength(8));
+      expect(store.reads.where((id) => id == 'a'), hasLength(1));
+      expect(gate.isCompleted, isFalse);
+      // Late speculative reads must not resume offstage work under pressure.
+      tester.binding.handleMemoryPressure();
+      final before = debugFaceAnalysisCounts;
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(debugFaceAnalysisCounts, before);
+      expect(tester.takeException(), isNull);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+      await _unmount(tester);
+    }
+  });
+
+  testWidgets('卡包等图期间窗口变化会重算首屏，列表出现后重进不再等屏外慢图', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        for (final id in 'abcde'.split('')) walletCard(id),
+      ]),
+    );
+    final first = Completer<void>();
+    final fifth = Completer<void>();
+    final store = _MemoryFaceStore()
+      ..values['e'] = customFace()
+      ..readGates['a'] = first
+      ..readGates['e'] = fifth;
+    await _showGallery(tester, _CardKind.tu, database: db, faceStore: store);
+    try {
+      const small = Size(412, 400);
+      const tall = Size(412, 892);
+      tester.view.physicalSize = small;
+      await pumpUntilGalleryReady(
+        tester,
+        () => store.reads.contains('a'),
+        '第一张正在读图',
+      );
+      final controller = _liveAdapter(tester).controller;
+      final row = find.byKey(const ValueKey('wallet-card-a'));
+      Future<void> enter() async {
+        controller.navigate(GalleryPage.cards);
+        await tester.pump();
+        await tester.runAsync(() => repo.watchWalletIndex().first);
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump();
+      }
+
+      await enter();
+      expect(row, findsNothing);
+      tester.view.physicalSize = tall;
+      await tester.pump();
+      first.complete();
+      await tester.pump(const Duration(milliseconds: 180));
+      await tester.pump();
+      expect(store.reads, contains('e'));
+      expect(row, findsNothing, reason: '放大后第五张仍在首屏，不能闪默认图');
+
+      tester.view.physicalSize = small;
+      await tester.pump();
+      await tester.pump();
+      expect(row, findsOneWidget, reason: '缩回小窗后第五张已在屏外');
+      controller.navigate(GalleryPage.home);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = tall;
+      await tester.pump();
+      await enter();
+      expect(fifth.isCompleted, isFalse);
+      expect(row, findsOneWidget, reason: '第二次打开沿用已展示过的列表行为');
+    } finally {
+      if (!first.isCompleted) first.complete();
+      if (!fifth.isCompleted) fifth.complete();
+      await _unmount(tester);
+    }
+  });
+
   testWidgets('启动后立即打开卡包，等待同一份预渲染，不先闪默认卡面', (tester) async {
     final db = testDatabase();
     final repo = CardRepository(db);
@@ -6182,6 +6438,11 @@ void main() {
     controller.navigate(GalleryPage.cards);
     final row = find.byKey(const ValueKey('wallet-card-a'));
     await tester.pump();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('还没有保存的卡片'), findsNothing);
     await tester.runAsync(() => repo.watchWalletIndex().first);
     await tester.pump(const Duration(milliseconds: 260));
     expect(row, findsNothing);
@@ -10692,6 +10953,620 @@ void main() {
     });
   }
 
+  testWidgets('已取到本机投影时可直接选择消费统计，核验前不显示金额或导出', (tester) async {
+    const id = 'pending-verification';
+    final gate = _BlockedArchiveRead(revisionOnly: true);
+    final db = interceptedArchive(gate);
+    await tester.runAsync(
+      () =>
+          CardRepository(db)
+              .importDocuments([_journeyCard(id, 22, numberSuffix: 457)]),
+    );
+    await _showGallery(tester, _CardKind.tu, database: db);
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    await _navigate(tester, 'cards');
+    final c = _liveAdapter(tester).controller;
+    gate.armed = true;
+    try {
+      await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+      await pumpUntilGalleryReady(
+        tester,
+        () => gate.entered.isCompleted,
+        '核对修订',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.byTooltip('导出本卡记录'), findsNothing);
+      expect(c.liveLedgers, isEmpty);
+      expect(find.text('暂无交易记录'), findsNothing);
+      await tester.tap(find.text('消费统计'));
+      await tester.pump();
+      expect(c.detailTab, 1);
+      expect(find.text('总消费'), findsNothing);
+    } finally {
+      gate.release.complete();
+      await _settleIo(tester);
+    }
+    expect(find.text('22 次'), findsOneWidget);
+    expect(find.byTooltip('导出本卡记录'), findsOneWidget);
+    await _unmount(tester);
+  });
+
+  for (final annual in [true, false]) {
+    testWidgets('按下即开始读取，滑走或取消不能打开页面或复用旧结果 annual=$annual', (tester) async {
+      const id = 'pressed-revision';
+      final gate = _BlockedArchiveRead();
+      final db = interceptedArchive(gate);
+      final repo = CardRepository(db);
+      await _showGallery(tester, _CardKind.tu, database: db);
+      await tester.runAsync(
+        () => repo.importDocuments([_journeyCard(id, 22, numberSuffix: 491)]),
+      );
+      await _awaitStoredView(tester, db, id);
+      tester.binding.handleMemoryPressure();
+      if (!annual) await _navigate(tester, 'cards');
+      await _settleIo(tester);
+      final c = _liveAdapter(tester).controller;
+      final before = c.page;
+      final target = annual
+          ? find.byTooltip('年度总结')
+          : find.byKey(const ValueKey('wallet-card-$id'));
+      gate.armed = true;
+      final gesture = await tester.startGesture(tester.getCenter(target));
+      try {
+        for (var i = 0; i < 15 && !gate.entered.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 5));
+        }
+        expect(gate.entered.isCompleted, isTrue, reason: '数据库应和点击手势并行');
+        expect(c.page, before);
+        expect(c.liveLedgers, isEmpty);
+      } finally {
+        await gesture.cancel();
+        gate.release.complete();
+      }
+      await _settleIo(tester);
+      expect(c.page, before);
+      expect(c.liveLedgers, isEmpty);
+      await tester.runAsync(() => repo.deleteCard(id));
+      await _settleIo(tester);
+      if (annual) {
+        await tester.tap(target);
+        await pumpUntilGalleryReady(
+          tester,
+          () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
+          '已取消的年度读取不能在删卡后发布',
+        );
+        expect(find.byKey(const ValueKey('annual-ticket')), findsNothing);
+      } else {
+        expect(target, findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      await _unmount(tester);
+    });
+  }
+
+  testWidgets('年度足迹等待原始查询时保留票面场景和返回，不显示零值或进度圈', (tester) async {
+    final gate = _BlockedArchiveRead();
+    final db = interceptedArchive(gate);
+    await _showGallery(tester, _CardKind.tu, database: db);
+    await _settleIo(tester);
+    final c = _liveAdapter(tester).controller;
+    gate.armed = true;
+    try {
+      await tester.tap(find.byTooltip('年度总结'));
+      await pumpUntilGalleryReady(
+        tester,
+        () => gate.entered.isCompleted,
+        '年度输入',
+      );
+      await tester.pump(const Duration(milliseconds: 520));
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        find.byKey(const ValueKey('annual-opening-scene')),
+        findsOneWidget,
+      );
+      expect(find.text('乘车趟数'), findsNothing);
+      expect(find.text('还没有已保存的行程'), findsNothing);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(c.page, GalleryPage.home);
+    } finally {
+      gate.release.complete();
+      await _settleIo(tester);
+    }
+    expect(c.page, GalleryPage.home);
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('展开超过 16 MiB 的流水能在冷开时从已核验分块直接跳到末笔', (tester) async {
+    final reads = _WalletDetailReads();
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    const id = 'paged-field-card';
+    final retained = 'x' * 9000;
+    final doc = CardArchiveDocument(
+      card: const SavedCard(
+        id: id,
+        cardFingerprint: 'test:paged',
+        cardType: CardTypes.importedJson,
+        officialName: '长流水',
+        identificationSource: 'fields',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      batches: const [],
+      fieldObservationTimes: const {},
+      importedRecords: [
+        for (var i = 0; i < 2001; i++)
+          {
+            'time': '2026-11-22T08:11:11',
+            'station': '站点$i',
+            'record_type': '消费',
+            'currency': 'CNY',
+            'amount': '-1.50',
+            'retained': retained,
+          },
+      ],
+    );
+    await tester.runAsync(() => CardRepository(db).importDocuments([doc]));
+    await _showGallery(tester, _CardKind.tu, database: db);
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    reads.largeTransfers = 0;
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final ledger = _liveAdapter(tester).controller.liveLedgers[id]!;
+    expect(ledger, hasLength(2001));
+    expect(ledger.first['sub'], '站点0');
+    expect(ledger.last['sub'], '站点2000');
+    expect(ledger[1234]['fieldJson']['retained'], retained);
+    expect(reads.largeTransfers, 0);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('001.50'), findsWidgets);
+    await _unmount(tester);
+  });
+
+  test('逐批次计算与串行投影的原始槽位、顺序、来源完全一致', () {
+    const id = 'prepared-batches';
+    final doc = _journeyCard(id, 22, numberSuffix: 2208);
+    final batches = [
+      for (final n in [15, 11, 18, 18, 22])
+        _journeyCard(
+          id,
+          n,
+          numberSuffix: 2208,
+        ).batches.single.copyWith(id: 'same-id', readAt: n),
+      doc.batches.single.copyWith(id: 'invalid', payloadJson: '{'),
+    ];
+    final rows = ArchiveRows.fromDocument(doc.copyWith(batches: batches));
+    final slots = ArchiveBatchRecords();
+    final check = ArchiveBatchRecords();
+    final wrong = ArchivePreparedBatch.decode(batches.first);
+    expect(() => check.attach(batches[1], wrong), throwsArgumentError);
+    for (final b in batches) {
+      slots.attach(b, ArchivePreparedBatch.decode(b));
+    }
+    final direct = ArchiveHistory.project(rows, batchRecords: check);
+    final merged = ArchiveHistory.project(rows, batchRecords: slots);
+    Object facts(ArchiveHistoryRecord r) => [
+      r.kind,
+      r.fields,
+      r.context.systemId,
+      r.cardCityCode,
+      [
+        for (final s in r.sources)
+          [s.batchId, s.path, s.provenance, s.busDisplay],
+      ],
+    ];
+    expect(merged.records.map(facts), direct.records.map(facts));
+    expect(
+      merged.batches.map((b) => b.decoded.status),
+      direct.batches.map((b) => b.decoded.status),
+    );
+    for (final (i, b) in merged.batches.indexed) {
+      expect(slots[b]?.map(facts), check[direct.batches[i]]?.map(facts));
+    }
+  });
+
+  testWidgets('旧档案尚未建索引时，详情和年度仍保留所有来源与重复观察的去重', (tester) async {
+    const id = 'legacy-overlapping';
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    final base = _journeyCard(id, 22, numberSuffix: 309);
+    await tester.runAsync(() async {
+      await repo.importDocuments([
+        base.copyWith(
+          batches: [
+            for (var n = 8; n <= 22; n++)
+              _journeyCard(
+                id,
+                n,
+                numberSuffix: 309,
+              ).batches.single.copyWith(id: 'observed-$n', readAt: n),
+          ],
+        ),
+      ]);
+      final key = (await repo.displayIndex.pending()).single;
+      await repo.displayIndex.publish(key, null);
+    });
+    await _showGallery(tester, _CardKind.tu, database: db);
+    final c = _liveAdapter(tester).controller;
+    tester.binding.handleMemoryPressure();
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+      '未索引卡片的年度投影',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('11 月乘车最多，共 22 趟'), findsOneWidget);
+    c.back();
+    await tester.pumpAndSettle();
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    expect(c.liveLedgers[id], hasLength(22));
+    expect(find.text('火车站'), findsWidgets);
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    expect(find.text('22 次'), findsOneWidget);
+    expect(find.textContaining('55.00'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('大卡归档后冷开详情与年度足迹均不取回完整档案', (tester) async {
+    final folder = Directory.systemTemp.createTempSync('trafarch-index-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final file = File('${folder.path}/cold.sqlite');
+    final reads = _WalletDetailReads();
+    AppDatabase open() => AppDatabase(
+      DatabaseConnection(
+        NativeDatabase(file).interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    const id = 'many-overlapping-captures';
+    final base = _journeyCard(id, 22, numberSuffix: 1234);
+    final large = base.copyWith(
+      batches: [
+        for (var day = 8; day <= 22; day++)
+          _journeyCard(
+            id,
+            day,
+            numberSuffix: 1234,
+          ).batches.single.copyWith(id: 'read-$day', readAt: day),
+      ],
+      extensions: {'unknownFutureField': 'x' * (2 * 1024 * 1024)},
+    );
+    final initial = open();
+    addTearDown(initial.close);
+    await _showGallery(tester, _CardKind.tu, database: initial);
+    await tester.runAsync(
+      () => CardRepository(initial).importDocuments([large]),
+    );
+    await _awaitStoredView(tester, initial, id);
+    await _unmount(tester);
+    await tester.runAsync(initial.close);
+
+    for (final annual in [false, true]) {
+      final cold = open();
+      addTearDown(cold.close);
+      reads.largeTransfers = 0;
+      await _showGallery(tester, _CardKind.tu, database: cold);
+      final c = _liveAdapter(tester).controller;
+      tester.binding.handleMemoryPressure();
+      expect(debugPreparedWalletDetails(c), 0);
+      expect(c.liveLedgers, isEmpty);
+      if (annual) {
+        await tester.tap(find.byTooltip('年度总结'));
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        await pumpUntilGalleryReady(
+          tester,
+          () =>
+              find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+          '年度足迹应使用已归档的乘车依据',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('22'), findsWidgets);
+        await tester.tap(find.byKey(const ValueKey('annual-all-trips')));
+        await tester.pumpAndSettle();
+        expect(c.page, GalleryPage.annualList);
+        expect(find.text('火车站'), findsWidgets);
+        await tester.tapAt(tester.getCenter(find.text('火车站').first));
+        await tester.pumpAndSettle();
+        expect(c.overlay, GalleryOverlay.trip);
+        expect(find.text('行程详情'), findsOneWidget);
+        expect(find.textContaining('0x1E 过程记录'), findsWidgets);
+        c.back();
+        await tester.pumpAndSettle();
+        expect(c.page, GalleryPage.annualList);
+      } else {
+        await _navigate(tester, 'cards');
+        await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+        await _settleIo(tester);
+        expect(c.liveLedgers[id], hasLength(22));
+        expect(find.text('火车站'), findsWidgets);
+        expect(find.byTooltip('导出本卡记录'), findsOneWidget);
+        await tester.tap(find.text('消费统计'));
+        await tester.pumpAndSettle();
+        expect(find.text('22 次'), findsOneWidget);
+        expect(find.textContaining('55.00'), findsWidgets);
+      }
+      expect(reads.largeTransfers, 0, reason: '打开页面不应搬运原始大文档');
+      expect(tester.takeException(), isNull);
+      await _unmount(tester);
+      await tester.runAsync(cold.close);
+    }
+  });
+
+  testWidgets('年度分块汇总与原始小卡合并，同日去重且站点和最早日期可下钻', (tester) async {
+    final db = testDatabase();
+    final repo = CardRepository(db);
+    await _showGallery(tester, _CardKind.tu, database: db);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        _journeyCard('stored-1', 22, numberSuffix: 81),
+        _journeyCard('stored-2', 18, numberSuffix: 82),
+        _journeyCard('single', 1, numberSuffix: 83),
+      ]),
+    );
+    await _awaitStoredView(tester, db, 'stored-1');
+    await _awaitStoredView(tester, db, 'stored-2');
+    await _awaitStoredView(tester, db, 'single');
+    // Simulate a mixed wallet with one legacy, unindexed document.
+    await tester.runAsync(
+      () => db.customStatement(
+        "DELETE FROM archive_display_index WHERE card_id='single'",
+      ),
+    );
+    final input = (await tester.runAsync(() => repo.reportInput()))!;
+    expect(input.indexed, hasLength(2));
+    expect(input.decodeRows().single.card?.id, 'single');
+    final c = _liveAdapter(tester).controller;
+    tester.binding.handleMemoryPressure();
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+      '已保存的排名与小卡行程应在一次投影内合并',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('41'), findsWidgets);
+    expect(find.text('11 月乘车最多，共 41 趟'), findsOneWidget);
+    final station = find.text('火车站').first;
+    await tester.ensureVisible(station);
+    await tester.tapAt(tester.getCenter(station));
+    await tester.pumpAndSettle();
+    expect(c.page, GalleryPage.annualList);
+    expect(find.text('2026 年 · 41 趟'), findsOneWidget);
+    expect(find.text('通勤卡 · 22 组行程'), findsWidgets);
+    c.back();
+    await tester.pumpAndSettle();
+    final first = find.byKey(const ValueKey('annual-milestone'));
+    await tester.ensureVisible(first);
+    await tester.tapAt(tester.getCenter(first));
+    await tester.pumpAndSettle();
+    expect(c.page, GalleryPage.annualList);
+    expect(find.text('2026 年 · 3 趟'), findsOneWidget);
+    for (final count in [22, 18, 1]) {
+      expect(find.text('通勤卡 · $count 组行程'), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+    await _unmount(tester);
+  });
+
+  testWidgets('千笔字段账本按币种分组，选择月份后仍能按原金额合计', (tester) async {
+    const id = 'mixed-field-ledger';
+    final db = testDatabase();
+    final doc = CardArchiveDocument(
+      card: const SavedCard(
+        id: id,
+        cardFingerprint: 'test:multi-currency',
+        cardType: CardTypes.importedJson,
+        identificationSource: 'fields',
+        officialName: '混合币种账本',
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+      batches: const [],
+      fieldObservationTimes: const {},
+      importedRecords: [
+        for (var i = 0; i < 1250; i++)
+          {
+            'time': '2026-12-03T08:00:00',
+            'station': '测试站点$i',
+            'record_type': '消费',
+            'currency': 'CNY',
+            'amount': '-1.50',
+          },
+        {
+          'time': '2026-11-03T08:00:00',
+          'record_type': '消费',
+          'currency': 'HKD',
+          'amount': '-2.00',
+        },
+      ],
+    );
+    await tester.runAsync(() => CardRepository(db).importDocuments([doc]));
+    await _showGallery(
+      tester,
+      _CardKind.tu,
+      database: db,
+      now: () => DateTime(2026, 12, 15),
+    );
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    expect(_liveAdapter(tester).controller.liveLedgers[id], hasLength(1251));
+    await tester.tap(find.text('消费统计'));
+    await tester.pumpAndSettle();
+    expect(find.text('币种或金额单位不同，无法合计'), findsOneWidget);
+    await tester.tap(find.text('本月'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('875.00'), findsWidgets);
+    await tester.tap(find.byTooltip('上一时段'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(r'HK$2.00'), findsWidgets);
+    await _unmount(tester);
+  });
+
+  testWidgets('大档案的 Suica 余额差与手工编号随索引打开，仍可修改', (tester) async {
+    final first = await _showGallery(tester, _CardKind.suica);
+    first.native.suicaBlocks = [
+      _Reader._suicaBlock.toList()
+        ..[10] = 0x84
+        ..[14] = 2,
+      _Reader._suicaBlock,
+    ];
+    await _read(tester, '开始读取', saveNew: true);
+    final doc = (await tester.runAsync(
+      () => first.app.cardRepository.exportDocuments(),
+    ))!.single;
+    await _unmount(tester);
+    final reads = _WalletDetailReads();
+    final db = AppDatabase(
+      DatabaseConnection(
+        NativeDatabase.memory().interceptWith(reads),
+        closeStreamsSynchronously: true,
+      ),
+    );
+    addTearDown(db.close);
+    final repo = CardRepository(db);
+    final id = doc.card.id;
+    await tester.runAsync(() async {
+      await repo.importDocuments([
+        doc.copyWith(
+          extensions: {...doc.extensions, 'reserved': 'x' * (300 * 1024)},
+        ),
+      ]);
+      await repo.setSuicaManualNumber(id, 'JE000123456789012');
+    });
+    await _showGallery(tester, _CardKind.suica, database: db);
+    await _awaitStoredView(tester, db, id);
+    tester.binding.handleMemoryPressure();
+    reads.largeTransfers = 0;
+    await _navigate(tester, 'cards');
+    await tester.tap(find.byKey(ValueKey('wallet-card-$id')));
+    await _settleIo(tester);
+    final c = _liveAdapter(tester).controller;
+    expect(c.liveLedgers[id]!.first['amount'], '-JP￥100');
+    await tester.tap(find.text('卡片信息'));
+    await tester.pumpAndSettle();
+    expect(find.text('JE000 1234 5678 9012'), findsOneWidget);
+    expect(reads.largeTransfers, 0);
+    await tester.tap(find.text('修改卡面编号'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'JE000123456789013');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.text('JE000 1234 5678 9013').evaluate().isNotEmpty,
+      '修改后应广播新档案，原索引失效',
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('一张卡的年度摘要损坏，不重新搬运相邻大卡的原档案', (tester) async {
+    final reads = _WalletDetailReads();
+    final db = interceptedArchive(reads);
+    final repo = CardRepository(db);
+    await _showGallery(tester, _CardKind.tu, database: db);
+    await tester.runAsync(
+      () => repo.importDocuments([
+        _journeyCard(
+          'intact',
+          22,
+          numberSuffix: 989,
+        ).copyWith(extensions: {'extra': 'x' * 600000}),
+        _journeyCard('damaged', 8, numberSuffix: 990),
+      ]),
+    );
+    for (final id in ['intact', 'damaged']) {
+      await _awaitStoredView(tester, db, id);
+    }
+    tester.binding.handleMemoryPressure();
+    await tester.runAsync(
+      () => db.customStatement(
+        "UPDATE archive_display_index SET annual=x'00' WHERE card_id='damaged'",
+      ),
+    );
+    reads.largeTransfers = 0;
+    await tester.tap(find.byTooltip('年度总结'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+      '年度摘要恢复后两张卡均应计入',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('11 月乘车最多，共 30 趟'), findsOneWidget);
+    expect(reads.largeTransfers, 0);
+    expect(
+      (await tester.runAsync(repo.displayIndex.pending))!.single.id,
+      'damaged',
+    );
+    await _unmount(tester);
+  });
+
+  for (final annual in [false, true]) {
+    testWidgets('损坏的展示索引回退原档案且标记重建 annual=$annual', (tester) async {
+      final db = testDatabase();
+      const id = 'corrupt-index';
+      final repo = CardRepository(db);
+      final index = repo.displayIndex;
+      await tester.runAsync(() async {
+        final card = _journeyCard(id, 6, numberSuffix: 321);
+        await repo.importDocuments([card]);
+        final key = (await index.pending()).single;
+        await index.publish(
+          key,
+          ArchiveDisplayData(
+            identities: {card.card.cardFingerprint},
+            header: 'broken',
+            body: Uint8List.fromList([1, 2, 3]),
+            annual: Uint8List.fromList([4, 5, 6]),
+          ),
+        );
+      });
+      await _showGallery(tester, _CardKind.tu, database: db);
+      tester.binding.handleMemoryPressure();
+      if (annual) {
+        await tester.tap(find.byTooltip('年度总结'));
+        await pumpUntilGalleryReady(
+          tester,
+          () =>
+              find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
+          '派生摘要损坏不应使原行程消失',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('6'), findsWidgets);
+      } else {
+        await _navigate(tester, 'cards');
+        await tester.tap(find.byKey(const ValueKey('wallet-card-$id')));
+        await _settleIo(tester);
+        expect(_liveAdapter(tester).controller.liveLedgers[id], hasLength(6));
+      }
+      expect(await tester.runAsync(index.pending), hasLength(1));
+      expect(tester.takeException(), isNull);
+      await _unmount(tester);
+    });
+  }
+
   testWidgets('卡包重开只复用核验过的流水，离开详情立即撤下，改名和透支设置重新投影', (tester) async {
     _size(tester);
     final app = AppDependencies(
@@ -10779,7 +11654,8 @@ void main() {
     final port = ReceivePort();
     final projectionIsolate = port.first;
     addTearDown(port.close);
-    final gate = _BlockedArchiveRead();
+    // Hold the newly opened route's own query as well as the cancelled one.
+    final gate = _BlockedArchiveRead(holdAll: true);
     final db = AppDatabase(
       DatabaseConnection(
         NativeDatabase.memory().interceptWith(gate),
@@ -10819,6 +11695,10 @@ void main() {
           ],
         ),
       ]);
+      // Exercise the checked fallback independently of the indexed reader.
+      // A derived projection may be absent even when the document is valid.
+      final index = repository.displayIndex;
+      await index.publish((await index.pending()).single, null);
     });
     await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
     await _settleIo(tester);
@@ -10838,7 +11718,13 @@ void main() {
       expect(find.byType(LinearProgressIndicator), findsNothing);
       expect(find.text('暂无交易记录'), findsNothing);
       expect(find.byTooltip('导出本卡记录'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(
+        find.byType(LinearProgressIndicator),
+        findsNothing,
+        reason: '展开动画期间卡面保持稳定',
+      );
+      await tester.pump(const Duration(milliseconds: 340));
       expect(
         find.byKey(const ValueKey('detail-card-face-$id')),
         findsOneWidget,
@@ -10878,8 +11764,18 @@ void main() {
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.byTooltip('导出本卡记录'), findsNothing);
       expect(controller.liveLedgers, isNot(contains(id)));
-    } finally {
       gate.release.complete();
+      await pumpUntilGalleryReady(
+        tester,
+        () => repository.delivered,
+        '已核验的原档案交给后台整理',
+      );
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('消费统计'), findsOneWidget);
+      await tester.tap(find.text('消费统计'));
+    } finally {
+      if (!gate.release.isCompleted) gate.release.complete();
       await _settleIo(tester);
     }
     expect(find.byTooltip('导出本卡记录'), findsOneWidget);
@@ -10887,6 +11783,7 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     final controller = _liveAdapter(tester).controller;
     expect(controller.ledger(controller.selectedCard), hasLength(1000));
+    expect(controller.detailTab, 1);
     expect(await projectionIsolate, isNot(Isolate.current.controlPort));
     await _unmount(tester);
   });
@@ -11474,6 +12371,7 @@ Future<void> _settleIo(WidgetTester tester) async {
             .byWidgetPredicate(
               (widget) =>
                   widget.key == const ValueKey('pending-wallet-detail') ||
+                  widget.key == const ValueKey('pending-wallet-index') ||
                   widget is ProgressIndicator &&
                       (widget.semanticsLabel == '正在加载卡片档案' ||
                           widget.semanticsLabel == '正在加载卡包'),

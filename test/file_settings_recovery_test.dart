@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
@@ -12,8 +14,47 @@ import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart
 class _Documents extends PathProviderPlatform {
   _Documents(this.path);
   final String path;
+  int lookups = 0;
   @override
-  Future<String?> getApplicationDocumentsPath() async => path;
+  Future<String?> getApplicationDocumentsPath() async {
+    lookups++;
+    return path;
+  }
+}
+
+// Keep real filesystem reads, but count them and optionally pause delivery
+// after the first read has captured the bytes on disk.
+class _ObservedFile extends Fake implements File {
+  _ObservedFile(this.file);
+  final File file;
+  int reads = 0;
+  final captured = Completer<void>();
+  Completer<void>? release;
+
+  Future<T> observe<T>(Future<T> Function() action) => IOOverrides.runZoned(
+    action,
+    createFile: (path) {
+      expect(path, file.path);
+      return this;
+    },
+  );
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    reads++;
+    final bytes = await file.readAsBytes();
+    if (!captured.isCompleted) {
+      captured.complete();
+      await release?.future;
+    }
+    return bytes;
+  }
 }
 
 // Leave an unrelated entry in the staging directory so deleting it fails.
@@ -40,6 +81,200 @@ final class _BusySettingsDirectory extends IOOverrides {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  group('启动设置读取', () {
+    late _Documents documents;
+    late _ObservedFile observed;
+    late FileSettingsStore store;
+
+    setUp(() async {
+      final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
+      final previous = PathProviderPlatform.instance;
+      addTearDown(() async {
+        PathProviderPlatform.instance = previous;
+        await dir.delete(recursive: true);
+      });
+      documents = _Documents(dir.path);
+      PathProviderPlatform.instance = documents;
+      observed = _ObservedFile(
+        File(
+          '${dir.path}${Platform.pathSeparator}${FileSettingsStore.fileName}',
+        ),
+      );
+      store = FileSettingsStore();
+    });
+
+    test('协议到主界面共用同一份文件，损坏策略仍询问，交接结束后重新读取', () async {
+      await observed.file.writeAsBytes([
+        ...utf8.encode(
+          'accepted_eula_and_privacy=v3:analytics-off\ntheme_mode=dark\n'
+          'gallery_monet_palette=seed\ngallery_sidebar_glance=order\n'
+          'gallery_predictive_back_enabled=false\narchive_conflict_policy=',
+        ),
+        0xff,
+      ]);
+      final logger = AppLogger(store: MemoryLogStore());
+      addTearDown(logger.close);
+      final settings = SettingsController(store, logger);
+      addTearDown(settings.dispose);
+      await observed.observe(() async {
+        expect(await store.readStartupConsent(), 'v3:analytics-off');
+        await Future<void>.delayed(Duration.zero);
+        final reads = Future.wait<void>([
+          expectLater(
+            store.read(SettingsKeys.gallerySidebarGlance),
+            completion('order'),
+          ),
+          expectLater(
+            store.read(SettingsKeys.galleryPredictiveBackEnabled),
+            completion('false'),
+          ),
+          settings.initialize(),
+          settings.initializeAppearance(),
+          expectLater(
+            store.read(SettingsKeys.galleryMonetPalette),
+            completion('seed'),
+          ),
+        ]);
+        store.finishStartupRead();
+        await reads;
+        expect((documents.lookups, observed.reads), (1, 1));
+        expect(settings.themeMode.name, 'dark');
+        expect(settings.configuredArchiveConflictPolicy, isNull);
+        expect(settings.archiveConflictPolicy, ArchiveConflictPolicy.ask);
+        await observed.file.writeAsString('theme_mode=light\n');
+        expect(await store.read(SettingsKeys.themeMode), 'light');
+        expect((documents.lookups, observed.reads), (2, 2));
+      });
+    });
+
+    test('另一实例在协议读取过程中撤回分析，启动核对新回执及最新偏好', () async {
+      await observed.file.writeAsString(
+        'accepted_eula_and_privacy=v3:analytics-on\ntheme_mode=dark\n',
+      );
+      final release = observed.release = Completer<void>();
+      final receipt = observed.observe(store.readStartupConsent);
+      await observed.captured.future;
+      await FileSettingsStore().write(
+        SettingsKeys.legalConsent,
+        'v3:analytics-off',
+      );
+      release.complete();
+      expect(await receipt, 'v3:analytics-off');
+      expect(observed.reads, 2);
+      final write = FileSettingsStore().write(SettingsKeys.themeMode, 'light');
+      final beforeFinish = store.read(SettingsKeys.themeMode);
+      await write;
+      expect(await beforeFinish, 'light');
+      store.finishStartupRead();
+    });
+
+    test('提前结束启动，迟到的读取不留下旧偏好或可用回执', () async {
+      await observed.file.writeAsString(
+        'accepted_eula_and_privacy=v3:analytics-on\ntheme_mode=dark\n',
+      );
+      final release = observed.release = Completer<void>();
+      final first = observed.observe(store.readStartupConsent);
+      await observed.captured.future;
+      store.finishStartupRead();
+      await observed.file.writeAsString('theme_mode=light\n');
+      release.complete();
+      expect(await first, isNull);
+      expect(await store.read(SettingsKeys.themeMode), 'light');
+    });
+
+    test('损坏的协议不会保留本轮启动快照，下一次可以读到修复结果', () async {
+      await observed.file.writeAsBytes([
+        ...utf8.encode('theme_mode=dark\naccepted_eula_and_privacy='),
+        0xff,
+      ]);
+      await expectLater(
+        store.readStartupConsent(),
+        throwsA(isA<FileSystemException>()),
+      );
+      await observed.file.writeAsString('theme_mode=light\n');
+      expect(await store.read(SettingsKeys.themeMode), 'light');
+    });
+
+    test('控制器与界面偏好共用一次路径查询和磁盘读取，完成后重新读取', () async {
+      await observed.file.writeAsString(
+        'theme_mode=dark\nlogging_enabled=true\narchive_conflict_policy=skip\n'
+        'gallery_predictive_back_enabled=false\ngallery_sidebar_glance=order\n',
+      );
+      final logger = AppLogger(store: MemoryLogStore());
+      addTearDown(logger.close);
+      final settings = SettingsController(store, logger);
+      addTearDown(settings.dispose);
+
+      await observed.observe(
+        () => Future.wait<void>([
+          expectLater(
+            store.read(SettingsKeys.galleryPredictiveBackEnabled),
+            completion('false'),
+          ),
+          expectLater(
+            store.read(SettingsKeys.gallerySidebarGlance),
+            completion('order'),
+          ),
+          settings.initialize(),
+          settings.initializeAppearance(),
+        ]),
+      );
+      expect(settings.themeMode.name, 'dark');
+      expect(logger.enabled, isTrue);
+      expect(settings.archiveConflictPolicy, ArchiveConflictPolicy.skip);
+      expect((documents.lookups, observed.reads), (1, 1));
+
+      await observed.file.writeAsString('theme_mode=light\n');
+      expect(await store.read(SettingsKeys.themeMode), 'light');
+    });
+
+    test('同批读取时损坏的同意记录与旧卡策略不影响有效项，读取失败后可重试', () async {
+      await observed.file.writeAsBytes([
+        ...utf8.encode('theme_mode=dark\narchive_conflict_policy='),
+        0xff,
+        ...utf8.encode('\naccepted_eula_and_privacy='),
+        0xff,
+      ]);
+      await observed.observe(
+        () => Future.wait<void>([
+          for (final key in [
+            SettingsKeys.legalConsent,
+            SettingsKeys.archiveConflictPolicy,
+          ])
+            expectLater(store.read(key), throwsA(isA<FileSystemException>())),
+          expectLater(store.read(SettingsKeys.themeMode), completion('dark')),
+        ]),
+      );
+      expect(observed.reads, 1);
+
+      await observed.file.writeAsBytes([0xff]);
+      await observed.observe(
+        () => Future.wait<void>([
+          for (final key in [SettingsKeys.themeMode, SettingsKeys.legalConsent])
+            expectLater(store.read(key), throwsA(isA<FileSystemException>())),
+        ]),
+      );
+      expect(observed.reads, 2);
+      await observed.file.writeAsString(
+        'accepted_eula_and_privacy=v3:analytics-off\n',
+      );
+      expect(await store.read(SettingsKeys.legalConsent), 'v3:analytics-off');
+    });
+
+    test('跨实例排队写入后的读取不会复用写入前尚未返回的内容', () async {
+      await observed.file.writeAsString('theme_mode=dark\n');
+      final release = observed.release = Completer<void>();
+      final first = observed.observe(() => store.read(SettingsKeys.themeMode));
+      await observed.captured.future;
+      final write = FileSettingsStore().write(SettingsKeys.themeMode, 'light');
+      final next = store.read(SettingsKeys.themeMode);
+      await write;
+      release.complete();
+      expect(await first, 'dark');
+      expect(await next, 'light');
+    });
+  });
+
   test('关闭分析后临时目录清理受阻仍报告成功，写入失败则保留旧偏好', () async {
     final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
     final previous = PathProviderPlatform.instance;

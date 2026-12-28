@@ -68,6 +68,41 @@ void main() {
   final entry = find.byKey(const ValueKey('knowledge-search-entry'));
   final input = find.byKey(const ValueKey('knowledge-search-input'));
 
+  testWidgets('同一查询的四组标题和结果按顺序衔接，最后一条编码仍可打开', (tester) async {
+    final controller = await openKnowledge(tester, () async => index);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '1');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+
+    final groups = index.search('1');
+    expect(groups.keys, GalleryKnowledgeKind.values);
+    final results = find.byKey(const ValueKey('knowledge-search-results'));
+    final list = tester.widget<ListView>(results);
+    expect(
+      list.childrenDelegate.estimatedChildCount,
+      groups.values.fold<int>(0, (total, hits) => total + hits.length + 1),
+    );
+    final scroll = find
+        .descendant(of: results, matching: find.byType(Scrollable))
+        .first;
+    for (final heading in ['城市', '线路', '站点', '编码']) {
+      final label = find.descendant(of: results, matching: find.text(heading));
+      await tester.scrollUntilVisible(label, 300, scrollable: scroll);
+      expect(label, findsOneWidget);
+    }
+    final last = groups[GalleryKnowledgeKind.code]!.last;
+    final tile = find.widgetWithText(ListTile, last.code!);
+    await tester.scrollUntilVisible(tile, 300, scrollable: scroll);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(controller.knowledgeCityCode, last.code);
+    expect(controller.selectedKnowledgeCity!.system, last.city.system);
+    expect(controller.selectedKnowledgeCity!.code, last.city.code);
+  });
+
   testWidgets('开启减少动态效果后，搜索远处站点直接定位且返回保留查询', (tester) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);

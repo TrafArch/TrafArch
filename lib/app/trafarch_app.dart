@@ -7,6 +7,8 @@ import '../gallery/gallery_app.dart';
 import '../gallery/gallery_preferences.dart';
 import '../platform/storage/settings_store.dart';
 import 'app_dependencies.dart';
+import 'legal_consent_gate.dart';
+import 'startup_placeholder.dart';
 
 class TransitCardAnalyzerApp extends StatefulWidget {
   const TransitCardAnalyzerApp({
@@ -32,7 +34,11 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
   @override
   void initState() {
     super.initState();
-    _app = widget.createDependencies?.call() ?? AppDependencies();
+    _app =
+        widget.createDependencies?.call() ??
+        AppDependencies(
+          settingsStore: LegalConsentGate.startupStoreOf(context),
+        );
     final store = _app.settings.store;
     _preferences = GalleryPreferences(
       readEnabled: () async =>
@@ -53,12 +59,7 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
     _app.settings.pendingConsentWrite = consent?.pendingWrite;
     _app.settings.consentFailureRevision = consent?.failureRevision;
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_app.init());
-    if (widget.enableUpdateChecks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_app.checkReferenceUpdatesAtStartup());
-      });
-    }
+    unawaited(_app.init(afterFirstFrame: waitForStartupFrame(() => mounted)));
   }
 
   @override
@@ -101,6 +102,9 @@ class _TransitCardAnalyzerAppState extends State<TransitCardAnalyzerApp>
     preferences: _preferences,
     claimStartupUpdatePrompt: widget.enableUpdateChecks
         ? _claimStartupUpdatePrompt
+        : null,
+    checkReferenceUpdates: widget.enableUpdateChecks
+        ? _app.checkReferenceUpdatesAtStartup
         : null,
     openWebLink: _app.openWebLink,
     openEmail: _app.openFeedbackEmail,

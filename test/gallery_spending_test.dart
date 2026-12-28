@@ -6,6 +6,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
 
+class _CountedDebits extends ListBase<GallerySpendingEntry> {
+  _CountedDebits(this.rows);
+  final List<GallerySpendingEntry> rows;
+  int reads = 0;
+  @override
+  int get length => rows.length;
+  @override
+  GallerySpendingEntry operator [](int i) {
+    reads++;
+    return rows[i];
+  }
+
+  @override
+  void operator []=(int i, GallerySpendingEntry entry) =>
+      throw UnsupportedError('read only');
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+}
+
 class _TimedDebit extends MapView<String, dynamic> {
   _TimedDebit(String time) : super({'kind': 'bus', 'time': time});
   int timeReads = 0;
@@ -17,6 +36,128 @@ class _TimedDebit extends MapView<String, dynamic> {
 }
 
 void main() {
+  test('全年、月和任意日期只取日汇总，明细按排序位置直接定位', () {
+    final first = DateTime.utc(2025, 1, 1);
+    final source = [
+      for (var i = 0; i < 20000; i++)
+        GallerySpendingEntry(
+          {'kind': i.isOdd ? 'rail' : 'bus', 'time': '10:00'},
+          first.add(Duration(days: i ~/ 25)),
+          120 + i % 10,
+          i,
+          rideId: i ~/ 5,
+        ),
+      const GallerySpendingEntry({'kind': 'bus'}, null, 50, 20000),
+    ];
+    final original = GallerySpendingSummary.fromEntries(
+      GalleryCurrency.cny,
+      source,
+    );
+    final rows = _CountedDebits(original.entries);
+    final indexed = GallerySpendingSummary.fromIndexed(
+      [(currency: GalleryCurrency.cny, entries: rows)],
+      total: original.total,
+      rideCount: original.rideCount,
+      datedTotal: original.datedTotal,
+      undatedCount: 1,
+      amountOutOfRange: false,
+      daily: original.daily,
+      categories: original.categories,
+      dayGroups: original.indexDays(),
+    );
+    for (final range in [
+      GallerySpendingSelection.forPeriod(
+        GallerySpendingPeriod.year,
+        DateTime.utc(2026),
+      ),
+      GallerySpendingSelection.forPeriod(
+        GallerySpendingPeriod.month,
+        DateTime.utc(2025, 2),
+      ),
+      GallerySpendingSelection.between(
+        DateTime.utc(2025, 7, 1),
+        DateTime.utc(2026, 12, 8),
+      ),
+      GallerySpendingSelection.between(
+        DateTime.utc(2024, 12, 14),
+        DateTime.utc(2024, 12, 31),
+      ),
+    ]) {
+      final expected = original.inRange(range);
+      rows.reads = 0;
+      final actual = indexed.inRange(range);
+      expect(actual.total, expected.total);
+      expect(actual.categories, expected.categories);
+      expect(actual.daily, expected.daily);
+      expect(actual.rideCount, expected.rideCount);
+      expect(actual.undatedCount, 1);
+      expect(actual.entries.length, expected.entries.length);
+      expect(rows.reads, 0);
+      expect(actual.entries.firstOrNull, expected.entries.firstOrNull);
+      expect(actual.entries.lastOrNull, expected.entries.lastOrNull);
+      expect(rows.reads, lessThanOrEqualTo(2));
+    }
+  });
+
+  test('同一行程的多笔扣款跨日期时不跨日累加乘车次数', () {
+    final source = GallerySpendingSummary.fromEntries(GalleryCurrency.cny, [
+      for (var n = 1; n <= 2; n++)
+        GallerySpendingEntry(
+          {'kind': 'rail'},
+          DateTime.utc(2026, 1, n),
+          100,
+          n,
+          rideId: 2,
+        ),
+    ]);
+    expect(source.indexDays(), isNull);
+    expect(
+      source
+          .inRange(
+            GallerySpendingSelection.forPeriod(
+              GallerySpendingPeriod.year,
+              DateTime.utc(2026),
+            ),
+          )
+          .rideCount,
+      1,
+    );
+  });
+
+  test('冷开已归档的消费概览无需重读或重排每笔扣款，筛选仍按乘车来源计数', () {
+    final first = DateTime.utc(2026, 11, 1);
+    final last = DateTime.utc(2026, 11, 2);
+    final later = _TimedDebit('09:00');
+    final earlier = _TimedDebit('08:00');
+    final entries = [
+      GallerySpendingEntry(later, last, 300, 1, rideId: 8),
+      GallerySpendingEntry(earlier, last, 200, 0, rideId: 8),
+      GallerySpendingEntry(earlier, first, 100, 2),
+      GallerySpendingEntry(earlier, null, 50, 3),
+    ];
+    final all = GallerySpendingSummary.fromIndexed(
+      [(currency: GalleryCurrency.cny, entries: entries)],
+      total: 650,
+      rideCount: 3,
+      datedTotal: 600,
+      undatedCount: 1,
+      amountOutOfRange: false,
+      daily: {first: 100, last: 500},
+      categories: const {'公共汽电车': 650},
+    );
+    expect(all.total, 650);
+    expect(all.dailyAverage, 300);
+    expect(all.rideCount, 3);
+    expect(all.buckets.map((b) => b.amount), [100, 500]);
+    expect(all.entries.first, same(entries.first));
+    expect(later.timeReads + earlier.timeReads, 0);
+    final day = all.inRange(GallerySpendingSelection.between(last, last));
+    expect(day.total, 500);
+    expect(day.rideCount, 1);
+    expect(day.undatedCount, 1);
+    expect(day.entries.map((e) => e.index), [1, 0]);
+  });
+
   test('查看千笔消费的总额与趋势无需排序明细，展开明细时保持时间顺序', () {
     final records = List.generate(
       1000,

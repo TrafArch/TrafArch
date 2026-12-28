@@ -10,19 +10,36 @@ import 'gallery_layout.dart';
 import 'gallery_motion.dart';
 import 'gallery_theme.dart';
 
-class GalleryConsentScreen extends StatelessWidget {
+class GalleryConsentScreen extends StatefulWidget {
   const GalleryConsentScreen(this.prompt, {super.key, this.monet});
 
   final LegalConsentPrompt prompt;
   final GalleryMonetColors? monet;
 
-  ThemeData _theme({required bool dark, bool highContrast = false}) =>
-      GalleryTokens.forPalette(
+  @override
+  State<GalleryConsentScreen> createState() => _GalleryConsentScreenState();
+}
+
+class _GalleryConsentScreenState extends State<GalleryConsentScreen> {
+  (bool, bool, GalleryMonetColors?)? _appearance;
+  late ThemeData _theme;
+
+  ThemeData _currentTheme(BuildContext context) {
+    final dark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final contrast = MediaQuery.highContrastOf(context);
+    final appearance = (dark, contrast, widget.monet);
+    // Changing consent or saving does not start a new theme animation.
+    if (_appearance != appearance) {
+      _theme = GalleryTokens.forPalette(
         'blue',
-        monet: monet,
+        monet: widget.monet,
         dark: dark,
-        highContrast: highContrast,
+        highContrast: contrast,
       ).theme();
+      _appearance = appearance;
+    }
+    return _theme;
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -31,12 +48,11 @@ class GalleryConsentScreen extends StatelessWidget {
     locale: const Locale('zh', 'CN'),
     supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: _theme(dark: false),
-    darkTheme: _theme(dark: true),
-    highContrastTheme: _theme(dark: false, highContrast: true),
-    highContrastDarkTheme: _theme(dark: true, highContrast: true),
+    theme: _currentTheme(context),
     themeAnimationDuration: Duration.zero,
-    builder: (context, child) => GalleryThemeTransition(
+    // This one-screen prompt opens both documents in the system browser.
+    // Build it directly without mounting a Navigator or an initial route.
+    builder: (context, _) => GalleryThemeTransition(
       builder: (_, child) => GalleryWindow(
         child: GalleryFeedbackHost(
           mainPage: false,
@@ -44,9 +60,8 @@ class GalleryConsentScreen extends StatelessWidget {
           child: child,
         ),
       ),
-      child: child!,
+      child: _ConsentDialog(prompt: widget.prompt),
     ),
-    home: Scaffold(body: _ConsentDialog(prompt: prompt)),
   );
 }
 
@@ -60,6 +75,7 @@ class _ConsentDialog extends StatefulWidget {
 
 class _ConsentDialogState extends State<_ConsentDialog>
     with SingleTickerProviderStateMixin {
+  final _scrollController = ScrollController();
   late final _motion = AnimationController(
     vsync: this,
     duration: GalleryDialogMotion.enter,
@@ -81,7 +97,12 @@ class _ConsentDialogState extends State<_ConsentDialog>
     if (MediaQuery.disableAnimationsOf(context)) {
       _motion.value = _motion.status == AnimationStatus.reverse ? 0 : 1;
     } else if (_motion.isDismissed) {
-      _motion.forward();
+      // The first build is also the first submitted frame. Begin one
+      // display interval into the fade so no transparent controls are live.
+      final rate = View.of(context).display.refreshRate;
+      final hz = rate.isFinite && rate > 0 ? rate : 60.0;
+      final step = 1000 / (hz * GalleryDialogMotion.enter.inMilliseconds);
+      _motion.forward(from: step.clamp(0.0, 1.0));
     }
   }
 
@@ -92,13 +113,23 @@ class _ConsentDialogState extends State<_ConsentDialog>
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _progress.dispose();
     _motion.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PrimaryScrollController(
+    // Preserve page-up/down before any button has focus in a short window.
+    controller: _scrollController,
+    child: FocusScope(
+      autofocus: true,
+      child: Scaffold(body: _buildDialog(context)),
+    ),
+  );
+
+  Widget _buildDialog(BuildContext context) {
     final tokens = Theme.of(context).extension<GalleryTokens>()!;
     const radius = BorderRadius.all(Radius.circular(24));
     return FadeTransition(

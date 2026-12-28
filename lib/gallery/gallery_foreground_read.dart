@@ -53,7 +53,7 @@ extension _ForegroundReading on _GalleryLiveRead {
     if (_closing && !_homeRetryVisible) _guideRevision++;
     if (_scheduled) return;
     _scheduled = true;
-    scheduleMicrotask(() {
+    _listeningZone.scheduleMicrotask(() {
       _scheduled = false;
       if (_disposed) return;
       if (continuous &&

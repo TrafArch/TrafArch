@@ -285,7 +285,17 @@ List<Map<String, dynamic>> _validateRows(
 /// match new journeys from similar timestamps/POS values.
 List<Map<String, dynamic>> projectArchiveRecords(
   List<ArchiveHistoryResult> histories,
-) {
+) => _projectArchiveRecords(histories, reconcileFares: true);
+
+/// Row membership still uses the exporter's slot, link and import rules.
+/// Reassigning the signed fare among those rows cannot change their count.
+int countArchiveRecords(ArchiveHistoryResult history) =>
+    _projectArchiveRecords([history], reconcileFares: false).length;
+
+List<Map<String, dynamic>> _projectArchiveRecords(
+  List<ArchiveHistoryResult> histories, {
+  required bool reconcileFares,
+}) {
   final result = <Map<String, dynamic>>[];
   for (final history in histories) {
     final card = history.card;
@@ -478,11 +488,12 @@ List<Map<String, dynamic>> projectArchiveRecords(
       batches: history.batches,
       cardType: card.cardType,
     );
-    if ((applicationRows.isNotEmpty && cycleRows.isNotEmpty) ||
-        (paid.isNotEmpty &&
-            (applicationRows.isNotEmpty || cycleRows.isNotEmpty)) ||
-        (history.batches.length > 1 &&
-            (applicationRows.length > 1 || cycleRows.length > 1))) {
+    if (reconcileFares &&
+        ((applicationRows.isNotEmpty && cycleRows.isNotEmpty) ||
+            (paid.isNotEmpty &&
+                (applicationRows.isNotEmpty || cycleRows.isNotEmpty)) ||
+            (history.batches.length > 1 &&
+                (applicationRows.length > 1 || cycleRows.length > 1)))) {
       // Preserve each field row, but sign only one observation of the same
       // verified fare. Prefer a wallet debit, then the application, then 1E.
       for (final fare in projection.observedFares(history.records)) {
@@ -504,7 +515,8 @@ List<Map<String, dynamic>> projectArchiveRecords(
     // Keep both sets of exported fields when a reread fills in missing
     // details. Only the preferred observation carries the signed amount.
     // Delay this until saved 1A/1E links have used the original amounts.
-    if (history.batches.length > 1 &&
+    if (reconcileFares &&
+        history.batches.length > 1 &&
         _mayRepeatWalletTransaction(transactions.keys)) {
       final repeats = {
         for (final journey in projection.journeys)

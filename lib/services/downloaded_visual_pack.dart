@@ -11,6 +11,8 @@ import 'package:sqlite3/sqlite3.dart';
 part 'visual_pack_schema.dart';
 
 typedef VisualPackIdentity = ({int revision, String? sha256});
+typedef _CachedRevision = ({int revision, String? sha256, bool available});
+typedef _VisualSource = ({Directory directory, VisualPackIdentity identity});
 
 final _store = DownloadedVisualPackStore(() async {
   final root = await getApplicationSupportDirectory();
@@ -18,6 +20,10 @@ final _store = DownloadedVisualPackStore(() async {
 });
 
 ValueListenable<int> get downloadedVisualChanges => _store.changes;
+
+/// Watching a verified snapshot does not start a disk read.
+ValueListenable<DownloadedVisualPack?> get downloadedVisualSnapshot =>
+    _store._loaded;
 Future<DownloadedVisualPack?> loadDownloadedVisualPack() => _store.load();
 Future<VisualPackIdentity> activeDownloadedVisualIdentity() =>
     _store.identity();
@@ -43,53 +49,93 @@ class DownloadedVisualPackStore {
 
   final Future<Directory> Function() _directory;
   final _changes = ValueNotifier<int>(0);
+  final _loaded = ValueNotifier<DownloadedVisualPack?>(null);
   Future<DownloadedVisualPack?>? _snapshot;
+  Future<_VisualSource>? _loadingSource;
+  Future<_CachedRevision>? _verification;
   bool _retryAfterIo = false;
   Future<void> _pending = Future.value();
 
   ValueListenable<int> get changes => _changes;
 
-  Future<VisualPackIdentity> identity() async => _identity(await _directory());
+  Future<VisualPackIdentity> identity() async =>
+      _readIdentity(await _directory());
 
   Future<({int revision, String? sha256, bool available})> cachedRevision({
     bool verifyFile = true,
-  }) async {
-    // The immutable snapshot needs no file access to render its icons.
-    if (!verifyFile) {
-      final loaded = await _snapshot;
-      if (loaded != null) {
-        return (
-          revision: loaded.revision,
-          sha256: loaded._sha256,
-          available: true,
-        );
+  }) {
+    if (!verifyFile) return _cachedRevision(verifyFile: false);
+    final checking = _verification;
+    if (checking != null) return checking;
+    late final Future<_CachedRevision> pending;
+    pending = _cachedRevision(verifyFile: true).whenComplete(() {
+      if (identical(_verification, pending)) _verification = null;
+    });
+    return _verification = pending;
+  }
+
+  Future<_CachedRevision> _cachedRevision({required bool verifyFile}) async {
+    // A cold read already verifies the active file. Share it with badges
+    // regardless of which request arrived first, including a missing pack.
+    if (_snapshot == null || _loadingSource != null) {
+      final request = load();
+      final source = _loadingSource!;
+      final VisualPackIdentity identity;
+      try {
+        identity = (await source).identity;
+      } catch (_) {
+        // Rendering can fall back, but an update must fail closed on a bad
+        // pointer and must be able to check a repaired pointer next time.
+        await request;
+        if (identical(_snapshot, request)) _snapshot = null;
+        rethrow;
       }
+      return (
+        revision: identity.revision,
+        sha256: identity.sha256,
+        available: await request != null,
+      );
     }
-    final directory = await _directory();
-    final identity = _identity(directory);
+    // The immutable snapshot needs no file access to render its icons.
+    final pack = _loaded.value;
+    if (!verifyFile && pack != null) {
+      return (revision: pack.revision, sha256: pack._sha256, available: true);
+    }
+    final (:directory, :identity) = await _source();
     final digest = identity.sha256;
     // A usable in-memory copy does not guarantee the next launch can load it.
     // Keep the accepted identity even when the file needs same-revision repair.
     final available =
         digest != null &&
-        (await load())?.revision == identity.revision &&
-        (!verifyFile || await _verifyCachedFile(directory, digest));
+        pack?.revision == identity.revision &&
+        pack?._sha256 == digest &&
+        await _verifyCachedFile(directory, digest);
     return (revision: identity.revision, sha256: digest, available: available);
+  }
+
+  Future<_VisualSource> _source() async {
+    final directory = await _directory();
+    return (directory: directory, identity: await _readIdentity(directory));
   }
 
   Future<DownloadedVisualPack?> load() {
     final cached = _snapshot;
     if (cached != null) return cached;
+    final source = _loadingSource = _source();
     late final Future<DownloadedVisualPack?> pending;
-    pending = _read().then<DownloadedVisualPack?>(
+    pending = _read(source).then<DownloadedVisualPack?>(
       (pack) {
-        if (_retryAfterIo && identical(_snapshot, pending)) {
+        if (!identical(_snapshot, pending)) return pack;
+        _loadingSource = null;
+        _loaded.value = pack;
+        if (_retryAfterIo) {
           _retryAfterIo = false;
           if (pack != null) _changes.value = pack.revision;
         }
         return pack;
       },
       onError: (Object error) {
+        if (identical(_snapshot, pending)) _loadingSource = null;
         // A temporary I/O failure must not pin the fallback for this session.
         // Never evict an intervening install or keep reopening malformed data.
         if (identical(_snapshot, pending) &&
@@ -109,8 +155,11 @@ class DownloadedVisualPackStore {
     return _snapshot = pending;
   }
 
-  Future<DownloadedVisualPack?> _read() async =>
-      _readInIsolate((await _directory()).path);
+  Future<DownloadedVisualPack?> _read(Future<_VisualSource> source) async {
+    final (:directory, :identity) = await source;
+    if (identity.sha256 == null) return null;
+    return _readInIsolate(directory.path, identity);
+  }
 
   Future<void> install({
     required int revision,
@@ -131,7 +180,10 @@ class DownloadedVisualPackStore {
       final path = (await _directory()).path;
       final snapshot = await _installInIsolate(path, revision, sha256, bytes);
       _retryAfterIo = false;
+      _verification = null;
+      _loadingSource = null;
       _snapshot = Future.value(snapshot);
+      _loaded.value = snapshot;
       _changes.value = revision;
     });
     _pending = update.then<void>((_) {}, onError: (Object _, StackTrace _) {});
@@ -139,8 +191,10 @@ class DownloadedVisualPackStore {
   }
 }
 
-Future<DownloadedVisualPack?> _readInIsolate(String path) =>
-    Isolate.run(() => _readActive(path));
+Future<DownloadedVisualPack?> _readInIsolate(
+  String path,
+  VisualPackIdentity identity,
+) => Isolate.run(() => _readActive(path, identity));
 
 Future<DownloadedVisualPack> _installInIsolate(
   String path,
@@ -159,7 +213,17 @@ File _packFile(Directory dir, String digest) => _file(dir, '$digest.sqlite');
 VisualPackIdentity _identity(Directory dir) {
   final pointer = _pointer(dir);
   if (!pointer.existsSync()) return (revision: 0, sha256: null);
-  final value = jsonDecode(pointer.readAsStringSync());
+  return _parseIdentity(pointer.readAsStringSync());
+}
+
+Future<VisualPackIdentity> _readIdentity(Directory dir) async {
+  final pointer = _pointer(dir);
+  if (!await pointer.exists()) return (revision: 0, sha256: null);
+  return _parseIdentity(await pointer.readAsString());
+}
+
+VisualPackIdentity _parseIdentity(String text) {
+  final value = jsonDecode(text);
   if (value case {'revision': final int revision, 'sha256': final String sha}
       when revision > 0 && revision <= 0x7fffffff && _digest.hasMatch(sha)) {
     return (revision: revision, sha256: sha);
@@ -182,9 +246,8 @@ Future<bool> _verifyCachedFile(Directory dir, String digest) => Isolate.run(() {
   }
 });
 
-DownloadedVisualPack? _readActive(String path) {
+DownloadedVisualPack? _readActive(String path, VisualPackIdentity identity) {
   final dir = Directory(path);
-  final identity = _identity(dir);
   final digest = identity.sha256;
   if (digest == null) return null;
   final file = _packFile(dir, digest);

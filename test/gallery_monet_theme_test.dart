@@ -24,6 +24,89 @@ void main() {
     expect(GalleryThemeSpec.byId('unknown'), GalleryThemeSpec.indigo);
   });
 
+  test('contrast search measures its fixed background only once', () {
+    var reads = 0;
+    final background = _ChartSurface(0xffeeeeee, () => reads++);
+    final adjusted = GalleryColorSpace.readable(
+      const Color(0xffddccbb),
+      background,
+      target: 7,
+    );
+    expect(reads, 1);
+    expect(
+      GalleryColorSpace.contrast(adjusted, background),
+      greaterThanOrEqualTo(7),
+    );
+  });
+
+  test(
+    'derived roles match Material tone lookups for saturated and grey seeds',
+    () {
+      for (final source in [const Color(0xffff00ff), const Color(0xff808080)]) {
+        final seed = GalleryColorSpace.toHct(source);
+        final chroma = seed.chroma < 5 ? 0.0 : seed.chroma;
+        final primary = TonalPalette.of(seed.hue, chroma);
+        final secondary = TonalPalette.of(seed.hue, chroma * .55);
+        final tertiary = TonalPalette.of((seed.hue + 60) % 360, chroma * .70);
+        for (final dark in [false, true]) {
+          for (final highContrast in [false, true]) {
+            final scheme = GalleryTokens.forPalette(
+              'blue',
+              dark: dark,
+              highContrast: highContrast,
+              monetSeed: source,
+            ).scheme;
+            final tone = dark
+                ? (highContrast ? 86 : 80)
+                : (highContrast ? 32 : 40);
+            if (!dark) expect(scheme.primary, Color(primary.get(tone)));
+            expect(scheme.secondary, Color(secondary.get(tone)));
+            expect(scheme.tertiary, Color(tertiary.get(tone)));
+            expect(scheme.inversePrimary, Color(primary.get(dark ? 38 : 82)));
+          }
+        }
+      }
+    },
+  );
+
+  test('chart colours are computed once per used surface, even in a tween', () {
+    var cardReads = 0;
+    var canvasReads = 0;
+    GalleryChartPalette palette(Color surface) =>
+        GalleryChartPaletteGenerator.generate((
+          hue: 28.5,
+          chroma: 47.0,
+          surface: surface,
+          tooltipSurface: Colors.white,
+          highContrast: false,
+        ));
+    final card = _ChartSurface(0xfffefefe, () => cardReads++);
+    final canvas = _ChartSurface(0xffeff1fa, () => canvasReads++);
+    final start = GalleryTokens(
+      scheme: GalleryThemeSpec.indigo.tokens(false).scheme,
+      cardChart: palette(card),
+      canvasChart: palette(canvas),
+    );
+    final end = GalleryTokens.forPalette('amber', dark: true);
+    final middle = start.lerp(end, .37);
+    middle.theme();
+    expect(cardReads, 0);
+    expect(canvasReads, 0);
+
+    expect(middle.cardChart.categorical, hasLength(3));
+    expect(cardReads, greaterThan(0));
+    expect(canvasReads, 0);
+    final afterFirstUse = cardReads;
+    expect(palette(card), same(start.cardChart));
+    expect(middle.cardChart.sequential, hasLength(5));
+    expect(cardReads, afterFirstUse);
+    expect(
+      middle.canvasChart.surface,
+      GalleryColorSpace.lerp(canvas, end.canvas, .37),
+    );
+    expect(canvasReads, greaterThan(0));
+  });
+
   final sources = [
     for (final preset in GalleryThemeSpec.values)
       (preset.id, preset, null as GalleryMonetColors?),
@@ -67,6 +150,16 @@ void main() {
             isTrue,
           );
           final roles = result.roles;
+          final tokens = GalleryTokens.forPalette(
+            preset.id,
+            monet: monet,
+            dark: dark,
+            highContrast: highContrast,
+          );
+          expect(tokens.cardChart, same(result.cardChart));
+          expect(tokens.canvasChart, same(result.canvasChart));
+          expect(tokens.cardChart.surface, roles.surface);
+          expect(tokens.canvasChart.surface, roles.canvas);
           final canvas = GalleryColorSpace.toOklch(roles.canvas);
           final surface = GalleryColorSpace.toOklch(roles.surface);
           if (dark) {
@@ -295,4 +388,16 @@ void main() {
     final precise = GalleryColorSpace.toOklch(const Color(0xff4e7098));
     expect(GalleryColorSpace.fromOklch(precise).toARGB32(), 0xff4e7098);
   });
+}
+
+class _ChartSurface extends Color {
+  const _ChartSurface(super.value, this.onRead);
+
+  final VoidCallback onRead;
+
+  @override
+  double computeLuminance() {
+    onRead();
+    return super.computeLuminance();
+  }
 }

@@ -378,12 +378,92 @@ ArchiveTripProjection presentArchiveTrips(
   );
 }
 
+/// Work local to one physical capture. The cross-batch matcher still sees
+/// every event, wallet reference and witness in their original order.
+class ArchiveBatchJourneys {
+  ArchiveBatchJourneys(this._records, this._overdraft, this._cardType) {
+    _projection = _presentArchiveRecords(
+      _records,
+      onDiagnostics: null,
+      includeShanghaiOverdraft: _overdraft,
+      cardType: _cardType,
+      onWalletFare: _wallet.add,
+      onEvent: (entry, sources) {
+        _events[entry] = sources;
+        _operations[entry] = _captureOperations(entry, sources, const {});
+      },
+    );
+  }
+
+  final List<ArchiveHistoryRecord> _records;
+  final bool _overdraft;
+  final String? _cardType;
+  final _wallet = <ArchiveHistoryRecord>[];
+  final _events = <ArchiveJourneyEntry, List<_ArchiveEvent>>{};
+  final _operations = <ArchiveJourneyEntry, Set<String>>{};
+  late final ArchiveTripProjection _projection;
+
+  bool _matches(
+    List<ArchiveHistoryRecord> records,
+    bool overdraft,
+    String? cardType,
+    Map<(String, String), Map<(String, String), String>> labels,
+  ) {
+    if (!identical(records, _records) ||
+        _overdraft != overdraft ||
+        _cardType != cardType) {
+      return false;
+    }
+    // A label agreed across captures may fill a missing bus endpoint. In
+    // that case pair this batch with the complete set of labels instead.
+    if (labels.isEmpty) return true;
+    for (final row in records) {
+      if (row.kind != ArchiveRecordKind.bus) continue;
+      final source = row.sources.singleOrNull;
+      if (source == null) continue;
+      final shared = labels[(source.batchId, source.path)];
+      if (shared != null &&
+          shared.keys.any(
+            (key) => row.capturedDisplay(key.$2, side: key.$1) == null,
+          )) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+Set<String> _captureOperations(
+  ArchiveJourneyEntry entry,
+  List<_ArchiveEvent> sources,
+  Set<String> clockVariants,
+) {
+  final operations = <String>{};
+  for (final (index, source) in sources.indexed) {
+    if (source.record.kind == ArchiveRecordKind.transaction) continue;
+    final key = archiveJourneyOperationKey(
+      source.record,
+      side: source.side,
+      event: index == 0
+          ? entry.journeyEvent!
+          : source.journeyEvent(source.info),
+      deviceClockAliases: clockVariants.contains(source.record.fields['rawHex'])
+          ? operations
+          : null,
+    );
+    if (key != null) operations.add(key);
+  }
+  return operations;
+}
+
 /// Detail and spending consume the original captures only. Presenting the
 /// aggregate as another capture would compute a second, unused journey list.
 ArchiveJourneyProjection presentArchiveJourneys(
   List<ArchiveHistoryRecord> records, {
   void Function(ArchiveHistoryRecord)? onDiagnostics,
   required List<ArchiveBatchEvidence> batches,
+  ArchiveBatchRecords? batchRecords,
+  Map<List<ArchiveHistoryRecord>, ArchiveBatchJourneys>? prepared,
   bool includeShanghaiOverdraft = true,
   String? cardType,
   Map<ArchiveJourneyEntry, ArchiveJourneyObservation>? observations,
@@ -441,8 +521,13 @@ ArchiveJourneyProjection presentArchiveJourneys(
     }
   }
   for (final batch in batches) {
+    final slots =
+        batchRecords?[batch] ??
+        ArchiveHistory.projectRecords([batch], preserveOccurrences: true);
+    final paired = prepared?[slots];
     final projection = _presentArchiveRecords(
-      ArchiveHistory.projectRecords([batch], preserveOccurrences: true),
+      slots,
+      prepared: paired,
       onDiagnostics: onDiagnostics,
       includeShanghaiOverdraft: includeShanghaiOverdraft,
       cardType: cardType,
@@ -458,22 +543,11 @@ ArchiveJourneyProjection presentArchiveJourneys(
         if (entry.source == ArchiveRecordKind.transaction) {
           transactions[entry] = sources.first.record;
         }
-        final operations = keys[entry] = <String>{};
-        for (final (index, source) in sources.indexed) {
-          if (source.record.kind == ArchiveRecordKind.transaction) continue;
-          final key = archiveJourneyOperationKey(
-            source.record,
-            side: source.side,
-            event: index == 0
-                ? entry.journeyEvent!
-                : source.journeyEvent(source.info),
-            deviceClockAliases:
-                clockVariants.contains(source.record.fields['rawHex'])
-                ? operations
-                : null,
-          );
-          if (key != null) operations.add(key);
-        }
+        // Only cross-capture device clock aliases require the complete set.
+        final known = paired?._operations[entry];
+        keys[entry] = known != null && clockVariants.isEmpty
+            ? {...known}
+            : _captureOperations(entry, sources, clockVariants);
       },
     );
     captures.addAll(projection.journeys);
@@ -700,6 +774,7 @@ Duration? _endpointDuration(JourneyEndpoint? start, JourneyEndpoint? end) {
 
 ArchiveTripProjection _presentArchiveRecords(
   List<ArchiveHistoryRecord> records, {
+  ArchiveBatchJourneys? prepared,
   required void Function(ArchiveHistoryRecord)? onDiagnostics,
   required bool includeShanghaiOverdraft,
   required String? cardType,
@@ -708,6 +783,18 @@ ArchiveTripProjection _presentArchiveRecords(
       const {},
   void Function(ArchiveHistoryRecord)? onWalletFare,
 }) {
+  if (prepared != null &&
+      onDiagnostics == null &&
+      prepared._matches(
+        records,
+        includeShanghaiOverdraft,
+        cardType,
+        busLabelsBySource,
+      )) {
+    if (onWalletFare != null) prepared._wallet.forEach(onWalletFare);
+    if (onEvent != null) prepared._events.forEach(onEvent);
+    return prepared._projection;
+  }
   final transactionProcesses = _archiveTransactionProcessLinks(records);
   final verifiedExits = <ArchiveHistoryRecord>{};
   final applicationLinks = _archiveApplicationLinks(
@@ -1903,7 +1990,11 @@ class _ArchiveEvent {
     return recordBalanceText;
   }
 
-  TripEntryInfo get info {
+  // A captured side can serve as a presentation, a matching witness and a
+  // restored source. Its immutable display fields are identical in all three.
+  late final TripEntryInfo info = _buildInfo();
+
+  TripEntryInfo _buildInfo() {
     final cycle = process;
     final isConsume = transaction
         ? fields['consume'] == true

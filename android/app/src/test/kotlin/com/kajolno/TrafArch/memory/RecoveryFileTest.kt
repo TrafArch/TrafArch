@@ -18,6 +18,19 @@ class RecoveryFileTest {
         }
     }
 
+    @Test fun directoryLookupIsDeferredAndRetriedAfterFailure() {
+        var lookups = 0
+        val recovery = RecoveryFile {
+            lookups++
+            throw IOException("storage unavailable")
+        }
+        assertEquals(0, lookups)
+        assertThrows(IOException::class.java) { recovery.read() }
+        assertThrows(IOException::class.java) { recovery.write("checkpoint") }
+        assertThrows(IOException::class.java) { recovery.clear() }
+        assertEquals(3, lookups)
+    }
+
     @Test fun finishWriteCannotReportSuccessWithAnUncommittedCopy() = withCheckpoint { base ->
         for (suffix in listOf(".new", ".bak")) {
             val other = File(base.path + suffix)

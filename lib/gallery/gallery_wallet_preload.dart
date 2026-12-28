@@ -1,5 +1,120 @@
 part of 'gallery_app.dart';
 
+/// Prepare artwork in display order. Reading the next file can overlap the
+/// current image's layout and colour analysis, but only one layout runs.
+class _WalletFacePreloader extends _FacePreparation {
+  _WalletFacePreloader() : super(wallet: true);
+
+  final _ready = Completer<void>();
+  Set<String>? _waiting;
+  List<SavedCard>? _firstRows;
+  int? _visibleLimit;
+  Timer? _deadline;
+  bool _finished = false;
+
+  Future<void> preload(
+    GalleryPreferences preferences,
+    CardRepository repository,
+  ) async {
+    try {
+      await waitForStartupFrame(() => !_finished);
+      if (_finished) return;
+      final store = preferences.faceStore;
+      final ids = store is FileGalleryFaceStore
+          ? await store.savedFaceIds()
+          : null;
+      if (_finished || ids?.isEmpty == true) return;
+      final rows = await repository.walletFaceCandidates(
+        ids: ids,
+        limit: _FaceInkMemory.walletPreloadLimit,
+      );
+      if (_finished) return;
+      _waiting = {for (final row in rows) row.id};
+      _checkVisible();
+      Future<void>? rendering;
+      for (final row in rows) {
+        if (_finished) return;
+        final card = _WalletIndexCard(row);
+        await preferences.preloadFaceImage(card, isCurrent: () => !_finished);
+        if (rendering != null) await rendering;
+        if (_finished) return;
+        rendering = _render(card);
+      }
+      await rendering;
+    } catch (_) {
+      // The visible rows can retry without a startup error banner.
+    } finally {
+      stop();
+    }
+  }
+
+  Future<void> _render(GalleryCard card) async {
+    if (card.image != null) await prepare(card);
+    _waiting?.remove(card.id);
+    _checkVisible();
+  }
+
+  FutureOr<List<SavedCard>> firstScreen(List<SavedCard> rows) {
+    if (_ready.isCompleted) return rows;
+    if (rows.isEmpty) {
+      _releaseList();
+      return rows;
+    }
+    _firstRows = rows;
+    _checkVisible();
+    if (_ready.isCompleted) return rows;
+    // A resize or a quick return cannot restart this deadline.
+    _deadline ??= Timer(const Duration(seconds: 1), stop);
+    return _ready.future.then((_) => rows);
+  }
+
+  void layoutChanged(double height) {
+    if (_ready.isCompleted) return;
+    // Conservative upper bound for a first visit at scroll offset zero.
+    // Allow for the 44dp title and 20dp list inset. Each row includes 32dp
+    // padding, a 56dp badge, two 10dp gaps and the divider before its text.
+    // Ignore the summary and text height so larger type never excludes a row.
+    const minRow = 32 + 56 + 21 + _GalleryWalletItem.bottomGap;
+    final count = height.isFinite && height > 0
+        ? math.max(1, ((height - 44 - 20) / minRow).ceil())
+        : null;
+    if (count == _visibleLimit) return;
+    _visibleLimit = count;
+    _checkVisible();
+  }
+
+  void _checkVisible() {
+    final rows = _firstRows;
+    final pending = _waiting;
+    final count = _visibleLimit;
+    if (rows == null || pending == null || count == null) return;
+    if (!rows.take(count).any((row) => pending.contains(row.id))) {
+      _releaseList();
+    }
+  }
+
+  void _releaseList() {
+    _deadline?.cancel();
+    _deadline = null;
+    _firstRows = null;
+    if (!_ready.isCompleted) _ready.complete();
+  }
+
+  void stop() {
+    if (_finished) return;
+    _finished = true;
+    _waiting = null;
+    _releaseList();
+    if (value case final card?) finish(card);
+  }
+
+  @override
+  void dispose() {
+    stop();
+    super.dispose();
+  }
+}
+
 @visibleForTesting
 int debugPreparedWalletDetails(GalleryController controller) =>
     (controller.live as _GalleryLiveRead)._walletPreload._prepared.values
@@ -43,7 +158,13 @@ class _WalletDetailPreloader {
         (state != null && state != AppLifecycleState.resumed)) {
       return false;
     }
-    if (_onHome) return _homeBuilt && !_homeScrolling;
+    if (_onHome) {
+      return _homeBuilt &&
+          live.app.recoveryReady &&
+          !live._guiding &&
+          !_homeScrolling &&
+          WidgetsBinding.instance.sendFramesToEngine;
+    }
     return live._watchingWallet &&
         !live._walletLoading &&
         live._walletIssue == null &&
@@ -55,7 +176,9 @@ class _WalletDetailPreloader {
   void homeBuilt() {
     if (!_startup || _homeBuilt) return;
     _homeBuilt = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) => schedule());
+    unawaited(
+      waitForStartupFrame(() => !live._disposed).then((_) => schedule()),
+    );
   }
 
   void homeScroll(bool scrolling) {

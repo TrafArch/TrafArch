@@ -89,6 +89,72 @@ GalleryFaceSnapshot _photo(int value) => GalleryFaceSnapshot(
 );
 
 void main() {
+  test('取消纯预热后不保留迟到的图片或读取结果，下次显示时重新读取', () async {
+    final store = _DeferredFaceRead();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final temporary = _photoCard('a');
+    var current = true;
+    final warming = prefs.preloadFaceImage(temporary, isCurrent: () => current);
+    current = false;
+    store.pending.complete(_photo(1));
+    await warming;
+    expect(temporary.image, isNull);
+    expect(prefs.faceError, isNull);
+    await prefs.preloadFaceImage(_photoCard('b'), isCurrent: () => false);
+    expect(store.reads, ['a']);
+
+    final visible = _photoCard('a');
+    final restore = prefs.restoreFaceImage(visible, attempts: Expando<int>());
+    expect(visible.image, isNull);
+    await restore;
+    expect(visible.image, [1]);
+    expect(store.reads, ['a', 'a']);
+  });
+
+  test('可见卡片接手已取消的预热时只读一次，下一次显示仍命中缓存', () async {
+    final store = _DeferredFaceRead();
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final temporary = _photoCard('a');
+    var current = true;
+    final warming = prefs.preloadFaceImage(temporary, isCurrent: () => current);
+    current = false;
+    final visible = _photoCard('a');
+    final restore = prefs.restoreFaceImage(visible, attempts: Expando<int>());
+    final saved = _photo(2);
+    store.pending.complete(saved);
+    await Future.wait([warming, restore]);
+    expect(temporary.image, isNull);
+    expect(visible.image, same(saved.image));
+    final next = _photoCard('a');
+    final done = prefs.restoreFaceImage(next, attempts: Expando<int>());
+    expect(next.image, same(saved.image));
+    await done;
+    expect(store.reads, ['a']);
+  });
+
+  test('预热取消不丢失正在保存或保存失败的编辑', () async {
+    final store = _DelayedFaceStore()..failWrites = true;
+    final prefs = GalleryPreferences(faceStore: store);
+    addTearDown(prefs.dispose);
+    final replacement = _photo(3);
+    final saving = prefs.persistFaceSnapshot('a', replacement);
+    await store.writing.future;
+    var current = true;
+    final temporary = _photoCard('a');
+    final warming = prefs.preloadFaceImage(temporary, isCurrent: () => current);
+    current = false;
+    await warming;
+    store.release.complete();
+    expect(await saving, isFalse);
+    expect(temporary.image, isNull);
+    final visible = _photoCard('a');
+    await prefs.restoreFaceImage(visible);
+    expect(visible.image, same(replacement.image));
+    expect(store.reads, isEmpty);
+  });
+
   test('后台卡面读取失败保持安静，打开卡包时可重试', () async {
     final store = _FailingFaceRead()..values['a'] = _photo(1);
     final prefs = GalleryPreferences(faceStore: store);

@@ -23,8 +23,59 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_fi
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+class _ReadCount extends SnapshotDecodeResult {
+  _ReadCount(SnapshotDecodeResult value)
+    : super(
+        rawJson: value.rawJson,
+        status: value.status,
+        snapshot: value.snapshot,
+        formatVersion: value.formatVersion,
+        issues: value.issues,
+      );
+
+  int reads = 0;
+
+  @override
+  String get rawJson {
+    reads++;
+    return super.rawJson;
+  }
+}
+
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+
+  test('计数保留跨批次独立过程记录，不再展开整批原文做金额去重', () {
+    String captured(int index) => CardSessionSnapshot(
+      context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+      processTrips: [_process(index)],
+    ).encode();
+    final original = _history(
+      _card(),
+      batches: [_batch('a', captured(1)), _batch('b', captured(2))],
+    );
+    final captures = [
+      for (final batch in original.batches) _ReadCount(batch.decoded),
+    ];
+    final history = ArchiveHistoryResult(
+      card: original.card,
+      records: original.records,
+      batches: [
+        for (final (index, batch) in original.batches.indexed)
+          ArchiveBatchEvidence(
+            id: batch.id,
+            readAt: batch.readAt,
+            origin: batch.origin,
+            timeSource: batch.timeSource,
+            storedParseVersion: batch.storedParseVersion,
+            decoded: captures[index],
+            issues: batch.issues,
+          ),
+      ],
+    );
+    expect(ArchiveRecordCount.fromHistory(history).savedRecordCount, 2);
+    expect(captures.map((item) => item.reads), [0, 0]);
+  });
 
   for (final unreadable in [
     '{"v":99}',

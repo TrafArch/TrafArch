@@ -204,7 +204,7 @@ extension _GalleryComponents on _GalleryViewState {
                         if (origin.id == 'annual-entry') origin.attach(source);
                       }
                     }
-                    return KeyedSubtree(
+                    return _ArchivePressTarget(
                       key: const ValueKey('annual-entry'),
                       child: _icon(
                         Icons.calendar_today_outlined,
@@ -999,7 +999,20 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _navigation() {
+  Widget _navigation() => _GalleryBottomBar(
+    inputs: (
+      controller: c,
+      page: c.mainPage,
+      docked: c.docked,
+      tokens: t,
+      media: MediaQuery.of(context),
+      direction: Directionality.of(context),
+    ),
+    measure: _measureTextWidth,
+    builder: _buildNavigation,
+  );
+
+  Widget _buildNavigation(double minimumItemWidth) {
     const pages = GalleryController.visibleMainPages;
     const names = _galleryDestinationLabels;
     const icons = _galleryDestinationIcons;
@@ -1035,11 +1048,7 @@ extension _GalleryComponents on _GalleryViewState {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final itemWidth = constraints.maxWidth / pages.length;
-          final showLabels = names.every(
-            (name) =>
-                _measureTextWidth(name, GalleryTypography.navigation) + 8 <=
-                itemWidth,
-          );
+          final showLabels = minimumItemWidth <= itemWidth;
           Widget items(int? previewIndex) => Row(
             children: [
               for (var index = 0; index < pages.length; index++)
@@ -1136,6 +1145,20 @@ extension _GalleryComponents on _GalleryViewState {
     String title,
     List<Widget> children, {
     bool initiallyOpen = false,
+    bool surface = true,
+  }) => _expandLazy(
+    id,
+    title,
+    () => children,
+    initiallyOpen: initiallyOpen,
+    surface: surface,
+  );
+
+  Widget _expandLazy(
+    String id,
+    String title,
+    List<Widget> Function() buildChildren, {
+    bool initiallyOpen = false,
     bool collapsible = true,
     bool surface = true,
   }) {
@@ -1192,7 +1215,7 @@ extension _GalleryComponents on _GalleryViewState {
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: children,
+              children: buildChildren(),
             ),
           ),
         ),

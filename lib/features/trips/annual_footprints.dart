@@ -1,4 +1,8 @@
+import 'dart:collection';
+
 import 'trip_filters.dart';
+
+part 'annual_footprint_index.dart';
 
 enum AnnualFootprintTimePrecision { day, minute, second }
 
@@ -73,21 +77,34 @@ class AnnualFootprintTrip {
 }
 
 class AnnualFootprintRank {
-  AnnualFootprintRank._(this.place, this.latestDate, Iterable<String> tripIds)
-    : tripIds = List.unmodifiable(tripIds);
+  AnnualFootprintRank._(this.place, this._latest, this._latestId, this.trips);
 
   final AnnualFootprintPlace place;
-  final DateTime latestDate;
-  final List<String> tripIds;
+  final DateTime _latest;
+  final String _latestId;
+  DateTime get latestDate =>
+      DateTime.utc(_latest.year, _latest.month, _latest.day);
+  final List<AnnualFootprintTrip> trips;
+  late final List<String> tripIds = _ReadOnlyRows(
+    trips.length,
+    (i) => trips[i].id,
+  );
 
-  int get count => tripIds.length;
+  int get count => trips.length;
 }
 
 class AnnualFootprintEarliest {
-  AnnualFootprintEarliest._(this.date, this.tripId, Iterable<String> tripIds)
-    : tripIds = List.unmodifiable(tripIds);
+  AnnualFootprintEarliest._(
+    this._clock,
+    this.tripId,
+    this.tripIds,
+    this._resolve,
+  );
 
-  final DateTime date;
+  final AnnualFootprintClock _clock;
+  DateTime get date => _clock.date;
+  final AnnualFootprintTrip Function() _resolve;
+  AnnualFootprintTrip? get trip => tripId == null ? null : _resolve();
 
   /// Absent if overlapping time precision makes the earliest ride ambiguous.
   final String? tripId;
@@ -97,6 +114,8 @@ class AnnualFootprintEarliest {
 }
 
 class AnnualFootprintYear {
+  AnnualFootprintYear._indexed(this.year);
+
   AnnualFootprintYear._(this.year, List<AnnualFootprintTrip> rows) {
     final modeTotals = <TripModeFilter, int>{};
     final months = List.filled(12, 0);
@@ -116,9 +135,9 @@ class AnnualFootprintYear {
         summaries.putIfAbsent(card.key, () => card.value);
       }
       for (final endpoint in row.endpoints) {
-        _addRank(cityRanks, endpoint.city, row, date);
-        _addRank(stationRanks, endpoint.station, row, date);
-        _addRank(lineRanks, endpoint.line, row, date);
+        _addRank(cityRanks, endpoint.city, row);
+        _addRank(stationRanks, endpoint.station, row);
+        _addRank(lineRanks, endpoint.line, row);
         if (endpoint.city case final city?) {
           if (endpoint.station case final station?) {
             (stationsByCity[city.id] ??= {}).add(station.id);
@@ -128,16 +147,13 @@ class AnnualFootprintYear {
     }
     trips = List.unmodifiable(rows);
     cards = Map.unmodifiable(summaries);
-    dayCount = days.length;
+    _days = days;
     modeCounts = Map.unmodifiable(modeTotals);
     monthCounts = List.unmodifiable(months);
     cities = _rankings(cityRanks);
     stations = _rankings(stationRanks);
     lines = _rankings(lineRanks);
-    stationCountsByCity = Map.unmodifiable({
-      for (final city in cityRanks.keys)
-        city: stationsByCity[city]?.length ?? 0,
-    });
+    _stationsByCity = stationsByCity;
     earliest = _earliest(rows);
   }
 
@@ -147,19 +163,90 @@ class AnnualFootprintYear {
   /// with insufficient clock precision can be ordered within one day.
   late final List<AnnualFootprintTrip> trips;
   late final Map<String, String> cards;
-  late final int dayCount;
+  late final Set<DateTime> _days;
+  int get dayCount => _days.length;
   late final Map<TripModeFilter, int> modeCounts;
   late final List<int> monthCounts;
   late final List<AnnualFootprintRank> cities;
   late final List<AnnualFootprintRank> stations;
   late final List<AnnualFootprintRank> lines;
-  late final Map<String, int> stationCountsByCity;
+  late final Map<String, Set<String>> _stationsByCity;
+  late final Map<String, int> stationCountsByCity = Map.unmodifiable({
+    for (final city in cities)
+      city.place.id: _stationsByCity[city.place.id]?.length ?? 0,
+  });
   late final AnnualFootprintEarliest? earliest;
+  List<AnnualFootprintYear>? _parts;
 
   int get tripCount => trips.length;
+
+  /// Rows are newest first. The month and first day are contiguous slices.
+  List<AnnualFootprintTrip> inMonth(int month) {
+    if (month < 1 || month > 12) return const [];
+    if (_parts case final parts?) {
+      return _orderedTrips([
+        for (final part in parts)
+          if (part.monthCounts[month - 1] > 0) part.inMonth(month),
+      ]);
+    }
+    final start = monthCounts.skip(month).fold<int>(0, (a, b) => a + b);
+    return _ReadOnlyRows(monthCounts[month - 1], (i) => trips[start + i]);
+  }
+
+  List<AnnualFootprintTrip> get earliestTrips {
+    if (_parts case final parts?) {
+      return _orderedTrips([
+        for (final part in parts)
+          if (part.earliest?.date == earliest?.date) part.earliestTrips,
+      ]);
+    }
+    final count = earliest?.tripIds.length ?? 0;
+    return _ReadOnlyRows(count, (i) => trips[tripCount - count + i]);
+  }
+
+  Map<String, dynamic> toIndex(List<int> positions) =>
+      _writeYear(this, positions);
+
+  factory AnnualFootprintYear.fromIndex(
+    Map<String, dynamic> data,
+    List<AnnualFootprintTrip> trips,
+    List<int> positions,
+  ) => _readYear(data, trips, positions);
 }
 
 class AnnualFootprints {
+  /// Inputs have already passed archive ownership and companion matching.
+  /// Only distinct card identities may be combined for the same year.
+  factory AnnualFootprints.combine(
+    Iterable<AnnualFootprintYear> years, {
+    Iterable<String> readableCardIds = const [],
+    Iterable<String> unreadableCardIds = const [],
+  }) {
+    final grouped = <int, List<AnnualFootprintYear>>{};
+    final owners = <(int, String)>{};
+    final readable = {...readableCardIds};
+    for (final year in years) {
+      if (year.tripCount == 0) continue;
+      for (final id in year.cards.keys) {
+        if (!owners.add((year.year, id))) {
+          throw const FormatException('同一年度的档案重复');
+        }
+        readable.add(id);
+      }
+      (grouped[year.year] ??= []).add(year);
+    }
+    return AnnualFootprints._(
+      Map.unmodifiable({
+        for (final entry in grouped.entries)
+          entry.key: entry.value.length == 1
+              ? entry.value.single
+              : _joinYears(entry.value),
+      }),
+      Set.unmodifiable(readable),
+      Set.unmodifiable(unreadableCardIds),
+    );
+  }
+
   factory AnnualFootprints.fromTrips(
     Iterable<AnnualFootprintTrip> trips, {
     Iterable<String> readableCardIds = const [],
@@ -218,34 +305,40 @@ int _latestFirst(AnnualFootprintTrip a, AnnualFootprintTrip b) {
 }
 
 class _RankBuilder {
-  _RankBuilder(this.place, this.date);
+  _RankBuilder(this.place);
 
   final AnnualFootprintPlace place;
-  final DateTime date;
-  final ids = <String>{};
+  final visits = <String, AnnualFootprintTrip>{};
 }
 
 void _addRank(
   Map<String, _RankBuilder> table,
   AnnualFootprintPlace? place,
   AnnualFootprintTrip trip,
-  DateTime date,
 ) {
   if (place == null) return;
-  table.putIfAbsent(place.id, () => _RankBuilder(place, date)).ids.add(trip.id);
+  (table[place.id] ??= _RankBuilder(place)).visits[trip.id] = trip;
 }
 
 List<AnnualFootprintRank> _rankings(Map<String, _RankBuilder> table) {
-  final ranks =
-      [
-        for (final rank in table.values)
-          AnnualFootprintRank._(rank.place, rank.date, rank.ids),
-      ]..sort((a, b) {
-        final byCount = b.count.compareTo(a.count);
-        if (byCount != 0) return byCount;
-        final byLabel = a.place.label.compareTo(b.place.label);
-        return byLabel != 0 ? byLabel : a.place.id.compareTo(b.place.id);
-      });
+  return _sortedRanks([
+    for (final rank in table.values)
+      AnnualFootprintRank._(
+        rank.place,
+        rank.visits.values.first.clock.value,
+        rank.visits.keys.first,
+        List.unmodifiable(rank.visits.values),
+      ),
+  ]);
+}
+
+List<AnnualFootprintRank> _sortedRanks(List<AnnualFootprintRank> ranks) {
+  ranks.sort((a, b) {
+    final byCount = b.count.compareTo(a.count);
+    if (byCount != 0) return byCount;
+    final byLabel = a.place.label.compareTo(b.place.label);
+    return byLabel != 0 ? byLabel : a.place.id.compareTo(b.place.id);
+  });
   return List.unmodifiable(ranks);
 }
 
@@ -253,15 +346,18 @@ AnnualFootprintEarliest? _earliest(List<AnnualFootprintTrip> trips) {
   if (trips.isEmpty) return null;
   final first = trips.last;
   final date = first.clock.date;
-  final sameDay = trips.reversed.takeWhile((trip) => trip.clock.date == date);
-  final second = sameDay.skip(1).firstOrNull;
+  final length = trips.reversed
+      .takeWhile((trip) => trip.clock.date == date)
+      .length;
+  final second = length > 1 ? trips[trips.length - 2] : null;
   // The range is [clock.value, clock._next). If the earliest two ranges
   // overlap, a precise-looking clock alone does not establish true ordering.
   final ordered =
       second == null || !first.clock._next.isAfter(second.clock.value);
   return AnnualFootprintEarliest._(
-    date,
+    first.clock,
     ordered ? first.id : null,
-    sameDay.map((trip) => trip.id),
+    _ReadOnlyRows(length, (i) => trips[trips.length - 1 - i].id),
+    () => first,
   );
 }

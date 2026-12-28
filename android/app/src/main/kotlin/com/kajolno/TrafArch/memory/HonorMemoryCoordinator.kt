@@ -24,7 +24,7 @@ internal class HonorMemoryCoordinator(context: Context) {
     private val storage = Executors.newSingleThreadExecutor { Thread(it, "TrafArch-recovery") }
     // Binder calls cannot occupy the deadline handler, even if a remote misbehaves.
     private val replies = Executors.newFixedThreadPool(2) { Thread(it, "TrafArch-memory-reply") }
-    private val recovery = RecoveryFile(application.noBackupFilesDir)
+    private val recovery = RecoveryFile { application.noBackupFilesDir }
     private var channel: MethodChannel? = null // Main thread only.
     private var engine: FlutterEngine? = null
     private val gate = MemoryRequestGate(
