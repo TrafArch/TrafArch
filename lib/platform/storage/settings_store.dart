@@ -13,6 +13,9 @@ abstract final class SettingsKeys {
   /// Sidebar glance order and amount privacy.
   static const gallerySidebarGlance = 'gallery_sidebar_glance';
 
+  /// 列表手动排序，按档案 ID 保存。
+  static const galleryWalletOrder = 'gallery_wallet_order';
+
   /// 「启用运行日志」开关（'true' / 'false'；缺省视为关闭）。
   static const loggingEnabled = 'logging_enabled';
 

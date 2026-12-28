@@ -173,6 +173,16 @@ void main() {
     );
     expect(find.text('昵称（选填）'), findsOneWidget);
 
+    final save = find.byKey(const ValueKey('annual-letter-save'));
+    await pumpUntilGalleryReady(
+      tester,
+      () => tester.widget<FilledButton>(save).onPressed != null,
+      '昼间插画和应用图标加载完成后应可制卡',
+    );
+    await tester.tap(find.text('夜间'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+
     await tester.tap(find.byTooltip('返回来信'));
     await tester.pumpAndSettle();
     expect(find.text('亲爱的朋友：'), findsOneWidget);

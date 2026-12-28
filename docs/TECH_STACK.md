@@ -25,7 +25,7 @@ TrafArch 是 Android 上的只读交通卡工具。Flutter 负责交互，Dart �
 | Android | 最低 API 26，编译及目标 API 37，JVM 目标 17 | [应用构建配置](../android/app/build.gradle.kts) |
 | 构建插件 | Android Gradle Plugin 9.4.0、Kotlin 2.4.20、Gradle 9.7.1 | [插件配置](../android/settings.gradle.kts) · [Gradle Wrapper](../android/gradle/wrapper/gradle-wrapper.properties) |
 | 界面与扫码 | dynamic_color 1.9.0、flutter_svg 2.5.1、mobile_scanner 7.5.0、zxing2 0.2.4 | [依赖锁文件](../pubspec.lock) |
-| 本机存储 | drift 2.35.4、drift_flutter 0.3.1、sqlite3 3.9.3 | [依赖锁文件](../pubspec.lock) |
+| 本机存储 | drift 2.35.4、drift_flutter 0.3.1、sqlite3 3.9.4（SQLite 3.55.0） | [依赖锁文件](../pubspec.lock) |
 
 ## 交通资料与读取结果
 

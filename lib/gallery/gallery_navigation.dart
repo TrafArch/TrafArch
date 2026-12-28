@@ -583,6 +583,7 @@ mixin _GalleryPredictiveRoute on ModalRoute<void> {
   AnimationStatusListener? _settleListener;
   final Map<Animation<double>, CurvedAnimation> _curves = {};
   _GalleryRoutePage get configuration => settings as _GalleryRoutePage;
+  Curve get _reverseMotionCurve => GalleryMotion.accelerate.flipped;
 
   double motionProgress(Animation<double> parent) {
     final eased = _curves.putIfAbsent(
@@ -590,7 +591,7 @@ mixin _GalleryPredictiveRoute on ModalRoute<void> {
       () => CurvedAnimation(
         parent: parent,
         curve: _GalleryMotion.curve,
-        reverseCurve: GalleryMotion.accelerate.flipped,
+        reverseCurve: _reverseMotionCurve,
       ),
     );
     return popGestureInProgress ? parent.value : eased.value;
@@ -762,6 +763,7 @@ class _GalleryPopupRoute extends PopupRoute<void>
     implements GalleryPopupMotionRoute {
   _GalleryPopupRoute(_GalleryRoutePage page) : super(settings: page);
   final _dragVisibility = ValueNotifier(1.0);
+  VoidCallback? _releaseTripSource;
   bool _menuEntered = false;
   bool get _menu => [
     GalleryOverlay.cardMenu,
@@ -771,6 +773,22 @@ class _GalleryPopupRoute extends PopupRoute<void>
   ].contains(configuration.entry.overlay);
   bool get _sheet => configuration.entry.overlay?.isBottomSheet ?? false;
   bool get _popup => !_menu && !_sheet;
+  bool get _hasTripFlight =>
+      configuration.entry.overlay == GalleryOverlay.trip &&
+      configuration.entry.anchor != null;
+
+  @override
+  Curve get _reverseMotionCurve =>
+      _hasTripFlight ? GalleryMotion.standard : super._reverseMotionCurve;
+
+  @override
+  bool didPop(void result) {
+    final popped = super.didPop(result);
+    // Predictive back can reach the endpoint before the route actually pops.
+    if (popped && animation!.isDismissed) _releaseTripSource?.call();
+    return popped;
+  }
+
   @override
   bool get reducePopupMotion => configuration.reduceMotion;
   bool get _fadeOnly =>
@@ -859,10 +877,7 @@ class _GalleryPopupRoute extends PopupRoute<void>
         ? 1.0
         : motionProgress(animation);
     final content = interactive(child);
-    if (configuration.entry.overlay == GalleryOverlay.trip &&
-        configuration.entry.anchor != null) {
-      return content;
-    }
+    if (_hasTripFlight) return content;
     final layout = _GalleryModalLayout.resolve(
       context,
       configuration.entry.overlay!,

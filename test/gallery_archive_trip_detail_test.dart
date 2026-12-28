@@ -15,6 +15,7 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 import 'support/gallery_async.dart';
+import 'support/gallery_back_gesture.dart';
 import 'support/test_database.dart';
 
 TransitTrip _rail(
@@ -112,6 +113,85 @@ Future<AppDependencies> _openArchive(
 }
 
 void main() {
+  for (final useGesture in [false, true]) {
+    testWidgets('行程收起时原票据同帧接续（系统手势=$useGesture）', (tester) async {
+      await _openArchive(tester, [
+        _rail('出站', 13, 40, amount: 300, station: '乙站'),
+        _rail('进站', 12, 1, amount: 0, station: '丙站'),
+        _rail('出站', 11, 0, amount: 300, station: '甲站'),
+      ]);
+      final row = find.ancestor(
+        of: find.text('丙站').first,
+        matching: find.byWidgetPredicate(
+          (widget) => switch (widget.key) {
+            ValueKey<String>(:final value) => value.startsWith('trip-source-'),
+            _ => false,
+          },
+        ),
+      );
+      final source = find.byKey(tester.widget(row).key!);
+      final anchor = tester.getRect(source);
+      await tester.tap(find.text('丙站'));
+      await tester.pumpAndSettle();
+      final transform = find.byKey(const ValueKey('gallery-trip-transform'));
+      Rect paintedSurface() {
+        final box = tester.renderObject<RenderBox>(transform);
+        return box.paintBounds.shift(box.localToGlobal(Offset.zero));
+      }
+
+      final resting = paintedSurface();
+      Rect release = resting;
+      if (useGesture) {
+        await sendBackGesture(tester, 'startBackGesture');
+        await sendBackGesture(tester, 'updateBackGestureProgress', .2);
+        release = paintedSurface();
+        expect(release.height, lessThan(resting.height));
+        await sendBackGesture(tester, 'commitBackGesture');
+      } else {
+        await tester.tapAt(const Offset(200, 80));
+        await tester.pump();
+      }
+      expect(paintedSurface(), release);
+      final bottomOffsets = <double>[];
+      while (transform.evaluate().isNotEmpty && bottomOffsets.length < 24) {
+        bottomOffsets.add(paintedSurface().bottom - anchor.bottom);
+        expect(
+          tester
+              .widget<Opacity>(
+                find
+                    .descendant(of: source, matching: find.byType(Opacity))
+                    .first,
+              )
+              .opacity,
+          0,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(transform, findsNothing);
+      expect(source.hitTestable(), findsOneWidget);
+      expect(tester.getRect(source), anchor);
+      expect(
+        tester
+            .widget<Opacity>(
+              find.descendant(of: source, matching: find.byType(Opacity)).first,
+            )
+            .opacity,
+        1,
+      );
+      expect(bottomOffsets.length, greaterThan(3));
+      expect(
+        bottomOffsets,
+        orderedEquals([...bottomOffsets]..sort((a, b) => b.compareTo(a))),
+      );
+      // Sample across the last part of the exit so the landing speed is
+      // checked independently of whether a frame falls at the exact end.
+      final beforeLanding = bottomOffsets[bottomOffsets.length - 3];
+      expect(beforeLanding, lessThan((resting.bottom - anchor.bottom) * .12));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('只有出站记录且缺少站名时，余额不占站名位置，详情仍可核对余额', (tester) async {
     await _openArchive(tester, [
       _rail('出站', 11, 30, amount: 300, station: null),

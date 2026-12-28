@@ -20,8 +20,6 @@ const annualLetterCardInset = 79.0;
 const annualLetterCardContentWidth = 942.0;
 const annualLetterCardRadius = 75.0;
 const annualLetterNotchRadius = 35.0;
-const annualLetterArtViewWidth = 1100.0;
-const annualLetterArtViewHeight = 700.0;
 const annualLetterArtSourceLeft = 147.0;
 const annualLetterArtSourceTop = 157.0;
 const annualLetterArtSourceWidth = 796.0;
@@ -31,6 +29,7 @@ const annualLetterDayAsset =
     'assets/gallery/annual-letter/TrafArch-03-Shanghai-Transit-Card-Day.svg';
 const annualLetterNightAsset =
     'assets/gallery/annual-letter/TrafArch-03-Shanghai-Transit-Card-Night.svg';
+const annualLetterIconAsset = 'assets/icon/app_icon.png';
 
 const annualLetterBody = <String>[
   'TrafArch软件的诞生，其实目的很纯粹：读卡识途前辈实在是有点年久失修了，想做一个软件自用。于是，几个根本不会flutter的朋友聚集起来，打算用vibe coding的方式造一个软件。于是几天后，在10月的某一天,TrafArch的第一版诞生了。第一版的软件的功能并不完善，而且界面也极其一般。我们本身只是抱着分享的心态在小红书发布了一篇笔记，结果莫名其妙的火了，这给了我们开发无尽的动力。',
@@ -221,8 +220,6 @@ class AnnualLetterCardColors {
     required this.muted,
     required this.rule,
     required this.footer,
-    required this.icon,
-    required this.iconFill,
     required this.border,
     required this.divider,
   });
@@ -234,8 +231,6 @@ class AnnualLetterCardColors {
   final Color muted;
   final Color rule;
   final Color footer;
-  final Color icon;
-  final Color iconFill;
   final Color border;
   final Color divider;
 
@@ -247,8 +242,6 @@ class AnnualLetterCardColors {
     muted: Color(0xFF627B90),
     rule: Color(0x30456D91),
     footer: Color(0xFFEDF4FA),
-    icon: Color(0xFF456D91),
-    iconFill: Color(0xFFD8E7F3),
     border: Color(0xFFC8D8E7),
     divider: Color(0xFFAFC3D6),
   );
@@ -260,8 +253,6 @@ class AnnualLetterCardColors {
     muted: Color(0xFFAAB9C8),
     rule: Color(0x38B7D2F3),
     footer: Color(0xFF172838),
-    icon: Color(0xFFB7D2F3),
-    iconFill: Color(0xFF294056),
     border: Color(0xFF40566B),
     divider: Color(0xFF566D84),
   );

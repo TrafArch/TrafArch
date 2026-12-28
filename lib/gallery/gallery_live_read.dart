@@ -39,13 +39,21 @@ class _GalleryLiveRead extends ChangeNotifier
   ) {
     WidgetsBinding.instance.addObserver(this);
     refreshCalendarDay();
-    navigation.attachLive(this);
+    _walletOrderReady = _loadWalletOrder();
+    navigation.attachLive(this, saveWalletOrder: _saveWalletOrder);
     app.addListener(_appChanged);
     navigation.addListener(_navigationChanged);
     _indexer.start();
     _restoreRoutes();
     _syncController();
-    unawaited(_walletPreparation.preload(preferences, app.cardRepository));
+    unawaited(
+      _walletPreparation.preload(
+        preferences,
+        app.cardRepository,
+        _walletOrderReady,
+        () => navigation.hasManualWalletOrder,
+      ),
+    );
   }
 
   final AppDependencies app;
@@ -100,6 +108,9 @@ class _GalleryLiveRead extends ChangeNotifier
   StreamSubscription<List<SavedCard>>? _walletSubscription;
   StreamSubscription<List<_WalletCardView>>? _detailSubscription;
   List<GalleryCard> _walletCards = const [];
+  late final Future<void> _walletOrderReady;
+  Future<void> _walletOrderWrites = Future.value();
+  List<String>? _pendingWalletOrder;
   List<GalleryCard>? _syncedWallet;
   Map<String, _WalletCardView> _detail = const {};
   Map<String, _WalletCardView>? _syncedDetail;
@@ -675,6 +686,51 @@ class _GalleryLiveRead extends ChangeNotifier
         );
   }
 
+  Future<void> _loadWalletOrder() async {
+    try {
+      final raw = await app.settings.store.read(
+        SettingsKeys.galleryWalletOrder,
+      );
+      if (_disposed || raw == null) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        navigation.loadWalletOrder(
+          decoded.whereType<String>().where((id) => id.isNotEmpty),
+        );
+      }
+    } catch (_) {
+      // An unavailable preference falls back to the archive's natural order.
+    }
+  }
+
+  void _saveWalletOrder(List<String> ids) {
+    if (_disposed) return;
+    _pendingWalletOrder = ids;
+    _walletOrderWrites = _walletOrderWrites.then((_) async {
+      try {
+        await app.settings.store.write(
+          SettingsKeys.galleryWalletOrder,
+          jsonEncode(ids),
+        );
+      } catch (_) {
+        if (_disposed || !identical(_pendingWalletOrder, ids)) return;
+        final context = _host;
+        if (context == null || !context.mounted) return;
+        GalleryFeedbackHost.show(
+          context,
+          '卡包顺序未保存。',
+          type: GalleryFeedbackType.error,
+          actionLabel: '重试保存',
+          onAction: () {
+            if (identical(_pendingWalletOrder, ids)) _saveWalletOrder(ids);
+          },
+        );
+        return;
+      }
+      if (identical(_pendingWalletOrder, ids)) _pendingWalletOrder = null;
+    });
+  }
+
   void _watchWallet(bool enabled) {
     if (_watchingWallet == enabled) return;
     _watchingWallet = enabled;
@@ -693,12 +749,22 @@ class _GalleryLiveRead extends ChangeNotifier
     if (!enabled) return;
     _walletSubscription = app.cardRepository
         .watchWalletIndex()
-        .asyncMap(_walletPreparation.firstScreen)
+        .asyncMap((rows) async {
+          await _walletOrderReady;
+          if (!_disposed && _watchingWallet) {
+            await _walletPreparation.firstScreen(
+              navigation.applyWalletOrder(rows, (row) => row.id),
+            );
+          }
+          return rows;
+        })
         .listen(
           (rows) {
             if (_disposed || !_watchingWallet) return;
             if (_walletLoading) {
-              _walletPreload.acceptFirstIndex(rows);
+              _walletPreload.acceptFirstIndex(
+                navigation.applyWalletOrder(rows, (row) => row.id),
+              );
             } else {
               _walletPreload.clear();
             }

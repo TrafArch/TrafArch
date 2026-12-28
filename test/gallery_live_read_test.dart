@@ -6636,6 +6636,50 @@ void main() {
     await _unmount(tester);
   });
 
+  testWidgets('重启后恢复卡包的最后一次手动排序', (tester) async {
+    final store = _PendingSettingsStore({});
+    final database = testDatabase();
+    Future<_Fixture> launch() => _showGallery(
+      tester,
+      _CardKind.tu,
+      settingsStore: store,
+      database: database,
+    );
+    final fixture = await launch();
+    await tester.runAsync(
+      () => fixture.app.cardRepository.importDocuments([
+        for (final id in ['a', 'b', 'c']) walletCard(id),
+      ]),
+    );
+    await _navigate(tester, 'cards');
+    List<String> ids() => [
+      for (final card in _liveAdapter(tester).controller.savedCards) card.id,
+    ];
+    expect(ids(), ['a', 'b', 'c']);
+    final reorder = tester
+        .widget<SliverReorderableList>(find.byType(SliverReorderableList))
+        .onReorderItem!;
+    reorder(0, 2);
+    reorder(1, 0);
+    expect(ids(), ['c', 'b', 'a']);
+    await tester.pumpAndSettle();
+    expect(store.pendingWrites, 1);
+    store.releaseAll();
+    await tester.pumpAndSettle();
+    expect(store.pendingWrites, 1);
+    store.releaseAll();
+    await tester.pumpAndSettle();
+    await _unmount(tester);
+    await launch();
+    await _navigate(tester, 'cards');
+    expect(ids(), ['c', 'b', 'a']);
+    double rowTop(String id) =>
+        tester.getTopLeft(find.byKey(ValueKey('wallet-card-$id'))).dy;
+    expect(rowTop('c'), lessThan(rowTop('b')));
+    expect(rowTop('b'), lessThan(rowTop('a')));
+    await _unmount(tester);
+  });
+
   testWidgets('连续删除后调整余下卡片顺序，逐张撤回时原卡回到手动排序的位置', (tester) async {
     final fixture = await _showGallery(tester, _CardKind.tu);
     final repo = fixture.app.cardRepository;

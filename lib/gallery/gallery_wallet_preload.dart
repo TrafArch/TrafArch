@@ -6,6 +6,7 @@ class _WalletFacePreloader extends _FacePreparation {
   _WalletFacePreloader() : super(wallet: true);
 
   final _ready = Completer<void>();
+  final _firstVisit = Completer<void>();
   Set<String>? _waiting;
   List<SavedCard>? _firstRows;
   int? _visibleLimit;
@@ -15,6 +16,8 @@ class _WalletFacePreloader extends _FacePreparation {
   Future<void> preload(
     GalleryPreferences preferences,
     CardRepository repository,
+    Future<void> walletOrderReady,
+    bool Function() hasManualOrder,
   ) async {
     try {
       await waitForStartupFrame(() => !_finished);
@@ -23,11 +26,20 @@ class _WalletFacePreloader extends _FacePreparation {
       final ids = store is FileGalleryFaceStore
           ? await store.savedFaceIds()
           : null;
+      await walletOrderReady;
       if (_finished || ids?.isEmpty == true) return;
-      final rows = await repository.walletFaceCandidates(
-        ids: ids,
-        limit: _FaceInkMemory.walletPreloadLimit,
-      );
+      const limit = _FaceInkMemory.walletPreloadLimit;
+      // A restored order can move any archived card into the first viewport.
+      // Use that visit's lightweight index for the bounded preload.
+      final Iterable<SavedCard> rows;
+      if (hasManualOrder()) {
+        await _firstVisit.future;
+        rows = (_firstRows ?? const <SavedCard>[])
+            .where((row) => ids?.contains(row.id) ?? true)
+            .take(limit);
+      } else {
+        rows = await repository.walletFaceCandidates(ids: ids, limit: limit);
+      }
       if (_finished) return;
       _waiting = {for (final row in rows) row.id};
       _checkVisible();
@@ -54,18 +66,19 @@ class _WalletFacePreloader extends _FacePreparation {
     _checkVisible();
   }
 
-  FutureOr<List<SavedCard>> firstScreen(List<SavedCard> rows) {
-    if (_ready.isCompleted) return rows;
+  Future<void> firstScreen(List<SavedCard> rows) {
+    if (_ready.isCompleted) return _ready.future;
+    if (!_firstVisit.isCompleted) _firstVisit.complete();
     if (rows.isEmpty) {
       _releaseList();
-      return rows;
+      return _ready.future;
     }
     _firstRows = rows;
     _checkVisible();
-    if (_ready.isCompleted) return rows;
+    if (_ready.isCompleted) return _ready.future;
     // A resize or a quick return cannot restart this deadline.
     _deadline ??= Timer(const Duration(seconds: 1), stop);
-    return _ready.future.then((_) => rows);
+    return _ready.future;
   }
 
   void layoutChanged(double height) {
@@ -103,6 +116,7 @@ class _WalletFacePreloader extends _FacePreparation {
   void stop() {
     if (_finished) return;
     _finished = true;
+    if (!_firstVisit.isCompleted) _firstVisit.complete();
     _waiting = null;
     _releaseList();
     if (value case final card?) finish(card);

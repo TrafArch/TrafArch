@@ -286,19 +286,28 @@ class GalleryController extends ChangeNotifier {
       cards.firstWhere((c) => c.id == selectedCardId, orElse: () => current);
 
   List<String> _walletOrder = const [];
+  ValueChanged<List<String>>? _saveWalletOrder;
+  bool get hasManualWalletOrder => _walletOrder.isNotEmpty;
 
-  List<GalleryCard> get savedCards {
-    final saved = cards.where((c) => c.saved).toList();
-    if (_walletOrder.isEmpty) return saved;
-    final remaining = {for (final card in saved) card.id: card};
+  void loadWalletOrder(Iterable<String> ids) {
+    if (_disposed) return;
+    _walletOrder = List.unmodifiable(ids.toSet());
+  }
+
+  List<GalleryCard> get savedCards =>
+      applyWalletOrder(cards.where((c) => c.saved).toList(), (card) => card.id);
+
+  List<T> applyWalletOrder<T>(List<T> rows, String Function(T) idOf) {
+    if (_walletOrder.isEmpty) return rows;
+    final remaining = {for (final row in rows) idOf(row): row};
     final ranked = [for (final id in _walletOrder) ?remaining.remove(id)]
         .iterator;
     // New cards retain their positions in the live index. Previously arranged
-    // cards fill the other positions in the user's session order.
+    // cards fill the other positions in the user's manual order.
     return [
-      for (final card in saved)
-        if (remaining.containsKey(card.id))
-          card
+      for (final row in rows)
+        if (remaining.containsKey(idOf(row)))
+          row
         else
           (ranked..moveNext()).current,
     ];
@@ -511,8 +520,12 @@ class GalleryController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void attachLive(GalleryLiveAdapter value) {
+  void attachLive(
+    GalleryLiveAdapter value, {
+    ValueChanged<List<String>>? saveWalletOrder,
+  }) {
     live = value;
+    _saveWalletOrder = saveWalletOrder;
   }
 
   void record(String action) {
@@ -796,14 +809,12 @@ class GalleryController extends ChangeNotifier {
       final ids = [for (final card in ordered) card.id];
       final visible = ids.toSet();
       var next = 0;
-      update(
-        () => _walletOrder = [
-          for (final id in _walletOrder)
-            visible.contains(id) ? ids[next++] : id,
-          ...ids.skip(next),
-        ],
-        '调整卡包顺序',
-      );
+      _setWalletOrder([
+        for (final id in _walletOrder) visible.contains(id) ? ids[next++] : id,
+        ...ids.skip(next),
+      ]);
+      record('调整卡包顺序');
+      notifyListeners();
       return;
     }
     final saved = ordered.iterator;
@@ -824,9 +835,15 @@ class GalleryController extends ChangeNotifier {
         _walletOrder.contains(id)) {
       return;
     }
-    _walletOrder = [..._walletOrder]
-      ..insert(index.clamp(0, _walletOrder.length), id);
+    _setWalletOrder(
+      [..._walletOrder]..insert(index.clamp(0, _walletOrder.length), id),
+    );
     notifyListeners();
+  }
+
+  void _setWalletOrder(List<String> ids) {
+    _walletOrder = List.unmodifiable(ids);
+    _saveWalletOrder?.call(_walletOrder);
   }
 
   GalleryCardRemoval? deleteCard([GalleryCard? target]) {

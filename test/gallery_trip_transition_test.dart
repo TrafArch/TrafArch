@@ -182,6 +182,38 @@ void main() {
     },
   );
 
+  testWidgets('predictive return at its endpoint keeps the ticket visible', (
+    tester,
+  ) async {
+    await pumpTrips(tester);
+    await tester.tap(find.text('陆家嘴'));
+    await tester.pumpAndSettle();
+    final entry = controller.navigationStack.last;
+    final source = find.byKey(ValueKey('trip-source-${entry.anchorId}'));
+    double sourceOpacity() => tester
+        .widget<Opacity>(
+          find.descendant(of: source, matching: find.byType(Opacity)).first,
+        )
+        .opacity;
+
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', 1);
+    expect(paintedSurface(tester), entry.anchor);
+    expect(sourceOpacity(), 0);
+    await sendBackGesture(tester, 'cancelBackGesture');
+    await tester.pumpAndSettle();
+    expect(controller.overlay, GalleryOverlay.trip);
+    expect(sourceOpacity(), 0);
+
+    await sendBackGesture(tester, 'startBackGesture');
+    await sendBackGesture(tester, 'updateBackGestureProgress', 1);
+    await sendBackGesture(tester, 'commitBackGesture');
+    expect(transform, findsNothing);
+    expect(sourceOpacity(), 1);
+    expect(source.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final startWide in [true, false]) {
     testWidgets('行程详情跨宽度切换后收起，转场结束前只显示一张票据（宽屏开始=$startWide）', (tester) async {
       const wide = Size(1200, 900);

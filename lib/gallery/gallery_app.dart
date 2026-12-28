@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'dart:io' show File, Platform, ZLibCodec;
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
-import 'dart:ui' as ui show FrameInfo, Picture;
+import 'dart:ui' as ui show FrameInfo, Image, Picture;
 import 'dart:ui'
     show
         ImageDescriptor,
@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderProxyBox, BoxHitTestResult;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter_localizations/flutter_localizations.dart';

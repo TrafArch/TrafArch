@@ -42,9 +42,15 @@ class _GalleryTripSourceState extends State<_GalleryTripSource> {
   }
 
   void restore() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      // A shell can also be unmounted during build or layout.
+      binding.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    } else {
       if (mounted) setState(() {});
-    });
+    }
   }
 
   @override
@@ -95,6 +101,7 @@ class _GalleryTripSurface extends StatefulWidget {
 
 class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
   (_GalleryAnchorRegistry, String)? _flight;
+  _GalleryPopupRoute? _route;
   Widget? _snapshot;
   Rect? _lastAnchor;
 
@@ -118,17 +125,33 @@ class _GalleryTripSurfaceState extends State<_GalleryTripSurface> {
         registry.tripSources[id]?.widget.child ??
         registry.tripFlights[id]?._snapshot;
     registry.tripFlights[id] = this;
+    _route = route;
+    route._releaseTripSource = _releaseSource;
+    route.animation!.addStatusListener(_handleFlightStatus);
   }
 
-  @override
-  void dispose() {
+  void _handleFlightStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && _route?.isActive == false) {
+      // Restore before painting the first frame without the popup.
+      _releaseSource();
+    }
+  }
+
+  void _releaseSource() {
     // A drawer can take over before its old sheet is disposed.
     if (_flight case (final registry, final id)) {
       if (identical(registry.tripFlights[id], this)) {
         registry.tripFlights.remove(id);
+        _route?._releaseTripSource = null;
         registry.tripSources[id]?.restore();
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _route?.animation?.removeStatusListener(_handleFlightStatus);
+    _releaseSource();
     super.dispose();
   }
 
