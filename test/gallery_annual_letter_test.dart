@@ -5,6 +5,7 @@ import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
+import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -284,6 +285,100 @@ void main() {
       '2026 年有行程时应露出年末来信入口',
     );
   }
+
+  Future<void> openAnnualLetter(WidgetTester tester, String tripId) async {
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: tripId);
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('annual-letter-open')),
+      300,
+      scrollable: galleryVerticalScroll(),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+  }
+
+  for (final scale in [1.0, 1.7]) {
+    testWidgets('来信横线跟随各段文字基线与字号 $scale', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await openAnnualLetter(tester, 'letter-rules-$scale');
+      await tester.pumpAndSettle();
+      final rules = find.byKey(const ValueKey('annual-letter-rules'));
+      final blocks = find.descendant(
+        of: rules,
+        matching: find.byType(CustomPaint),
+      );
+      expect(blocks, findsNWidgets(8));
+      for (final element in blocks.evaluate()) {
+        final block = find.byWidget(element.widget);
+        final richText = tester.widget<RichText>(
+          find.descendant(of: block, matching: find.byType(RichText)),
+        );
+        final size = tester.getSize(block);
+        final paragraph = TextPainter(
+          text: richText.text,
+          textAlign: richText.textAlign,
+          textDirection: richText.textDirection,
+          textScaler: richText.textScaler,
+          locale: richText.locale,
+          textHeightBehavior: richText.textHeightBehavior,
+        )..layout(minWidth: size.width, maxWidth: size.width);
+        final lines = paragraph.computeLineMetrics();
+        final pattern = paints;
+        for (final line in lines) {
+          final y = (line.baseline + richText.textScaler.scale(3)).clamp(
+            0.0,
+            size.height - 0.5,
+          );
+          pattern.line(p1: Offset(0, y), p2: Offset(size.width, y));
+        }
+        final painter = (element.widget as CustomPaint).painter!;
+        void paintRules(Canvas canvas) => painter.paint(canvas, size);
+        expect(paintRules, pattern);
+        expect(paintRules, paintsExactlyCountTimes(#drawLine, lines.length));
+        paragraph.dispose();
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('打开来信时地铁驶过一次，重开可重播并可中途关闭', (tester) async {
+    await openAnnualLetter(tester, 'letter-train');
+    final train = find.byKey(const ValueKey('annual-letter-train'));
+    final width = tester.getSize(train).width;
+    expect(train, paints..translate(x: -312, y: 0));
+    await tester.pump(GalleryMotion.letterTrain * 0.5);
+    expect(train, paints..translate(x: (width - 300) / 2, y: 0));
+    await tester.pumpAndSettle();
+    expect(train, paints..translate(x: width + 12, y: 0));
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
+    await tester.pump();
+    expect(train, paints..translate(x: -312, y: 0));
+    await tester.pump(GalleryMotion.letterTrain * 0.25);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(train, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('减少动态效果时信头地铁保持静止', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await openAnnualLetter(tester, 'letter-train-reduced');
+    await tester.pumpAndSettle();
+    final train = find.byKey(const ValueKey('annual-letter-train'));
+    final center = (tester.getSize(train).width - 300) / 2;
+    expect(train, paints..translate(x: center, y: 0));
+    await tester.pump(GalleryMotion.letterTrain);
+    expect(train, paints..translate(x: center, y: 0));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('来信暗色模式使用深色信纸', (tester) async {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
