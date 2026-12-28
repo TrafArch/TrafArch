@@ -31,7 +31,7 @@ dependencies:
   # 项目自有只读参考包：SHA256 校验及 SQLite 点查
   crypto: ^3.0.8
   cryptography: ^2.7.0
-  sqlite3: ^3.9.3
+  sqlite3: ^3.9.4
   # 卡片档案 ID 生成
   uuid: ^4.4.0
   # 已下载的线路和城市交通 SVG、应用自带的界面 SVG
