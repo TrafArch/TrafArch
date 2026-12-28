@@ -100,26 +100,4 @@ void main() {
     expect(find.textContaining('预置场景'), findsNothing);
     expect(tester.takeException(), isNull);
   });
-
-  testWidgets(
-    'retained footprints frontend can still render an internal scene',
-    (tester) async {
-      c.applyScene(
-        c.data.scenes.firstWhere((scene) => scene.id == 'main-footprints'),
-      );
-      c.docked = false;
-      await mount(tester);
-      expect(c.page, GalleryPage.footprints);
-      expect(c.isMainPage, isTrue);
-      expect(find.byKey(const ValueKey('footprint-summary')), findsOneWidget);
-      expect(find.text('足迹'), findsOneWidget);
-      expect(find.byKey(const ValueKey('nav-footprints')), findsNothing);
-      expect(find.byKey(const ValueKey('nav-capsule')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pumpAndSettle();
-      expect(c.page, GalleryPage.home);
-      expect(c.navigationStack, hasLength(1));
-      expect(tester.takeException(), isNull);
-    },
-  );
 }

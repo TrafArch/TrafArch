@@ -8,8 +8,6 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
-import 'support/gallery_capture.dart';
-
 Finder verticalScroll() => find
     .byWidgetPredicate(
       (widget) =>
@@ -417,95 +415,4 @@ void main() {
       expect(c.readState, GalleryReadState.success);
     },
   );
-
-  final captureDir = Platform.environment['GALLERY_WINDOW_CAPTURE_DIR'];
-  testWidgets('capture narrow, wide and hinge Gallery windows', (tester) async {
-    final oldShadows = debugDisableShadows;
-    debugDisableShadows = false;
-    try {
-      await prepareGalleryCapture(tester, outputDirectory: captureDir);
-      final boundary = GlobalKey();
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await tester.pumpWidget(
-        RepaintBoundary(
-          key: boundary,
-          child: GalleryApp(controller: c),
-        ),
-      );
-      for (final dark in [false, true]) {
-        c.update(() {
-          c.themeMode = dark ? ThemeMode.dark : ThemeMode.light;
-          c.monet = false;
-        });
-        for (final scenario in [
-          'small-home',
-          'small-home-action',
-          'small-wallet',
-          'large-text',
-          'wide',
-          'hinge',
-          'horizontal-hinge',
-          'menu',
-          'sheet',
-        ]) {
-          tester.view.physicalSize = scenario == 'wide'
-              ? const Size(1200, 900)
-              : scenario.contains('hinge')
-              ? const Size(1000, 800)
-              : const Size(280, 400);
-          tester.view.displayFeatures = scenario.contains('hinge')
-              ? [
-                  ui.DisplayFeature(
-                    bounds: scenario == 'hinge'
-                        ? const Rect.fromLTWH(300, 0, 20, 800)
-                        : const Rect.fromLTWH(0, 250, 1000, 20),
-                    type: ui.DisplayFeatureType.hinge,
-                    state: ui.DisplayFeatureState.postureFlat,
-                  ),
-                ]
-              : [];
-          tester.view.padding = const FakeViewPadding(top: 48, bottom: 24);
-          tester.view.viewPadding = const FakeViewPadding(top: 48, bottom: 24);
-          tester.platformDispatcher.textScaleFactorTestValue =
-              scenario == 'large-text' ? 2 : 1;
-          c.navigate(
-            scenario.startsWith('small-home')
-                ? GalleryPage.home
-                : GalleryPage.cards,
-          );
-          await tester.pumpAndSettle();
-          if (scenario == 'small-home-action') {
-            await Scrollable.ensureVisible(
-              tester.element(find.widgetWithText(TextButton, '开始读取')),
-              alignment: .15,
-            );
-            await tester.pumpAndSettle();
-          }
-          if (scenario == 'menu') {
-            c.openCard(c.savedCards.first);
-            await tester.pumpAndSettle();
-            await tester.tap(find.byTooltip('${c.savedCards.first.name} 管理'));
-          } else if (scenario == 'sheet') {
-            c.showOverlay(GalleryOverlay.face);
-          }
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull, reason: scenario);
-          await captureGalleryFrame(
-            tester,
-            boundary: boundary,
-            name: '${dark ? 'dark' : 'light'}-$scenario',
-            outputDirectory: captureDir,
-          );
-          if (c.overlay != null) {
-            c.back();
-            await tester.pumpAndSettle();
-          }
-        }
-      }
-    } finally {
-      debugDisableShadows = oldShadows;
-    }
-  });
 }

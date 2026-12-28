@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | Contributors | Bottom Sheet | End Drawer，轻量 |
 | 开源许可详情 | Bottom Sheet | End Drawer，阅读 |
+| 年度足迹年末来信 | Bottom Sheet，约 90% 高 | End Drawer，阅读 |
 | 行程详情 | Bottom Sheet | 有详情栏时复用详情栏，其他入口可用 End Drawer |
 | 卡片详情 | 既有子页 | 拟评估详情栏或详情 Drawer |
 | 简单确认、简短决策 | Centered Dialog | Centered Dialog |

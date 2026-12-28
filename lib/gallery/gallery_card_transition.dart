@@ -200,3 +200,148 @@ class _WalletPageExpansion extends StatelessWidget {
     },
   );
 }
+
+/// Home header button expanding into the annual report, measured in the
+/// inner navigator like the wallet card flight.
+class _AnnualOrigin {
+  _AnnualOrigin(this.id, Rect bounds, this.source, this.preview)
+    : bounds = ValueNotifier(bounds);
+  final String id;
+  final ValueNotifier<Rect> bounds;
+  BuildContext source;
+  final Widget preview;
+  bool _scheduled = false;
+
+  void attach(BuildContext button) {
+    if (identical(source, button)) return;
+    source = button;
+    refreshAfterLayout();
+  }
+
+  void refreshAfterLayout() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      final measured = measure(source);
+      if (measured != null) bounds.value = measured;
+    });
+  }
+
+  static Rect? measure(BuildContext context) {
+    if (!context.mounted) return null;
+    final box = context.findRenderObject();
+    final host = Navigator.of(context).context.findRenderObject();
+    if (box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize ||
+        box.size.isEmpty ||
+        host is! RenderBox ||
+        !host.hasSize) {
+      return null;
+    }
+    final rect = box.localToGlobal(Offset.zero, ancestor: host) & box.size;
+    if (!rect.isFinite || !(Offset.zero & host.size).overlaps(rect)) {
+      return null;
+    }
+    return rect;
+  }
+}
+
+class _AnnualPageExpansion extends StatelessWidget {
+  const _AnnualPageExpansion({
+    required this.origin,
+    required this.progress,
+    required this.returning,
+    required this.child,
+  });
+  final _AnnualOrigin origin;
+  final double progress;
+  final bool returning;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<Rect>(
+    valueListenable: origin.bounds,
+    builder: (_, source, _) => _layout(source),
+  );
+
+  Widget _layout(Rect source) => LayoutBuilder(
+    builder: (context, constraints) {
+      final size = constraints.biggest;
+      if (size.isEmpty) return child;
+      if (returning) origin.refreshAfterLayout();
+      final p = progress.clamp(0.0, 1.0);
+      final rect = Rect.lerp(source, Offset.zero & size, p)!;
+      final reveal = GalleryMotion.sharedDetailReveal(p);
+      final tokens = Theme.of(context).extension<GalleryTokens>()!;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (p < 1)
+            Positioned.fill(
+              key: const ValueKey('annual-flight-scrim'),
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: .34 * p),
+                ),
+              ),
+            ),
+          Positioned.fromRect(
+            key: const ValueKey('annual-page-flight'),
+            rect: rect,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(
+                lerpDouble(14, 0, const Interval(.82, 1).transform(p))!,
+              ),
+              child: ColoredBox(
+                color: Color.lerp(tokens.surface2, tokens.canvas, reveal)!,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    OverflowBox(
+                      key: const ValueKey('annual-page-layout'),
+                      alignment: Alignment.topCenter,
+                      minWidth: size.width,
+                      maxWidth: size.width,
+                      minHeight: size.height,
+                      maxHeight: size.height,
+                      child: Transform.scale(
+                        alignment: Alignment.topCenter,
+                        scale: rect.width / size.width,
+                        child: Opacity(
+                          key: const ValueKey('annual-flight-detail'),
+                          opacity: reveal,
+                          child: RepaintBoundary(child: child),
+                        ),
+                      ),
+                    ),
+                    if (p < 1 && reveal < 1)
+                      IgnorePointer(
+                        child: ExcludeSemantics(
+                          child: ExcludeFocus(
+                            child: Opacity(
+                              key: const ValueKey('annual-flight-source'),
+                              opacity: 1 - reveal,
+                              child: FittedBox(
+                                fit: BoxFit.fitWidth,
+                                alignment: Alignment.topCenter,
+                                child: SizedBox(
+                                  width: source.width,
+                                  child: origin.preview,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}

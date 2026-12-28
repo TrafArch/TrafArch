@@ -93,7 +93,7 @@ void main() {
       findsOneWidget,
       reason: '震动开关必须在界面与外观区存在',
     );
-    expect(find.text('控制开关点击、底栏切换与选择器的系统触感反馈'), findsOneWidget);
+    expect(find.text('控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈'), findsOneWidget);
     expect(c.hapticEnabled, isTrue);
 
     // 点击时仍开启：这一次点击振一次，随后开关关闭。

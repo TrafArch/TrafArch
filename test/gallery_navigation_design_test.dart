@@ -1255,7 +1255,6 @@ void main() {
         GalleryPage.trips,
         GalleryPage.expert,
         GalleryPage.cards,
-        GalleryPage.footprints,
         GalleryPage.settings,
         GalleryPage.knowledge,
         GalleryPage.qr,

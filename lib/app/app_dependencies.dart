@@ -52,6 +52,7 @@ import '../features/qr/application/qr_controller.dart';
 import '../features/archive/application/archive_controller.dart';
 import '../features/archive/application/archive_transfer_controller.dart';
 import '../platform/storage/archive_document_store.dart';
+import '../platform/storage/image_document_store.dart';
 import '../features/archive/domain/card_types.dart';
 import '../features/recovery/recovery_state.dart';
 import '../features/recovery/capture_read_result.dart';
@@ -82,6 +83,7 @@ class AppDependencies extends OwnedNotifier {
     ReferenceStreamUpdate? updateReferenceStream,
     FeedbackBrowser? feedbackBrowser,
     ArchiveDocumentStore? archiveDocumentStore,
+    ImageDocumentStore? imageDocumentStore,
     MemoryPlatform? memoryPlatform,
     OpenDownloadedBusDatabase? openBusDatabase,
   }) : _openBusDatabase = openBusDatabase ?? openDownloadedBusTuWithIdentity {
@@ -136,6 +138,7 @@ class AppDependencies extends OwnedNotifier {
       archiveDocumentStore ?? const MethodChannelArchiveDocumentStore(),
       knowledge: () => references.knowledge,
     );
+    images = imageDocumentStore ?? const MethodChannelImageDocumentStore();
     scan = ScanController(
       channel: channel ?? const MethodChannelNfcChannel(),
       felicaChannel: felicaChannel ?? const MethodChannelFelicaChannel(),
@@ -198,6 +201,7 @@ class AppDependencies extends OwnedNotifier {
   late final DiagnosticsController diagnostics;
   late final ArchiveController archive;
   late final ArchiveTransferController archiveTransfer;
+  late final ImageDocumentStore images;
   late final ScanController scan;
   late final AppLogger _logger;
   late final AppDatabase _database;

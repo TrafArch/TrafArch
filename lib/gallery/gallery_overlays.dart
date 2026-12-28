@@ -5,6 +5,9 @@ extension _GalleryOverlays on _GalleryViewState {
     final type = _entry.overlay!;
     final nameForm =
         type == GalleryOverlay.save || type == GalleryOverlay.rename;
+    if (type == GalleryOverlay.annualLetter) {
+      return [_annualLetterSheet()];
+    }
     if (_usesAdaptiveModalShell(type)) {
       return [_gallerySheet(type)];
     }
@@ -174,10 +177,12 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.delete => '删除本卡',
     GalleryOverlay.source => '记录来源',
     GalleryOverlay.mode => '交通方式',
+    GalleryOverlay.annualYear => '选择年份',
     GalleryOverlay.export => _entry.exportTitle,
     GalleryOverlay.importPreview => _entry.exportTitle,
     GalleryOverlay.contributors => '贡献者',
     GalleryOverlay.licenseDetail => '许可证详情',
+    GalleryOverlay.annualLetter => c.annualLetterCardMode ? '年度总结卡片' : '年末来信',
   };
 
   Widget _overlayBody(
@@ -226,7 +231,8 @@ extension _GalleryOverlays on _GalleryViewState {
     GalleryOverlay.delete => _deleteConfirmation(),
     GalleryOverlay.cardMenu ||
     GalleryOverlay.source ||
-    GalleryOverlay.mode => Column(children: _dropdownItems(type)),
+    GalleryOverlay.mode ||
+    GalleryOverlay.annualYear => Column(children: _dropdownItems(type)),
     GalleryOverlay.face => _faceSheet(),
     GalleryOverlay.trip => SafeArea(
       top: false,
@@ -263,6 +269,7 @@ extension _GalleryOverlays on _GalleryViewState {
     ),
     GalleryOverlay.contributors => _contributorSheetBody(scrollController!),
     GalleryOverlay.licenseDetail => _licenseDetailSheetBody(scrollController!),
+    GalleryOverlay.annualLetter => const SizedBox.shrink(),
   };
 
   Widget _deleteConfirmation() => Column(
@@ -323,11 +330,14 @@ extension _GalleryOverlays on _GalleryViewState {
 
   List<Widget> _dropdownOverlay(GalleryOverlay type) {
     final cardMenu = type == GalleryOverlay.cardMenu;
+    final annualYear = type == GalleryOverlay.annualYear;
     final anchor = cardMenu
         ? 'card-${_selectedCard.id}'
+        : annualYear
+        ? 'annual-year-selector'
         : 'filter-${type.name}';
-    final radius = BorderRadius.circular(cardMenu ? 14 : 12);
-    final geometry = _GalleryMenuGeometry(alignEnd: cardMenu);
+    final radius = BorderRadius.circular(cardMenu || annualYear ? 14 : 12);
+    final geometry = _GalleryMenuGeometry(alignEnd: cardMenu || annualYear);
     return [
       Positioned.fill(
         child: CustomSingleChildLayout(
@@ -336,8 +346,14 @@ extension _GalleryOverlays on _GalleryViewState {
                 ? _menuBounds(_entry.anchorId!)
                 : _entry.anchor ?? _menuBounds(anchor),
             geometry: geometry,
-            alignEnd: cardMenu,
-            width: (cardMenu ? 158 : 170) * (1 + _extraTextScale),
+            alignEnd: cardMenu || annualYear,
+            width:
+                (cardMenu
+                    ? 158
+                    : annualYear
+                    ? 140
+                    : 170) *
+                (1 + _extraTextScale),
             bottomInset: MediaQuery.paddingOf(context).bottom,
           ),
           child: _GalleryMenuTransition(
@@ -490,6 +506,26 @@ extension _GalleryOverlays on _GalleryViewState {
   );
 
   List<Widget> _dropdownItems(GalleryOverlay type) {
+    if (type == GalleryOverlay.annualYear) {
+      final live = _GalleryLiveScope.of(context);
+      final years = live?.annualReport?.years ?? const <int>[];
+      final today = live?.annualToday ?? DateTime.now();
+      final selected = c.annualYear;
+      final current = selected != null && years.contains(selected)
+          ? selected
+          : live?.annualReport?.defaultYear(today.year) ?? today.year;
+      return [
+        for (final year in years)
+          _dropdownItem(
+            '$year 年',
+            () => c.update(() {
+              c.annualYear = year;
+              c.overlay = null;
+            }),
+            selected: year == current,
+          ),
+      ];
+    }
     if (type == GalleryOverlay.cardMenu) {
       return [
         _dropdownItem(

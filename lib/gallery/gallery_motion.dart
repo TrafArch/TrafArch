@@ -70,6 +70,9 @@ abstract final class GalleryMotion {
   static const glanceHighlight = Duration(milliseconds: 850);
   static const menu = Duration(milliseconds: 180);
   static const menuBack = Duration(milliseconds: 140);
+  static const letterRebound = menu;
+  static const letterConfettiOpen = Duration(milliseconds: 560);
+  static const letterConfettiClear = Duration(milliseconds: 940);
   static const expand = back;
   static const collapse = normal;
   static const arrow = theme;

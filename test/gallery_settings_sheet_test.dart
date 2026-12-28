@@ -311,7 +311,7 @@ void main() {
       (dearVaAvatar.image as AssetImage).assetName,
       'assets/contributors/dearva-profile.jpg',
     );
-    expect(find.text('全栈开发者，为2.0界面设计提供大量帮助'), findsOneWidget);
+    expect(find.text('全能开发者，2.0界面设计顾问'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
     expect(c.overlay, isNull);
