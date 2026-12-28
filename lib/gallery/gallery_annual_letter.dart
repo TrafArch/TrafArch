@@ -877,7 +877,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_c.annualLetterCardMode) unawaited(_ensureArt());
+    if (_c.annualLetterCardMode && _artError == null) unawaited(_ensureArt());
   }
 
   @override
@@ -976,7 +976,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
   Widget build(BuildContext context) {
     final drawer = widget.layout.isDrawer;
     final card = _c.annualLetterCardMode;
-    if (card) unawaited(_ensureArt());
+    if (card && _artError == null) unawaited(_ensureArt());
     final radius = drawer
         ? const BorderRadius.horizontal(left: Radius.circular(28))
         : const BorderRadius.vertical(top: Radius.circular(28));
@@ -1292,7 +1292,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
                           painter: _AnnualLetterCardPainter(
                             layout: layout,
                             art: _art!.picture(night),
-                            artSize: _art!.size(night),
+                            icon: _art!.icon,
                             snapshot: widget.snapshot,
                             cutout: widget.tokens.raised,
                           ),
@@ -1366,14 +1366,14 @@ class _AnnualLetterCardPainter extends CustomPainter {
   const _AnnualLetterCardPainter({
     required this.layout,
     required this.art,
-    required this.artSize,
+    required this.icon,
     required this.snapshot,
     required this.cutout,
   });
 
   final AnnualLetterCardLayout layout;
   final ui.Picture art;
-  final Size artSize;
+  final ui.Image icon;
   final AnnualLetterSnapshot snapshot;
   final Color cutout;
 
@@ -1385,7 +1385,7 @@ class _AnnualLetterCardPainter extends CustomPainter {
       canvas: canvas,
       layout: layout,
       art: art,
-      artSize: artSize,
+      icon: icon,
       snapshot: snapshot,
       cutout: cutout,
     );
@@ -1395,7 +1395,7 @@ class _AnnualLetterCardPainter extends CustomPainter {
   bool shouldRepaint(_AnnualLetterCardPainter oldDelegate) =>
       layout != oldDelegate.layout ||
       art != oldDelegate.art ||
-      artSize != oldDelegate.artSize ||
+      icon != oldDelegate.icon ||
       cutout != oldDelegate.cutout;
 }
 

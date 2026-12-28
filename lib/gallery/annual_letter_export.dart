@@ -11,50 +11,41 @@ class AnnualLetterArt {
   const AnnualLetterArt({
     required this.day,
     required this.night,
-    required this.daySize,
-    required this.nightSize,
+    required this.icon,
   });
 
   final ui.Picture day;
   final ui.Picture night;
-  final Size daySize;
-  final Size nightSize;
+  final ui.Image icon;
 
   ui.Picture picture(bool night) => night ? this.night : day;
-
-  Size size(bool night) => night ? nightSize : daySize;
 
   void dispose() {
     day.dispose();
     night.dispose();
+    icon.dispose();
   }
 }
 
-class AnnualLetterArtPicture {
-  const AnnualLetterArtPicture({required this.picture, required this.size});
-
-  final ui.Picture picture;
-  final Size size;
-}
-
-Future<AnnualLetterArtPicture> loadAnnualLetterArt(String asset) async {
+Future<ui.Picture> _loadAnnualLetterArt(String asset) async {
   final loader = SvgAssetLoader(asset);
   final info = await vg.loadPicture(loader, null);
-  return AnnualLetterArtPicture(picture: info.picture, size: info.size);
+  return info.picture;
 }
 
 Future<AnnualLetterArt> loadAnnualLetterArtPair() async {
-  final day = await loadAnnualLetterArt(annualLetterDayAsset);
+  final day = await _loadAnnualLetterArt(annualLetterDayAsset);
+  ui.Picture? night;
   try {
-    final night = await loadAnnualLetterArt(annualLetterNightAsset);
-    return AnnualLetterArt(
-      day: day.picture,
-      night: night.picture,
-      daySize: day.size,
-      nightSize: night.size,
+    night = await _loadAnnualLetterArt(annualLetterNightAsset);
+    final bytes = await rootBundle.load(annualLetterIconAsset);
+    final icon = await decodeImageFromList(
+      bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
     );
+    return AnnualLetterArt(day: day, night: night, icon: icon);
   } catch (_) {
-    day.picture.dispose();
+    day.dispose();
+    night?.dispose();
     rethrow;
   }
 }
@@ -63,7 +54,7 @@ void paintAnnualLetterCard({
   required Canvas canvas,
   required AnnualLetterCardLayout layout,
   required ui.Picture art,
-  required Size artSize,
+  required ui.Image icon,
   required AnnualLetterSnapshot snapshot,
   Color cutout = const Color(0xFFFFFFFF),
 }) {
@@ -79,7 +70,6 @@ void paintAnnualLetterCard({
   _paintArt(
     canvas: canvas,
     art: art,
-    artSize: artSize,
     dest: const Rect.fromLTWH(
       0,
       0,
@@ -89,7 +79,7 @@ void paintAnnualLetterCard({
   );
 
   _paintContent(canvas, layout, snapshot, colors);
-  _paintFooter(canvas, layout, snapshot, colors);
+  _paintFooter(canvas, layout, snapshot, colors, icon);
   canvas.restore();
 
   canvas.drawRRect(
@@ -105,26 +95,24 @@ void paintAnnualLetterCard({
 void _paintArt({
   required Canvas canvas,
   required ui.Picture art,
-  required Size artSize,
   required Rect dest,
 }) {
-  const src = Rect.fromLTWH(
+  // The SVGs share a 1100 × 700 viewport. Frame the scene inside the
+  // illustrated transit card before fitting it to the ticket header.
+  const scene = Rect.fromLTWH(
     annualLetterArtSourceLeft,
     annualLetterArtSourceTop,
     annualLetterArtSourceWidth,
     annualLetterArtSourceHeight,
   );
+  final fitted = applyBoxFit(BoxFit.cover, scene.size, dest.size);
+  final source = Alignment.center.inscribe(fitted.source, scene);
+  final scale = dest.width / source.width;
   canvas.save();
   canvas.clipRect(dest);
   canvas.translate(dest.left, dest.top);
-  canvas.scale(dest.width / src.width, dest.height / src.height);
-  canvas.translate(-src.left, -src.top);
-  if (artSize.width > 0 && artSize.height > 0) {
-    canvas.scale(
-      annualLetterArtViewWidth / artSize.width,
-      annualLetterArtViewHeight / artSize.height,
-    );
-  }
+  canvas.scale(scale);
+  canvas.translate(-source.left, -source.top);
   canvas.drawPicture(art);
   canvas.restore();
 }
@@ -314,6 +302,7 @@ void _paintFooter(
   AnnualLetterCardLayout layout,
   AnnualLetterSnapshot snapshot,
   AnnualLetterCardColors colors,
+  ui.Image icon,
 ) {
   final top = layout.dividerY;
   canvas.drawRect(
@@ -323,21 +312,24 @@ void _paintFooter(
 
   const iconSize = 92.0;
   final iconTop = top + (annualLetterFooterHeight - iconSize) / 2;
-  final iconRect = RRect.fromRectAndRadius(
-    Rect.fromLTWH(annualLetterCardInset, iconTop, iconSize, iconSize),
-    const Radius.circular(22),
+  final iconRect = Rect.fromLTWH(
+    annualLetterCardInset,
+    iconTop,
+    iconSize,
+    iconSize,
   );
-  canvas.drawRRect(iconRect, Paint()..color = colors.iconFill);
-  _paintBrandIcon(
-    canvas,
-    Rect.fromLTWH(
-      annualLetterCardInset + 18,
-      iconTop + 18,
-      iconSize - 36,
-      iconSize - 36,
-    ),
-    colors.icon,
+  canvas.save();
+  canvas.clipRRect(
+    RRect.fromRectAndRadius(iconRect, const Radius.circular(22)),
   );
+  paintImage(
+    canvas: canvas,
+    rect: iconRect,
+    image: icon,
+    fit: BoxFit.contain,
+    filterQuality: FilterQuality.medium,
+  );
+  canvas.restore();
 
   final textLeft = annualLetterCardInset + iconSize + 28;
   _paintText(
@@ -372,39 +364,6 @@ void _paintFooter(
     Offset(annualLetterCardInset, top + 108),
     annualLetterCardContentWidth,
     align: TextAlign.right,
-  );
-}
-
-void _paintBrandIcon(Canvas canvas, Rect rect, Color color) {
-  final paint = Paint()
-    ..color = color
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 4.2
-    ..strokeCap = StrokeCap.round;
-  final card = RRect.fromRectAndRadius(
-    Rect.fromLTWH(
-      rect.left + rect.width * 0.08,
-      rect.top + rect.height * 0.16,
-      rect.width * 0.84,
-      rect.height * 0.64,
-    ),
-    Radius.circular(rect.width * 0.12),
-  );
-  canvas.drawRRect(card, paint);
-  canvas.drawLine(
-    Offset(card.left + 10, card.top + card.height * 0.32),
-    Offset(card.right - 10, card.top + card.height * 0.32),
-    paint,
-  );
-  canvas.drawLine(
-    Offset(card.left + 10, card.top + card.height * 0.58),
-    Offset(card.left + card.width * 0.42, card.top + card.height * 0.58),
-    paint,
-  );
-  canvas.drawCircle(
-    Offset(card.left + card.width * 0.68, card.top + card.height * 0.62),
-    rect.width * 0.09,
-    paint,
   );
 }
 
@@ -499,27 +458,34 @@ Future<Uint8List> encodeAnnualLetterPng({
     canvas: canvas,
     layout: layout,
     art: art.picture(night),
-    artSize: art.size(night),
+    icon: art.icon,
     snapshot: snapshot,
   );
   final picture = recorder.endRecording();
-  final image = await picture.toImage(
-    annualLetterCardWidth.round(),
-    layout.height.round(),
-  );
-  picture.dispose();
-  final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-  image.dispose();
-  if (bytes == null) {
-    throw StateError('图片生成失败，请重试');
+  try {
+    final image = await picture.toImage(
+      annualLetterCardWidth.round(),
+      layout.height.round(),
+    );
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (bytes == null) {
+        throw StateError('图片生成失败，请重试');
+      }
+      return bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+    } finally {
+      image.dispose();
+    }
+  } finally {
+    picture.dispose();
   }
-  return bytes.buffer.asUint8List();
 }
 
 Future<bool> annualLetterArtAvailable(AssetBundle bundle) async {
   try {
     await bundle.load(annualLetterDayAsset);
     await bundle.load(annualLetterNightAsset);
+    await bundle.load(annualLetterIconAsset);
     return true;
   } catch (_) {
     return false;

@@ -166,7 +166,7 @@ void main() {
     expect(annualLetterFileName(2026, night: true), 'TrafArch-2026-Night.png');
   });
 
-  test('纪念车票导出图顶部插画铺满', () async {
+  test('昼夜纪念车票顶部铺满插画，页脚使用 TrafArch 应用图标', () async {
     final snapshot = AnnualLetterSnapshot.fromYear(
       AnnualFootprints.fromTrips([
         for (var i = 0; i < 50; i++)
@@ -208,29 +208,95 @@ void main() {
 
     Future<ui.Image> decode(List<int> bytes) async {
       final codec = await ui.instantiateImageCodec(Uint8List.fromList(bytes));
-      final frame = await codec.getNextFrame();
-      return frame.image;
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
     }
 
-    final dayImage = await decode(day);
-    addTearDown(dayImage.dispose);
-    expect(dayImage.width, annualLetterCardWidth.round());
-    expect(
-      dayImage.height,
-      greaterThanOrEqualTo(annualLetterCardMinHeight.round()),
-    );
-    final pixels = await dayImage.toByteData(
-      format: ui.ImageByteFormat.rawRgba,
-    );
-    expect(pixels, isNotNull);
-    int sample(int x, int y) {
-      final offset = (y * dayImage.width + x) * 4;
-      return pixels!.getUint32(offset);
-    }
+    final iconPixels = (await art.icon.toByteData())!;
+    int iconPixel(int x, int y) =>
+        iconPixels.getUint32((y * art.icon.width + x) * 4);
 
-    // 顶部左右应落在插画上，不再留出 SVG 纸边。
-    expect(sample(40, 80), isNot(0));
-    expect(sample(dayImage.width - 40, 80), isNot(0));
-    expect(sample(40, 80), isNot(sample(40, dayImage.height - 40)));
+    for (final png in [day, night]) {
+      final image = await decode(png);
+      addTearDown(image.dispose);
+      expect(image.width, annualLetterCardWidth.round());
+      expect(
+        image.height,
+        greaterThanOrEqualTo(annualLetterCardMinHeight.round()),
+      );
+      final pixels = (await image.toByteData())!;
+      int sample(int x, int y) => pixels.getUint32((y * image.width + x) * 4);
+
+      // Both top corners show the scene inside the SVG card.
+      final footerColor = sample(40, image.height - 100);
+      expect(sample(40, 80), isNot(footerColor));
+      expect(sample(image.width - 40, 80), isNot(footerColor));
+
+      // Sample flat areas of the official icon's background and route stroke.
+      final iconTop = image.height - 181;
+      expect(sample(125, iconTop + 15), iconPixel(256, 85));
+      expect(sample(125, iconTop + 26), iconPixel(256, 147));
+    }
+  });
+
+  test('纪念车票插画等比居中裁切', () async {
+    const snapshot = AnnualLetterSnapshot(
+      year: 2026,
+      tripCount: 0,
+      railCount: 0,
+      cities: [],
+    );
+    final layout = AnnualLetterCardLayout.measure(
+      snapshot: snapshot,
+      nickname: '',
+      night: false,
+    );
+    final assets = await loadAnnualLetterArtPair();
+    addTearDown(assets.dispose);
+    final sceneRecorder = ui.PictureRecorder();
+    final scene = ui.Canvas(sceneRecorder);
+    const blue = ui.Color(0xFF0044AA);
+    const yellow = ui.Color(0xFFFFCC00);
+    scene.drawColor(blue, ui.BlendMode.src);
+    scene.drawRect(
+      ui.Rect.fromCenter(
+        center: const ui.Offset(545, 367),
+        width: 120,
+        height: 120,
+      ),
+      ui.Paint()..color = yellow,
+    );
+    final art = sceneRecorder.endRecording();
+    addTearDown(art.dispose);
+
+    final recorder = ui.PictureRecorder();
+    paintAnnualLetterCard(
+      canvas: ui.Canvas(recorder),
+      layout: layout,
+      art: art,
+      icon: assets.icon,
+      snapshot: snapshot,
+    );
+    final picture = recorder.endRecording();
+    addTearDown(picture.dispose);
+    final image = await picture.toImage(annualLetterCardWidth.round(), 700);
+    addTearDown(image.dispose);
+    final pixels = (await image.toByteData())!;
+    int sample(int x, int y) => pixels.getUint32((y * image.width + x) * 4);
+
+    // The 120 × 120 source square stays centered and becomes 200 × 200.
+    const yellowRgba = 0xFFCC00FF;
+    const blueRgba = 0x0044AAFF;
+    expect(sample(451, 350), yellowRgba);
+    expect(sample(648, 350), yellowRgba);
+    expect(sample(550, 251), yellowRgba);
+    expect(sample(550, 448), yellowRgba);
+    expect(sample(449, 350), blueRgba);
+    expect(sample(650, 350), blueRgba);
+    expect(sample(550, 249), blueRgba);
+    expect(sample(550, 450), blueRgba);
   });
 }
