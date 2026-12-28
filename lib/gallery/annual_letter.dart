@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../features/trips/annual_footprints.dart';
@@ -10,11 +12,20 @@ const annualLetterPullThreshold = 160.0;
 const annualLetterPullHint = 88.0;
 const annualLetterNicknameLimit = 20;
 const annualLetterCardWidth = 1100.0;
-const annualLetterCardMinHeight = 1400.0;
+const annualLetterCardMinHeight = 1500.0;
 const annualLetterCardMaxHeight = 4096.0;
 const annualLetterArtHeight = 700.0;
-const annualLetterCardInset = 105.0;
-const annualLetterCardContentWidth = 880.0;
+const annualLetterFooterHeight = 270.0;
+const annualLetterCardInset = 79.0;
+const annualLetterCardContentWidth = 942.0;
+const annualLetterCardRadius = 75.0;
+const annualLetterNotchRadius = 35.0;
+const annualLetterArtViewWidth = 1100.0;
+const annualLetterArtViewHeight = 700.0;
+const annualLetterArtSourceLeft = 147.0;
+const annualLetterArtSourceTop = 157.0;
+const annualLetterArtSourceWidth = 796.0;
+const annualLetterArtSourceHeight = 420.0;
 
 const annualLetterDayAsset =
     'assets/gallery/annual-letter/TrafArch-03-Shanghai-Transit-Card-Day.svg';
@@ -144,8 +155,17 @@ String annualLetterIndented(String paragraph) => '　　$paragraph';
 
 String annualLetterCardTitle(int year, String nickname) {
   final name = nickname.trim();
-  return name.isEmpty ? '我的 $year 年度足迹' : '$name的 $year 年度足迹';
+  return name.isEmpty ? '我的年度足迹' : '$name的年度足迹';
 }
+
+String annualLetterPadCount(int value) =>
+    value < 10 ? value.toString().padLeft(2, '0') : '$value';
+
+String annualLetterCardCityLabel(AnnualLetterSnapshot snapshot) =>
+    snapshot.usesRegionWording ? '处地区' : '座城市';
+
+String annualLetterCardCitiesHeading(AnnualLetterSnapshot snapshot) =>
+    snapshot.usesRegionWording ? '到访地区' : '到访城市';
 
 String annualLetterCitySummary(AnnualLetterSnapshot snapshot) {
   final count = snapshot.cityCount;
@@ -197,38 +217,54 @@ class AnnualLetterCardColors {
     required this.canvas,
     required this.text,
     required this.stat,
+    required this.kicker,
+    required this.muted,
+    required this.rule,
+    required this.footer,
+    required this.icon,
+    required this.iconFill,
+    required this.border,
+    required this.divider,
   });
 
   final Color canvas;
   final Color text;
   final Color stat;
+  final Color kicker;
+  final Color muted;
+  final Color rule;
+  final Color footer;
+  final Color icon;
+  final Color iconFill;
+  final Color border;
+  final Color divider;
 
   static const day = AnnualLetterCardColors(
-    canvas: Color(0xFFF6F9FC),
+    canvas: Color(0xFFFFFFFF),
     text: Color(0xFF203B4D),
     stat: Color(0xFF355F7E),
+    kicker: Color(0xFF496F94),
+    muted: Color(0xFF627B90),
+    rule: Color(0x30456D91),
+    footer: Color(0xFFEDF4FA),
+    icon: Color(0xFF456D91),
+    iconFill: Color(0xFFD8E7F3),
+    border: Color(0xFFC8D8E7),
+    divider: Color(0xFFAFC3D6),
   );
   static const night = AnnualLetterCardColors(
     canvas: Color(0xFF101822),
     text: Color(0xFFEEF4FC),
     stat: Color(0xFFB7D2F3),
+    kicker: Color(0xFFB7D2F3),
+    muted: Color(0xFFAAB9C8),
+    rule: Color(0x38B7D2F3),
+    footer: Color(0xFF172838),
+    icon: Color(0xFFB7D2F3),
+    iconFill: Color(0xFF294056),
+    border: Color(0xFF40566B),
+    divider: Color(0xFF566D84),
   );
-}
-
-class AnnualLetterCardBlock {
-  const AnnualLetterCardBlock({
-    required this.text,
-    required this.top,
-    required this.style,
-    this.align = TextAlign.left,
-    this.spans,
-  });
-
-  final String text;
-  final double top;
-  final TextStyle style;
-  final TextAlign align;
-  final List<InlineSpan>? spans;
 }
 
 class AnnualLetterCardLayout {
@@ -236,7 +272,7 @@ class AnnualLetterCardLayout {
     required this.height,
     required this.night,
     required this.title,
-    required this.blocks,
+    required this.cityLines,
     required this.visibleNamedLimit,
   });
 
@@ -245,43 +281,6 @@ class AnnualLetterCardLayout {
     required String nickname,
     required bool night,
   }) {
-    final colors = night
-        ? AnnualLetterCardColors.night
-        : AnnualLetterCardColors.day;
-    final titleStyle = TextStyle(
-      color: colors.text,
-      fontSize: 60,
-      height: 82 / 60,
-      fontWeight: FontWeight.w600,
-    );
-    final summaryStyle = TextStyle(
-      color: colors.text,
-      fontSize: 46,
-      height: 64 / 46,
-    );
-    final listStyle = TextStyle(
-      color: colors.text,
-      fontSize: 44,
-      height: 66 / 44,
-    );
-    final railLabelStyle = TextStyle(
-      color: colors.text,
-      fontSize: 48,
-      height: 1,
-    );
-    final railValueStyle = TextStyle(
-      color: colors.stat,
-      fontSize: 84,
-      height: 1,
-      fontWeight: FontWeight.w700,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    );
-    final footerStyle = TextStyle(
-      color: colors.text,
-      fontSize: 36,
-      height: 50 / 36,
-    );
-
     var namedLimit = snapshot.namedCities.length;
     late AnnualLetterCardLayout layout;
     while (true) {
@@ -290,13 +289,6 @@ class AnnualLetterCardLayout {
         nickname: nickname,
         night: night,
         namedLimit: namedLimit,
-        titleStyle: titleStyle,
-        summaryStyle: summaryStyle,
-        listStyle: listStyle,
-        railLabelStyle: railLabelStyle,
-        railValueStyle: railValueStyle,
-        footerStyle: footerStyle,
-        colors: colors,
       );
       if (layout.height <= annualLetterCardMaxHeight || namedLimit == 0) {
         return layout;
@@ -308,8 +300,13 @@ class AnnualLetterCardLayout {
   final double height;
   final bool night;
   final String title;
-  final List<AnnualLetterCardBlock> blocks;
+  final List<String> cityLines;
   final int visibleNamedLimit;
+
+  AnnualLetterCardColors get colors =>
+      night ? AnnualLetterCardColors.night : AnnualLetterCardColors.day;
+
+  double get dividerY => height - annualLetterFooterHeight;
 }
 
 AnnualLetterCardLayout _layoutOnce({
@@ -317,122 +314,145 @@ AnnualLetterCardLayout _layoutOnce({
   required String nickname,
   required bool night,
   required int namedLimit,
-  required TextStyle titleStyle,
-  required TextStyle summaryStyle,
-  required TextStyle listStyle,
-  required TextStyle railLabelStyle,
-  required TextStyle railValueStyle,
-  required TextStyle footerStyle,
-  required AnnualLetterCardColors colors,
 }) {
+  final colors = night
+      ? AnnualLetterCardColors.night
+      : AnnualLetterCardColors.day;
   final title = annualLetterCardTitle(snapshot.year, nickname);
-  final blocks = <AnnualLetterCardBlock>[];
-  var y = annualLetterArtHeight;
-
-  double addText(
-    String text,
-    TextStyle style, {
-    TextAlign align = TextAlign.left,
-    List<InlineSpan>? spans,
-    double width = annualLetterCardContentWidth,
-  }) {
-    final painter = TextPainter(
-      text: TextSpan(
-        text: spans == null ? text : null,
-        style: style,
-        children: spans,
-      ),
-      textAlign: align,
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: width);
-    blocks.add(
-      AnnualLetterCardBlock(
-        text: text,
-        top: y,
-        style: style,
-        align: align,
-        spans: spans,
-      ),
-    );
-    final height = painter.height;
-    painter.dispose();
-    return height;
-  }
-
-  y += addText(title, titleStyle);
-  y += 48;
-  y += addText(annualLetterCitySummary(snapshot), summaryStyle);
-
-  final list = annualLetterCityList(snapshot, visibleNamedLimit: namedLimit);
-  if (list.isNotEmpty) {
-    y += 12;
-    for (final line in _wrapCityLines(list, listStyle)) {
-      y += addText(line, listStyle);
-    }
-  }
-
-  y += 48;
-  final railPainter = TextPainter(
-    text: TextSpan(
-      style: railLabelStyle,
-      children: [
-        const TextSpan(text: '乘坐列车 '),
-        TextSpan(text: '${snapshot.railCount}', style: railValueStyle),
-        const TextSpan(text: ' 次'),
-      ],
-    ),
-    textDirection: TextDirection.ltr,
-  )..layout(maxWidth: annualLetterCardContentWidth);
-  blocks.add(
-    AnnualLetterCardBlock(
-      text: '乘坐列车 ${snapshot.railCount} 次',
-      top: y,
-      style: railLabelStyle,
-      spans: [
-        const TextSpan(text: '乘坐列车 '),
-        TextSpan(text: '${snapshot.railCount}', style: railValueStyle),
-        const TextSpan(text: ' 次'),
-      ],
-    ),
+  final kickerStyle = TextStyle(
+    color: colors.kicker,
+    fontSize: 32,
+    height: 1.3,
+    fontWeight: FontWeight.w600,
   );
-  y += railPainter.height;
-  railPainter.dispose();
-
-  y += 56;
+  final yearStyle = TextStyle(
+    color: colors.muted,
+    fontSize: 38,
+    height: 1.2,
+    letterSpacing: 3,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
+  final titleStyle = TextStyle(
+    color: colors.text,
+    fontSize: 60,
+    height: 1.24,
+    fontWeight: FontWeight.w600,
+    fontFamily: 'serif',
+    letterSpacing: -2,
+  );
+  final cityStyle = TextStyle(
+    color: colors.text,
+    fontSize: 37,
+    height: 1.4,
+    fontFamily: 'serif',
+  );
+  final headingStyle = TextStyle(
+    color: colors.muted,
+    fontSize: 28,
+    height: 1.3,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 2,
+  );
+  final noteStyle = TextStyle(color: colors.muted, fontSize: 28, height: 1.35);
+  final cityLines = _cardCityLines(snapshot, namedLimit, cityStyle);
+  final yearWidth = _textWidth('${snapshot.year}', yearStyle);
+  var content = 35.0;
+  content += _textHeight('年度乘车纪念', kickerStyle, annualLetterCardContentWidth);
+  content += 12.0;
+  content += math.max(
+    _textHeight(
+      title,
+      titleStyle,
+      annualLetterCardContentWidth - yearWidth - 24,
+    ),
+    _textHeight('${snapshot.year}', yearStyle, annualLetterCardContentWidth),
+  );
+  content += 29.0 + 2.0 + 25.0 + 138.0;
+  content += _textHeight(
+    annualLetterCardCitiesHeading(snapshot),
+    headingStyle,
+    annualLetterCardContentWidth,
+  );
+  content += 12.0;
+  for (final line in cityLines) {
+    content += _textHeight(line, cityStyle, annualLetterCardContentWidth);
+  }
   final note = snapshot.coverageNote;
   if (note != null && note.isNotEmpty) {
-    final noteHeight = addText(note, footerStyle);
-    final brandHeight = addText(
-      'TrafArch',
-      footerStyle,
-      align: TextAlign.right,
-    );
-    y += noteHeight > brandHeight ? noteHeight : brandHeight;
-  } else {
-    y += addText('TrafArch', footerStyle, align: TextAlign.right);
+    content +=
+        16.0 + _textHeight(note, noteStyle, annualLetterCardContentWidth);
   }
-  y += 72;
-  final height = y < annualLetterCardMinHeight ? annualLetterCardMinHeight : y;
+  content += 22.0;
+  final minContent =
+      annualLetterCardMinHeight -
+      annualLetterArtHeight -
+      annualLetterFooterHeight;
+  if (content < minContent) content = minContent;
+  final height = annualLetterArtHeight + content + annualLetterFooterHeight;
   return AnnualLetterCardLayout(
     height: height,
     night: night,
     title: title,
-    blocks: blocks,
+    cityLines: cityLines,
     visibleNamedLimit: namedLimit,
   );
 }
 
-List<String> _wrapCityLines(String text, TextStyle style) {
+List<String> _cardCityLines(
+  AnnualLetterSnapshot snapshot,
+  int namedLimit,
+  TextStyle style,
+) {
+  if (snapshot.cityCount == 0) {
+    return [annualLetterCitySummary(snapshot)];
+  }
+  final named = snapshot.namedCities;
+  if (named.isEmpty) {
+    return [annualLetterCitySummary(snapshot)];
+  }
+  final shown = named.take(namedLimit).map((city) => city.label).toList();
+  final omittedNamed = named.length - shown.length;
+  final lines = _wrapCityLines(shown.join('\u3000'), style, '\u3000');
+  if (snapshot.unnamedCityCount > 0) {
+    lines.add('另有 ${snapshot.unnamedCityCount} 处地区名称待确认');
+  }
+  if (omittedNamed > 0) {
+    lines.add('另有 $omittedNamed 座城市');
+  }
+  return lines;
+}
+
+double _textHeight(String text, TextStyle style, double width) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: width);
+  final height = painter.height;
+  painter.dispose();
+  return height;
+}
+
+double _textWidth(String text, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
+List<String> _wrapCityLines(String text, TextStyle style, String separator) {
   final lines = <String>[];
   for (final paragraph in text.split('\n')) {
     if (paragraph.startsWith('另有 ')) {
       lines.add(paragraph);
       continue;
     }
-    final cities = paragraph.split('、');
+    final cities = paragraph.split(separator);
     var current = '';
     for (final city in cities) {
-      final candidate = current.isEmpty ? city : '$current、$city';
+      final candidate = current.isEmpty ? city : '$current$separator$city';
       final painter = TextPainter(
         text: TextSpan(text: candidate, style: style),
         textDirection: TextDirection.ltr,
@@ -492,6 +512,7 @@ String annualLetterSemantics(AnnualLetterSnapshot snapshot, String nickname) {
   final list = annualLetterCityList(snapshot);
   return [
     annualLetterCardTitle(snapshot.year, nickname),
+    '${snapshot.year}',
     cities,
     if (list.isNotEmpty) list.replaceAll('\n', '，'),
     '乘坐列车 ${snapshot.railCount} 次',
