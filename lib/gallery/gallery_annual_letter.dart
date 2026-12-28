@@ -2,7 +2,6 @@ part of 'gallery_app.dart';
 
 const _letterScrim = Color(0x47253E49);
 const _letterScrimDark = Color(0x99000000);
-const _letterLineHeight = 31.0;
 
 class _LetterPalette {
   const _LetterPalette({
@@ -429,23 +428,217 @@ class _LetterRingPainter extends CustomPainter {
       color != oldDelegate.color;
 }
 
+class _LetterRuledText extends StatelessWidget {
+  const _LetterRuledText(
+    this.text, {
+    required this.style,
+    required this.rule,
+    this.textAlign = TextAlign.start,
+  });
+
+  final String text;
+  final TextStyle style;
+  final Color rule;
+  final TextAlign textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    var effectiveStyle = DefaultTextStyle.of(context).style.merge(style);
+    if (MediaQuery.boldTextOf(context)) {
+      effectiveStyle = effectiveStyle.copyWith(fontWeight: FontWeight.bold);
+    }
+    effectiveStyle = effectiveStyle.copyWith(inherit: false);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    const heightBehavior = TextHeightBehavior();
+    return CustomPaint(
+      painter: _LetterRulePainter(
+        color: rule,
+        text: TextSpan(text: text, style: effectiveStyle),
+        textScaler: textScaler,
+        textDirection: direction,
+        locale: locale,
+        textAlign: textAlign,
+      ),
+      child: Text(
+        text,
+        style: effectiveStyle,
+        textAlign: textAlign,
+        textScaler: textScaler,
+        textDirection: direction,
+        locale: locale,
+        textHeightBehavior: heightBehavior,
+        textWidthBasis: TextWidthBasis.parent,
+      ),
+    );
+  }
+}
+
 class _LetterRulePainter extends CustomPainter {
-  const _LetterRulePainter(this.color);
+  const _LetterRulePainter({
+    required this.color,
+    required this.text,
+    required this.textScaler,
+    required this.textDirection,
+    required this.locale,
+    required this.textAlign,
+  });
+
   final Color color;
+  final TextSpan text;
+  final TextScaler textScaler;
+  final TextDirection textDirection;
+  final Locale? locale;
+  final TextAlign textAlign;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
       ..color = color
       ..strokeWidth = 1;
-    for (var y = _letterLineHeight; y < size.height; y += _letterLineHeight) {
+    final paragraph = TextPainter(
+      text: text,
+      textScaler: textScaler,
+      textDirection: textDirection,
+      locale: locale,
+      textAlign: textAlign,
+      textHeightBehavior: const TextHeightBehavior(),
+    )..layout(minWidth: size.width, maxWidth: size.width);
+    // Measure each block with the same settings as its Text so paragraph
+    // spacing, fallback fonts and accessibility scaling cannot shift the rules.
+    for (final line in paragraph.computeLineMetrics()) {
+      final y = math.min(
+        line.baseline + textScaler.scale(3),
+        size.height - 0.5,
+      );
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
+    paragraph.dispose();
   }
 
   @override
   bool shouldRepaint(_LetterRulePainter oldDelegate) =>
-      color != oldDelegate.color;
+      color != oldDelegate.color ||
+      text != oldDelegate.text ||
+      textScaler != oldDelegate.textScaler ||
+      textDirection != oldDelegate.textDirection ||
+      locale != oldDelegate.locale ||
+      textAlign != oldDelegate.textAlign;
+}
+
+class _LetterTrainPainter extends CustomPainter {
+  _LetterTrainPainter({required this.animation, required this.letter})
+    : super(repaint: animation);
+
+  final Animation<double> animation;
+  final _LetterPalette letter;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final outline = Paint()
+      ..color = letter.muted
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
+    final rail = Paint()
+      ..color = letter.rule
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, 60), Offset(size.width, 60), rail);
+    canvas.drawLine(Offset(0, 63), Offset(size.width, 63), rail);
+
+    const carriageWidth = 100.0;
+    const trainWidth = carriageWidth * 3;
+    final progress = GalleryMotion.letterTrainCurve.transform(animation.value);
+    final x = lerpDouble(-trainWidth - 12, size.width + 12, progress)!;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    canvas.translate(x, 0);
+    for (var car = 0; car < 3; car++) {
+      canvas.save();
+      canvas.translate(car * carriageWidth, 0);
+      final body = Path();
+      if (car == 2) {
+        body
+          ..moveTo(0, 18)
+          ..lineTo(74, 18)
+          ..quadraticBezierTo(84, 18, 89, 28)
+          ..lineTo(98, 44)
+          ..quadraticBezierTo(102, 52, 92, 52)
+          ..lineTo(0, 52)
+          ..close();
+      } else {
+        body.addRRect(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(0, 18, 94, 34),
+            const Radius.circular(4),
+          ),
+        );
+        canvas.drawLine(const Offset(94, 45), const Offset(100, 45), outline);
+      }
+      canvas.drawPath(
+        body,
+        Paint()..color = Color.lerp(letter.paper, letter.muted, 0.12)!,
+      );
+      canvas.drawPath(body, outline);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(18, 13, 43, 5),
+          const Radius.circular(2),
+        ),
+        Paint()..color = letter.muted.withValues(alpha: 0.45),
+      );
+      canvas.save();
+      canvas.clipPath(body);
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 43, 100, 4),
+        Paint()..color = letter.seal,
+      );
+      for (final window in [8.0, 34.0, 60.0]) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(window, 24, 18, 12),
+            const Radius.circular(2),
+          ),
+          Paint()..color = letter.ink.withValues(alpha: 0.8),
+        );
+      }
+      for (final door in [30.0, 56.0]) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(door, 22, 4, 29),
+            const Radius.circular(1),
+          ),
+          outline,
+        );
+      }
+      if (car == 2) {
+        canvas.drawPath(
+          Path()
+            ..moveTo(81, 25)
+            ..lineTo(86, 27)
+            ..lineTo(93, 39)
+            ..lineTo(83, 37)
+            ..close(),
+          Paint()..color = letter.ink.withValues(alpha: 0.8),
+        );
+        canvas.drawCircle(
+          const Offset(95, 46),
+          1.8,
+          Paint()..color = const Color(0xFFF4D69C),
+        );
+      }
+      canvas.restore();
+      for (final wheel in [17.0, 75.0]) {
+        canvas.drawCircle(Offset(wheel, 55), 4, Paint()..color = letter.muted);
+      }
+      canvas.restore();
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_LetterTrainPainter oldDelegate) =>
+      animation != oldDelegate.animation || letter != oldDelegate.letter;
 }
 
 class _DashedLinePainter extends CustomPainter {
@@ -638,7 +831,9 @@ class _AnnualLetterSheet extends StatefulWidget {
   State<_AnnualLetterSheet> createState() => _AnnualLetterSheetState();
 }
 
-class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
+class _AnnualLetterSheetState extends State<_AnnualLetterSheet>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _train;
   final _letterScroll = ScrollController();
   final _cardScroll = ScrollController();
   final _nickname = TextEditingController();
@@ -656,12 +851,27 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
   @override
   void initState() {
     super.initState();
+    _train = AnimationController(
+      vsync: this,
+      duration: GalleryMotion.letterTrain,
+      value: widget.reduceMotion ? 0.5 : 0,
+    );
+    if (!widget.reduceMotion) _train.forward();
     _nickname.text = _c.annualLetterNickname;
     _nicknameFocus.addListener(() {
       if (!_nicknameFocus.hasFocus && _c.annualLetterNicknameEditing) {
         _c.update(() => _c.annualLetterNicknameEditing = false);
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(_AnnualLetterSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.reduceMotion != oldWidget.reduceMotion) {
+      _train.stop();
+      _train.value = widget.reduceMotion ? 0.5 : 1;
+    }
   }
 
   @override
@@ -673,6 +883,7 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
   @override
   void dispose() {
     _saveSerial++;
+    _train.dispose();
     _letterScroll.dispose();
     _cardScroll.dispose();
     _nickname.dispose();
@@ -868,6 +1079,16 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
         24 + MediaQuery.paddingOf(context).bottom,
       ),
       children: [
+        ExcludeSemantics(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              key: const ValueKey('annual-letter-train'),
+              painter: _LetterTrainPainter(animation: _train, letter: letter),
+              size: const Size(double.infinity, 76),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         Text(
           'TRAFARCH · ${snapshot.year}',
           style: TextStyle(
@@ -919,42 +1140,50 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
           ],
         ),
         const SizedBox(height: 28),
-        CustomPaint(
+        Column(
           key: const ValueKey('annual-letter-rules'),
-          painter: _LetterRulePainter(letter.rule),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                annualLetterSalutation,
-                style: bodyStyle.copyWith(fontSize: 16),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _LetterRuledText(
+              annualLetterSalutation,
+              style: bodyStyle.copyWith(fontSize: 16),
+              rule: letter.rule,
+            ),
+            const SizedBox(height: 16),
+            for (final paragraph in [
+              annualLetterFirstParagraph(snapshot),
+              ...annualLetterBody,
+            ]) ...[
+              _LetterRuledText(
+                annualLetterIndented(paragraph),
+                style: bodyStyle,
+                rule: letter.rule,
               ),
-              const SizedBox(height: 16),
-              for (final paragraph in [
-                annualLetterFirstParagraph(snapshot),
-                ...annualLetterBody,
-              ]) ...[
-                Text(annualLetterIndented(paragraph), style: bodyStyle),
-                const SizedBox(height: 18),
-              ],
-              Text(annualLetterIndented(annualLetterClosing), style: bodyStyle),
-              Text(annualLetterClosingSalute, style: bodyStyle),
               const SizedBox(height: 18),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Text(
-                  '$annualLetterSignature\n$annualLetterSignatureHonorific\n${annualLetterDate(snapshot.year)}',
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: letter.signature,
-                    fontSize: 18,
-                    height: 1.5,
-                    fontFamily: 'serif',
-                  ),
-                ),
-              ),
             ],
-          ),
+            _LetterRuledText(
+              annualLetterIndented(annualLetterClosing),
+              style: bodyStyle,
+              rule: letter.rule,
+            ),
+            _LetterRuledText(
+              annualLetterClosingSalute,
+              style: bodyStyle,
+              rule: letter.rule,
+            ),
+            const SizedBox(height: 18),
+            _LetterRuledText(
+              '$annualLetterSignature\n$annualLetterSignatureHonorific\n${annualLetterDate(snapshot.year)}',
+              textAlign: TextAlign.right,
+              rule: letter.rule,
+              style: TextStyle(
+                color: letter.signature,
+                fontSize: 18,
+                height: 1.5,
+                fontFamily: 'serif',
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 24),
         SizedBox(
@@ -991,32 +1220,39 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Row(
-            children: [
-              for (final nightChoice in [false, true])
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: nightChoice ? 0 : 8),
-                    child: OutlinedButton.icon(
-                      onPressed: _saving
-                          ? null
-                          : () {
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 410),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: widget.tokens.canvas,
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(color: widget.tokens.line),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Row(
+                    children: [
+                      for (final nightChoice in [false, true])
+                        Expanded(
+                          child: _AnnualLetterModeButton(
+                            label: nightChoice ? '夜间' : '昼间',
+                            selected: night == nightChoice,
+                            enabled: !_saving,
+                            tokens: widget.tokens,
+                            onTap: () {
                               _c.update(
                                 () => _c.annualLetterNight = nightChoice,
                               );
                               setState(() {});
                             },
-                      icon: Icon(
-                        night == nightChoice
-                            ? Icons.check_rounded
-                            : Icons.circle_outlined,
-                        size: 18,
-                      ),
-                      label: Text(nightChoice ? '暗色' : '亮色'),
-                    ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-            ],
+              ),
+            ),
           ),
         ),
         Expanded(
@@ -1044,71 +1280,63 @@ class _AnnualLetterSheetState extends State<_AnnualLetterSheet> {
                   ],
                 )
               else if (_art != null)
-                Semantics(
-                  label: annualLetterSemantics(widget.snapshot, nickname),
-                  image: true,
-                  child: AspectRatio(
-                    aspectRatio: annualLetterCardWidth / layout.height,
-                    child: CustomPaint(
-                      painter: _AnnualLetterCardPainter(
-                        layout: layout,
-                        art: _art!.picture(night),
-                        snapshot: widget.snapshot,
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 410),
+                    child: Semantics(
+                      label: annualLetterSemantics(widget.snapshot, nickname),
+                      image: true,
+                      child: AspectRatio(
+                        aspectRatio: annualLetterCardWidth / layout.height,
+                        child: CustomPaint(
+                          painter: _AnnualLetterCardPainter(
+                            layout: layout,
+                            art: _art!.picture(night),
+                            artSize: _art!.size(night),
+                            snapshot: widget.snapshot,
+                            cutout: widget.tokens.raised,
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              const SizedBox(height: 8),
-              if (_c.annualLetterNicknameEditing)
-                TextField(
-                  key: const ValueKey('annual-letter-nickname'),
-                  controller: _nickname,
-                  focusNode: _nicknameFocus,
-                  enabled: !_saving,
-                  decoration: InputDecoration(
-                    labelText: '昵称',
-                    hintText: '填写你的昵称',
-                    errorText: _nicknameError,
-                    suffixIcon: _nickname.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清除昵称',
-                            icon: const Icon(Icons.clear_rounded),
-                            onPressed: () {
-                              _nickname.clear();
-                              _c.annualLetterNickname = '';
-                              setState(() => _nicknameError = null);
-                            },
-                          ),
-                  ),
-                  onChanged: (value) {
-                    _c.annualLetterNickname = value;
-                    setState(() {
-                      _nicknameError = annualLetterNicknameError(value);
-                    });
-                  },
-                  onSubmitted: (_) {
-                    _nicknameFocus.unfocus();
-                    _c.update(() => _c.annualLetterNicknameEditing = false);
-                  },
-                )
-              else
-                ListTile(
-                  key: const ValueKey('annual-letter-nickname-row'),
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    annualLetterCardTitle(widget.snapshot.year, nickname),
-                  ),
-                  trailing: const Icon(Icons.edit_outlined),
-                  onTap: _saving
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('annual-letter-nickname'),
+                controller: _nickname,
+                focusNode: _nicknameFocus,
+                enabled: !_saving,
+                decoration: InputDecoration(
+                  labelText: '昵称（选填）',
+                  hintText: '输入昵称，预览会同步更新',
+                  errorText: _nicknameError,
+                  suffixIcon: _nickname.text.isEmpty
                       ? null
-                      : () {
-                          _c.update(
-                            () => _c.annualLetterNicknameEditing = true,
-                          );
-                          _nicknameFocus.requestFocus();
-                        },
+                      : IconButton(
+                          tooltip: '清除昵称',
+                          icon: const Icon(Icons.clear_rounded),
+                          onPressed: () {
+                            _nickname.clear();
+                            _c.annualLetterNickname = '';
+                            setState(() => _nicknameError = null);
+                          },
+                        ),
                 ),
+                onTap: () {
+                  _c.update(() => _c.annualLetterNicknameEditing = true);
+                },
+                onChanged: (value) {
+                  _c.annualLetterNickname = value;
+                  setState(() {
+                    _nicknameError = annualLetterNicknameError(value);
+                  });
+                },
+                onSubmitted: (_) {
+                  _nicknameFocus.unfocus();
+                  _c.update(() => _c.annualLetterNicknameEditing = false);
+                },
+              ),
             ],
           ),
         ),
@@ -1138,12 +1366,16 @@ class _AnnualLetterCardPainter extends CustomPainter {
   const _AnnualLetterCardPainter({
     required this.layout,
     required this.art,
+    required this.artSize,
     required this.snapshot,
+    required this.cutout,
   });
 
   final AnnualLetterCardLayout layout;
   final ui.Picture art;
+  final Size artSize;
   final AnnualLetterSnapshot snapshot;
+  final Color cutout;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1153,11 +1385,56 @@ class _AnnualLetterCardPainter extends CustomPainter {
       canvas: canvas,
       layout: layout,
       art: art,
+      artSize: artSize,
       snapshot: snapshot,
+      cutout: cutout,
     );
   }
 
   @override
   bool shouldRepaint(_AnnualLetterCardPainter oldDelegate) =>
-      layout != oldDelegate.layout || art != oldDelegate.art;
+      layout != oldDelegate.layout ||
+      art != oldDelegate.art ||
+      artSize != oldDelegate.artSize ||
+      cutout != oldDelegate.cutout;
+}
+
+class _AnnualLetterModeButton extends StatelessWidget {
+  const _AnnualLetterModeButton({
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.tokens,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final GalleryTokens tokens;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? tokens.surface : Colors.transparent,
+      borderRadius: BorderRadius.circular(11),
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(11),
+        child: SizedBox(
+          height: 36,
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? tokens.text : tokens.muted,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

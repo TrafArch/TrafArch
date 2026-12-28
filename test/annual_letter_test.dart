@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/trips/annual_footprints.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/gallery/annual_letter.dart';
+import 'package:transit_card_analyzer/gallery/annual_letter_export.dart';
 
 AnnualFootprintTrip _trip(
   String id, {
@@ -55,8 +59,10 @@ void main() {
     );
     expect(annualLetterCitySummary(snapshot), '去过 3 座城市');
     expect(annualLetterCityList(snapshot), '上海、杭州、南京');
-    expect(annualLetterCardTitle(2026, ''), '我的 2026 年度足迹');
-    expect(annualLetterCardTitle(2026, '小满'), '小满的 2026 年度足迹');
+    expect(annualLetterCardTitle(2026, ''), '我的年度足迹');
+    expect(annualLetterCardTitle(2026, '小满'), '小满的年度足迹');
+    expect(annualLetterPadCount(6), '06');
+    expect(annualLetterPadCount(86), '86');
   });
 
   test('纯公交仍可制卡，信件改用乘车行程措辞', () {
@@ -154,8 +160,77 @@ void main() {
       night: false,
     );
     expect(layout.height, greaterThanOrEqualTo(annualLetterCardMinHeight));
-    expect(layout.title, '小满的 2026 年度足迹');
+    expect(layout.title, '小满的年度足迹');
+    expect(layout.cityLines, isNotEmpty);
     expect(annualLetterFileName(2026, night: false), 'TrafArch-2026-Day.png');
     expect(annualLetterFileName(2026, night: true), 'TrafArch-2026-Night.png');
+  });
+
+  test('纪念车票导出图顶部插画铺满', () async {
+    final snapshot = AnnualLetterSnapshot.fromYear(
+      AnnualFootprints.fromTrips([
+        for (var i = 0; i < 50; i++)
+          _trip(
+            'sh-$i',
+            mode: TripModeFilter.rail,
+            endpoints: [_city('tu:3100', '上海')],
+          ),
+        for (var i = 0; i < 20; i++)
+          _trip(
+            'hz-$i',
+            mode: TripModeFilter.rail,
+            endpoints: [_city('tu:3301', '杭州')],
+          ),
+        for (var i = 0; i < 16; i++)
+          _trip(
+            'nj-$i',
+            mode: TripModeFilter.rail,
+            endpoints: [_city('tu:3201', '南京')],
+          ),
+      ]).forYear(2026),
+    );
+    final art = await loadAnnualLetterArtPair();
+    addTearDown(art.dispose);
+    final day = await encodeAnnualLetterPng(
+      snapshot: snapshot,
+      nickname: '',
+      night: false,
+      art: art,
+    );
+    final night = await encodeAnnualLetterPng(
+      snapshot: snapshot,
+      nickname: '小满',
+      night: true,
+      art: art,
+    );
+    expect(day, isNotEmpty);
+    expect(night, isNotEmpty);
+
+    Future<ui.Image> decode(List<int> bytes) async {
+      final codec = await ui.instantiateImageCodec(Uint8List.fromList(bytes));
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    }
+
+    final dayImage = await decode(day);
+    addTearDown(dayImage.dispose);
+    expect(dayImage.width, annualLetterCardWidth.round());
+    expect(
+      dayImage.height,
+      greaterThanOrEqualTo(annualLetterCardMinHeight.round()),
+    );
+    final pixels = await dayImage.toByteData(
+      format: ui.ImageByteFormat.rawRgba,
+    );
+    expect(pixels, isNotNull);
+    int sample(int x, int y) {
+      final offset = (y * dayImage.width + x) * 4;
+      return pixels!.getUint32(offset);
+    }
+
+    // 顶部左右应落在插画上，不再留出 SVG 纸边。
+    expect(sample(40, 80), isNot(0));
+    expect(sample(dayImage.width - 40, 80), isNot(0));
+    expect(sample(40, 80), isNot(sample(40, dayImage.height - 40)));
   });
 }

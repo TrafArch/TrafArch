@@ -73,6 +73,8 @@ abstract final class GalleryMotion {
   static const letterRebound = menu;
   static const letterConfettiOpen = Duration(milliseconds: 560);
   static const letterConfettiClear = Duration(milliseconds: 940);
+  static const letterTrain = Duration(milliseconds: 2400);
+  static const letterTrainCurve = Curves.easeInOut;
   static const expand = back;
   static const collapse = normal;
   static const arrow = theme;
