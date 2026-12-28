@@ -1862,26 +1862,91 @@ void main() {
     }
   });
 
+  Future<ParsedCard> probeBusSlot(List<int> raw) async {
+    final link = _ChipLink();
+    final result = (await LocalCardReader((command) async {
+      if (link.selected == 'tu') {
+        if (_hex(command) == '00B201D400') {
+          return _ChipLink._ok(railApplication());
+        }
+        if (_hex(command) == '00B202D400') return [...raw, 0x90, 0x00];
+      }
+      return link.call(command);
+    }).read())!;
+    return result.parsedCard;
+  }
+
+  test('TU 0x1A 泉城通空白公交槽的尾部不生成扣款或归档行程 (#153)', () async {
+    // 合成记录。下车时间仅最后一字节非空，后六字节曾被读成车费和里程。
+    final raw = _bytes('27027D0101${'00' * 123}')
+      ..setRange(14 + 0x51, 14 + 0x59, _bytes('AB869AD43230305A'));
+    final card = await probeBusSlot(raw);
+    final view = ScanPresentation(
+      TransitReadOutcome(card),
+      KnowledgeBase.empty(),
+    );
+    expect(view.busTransitRecord, isNull);
+    expect(view.railTransitRecord?.exitAmountFen, 300);
+    expect(card.transactions.single.rawHex, _tuFare);
+    final controller = ArchiveController(
+      CardRepository(testDatabase()),
+      const MethodChannelLogExporter(),
+      (_) {},
+    );
+    addTearDown(controller.dispose);
+    controller.stage(view, 'bus-tail', DateTime(2026, 12, 28), const []);
+    final saved = CardSessionSnapshot.decode(
+      controller.pending!.sessionDataJson!,
+    )!;
+    expect(saved.buses, isEmpty);
+    final evidence = saved.rawEvidence.singleWhere(
+      (e) => e['sfi'] == 0x1A && e['recordNumber'] == 2,
+    );
+    expect(evidence['rawHex'].replaceAll(' ', ''), _hex(raw));
+    expect(evidence['recordNumberIsReliable'], isTrue);
+  });
+
+  test('TU 0x1A 公交模板不能仅凭金额和里程产生行程，仍保留单侧时间或终端', () async {
+    final body = List<int>.filled(88, 0)
+      ..setRange(0x52, 0x58, _bytes('000000C80003'));
+    for (final (payload, valid) in [
+      (body, false),
+      ([...body]..setRange(0x4B, 0x52, _bytes('20261228093000')), true),
+      ([...body]..[0x4A] = 1, true),
+    ]) {
+      final slot = '7058${_hex(payload)}';
+      final card = await probeWholeApplications(
+        '${railApplication(envelope: false)}$slot',
+      );
+      final bus = card.transitProcessRecords.singleWhere(
+        (r) => r.sfi == 0x1A && r.recordNumber == 2,
+      );
+      expect(_hex(bus.raw), slot);
+      expect(bus.busTransit?.transactionAmountFen, valid ? 200 : null);
+    }
+  });
+
+  test('TU 0x1A 公交标准区只有填充值时保留扩展，不认定车费和里程', () async {
+    final raw = _bytes('27027D0101${'00' * 123}')
+      ..fillRange(14 + 0x52, 14 + 0x58, 0xFF)
+      ..[127] = 0x5A;
+    final card = await probeBusSlot(raw);
+    final slot = card.transitProcessRecords.singleWhere(
+      (r) => r.sfi == 0x1A && r.recordNumber == 2,
+    );
+    expect(slot.raw, raw);
+    expect(slot.busTransit?.issuerCustomHex, endsWith('5A'));
+    expect(slot.busTransit?.transactionAmountFen, isNull);
+    expect(slot.busTransit?.mileage, isNull);
+  });
+
   test('TU 逐条探测公交槽位收到错误记录头时保留原文，不从错位字节生成车费', () async {
     for (final header in ['27017D', '27037D', '270220']) {
-      final link = _ChipLink();
       final malformed = _bytes('$header${'00' * 125}')
         ..setRange(0x4B, 0x52, _bytes('20261031143029'))
         ..[0x55] = 200;
-      final result = (await LocalCardReader((command) async {
-        if (link.selected == 'tu') {
-          if (_hex(command) == '00B201D400') {
-            return _ChipLink._ok(railApplication());
-          }
-          if (_hex(command) == '00B202D400') {
-            return _ChipLink._ok(_hex(malformed));
-          }
-        }
-        return link.call(command);
-      }).read())!;
-      final records = result.parsedCard.transitProcessRecords.where(
-        (r) => r.sfi == 0x1A,
-      );
+      final card = await probeBusSlot(malformed);
+      final records = card.transitProcessRecords.where((r) => r.sfi == 0x1A);
       expect(records.first.railTransit!.exitAmountFen, 300);
       expect(records.last.recordNumber, 2);
       expect(records.last.raw, malformed);

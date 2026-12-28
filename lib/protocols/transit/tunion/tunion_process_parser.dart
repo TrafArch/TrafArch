@@ -43,6 +43,9 @@ class TUnionProcessParser {
 
   /// 0x1A 记录 2（公共汽电车应用信息记录）标准长度：88 字节。
   static const _busRecordLength = 88;
+  static const _busExitTimeOffset = 0x4B;
+  static const _busFareOffset = 0x52;
+  static const _busMileageOffset = 0x56;
 
   /// 0x1A 记录 2 记录头长度：14 字节。
   /// [0-1] 记录标识 27 02　[2] 记录长度（自 [3] 起计数，标准值 0x7D）
@@ -237,11 +240,22 @@ class TUnionProcessParser {
     // A different record number or inconsistent length leaves no safe base.
     if (!hasHeader && raw.isNotEmpty && raw.first == 0x27) return null;
     if (payload.length < _minRecordLength) return null;
-    // 包括未知/发卡机构自定义字节，避免只因缺少时间或站点而丢弃部分记录。
-    if (payload.every((byte) => byte == 0x00 || byte == 0xFF)) return null;
+    // 标准区未写入时仍保留发卡机构扩展，不把填充字节当作金额或里程。
+    if (payload.take(_busRecordLength).every(_isPadding)) {
+      if (payload.length <= _busRecordLength) return null;
+      final custom = _customHexOrNull(payload.sublist(_busRecordLength));
+      if (custom == null) return null;
+      return BusTransitRecord(
+        statusCode: payload.first,
+        hasRecordHeader: hasHeader,
+        issuerCustomHex: custom,
+        rawHex: TUnionCodec.hexBytes(payload),
+      );
+    }
+    if (isBusTailOnly(payload)) return null;
 
     final entryTimeBytes = _slice(payload, 0x20, 0x27);
-    final exitTimeBytes = _slice(payload, 0x4B, 0x52);
+    final exitTimeBytes = _slice(payload, _busExitTimeOffset, _busFareOffset);
     return BusTransitRecord(
       hasRecordHeader: hasHeader,
       issuerCustomHex: payload.length > _busRecordLength
@@ -276,10 +290,24 @@ class TUnionProcessParser {
       exitTimeBcd: exitTimeBytes == null
           ? null
           : TUnionCodec.bcdString(exitTimeBytes),
-      transactionAmountFen: _beIntAt(payload, 0x52, 4),
-      mileage: _beIntAt(payload, 0x56, 2),
+      transactionAmountFen: _beIntAt(payload, _busFareOffset, 4),
+      mileage: _beIntAt(payload, _busMileageOffset, 2),
       rawHex: TUnionCodec.hexBytes(payload),
     );
+  }
+
+  static bool _isPadding(int byte) => byte == 0x00 || byte == 0xFF;
+
+  /// 核对去掉模板和记录头的 0x1A 公交记录体。部分卡只在下车时间
+  /// 末尾及其后写入数据，不能单凭这些字节认定有行程或扣款。
+  static bool isBusTailOnly(List<int> body) {
+    if (body.length < _busMileageOffset ||
+        !body.take(_busExitTimeOffset).every(_isPadding)) {
+      return false;
+    }
+    // 只验证卡上日期和时间，不受查看档案时设备所在时区的夏令时影响。
+    final clock = body.sublist(_busExitTimeOffset, _busFareOffset);
+    return TUnionCodec.parseBcdDateTime(clock, utcOffsetMinutes: 0) == null;
   }
 
   /// 与解码结果 rawHex 对应的字节。核对快照只剥离相同的封装，
