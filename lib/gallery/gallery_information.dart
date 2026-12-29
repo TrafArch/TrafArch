@@ -281,7 +281,12 @@ extension _GalleryInformation on _GalleryViewState {
       return ListView(
         controller: controller,
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [_mutedLabel('许可信息不可用')],
       );
     }
