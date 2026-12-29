@@ -2,7 +2,48 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../platform/window/window_insets.dart';
 import '../shared/presentation/adaptive_layout.dart';
+
+/// Stable bottom inset for content that must stay above the gesture bar.
+///
+/// [MediaQueryData.padding] drops to 0 when the keyboard covers the bar, and
+/// some hosts report it as 0 even while [MediaQueryData.viewPadding] or the
+/// system gesture area is non-zero. Keyboard height is subtracted once.
+double galleryBottomSafeInset(
+  MediaQueryData media, {
+  double reportedBottom = 0,
+}) {
+  final stable = math.max(
+    reportedBottom,
+    math.max(
+      media.viewPadding.bottom,
+      math.max(media.padding.bottom, media.systemGestureInsets.bottom),
+    ),
+  );
+  return math.max(0, stable - media.viewInsets.bottom);
+}
+
+/// Publish the stable bottom inset through both padding and viewPadding so
+/// SafeArea, list padding, and [GalleryNavigationLayout] share one value.
+MediaQueryData applyGalleryBottomSafeInset(
+  MediaQueryData media, {
+  double reportedBottom = 0,
+}) {
+  final stable = math.max(
+    reportedBottom,
+    math.max(
+      media.viewPadding.bottom,
+      math.max(media.padding.bottom, media.systemGestureInsets.bottom),
+    ),
+  );
+  return media.copyWith(
+    viewPadding: media.viewPadding.copyWith(bottom: stable),
+    padding: media.padding.copyWith(
+      bottom: math.max(0, stable - media.viewInsets.bottom),
+    ),
+  );
+}
 
 /// Geometry belongs to the current Flutter window, never the physical display.
 @immutable
@@ -35,28 +76,83 @@ class GalleryWindow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => FoldableDisplayScope(
-    child: Builder(
-      builder: (context) {
-        final media = MediaQuery.of(context);
-        final rect = GalleryWindowLayout(media).bounds;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(
-            rect.left,
-            rect.top,
-            media.size.width - rect.right,
-            media.size.height - rect.bottom,
-          ),
-          child: MediaQuery(
-            data: media.removeDisplayFeatures(rect).copyWith(size: rect.size),
-            child: SizedBox.expand(
-              key: const ValueKey('gallery-safe-window'),
-              child: child,
+    child: _GalleryBottomInsetScope(
+      child: Builder(
+        builder: (context) {
+          final media = MediaQuery.of(context);
+          final rect = GalleryWindowLayout(media).bounds;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              rect.left,
+              rect.top,
+              media.size.width - rect.right,
+              media.size.height - rect.bottom,
             ),
-          ),
-        );
-      },
+            child: MediaQuery(
+              data: media.removeDisplayFeatures(rect).copyWith(size: rect.size),
+              child: SizedBox.expand(
+                key: const ValueKey('gallery-safe-window'),
+                child: child,
+              ),
+            ),
+          );
+        },
+      ),
     ),
   );
+}
+
+class _GalleryBottomInsetScope extends StatefulWidget {
+  const _GalleryBottomInsetScope({required this.child});
+  final Widget child;
+
+  @override
+  State<_GalleryBottomInsetScope> createState() =>
+      _GalleryBottomInsetScopeState();
+}
+
+class _GalleryBottomInsetScopeState extends State<_GalleryBottomInsetScope>
+    with WidgetsBindingObserver {
+  double _reportedBottom = 0;
+  int _query = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshReportedBottom();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() => _refreshReportedBottom();
+
+  Future<void> _refreshReportedBottom() async {
+    final query = ++_query;
+    final physical = await WindowInsets.bottomPhysicalPixels();
+    if (!mounted || query != _query) return;
+    final ratio = View.of(context).devicePixelRatio;
+    final logical = ratio == 0 ? 0.0 : physical / ratio;
+    if (logical == _reportedBottom) return;
+    setState(() => _reportedBottom = logical);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: applyGalleryBottomSafeInset(
+        media,
+        reportedBottom: _reportedBottom,
+      ),
+      child: widget.child,
+    );
+  }
 }
 
 class GalleryReadingSurface extends StatelessWidget {
@@ -83,10 +179,7 @@ class GalleryNavigationLayout {
     MediaQueryData media, {
     required this.docked,
     this.sideRail = false,
-  }) : safeBottom = math.max(
-         0,
-         media.viewPadding.bottom - media.viewInsets.bottom,
-       ),
+  }) : safeBottom = galleryBottomSafeInset(media),
        extraHeight = math.max(0, media.textScaler.scale(14) / 14 - 1) * 20;
   final bool docked, sideRail;
   final double safeBottom, extraHeight;

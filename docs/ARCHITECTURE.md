@@ -67,7 +67,7 @@ Gallery 的关于区内联在设置页，问题反馈使用独立页面，贡献
 
 Gallery 运行时样式由 GalleryPalette／GalleryTokens、GalleryTypography 和 GalleryCardFace 集中定义，资源和业务样例保持独立。Android 12 及以上的原生开屏由 `LaunchTheme` 直接引用系统中性色与强调色。Flutter 首次协议动画和主界面通过 dynamic_color 1.9.x 共用系统取色逻辑，主界面在前台恢复时刷新。全局主题一次性应用，首页 SVG 标志映射有效主题色，不接入业务数据库或 NFC。当前规则见 [2.x 设计规范](../design.md)，历次取舍见 [设计记忆](DESIGN_MEMORY.md)。
 
-底栏点按或悬浮栏拖选提交后触发同级页面转场。正文组件各自处理横向手势。页面按稳定 key 构建并沿用 PageStorage，底栏胶囊保留平滑移动，专家内部标签只点击选择，其横向滚动独立消费手势。底栏、列表留白与提示条共用 GalleryNavigationLayout，从根 viewPadding／viewInsets 计算系统导航避让，键盘高度仍由 Scaffold 单独处理；两种底栏按钮行均在系统安全区之上。
+底栏点按或悬浮栏拖选提交后触发同级页面转场。正文组件各自处理横向手势。页面按稳定 key 构建并沿用 PageStorage，底栏胶囊保留平滑移动，专家内部标签只点击选择，其横向滚动独立消费手势。底栏、列表留白、提示条与半模态内容共用底部安全区：GalleryWindow 取 viewPadding、padding、系统手势区和原生导航／强制手势高度的较大值，再减去键盘高度后写回 MediaQuery。键盘高度仍由 Scaffold 单独处理；两种底栏按钮行均在系统安全区之上。
 
 可见底栏目的地由 `GalleryController.visibleMainPages` 明确列出首页、行程、专家、卡包四项，不依赖枚举数量计算。旧足迹前端及冻结场景仅供内部预览；首页「年度总结」进入独立的年度足迹路由。下沉选中指示器固定使用当前主题色，仅对 alpha 动画，避免透明黑颜色插值造成灰黑中间帧。
 

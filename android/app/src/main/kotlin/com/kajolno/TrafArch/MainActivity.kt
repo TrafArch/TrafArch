@@ -5,6 +5,7 @@ import com.kajolno.TrafArch.analytics.AnalyticsHandler
 import com.kajolno.TrafArch.attestation.AndroidKeyAttestationHandler
 import com.kajolno.TrafArch.browser.CustomTabsHandler
 import com.kajolno.TrafArch.nfc.NfcChannelHandler
+import com.kajolno.TrafArch.platform.WindowInsetsHandler
 import com.kajolno.TrafArch.qr.QrImageHandler
 import com.kajolno.TrafArch.storage.FileExportHandler
 import com.kajolno.TrafArch.storage.ArchiveDocumentHandler
@@ -22,6 +23,7 @@ class MainActivity : FlutterActivity() {
     private var archiveDocuments: ArchiveDocumentHandler? = null
     private var keyAttestation: AndroidKeyAttestationHandler? = null
     private var updates: UpdateChannelHandler? = null
+    private var windowInsets: WindowInsetsHandler? = null
     private var foreground = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -37,6 +39,7 @@ class MainActivity : FlutterActivity() {
         archiveDocuments = ArchiveDocumentHandler(this, messenger)
         keyAttestation = AndroidKeyAttestationHandler(messenger)
         updates = UpdateChannelHandler(this, messenger).also { it.resumed = foreground }
+        windowInsets = WindowInsetsHandler(this, messenger)
         if (foreground) nfc?.onResume()
     }
 
@@ -92,6 +95,8 @@ class MainActivity : FlutterActivity() {
         archiveDocuments?.dispose()
         keyAttestation?.dispose()
         keyAttestation = null
+        windowInsets?.dispose()
+        windowInsets = null
         nfc = null
         qrImage = null
         fileExport = null
