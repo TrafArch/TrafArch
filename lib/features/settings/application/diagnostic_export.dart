@@ -9,11 +9,15 @@ String buildFullDiagnostics(
   List<DiagnosticSession> sessions,
   DateTime exportedAt,
 ) {
-  return _encodeExport(
-    'full',
-    sessions.map(_exportSession).toList(),
-    exportedAt,
-  );
+  final document = {
+    'format': 'trafarch.diagnostic_export',
+    'version': 4,
+    'appName': 'TrafArch',
+    'kind': 'full',
+    'exportedAt': exportedAt.toUtc().toIso8601String(),
+    'sessions': sessions.map(_exportSession).toList(),
+  };
+  return '${_encodeReadableJson(document)}\n';
 }
 
 Map<String, Object?> _exportSession(DiagnosticSession session) {
@@ -80,34 +84,23 @@ Map<String, Object?> _exportSession(DiagnosticSession session) {
 
 List<Map<String, Object?>> _parserGroups(DiagnosticSession session) {
   final groups = <String, Map<String, List<Map<String, Object?>>>>{};
-  void add(String parser, String category, Map<String, Object?> record) {
-    (groups.putIfAbsent(parser, () => {}).putIfAbsent(category, () => [])).add(
-      record,
-    );
-  }
-
   for (final event in session.events) {
     final data = event.data;
-    if (event.type == 'parser_record' &&
-        data['parserId'] is String &&
-        data['fieldCategory'] is String) {
-      add(data['parserId'] as String, data['fieldCategory'] as String, {
-        'eventSequence': event.sequence,
-        'fields': data['fields'],
-      });
-    } else if (event.type == 'response_fields') {
-      final parser = data['parserId'];
-      if (parser is! String || parser.isEmpty) continue;
+    final parser = data['parserId'];
+    if (parser is! String) continue;
+
+    // Legacy parser records accept an empty identifier. Other event types
+    // need an identified parser before their bytes can be attributed.
+    final String category;
+    final Map<String, Object?> record;
+    if (event.type == 'parser_record' && data['fieldCategory'] is String) {
+      category = data['fieldCategory'] as String;
+      record = {'eventSequence': event.sequence, 'fields': data['fields']};
+    } else if (parser.isNotEmpty && event.type == 'response_fields') {
       final command = data['command'];
-      final coordinate =
-          command is List &&
-              command.every((b) => b is int && b >= 0 && b <= 255)
-          ? classifyRawCommand(
-              command.cast<int>(),
-              felica: parser.startsWith('felica.'),
-            )
-          : null;
-      add(parser, 'response.${coordinate?.category.name ?? 'other'}', {
+      final raw = _commandCategory(command, parser.startsWith('felica.'));
+      category = 'response.${raw.name}';
+      record = {
         'eventSequence': event.sequence,
         'index': data['index'],
         'command': command,
@@ -115,22 +108,23 @@ List<Map<String, Object?>> _parserGroups(DiagnosticSession session) {
         'state': data['state'],
         'statusWord': data['statusWord'],
         'fields': data['fields'],
-      });
-    } else if (event.type == 'process_record') {
-      final parser = data['parserId'];
-      if (parser is! String || parser.isEmpty) continue;
-      add(parser, 'process.${data['category'] ?? 'other'}', {
-        'eventSequence': event.sequence,
-        ...data,
-      });
-    } else if (event.type == 'qr_source' || event.type == 'parse_failure') {
-      final parser = data['parserId'];
-      if (parser is! String || parser.isEmpty) continue;
-      add(parser, event.type == 'qr_source' ? 'source' : 'issues', {
-        'eventSequence': event.sequence,
-        ...data,
-      });
+      };
+    } else {
+      if (parser.isEmpty) continue;
+      switch (event.type) {
+        case 'process_record':
+          category = 'process.${data['category'] ?? 'other'}';
+        case 'qr_source':
+          category = 'source';
+        case 'parse_failure':
+          category = 'issues';
+        default:
+          continue;
+      }
+      record = {'eventSequence': event.sequence, ...data};
     }
+    final categories = groups[parser] ??= {};
+    (categories[category] ??= []).add(record);
   }
   // A session may identify a parser but have no decodable frame or records.
   // Keep that identity visible without attributing unparsed bytes to it.
@@ -199,15 +193,16 @@ RawDataCategory _frameCategory(DiagnosticEvent event) {
   }
   // Old diagnostic captures have no classification field. Derive only the
   // command coordinate at export; the original events and raw text stay intact.
-  final bytes = event.data['command'];
-  if (bytes is List && bytes.every((b) => b is int && b >= 0 && b <= 255)) {
-    return classifyRawCommand(
-      bytes.cast<int>(),
-      felica: event.data['transport'] == 'nfc-f',
-    ).category;
-  }
-  return RawDataCategory.other;
+  return _commandCategory(
+    event.data['command'],
+    event.data['transport'] == 'nfc-f',
+  );
 }
+
+RawDataCategory _commandCategory(Object? bytes, bool felica) =>
+    bytes is List && bytes.every((b) => b is int && b >= 0 && b <= 255)
+    ? classifyRawCommand(bytes.cast<int>(), felica: felica).category
+    : RawDataCategory.other;
 
 Iterable<Map<String, dynamic>> _eventObjects(
   DiagnosticSession session,
@@ -216,10 +211,10 @@ Iterable<Map<String, dynamic>> _eventObjects(
   for (final line in const LineSplitter().convert(session.raw)) {
     if (line.isEmpty) continue;
     try {
-      final event = DiagnosticEvent.decode(line);
+      // Preserve original UTC offsets and unknown fields in valid events.
+      final original = jsonDecode(line) as Map<String, dynamic>;
+      final event = DiagnosticEvent.fromJson(original);
       if (event.sessionId == session.id) {
-        // Preserve original UTC offsets and unknown fields in valid events.
-        final original = jsonDecode(line) as Map<String, dynamic>;
         if (original['type'] == 'physical_frame') {
           original['data'] = _exportFrame(responses, event)
             ..remove('eventSequence');
@@ -231,13 +226,6 @@ Iterable<Map<String, dynamic>> _eventObjects(
     }
   }
 }
-
-String _encodeExport(
-  String kind,
-  List<Map<String, Object?>> sessions,
-  DateTime exportedAt,
-) =>
-    '${_encodeReadableJson({'format': 'trafarch.diagnostic_export', 'version': 4, 'appName': 'TrafArch', 'kind': kind, 'exportedAt': exportedAt.toUtc().toIso8601String(), 'sessions': sessions})}\n';
 
 /// Preserve byte arrays as JSON arrays, but keep command/response/raw on one
 /// physical line. Encoding values directly avoids rewriting text inside strings.

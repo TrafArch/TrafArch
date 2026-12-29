@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -27,37 +28,14 @@ void main() {
       tester.view.physicalSize = size;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-      logger.startSession('finished').end(DiagnosticOutcome.success);
+      final logger = _finishedLog();
       final exporter = _Exporter();
-      final app = AppDependencies(
-        database: testDatabase(),
-        bundle: MissingTestAssets(),
-        settingsStore: MemorySettingsStore(),
-        logger: logger,
-        logExporter: exporter,
-      );
-      addTearDown(app.dispose);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () => showDiagnosticExportDialog(context, app),
-                child: const Text('打开日志'),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
+      await _mountManager(tester, logger, exporter: exporter, feedback: false);
       expect(tester.takeException(), isNull);
       final row = find.byType(CheckboxListTile);
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(row);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(row);
       expect(tester.widget<CheckboxListTile>(row).value, isFalse);
       final export = find.widgetWithText(FilledButton, '导出');
       expect(tester.widget<FilledButton>(export).onPressed, isNull);
@@ -68,12 +46,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.ensureVisible(row);
       await tester.pumpAndSettle();
-      await tester.tap(row);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(row);
       expect(tester.takeException(), isNull);
       expect(export.hitTestable(), findsOneWidget);
-      await tester.tap(export);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(export);
       expect(find.byType(AlertDialog), findsNothing);
       expect(
         (jsonDecode(exporter.content!)['sessions'] as List).single['sessionId'],
@@ -86,17 +62,15 @@ void main() {
     final store = _DelayedEntries();
     final logger = AppLogger(store: store)..enabled = true;
     logger.startSession('finished').end(DiagnosticOutcome.success);
-    await _showManagerButton(tester, logger);
+    await _mountManager(tester, logger, open: false);
     await tester.tap(find.text('打开日志'));
     await tester.tap(find.text('打开日志'));
     store.gate.complete();
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog, skipOffstage: false), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('取消'));
     expect(find.byType(AlertDialog), findsNothing);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('打开日志'));
     expect(find.byType(AlertDialog), findsOneWidget);
   });
 
@@ -105,7 +79,7 @@ void main() {
       final store = _DelayedEntries();
       final logger = AppLogger(store: store)..enabled = true;
       final recording = logger.startSession('live');
-      await _showManagerButton(tester, logger);
+      await _mountManager(tester, logger, open: false);
       await tester.tap(find.text('打开日志'));
       await tester.pump();
       if (endsDuringOpen) recording.end(DiagnosticOutcome.success);
@@ -119,10 +93,8 @@ void main() {
       }
       expect(tester.widget<TextButton>(clear).onPressed, isNotNull);
       expect(find.textContaining('读取完成'), findsOneWidget);
-      await tester.tap(clear);
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '清理'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(clear);
+      await tester.tapAndSettle(find.widgetWithText(FilledButton, '清理'));
       expect(find.text('暂无日志记录'), findsOneWidget);
     });
   }
@@ -134,22 +106,15 @@ void main() {
     await logger.flush();
     final current = logger.startSession('current');
     final exporter = _Exporter();
-    await _showManagerButton(tester, logger, exporter: exporter);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger, exporter: exporter);
     expect(find.byType(CheckboxListTile), findsNWidgets(2));
-    await tester.tap(find.text('全选记录'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('全选记录'));
     current.end(DiagnosticOutcome.success);
     await tester.pumpAndSettle();
     expect(store.sessions.keys, ['current']);
     expect(find.byType(CheckboxListTile), findsOneWidget);
-    expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-      isTrue,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '导出'));
-    await tester.pumpAndSettle();
+    _expectSelected(tester, isTrue);
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
     final sessions = jsonDecode(exporter.content!)['sessions'] as List;
     expect(sessions.single['sessionId'], 'current');
   });
@@ -162,11 +127,8 @@ void main() {
       await logger.flush();
       final current = logger.startSession('current');
       final exporter = _Exporter();
-      await _showManagerButton(tester, logger, exporter: exporter);
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('全选记录'));
-      await tester.pumpAndSettle();
+      await _mountManager(tester, logger, exporter: exporter);
+      await tester.tapAndSettle(find.text('全选记录'));
 
       current.end(DiagnosticOutcome.success);
       await tester.pumpAndSettle();
@@ -176,14 +138,12 @@ void main() {
       final export = find.widgetWithText(FilledButton, '导出');
       if (listFails) {
         expect(tester.widget<FilledButton>(export).onPressed, isNull);
-        await tester.tap(find.text('重试读取'));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.text('重试读取'));
       }
       final remaining = utf8.encode(store.sessions['older']!).length;
       final size = (remaining / 1024).toStringAsFixed(1);
       expect(find.textContaining('日志未完整记录 · $size KiB'), findsOneWidget);
-      await tester.tap(export);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(export);
       final sessions = jsonDecode(exporter.content!)['sessions'] as List;
       expect(sessions, hasLength(2));
       final older = sessions.singleWhere((s) => s['sessionId'] == 'older');
@@ -198,36 +158,23 @@ void main() {
       final logger = AppLogger(store: store)..enabled = true;
       logger.startSession('segmented').end(DiagnosticOutcome.success);
       await logger.flush();
-      await _showManagerButton(tester, logger);
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
+      await _mountManager(tester, logger);
       expect(find.textContaining('读取完成'), findsOneWidget);
 
-      Future<void> removeSelected() async {
-        await tester.tap(find.widgetWithText(TextButton, '清理所选'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(FilledButton, '清理'));
-        await tester.pumpAndSettle();
-      }
-
-      await removeSelected();
+      await _removeSelected(tester);
       expect(find.textContaining('读取完成'), findsNothing);
-      expect(
-        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-        isTrue,
-      );
+      _expectSelected(tester, isTrue);
       if (listFails) {
         final export = find.widgetWithText(FilledButton, '导出');
         expect(tester.widget<FilledButton>(export).onPressed, isNull);
-        await tester.tap(find.text('重试读取'));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.text('重试读取'));
       } else {
         expect(find.textContaining('部分日志'), findsOneWidget);
       }
       final remaining = utf8.encode(store.sessions.values.single).length;
       final size = (remaining / 1024).toStringAsFixed(1);
       expect(find.textContaining('日志未完整记录 · $size KiB'), findsOneWidget);
-      await removeSelected();
+      await _removeSelected(tester);
       expect(store.sessions, isEmpty);
       expect(find.byType(CheckboxListTile), findsNothing);
     });
@@ -240,24 +187,14 @@ void main() {
     logger.startSession('second').end(DiagnosticOutcome.success);
     await logger.flush();
     final exporter = _Exporter();
-    await _showManagerButton(tester, logger, exporter: exporter);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('全选记录'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '清理所选'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '清理'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger, exporter: exporter);
+    await tester.tapAndSettle(find.text('全选记录'));
+    await _removeSelected(tester);
     expect(store.sessions, hasLength(1));
     expect(find.byType(CheckboxListTile), findsOneWidget);
     expect(find.textContaining('部分日志'), findsOneWidget);
-    expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-      isTrue,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '导出'));
-    await tester.pumpAndSettle();
+    _expectSelected(tester, isTrue);
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
     final sessions = jsonDecode(exporter.content!)['sessions'] as List;
     expect(sessions.single['sessionId'], store.sessions.keys.single);
   });
@@ -268,26 +205,13 @@ void main() {
     logger.startSession('first').end(DiagnosticOutcome.success);
     logger.startSession('second').end(DiagnosticOutcome.success);
     await logger.flush();
-    await _showManagerButton(tester, logger);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '清理所选'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '清理'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger);
+    await _removeSelected(tester);
     expect(store.sessions, hasLength(1));
     expect(find.textContaining('所选日志已清理'), findsOneWidget);
     expect(find.textContaining('列表刷新失败'), findsOneWidget);
-    expect(
-      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-      isFalse,
-    );
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '导出'))
-          .onPressed,
-      isNull,
-    );
+    _expectSelected(tester, isFalse);
+    _expectExportDisabled(tester);
   });
 
   for (final legacy in [false, true]) {
@@ -302,29 +226,22 @@ void main() {
       logger.startSession('ready').end(DiagnosticOutcome.success);
       await logger.flush();
       final exporter = _Exporter();
-      await _showManagerButton(tester, logger, exporter: exporter);
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
+      await _mountManager(tester, logger, exporter: exporter);
       expect(find.byType(CheckboxListTile), findsNWidgets(2));
       expect(find.textContaining('暂时无法读取'), findsOneWidget);
       final export = find.widgetWithText(FilledButton, '导出');
-      await tester.tap(export);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(export);
       final rows = jsonDecode(exporter.content!)['sessions'] as List;
       expect(rows.single['sessionId'], 'ready');
 
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('全选记录'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('打开日志'));
+      await tester.tapAndSettle(find.text('全选记录'));
       expect(tester.widget<FilledButton>(export).onPressed, isNull);
       store.blocked = false;
-      await tester.tap(find.text('重试读取'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('重试读取'));
       expect(find.textContaining('暂时无法读取'), findsNothing);
       expect(find.text('取消全选'), findsOneWidget);
-      await tester.tap(export);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(export);
       expect(jsonDecode(exporter.content!)['sessions'], hasLength(2));
     });
   }
@@ -335,23 +252,12 @@ void main() {
     logger.startSession('blocked').end(DiagnosticOutcome.failed);
     await logger.flush();
     await expectLater(logger.readSessions(), throwsStateError);
-    await _showManagerButton(tester, logger);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger);
     final tile = find.byType(CheckboxListTile);
     expect(tester.widget<CheckboxListTile>(tile).value, isFalse);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '导出'))
-          .onPressed,
-      isNull,
-    );
-    await tester.tap(find.widgetWithText(TextButton, '清理所选'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '清理'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
+    _expectExportDisabled(tester);
+    await _removeSelected(tester);
     expect(store.sessions, isEmpty);
     expect(find.text('暂无日志记录'), findsOneWidget);
   });
@@ -360,11 +266,8 @@ void main() {
     final store = _UnreadableLog(false);
     final logger = AppLogger(store: store)..enabled = true;
     final sink = logger.startSession('blocked');
-    await _showManagerButton(tester, logger);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(CheckboxListTile));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger);
+    await tester.tapAndSettle(find.byType(CheckboxListTile));
     store.blocked = false;
     store.retry = Completer<void>();
     await tester.tap(find.text('重试读取'));
@@ -380,14 +283,11 @@ void main() {
 
   testWidgets('空日志不自动勾选，手动勾选可清理且不能导出', (tester) async {
     final store = MemoryLogStore()..sessions['empty'] = '';
-    await _showManagerButton(tester, AppLogger(store: store));
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, AppLogger(store: store));
     final tile = find.byType(CheckboxListTile);
     expect(tester.widget<CheckboxListTile>(tile).value, isFalse);
     expect(find.textContaining('没有可导出的内容'), findsOneWidget);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     final export = find.widgetWithText(FilledButton, '导出');
     final clear = find.widgetWithText(TextButton, '清理所选');
     expect(tester.widget<FilledButton>(export).onPressed, isNull);
@@ -396,15 +296,16 @@ void main() {
 
   for (final path in ['Download/TrafArch/log (1).json', 'Download/']) {
     testWidgets('日志导出关闭后显示系统返回的位置，重新打开后取消不重复提示 $path', (tester) async {
-      final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-      logger.startSession('finished').end(DiagnosticOutcome.success);
+      final logger = _finishedLog();
       final exporter = _Exporter()..path = path;
-      await _showManagerButton(tester, logger, exporter: exporter);
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
+      await _mountManager(tester, logger, exporter: exporter);
       await tester.tap(find.widgetWithText(FilledButton, '导出'));
       await tester.pump();
-      for (var i = 0; i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty; i++) {
+      for (
+        var i = 0;
+        i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(find.byType(AlertDialog), findsNothing);
@@ -413,21 +314,16 @@ void main() {
       await tester.pump(const Duration(seconds: 12));
       await tester.pumpAndSettle();
       expect(message, findsNothing);
-      await tester.tap(find.text('打开日志'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('打开日志'));
+      await tester.tapAndSettle(find.text('取消'));
       expect(message, findsNothing);
     });
   }
 
   testWidgets('日志保存失败留在管理器，不显示成功，重试后才报告本次位置', (tester) async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    logger.startSession('finished').end(DiagnosticOutcome.success);
+    final logger = _finishedLog();
     final exporter = _Exporter()..fail = true;
-    await _showManagerButton(tester, logger, exporter: exporter);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger, exporter: exporter);
     final export = find.widgetWithText(FilledButton, '导出');
     await tester.tap(export);
     await tester.pump();
@@ -445,15 +341,11 @@ void main() {
   });
 
   testWidgets('日志保存完成只关闭原管理器，保留后来打开的窗口', (tester) async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    logger.startSession('finished').end(DiagnosticOutcome.success);
+    final logger = _finishedLog();
     final pending = Completer<String>();
     final exporter = _Exporter()..pending = pending;
-    await _showManagerButton(tester, logger, exporter: exporter);
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '导出'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger, exporter: exporter);
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
     expect(exporter.content, isNotNull);
     final context = tester.element(find.byType(AlertDialog));
     final next = showDialog<String>(
@@ -476,7 +368,11 @@ void main() {
     expect(find.text('后来的窗口'), findsOneWidget);
     await tester.tap(find.text('我知道了'));
     await tester.pump();
-    for (var i = 0; i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty; i++) {
+    for (
+      var i = 0;
+      i < 30 && find.byType(AlertDialog).evaluate().isNotEmpty;
+      i++
+    ) {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(await next, 'closed');
@@ -489,33 +385,10 @@ void main() {
     logger.startSession('first').end(DiagnosticOutcome.success);
     logger.startSession('second').end(DiagnosticOutcome.success);
     final exporter = _Exporter();
-    final app = AppDependencies(
-      database: testDatabase(),
-      bundle: MissingTestAssets(),
-      settingsStore: MemorySettingsStore(),
-      logger: logger,
-      logExporter: exporter,
-    );
-    addTearDown(app.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => showDiagnosticExportDialog(context, app),
-              child: const Text('打开日志'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('打开日志'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('全选记录'));
-    await tester.pumpAndSettle();
+    await _mountManager(tester, logger, exporter: exporter, feedback: false);
+    await tester.tapAndSettle(find.text('全选记录'));
     expect(find.text('取消全选'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '导出'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, '导出'));
     expect(
       (jsonDecode(exporter.content!)['sessions'] as List)
           .map((s) => s['sessionId'])
@@ -541,10 +414,39 @@ class _Exporter implements LogExporter {
   }
 }
 
-Future<void> _showManagerButton(
+Future<void> _removeSelected(WidgetTester tester) async {
+  await tester.tapAndSettle(find.widgetWithText(TextButton, '清理所选'));
+  await tester.tapAndSettle(find.widgetWithText(FilledButton, '清理'));
+}
+
+void _expectSelected(WidgetTester tester, Matcher expected) {
+  expect(
+    tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+    expected,
+  );
+}
+
+void _expectExportDisabled(WidgetTester tester) {
+  expect(
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, '导出'))
+        .onPressed,
+    isNull,
+  );
+}
+
+AppLogger _finishedLog() {
+  final logger = AppLogger(store: MemoryLogStore())..enabled = true;
+  logger.startSession('finished').end(DiagnosticOutcome.success);
+  return logger;
+}
+
+Future<void> _mountManager(
   WidgetTester tester,
   AppLogger logger, {
   _Exporter? exporter,
+  bool feedback = true,
+  bool open = true,
 }) async {
   final app = AppDependencies(
     database: testDatabase(),
@@ -556,10 +458,17 @@ Future<void> _showManagerButton(
   addTearDown(app.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      theme: GalleryTokens(scheme: ColorScheme.fromSeed(seedColor: Colors.blue))
-          .theme(),
-      builder: (context, child) =>
-          GalleryFeedbackHost(mainPage: true, docked: false, child: child!),
+      theme: feedback
+          ? GalleryTokens(scheme: ColorScheme.fromSeed(seedColor: Colors.blue))
+                .theme()
+          : null,
+      builder: feedback
+          ? (context, child) => GalleryFeedbackHost(
+              mainPage: true,
+              docked: false,
+              child: child!,
+            )
+          : null,
       home: Builder(
         builder: (context) => Scaffold(
           body: TextButton(
@@ -570,6 +479,7 @@ Future<void> _showManagerButton(
       ),
     ),
   );
+  if (open) await tester.tapAndSettle(find.text('打开日志'));
 }
 
 class _UnreadableLog extends MemoryLogStore {

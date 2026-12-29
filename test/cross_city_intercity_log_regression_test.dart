@@ -1,22 +1,18 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_application_display.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
-import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 
+import 'support/archive_captures.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
+import 'support/trip_cycle_replay.dart';
 import 'support/tu_scenario.dart';
 
 // Complete 1E bodies at slots 1/2 in transit_card_log_20261104_174831.txt.
@@ -35,43 +31,51 @@ const _reportedHex = {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync('trafarch-intercity-log-');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(stationScenario(intercityExample));
-    await reference.initialize();
+    reference = await openTestReference(
+      'trafarch-intercity-log-',
+      () => stationScenario(intercityExample),
+    );
     expect(reference.knowledge!.loadIssues, isEmpty);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test(
     'reported same-acceptance-city intercity ride resolves both endpoints',
     () {
-      final records = _reportedRecords();
-      final journey = projectJourneys(_liveEvents(records, reference)).single;
+      final records = parseReportedCycles(_reportedHex);
+      final journey = projectJourneys(
+        liveCycleEvents(
+          records,
+          journeyDisplay(reference, Currency.cny),
+          buildProcessJourneyPositions(records),
+        ),
+      ).single;
 
       _expectReportedJourney(journey);
       _expectRawRecords(records);
     },
   );
 
-  test(
-    'new captured intercity display retains cross-city station evidence',
-    () {
-      final records = _savedRecords(reference, restoreFields: false);
+  for (final (name, restore) in [
+    (
+      'new captured intercity display retains cross-city station evidence',
+      false,
+    ),
+    ('captured intercity endpoints and cities survive JSON restore', true),
+  ]) {
+    test(name, () {
+      final records = savedCycleRecords(
+        reference,
+        parseReportedCycles(_reportedHex),
+        capture: 'intercity-capture',
+        version: 14,
+        restoreFields: restore,
+        checkRaw: _expectRawRecords,
+      );
       final before = jsonEncode([for (final record in records) record.fields]);
-      final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+      final projection = presentRecordsOnly(records);
       final journey = projectJourneys([
         for (final entry in projection.entries) entry.journeyEvent!,
       ]).single;
@@ -79,21 +83,8 @@ void main() {
       _expectReportedJourney(journey);
       expect(jsonEncode([for (final record in records) record.fields]), before);
       _expectSavedRaw(records);
-    },
-  );
-
-  test('captured intercity endpoints and cities survive JSON restore', () {
-    final records = _savedRecords(reference, restoreFields: true);
-    final before = jsonEncode([for (final record in records) record.fields]);
-    final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
-    final journey = projectJourneys([
-      for (final entry in projection.entries) entry.journeyEvent!,
-    ]).single;
-
-    _expectReportedJourney(journey);
-    expect(jsonEncode([for (final record in records) record.fields]), before);
-    _expectSavedRaw(records);
-  });
+    });
+  }
 }
 
 void _expectReportedJourney<T>(JourneyPresentation<T> journey) {
@@ -111,17 +102,6 @@ void _expectReportedJourney<T>(JourneyPresentation<T> journey) {
   expect(journey.cityLabel, isNull);
 }
 
-List<TUnionProcessRecord> _reportedRecords() => [
-  for (final entry in _reportedHex.entries)
-    TUnionProcessRecord(
-      sfi: 0x1E,
-      recordNumber: entry.key,
-      recordName: '循环记录${entry.key}',
-      raw: _bytes(entry.value),
-      trip: const TUnionProcessParser().parseCycleTrip(_bytes(entry.value)),
-    ),
-];
-
 void _expectRawRecords(List<TUnionProcessRecord> records) {
   expect(records.map((record) => record.recordNumber), [1, 2]);
   expect(records.map((record) => record.trip!.cityCode), ['3370', '3370']);
@@ -135,104 +115,12 @@ void _expectRawRecords(List<TUnionProcessRecord> records) {
   expect(records.map((record) => record.trip!.rawHex), _reportedHex.values);
 }
 
-List<JourneyEvent<TripEntryInfo>> _liveEvents(
-  List<TUnionProcessRecord> records,
-  ReferenceDataController reference,
-) {
-  final display = _display(reference);
-  final positions = buildProcessJourneyPositions(records);
-  return [
-    for (final source in records)
-      describeJourneyEvent(
-        ProcessTripEntry(source.trip!),
-        display,
-        describeTripEntry(
-          ProcessTripEntry(source.trip!),
-          display,
-          remote: false,
-        ),
-        processPositions: positions[source.trip!]!,
-      ),
-  ];
-}
-
-List<ArchiveHistoryRecord> _savedRecords(
-  ReferenceDataController reference, {
-  required bool restoreFields,
-}) {
-  const context = ArchiveContext(
-    systemId: 'TU',
-    applicationId: 'A000000632010105',
-    currencyCode: 'CNY',
-    minorUnitDigits: 2,
-    clockBasis: 'captured-local',
-    timeZoneOffsetMinutes: 480,
-  );
-  final records = _reportedRecords();
-  final snapshot = CardSessionSnapshot(
-    context: context,
-    processTrips: [for (final record in records) record.trip!],
-  );
-  final encoded = snapshot.encode();
-  final restored = CardSessionSnapshot.decode(encoded)!;
-  expect(restored.encode(), encoded);
-  _expectRawRecords(records);
-  final cycle = (jsonDecode(restored.encode()) as Map)['cycle'] as List;
-  return [
-    for (var i = 0; i < records.length; i++)
-      ArchiveHistoryRecord(
-        kind: ArchiveRecordKind.process,
-        fields: _jsonFields({
-          ...Map<String, dynamic>.from(cycle[i] as Map),
-          'capturedDisplay': captureProcessDisplay(
-            reference.knowledge!,
-            records[i].trip!,
-          ),
-        }, restore: restoreFields),
-        context: context,
-        cardCityCode: '3370',
-        sources: [
-          ArchiveRecordSource('intercity-capture', 'cycle[$i]', 14, {
-            'record': {
-              'sfi': 0x1E,
-              'recordNumber': records[i].recordNumber,
-              'recordNumberIsReliable': true,
-              'rawHex': records[i].trip!.rawHex,
-            },
-          }),
-        ],
-      ),
-  ];
-}
-
-Map<String, dynamic> _jsonFields(
-  Map<String, dynamic> fields, {
-  required bool restore,
-}) => restore
-    ? Map<String, dynamic>.from(jsonDecode(jsonEncode(fields)) as Map)
-    : fields;
-
 void _expectSavedRaw(List<ArchiveHistoryRecord> records) {
   expect(records.map((record) => record.fields['cityCode']), ['3370', '3370']);
   expect(records.map((record) => record.fields['rawHex']), _reportedHex.values);
   expect(records.map((record) => record.fields['amountFen']), [0, 0]);
   expect(records.map((record) => record.fields['balanceFen']), [1500, 1500]);
 }
-
-TripPresentationContext _display(ReferenceDataController reference) =>
-    TripPresentationContext(
-      currency: Currency.cny,
-      cityNameOf: reference.cityNameOf,
-      resolveStationMatch: reference.resolveStationMatch,
-      resolveCycleStationMatch: reference.resolveCycleStationMatch,
-      resolveLineName: reference.resolveLineName,
-      resolveBusLocation: reference.resolveBusLocation,
-    );
-
-List<int> _bytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
 
 List<int>? _civilParts(DateTime? time) => time == null
     ? null

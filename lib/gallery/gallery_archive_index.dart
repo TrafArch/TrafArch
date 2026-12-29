@@ -424,6 +424,22 @@ class _ArchiveDisplayCodec {
     return row;
   }
 
+  // Both display index formats retain the captured clock, mode and endpoints
+  // at the same positions, independently of their card or ticket references.
+  static AnnualFootprintClock _readRideClock(List ride) => AnnualFootprintClock(
+    DateTime.fromMillisecondsSinceEpoch(ride[2] as int, isUtc: true),
+    precision: AnnualFootprintTimePrecision.values.byName(ride[3] as String),
+  );
+
+  static List<AnnualFootprintEndpoint> _readRideEndpoints(List ride) => [
+    for (final point in (ride[5] as List).cast<List>())
+      AnnualFootprintEndpoint(
+        city: _readPlace(point[0] as List?),
+        line: _readPlace(point[1] as List?),
+        station: _readPlace(point[2] as List?),
+      ),
+  ];
+
   static List<String?>? _writePlace(AnnualFootprintPlace? place) =>
       place == null ? null : [place.id, place.label, place.subtitle];
 
@@ -534,21 +550,9 @@ class _ArchiveDisplayCodec {
     for (final ride in (data['rides'] as List).cast<List>()) {
       capture.rides[_readRecord(ride[0] as GalleryRecord)] = (
         key: ride[1] as String,
-        clock: AnnualFootprintClock(
-          DateTime.fromMillisecondsSinceEpoch(ride[2] as int, isUtc: true),
-          precision: AnnualFootprintTimePrecision.values.byName(
-            ride[3] as String,
-          ),
-        ),
+        clock: _readRideClock(ride),
         mode: TripModeFilter.values.byName(ride[4] as String),
-        endpoints: [
-          for (final point in (ride[5] as List).cast<List>())
-            AnnualFootprintEndpoint(
-              city: _readPlace(point[0] as List?),
-              line: _readPlace(point[1] as List?),
-              station: _readPlace(point[2] as List?),
-            ),
-        ],
+        endpoints: _readRideEndpoints(ride),
       );
     }
     return (card: card, capture: capture);

@@ -42,7 +42,6 @@ abstract final class GalleryMotion {
   static const popupMaxStagger = Duration(milliseconds: 80);
   static const popupEnterCurve = Curves.easeOutCubic;
   static const popupExitCurve = Curves.easeInCubic;
-  static const popupStandardCurve = Curves.easeInOut;
   static const popupResizeCurve = Curves.easeInOutCubic;
   static const popupScale = .985;
   static const popupEnterOffset = 18.0;

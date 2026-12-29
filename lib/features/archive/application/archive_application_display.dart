@@ -34,9 +34,10 @@ Map<String, dynamic> captureBusApplicationDisplay(
 ) {
   if (knowledge.loadIssues.containsKey('TU')) return const {};
   Map<String, String> endpoint(bool entry) {
+    final cityCode = entry ? record.entryCityCode : record.exitCityCode;
     final location = resolveTunionBusLocation(
       stations: knowledge.stationCodes,
-      cityCode: _city(entry ? record.entryCityCode : record.exitCityCode),
+      cityCode: _city(cityCode),
       field: busRecordLocationField(
         entry ? record.entryLineCode : record.exitLineCode,
         entry ? record.entryStationCode : record.exitStationCode,
@@ -49,16 +50,7 @@ Map<String, dynamic> captureBusApplicationDisplay(
             : -record.transactionAmountFen!,
       ),
     );
-    return _labels(
-      location.lineLabel,
-      location.stationLabel,
-      cityName: _cityName(
-        knowledge,
-        entry ? record.entryCityCode : record.exitCityCode,
-      ),
-      locationCityCode: location.match.resolvedCityCode,
-      locationCityName: _cityName(knowledge, location.match.resolvedCityCode),
-    );
+    return _busLabels(knowledge, _cityName(knowledge, cityCode), location);
   }
 
   return _endpoints(endpoint(true), endpoint(false));
@@ -80,13 +72,7 @@ Map<String, String> captureProcessDisplay(
       field: record.lineStationCode,
       context: busContextForCycle(record),
     ).withSupplement(busSupplement);
-    return _labels(
-      location.lineLabel,
-      location.stationLabel,
-      cityName: cityName,
-      locationCityCode: location.match.resolvedCityCode,
-      locationCityName: _cityName(knowledge, location.match.resolvedCityCode),
-    );
+    return _busLabels(knowledge, cityName, location);
   }
   final city = _city(
     normalizeTunionAcquirerCity(
@@ -106,13 +92,7 @@ Map<String, String> captureProcessDisplay(
       appType: record.appTypeCode,
     );
   }
-  return _labels(
-    match.lineName,
-    match.stationName,
-    cityName: cityName,
-    locationCityCode: match.resolvedCityCode,
-    locationCityName: _cityName(knowledge, match.resolvedCityCode),
-  );
+  return _labels(knowledge, cityName, match, match.lineName, match.stationName);
 }
 
 Map<String, dynamic> _endpoints(
@@ -151,11 +131,11 @@ Map<String, String> _railEndpoint(
           : _lineName(stations, city, line.toRadixString(16).toUpperCase()) ??
                 _lineName(stations, city, line.toString()));
   return _labels(
+    knowledge,
+    _cityName(knowledge, cityCode),
+    match,
     lineName,
     match.stationName,
-    cityName: _cityName(knowledge, cityCode),
-    locationCityCode: match.resolvedCityCode,
-    locationCityName: _cityName(knowledge, match.resolvedCityCode),
   );
 }
 
@@ -169,18 +149,32 @@ String? _lineName(StationCodeTable stations, String city, String code) {
       stations.lookupLineName(rawLineCode: code, cityCode: city);
 }
 
+Map<String, String> _busLabels(
+  KnowledgeBase knowledge,
+  String? city,
+  TunionBusLocation location,
+) => _labels(
+  knowledge,
+  city,
+  location.match,
+  location.lineLabel,
+  location.stationLabel,
+);
+
 Map<String, String> _labels(
-  String? line,
-  String? station, {
+  KnowledgeBase knowledge,
   String? cityName,
-  String? locationCityCode,
-  String? locationCityName,
-}) => {
+  StationMatch match,
+  String? line,
+  String? station,
+) => {
   'cityName': ?_label(cityName),
   'line': ?_label(line),
   'station': ?_label(station),
-  'locationCityCode': ?locationCityCode,
-  if (locationCityCode != null) 'locationCityName': ?_label(locationCityName),
+  if (match.resolvedCityCode case final code?) ...{
+    'locationCityCode': code,
+    'locationCityName': ?_label(_cityName(knowledge, code)),
+  },
 };
 
 String? _cityName(KnowledgeBase knowledge, String? code) {

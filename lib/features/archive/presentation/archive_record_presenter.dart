@@ -1,3 +1,4 @@
+import '../../../shared/card_clock.dart';
 import '../domain/archive_context.dart';
 import '../domain/captured_archive_time.dart';
 import '../application/archive_history.dart';
@@ -28,7 +29,10 @@ int? archiveRecordBalanceFen(ArchiveHistoryRecord record) {
     return fields['balanceFen'] is int ? fields['balanceFen'] as int : null;
   }
   if (record.kind != ArchiveRecordKind.transaction) return null;
-  return capturedTransactionBalance(fields, _parseVersion(record)).fen;
+  return capturedTransactionBalance(
+    fields,
+    archiveRecordParseVersion(record),
+  ).fen;
 }
 
 /// 交易余额是否为过程记录原值；v8 起以捕获时显式保存的来源为准。
@@ -36,13 +40,36 @@ bool archiveRecordBalanceIsRecorded(ArchiveHistoryRecord record) {
   if (record.kind != ArchiveRecordKind.transaction) return true;
   return capturedTransactionBalance(
     record.fields,
-    _parseVersion(record),
+    archiveRecordParseVersion(record),
   ).isRecorded;
 }
 
-int _parseVersion(ArchiveHistoryRecord record) {
+int archiveRecordParseVersion(ArchiveHistoryRecord record) {
   final sources = record.sources;
   return sources.isEmpty ? 1 : sources.first.capturedParseVersion;
+}
+
+String archiveRecordBalanceLabel(ArchiveHistoryRecord record) =>
+    archiveRecordBalanceIsRecorded(record) ? '记录余额' : '交易后余额';
+
+/// The field order is shared by details and textual archive exports.
+const archiveAmountFields = {
+  'amountFen': '金额',
+  'entryBalanceFen': '进站时余额',
+  'entryAmountFen': '进入时金额',
+  'exitAmountFen': '离开时金额',
+  'transactionAmountFen': '交易金额',
+  'annotateAmountFen': '标注金额',
+};
+
+int? archiveRecordAmount(ArchiveHistoryRecord record, String key) {
+  final fields = record.fields;
+  final projected =
+      record.kind == ArchiveRecordKind.process && key == 'amountFen'
+      ? verifiedArchivedCycleMoney(fields, record.context)?.amountFen
+      : null;
+  final value = projected ?? fields[key];
+  return value is int ? value : null;
 }
 
 String archiveRecordText(ArchiveHistoryRecord record) {
@@ -61,18 +88,6 @@ String archiveRecordText(ArchiveHistoryRecord record) {
           city.replaceAll('0', '').isNotEmpty &&
           local != city;
       parts.add('$label $value${remote ? '（异地用卡）' : ''}');
-    }
-  }
-
-  void amount(String key, String label) {
-    final projected =
-        record.kind == ArchiveRecordKind.process && key == 'amountFen'
-        ? verifiedArchivedCycleMoney(fields, context)?.amountFen
-        : null;
-    if (projected ?? fields[key] case final int value) {
-      final debit =
-          key == 'amountFen' && fields['consume'] == true && value > 0;
-      parts.add('$label ${debit ? '-' : ''}${context.formatAmount(value)}');
     }
   }
 
@@ -96,16 +111,19 @@ String archiveRecordText(ArchiveHistoryRecord record) {
     }
   }
   value('sequence', '序号');
-  amount('amountFen', '金额');
-  if (archiveRecordBalanceFen(record) case final balance?) {
-    final label = archiveRecordBalanceIsRecorded(record) ? '记录余额' : '交易后余额';
-    parts.add('$label ${context.formatAmount(balance)}');
+  for (final MapEntry(key: key, value: label) in archiveAmountFields.entries) {
+    if (archiveRecordAmount(record, key) case final value?) {
+      final debit =
+          key == 'amountFen' && fields['consume'] == true && value > 0;
+      parts.add('$label ${debit ? '-' : ''}${context.formatAmount(value)}');
+    }
+    if (key != 'amountFen') continue;
+    if (archiveRecordBalanceFen(record) case final balance?) {
+      parts.add(
+        '${archiveRecordBalanceLabel(record)} ${context.formatAmount(balance)}',
+      );
+    }
   }
-  amount('entryBalanceFen', '进站时余额');
-  amount('entryAmountFen', '进入时金额');
-  amount('exitAmountFen', '离开时金额');
-  amount('transactionAmountFen', '交易金额');
-  amount('annotateAmountFen', '标注金额');
   if (fields['mileage'] case final int mileage) parts.add('里程 $mileage 站');
   if (fields['directionCode'] case final int direction) {
     parts.add(
@@ -169,11 +187,8 @@ String archiveTimeText(int epoch, ArchiveContext context) {
   } on RangeError {
     return '$epoch 毫秒（时区换算超出显示范围，原值保留）';
   }
-  String two(int value) => value.toString().padLeft(2, '0');
-  final text =
-      '${time.year}-${two(time.month)}-${two(time.day)} '
-      '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
+  final text = cardDateTimeText(time);
   return offset == null
       ? '$text UTC（旧记录仅存时间戳，原始卡内时区未知）'
-      : '$text UTC${offset < 0 ? '-' : '+'}${two(offset.abs() ~/ 60)}:${two(offset.abs() % 60)}';
+      : '$text UTC${archiveOffsetText(offset)}';
 }

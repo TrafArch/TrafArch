@@ -84,6 +84,12 @@ ColorFilter _galleryBrandFilter(Color foreground, Color background) {
   ]);
 }
 
+Column _stretchColumn(List<Widget> children) =>
+    Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
+
+Column _leadingColumn(List<Widget> children) =>
+    Column(crossAxisAlignment: CrossAxisAlignment.start, children: children);
+
 extension _GalleryComponents on _GalleryViewState {
   double get _extraTextScale =>
       math.max(0, MediaQuery.textScalerOf(context).scale(14) / 14 - 1);
@@ -122,6 +128,31 @@ extension _GalleryComponents on _GalleryViewState {
       fontFeatures: const [FontFeature.tabularFigures()],
     ),
   );
+
+  Widget _caption(
+    String value, {
+    Color? color,
+    int? lines,
+    TextAlign? align,
+    bool mono = false,
+  }) => _text(
+    value,
+    role: GalleryTypography.caption,
+    color: color ?? t.muted,
+    lines: lines,
+    align: align,
+    mono: mono,
+  );
+
+  Widget _mutedLabel(String value, {TextAlign? align}) =>
+      _text(value, role: GalleryTypography.label, color: t.muted, align: align);
+
+  Widget _goHomeButton() =>
+      _button('前往首页', () => c.navigate(GalleryPage.home), primary: true);
+
+  Widget _panelRows(List<Widget> rows) =>
+      _panel(Column(children: rows), padding: EdgeInsets.zero);
+
   Widget _gap([double value = 12]) => SizedBox(height: value);
   Widget _panel(
     Widget child, {
@@ -379,39 +410,36 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _header(String title, {bool back = false}) => Padding(
     padding: const EdgeInsets.only(top: 12, bottom: 14),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: Row(
-            children: [
-              if (back) ...[
-                _icon(Icons.arrow_back_rounded, '返回', c.back),
-                const SizedBox(width: 8),
-              ],
-              Expanded(
-                child: Semantics(
-                  header: true,
-                  child: _text(title, role: GalleryTypography.page),
-                ),
-              ),
-              if (!back)
-                _actionGroup('page', [
-                  _icon(
-                    Icons.settings_outlined,
-                    '设置',
-                    () => c.navigate(GalleryPage.settings),
-                    outlined: false,
-                    grouped: true,
-                    color: t.text,
-                  ),
-                ]),
+    child: _leadingColumn([
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Row(
+          children: [
+            if (back) ...[
+              _icon(Icons.arrow_back_rounded, '返回', c.back),
+              const SizedBox(width: 8),
             ],
-          ),
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: _text(title, role: GalleryTypography.page),
+              ),
+            ),
+            if (!back)
+              _actionGroup('page', [
+                _icon(
+                  Icons.settings_outlined,
+                  '设置',
+                  () => c.navigate(GalleryPage.settings),
+                  outlined: false,
+                  grouped: true,
+                  color: t.text,
+                ),
+              ]),
+          ],
         ),
-      ],
-    ),
+      ),
+    ]),
   );
 
   Widget _icon(
@@ -540,8 +568,7 @@ extension _GalleryComponents on _GalleryViewState {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         _text(title, role: GalleryTypography.section),
-        if (trailing != null)
-          _text(trailing, role: GalleryTypography.caption, color: t.muted),
+        if (trailing != null) _caption(trailing),
       ],
     ),
   );
@@ -557,7 +584,7 @@ extension _GalleryComponents on _GalleryViewState {
       children: [
         SizedBox(
           width: math.min(112.0, MediaQuery.sizeOf(context).width * .35),
-          child: _text(label, role: GalleryTypography.label, color: t.muted),
+          child: _mutedLabel(label),
         ),
         const SizedBox(width: 12),
         Expanded(
@@ -590,12 +617,7 @@ extension _GalleryComponents on _GalleryViewState {
           align: TextAlign.center,
         ),
         _gap(8),
-        _text(
-          subtitle,
-          role: GalleryTypography.label,
-          color: t.muted,
-          align: TextAlign.center,
-        ),
+        _mutedLabel(subtitle, align: TextAlign.center),
         if (action != null) ...[_gap(18), action],
       ],
     ),
@@ -715,12 +737,7 @@ extension _GalleryComponents on _GalleryViewState {
     );
   }
 
-  Widget _amount(
-    GalleryCard card, {
-    double size = 36,
-    FontWeight weight = FontWeight.w600,
-    Alignment alignment = Alignment.centerLeft,
-  }) => LayoutBuilder(
+  Widget _amount(GalleryCard card, {required double size}) => LayoutBuilder(
     builder: (context, constraints) {
       final value = c.balanceFor(card);
       final known = RegExp(r'\d').hasMatch(value);
@@ -728,7 +745,7 @@ extension _GalleryComponents on _GalleryViewState {
         label: known ? '余额 $value' : '余额暂不可用',
         child: FittedBox(
           fit: BoxFit.scaleDown,
-          alignment: alignment,
+          alignment: Alignment.centerRight,
           child: _text(
             known ? value : '余额暂不可用',
             size: !known
@@ -736,7 +753,7 @@ extension _GalleryComponents on _GalleryViewState {
                 : value.length > 11
                 ? size * .78
                 : size,
-            weight: weight,
+            weight: FontWeight.w400,
             height: 1.2,
           ),
         ),
@@ -803,57 +820,54 @@ extension _GalleryComponents on _GalleryViewState {
   Widget _cardMetadata(GalleryCard card, _FaceInk? ink, {required String id}) {
     final color = ink?.secondary ?? t.cardTextSecondary;
     const caption = GalleryTypography.caption;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _gap(10),
-        Divider(
-          key: ValueKey('$id-divider-${card.id}'),
-          height: 1,
-          color: card.image == null
-              ? t.cardDivider
-              : color.withValues(alpha: .18),
-        ),
-        _gap(10),
-        LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            key: ValueKey('$id-footer-${card.id}'),
-            scrollDirection: Axis.horizontal,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _faceRegion(
-                    ink,
-                    _FaceField.number,
-                    _text(
-                      '${card.city} · ${card.type}',
-                      role: caption,
-                      size: 13,
-                      height: 18 / 13,
-                      color: color,
-                    ),
+    return _stretchColumn([
+      _gap(10),
+      Divider(
+        key: ValueKey('$id-divider-${card.id}'),
+        height: 1,
+        color: card.image == null
+            ? t.cardDivider
+            : color.withValues(alpha: .18),
+      ),
+      _gap(10),
+      LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          key: ValueKey('$id-footer-${card.id}'),
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                _faceRegion(
+                  ink,
+                  _FaceField.number,
+                  _text(
+                    '${card.city} · ${card.type}',
+                    role: caption,
+                    size: 13,
+                    height: 18 / 13,
+                    color: color,
                   ),
-                  const SizedBox(width: 12),
-                  _faceRegion(
-                    ink,
-                    _FaceField.date,
-                    _text(
-                      '最近读取 ${card.readDateLabel}',
-                      role: caption,
-                      size: 11,
-                      height: 16 / 11,
-                      color: color,
-                    ),
+                ),
+                const SizedBox(width: 12),
+                _faceRegion(
+                  ink,
+                  _FaceField.date,
+                  _text(
+                    '最近读取 ${card.readDateLabel}',
+                    role: caption,
+                    size: 11,
+                    height: 16 / 11,
+                    color: color,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
-      ],
-    );
+      ),
+    ]);
   }
 
   Widget _face(GalleryCard card) =>
@@ -861,9 +875,7 @@ extension _GalleryComponents on _GalleryViewState {
 
   Widget _homeFace(GalleryCard card, _FaceInk? ink) {
     final foreground = ink?.primary ?? _faceForegroundOf(card);
-    final cardNumber = _faceCardNumberText(card);
     final balance = _balancePresentation(card);
-    final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
     final numberStyle = GalleryTypography.amount.copyWith(
       inherit: false,
       color: foreground,
@@ -876,40 +888,6 @@ extension _GalleryComponents on _GalleryViewState {
       color: ink?.secondary ?? foreground,
       fontSize: 14,
       height: 20 / 14,
-    );
-    final amount = Semantics(
-      label: '余额，${balance.displayText}',
-      excludeSemantics: true,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerLeft,
-        child: balance.known
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  if (currencyLabel.isNotEmpty) ...[
-                    Text(
-                      currencyLabel,
-                      key: ValueKey('face-currency-${card.id}'),
-                      style: unitStyle,
-                    ),
-                    const SizedBox(width: 3),
-                  ],
-                  Text(
-                    balance.number,
-                    key: ValueKey('face-number-${card.id}'),
-                    style: numberStyle,
-                  ),
-                ],
-              )
-            : Text(
-                balance.displayText,
-                key: ValueKey('face-unknown-${card.id}'),
-                style: numberStyle,
-              ),
-      ),
     );
     return Container(
       key: ValueKey('card-face-${card.id}'),
@@ -927,71 +905,49 @@ extension _GalleryComponents on _GalleryViewState {
           Padding(
             padding: const EdgeInsets.all(20),
             child: IntrinsicHeight(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Align(
-                    alignment: Alignment.topLeft,
-                    child: _faceRegion(
-                      ink,
-                      _FaceField.title,
-                      Text(
-                        card.name,
-                        key: ValueKey('face-title-${card.id}'),
-                        style: GalleryTypography.card.copyWith(
-                          color: ink?.title ?? foreground,
-                          fontSize: 20,
-                          height: 26 / 20,
-                        ),
+              child: _stretchColumn([
+                Align(
+                  alignment: Alignment.topLeft,
+                  child: _faceRegion(
+                    ink,
+                    _FaceField.title,
+                    Text(
+                      card.name,
+                      key: ValueKey('face-title-${card.id}'),
+                      style: GalleryTypography.card.copyWith(
+                        color: ink?.title ?? foreground,
+                        fontSize: 20,
+                        height: 26 / 20,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              _faceRegion(ink, _FaceField.amount, amount),
-                              const SizedBox(height: 4),
-                              _faceRegion(
-                                ink,
-                                _FaceField.number,
-                                Container(
-                                  key: ValueKey('face-card-number-${card.id}'),
-                                  child: Text(
-                                    cardNumber,
-                                    semanticsLabel: '卡号，$cardNumber',
-                                    textAlign: TextAlign.left,
-                                    style: GalleryTypography.field.copyWith(
-                                      fontFamily: 'monospace',
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      fontSize: 14,
-                                      height: 20 / 14,
-                                      fontWeight: FontWeight.w500,
-                                      color: ink?.secondary ?? foreground,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
+                ),
+                const SizedBox(height: 4),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: _faceBalanceAndNumber(
+                            card,
+                            balance,
+                            ink,
+                            numberStyle: numberStyle,
+                            unitStyle: unitStyle,
                           ),
                         ),
-                        if (_faceBrands(card).isNotEmpty) ...[
-                          const SizedBox(width: 10),
-                          _FaceBrandMark(card: card, id: 'face'),
-                        ],
+                      ),
+                      if (_faceBrands(card).isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        _FaceBrandMark(card: card, id: 'face'),
                       ],
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ]),
             ),
           ),
         ],
@@ -1140,20 +1096,6 @@ extension _GalleryComponents on _GalleryViewState {
     ),
   );
 
-  Widget _expand(
-    String id,
-    String title,
-    List<Widget> children, {
-    bool initiallyOpen = false,
-    bool surface = true,
-  }) => _expandLazy(
-    id,
-    title,
-    () => children,
-    initiallyOpen: initiallyOpen,
-    surface: surface,
-  );
-
   Widget _expandLazy(
     String id,
     String title,
@@ -1166,61 +1108,55 @@ extension _GalleryComponents on _GalleryViewState {
         !collapsible ||
         c.expanded.contains(id) ||
         initiallyOpen && !c.expanded.contains('closed:$id');
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          expanded: open,
-          child: InkWell(
-            onTap: collapsible
-                ? () => c.update(() {
-                    if (open) {
-                      c.expanded.remove(id);
-                      c.expanded.add('closed:$id');
-                    } else {
-                      c.expanded.remove('closed:$id');
-                      c.expanded.add(id);
-                    }
-                  })
-                : null,
-            borderRadius: BorderRadius.circular(18),
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: surface ? 16 : 2,
-                vertical: 14,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _text(
-                      title,
-                      role: GalleryTypography.label,
-                      weight: FontWeight.w600,
-                    ),
+    final body = _stretchColumn([
+      Semantics(
+        expanded: open,
+        child: InkWell(
+          onTap: collapsible
+              ? () => c.update(() {
+                  if (open) {
+                    c.expanded.remove(id);
+                    c.expanded.add('closed:$id');
+                  } else {
+                    c.expanded.remove('closed:$id');
+                    c.expanded.add(id);
+                  }
+                })
+              : null,
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: surface ? 16 : 2,
+              vertical: 14,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _text(
+                    title,
+                    role: GalleryTypography.label,
+                    weight: FontWeight.w600,
                   ),
-                  if (collapsible) _expandArrow(open),
-                ],
-              ),
+                ),
+                if (collapsible) _expandArrow(open),
+              ],
             ),
           ),
         ),
-        _collapse(
-          open,
-          (_) => Padding(
-            padding: EdgeInsets.fromLTRB(
-              surface ? 16 : 0,
-              0,
-              surface ? 16 : 0,
-              12,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: buildChildren(),
-            ),
+      ),
+      _collapse(
+        open,
+        (_) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            surface ? 16 : 0,
+            0,
+            surface ? 16 : 0,
+            12,
           ),
+          child: _stretchColumn(buildChildren()),
         ),
-      ],
-    );
+      ),
+    ]);
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: surface ? _panel(body, padding: EdgeInsets.zero) : body,
@@ -1415,6 +1351,75 @@ class _GalleryTabbedListState extends State<_GalleryTabbedList> {
       children: widget.children,
     );
   }
+}
+
+List<Widget> _faceBalanceAndNumber(
+  GalleryCard card,
+  GalleryBalancePresentation balance,
+  _FaceInk? ink, {
+  required TextStyle numberStyle,
+  required TextStyle unitStyle,
+}) {
+  final cardNumber = _faceCardNumberText(card);
+  final currencyLabel = _faceCurrencyLabel(balance.currencyLabel);
+  final amount = Semantics(
+    label: '余额，${balance.displayText}',
+    excludeSemantics: true,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: balance.known
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                if (currencyLabel.isNotEmpty) ...[
+                  Text(
+                    currencyLabel,
+                    key: ValueKey('face-currency-${card.id}'),
+                    style: unitStyle,
+                  ),
+                  const SizedBox(width: 3),
+                ],
+                Text(
+                  balance.number,
+                  key: ValueKey('face-number-${card.id}'),
+                  style: numberStyle,
+                ),
+              ],
+            )
+          : Text(
+              balance.displayText,
+              key: ValueKey('face-unknown-${card.id}'),
+              style: numberStyle,
+            ),
+    ),
+  );
+  return [
+    _faceRegion(ink, _FaceField.amount, amount),
+    const SizedBox(height: 4),
+    _faceRegion(
+      ink,
+      _FaceField.number,
+      Container(
+        key: ValueKey('face-card-number-${card.id}'),
+        child: Text(
+          cardNumber,
+          semanticsLabel: '卡号，$cardNumber',
+          textAlign: TextAlign.left,
+          style: GalleryTypography.field.copyWith(
+            fontFamily: 'monospace',
+            fontFeatures: const [FontFeature.tabularFigures()],
+            fontSize: 14,
+            height: 20 / 14,
+            fontWeight: FontWeight.w500,
+            color: unitStyle.color,
+          ),
+        ),
+      ),
+    ),
+  ];
 }
 
 String _faceCardNumberText(GalleryCard card) {

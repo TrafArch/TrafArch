@@ -1,18 +1,18 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_back_gesture.dart';
+import 'support/gallery_fixture.dart';
 
 void main() {
   late GalleryController controller;
-  final surface = find.byKey(const ValueKey('gallery-modal-surface'));
-  final transform = find.byKey(const ValueKey('gallery-trip-transform'));
+  final surface = find.byValueKey('gallery-modal-surface');
+  final transform = find.byValueKey('gallery-trip-transform');
 
   Rect paintedSurface(WidgetTester tester) {
     final box = tester.renderObject<RenderBox>(transform);
@@ -20,16 +20,9 @@ void main() {
   }
 
   setUp(() {
-    controller =
-        GalleryController(
-            GalleryData(
-              jsonDecode(
-                File('assets/gallery/fixtures.json').readAsStringSync(),
-              ) as GalleryRecord,
-            ),
-          )
-          ..hasRead = true
-          ..navigate(GalleryPage.trips);
+    controller = sampleGalleryController()
+      ..hasRead = true
+      ..navigate(GalleryPage.trips);
   });
   tearDown(() => controller.dispose());
 
@@ -38,22 +31,18 @@ void main() {
     bool reduceMotion = false,
     Size size = const Size(412, 892),
   }) async {
-    tester.view.physicalSize = size;
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(size);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         FakeAccessibilityFeatures(disableAnimations: reduceMotion);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
   }
 
   testWidgets(
     'ticket expands from its measured anchor and reverses continuously',
     (tester) async {
       await pumpTrips(tester);
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('陆家嘴'));
       final entry = controller.navigationStack.last;
       expect(entry.anchorId, startsWith('trip-'));
       final anchor = entry.anchor!;
@@ -63,8 +52,8 @@ void main() {
       expect(first.width, closeTo(anchor.width, .1));
       expect(first.height, closeTo(anchor.height, .1));
       expect(transform, findsOneWidget);
-      final ticket = find.byKey(const ValueKey('trip-flight-ticket'));
-      final detail = find.byKey(const ValueKey('trip-flight-detail'));
+      final ticket = find.byValueKey('trip-flight-ticket');
+      final detail = find.byValueKey('trip-flight-detail');
       expect(tester.widget<Opacity>(ticket).opacity, 1);
       expect(tester.widget<Opacity>(detail).opacity, 0);
 
@@ -95,12 +84,10 @@ void main() {
     'drag cancellation restores and committed drag joins reverse flight',
     (tester) async {
       await pumpTrips(tester);
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('陆家嘴'));
       final resting = paintedSurface(tester);
-      final handle = find.byKey(const ValueKey('gallery-sheet-handle'));
-      await tester.drag(handle, const Offset(0, 25));
-      await tester.pumpAndSettle();
+      final handle = find.byValueKey('gallery-sheet-handle');
+      await tester.dragAndSettle(handle, const Offset(0, 25));
       expect(paintedSurface(tester).top, closeTo(resting.top, 1));
       final gesture = await tester.startGesture(tester.getCenter(handle));
       await gesture.moveBy(const Offset(0, 200));
@@ -160,22 +147,17 @@ void main() {
     'predictive popup return cancels and commits from current progress',
     (tester) async {
       await pumpTrips(tester);
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('陆家嘴'));
       final resting = paintedSurface(tester);
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .35);
+      await tester.previewBackSwipe(.35);
       final preview = paintedSurface(tester);
       expect(preview.height, lessThan(resting.height));
-      await sendBackGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.cancelBackSwipeAndSettle();
       expect(controller.overlay, GalleryOverlay.trip);
       expect(paintedSurface(tester).height, closeTo(resting.height, 1));
 
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
-      await sendBackGesture(tester, 'commitBackGesture');
-      await tester.pumpAndSettle();
+      await tester.previewBackSwipe(.4);
+      await tester.commitBackSwipeAndSettle();
       expect(controller.overlay, isNull);
       expect(surface, findsNothing);
       expect(tester.takeException(), isNull);
@@ -186,27 +168,21 @@ void main() {
     tester,
   ) async {
     await pumpTrips(tester);
-    await tester.tap(find.text('陆家嘴'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('陆家嘴'));
     final entry = controller.navigationStack.last;
-    final source = find.byKey(ValueKey('trip-source-${entry.anchorId}'));
+    final source = find.byValueKey('trip-source-${entry.anchorId}');
     double sourceOpacity() => tester
-        .widget<Opacity>(
-          find.descendant(of: source, matching: find.byType(Opacity)).first,
-        )
+        .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
         .opacity;
 
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', 1);
+    await tester.previewBackSwipe(1);
     expect(paintedSurface(tester), entry.anchor);
     expect(sourceOpacity(), 0);
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     expect(controller.overlay, GalleryOverlay.trip);
     expect(sourceOpacity(), 0);
 
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', 1);
+    await tester.previewBackSwipe(1);
     await sendBackGesture(tester, 'commitBackGesture');
     expect(transform, findsNothing);
     expect(sourceOpacity(), 1);
@@ -219,26 +195,22 @@ void main() {
       const wide = Size(1200, 900);
       const phone = Size(412, 892);
       await pumpTrips(tester, size: startWide ? wide : phone);
-      await tester.tap(find.text('陆家嘴').last);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('陆家嘴').last);
       final id = controller.navigationStack.last.anchorId;
-      final source = find.byKey(ValueKey('trip-source-$id'));
+      final source = find.byValueKey('trip-source-$id');
       double opacity() => tester
-          .widget<Opacity>(
-            find.descendant(of: source, matching: find.byType(Opacity)).first,
-          )
+          .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
           .opacity;
 
       expect(opacity(), 0);
       tester.view.physicalSize = startWide ? phone : wide;
       await tester.pumpAndSettle();
       expect(opacity(), 0);
-      await tester.tap(
-        find.descendant(of: surface, matching: find.byTooltip('关闭')),
+      await tester.tapAndPump(
+        surface.descendant(find.byTooltip('关闭')),
+        advanceMs: 190,
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 190));
-      expect(find.byKey(const ValueKey('trip-flight-ticket')), findsOneWidget);
+      expect(find.byValueKey('trip-flight-ticket'), findsOneWidget);
       expect(opacity(), 0);
       await tester.pumpAndSettle();
       expect(opacity(), 1);
@@ -254,10 +226,9 @@ void main() {
       for (var i = 0; i < 10; i++) {...first, 'exitStation': '终点$i'},
     ];
     await pumpTrips(tester, size: tall);
-    await tester.tap(find.text('终点6'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('终点6'));
     final id = controller.navigationStack.last.anchorId;
-    final source = find.byKey(ValueKey('trip-source-$id'));
+    final source = find.byValueKey('trip-source-$id');
     final original = tester.element(source);
     tester.view.physicalSize = const Size(412, 440);
     await tester.pumpAndSettle();
@@ -270,17 +241,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.element(source), isNot(same(original)));
     double opacity() => tester
-        .widget<Opacity>(
-          find.descendant(of: source, matching: find.byType(Opacity)).first,
-        )
+        .widget<Opacity>(source.descendant(find.byType(Opacity)).first)
         .opacity;
     expect(opacity(), 0);
-    await tester.tap(
-      find.descendant(of: surface, matching: find.byTooltip('关闭')),
+    await tester.tapAndPump(
+      surface.descendant(find.byTooltip('关闭')),
+      advanceMs: 190,
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 190));
-    expect(find.byKey(const ValueKey('trip-flight-ticket')), findsOneWidget);
+    expect(find.byValueKey('trip-flight-ticket'), findsOneWidget);
     expect(opacity(), 0);
     await tester.pumpAndSettle();
     expect(opacity(), 1);
@@ -292,8 +260,7 @@ void main() {
     tester,
   ) async {
     await pumpTrips(tester, size: const Size(1200, 900));
-    await tester.tap(find.text('陆家嘴').last);
-    await tester.pump();
+    await tester.tapAndPump(find.text('陆家嘴').last);
     final anchor = controller.navigationStack.last.anchor!;
     expect(paintedSurface(tester).top, closeTo(anchor.top, .1));
     expect(paintedSurface(tester).height, closeTo(anchor.height, .1));
@@ -309,8 +276,7 @@ void main() {
     'reduced motion fades at the final bounds without geometry flight',
     (tester) async {
       await pumpTrips(tester, reduceMotion: true);
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('陆家嘴'));
       final first = tester.getRect(surface);
       expect(transform, findsNothing);
       await tester.pumpAndSettle();

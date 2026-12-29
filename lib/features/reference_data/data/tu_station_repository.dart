@@ -119,26 +119,9 @@ class TuStationRepository
         in _lookup['rail_prefixes|$city'] ?? const <TuLookupValue>[]) {
       // This optional prefix list is scanned city-wide, even for an
       // unrelated terminal. Only complete labels are lookup candidates.
-      final raw = value.rawValue;
-      if (raw is! List ||
-          raw.length < 3 ||
-          raw[0] is! String ||
-          raw[1] is! String ||
-          raw[2] is! String) {
-        continue;
+      if (value.rawValue case [String type, String line, String station, ...]) {
+        yield value.asEntry(type, line, station);
       }
-      yield StationCodeEntry(
-        code: value.sourceKey,
-        sourceKey: value.sourceKey,
-        sourceField: value.sourceField,
-        type: raw[0] as String,
-        line: raw[1] as String,
-        station: raw[2] as String,
-        system: 'tu',
-        kind: 'metro',
-        datasetFile: 'tu:lookup',
-        rawValueJson: jsonEncode(raw),
-      );
     }
   }
 
@@ -158,58 +141,44 @@ class TuStationRepository
           .isEmpty) {
         return;
       }
-      for (final section in _lookup.entries) {
-        if (!section.key.startsWith('rail_prefixes|')) continue;
-        for (final prefix in section.value) {
-          final value = prefix.rawValue;
-          if (prefix.sourceField != field ||
-              !RegExp(r'^\d{4}[0-9A-F]{2}(?:[0-9A-F]{2})?$')
-                  .hasMatch(prefix.sourceKey) ||
-              value is! List ||
-              value.length != 3 ||
-              value[1] is! String ||
-              !(value[1] as String).contains('城际') ||
-              value[2] != '') {
+      for (final prefix in railPrefixes) {
+        if (prefix.sourceField != field) continue;
+        final line = prefix.intercityLine;
+        if (line == null) continue;
+        final owner = prefix.sourceKey.substring(0, 4);
+        final region = regionOf(owner);
+        if (region == null ||
+            StationCodeTable.tuRailSourceField(owner) != field) {
+          continue;
+        }
+        for (final row in entriesOfRegion(owner)) {
+          if (row.sourceField != field ||
+              row.sourceRegionCode != owner ||
+              !const {
+                'metro',
+                'intercity_rail',
+              }.contains(row.rawTransportType) ||
+              row.lineName != line ||
+              !prefix.containsStation(row.sourceKey, row.stationName)) {
             continue;
           }
-          final owner = prefix.sourceKey.substring(0, 4);
-          final region = regionOf(owner);
-          if (region == null ||
-              StationCodeTable.tuRailSourceField(owner) != field) {
+          final provenance = db.select(
+            'SELECT native_namespace,copy_role,record_kind,lookup_key_namespace '
+            'FROM record_provenance WHERE table_name=? AND station_id=?',
+            [region.tableName, row.stationId],
+          );
+          if (provenance.length != 1 ||
+              provenance.single['native_namespace'] != 'TU' ||
+              provenance.single['copy_role'] != 'native' ||
+              provenance.single['record_kind'] != 'station_mapping' ||
+              provenance.single['lookup_key_namespace'] != 'TU') {
             continue;
           }
-          for (final row in entriesOfRegion(owner)) {
-            if (row.sourceField != field ||
-                row.sourceRegionCode != owner ||
-                !const {
-                  'metro',
-                  'intercity_rail',
-                }.contains(row.rawTransportType) ||
-                row.lineName != value[1] ||
-                row.sourceKey.length !=
-                    (prefix.sourceKey.length == 6 ? 8 : 12) ||
-                !row.sourceKey.startsWith(prefix.sourceKey) ||
-                (row.stationName ?? '').trim().isEmpty) {
-              continue;
-            }
-            final provenance = db.select(
-              'SELECT native_namespace,copy_role,record_kind,lookup_key_namespace '
-              'FROM record_provenance WHERE table_name=? AND station_id=?',
-              [region.tableName, row.stationId],
-            );
-            if (provenance.length != 1 ||
-                provenance.single['native_namespace'] != 'TU' ||
-                provenance.single['copy_role'] != 'native' ||
-                provenance.single['record_kind'] != 'station_mapping' ||
-                provenance.single['lookup_key_namespace'] != 'TU') {
-              continue;
-            }
-            yield TuIntercityRailCandidate(
-              city: owner,
-              prefix: prefix,
-              station: entryForRecord(row),
-            );
-          }
+          yield TuIntercityRailCandidate(
+            city: owner,
+            prefix: prefix,
+            station: entryForRecord(row),
+          );
         }
       }
     } catch (error) {
@@ -224,12 +193,7 @@ class TuStationRepository
     if (record.regionCode != '5210' || record.sourceField != 'M0.W.a') {
       return true;
     }
-    return const {
-          'metro',
-          'tram',
-          'light_rail',
-          'intercity_rail',
-        }.contains(record.rawTransportType) &&
+    return StationCodeTable.railKinds.contains(record.rawTransportType) &&
         (record.sourceRegionCode == null || record.sourceRegionCode == '5210');
   }
 
@@ -238,10 +202,9 @@ class TuStationRepository
   /// 0x18 aliases never become 1E position fields.
   @override
   Iterable<StationCodeEntry> cityRailFieldCandidates(String city) sync* {
-    const railKinds = {'metro', 'tram', 'light_rail', 'intercity_rail'};
     for (final record in entriesOfRegion(city)) {
       if (!StationCodeTable.isTuRailSourceField(city, record.sourceField) ||
-          !railKinds.contains(record.rawTransportType) ||
+          !StationCodeTable.railKinds.contains(record.rawTransportType) ||
           (record.sourceRegionCode != null &&
               record.sourceRegionCode != city) ||
           !RegExp(r'^[0-9A-F]{4,16}$').hasMatch(record.sourceKey)) {
@@ -316,12 +279,6 @@ class TuStationRepository
     }
     return const [];
   }
-
-  StationMatch matchRailPrefix({
-    required String city,
-    required String key,
-    DateTime? time,
-  }) => TuLookupService(this).resolveRailKey(city: city, key: key, time: time);
 
   Database get _requireUserDb => _userDb ?? (throw StateError('用户站点存储不可用'));
 
@@ -427,12 +384,11 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     required String sourceKey,
     String? sourceField,
     String? regionCode,
-    String? regionName,
     String? transportType,
   }) {
     final key = _normalizeKey(sourceKey);
     if (key.isEmpty) return const [];
-    final region = findRegion(regionCode: regionCode, regionName: regionName);
+    final region = findRegion(regionCode: regionCode);
     if (region == null) return const [];
     final cols = _columnsOf(region.tableName);
     final col = _keyColumnOf(region);
@@ -440,18 +396,16 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
 
     final where = <String>['TRIM($col) = ?'];
     final args = <Object?>[key];
-    final field = sourceField?.trim() ?? '';
-    if (field.isNotEmpty) {
+    for (final (column, raw) in [
+      ('source_field', sourceField),
+      ('transport_type', transportType),
+    ]) {
+      final value = raw?.trim() ?? '';
+      if (value.isEmpty) continue;
       // 表无该列时无法满足收窄条件：返回空，避免放大成宽匹配。
-      if (!cols.contains('source_field')) return const [];
-      where.add('source_field = ?');
-      args.add(field);
-    }
-    final transport = transportType?.trim() ?? '';
-    if (transport.isNotEmpty) {
-      if (!cols.contains('transport_type')) return const [];
-      where.add('transport_type = ?');
-      args.add(transport);
+      if (!cols.contains(column)) return const [];
+      where.add('$column = ?');
+      args.add(value);
     }
     return _selectRegion(region, where.join(' AND '), args);
   }
@@ -462,38 +416,19 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
   /// 城市兜底，也不按名称相似度猜测。
   List<TuStationRecord> findStationsAcrossRegions({
     required String sourceKey,
-    String? sourceField,
-    String? transportType,
     int limit = 200,
   }) {
     final key = _normalizeKey(sourceKey);
     if (key.isEmpty || limit <= 0) return const [];
-    final field = sourceField?.trim() ?? '';
-    final transport = transportType?.trim() ?? '';
     final out = <TuStationRecord>[];
     for (final region in regions) {
       final cols = _columnsOf(region.tableName);
       final col = _keyColumnOf(region);
       if (cols == null || col == null) continue;
-      if (field.isNotEmpty && !cols.contains('source_field')) continue;
-      if (transport.isNotEmpty && !cols.contains('transport_type')) continue;
-      final where = <String>['TRIM($col) = ?'];
-      final args = <Object?>[key];
-      if (field.isNotEmpty) {
-        where.add('source_field = ?');
-        args.add(field);
-      }
-      if (transport.isNotEmpty) {
-        where.add('transport_type = ?');
-        args.add(transport);
-      }
       out.addAll(
-        _selectRegion(
-          region,
-          where.join(' AND '),
-          args,
-          limit: limit - out.length,
-        ),
+        _selectRegion(region, 'TRIM($col) = ?', [
+          key,
+        ], limit: limit - out.length),
       );
       if (out.length >= limit) break;
     }
@@ -503,16 +438,8 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
   // ---------------------------------------------------------------- 片段查询
 
   /// `source_key` 精确命中（供 [LiveStationSource.lookupEntry]）。
-  List<TuStationRecord> findByKey(String regionCode, String key) {
-    final normalized = _normalizeKey(key);
-    if (normalized.isEmpty) return const [];
-    return _memo('key|$regionCode|$normalized', () {
-      final region = regionOf(regionCode);
-      final col = region == null ? null : _keyColumnOf(region);
-      if (region == null || col == null) return const [];
-      return _selectRegion(region, 'TRIM($col) = ?', [normalized]);
-    });
-  }
+  List<TuStationRecord> findByKey(String regionCode, String key) =>
+      _query(regionCode, 'key', _normalizeKey(key), (col) => 'TRIM($col) = ?');
 
   /// 线路片段 + 站点片段联合命中。
   ///
@@ -524,42 +451,50 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     String lineFragment,
     String stationFragment,
   ) {
-    final line = _normalizeFragment(lineFragment);
-    final station = _normalizeFragment(stationFragment);
-    if (line.isEmpty || station.isEmpty) return const [];
-    return _memo('ls|$regionCode|$line|$station', () {
-      final region = regionOf(regionCode);
-      final col = region == null ? null : _keyColumnOf(region);
-      if (region == null || col == null) return const [];
-      return _selectRegion(
-        region,
-        '${_lineCondition(col, 1)} AND ${_stationCondition(col, 2)}',
-        [line, station],
-      );
-    });
+    return _query(
+      regionCode,
+      'ls',
+      StationCodeTable.normalizeFragment(lineFragment),
+      (col) => '${_lineCondition(col)} AND ${_stationCondition(col, 2)}',
+      StationCodeTable.normalizeFragment(stationFragment),
+    );
   }
 
   /// 站点片段单独命中（候选可能跨线路）。
-  List<TuStationRecord> fragStation(String regionCode, String stationFragment) {
-    final station = _normalizeFragment(stationFragment);
-    if (station.isEmpty) return const [];
-    return _memo('st|$regionCode|$station', () {
-      final region = regionOf(regionCode);
-      final col = region == null ? null : _keyColumnOf(region);
-      if (region == null || col == null) return const [];
-      return _selectRegion(region, _stationCondition(col, 1), [station]);
-    });
-  }
+  List<TuStationRecord> fragStation(
+    String regionCode,
+    String stationFragment,
+  ) => _query(
+    regionCode,
+    'st',
+    StationCodeTable.normalizeFragment(stationFragment),
+    (col) => _stationCondition(col, 1),
+  );
 
   /// 线路片段单独命中。
-  List<TuStationRecord> fragLine(String regionCode, String lineFragment) {
-    final line = _normalizeFragment(lineFragment);
-    if (line.isEmpty) return const [];
-    return _memo('ln|$regionCode|$line', () {
+  List<TuStationRecord> fragLine(String regionCode, String lineFragment) =>
+      _query(
+        regionCode,
+        'ln',
+        StationCodeTable.normalizeFragment(lineFragment),
+        _lineCondition,
+      );
+
+  List<TuStationRecord> _query(
+    String regionCode,
+    String prefix,
+    String first,
+    String Function(String) condition, [
+    String? second,
+  ]) {
+    if (first.isEmpty || second == '') return const [];
+    final key = '$prefix|$regionCode|$first';
+    return _memo(second == null ? key : '$key|$second', () {
       final region = regionOf(regionCode);
-      final col = region == null ? null : _keyColumnOf(region);
-      if (region == null || col == null) return const [];
-      return _selectRegion(region, _lineCondition(col, 1), [line]);
+      if (region == null) return const [];
+      final col = _keyColumnOf(region);
+      if (col == null) return const [];
+      return _selectRegion(region, condition(col), [first, ?second]);
     });
   }
 
@@ -572,7 +507,7 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     String lineDigits,
     String stationTail,
   ) {
-    final line = _lineDigitsOf(lineDigits);
+    final line = StationCodeTable.lineNameDigitsOf(lineDigits);
     final tail = stationTail.trim();
     if (line == null || tail.isEmpty) return const [];
     return _memo('tail|$regionCode|$line|$tail', () {
@@ -580,7 +515,7 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
       if (region == null) return const [];
       return [
         for (final r in entriesOfRegion(regionCode))
-          if (_lineDigitsOf(r.lineName) == line &&
+          if (StationCodeTable.lineNameDigitsOf(r.lineName) == line &&
               StationCodeTable.tailDigitsOf(r.sourceKey, 2) == tail)
             r,
       ];
@@ -606,7 +541,7 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
     if (_lineNameScanned.contains(regionCode)) return null;
     _lineNameScanned.add(regionCode);
     for (final r in entriesOfRegion(regionCode)) {
-      final d = _lineDigitsOf(r.lineName);
+      final d = StationCodeTable.lineNameDigitsOf(r.lineName);
       final name = r.lineName;
       if (d == null || name == null || name.isEmpty) continue;
       _lineNames.putIfAbsent('$regionCode|$d', () => name);
@@ -638,8 +573,6 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
         out.add(
           RegionOverview(
             code: region.regionCode,
-            name: region.regionName,
-            province: region.province,
             lineCount: (row['l'] as num?)?.toInt() ?? 0,
             stationCount: (row['c'] as num?)?.toInt() ?? 0,
           ),
@@ -780,28 +713,18 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
 
   /// 站点解析：用户覆盖 → 原始地区表 → 唯一 / 歧义 / 未匹配。
   ///
-  /// 未匹配时不会伪造站名；调用方可按 [recordUnknown] 决定是否落库上报。
+  /// 未匹配时不会伪造站名；调用方可按 [recordUnknownStation] 决定是否落库上报。
   TuStationResolution resolve({
     required String sourceKey,
     String? sourceField,
     String? regionCode,
-    String? regionName,
-    String? transportType,
   }) {
     final key = _normalizeKey(sourceKey);
-    if (key.isEmpty ||
-        ((regionCode ?? '').isEmpty && (regionName ?? '').isEmpty)) {
+    if (key.isEmpty || (regionCode ?? '').isEmpty) {
       return TuStationResolution.unmatched;
     }
-    final region = findRegion(regionCode: regionCode, regionName: regionName);
-    if (region == null) {
-      return queryIssue == null
-          ? TuStationResolution.unmatched
-          : TuStationResolution(
-              confidence: TuStationMatchConfidence.unavailable,
-              issue: queryIssue,
-            );
-    }
+    final region = findRegion(regionCode: regionCode);
+    if (region == null) return _miss;
 
     final override = queryOverride(
       region.regionCode,
@@ -819,15 +742,8 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
       sourceKey: key,
       sourceField: sourceField,
       regionCode: region.regionCode,
-      transportType: transportType,
     );
-    if (queryIssue != null) {
-      return TuStationResolution(
-        confidence: TuStationMatchConfidence.unavailable,
-        issue: queryIssue,
-      );
-    }
-    if (candidates.isEmpty) return TuStationResolution.unmatched;
+    if (queryIssue != null || candidates.isEmpty) return _miss;
 
     final identities = candidates
         .map((c) => (c.lineName, c.stationName, c.transportType))
@@ -839,6 +755,13 @@ CREATE TABLE IF NOT EXISTS tu_unknown_station_reports(
           : TuStationMatchConfidence.exact,
     );
   }
+
+  TuStationResolution get _miss => queryIssue == null
+      ? TuStationResolution.unmatched
+      : TuStationResolution(
+          confidence: TuStationMatchConfidence.unavailable,
+          issue: queryIssue,
+        );
 
   /// 清空进程内缓存（写入用户覆盖 / 数据库内容变化后调用）。
   void invalidate() {
@@ -952,15 +875,15 @@ station_id''';
   /// 线路片段条件：12 位码按完整 / 前两位 / 后两位三口径；
   /// 10 / 8 位码的线路固定为 5-6 位。
   /// 统一用「大写 + 去前导零」文本比较，避免 CAST 把 "5E" 解析成 5。
-  String _lineCondition(String col, int index) =>
+  String _lineCondition(String col) =>
       '''
 (
   (length(TRIM($col)) >= 12 AND (
-     LTRIM(UPPER(substr(TRIM($col), 5, 4)), '0') = ?$index
-     OR LTRIM(UPPER(substr(TRIM($col), 5, 2)), '0') = ?$index
-     OR LTRIM(UPPER(substr(TRIM($col), 7, 2)), '0') = ?$index))
+     LTRIM(UPPER(substr(TRIM($col), 5, 4)), '0') = ?1
+     OR LTRIM(UPPER(substr(TRIM($col), 5, 2)), '0') = ?1
+     OR LTRIM(UPPER(substr(TRIM($col), 7, 2)), '0') = ?1))
   OR (length(TRIM($col)) BETWEEN 7 AND 11 AND (
-     LTRIM(UPPER(substr(TRIM($col), 5, 2)), '0') = ?$index))
+     LTRIM(UPPER(substr(TRIM($col), 5, 2)), '0') = ?1))
 )''';
 
   /// 站点片段条件：
@@ -1045,14 +968,6 @@ station_id''';
     _ => 'other',
   };
 
-  static String? _lineDigitsOf(String? line) {
-    if (line == null) return null;
-    final m = RegExp(r'(\d+)').firstMatch(line);
-    if (m == null) return null;
-    final t = m.group(1)!.replaceFirst(RegExp(r'^0+'), '');
-    return t.isEmpty ? '0' : t;
-  }
-
   static String _digits(String s) => s.replaceAll(RegExp(r'[^0-9]'), '');
 
   static String _cell(Row row, String name) {
@@ -1067,11 +982,5 @@ station_id''';
   static String? _nullable(String raw) {
     final t = raw.trim();
     return t.isEmpty ? null : t;
-  }
-
-  /// 片段归一化：大写、保留 A-F、去前导零；空 / 全零（未写入）返回空串。
-  static String _normalizeFragment(String raw) {
-    final text = raw.trim().toUpperCase().replaceAll(RegExp(r'[^0-9A-F]'), '');
-    return text.replaceFirst(RegExp(r'^0+'), '');
   }
 }

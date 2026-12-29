@@ -1,23 +1,14 @@
+import '../../shared/card_clock.dart';
+import '../../protocols/bytes.dart' show formatHexByte;
 import '../transit_analysis/tunion_analysis_models.dart';
 import '../transit_analysis/shanghai_balance_display.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
 
 String expertValue(String? v) => v ?? '未知';
 
-String expertDate(DateTime? d) {
-  if (d == null) return '未知';
-  final m = d.month.toString().padLeft(2, '0');
-  final day = d.day.toString().padLeft(2, '0');
-  return '${d.year}-$m-$day';
-}
+String expertDate(DateTime? d) => d == null ? '未知' : cardDateText(d);
 
-String expertTime(DateTime? t) {
-  if (t == null) return '未知';
-  final h = t.hour.toString().padLeft(2, '0');
-  final m = t.minute.toString().padLeft(2, '0');
-  final s = t.second.toString().padLeft(2, '0');
-  return '${expertDate(t)} $h:$m:$s';
-}
+String expertTime(DateTime? t) => t == null ? '未知' : cardDateTimeText(t);
 
 String hexByte(int v) => v.toRadixString(16).padLeft(2, '0').toLowerCase();
 
@@ -29,23 +20,16 @@ String hexLower(String? v) => (v == null || v.isEmpty) ? '未知' : v.toLowerCas
 /// 1 字节值（两位小写 HEX）；缺省为"未知"。
 String hexByteCell(int? v) => v == null ? '未知' : hexByte(v);
 
-String intHexCell(int? v, {int width = 4}) {
+String intHexCell(int? v) {
   if (v == null) return '未知';
-  final hex = v.toRadixString(16).padLeft(width, '0').toLowerCase();
+  final hex = v.toRadixString(16).padLeft(4, '0').toLowerCase();
   return '($hex)$v';
 }
 
 /// 时间 `yyyy/MM/dd HH:mm:ss`；DateTime 缺失时按 BCD 原始位排布
 /// （如未写入的零值显示 0000/00/00 00:00:00）。
 String bcdTimeCell(DateTime? t, String? bcd) {
-  final digits = t != null
-      ? '${t.year.toString().padLeft(4, '0')}'
-            '${t.month.toString().padLeft(2, '0')}'
-            '${t.day.toString().padLeft(2, '0')}'
-            '${t.hour.toString().padLeft(2, '0')}'
-            '${t.minute.toString().padLeft(2, '0')}'
-            '${t.second.toString().padLeft(2, '0')}'
-      : bcd;
+  final digits = t == null ? bcd : dateTimeDigits(t);
   if (digits == null || digits.length != 14) return '未知';
   return '${digits.substring(0, 4)}/${digits.substring(4, 6)}/'
       '${digits.substring(6, 8)} '
@@ -107,14 +91,12 @@ String expertRawProcessRecord({
   String? name,
   bool reliable = true,
 }) {
-  final file = sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
+  final file = formatHexByte(sfi);
   final label = _processRecordLabel(number, name, reliable);
   return 'SFI 0x$file · $label\n$rawHex';
 }
 
-String hexBytes(List<int> bytes) => bytes
-    .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-    .join(' ');
+String hexBytes(List<int> bytes) => bytes.map(formatHexByte).join(' ');
 
 /// The formatter knows the captured currency and a namespace-specific lookup.
 class ExpertValues {

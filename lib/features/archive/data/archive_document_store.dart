@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
 import 'app_database.dart';
+import 'src/archive_queries.dart';
 import '../application/tu_reader_card_info.dart';
 import '../application/tu_reader_location.dart';
 import 'archive_identity_index.dart';
@@ -14,6 +15,7 @@ import '../domain/archive_balance.dart';
 import '../domain/card_archive_document.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
+import '../domain/src/sorted_json.dart';
 import '../domain/suica_manual_number.dart';
 
 /// The raw text stays private until the decoded card matches its index row.
@@ -70,16 +72,14 @@ class ArchiveDocumentStore {
   ''';
 
   Future<bool> hasIndexedBatch(String payload) async {
-    final row = await db
-        .customSelect(
-          '''
+    final row = await db.archiveRow(
+      '''
       SELECT 1 FROM card_read_batches WHERE id IN (
         SELECT $_batchId FROM (SELECT ? AS payload_json) d CROSS JOIN $_batchRows
       ) LIMIT 1
       ''',
-          variables: [Variable(payload)],
-        )
-        .getSingleOrNull();
+      [Variable(payload)],
+    );
     return row != null;
   }
 
@@ -109,14 +109,12 @@ class ArchiveDocumentStore {
   }
 
   Future<CardArchiveDocument?> read(String cardId) async {
-    final stored = await db
-        .customSelect(
-          'SELECT d.payload_json, d.dirty, s.card_fingerprint '
-          'FROM archive_documents d JOIN saved_cards s ON s.id=d.card_id '
-          'WHERE d.card_id=?',
-          variables: [Variable<String>(cardId)],
-        )
-        .getSingleOrNull();
+    final stored = await db.archiveRow(
+      'SELECT d.payload_json, d.dirty, s.card_fingerprint '
+      'FROM archive_documents d JOIN saved_cards s ON s.id=d.card_id '
+      'WHERE d.card_id=?',
+      [Variable<String>(cardId)],
+    );
     if (stored == null || stored.read<int>('dirty') != 0) {
       return refresh(cardId);
     }
@@ -156,9 +154,8 @@ class ArchiveDocumentStore {
         THEN d.payload_json END
       END
     ''';
-    final rows = await db
-        .customSelect(
-          '''
+    final rows = await db.archiveRows(
+      '''
       SELECT s.id, s.card_fingerprint, d.dirty,
         ${checkInSql ? checked : 'CASE WHEN d.dirty=0 THEN d.payload_json END'} AS payload_json
       FROM saved_cards s
@@ -166,11 +163,8 @@ class ArchiveDocumentStore {
       ${cardIds == null ? '' : 'WHERE s.id IN (SELECT value FROM json_each(?))'}
       ORDER BY s.last_read_at DESC, s.updated_at DESC, s.id ASC
       ''',
-          variables: [
-            if (cardIds != null) Variable(jsonEncode(cardIds.toList())),
-          ],
-        )
-        .get();
+      [if (cardIds != null) Variable(jsonEncode(cardIds.toList()))],
+    );
     final inputs = <ArchiveDocumentInput>[];
     for (final row in rows) {
       final id = row.read<String>('id');
@@ -190,9 +184,7 @@ class ArchiveDocumentStore {
     String cardId, {
     CardArchiveDocument? verifiedPrevious,
   }) async {
-    final card = await (db.select(
-      db.savedCards,
-    )..where((t) => t.id.equals(cardId))).getSingleOrNull();
+    final card = await db.archiveCardById(cardId).getSingleOrNull();
     if (card == null) {
       await db.customStatement(
         'DELETE FROM archive_documents WHERE card_id=?',
@@ -204,35 +196,21 @@ class ArchiveDocumentStore {
     // indexes changed (including a first TU-Reader fingerprint binding).
     var preserved = verifiedPrevious;
     if (preserved == null) {
-      final previous = await db
-          .customSelect(
-            'SELECT payload_json FROM archive_documents WHERE card_id=?',
-            variables: [Variable<String>(cardId)],
-          )
-          .getSingleOrNull();
+      final previous = await db.archiveRow(
+        'SELECT payload_json FROM archive_documents WHERE card_id=?',
+        [Variable<String>(cardId)],
+      );
       if (previous != null) {
         preserved = _decodeOwned(previous, cardId, card.cardFingerprint);
       }
     } else if (preserved.card.id != cardId) {
       throw const FormatException('卡片 JSON 档案与索引身份不一致');
     }
-    final batches =
-        await (db.select(db.cardReadBatches)
-              ..where((t) => t.cardId.equals(cardId))
-              ..orderBy([
-                (t) => OrderingTerm.desc(t.readAt),
-                (t) => OrderingTerm.desc(t.id),
-              ]))
-            .get();
+    final batches = await db.archiveBatchesFor(cardId, newestFirst: true);
     for (final batch in batches) {
       CardArchiveDocument.checkBatchOwner(card, batch);
     }
-    final timeRows = await db
-        .customSelect(
-          'SELECT field_name,observed_at FROM archive_field_observation_times WHERE card_id=?',
-          variables: [Variable<String>(cardId)],
-        )
-        .get();
+    final timeRows = await db.archiveObservationRows(cardId);
     final times = archiveObservationTimes(
       card,
       batches,
@@ -313,9 +291,8 @@ class ArchiveDocumentStore {
     bool firstOnly = false,
   }) async {
     if (sources.isEmpty) return const {};
-    final rows = await db
-        .customSelect(
-          r'''
+    final rows = await db.archiveRows(
+      r'''
       SELECT s.key AS source, d.card_id FROM archive_documents d
       CROSS JOIN jsonb_each(
         CASE WHEN json_valid(d.payload_json) THEN
@@ -326,12 +303,8 @@ class ArchiveDocumentStore {
       WHERE s.key IN (SELECT value FROM json_each(?))
       LIMIT ?
       ''',
-          variables: [
-            Variable(jsonEncode(sources.toList())),
-            Variable(firstOnly ? 1 : -1),
-          ],
-        )
-        .get();
+      [Variable(jsonEncode(sources.toList())), Variable(firstOnly ? 1 : -1)],
+    );
     final owners = <String, Set<String>>{};
     for (final row in rows) {
       (owners[row.read<String>('source')] ??= {}).add(
@@ -458,18 +431,16 @@ class ArchiveDocumentStore {
       for (final doc in checked) doc.card.cardFingerprint,
       ...legacyFields.values,
     };
-    final owners = await db
-        .customSelect(
-          'SELECT id, card_fingerprint, card_type, last_read_at, '
-          'session_data_json IS NOT NULL AS has_snapshot FROM saved_cards WHERE '
-          'card_fingerprint IN (SELECT value FROM json_each(?)) '
-          'OR id IN (SELECT value FROM json_each(?))',
-          variables: [
-            Variable(jsonEncode(fingerprints.toList())),
-            Variable(jsonEncode([for (final doc in checked) doc.card.id])),
-          ],
-        )
-        .get();
+    final owners = await db.archiveRows(
+      'SELECT id, card_fingerprint, card_type, last_read_at, '
+      'session_data_json IS NOT NULL AS has_snapshot FROM saved_cards WHERE '
+      'card_fingerprint IN (SELECT value FROM json_each(?)) '
+      'OR id IN (SELECT value FROM json_each(?))',
+      [
+        Variable(jsonEncode(fingerprints.toList())),
+        Variable(jsonEncode([for (final doc in checked) doc.card.id])),
+      ],
+    );
     final ownerById = {
       for (final row in owners)
         row.read<String>('id'): row.read<String>('card_fingerprint'),
@@ -532,21 +503,16 @@ class ArchiveDocumentStore {
     };
     if (batchIds.isNotEmpty) {
       final selectedOwners = jsonEncode(matching.keys.toList());
-      final rows = await db
-          .customSelect(
-            '''
+      final rows = await db.archiveRows(
+        '''
         SELECT b.id, b.card_id, b.card_fingerprint, b.read_at, b.parse_version,
           CASE WHEN b.card_id IN (SELECT value FROM json_each(?))
             AND b.card_fingerprint=s.card_fingerprint THEN b.payload_json END AS payload_json
         FROM card_read_batches b LEFT JOIN saved_cards s ON s.id=b.card_id
         WHERE b.id IN (SELECT value FROM json_each(?))
         ''',
-            variables: [
-              Variable(selectedOwners),
-              Variable(jsonEncode(batchIds.toList())),
-            ],
-          )
-          .get();
+        [Variable(selectedOwners), Variable(jsonEncode(batchIds.toList()))],
+      );
       for (final row in rows) {
         // Keep a conflicting ID visible without returning an unrelated
         // card's private history. A filtered-out row could look insertable.
@@ -560,9 +526,8 @@ class ArchiveDocumentStore {
       // An unindexed ID may still belong to another complete archive. Check
       // all such IDs together, without returning other cards' payloads.
       if (batchIds.isNotEmpty) {
-        final conflict = await db
-            .customSelect(
-              '''
+        final conflict = await db.archiveRow(
+          '''
           SELECT 1 FROM archive_documents d
           WHERE d.dirty=0 AND d.card_id NOT IN (SELECT value FROM json_each(?))
             AND EXISTS (
@@ -571,12 +536,8 @@ class ArchiveDocumentStore {
             )
           LIMIT 1
           ''',
-              variables: [
-                Variable(selectedOwners),
-                Variable(jsonEncode(batchIds.toList())),
-              ],
-            )
-            .getSingleOrNull();
+          [Variable(selectedOwners), Variable(jsonEncode(batchIds.toList()))],
+        );
         if (conflict != null) {
           throw const FormatException('批次 ID 已属于其他卡片，未导入任何数据');
         }
@@ -819,12 +780,8 @@ List<Map<String, dynamic>> _mergeSummaries(
     summaries.putIfAbsent(_canonical(summary), () => summary);
   }
 
-  for (final summary in [
-    ...previous.retainedSummaries,
-    ...incoming.retainedSummaries,
-  ]) {
-    retain(summary);
-  }
+  previous.retainedSummaries.forEach(retain);
+  incoming.retainedSummaries.forEach(retain);
   for (final source in [previous, incoming]) {
     if (source.card.sessionDataJson != null &&
         source.card.sessionDataJson != merged.sessionDataJson) {
@@ -950,16 +907,13 @@ Set<String>? _backupObservations(TuReaderFields row) {
   final undated = <(int, int)>{};
   for (final source in sources) {
     final data = source['data'] as Map;
-    final aid = tuReaderHex(source['selectedAid']);
-    final sfi = tuReaderSfi(source['sfi']);
-    final hex = tuReaderHex(source['hex']);
+    final key = tuReaderWalletKey(source);
+    if (key == null) return null;
+    final (aid, sfi, hex) = key;
     if (tuReaderText(source['cardId']) == null ||
         data['row_id'] is! int ||
         data['app_id'] is! int ||
-        aid == null ||
-        sfi == null ||
         sfi != tuReaderSfi(data['sfi']) ||
-        hex == null ||
         hex != tuReaderHex(data['hex']) ||
         !raw.add(jsonEncode(source))) {
       return null;
@@ -1014,12 +968,15 @@ _SummaryMerge _mergeCard(
   final times = Map<String, int>.of(previousTimes);
   // Known clocks belong to the scalar value actually selected below. A
   // timestamp for a missing value must not age an unrelated retained value.
-  const selectedClocks = {
+  const scalarFields = {
     'officialName',
     'issuerName',
     'cityName',
     'cardNumber',
     'transactionCount',
+  };
+  const selectedClocks = {
+    ...scalarFields,
     'balanceFen',
     'currencyCode',
     'identity',
@@ -1041,13 +998,7 @@ _SummaryMerge _mergeCard(
   bool newer(String name) =>
       (incomingTimes[name] ?? -8640000000000000) >
       (previousTimes[name] ?? -8640000000000000);
-  for (final name in [
-    'officialName',
-    'issuerName',
-    'cityName',
-    'cardNumber',
-    'transactionCount',
-  ]) {
+  for (final name in scalarFields) {
     if (values[name] != null && (fields[name] == null || newer(name))) {
       fields[name] = values[name];
       remember(name);
@@ -1076,12 +1027,8 @@ _SummaryMerge _mergeCard(
   if (existing.customName == null || existing.customName!.trim().isEmpty) {
     fields['customName'] = source.customName;
   }
-  if (existing.cardNumberMasked == null) {
-    fields['cardNumberMasked'] = source.cardNumberMasked;
-  }
-  if (existing.cardImagePath == null) {
-    fields['cardImagePath'] = source.cardImagePath;
-  }
+  fields['cardNumberMasked'] ??= source.cardNumberMasked;
+  fields['cardImagePath'] ??= source.cardImagePath;
   if (source.lastReadAt != null &&
       (existing.lastReadAt == null ||
           source.lastReadAt! > existing.lastReadAt!)) {
@@ -1089,12 +1036,8 @@ _SummaryMerge _mergeCard(
     fields['sessionDataJson'] = source.sessionDataJson;
     fields['cardType'] = source.cardType;
   }
-  fields['createdAt'] = source.createdAt < existing.createdAt
-      ? source.createdAt
-      : existing.createdAt;
-  fields['updatedAt'] = source.updatedAt > existing.updatedAt
-      ? source.updatedAt
-      : existing.updatedAt;
+  fields['createdAt'] = math.min(source.createdAt, existing.createdAt);
+  fields['updatedAt'] = math.max(source.updatedAt, existing.updatedAt);
   final merged = SavedCard.fromJson(fields);
   final replay = _balanceReplay(
     takeBalance ? incoming : previous,
@@ -1326,12 +1269,4 @@ Map<String, dynamic> _mergeExtras(
   return result;
 }
 
-String _canonical(Object? value) => jsonEncode(_sort(value));
-Object? _sort(Object? value) {
-  if (value is Map) {
-    final keys = value.keys.cast<String>().toList()..sort();
-    return {for (final key in keys) key: _sort(value[key])};
-  }
-  if (value is List) return value.map(_sort).toList();
-  return value;
-}
+String _canonical(Object? value) => jsonEncode(sortedArchiveJson(value));

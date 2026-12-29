@@ -10,23 +10,14 @@ void main() {
   test('上海扣除额度后的负余额仍通过原始进出账本核验', () {
     final events = [
       _cycle(
-        'exit',
-        role: JourneyEventRole.exit,
-        minute: 25,
+        .exit,
+        25,
         slot: 1,
         recordedFen: 300,
         amountFen: 200,
         balanceOffsetFen: -800,
       ),
-      _cycle(
-        'entry',
-        role: JourneyEventRole.entry,
-        minute: 10,
-        slot: 2,
-        recordedFen: 500,
-        amountFen: 0,
-        balanceOffsetFen: -800,
-      ),
+      _cycle(.entry, 10, slot: 2, recordedFen: 500, balanceOffsetFen: -800),
     ];
     final journey = _exitJourney(projectJourneys(events));
     expect(journey.state, JourneyState.completed);
@@ -182,20 +173,7 @@ void main() {
 
   test('已知资金事件插入出站与锚之间时不跨越推导', () {
     final events = _railPair();
-    events.insert(
-      1,
-      JourneyEvent<String>(
-        payload: 'intervening-recharge',
-        mode: TripModeFilter.other,
-        role: JourneyEventRole.unknown,
-        scopeKey: 'wallet-CNY',
-        sourceIds: const {'read'},
-        cityCode: '1000',
-        endpoint: JourneyEndpoint(time: DateTime(2026, 10, 7, 11, 27)),
-        evidenceSource: JourneyEvidenceSource.transaction,
-        amountText: '+¥1.00',
-      ),
-    );
+    events.insert(1, _interveningRecharge(27));
     final journey = _exitJourney(projectJourneys(events));
     expect(journey.state, JourneyState.completed);
     expect(journey.balanceAfterText, isNull);
@@ -203,20 +181,7 @@ void main() {
 
   test('明确应用pair内出现已知充值时即使公交原始余额闭合也不推导', () {
     final events = _busPair(recordId: 'application');
-    events.insert(
-      1,
-      JourneyEvent<String>(
-        payload: 'intervening-recharge',
-        mode: TripModeFilter.other,
-        role: JourneyEventRole.unknown,
-        scopeKey: 'wallet-CNY',
-        sourceIds: const {'read'},
-        cityCode: '1000',
-        endpoint: JourneyEndpoint(time: DateTime(2026, 10, 7, 11, 15)),
-        evidenceSource: JourneyEvidenceSource.transaction,
-        amountText: '+¥1.00',
-      ),
-    );
+    events.insert(1, _interveningRecharge(15));
     final journey = _exitJourney(projectJourneys(events));
     expect(journey.state, JourneyState.completed);
     expect(journey.balanceAfterText, isNull);
@@ -235,13 +200,13 @@ void main() {
       events.insert(
         0,
         _cycle(
-          'anchor',
-          role: anchorRole,
-          minute: 30,
+          anchorRole,
+          30,
+          id: 'anchor',
           slot: anchorSlot,
           recordedFen: 14550,
           amountFen: anchorAmount,
-          mode: TripModeFilter.rail,
+          mode: .rail,
         ),
       );
       _expectNoDerivedBalance(events);
@@ -252,13 +217,12 @@ void main() {
     final events = _railPair(includeAnchor: false);
     events.add(
       _cycle(
-        'anchor',
-        role: JourneyEventRole.entry,
-        minute: 5,
+        .entry,
+        5,
+        id: 'anchor',
         slot: 16,
         recordedFen: 14550,
-        amountFen: 0,
-        mode: TripModeFilter.rail,
+        mode: .rail,
       ),
     );
     _expectNoDerivedBalance(events);
@@ -269,13 +233,12 @@ void main() {
     events.insert(
       0,
       _cycle(
-        'anchor',
-        role: JourneyEventRole.entry,
-        minute: 30,
+        .entry,
+        30,
+        id: 'anchor',
         slot: 16,
         recordedFen: 14550,
-        amountFen: 0,
-        mode: TripModeFilter.rail,
+        mode: .rail,
         sources: const {'other-read'},
         evidencePositions: const {'read': 16},
       ),
@@ -288,13 +251,12 @@ void main() {
     events.insert(
       0,
       _cycle(
-        'duplicate-anchor',
-        role: JourneyEventRole.unknown,
-        minute: 35,
+        .unknown,
+        35,
+        id: 'duplicate-anchor',
         slot: 16,
         recordedFen: 14550,
-        amountFen: 0,
-        mode: TripModeFilter.rail,
+        mode: .rail,
       ),
     );
     _expectNoDerivedBalance(events);
@@ -311,12 +273,10 @@ void main() {
     test('完整应用pair仍不能用$name推导公交余额', () {
       final events = _busPair(recordId: 'application');
       events[1] = _cycle(
-        'entry',
-        role: JourneyEventRole.entry,
-        minute: 10,
+        .entry,
+        10,
         slot: 12,
         recordedFen: 14350,
-        amountFen: 0,
         applicationRecordId: 'application',
         sources: const {'read', 'other-read'},
         evidencePositions: positions,
@@ -331,12 +291,11 @@ void main() {
     final events = _busPair(recordId: 'application');
     events.add(
       _cycle(
-        'duplicate-entry-slot',
-        role: JourneyEventRole.unknown,
-        minute: 1,
+        .unknown,
+        1,
+        id: 'duplicate-entry-slot',
         slot: 12,
         recordedFen: 14350,
-        amountFen: 0,
       ),
     );
     final journey = _exitJourney(projectJourneys(events));
@@ -372,12 +331,10 @@ void main() {
   test('进出两侧币种不一致不能混合比较数值', () {
     final events = _busPair();
     events[1] = _cycle(
-      'entry',
-      role: JourneyEventRole.entry,
-      minute: 10,
+      .entry,
+      10,
       slot: 12,
       recordedFen: 14350,
-      amountFen: 0,
       currencyCode: 'HKD',
       currencySymbol: 'HK\$',
     );
@@ -387,12 +344,10 @@ void main() {
   test('币种小数位不一致不能混合比较数值', () {
     final events = _busPair();
     events[1] = _cycle(
-      'entry',
-      role: JourneyEventRole.entry,
-      minute: 10,
+      .entry,
+      10,
       slot: 12,
       recordedFen: 14350,
-      amountFen: 0,
       minorUnitDigits: 0,
     );
     _expectNoDerivedBalance(events);
@@ -422,9 +377,8 @@ void main() {
   test('折叠来源的并集不能替余额证据补上其原事件没有的批次', () {
     final events = _busPair(recordId: 'application');
     events[0] = _cycle(
-      'exit',
-      role: JourneyEventRole.exit,
-      minute: 25,
+      .exit,
+      25,
       slot: 11,
       recordedFen: 14150,
       amountFen: 200,
@@ -434,14 +388,11 @@ void main() {
       evidencePositions: const {'borrowed-read': 11},
     );
     events[1] = _cycle(
-      'entry',
-      role: JourneyEventRole.entry,
-      minute: 10,
+      .entry,
+      10,
       slot: 12,
       recordedFen: 14350,
-      amountFen: 0,
       applicationRecordId: 'application',
-      sources: const {'read'},
       eventPositions: const {'borrowed-read': 12},
       evidencePositions: const {'borrowed-read': 12},
     );
@@ -477,6 +428,18 @@ void main() {
     expect(mapped.processBalance!.positions, {'read': 11});
   });
 }
+
+JourneyEvent<String> _interveningRecharge(int minute) => JourneyEvent(
+  payload: 'intervening-recharge',
+  mode: TripModeFilter.other,
+  role: JourneyEventRole.unknown,
+  scopeKey: 'wallet-CNY',
+  sourceIds: const {'read'},
+  cityCode: '1000',
+  endpoint: JourneyEndpoint(time: DateTime(2026, 10, 7, 11, minute)),
+  evidenceSource: JourneyEvidenceSource.transaction,
+  amountText: '+¥1.00',
+);
 
 List<JourneyEvent<String>> _singleBus({int rawBalance = 15050, String? fault}) {
   final anchorTime = DateTime(2026, 10, 7, 11, 22);
@@ -601,9 +564,8 @@ List<JourneyEvent<String>> _busPair({
   String? balanceAfterText,
 }) => [
   _cycle(
-    'exit',
-    role: JourneyEventRole.exit,
-    minute: 25,
+    .exit,
+    25,
     slot: 11,
     recordedFen: exitBalance,
     amountFen: fare,
@@ -613,9 +575,8 @@ List<JourneyEvent<String>> _busPair({
     balanceAfterText: balanceAfterText,
   ),
   _cycle(
-    'entry',
-    role: JourneyEventRole.entry,
-    minute: 10,
+    .entry,
+    10,
     slot: 12,
     recordedFen: entryBalance,
     amountFen: entryAmount,
@@ -631,42 +592,25 @@ List<JourneyEvent<String>> _railPair({
 }) => [
   if (includeAnchor)
     _cycle(
-      'anchor',
-      role: JourneyEventRole.entry,
-      minute: 30,
+      .entry,
+      30,
+      id: 'anchor',
       slot: 16,
       recordedFen: anchorBalance,
-      amountFen: 0,
-      mode: TripModeFilter.rail,
+      mode: .rail,
       confirmedBalanceFen: anchorConfirmedBalance,
     ),
-  _cycle(
-    'exit',
-    role: JourneyEventRole.exit,
-    minute: 25,
-    slot: 17,
-    recordedFen: 15050,
-    amountFen: 500,
-    mode: TripModeFilter.rail,
-  ),
-  _cycle(
-    'entry',
-    role: JourneyEventRole.entry,
-    minute: 10,
-    slot: 18,
-    recordedFen: 15050,
-    amountFen: 0,
-    mode: TripModeFilter.rail,
-  ),
+  _cycle(.exit, 25, slot: 17, recordedFen: 15050, amountFen: 500, mode: .rail),
+  _cycle(.entry, 10, slot: 18, recordedFen: 15050, mode: .rail),
 ];
 
 JourneyEvent<String> _cycle(
-  String id, {
-  required JourneyEventRole role,
-  required int minute,
+  JourneyEventRole role,
+  int minute, {
+  String? id,
   required int slot,
   required int recordedFen,
-  required int amountFen,
+  int amountFen = 0,
   TripModeFilter mode = TripModeFilter.bus,
   String? applicationRecordId,
   Set<String> sources = const {'read'},
@@ -679,7 +623,7 @@ JourneyEvent<String> _cycle(
   String? balanceAfterText,
   int balanceOffsetFen = 0,
 }) => JourneyEvent<String>(
-  payload: id,
+  payload: id ?? role.name,
   mode: mode,
   role: role,
   endpoint: JourneyEndpoint(

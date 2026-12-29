@@ -950,29 +950,20 @@ class _GalleryPopupRoute extends PopupRoute<void>
   void handleCommitBackGesture() {
     if (_letterGesture && _letterInner) {
       configuration.controller.back();
-      if (isCurrent) {
-        controller?.animateTo(
-          1,
-          duration: transitionDuration * (1 - controller!.value),
-          curve: _GalleryMotion.curve,
-        );
-      }
-      _settleGesture();
-      return;
-    }
-    if (_cropGesture && _faceCropping) {
+    } else if (_cropGesture && _faceCropping) {
       configuration.controller.exitFaceCrop();
-      if (isCurrent) {
-        controller?.animateTo(
-          1,
-          duration: transitionDuration * (1 - controller!.value),
-          curve: _GalleryMotion.curve,
-        );
-      }
-      _settleGesture();
+    } else {
+      super.handleCommitBackGesture();
       return;
     }
-    super.handleCommitBackGesture();
+    if (isCurrent) {
+      controller?.animateTo(
+        1,
+        duration: transitionDuration * (1 - controller!.value),
+        curve: _GalleryMotion.curve,
+      );
+    }
+    _settleGesture();
   }
 
   @override
@@ -1063,16 +1054,10 @@ class _GalleryMainTransition extends StatefulWidget {
 }
 
 class _GalleryMainSlot {
-  _GalleryMainSlot(
-    this.child,
-    this.begin,
-    this.end,
-    this.offsetBegin,
-    this.offsetEnd,
-  );
+  _GalleryMainSlot(this.child, {this.begin = 1, this.offsetBegin = 0});
   Widget child;
-  double begin, end;
-  double offsetBegin, offsetEnd;
+  double begin, end = 1;
+  double offsetBegin, offsetEnd = 0;
   double position(double progress) => begin + (end - begin) * progress;
   double offset(double progress) =>
       offsetBegin + (offsetEnd - offsetBegin) * progress;
@@ -1108,13 +1093,7 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
   @override
   void initState() {
     super.initState();
-    _slots[widget.page] = _GalleryMainSlot(
-      widget.builder(widget.page),
-      1,
-      1,
-      0,
-      0,
-    );
+    _slots[widget.page] = _GalleryMainSlot(widget.builder(widget.page));
   }
 
   @override
@@ -1135,13 +1114,7 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
     if (widget.reduceMotion) {
       _animation.stop();
       _slots.clear();
-      _slots[widget.page] = _GalleryMainSlot(
-        widget.builder(widget.page),
-        1,
-        1,
-        0,
-        0,
-      );
+      _slots[widget.page] = _GalleryMainSlot(widget.builder(widget.page));
       _animation.value = 1;
     } else if (widget.page != oldWidget.page) {
       final progress = _value;
@@ -1172,7 +1145,11 @@ class _GalleryMainTransitionState extends State<_GalleryMainTransition>
       }
       final child = widget.builder(widget.page);
       if (incoming == null) {
-        _slots[widget.page] = _GalleryMainSlot(child, 0, 1, incomingOffset, 0);
+        _slots[widget.page] = _GalleryMainSlot(
+          child,
+          begin: 0,
+          offsetBegin: incomingOffset,
+        );
       } else {
         incoming.child = child;
       }

@@ -61,18 +61,14 @@ class JtT1179QrParser {
           '二维码数据不完整：偏移 $p 处需要 $n 字节，仅剩 ${data.length - p} 字节',
         );
       }
-      final value = Uint8List.fromList(data.sublist(p, p + n));
+      final value = data.sublist(p, p + n);
       p += n;
       return value;
     }
 
     int readUint16() => (readByte() << 8) | readByte();
 
-    int readUint32() =>
-        (readByte() << 24) |
-        (readByte() << 16) |
-        (readByte() << 8) |
-        readByte();
+    int readUint32() => (readUint16() << 16) | readUint16();
 
     // 1. 二维码版本
     final version = readByte();
@@ -106,11 +102,7 @@ class JtT1179QrParser {
     final userAccountType = readByte();
 
     // 9. 单次消费金额上限（3 字节大端整数，单位：分）
-    final consumptionLimitBytes = readBytes(3);
-    final singleConsumptionLimitFen =
-        (consumptionLimitBytes[0] << 16) |
-        (consumptionLimitBytes[1] << 8) |
-        consumptionLimitBytes[2];
+    final singleConsumptionLimitFen = readBigEndian(readBytes(3), 0, 3);
 
     // 10. 支付账户用户公钥（33 字节压缩公钥）
     final userPublicKey = readBytes(33);
@@ -263,10 +255,8 @@ class JtT1179QrData {
       generationTimeUtc.add(Duration(seconds: qrValiditySeconds));
 
   /// 授权是否已过期（第 11 项为 UTC 时间，过期时刻起失效）。
-  bool isAuthorizationExpired([DateTime? now]) {
-    final current = (now ?? DateTime.now()).toUtc();
-    return !current.isBefore(authorizationExpiryUtc);
-  }
+  bool isAuthorizationExpired() =>
+      !DateTime.now().toUtc().isBefore(authorizationExpiryUtc);
 
   /// 二维码是否已超出生效窗口（生成时间 + 有效秒数）。
   bool isQrExpired([DateTime? now]) {

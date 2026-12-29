@@ -10,6 +10,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 
+import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -397,13 +398,7 @@ void main() {
     expect(_context.formatAmount(900), 'JP￥900');
     expect(_context.formatAmount(-900), '-JP￥900');
     expect(_context.formatAmount(0), 'JP￥0');
-    expect(
-      const ArchiveContext(
-        currencyCode: 'CNY',
-        minorUnitDigits: 2,
-      ).formatAmount(900),
-      '¥ 9.00',
-    );
+    expect(cnyContext.formatAmount(900), '¥ 9.00');
   });
 }
 
@@ -526,27 +521,17 @@ ArchiveHistoryResult _history(List<List<Map<String, dynamic>>> reads) =>
 ArchiveHistoryResult _historyPayloads(
   List<String> payloads, {
   int? transactionCount,
-}) => ArchiveHistory.project(
-  ArchiveRows(
-    card: SavedCard(
-      id: 'suica-card',
-      cardFingerprint: 'felica:suica:idm:0102030405060708',
-      cardType: 'suica',
-      identificationSource: 'parser_only',
-      createdAt: 0,
-      updatedAt: 0,
-      transactionCount: transactionCount,
-    ),
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'read-$i',
-          cardId: 'suica-card',
-          cardFingerprint: 'felica:suica:idm:0102030405060708',
-          readAt: 100 - i,
-          parseVersion: 1,
-          payloadJson: payloads[i],
-        ),
-    ],
+}) => historyFromCaptures(
+  SavedCard(
+    id: 'suica-card',
+    cardFingerprint: 'felica:suica:idm:0102030405060708',
+    cardType: 'suica',
+    identificationSource: 'parser_only',
+    createdAt: 0,
+    updatedAt: 0,
+    transactionCount: transactionCount,
   ),
+  payloads,
+  versionAt: (_) => 1,
+  readAt: (i) => 100 - i,
 );

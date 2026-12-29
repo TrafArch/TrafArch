@@ -1,12 +1,8 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
@@ -14,7 +10,11 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
 import 'qingdao_cu_wallet_regression_test.dart' show qingdaoMetroReplay;
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_async.dart';
+import 'support/gallery_fixture.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -30,9 +30,8 @@ void main() {
         ),
       );
       expect(await tester.runAsync(app.cardRepository.getAllCards), isEmpty);
-      await tester.tap(find.byKey(const ValueKey('nav-trips')));
-      await pumpUntilGalleryReady(
-        tester,
+      await tester.tap(find.byValueKey('nav-trips'));
+      await tester.waitUntil(
         () =>
             find
                 .byKey(const ValueKey('gallery-transaction'))
@@ -53,18 +52,16 @@ void main() {
       );
       final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
           .single;
-      final archivedCard = find.byKey(ValueKey('wallet-card-${saved.id}'));
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await pumpUntilGalleryReady(
-        tester,
+      final archivedCard = find.byValueKey('wallet-card-${saved.id}');
+      await tester.tap(find.byValueKey('nav-cards'));
+      await tester.waitUntil(
         () => archivedCard.evaluate().isNotEmpty,
         '已保存的卡片应出现在卡包',
       );
       await tester.pumpAndSettle();
       expect(archivedCard, findsOneWidget);
       await tester.tap(archivedCard);
-      await pumpUntilGalleryReady(
-        tester,
+      await tester.waitUntil(
         () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
         '档案核验完成后再核对终端明细',
       );
@@ -81,10 +78,9 @@ void main() {
       tester,
       _TerminalReader(qingdaoMetroReplay(withExitClock: true)),
     );
-    await tester.tap(find.byKey(const ValueKey('nav-trips')));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.byKey(const ValueKey('trip-endpoints')).evaluate().isNotEmpty,
+    await tester.tap(find.byValueKey('nav-trips'));
+    await tester.waitUntil(
+      () => find.byValueKey('trip-endpoints').evaluate().isNotEmpty,
       '现场行程应显示可展开的进出站记录',
     );
     await tester.pumpAndSettle();
@@ -92,7 +88,7 @@ void main() {
     const exit = '123456780001';
     expect(find.text(entry), findsNothing);
     expect(find.text(exit), findsNothing);
-    await _openTicket(tester, find.byKey(const ValueKey('trip-endpoints')));
+    await _openTicket(tester, find.byValueKey('trip-endpoints'));
     expect(_sheetText('终端编号'), findsOneWidget);
     _expectField('CU 0x18 #2 · 进站', entry);
     _expectField('CU 0x18 #1 · 出站', exit);
@@ -103,12 +99,7 @@ void main() {
 
   testWidgets('合并来源时保留钱包终端并隐藏1E进出站终端', (tester) async {
     _size(tester);
-    final controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    final controller = sampleGalleryController();
     addTearDown(controller.dispose);
     final sample = controller.trips.first;
     controller
@@ -126,8 +117,7 @@ void main() {
         },
       ]
       ..navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     expect(find.text('终端编号'), findsNothing);
     expect(find.text('000012343001'), findsNothing);
     expect(find.text('000000AF12343002'), findsNothing);
@@ -143,12 +133,7 @@ void main() {
 
   testWidgets('行程详情合并重复的1E展示组，保留不同编码和进出站角色', (tester) async {
     _size(tester);
-    final controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    final controller = sampleGalleryController();
     addTearDown(controller.dispose);
     final sample = controller.trips.first;
     controller
@@ -174,8 +159,7 @@ void main() {
         },
       ]
       ..navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     await _openTicket(tester, find.text('陆家嘴'));
     expect(_sheetText('0x18 交易明细 / 0x1E 过程记录'), findsOneWidget);
     expect(_sheetText('0x1A 轨道记录'), findsNothing);
@@ -200,12 +184,7 @@ void main() {
 
   testWidgets('地铁没有1E时详情只展示1A进出闸站点和出入站线路号', (tester) async {
     _size(tester);
-    final controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    final controller = sampleGalleryController();
     addTearDown(controller.dispose);
     final sample = controller.trips.first;
     controller
@@ -225,8 +204,7 @@ void main() {
         },
       ]
       ..navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     await _openTicket(tester, find.text('陆家嘴'));
     _expectField('进闸站点', '陆家嘴');
     _expectField('出闸站点', '徐家汇');
@@ -239,28 +217,24 @@ void main() {
   });
 }
 
-final _sheet = find.byKey(const ValueKey('gallery-modal-surface'));
-Finder _sheetText(String value) =>
-    find.descendant(of: _sheet, matching: find.text(value));
+final _sheet = find.byValueKey('gallery-modal-surface');
+Finder _sheetText(String value) => _sheet.descendant(find.text(value));
 
 void _expectField(String label, String value) {
-  final row = find
+  final row = _sheetText(label)
       .ancestor(
-        of: _sheetText(label),
-        matching: find.byWidgetPredicate(
+        find.byWidgetPredicate(
           (widget) => widget is Row && widget.children.firstOrNull is SizedBox,
         ),
       )
       .first;
-  expect(find.descendant(of: row, matching: find.text(value)), findsOneWidget);
+  expect(row.descendant(find.text(value)), findsOneWidget);
 }
 
 Future<void> _openTicket(WidgetTester tester, Finder ticket) async {
   expect(ticket, findsOneWidget);
-  await tester.ensureVisible(ticket);
-  await tester.pumpAndSettle();
-  await tester.tap(ticket);
-  await tester.pumpAndSettle();
+  await tester.ensureVisibleAndSettle(ticket);
+  await tester.tapAndSettle(ticket);
   expect(_sheet, findsOneWidget);
 }
 
@@ -269,15 +243,13 @@ Future<void> _checkThreeTransactions(
   String first,
   String last,
 ) async {
-  final tickets = find.byKey(const ValueKey('gallery-transaction'));
+  final tickets = find.byValueKey('gallery-transaction');
   expect(tickets, findsNWidgets(3));
   for (final (index, expected) in [first, '未记录', last].indexed) {
     expect(find.text('终端编号'), findsNothing);
     expect(find.text(first), findsNothing);
     expect(find.text(last), findsNothing);
-    final button = find
-        .ancestor(of: tickets.at(index), matching: find.byType(InkWell))
-        .first;
+    final button = tickets.at(index).ancestor(find.byType(InkWell)).first;
     await _openTicket(tester, button);
     expect(_sheetText('交易详情'), findsOneWidget);
     _expectField('终端编号', expected);
@@ -288,8 +260,7 @@ Future<void> _checkThreeTransactions(
     ].where((v) => v != expected)) {
       expect(_sheetText(other), findsNothing);
     }
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(_sheet, findsNothing);
     expect(tester.takeException(), isNull);
   }
@@ -297,9 +268,7 @@ Future<void> _checkThreeTransactions(
 
 void _size(WidgetTester tester) {
   // Keep all three records within the lazy list's viewport/cache on both pages.
-  tester.view.physicalSize = const Size(412, 1024);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
+  tester.useGallerySize(const Size(412, 1024));
 }
 
 Future<AppDependencies> _readCard(
@@ -315,14 +284,14 @@ Future<AppDependencies> _readCard(
     settingsStore: MemorySettingsStore({SettingsKeys.monetEnabled: 'false'}),
   );
   addTearDown(app.dispose);
-  final preferences = GalleryPreferences(faceStore: _NoFaces());
+  final preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
   addTearDown(preferences.dispose);
   await tester.runAsync(app.init);
-  await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
-  await tester.pumpAndSettle();
+  await tester.mountAndSettle(
+    GalleryApp(liveApp: app, preferences: preferences),
+  );
   await tester.tap(find.widgetWithText(TextButton, '开始读取'));
-  await pumpUntilGalleryReady(
-    tester,
+  await tester.waitUntil(
     () => app.hasCompletedRead && !app.scanning,
     '模拟 NFC 会话应完成',
   );
@@ -330,17 +299,6 @@ Future<AppDependencies> _readCard(
   expect(app.hasCompletedRead, isTrue, reason: '${app.error}');
   expect(app.scanning, isFalse);
   return app;
-}
-
-class _NoFaces implements GalleryFaceStore {
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
-
-  @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
-
-  @override
-  Future<void> delete(String cardId) async {}
 }
 
 class _TerminalReader implements NfcChannel {

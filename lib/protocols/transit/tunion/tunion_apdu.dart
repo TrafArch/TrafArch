@@ -9,24 +9,19 @@ class TUnionApdu {
   TUnionApdu._();
 
   /// 选择命令：按 DF 名称（AID）选择应用。
-  static List<int> select(List<int> dfName, {int cla = 0x00}) => [
-    cla,
-    0xA4,
-    0x04,
-    0x00,
-    dfName.length,
-    ...dfName,
-    0x00,
-  ];
+  static List<int> select(List<int> dfName, {int cla = 0x00}) =>
+      _select(cla, 0x04, dfName);
 
   /// 选择命令：按文件标识符（FID，如主文件 3F00）选择。
-  static List<int> selectFile(List<int> fid) => [
-    0x00,
+  static List<int> selectFile(List<int> fid) => _select(0x00, 0x00, fid);
+
+  static List<int> _select(int cla, int p1, List<int> name) => [
+    cla,
     0xA4,
+    p1,
     0x00,
-    0x00,
-    fid.length,
-    ...fid,
+    name.length,
+    ...name,
     0x00,
   ];
 
@@ -79,43 +74,32 @@ class ApduSw {
 
   static bool isSuccess(List<int> resp) => of(resp) == 0x9000;
 
+  /// 取状态字之前的数据，响应过短时不补造字节。
+  static List<int> data(List<int> resp) =>
+      resp.length >= 2 ? resp.sublist(0, resp.length - 2) : const [];
+
   /// 状态字中文描述。
   static String describe(int sw) {
     final sw1 = (sw >> 8) & 0xFF;
     final sw2 = sw & 0xFF;
     if (sw1 == 0x61) return '还有 $sw2 字节待 GET RESPONSE';
     if (sw1 == 0x6C) return 'Le 错误，正确长度 $sw2';
-    switch (sw) {
-      case 0x9000:
-        return '成功';
-      case 0x6283:
-        return '选择的文件已失效';
-      case 0x6300:
-        return '认证失败';
-      case 0x6700:
-        return '长度错误';
-      case 0x6982:
-        return '安全状态不满足';
-      case 0x6985:
-        return '使用条件不满足';
-      case 0x6A80:
-        return '数据域参数错误';
-      case 0x6A82:
-        return '文件未找到';
-      case 0x6A83:
-        return '记录未找到';
-      case 0x6A86:
-        return 'P1/P2 参数错误';
-      case 0x6A88:
-        return '引用数据未找到';
-      case 0x6D00:
-        return '指令不支持';
-      case 0x6E00:
-        return 'CLA 不支持';
-      case 0x6F00:
-        return '未知错误';
-      default:
-        return 'SW=${sw.toRadixString(16).padLeft(4, '0').toUpperCase()}';
-    }
+    return switch (sw) {
+      0x9000 => '成功',
+      0x6283 => '选择的文件已失效',
+      0x6300 => '认证失败',
+      0x6700 => '长度错误',
+      0x6982 => '安全状态不满足',
+      0x6985 => '使用条件不满足',
+      0x6A80 => '数据域参数错误',
+      0x6A82 => '文件未找到',
+      0x6A83 => '记录未找到',
+      0x6A86 => 'P1/P2 参数错误',
+      0x6A88 => '引用数据未找到',
+      0x6D00 => '指令不支持',
+      0x6E00 => 'CLA 不支持',
+      0x6F00 => '未知错误',
+      _ => 'SW=${sw.toRadixString(16).padLeft(4, '0').toUpperCase()}',
+    };
   }
 }

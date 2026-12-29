@@ -6,31 +6,31 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
+
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..monet = false;
+    c = sampleGalleryController()..monet = false;
   });
   tearDown(() => c.dispose());
 
   Future<void> mount(WidgetTester tester, {bool reduced = false}) async {
-    tester.view.physicalSize = const Size(360, 1000);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(360, 1000));
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         FakeAccessibilityFeatures(disableAnimations: reduced);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     c.navigate(GalleryPage.cards);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
+  }
+
+  void expectWalletOrder(List<String> ids) {
+    expect(c.savedCards.map((card) => card.id), ids);
   }
 
   test(
@@ -39,11 +39,7 @@ void main() {
       final original = List.of(c.cards);
       c.selectedCardId = 'suica';
       c.reorderSavedCards(0, 2);
-      expect(c.savedCards.map((card) => card.id), [
-        'suica',
-        'octopus',
-        'shenzhen',
-      ]);
+      expectWalletOrder(['suica', 'octopus', 'shenzhen']);
       expect(c.cards.first, same(original.first));
       expect(c.selectedCard, same(original[2]));
       c.reorderSavedCards(2, 0);
@@ -53,11 +49,7 @@ void main() {
       expect(c.cards, original);
       c.reorderSavedCards(1, 0);
       c.reset();
-      expect(c.savedCards.map((card) => card.id), [
-        'shenzhen',
-        'suica',
-        'octopus',
-      ]);
+      expectWalletOrder(['shenzhen', 'suica', 'octopus']);
     },
   );
 
@@ -65,18 +57,13 @@ void main() {
     tester,
   ) async {
     await mount(tester);
-    final handle = find.byKey(const ValueKey('wallet-drag-shenzhen'));
-    await tester.tap(handle);
-    await tester.pumpAndSettle();
+    final handle = find.byValueKey('wallet-drag-shenzhen');
+    await tester.tapAndSettle(handle);
     expect(c.page, GalleryPage.cards);
     final start = tester.getCenter(handle);
     final targetY =
-        tester
-            .getBottomLeft(find.byKey(const ValueKey('wallet-card-octopus')))
-            .dy +
-        tester
-            .getSize(find.byKey(const ValueKey('wallet-card-shenzhen')))
-            .height;
+        tester.getBottomLeft(find.byValueKey('wallet-card-octopus')).dy +
+        tester.getSize(find.byValueKey('wallet-card-shenzhen')).height;
     final gesture = await tester.startGesture(start);
     await tester.pump(const Duration(milliseconds: 600));
     await gesture.moveTo(Offset(start.dx, targetY));
@@ -86,24 +73,17 @@ void main() {
     expect(c.page, GalleryPage.cards);
     await gesture.up();
     await tester.pumpAndSettle();
-    expect(c.savedCards.map((card) => card.id), [
-      'suica',
-      'octopus',
-      'shenzhen',
-    ]);
+    expectWalletOrder(['suica', 'octopus', 'shenzhen']);
     expect(
-      tester.getTopLeft(find.byKey(const ValueKey('wallet-card-shenzhen'))).dy,
-      greaterThan(
-        tester.getTopLeft(find.byKey(const ValueKey('wallet-card-octopus'))).dy,
-      ),
+      tester.getTopLeft(find.byValueKey('wallet-card-shenzhen')).dy,
+      greaterThan(tester.getTopLeft(find.byValueKey('wallet-card-octopus')).dy),
     );
     c.navigate(GalleryPage.home);
     await tester.pumpAndSettle();
     c.navigate(GalleryPage.cards);
     await tester.pumpAndSettle();
     expect(c.savedCards.first.id, 'suica');
-    await tester.tap(find.byKey(const ValueKey('wallet-card-suica')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('wallet-card-suica'));
     expect(c.page, GalleryPage.detail);
     expect(c.selectedCard.id, 'suica');
     expect(find.byTooltip('Suica 管理'), findsOneWidget);
@@ -124,11 +104,7 @@ void main() {
       final removed = c.deleteCard(card)!;
       c.reorderSavedCards(0, 1);
       expect(c.restoreCard(removed), isTrue);
-      expect(c.savedCards.map((card) => card.id), [
-        'suica',
-        'shenzhen',
-        'octopus',
-      ]);
+      expectWalletOrder(['suica', 'shenzhen', 'octopus']);
       expect(c.savedCards[1], same(card));
       expect(card.image, same(image));
       expect(card.name, '我的通勤卡');
@@ -142,41 +118,31 @@ void main() {
       final stale = c.deleteCard(card)!;
       c.reset();
       expect(c.restoreCard(stale), isFalse);
-      expect(c.savedCards.map((card) => card.id), [
-        'shenzhen',
-        'suica',
-        'octopus',
-      ]);
+      expectWalletOrder(['shenzhen', 'suica', 'octopus']);
     },
   );
 
   Future<void> reveal(WidgetTester tester, String id) async {
-    final row = tester.getRect(find.byKey(ValueKey('wallet-card-$id')));
+    final row = tester.rectByValueKey('wallet-card-$id');
     await tester.dragFrom(
       Offset(row.center.dx, row.top + 24),
       const Offset(-280, 0),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(
-      find.byKey(ValueKey('wallet-delete-$id')).hitTestable(),
-      findsOneWidget,
-    );
+    await tester.pumpFromStart(400);
+    expect(find.byValueKey('wallet-delete-$id').hitTestable(), findsOneWidget);
   }
 
   testWidgets('left swipe also reveals 更换卡面 on wallet cards', (tester) async {
     await mount(tester);
     final card = c.savedCards.first;
     await reveal(tester, card.id);
-    final face = find.byKey(ValueKey('wallet-face-${card.id}'));
+    final face = find.byValueKey('wallet-face-${card.id}');
     expect(face.hitTestable(), findsOneWidget);
-    await tester.tap(face);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(face);
     expect(c.overlay, GalleryOverlay.face);
     expect(c.selectedCard.id, card.id);
     expect(find.byTooltip('关闭'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(c.overlay, isNull);
     expect(c.savedCards, hasLength(3));
     expect(tester.takeException(), isNull);
@@ -189,28 +155,27 @@ void main() {
       final image = card.image = File('assets/icon/app_icon.png')
           .readAsBytesSync();
       await mount(tester);
-      final row = find.byKey(ValueKey('wallet-item-${card.id}'));
+      final row = find.byValueKey('wallet-item-${card.id}');
       final originalHeight = tester.getSize(row).height;
-      final next = find.byKey(const ValueKey('wallet-item-suica'));
+      final next = find.byValueKey('wallet-item-suica');
       final nextY = tester.getTopLeft(next).dy;
       await reveal(tester, card.id);
       expect(c.savedCards, hasLength(3));
       expect(find.text('撤回'), findsNothing);
-      await tester.tap(find.byKey(ValueKey('wallet-delete-${card.id}')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('wallet-delete-${card.id}'));
       expect(c.overlay, GalleryOverlay.delete);
       expect(c.savedCards, hasLength(3));
       expect(tester.getSize(row).height, originalHeight);
       expect(tester.getTopLeft(next).dy, nextY);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('取消'));
       expect(c.savedCards, hasLength(3));
       await reveal(tester, card.id);
-      await tester.tap(find.byKey(ValueKey('wallet-delete-${card.id}')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
-      final dialog = find.byKey(const ValueKey('gallery-modal-surface'));
-      final popupReveal = find.byKey(const ValueKey('gallery-popup-reveal'));
+      await tester.tapAndPump(
+        find.byValueKey('wallet-delete-${card.id}'),
+        advanceMs: 70,
+      );
+      final dialog = find.byValueKey('gallery-modal-surface');
+      final popupReveal = find.byValueKey('gallery-popup-reveal');
       final openingSize = tester.getSize(dialog);
       double visibleHeight() {
         final transition = tester.renderObject<RenderProxyBox>(popupReveal);
@@ -252,9 +217,8 @@ void main() {
             .extension<GalleryTokens>()!
             .onDangerFill,
       );
-      await tester.tap(find.text('删除卡片'));
-      await tester.pump();
-      final departure = find.byKey(ValueKey('wallet-departure-${card.id}'));
+      await tester.tapAndPump(find.text('删除卡片'));
+      final departure = find.byValueKey('wallet-departure-${card.id}');
       final neighbor = tester.element(next);
       var neighborRebuilds = 0;
       debugOnRebuildDirtyWidget = (element, builtBefore) {
@@ -274,27 +238,23 @@ void main() {
         inExclusiveRange(0, originalHeight),
       );
       final fade = tester.widget<FadeTransition>(
-        find
-            .descendant(of: departure, matching: find.byType(FadeTransition))
-            .first,
+        departure.descendant(find.byType(FadeTransition)).first,
       );
       expect(fade.opacity.value, inExclusiveRange(0, 1));
       expect(tester.getTopLeft(next).dy, lessThan(nextY));
       await tester.pump(const Duration(milliseconds: 400));
       expect(departure, findsNothing);
       expect(c.savedCards, hasLength(2));
-      expect(find.byKey(const ValueKey('gallery-feedback')), findsOneWidget);
+      expect(find.byValueKey('gallery-feedback'), findsOneWidget);
       expect(find.byIcon(Icons.info_rounded), findsOneWidget);
       expect(find.text('已删除“${card.name}”'), findsOneWidget);
-      await tester.tap(find.text('撤回'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAndPump(find.text('撤回'), advanceMs: 100);
       expect(c.savedCards.first, same(card));
       expect(tester.getSize(row).height, inExclusiveRange(0, originalHeight));
       await tester.pumpAndSettle();
       expect(tester.getSize(row).height, closeTo(originalHeight, .1));
       expect(card.image, same(image));
-      expect(find.byKey(ValueKey('wallet-delete-${card.id}')), findsNothing);
+      expect(find.byValueKey('wallet-delete-${card.id}'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -304,28 +264,18 @@ void main() {
     (tester) async {
       await mount(tester);
       await reveal(tester, 'shenzhen');
-      final translated = tester.getRect(
-        find.byKey(const ValueKey('wallet-card-shenzhen')),
-      );
+      final translated = tester.rectByValueKey('wallet-card-shenzhen');
       await tester.tapAt(Offset(80, translated.top + 24));
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.cards);
       expect(c.savedCards, hasLength(3));
-      expect(
-        find.byKey(const ValueKey('wallet-delete-shenzhen')),
-        findsNothing,
-      );
+      expect(find.byValueKey('wallet-delete-shenzhen'), findsNothing);
       await reveal(tester, 'shenzhen');
-      await tester.tap(find.byKey(const ValueKey('wallet-delete-shenzhen')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('删除卡片'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tapAndSettle(find.byValueKey('wallet-delete-shenzhen'));
+      await tester.tapAndPump(find.text('删除卡片'), advanceMs: 400);
       c.navigate(GalleryPage.trips);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('撤回'));
-      await tester.pumpAndSettle();
+      await tester.pumpFromStart(300);
+      await tester.tapAndSettle(find.text('撤回'));
       expect(c.savedCards.first.id, 'shenzhen');
       expect(c.page, GalleryPage.trips);
       expect(tester.takeException(), isNull);
@@ -339,28 +289,19 @@ void main() {
       await mount(tester);
       for (final id in ['shenzhen', 'suica']) {
         await reveal(tester, id);
-        await tester.tap(find.byKey(ValueKey('wallet-delete-$id')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.tap(find.text('删除卡片'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tapAndPump(
+          find.byValueKey('wallet-delete-$id'),
+          advanceMs: 400,
+        );
+        await tester.tapAndPump(find.text('删除卡片'), advanceMs: 400);
       }
-      expect(c.savedCards.map((card) => card.id), ['octopus']);
-      await tester.tap(find.text('撤回'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 240));
-      expect(c.savedCards.map((card) => card.id), ['shenzhen', 'octopus']);
+      expectWalletOrder(['octopus']);
+      await tester.tapAndPump(find.text('撤回'), advanceMs: 120);
+      await tester.pumpFromStart(240);
+      expectWalletOrder(['shenzhen', 'octopus']);
       expect(find.text('撤回'), findsOneWidget);
-      await tester.tap(find.text('撤回'));
-      await tester.pumpAndSettle();
-      expect(c.savedCards.map((card) => card.id), [
-        'shenzhen',
-        'suica',
-        'octopus',
-      ]);
+      await tester.tapAndSettle(find.text('撤回'));
+      expectWalletOrder(['shenzhen', 'suica', 'octopus']);
       expect(tester.takeException(), isNull);
     },
   );
@@ -374,10 +315,9 @@ void main() {
         ..saved = true;
       c.hasRead = true;
       await mount(tester);
-      final walletTitle = find.descendant(
-        of: find.byKey(ValueKey('wallet-card-${card.id}')),
-        matching: find.text(card.name),
-      );
+      final walletTitle = find
+          .byValueKey('wallet-card-${card.id}')
+          .descendant(find.text(card.name));
       final walletStyle = tester.widget<Text>(walletTitle).style!;
       // 卡包列表卡名 18sp / 24 行高，保留 w600 与颜色逻辑。
       expect(walletStyle.fontSize, 18);
@@ -391,9 +331,7 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       // 卡名与下方余额的间距缩到 1。
-      final amount = tester.getRect(
-        find.byKey(ValueKey('wallet-number-${card.id}')),
-      );
+      final amount = tester.rectByValueKey('wallet-number-${card.id}');
       expect(amount.top - tester.getRect(walletTitle).bottom, closeTo(1, .5));
       // 系统大字体缩放不影响字号 token，也不产生溢出。
       for (final scale in [1.5, 2.0]) {
@@ -407,7 +345,7 @@ void main() {
       c.navigate(GalleryPage.home);
       await tester.pumpAndSettle();
       final faceStyle = tester
-          .widget<Text>(find.byKey(ValueKey('face-title-${card.id}')))
+          .widget<Text>(find.byValueKey('face-title-${card.id}'))
           .style!;
       // 首页卡面标题保持 20sp，列表卡名 18sp 应小于它。
       expect(faceStyle.fontSize, 20);
@@ -421,11 +359,9 @@ void main() {
     (tester) async {
       await mount(tester, reduced: true);
       await reveal(tester, 'shenzhen');
-      await tester.tap(find.byKey(const ValueKey('wallet-delete-shenzhen')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('wallet-delete-shenzhen'));
       expect(c.savedCards, hasLength(3));
-      await tester.tap(find.text('删除卡片'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('删除卡片'));
       expect(c.savedCards, hasLength(2));
       expect(find.text('撤回'), findsOneWidget);
       await tester.pump(const Duration(seconds: 7));

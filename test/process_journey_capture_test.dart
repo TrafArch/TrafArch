@@ -5,49 +5,36 @@ import 'package:transit_card_analyzer/features/archive/application/archive_contr
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
   test('新1A各端城市名随捕获保存且归档不重新查询当前参考库', () async {
-    final records = <TUnionProcessRecord>[
-      TUnionProcessRecord(
-        sfi: 0x1A,
-        recordNumber: 1,
-        recordName: '轨道',
-        raw: const [1],
-        railTransit: TransitRecord(
-          statusCode: 2,
-          entryCityCode: '1000',
-          exitCityCode: '2500',
-          entryTime: DateTime(2026, 10, 27, 8),
-          exitTime: DateTime(2026, 10, 27, 8, 30),
-        ),
+    final records = _applicationRecords(
+      TransitRecord(
+        statusCode: 2,
+        entryCityCode: '1000',
+        exitCityCode: '2500',
+        entryTime: DateTime(2026, 10, 27, 8),
+        exitTime: DateTime(2026, 10, 27, 8, 30),
       ),
-      TUnionProcessRecord(
-        sfi: 0x1A,
-        recordNumber: 2,
-        recordName: '公交',
-        raw: const [2],
-        busTransit: BusTransitRecord(
-          statusCode: 2,
-          entryCityCode: '1000',
-          exitCityCode: '2500',
-          entryTime: DateTime(2026, 10, 27, 9),
-          exitTime: DateTime(2026, 10, 27, 9, 30),
-        ),
+      BusTransitRecord(
+        statusCode: 2,
+        entryCityCode: '1000',
+        exitCityCode: '2500',
+        entryTime: DateTime(2026, 10, 27, 9),
+        exitTime: DateTime(2026, 10, 27, 9, 30),
       ),
-    ];
+    );
     final json = await _capture(
       records,
       knowledge: _locationKnowledge(withCities: true),
@@ -142,22 +129,10 @@ void main() {
       entryTime: DateTime(2026, 10, 27, 9),
       exitTime: DateTime(2026, 10, 27, 9, 30),
     );
-    final json = await _capture([
-      TUnionProcessRecord(
-        sfi: 0x1A,
-        recordNumber: 1,
-        recordName: '轨道',
-        raw: const [1],
-        railTransit: rail,
-      ),
-      TUnionProcessRecord(
-        sfi: 0x1A,
-        recordNumber: 2,
-        recordName: '公交',
-        raw: const [2],
-        busTransit: bus,
-      ),
-    ], knowledge: _locationKnowledge());
+    final json = await _capture(
+      _applicationRecords(rail, bus),
+      knowledge: _locationKnowledge(),
+    );
     final savedRail = (json['rails'] as List).single as Map;
     final savedBus = (json['buses'] as List).single as Map;
     expect(savedRail['capturedDisplay'], {
@@ -235,11 +210,7 @@ Future<Map<String, dynamic>> _capture(
   KnowledgeBase? knowledge,
 }) async {
   final database = testDatabase();
-  final controller = ArchiveController(
-    CardRepository(database),
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
+  final controller = ArchiveController(CardRepository(database));
   final card = ParsedCard(
     parserId: CardParserIds.tunion,
     parserName: '交通联合',
@@ -285,66 +256,68 @@ List<JourneyEvent<TripEntryInfo>> _capturedEvents(Map<String, dynamic> json) {
           sources: const [ArchiveRecordSource('captured', 'record', 8, null)],
         ),
   ];
-  return presentArchiveTrips(
-    records,
-    onDiagnostics: (_) {},
-  ).entries.map((entry) => entry.journeyEvent!).toList();
+  return presentRecordsOnly(records).entries
+      .map((entry) => entry.journeyEvent!)
+      .toList();
 }
+
+List<TUnionProcessRecord> _applicationRecords(
+  TransitRecord rail,
+  BusTransitRecord bus,
+) => [
+  TUnionProcessRecord(
+    sfi: 0x1A,
+    recordNumber: 1,
+    recordName: '轨道',
+    raw: const [1],
+    railTransit: rail,
+  ),
+  TUnionProcessRecord(
+    sfi: 0x1A,
+    recordNumber: 2,
+    recordName: '公交',
+    raw: const [2],
+    busTransit: bus,
+  ),
+];
 
 KnowledgeBase _locationKnowledge({bool withCities = false}) =>
     KnowledgeBase.fromJsonStrings(
       cardPrefixes: !withCities ? null : '{"entries":[{"issuer":"00001000","city":"北京市"},{"issuer":"00002500","city":"济南市"}]}',
-      stationCodes: StationCodeTable.fromDatasets(const [
-        StationDataset(
-          file: 'test/rail',
-          cityCode: '2500',
-          system: 'tu',
-          kind: 'metro',
-          codes: {
-            '25000101': StationCodeEntry(
-              code: '25000101',
-              system: 'tu',
-              kind: 'metro',
-              type: '地铁',
-              line: '1号线',
-              station: '捕获轨道进站',
-            ),
-            '25000202': StationCodeEntry(
-              code: '25000202',
-              system: 'tu',
-              kind: 'metro',
-              type: '地铁',
-              line: '2号线',
-              station: '捕获轨道出站',
-            ),
-          },
-        ),
-        StationDataset(
-          file: 'test/bus',
-          cityCode: '2500',
-          system: 'tu',
-          kind: 'bus',
-          codes: {
-            '25000001000A': StationCodeEntry(
-              code: '25000001000A',
-              system: 'tu',
-              kind: 'bus',
-              type: '公交',
-              line: '12路',
-              station: '捕获公交上车',
-            ),
-            '250000010011': StationCodeEntry(
-              code: '250000010011',
-              system: 'tu',
-              kind: 'bus',
-              type: '公交',
-              line: '12路',
-              station: '捕获公交下车',
-            ),
-          },
-        ),
+      stationCodes: StationCodeTable.fromDatasets([
+        _stations('test/rail', 'metro', '地铁', const [
+          ('25000101', '1号线', '捕获轨道进站'),
+          ('25000202', '2号线', '捕获轨道出站'),
+        ]),
+        _stations('test/bus', 'bus', '公交', const [
+          ('25000001000A', '12路', '捕获公交上车'),
+          ('250000010011', '12路', '捕获公交下车'),
+        ]),
       ]),
     );
+
+StationDataset _stations(
+  String file,
+  String kind,
+  String type,
+  List<(String, String, String)> rows,
+) => StationDataset(
+  file: file,
+  cityCode: '2500',
+  system: 'tu',
+  kind: kind,
+  codes: {
+    for (final (code, line, station) in rows)
+      code: StationCodeEntry(
+        code: code,
+        system: 'tu',
+        kind: kind,
+        type: type,
+        line: line,
+        station: station,
+      ),
+  },
+);
 
 TUnionProcessRecord _source(
   int number, {

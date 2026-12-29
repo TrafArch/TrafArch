@@ -5,11 +5,13 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/hex_fixture.dart';
+
 void main() {
   test('沈阳真实单次公交交易继承同批1E第7槽而不获得1A身份', () {
     final record = _cycle();
     final transaction = _transaction(record.trip!);
-    final evidence = _evidence([transaction], [record])[transaction]!;
+    final evidence = _singleEvidence(transaction, record);
 
     expect(record.trip!.time, DateTime(2026, 10, 17, 14, 18, 25));
     expect(record.trip!.amountFen, 180);
@@ -26,20 +28,18 @@ void main() {
       final record = _cycle(type: type);
       final transaction = _transaction(record.trip!, matched: false);
 
-      expect(
-        _evidence([transaction], [record])[transaction]!.processPositions,
-        {'live': 7},
-      );
+      expect(_singleEvidence(transaction, record).processPositions, {
+        'live': 7,
+      });
     });
 
     test('单次公交类型$type的已匹配原记录提供明确消费角色', () {
       final record = _cycle(type: type);
       final transaction = _transaction(record.trip!, status: null);
 
-      expect(
-        _evidence([transaction], [record])[transaction]!.processPositions,
-        {'live': 7},
-      );
+      expect(_singleEvidence(transaction, record).processPositions, {
+        'live': 7,
+      });
     });
   }
 
@@ -69,7 +69,7 @@ void main() {
     test('单次公交不提升${variant.key}', () {
       final record = _cycle();
       final transaction = variant.value(record.trip!);
-      final evidence = _evidence([transaction], [record])[transaction]!;
+      final evidence = _singleEvidence(transaction, record);
 
       expect(evidence.processPositions, isEmpty);
       expect(evidence.applicationRecordId, isNull);
@@ -101,12 +101,14 @@ void main() {
     final record = _cycle(reliable: false);
     final transaction = _transaction(record.trip!);
 
-    expect(
-      _evidence([transaction], [record])[transaction]!.processPositions,
-      isEmpty,
-    );
+    expect(_singleEvidence(transaction, record).processPositions, isEmpty);
   });
 }
+
+LiveJourneyEvidence _singleEvidence(
+  TransactionTripEntry transaction,
+  TUnionProcessRecord record,
+) => _evidence([transaction], [record])[transaction]!;
 
 Map<TripEntry, LiveJourneyEvidence> _evidence(
   List<TripEntry> stream,
@@ -154,10 +156,7 @@ TUnionProcessRecord _cycle({
   int slot = 7,
   bool reliable = true,
 }) {
-  final raw = [
-    for (var i = 0; i < _shenyangSingleBus.length; i += 2)
-      int.parse(_shenyangSingleBus.substring(i, i + 2), radix: 16),
-  ];
+  final raw = fromHex(_shenyangSingleBus);
   raw[0] = type;
   return TUnionProcessRecord(
     sfi: 0x1E,

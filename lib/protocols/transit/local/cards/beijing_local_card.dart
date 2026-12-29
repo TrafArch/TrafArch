@@ -1,5 +1,6 @@
 library;
 
+import '../../tunion/tunion_apdu.dart';
 import '../../tunion/tunion_codec.dart';
 import '../apdu_exchange.dart';
 import '../card_aid.dart';
@@ -24,10 +25,7 @@ class BeijingLocalCard {
   static bool identify(Df1001Directory directory, CardInfo info) {
     final r0x04 = directory.issuer;
     if (r0x04 == null || r0x04.length < 32) return false;
-    if (!(r0x04[0] == 16 &&
-        r0x04[1] == 0 &&
-        r0x04[24] == 32 &&
-        r0x04[28] == 32)) {
+    if (r0x04[0] != 16 || r0x04[1] != 0 || r0x04[24] != 32 || r0x04[28] != 32) {
       return false;
     }
 
@@ -53,7 +51,7 @@ class BeijingLocalCard {
       strict: true,
     );
     if (balance == null || balance.length != 4) return;
-    if (!_isAllZero(balance)) {
+    if (balance.any((b) => (b & 0xFF) != 0)) {
       info.balance = LocalHex.readBEInt(balance.sublist(1));
     } else if (r0x05 != null && r0x05.length >= 9) {
       info.balance = -LocalHex.readBEInt(r0x05.sublist(6, 9));
@@ -62,7 +60,7 @@ class BeijingLocalCard {
 
   Future<void> readExtras(List<ApduRecord> records, CardExtras extras) async {
     final raw = await _apdu(
-      const [0, 0xB0, 0x95, 0, 0x32],
+      TUnionApdu.readBinary(0x15, le: 50),
       '0x15',
       records: records,
       strict: true,
@@ -77,12 +75,4 @@ class BeijingLocalCard {
     final date = TUnionCodec.parseBcdDate([0x20, ...raw.sublist(37, 40)]);
     if (date != null) extras.slots['displayDate'] = date;
   }
-
-  static bool _isAllZero(List<int> b) {
-    for (final x in b) {
-      if ((x & 0xFF) != 0) return false;
-    }
-    return true;
-  }
-
 }

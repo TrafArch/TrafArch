@@ -1,12 +1,9 @@
+import '../../../shared/card_clock.dart';
 import '../../../protocols/felica/models/felica_models.dart';
 import '../../../protocols/felica/models/felica_card_type.dart';
 import '../../../protocols/felica/models/jpy_amount_formatter.dart';
 
-String summaryDate(DateTime d) {
-  final m = d.month.toString().padLeft(2, '0');
-  final day = d.day.toString().padLeft(2, '0');
-  return '${d.year}-$m-$day';
-}
+String summaryDate(DateTime d) => cardDateText(d);
 
 String felicaAmountText(FelicaTransaction tx, List<FelicaWallet> wallets) {
   final amount = tx.amountMinorUnits;
@@ -50,7 +47,5 @@ String felicaTime(FelicaTransaction tx) {
   final time = tx.time;
   if (time == null) return '时间未解析';
   if (tx.suica?.hasTime == false) return summaryDate(time);
-  String pad2(int value) => value.toString().padLeft(2, '0');
-  return '${time.year}-${pad2(time.month)}-${pad2(time.day)} '
-      '${pad2(time.hour)}:${pad2(time.minute)}';
+  return cardDateTimeText(time, secondsKnown: false);
 }

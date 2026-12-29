@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
-import 'package:transit_card_analyzer/app/trafarch_app.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/card_provider_registry_asset.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
@@ -17,6 +16,8 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/test_app.dart';
 import 'support/gallery_async.dart';
 import 'support/test_database.dart';
 
@@ -136,15 +137,8 @@ void main() {
         unawaited(app.init());
         await app.settings.initialize();
       });
-      await tester.pumpWidget(
-        TransitCardAnalyzerApp(
-          createDependencies: () => app,
-          enableUpdateChecks: false,
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('开始读取'));
-      await tester.pump();
+      await tester.mountAndSettle(appWithoutUpdates(app));
+      await tester.tapAndPump(find.text('开始读取'));
       final controller = await tester
           .widget<FutureBuilder<GalleryController>>(
             find.byType(FutureBuilder<GalleryController>),
@@ -156,7 +150,7 @@ void main() {
       }
       expect(reader.requested, isEmpty);
       memory.read.complete(null);
-      await pumpUntilGalleryReady(tester, () => app.recoveryReady, '现场恢复完成');
+      await tester.waitUntil(() => app.recoveryReady, '现场恢复完成');
       expect(reader.requested, hasLength(cancel ? 0 : 1));
       if (!cancel) controller.cancelRead();
       await tester.pumpAndSettle();
@@ -182,14 +176,8 @@ void main() {
         ..resetFirstFrameSent()
         ..deferFirstFrame();
       try {
-        await tester.pumpWidget(
-          TransitCardAnalyzerApp(
-            createDependencies: () => app,
-            enableUpdateChecks: false,
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpWidget(appWithoutUpdates(app));
+        await tester.pumpFromStart(500);
         expect(find.text('开始读取'), findsOneWidget);
         expect(app.recoveryReady, isTrue);
         expect((logs.scans, assets.reads), (0, 0));
@@ -200,11 +188,7 @@ void main() {
       binding.scheduleFrame();
       await tester.pumpAndSettle();
       if (!leave) {
-        await pumpUntilGalleryReady(
-          tester,
-          () => assets.reads > 0,
-          '提交后载入内置资料',
-        );
+        await tester.waitUntil(() => assets.reads > 0, '提交后载入内置资料');
       }
       expect(logs.scans, leave ? 0 : 1);
       expect(assets.reads, leave ? 0 : greaterThan(0));
@@ -244,7 +228,7 @@ void main() {
     expect(repo.queries, 0);
     memory.read.complete(null);
     await tester.pumpAndSettle();
-    await pumpUntilGalleryReady(tester, () => initialized, '恢复后结束初始化');
+    await tester.waitUntil(() => initialized, '恢复后结束初始化');
     await tester.pump(const Duration(seconds: 1));
     expect(repo.queries, 1);
     await tester.pumpWidget(const SizedBox());

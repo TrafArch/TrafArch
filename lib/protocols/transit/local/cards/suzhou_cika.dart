@@ -25,11 +25,7 @@ class SuzhouCika implements LocalWalletReader {
   Future<void> read(LocalWalletSession session) async {
     if (await session.read(CardAid.selectMf, 'SELECT MF') == null) return;
     session.directory = '3F00';
-    final raw = await session.read(
-      const [0, 0xB0, 0x86, 0, 0x1A],
-      '0x06',
-      length: 26,
-    );
+    final raw = await session.readFile(6, 26);
     if (raw == null) return;
     final info = session.info;
     info.rawInfo = raw;

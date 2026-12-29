@@ -26,8 +26,9 @@ import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/test_app.dart';
 import 'support/gallery_async.dart';
-import 'support/gallery_scroll.dart';
 import 'support/jt_t1179_sample.dart';
 import 'support/test_database.dart';
 
@@ -89,9 +90,7 @@ void main() {
 
   test('冷启动被原生 NFC 拒绝后仍可保存旧卡', () async {
     final previous = _state();
-    final memory = _Memory()
-      ..text = previous.encode()
-      ..blockRead = Completer<void>();
+    final memory = _blockedRecovery(previous);
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc);
     final init = app.init();
@@ -104,18 +103,20 @@ void main() {
     memory.blockRead!.complete();
     await init;
     expect(app.recoveredCapture?.canSave, isTrue);
-    expect(app.recoveredCapture?.pending?.pendingSaveId,
-        previous.capture!.pending!.pendingSaveId);
+    expect(
+      app.recoveredCapture?.pending?.pendingSaveId,
+      previous.capture!.pending!.pendingSaveId,
+    );
     expect(await app.handleMemoryPressure(true), isTrue);
-    expect(RecoveryState.decode(memory.text!).capture?.toJson(),
-        previous.capture!.toJson());
+    expect(
+      RecoveryState.decode(memory.text!).capture?.toJson(),
+      previous.capture!.toJson(),
+    );
   });
 
   test('冷启动等待读取设置时取消，不丢失旧卡的待保存操作', () async {
     final saved = _state();
-    final memory = _Memory()
-      ..text = saved.encode()
-      ..blockRead = Completer<void>();
+    final memory = _blockedRecovery(saved);
     final settings = _DelayedSettings();
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc, settings: settings);
@@ -195,13 +196,7 @@ void main() {
       final app = appFor(memory);
       await tester.runAsync(app.init);
       await tester.pumpWidget(
-        LegalConsentGate(
-          settingsStore: store,
-          child: TransitCardAnalyzerApp(
-            createDependencies: () => app,
-            enableUpdateChecks: false,
-          ),
-        ),
+        LegalConsentGate(settingsStore: store, child: appWithoutUpdates(app)),
       );
       await tester.pumpAndSettle();
       final context = tester.element(find.byType(TransitCardAnalyzerApp));
@@ -254,7 +249,7 @@ void main() {
         await tester.pumpAndSettle();
       }
       if (clearing) {
-        await pumpUntilGalleryReady(tester, () => result != null, '等待清码后的现场写入');
+        await tester.waitUntil(() => result != null, '等待清码后的现场写入');
       }
       expect(beforeReceipt, isNull);
       if (!fail) expect(beforeHost, isNull);
@@ -267,7 +262,7 @@ void main() {
         // A finished failure belongs only to the affected checkpoint.
         bool? retried;
         final retry = app.handleMemoryPressure(true).then((v) => retried = v);
-        await pumpUntilGalleryReady(tester, () => retried != null, '等待重新保存现场');
+        await tester.waitUntil(() => retried != null, '等待重新保存现场');
         expect(await retry, isTrue);
       }
       await tester.pumpWidget(const SizedBox.shrink());
@@ -305,7 +300,7 @@ void main() {
     store.fail = false;
   });
 
-  test('recovery preserves snapshot text and observation time without archive writes', () async {
+  (RecoveryState, _Memory, _Nfc, AppDependencies) autoSaveScenario() {
     final state = _state();
     final memory = _Memory()..text = state.encode();
     final nfc = _Nfc();
@@ -314,18 +309,27 @@ void main() {
       nfc: nfc,
       settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
     );
-    await app.init();
-    expect(memory.text, isNull);
-    expect(app.recoveredCapture!.snapshotJson, state.capture!.snapshotJson);
-    expect(app.recoveredCapture!.pending!.readAt, state.capture!.readAt);
-    expect(app.recoveredCapture!.canSave, isTrue);
-    expect(app.pendingCardSave, isNull); // No automatic-save dialog or write.
+    return (state, memory, nfc, app);
+  }
+
+  Future<void> expectEmptyArchive(AppDependencies app) async {
     expect(
       await app.cardRepository.db
           .select(app.cardRepository.db.savedCards)
           .get(),
       isEmpty,
     );
+  }
+
+  test('recovery preserves snapshot text and observation time without archive writes', () async {
+    final (state, memory, nfc, app) = autoSaveScenario();
+    await app.init();
+    expect(memory.text, isNull);
+    expect(app.recoveredCapture!.snapshotJson, state.capture!.snapshotJson);
+    expect(app.recoveredCapture!.pending!.readAt, state.capture!.readAt);
+    expect(app.recoveredCapture!.canSave, isTrue);
+    expect(app.pendingCardSave, isNull); // No automatic-save dialog or write.
+    await expectEmptyArchive(app);
     expect(app.scan.autoScanConsumed, isTrue);
     expect(nfc.scans, 0);
     app.declineRecoveredCapture();
@@ -415,19 +419,17 @@ void main() {
     expect(capture.interrupted, isTrue);
     expect(capture.canSave, isFalse);
     expect(app.scanning, isFalse);
-    nfc.discovery.complete(
-      NfcScanResult(
-        uid: 'original',
-        technologies: const [],
-        isoDepConnected: false,
-        timestamp: DateTime(2026),
-      ),
-    );
+    nfc.discover('original');
     expect(app.lastResult, isNull);
     nfc.closed.complete();
     await reading;
     expect(app.lastResult, isNull);
   });
+
+  Future<void> restoreGallery(WidgetTester tester, AppDependencies app) async {
+    await tester.runAsync(app.init);
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+  }
 
   testWidgets(
     '2.x restores frozen read on all three surfaces without NFC or auto-save',
@@ -435,26 +437,15 @@ void main() {
       tester.view.physicalSize = const Size(412, 892);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final state = _state();
-      final memory = _Memory()..text = state.encode();
-      final nfc = _Nfc();
-      final app = appFor(
-        memory,
-        nfc: nfc,
-        settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
-      );
-      await tester.runAsync(app.init);
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
+      final (state, _, nfc, app) = autoSaveScenario();
+      await restoreGallery(tester, app);
       expect(app.recoveryTab, 1);
       expect(find.text('测试交通卡'), findsWidgets);
       expect(find.text('保存卡片'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('nav-expert')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
       expect(app.recoveryTab, 3);
       expect(find.text('测试交通卡'), findsWidgets);
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-home')));
       expect(find.text('保存卡片'), findsOneWidget);
       expect(app.recoveredCapture!.snapshotJson, state.capture!.snapshotJson);
       expect(app.pendingCardSave, isNull);
@@ -465,33 +456,33 @@ void main() {
     },
   );
 
-  testWidgets('interrupted discovery returns to a retry prompt after recovery', (
-    tester,
-  ) async {
-    final now = DateTime.now();
-    final memory = _Memory()
-      ..text = RecoveryState(
-        savedAt: now,
-        tab: 0,
-        capture: RecoveryCapture(
-          readAt: now,
-          summary: const {},
-          frames: const [],
-          interrupted: true,
-        ),
-      ).encode();
-    final restored = appFor(memory);
-    await tester.runAsync(restored.init);
-    expect(restored.recoveredCapture!.interrupted, isTrue);
-    await tester.pumpWidget(GalleryApp(liveApp: restored));
-    await tester.pumpAndSettle();
-    expect(find.text('重新读取'), findsOneWidget);
-    expect(find.textContaining('上次读取已中断'), findsOneWidget);
-    expect(find.textContaining('读取完成'), findsNothing);
-    expect(find.text('上次读取的交通卡'), findsNothing);
-    expect(find.text('保存卡片'), findsNothing);
-    await tester.pumpWidget(const SizedBox());
-  });
+  testWidgets(
+    'interrupted discovery returns to a retry prompt after recovery',
+    (tester) async {
+      final now = DateTime.now();
+      final memory = _Memory()
+        ..text = RecoveryState(
+          savedAt: now,
+          tab: 0,
+          capture: RecoveryCapture(
+            readAt: now,
+            summary: const {},
+            frames: const [],
+            interrupted: true,
+          ),
+        ).encode();
+      final restored = appFor(memory);
+      await tester.runAsync(restored.init);
+      expect(restored.recoveredCapture!.interrupted, isTrue);
+      await tester.mountAndSettle(GalleryApp(liveApp: restored));
+      expect(find.text('重新读取'), findsOneWidget);
+      expect(find.textContaining('上次读取已中断'), findsOneWidget);
+      expect(find.textContaining('读取完成'), findsNothing);
+      expect(find.text('上次读取的交通卡'), findsNothing);
+      expect(find.text('保存卡片'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   test('TRIM keeps current evidence and unsaved capture', () async {
     final memory = _Memory()..text = _state().encode();
@@ -536,12 +527,7 @@ void main() {
     expect(restored.pending!.pendingSaveId, 'original-attempt');
     expect(restored.pending!.readAt, readAt);
     expect(restored.readAt, readAt);
-    expect(
-      await app.cardRepository.db
-          .select(app.cardRepository.db.savedCards)
-          .get(),
-      isEmpty,
-    );
+    await expectEmptyArchive(app);
   });
 
   test('内存回收时同一份大快照只占一份空间，恢复后仍可保存完整原文', () async {
@@ -849,9 +835,7 @@ void main() {
       ..failedReads = 10;
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc);
-    await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
+    await restoreGallery(tester, app);
     expect(find.textContaining('暂时无法读取上次现场'), findsOneWidget);
     expect(find.textContaining('重启应用'), findsOneWidget);
     expect(find.textContaining('贴卡会替换'), findsOneWidget);
@@ -860,14 +844,7 @@ void main() {
     expect(nfc.scans, 0);
     await tester.runAsync(() async {
       final scan = app.scanOnce();
-      nfc.discovery.complete(
-        NfcScanResult(
-          uid: 'new-tag',
-          technologies: const [],
-          isoDepConnected: false,
-          timestamp: DateTime(2026),
-        ),
-      );
+      nfc.discover('new-tag');
       await scan;
     });
     await tester.pumpAndSettle();
@@ -884,14 +861,7 @@ void main() {
     final app = appFor(memory, nfc: nfc);
     await app.init();
     final scan = app.scanOnce();
-    nfc.discovery.complete(
-      NfcScanResult(
-        uid: 'new-tag',
-        technologies: const [],
-        isoDepConnected: false,
-        timestamp: DateTime(2026),
-      ),
-    );
+    nfc.discover('new-tag');
     await scan;
     expect(await app.handleMemoryPressure(true), isTrue);
     expect(memory.writes, 1);
@@ -948,14 +918,8 @@ void main() {
     final app = appFor(memory, nfc: nfc);
     await tester.runAsync(app.init);
     expect(app.recoveryFilters.containsKey('gallery:trips'), isFalse);
-    await tester.pumpWidget(
-      TransitCardAnalyzerApp(
-        createDependencies: () => app,
-        enableUpdateChecks: false,
-      ),
-    );
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.pumpWidget(appWithoutUpdates(app));
+    await tester.waitUntil(
       () => !app.pendingRecoveryNavigation,
       '应使用默认筛选打开行程页',
     );
@@ -973,7 +937,10 @@ void main() {
     expect(saved['rawEvidence'], source['rawEvidence']);
     expect(saved['futureField'], source['futureField']);
     expect(saved['parseVersion'], source['parseVersion']);
-    expect(cards.single.lastReadAt, state.capture!.readAt.millisecondsSinceEpoch);
+    expect(
+      cards.single.lastReadAt,
+      state.capture!.readAt.millisecondsSinceEpoch,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1169,61 +1136,13 @@ void main() {
   );
 
   testWidgets('冷启动主动进入设置后保留当前页面和恢复卡片', (tester) async {
-    final memory = _Memory()
-      ..text = _state().encode()
-      ..blockRead = Completer<void>();
+    final memory = _blockedRecovery(_state());
     final app = appFor(memory);
-    await tester.pumpWidget(
-      TransitCardAnalyzerApp(createDependencies: () => app, enableUpdateChecks: false),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(appWithoutUpdates(app));
+    await tester.tapAndSettle(find.byTooltip('设置'));
     expect(app.recoveryRoute, '/settings');
     memory.blockRead!.complete();
     for (var i = 0; !app.recoveryReady && i < 100; i++) {
-      await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-    }
-    await tester.pumpAndSettle();
-    expect(app.recoveryReady, isTrue);
-    expect(app.recoveryRoute, '/settings');
-    expect(find.text('自动保存'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('导出卡片记录'),
-      200,
-      scrollable: galleryVerticalScroll(),
-    );
-    expect(find.text('导出卡片记录'), findsOneWidget);
-    expect(app.recoveredCapture?.canSave, isTrue);
-    expect(app.pendingRecoveryNavigation, isFalse);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('cold start preserves the checkpoint tab until settings are ready', (
-    tester,
-  ) async {
-    final state = _state();
-    final memory = _Memory()
-      ..text = RecoveryState(
-        savedAt: state.savedAt,
-        tab: 3,
-        capture: state.capture,
-      ).encode();
-    final settings = _DelayedSettings();
-    final app = appFor(memory, settings: settings);
-    await tester.pumpWidget(
-      TransitCardAnalyzerApp(
-        createDependencies: () => app,
-        enableUpdateChecks: false,
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(app.pendingRecoveryNavigation, isTrue);
-    expect(app.recoveryReady, isFalse);
-    settings.ready.complete();
-    // Initialization crosses both the asset I/O loop and the widget test clock.
-    for (var attempt = 0; !app.recoveryReady && attempt < 100; attempt++) {
       await tester.pump();
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -1231,11 +1150,46 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(app.recoveryReady, isTrue);
+    expect(app.recoveryRoute, '/settings');
+    expect(find.text('自动保存'), findsOneWidget);
+    await tester.scrollGalleryTo(find.text('导出卡片记录'), 200);
+    expect(find.text('导出卡片记录'), findsOneWidget);
+    expect(app.recoveredCapture?.canSave, isTrue);
     expect(app.pendingRecoveryNavigation, isFalse);
-    expect(app.recoveryTab, 3);
-    expect(find.text('交通数据解析'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'cold start preserves the checkpoint tab until settings are ready',
+    (tester) async {
+      final state = _state();
+      final memory = _Memory()
+        ..text = RecoveryState(
+          savedAt: state.savedAt,
+          tab: 3,
+          capture: state.capture,
+        ).encode();
+      final settings = _DelayedSettings();
+      final app = appFor(memory, settings: settings);
+      await tester.mountAndSettle(appWithoutUpdates(app));
+      expect(app.pendingRecoveryNavigation, isTrue);
+      expect(app.recoveryReady, isFalse);
+      settings.ready.complete();
+      // Initialization crosses both the asset I/O loop and the widget test clock.
+      for (var attempt = 0; !app.recoveryReady && attempt < 100; attempt++) {
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(app.recoveryReady, isTrue);
+      expect(app.pendingRecoveryNavigation, isFalse);
+      expect(app.recoveryTab, 3);
+      expect(find.text('交通数据解析'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('settings route survives the initial root route notification', (
     tester,
@@ -1251,13 +1205,7 @@ void main() {
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc);
     await tester.runAsync(app.init);
-    await tester.pumpWidget(
-      TransitCardAnalyzerApp(
-        createDependencies: () => app,
-        enableUpdateChecks: false,
-      ),
-    );
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(appWithoutUpdates(app));
     expect(find.text('读卡与数据'), findsOneWidget);
     expect(app.recoveryRoute, '/settings');
     expect(nfc.scans, 0);
@@ -1305,21 +1253,14 @@ void main() {
       final memory = _Memory()..text = _state().encode();
       final app = appFor(
         memory,
-        settings: MemorySettingsStore({
-          SettingsKeys.autoSaveEnabled: 'true',
-        }),
+        settings: MemorySettingsStore({SettingsKeys.autoSaveEnabled: 'true'}),
       );
       await app.init();
       expect(app.autoSaveEnabled, isTrue);
       expect(app.recoveredCapture!.canSave, isTrue);
       app.declineRecoveredCapture();
       expect(app.recoveredCapture!.canSave, isFalse);
-      expect(
-        await app.cardRepository.db
-            .select(app.cardRepository.db.savedCards)
-            .get(),
-        isEmpty,
-      );
+      await expectEmptyArchive(app);
     },
   );
 
@@ -1357,11 +1298,9 @@ void main() {
         summary: {'cardName': '恢复的交通卡', ...fields},
         frames: const [],
       );
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(GalleryApp(liveApp: app));
       for (final page in ['home', 'trips', 'expert']) {
-        await tester.tap(find.byKey(ValueKey('nav-$page')));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.byKey(ValueKey('nav-$page')));
         expect(find.text('恢复的交通卡'), findsWidgets);
         expect(
           find.text(heading),
@@ -1373,8 +1312,7 @@ void main() {
           expect(find.text('0808080808080808'), findsNothing);
           await tester.ensureVisible(find.text(heading));
           await tester.pumpAndSettle();
-          await tester.tap(find.text(heading));
-          await tester.pumpAndSettle();
+          await tester.tapAndSettle(find.text(heading));
           expect(find.text('0808080808080808'), findsOneWidget);
           expect(find.text('上次读取的原始数据'), findsNothing);
           expect(find.text(heading), findsOneWidget);
@@ -1461,9 +1399,7 @@ void main() {
       };
       capture['snapshotJson'] = jsonEncode(snapshot);
       final app = appFor(_Memory()..text = jsonEncode(wire));
-      await tester.runAsync(app.init);
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
+      await restoreGallery(tester, app);
       expect(find.text('测试交通卡'), findsWidgets);
       expect(find.text('0012 3456'), findsOneWidget);
       expect(find.text(expected), findsOneWidget);
@@ -1490,8 +1426,7 @@ void main() {
     await tester.runAsync(app.init);
     expect(app.recoveredCapture?.canSave, isTrue, reason: app.recoveryNotice);
     expect(app.recoveredCapture?.summary, capture['summary']);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
     expect(tester.takeException(), isNull);
     expect(find.textContaining('界面加载失败'), findsNothing);
     expect(find.text('独立的读卡结果'), findsWidgets);
@@ -1546,28 +1481,23 @@ void main() {
         summary: {'cardName': '旧卡', ...summary},
         frames: const [],
       );
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('nav-expert')));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(GalleryApp(liveApp: app));
+      await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+      void expectCurrency() {
+        expect(find.text('CNY'), findsNothing);
+        if (currency != null) {
+          expect(find.text(currency), findsOneWidget);
+        } else {
+          expect(find.text('JPY'), findsNothing);
+          expect(find.text('HKD'), findsNothing);
+        }
+      }
+
       expect(find.text('货币'), findsOneWidget);
-      expect(find.text('CNY'), findsNothing);
-      if (currency != null) {
-        expect(find.text(currency), findsOneWidget);
-      } else {
-        expect(find.text('JPY'), findsNothing);
-        expect(find.text('HKD'), findsNothing);
-      }
-      await tester.tap(find.text('交通数据解析'));
-      await tester.pumpAndSettle();
+      expectCurrency();
+      await tester.tapAndSettle(find.text('交通数据解析'));
       expect(find.text('币种'), findsOneWidget);
-      expect(find.text('CNY'), findsNothing);
-      if (currency != null) {
-        expect(find.text(currency), findsOneWidget);
-      } else {
-        expect(find.text('JPY'), findsNothing);
-        expect(find.text('HKD'), findsNothing);
-      }
+      expectCurrency();
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
@@ -1588,13 +1518,10 @@ void main() {
     final memory = _Memory()
       ..text = RecoveryState(savedAt: now, tab: 3, capture: capture).encode();
     final app = appFor(memory);
-    await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
+    await restoreGallery(tester, app);
     expect(find.text('货币'), findsNothing);
     expect(find.text('CNY'), findsNothing);
-    await tester.tap(find.text('交通数据解析'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('交通数据解析'));
     expect(find.text('剩余次数'), findsOneWidget);
     expect(find.text('剩余 5 次'), findsWidgets);
     expect(find.text('余额'), findsNothing);
@@ -1602,6 +1529,12 @@ void main() {
     expect(find.text('CNY'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  Future<void> openRawData(WidgetTester tester) async {
+    final raw = find.text('APDU / Raw Data');
+    await tester.ensureVisible(raw);
+    await tester.tapAndSettle(raw);
+  }
 
   testWidgets('专家原始页恢复命令响应、失败帧和过程记录，不重新碰卡', (tester) async {
     final now = DateTime.now();
@@ -1648,13 +1581,8 @@ void main() {
       ..text = RecoveryState(savedAt: now, tab: 3, capture: capture).encode();
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc);
-    await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
-    final raw = find.text('APDU / Raw Data');
-    await tester.ensureVisible(raw);
-    await tester.tap(raw);
-    await tester.pumpAndSettle();
+    await restoreGallery(tester, app);
+    await openRawData(tester);
     expect(find.text('APDU 命令 / 响应（3 项）'), findsOneWidget);
     expect(find.textContaining('>> 00 A4\n<< 90 00'), findsOneWidget);
     expect(find.textContaining('00 B2 01 F4'), findsOneWidget);
@@ -1694,14 +1622,9 @@ void main() {
       frames: const [],
       snapshotJson: snapshot,
     );
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('nav-expert')));
-    await tester.pumpAndSettle();
-    final raw = find.text('APDU / Raw Data');
-    await tester.ensureVisible(raw);
-    await tester.tap(raw);
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
+    await openRawData(tester);
     expect(find.textContaining('>> 00 A4\n<< 90 00'), findsOneWidget);
     expect(find.textContaining('展示序号 2（原记录号未核实）\n55 AA'), findsOneWidget);
     expect(app.recoveredCapture!.snapshotJson, snapshot);
@@ -1732,14 +1655,11 @@ void main() {
       },
       frames: const [],
     );
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('nav-expert')));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
+    await tester.tapAndSettle(find.byKey(const ValueKey('nav-expert')));
     expect(find.text('捕获的解析器'), findsOneWidget);
     expect(find.text('A00001234567'), findsOneWidget);
-    await tester.tap(find.text('交通数据解析'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('交通数据解析'));
     expect(find.text('测试卡种'), findsWidgets);
     expect(find.text('12340000'), findsOneWidget);
     expect(find.text('12345678'), findsOneWidget);
@@ -1781,8 +1701,7 @@ void main() {
     final app = appFor(memory);
     await tester.runAsync(app.init);
     expect(app.recoveredCapture?.toJson(), capture.toJson());
-    await tester.pumpWidget(GalleryApp(liveApp: app));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(liveApp: app));
     expect(find.text(label), findsWidgets);
     expect(find.text(number), findsNothing);
     expect(find.text('读取时的完整字段'), findsNothing);
@@ -1800,29 +1719,21 @@ void main() {
     // Don't reuse the previous widget test's pending asset future.
     rootBundle.evict(CardProviderRegistryAsset.path);
     addTearDown(() => rootBundle.evict(CardProviderRegistryAsset.path));
-    final memory = _Memory()
-      ..text = _state().encode()
-      ..blockRead = Completer<void>();
+    final memory = _blockedRecovery(_state());
     final nfc = _Nfc();
     final app = appFor(memory, nfc: nfc);
-    await tester.pumpWidget(
-      TransitCardAnalyzerApp(
-        createDependencies: () => app,
-        enableUpdateChecks: false,
-      ),
-    );
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(appWithoutUpdates(app));
     await tester.tap(find.text('开始读取'));
-    await pumpUntilGalleryReady(tester, () => nfc.scans == 1, '原生读卡应已开始');
+    await tester.waitUntil(() => nfc.scans == 1, '原生读卡应已开始');
     Future<void> restore() async {
       memory.blockRead!.complete();
-      await pumpUntilGalleryReady(tester, () => app.recoveryReady, '应恢复旧卡');
+      await tester.waitUntil(() => app.recoveryReady, '应恢复旧卡');
       expect(app.recoveredCapture?.canSave, isTrue);
     }
 
     if (recoverFirst) await restore();
     nfc.discovery.completeError(PlatformException(code: 'NFC_DISABLED'));
-    await pumpUntilGalleryReady(tester, () => !app.scanning, '读卡应已结束');
+    await tester.waitUntil(() => !app.scanning, '读卡应已结束');
     if (!recoverFirst) {
       expect(find.text('读取失败，保留上次结果'), findsNothing);
       await restore();
@@ -1834,19 +1745,15 @@ void main() {
     expect(save, findsOneWidget);
     await tester.ensureVisible(save);
     await tester.tap(save);
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('确认').evaluate().isNotEmpty,
-      '应能命名旧卡',
-    );
+    await tester.waitForText('确认', '应能命名旧卡');
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认'));
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => app.recoveredCapture?.canSave == false,
       '旧卡应写入卡包',
     );
-    final saved = (await tester.runAsync(app.cardRepository.getAllCards))!.single;
+    final saved = (await tester.runAsync(app.cardRepository.getAllCards))!
+        .single;
     expect(saved.cardFingerprint, 'TU::001234');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -1860,6 +1767,10 @@ void main() {
     await checkAdapterRejection(tester, recoverFirst: false);
   });
 }
+
+_Memory _blockedRecovery(RecoveryState state) => _Memory()
+  ..text = state.encode()
+  ..blockRead = Completer<void>();
 
 RecoveryState _state({DateTime? savedAt}) {
   final at = DateTime(2026, 11, 4, 9, 10);
@@ -1962,6 +1873,7 @@ class _Memory implements MemoryPlatform {
     }
     return text;
   }
+
   @override
   Future<void> clearRecovery() async {
     if (failedClears > 0) {
@@ -1970,6 +1882,7 @@ class _Memory implements MemoryPlatform {
     }
     text = null;
   }
+
   @override
   Future<void> writeRecovery(String content) async {
     writes++;
@@ -1997,6 +1910,17 @@ class _Nfc implements NfcChannel {
   bool blockClose = false;
   final discovery = Completer<NfcScanResult?>();
   final closed = Completer<void>();
+  void discover(String uid) {
+    discovery.complete(
+      NfcScanResult(
+        uid: uid,
+        technologies: const [],
+        isoDepConnected: false,
+        timestamp: DateTime(2026),
+      ),
+    );
+  }
+
   @override
   Future<NfcScanResult?> scanOnce() {
     scans++;

@@ -54,6 +54,21 @@ class ArchiveDocumentIoTest {
         }
     }
 
+    @Test fun imageAndBackupNamesKeepSeparateExtensionsAndTheSameLengthLimit() {
+        val png = "图".repeat(236) + ".PnG"
+        val json = "档".repeat(235) + ".json"
+        assertEquals(png, ArchiveDocumentIo.validatePngFileName(png))
+        assertEquals(json, ArchiveDocumentIo.validateFileName(json))
+        for (name in listOf("x$png", "x/图.png", json, "a\u0000.png")) {
+            val error = assertThrows(IllegalArgumentException::class.java) { ArchiveDocumentIo.validatePngFileName(name) }
+            assertEquals("需要有效的 PNG 文件名", error.message)
+        }
+        for (name in listOf("x$json", png)) {
+            val error = assertThrows(IllegalArgumentException::class.java) { ArchiveDocumentIo.validateFileName(name) }
+            assertEquals("需要有效的 JSON 文件名", error.message)
+        }
+    }
+
     @Test fun nonEmptyOrUnverifiedDestinationCannotBeOverwritten() {
         for (length in listOf(4L, -1L)) {
             val original = "原备份".toByteArray()

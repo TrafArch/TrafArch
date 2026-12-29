@@ -59,68 +59,53 @@ extension _GalleryInspection on _GalleryViewState {
       _gap(16),
       _fade(
         'expert-${c.hasRead}-${c.expertTab}-${c.expertKind}',
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!c.hasRead)
-              _empty(
-                '尚未读取卡片',
-                '请先在首页读取卡片，再查看技术字段与解析信息',
-                icon: Icons.science_outlined,
-                action: _button(
-                  '前往首页',
-                  () => c.navigate(GalleryPage.home),
-                  primary: true,
+        _stretchColumn([
+          if (!c.hasRead)
+            _empty(
+              '尚未读取卡片',
+              '请先在首页读取卡片，再查看技术字段与解析信息',
+              icon: Icons.science_outlined,
+              action: _goHomeButton(),
+            )
+          else
+            ...switch (c.expertTab) {
+              0 => [
+                ..._expertSections(c.expertKind),
+                _caption('以上为内置样例，未保留的字段显示未知。'),
+              ],
+              1 => [..._expertSections('transit')],
+              2 => [_compliance()],
+              _ => [
+                _caption('保留的示例帧按原顺序完整展示。SELECT、GET BALANCE 和 0x1A 原始响应未保留。'),
+                ...['sfi18', 'sfi1e'].indexed.expand(
+                  (item) => [
+                    _sectionTitle(
+                      '${item.$1 + 1} 读取${item.$1 == 0 ? '交易明细 SFI 0x18' : '过程循环 SFI 0x1E'}',
+                    ),
+                    _hexBox(
+                      'C-APDU  ${item.$1 == 0 ? '00 B2 01 C4 00' : '00 B2 01 F4 00'}\nR-APDU  ${_spacedHex('${(c.data.raw['shanghai'] as Map)[item.$2]}9000')}',
+                    ),
+                  ],
                 ),
-              )
-            else
-              ...switch (c.expertTab) {
-                0 => [
-                  ..._expertSections(c.expertKind),
-                  _text(
-                    '以上为内置样例，未保留的字段显示未知。',
-                    role: GalleryTypography.caption,
-                    color: t.muted,
-                  ),
-                ],
-                1 => [..._expertSections('transit')],
-                2 => [_compliance()],
-                _ => [
-                  _text(
-                    '保留的示例帧按原顺序完整展示。SELECT、GET BALANCE 和 0x1A 原始响应未保留。',
-                    role: GalleryTypography.caption,
-                    color: t.muted,
-                  ),
-                  ...['sfi18', 'sfi1e'].indexed.expand(
-                    (item) => [
-                      _sectionTitle(
-                        '${item.$1 + 1} 读取${item.$1 == 0 ? '交易明细 SFI 0x18' : '过程循环 SFI 0x1E'}',
+                _gap(14),
+                _expandLazy(
+                  'expert:raw-process',
+                  '过程记录原始数据 0x1A / 0x1E',
+                  () => [
+                    _kv('0x1A 城市轨道 / 公交', '未保留'),
+                    _kv('0x1E 循环记录 1', '42 字节'),
+                    _gap(10),
+                    _hexBox(
+                      _spacedHex(
+                        (c.data.raw['shanghai'] as Map)['sfi1e'] as String,
                       ),
-                      _hexBox(
-                        'C-APDU  ${item.$1 == 0 ? '00 B2 01 C4 00' : '00 B2 01 F4 00'}\nR-APDU  ${_spacedHex('${(c.data.raw['shanghai'] as Map)[item.$2]}9000')}',
-                      ),
-                    ],
-                  ),
-                  _gap(14),
-                  _expandLazy(
-                    'expert:raw-process',
-                    '过程记录原始数据 0x1A / 0x1E',
-                    () => [
-                      _kv('0x1A 城市轨道 / 公交', '未保留'),
-                      _kv('0x1E 循环记录 1', '42 字节'),
-                      _gap(10),
-                      _hexBox(
-                        _spacedHex(
-                          (c.data.raw['shanghai'] as Map)['sfi1e'] as String,
-                        ),
-                      ),
-                    ],
-                    initiallyOpen: true,
-                  ),
-                ],
-              },
-          ],
-        ),
+                    ),
+                  ],
+                  initiallyOpen: true,
+                ),
+              ],
+            },
+        ]),
       ),
     ], id: 'expert');
   }
@@ -200,71 +185,53 @@ extension _GalleryInspection on _GalleryViewState {
                 ) /
                 scored.length)
             .round();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _panel(
-          Column(
-            children: [
-              _text(
-                'JT/T 978 符合性',
-                role: GalleryTypography.field,
-                weight: FontWeight.w600,
-              ),
-              _kv('综合覆盖度', '$score%'),
-              _kv('检查项', '${rows.length} 项'),
-              ...rows.map(
-                (r) => Container(
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  decoration: BoxDecoration(
-                    border: Border(top: BorderSide(color: t.line)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        r[2] == '通过'
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.more_horiz_rounded,
-                        size: 20,
-                        color: r[2] == '通过' ? t.ok : t.muted,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _text(r[0], size: 13),
-                            _gap(4),
-                            _text(
-                              r[1],
-                              role: GalleryTypography.caption,
-                              color: t.muted,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      _text(
-                        r[2],
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ),
+    return _stretchColumn([
+      _panel(
+        Column(
+          children: [
+            _text(
+              'JT/T 978 符合性',
+              role: GalleryTypography.field,
+              weight: FontWeight.w600,
+            ),
+            _kv('综合覆盖度', '$score%'),
+            _kv('检查项', '${rows.length} 项'),
+            ...rows.map(
+              (r) => Container(
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: t.line)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      r[2] == '通过'
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.more_horiz_rounded,
+                      size: 20,
+                      color: r[2] == '通过' ? t.ok : t.muted,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _leadingColumn([
+                        _text(r[0], size: 13),
+                        _gap(4),
+                        _caption(r[1]),
+                      ]),
+                    ),
+                    const SizedBox(width: 8),
+                    _caption(r[2]),
+                  ],
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        _gap(12),
-        _text(
-          '覆盖度为示例字段完整度，未保留字段需进一步核验。',
-          role: GalleryTypography.caption,
-          color: t.muted,
-        ),
-      ],
-    );
+      ),
+      _gap(12),
+      _caption('覆盖度为示例字段完整度，未保留字段需进一步核验。'),
+    ]);
   }
 
   Widget _knowledge() {
@@ -303,46 +270,37 @@ extension _GalleryInspection on _GalleryViewState {
       ),
       _sectionTitle('数据概况'),
       _panel(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _text(
-                    '$name参考数据',
-                    role: GalleryTypography.label,
-                    weight: FontWeight.w600,
-                    color: t.muted,
-                  ),
+        _stretchColumn([
+          Row(
+            children: [
+              Expanded(
+                child: _text(
+                  '$name参考数据',
+                  role: GalleryTypography.label,
+                  weight: FontWeight.w600,
+                  color: t.muted,
                 ),
-                _text(
-                  unavailable ? '暂无可用资料' : '本地数据',
-                  role: GalleryTypography.caption,
-                  color: t.onTone,
-                ),
-              ],
-            ),
-            _gap(14),
-            Row(
-              children: [
-                _knowledgeMetric('cities', stats.cities, '城市数量'),
-                _knowledgeMetric('lines', stats.lines, '线路数量'),
-                _knowledgeMetric('stations', stats.stations, '站点数量'),
-              ],
-            ),
-            _gap(10),
-            _text(
-              unavailable
-                  ? '$_knowledgeDownloadHint仍可读卡和查看档案。'
-                  : overview != null
-                  ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
-                  : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
-              role: GalleryTypography.caption,
-              color: t.muted,
-            ),
-          ],
-        ),
+              ),
+              _caption(unavailable ? '暂无可用资料' : '本地数据', color: t.onTone),
+            ],
+          ),
+          _gap(14),
+          Row(
+            children: [
+              _knowledgeMetric('cities', stats.cities, '城市数量'),
+              _knowledgeMetric('lines', stats.lines, '线路数量'),
+              _knowledgeMetric('stations', stats.stations, '站点数量'),
+            ],
+          ),
+          _gap(10),
+          _caption(
+            unavailable
+                ? '$_knowledgeDownloadHint仍可读卡和查看档案。'
+                : overview != null
+                ? '用于识别读卡结果中的城市、线路与站点。\n当前读取使用本机已校验的 TU／CU 发布包，两个体系独立统计。'
+                : '用于识别读卡结果中的城市、线路与站点。\n数据快照 ${c.data.knowledge['captured']}，两个体系独立统计。',
+          ),
+        ]),
         color: t.tone,
         border: false,
         radius: 20,
@@ -477,19 +435,16 @@ extension _GalleryInspection on _GalleryViewState {
 
   Widget _knowledgeMetric(String id, int? value, String label) => Expanded(
     key: ValueKey('knowledge-metric-$id'),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _text(
-          value == null ? '未知' : _groupNumber(value),
-          size: 26,
-          weight: FontWeight.w600,
-          lines: 1,
-        ),
-        _gap(2),
-        _text(label, role: GalleryTypography.caption, color: t.muted),
-      ],
-    ),
+    child: _leadingColumn([
+      _text(
+        value == null ? '未知' : _groupNumber(value),
+        size: 26,
+        weight: FontWeight.w600,
+        lines: 1,
+      ),
+      _gap(2),
+      _caption(label),
+    ]),
   );
 
   /// 城市数量/线路数量/站点数量。结构里没有的维度返回 null，界面显示未知，
@@ -559,59 +514,35 @@ extension _GalleryInspection on _GalleryViewState {
           ),
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: _text(
-                        name,
-                        role: GalleryTypography.body,
-                        weight: FontWeight.w600,
-                      ),
+            child: _stretchColumn([
+              Row(
+                children: [
+                  Expanded(
+                    child: _text(
+                      name,
+                      role: GalleryTypography.body,
+                      weight: FontWeight.w600,
                     ),
-                    const SizedBox(width: 10),
-                    _text(
-                      lineCount == null ? '线路数量未知' : '收录 $lineCount 条线路',
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: t.onTone,
-                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  _caption(lineCount == null ? '线路数量未知' : '收录 $lineCount 条线路'),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: t.onTone),
+                ],
+              ),
+              _gap(6),
+              _caption(_knowledgeCityIntro(lines, lineCount, entries)),
+              _gap(6),
+              Row(
+                children: [
+                  _caption(code, mono: true),
+                  if (province.isNotEmpty && province != 'null') ...[
+                    const SizedBox(width: 8),
+                    _caption(province),
                   ],
-                ),
-                _gap(6),
-                _text(
-                  _knowledgeCityIntro(lines, lineCount, entries),
-                  role: GalleryTypography.caption,
-                  color: t.muted,
-                ),
-                _gap(6),
-                Row(
-                  children: [
-                    _text(
-                      code,
-                      role: GalleryTypography.caption,
-                      mono: true,
-                      color: t.muted,
-                    ),
-                    if (province.isNotEmpty && province != 'null') ...[
-                      const SizedBox(width: 8),
-                      _text(
-                        province,
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ],
-                ),
-              ],
-            ),
+                ],
+              ),
+            ]),
           ),
         ),
         padding: EdgeInsets.zero,
@@ -642,70 +573,118 @@ extension _GalleryInspection on _GalleryViewState {
     (m) => '${m[1]},',
   );
 
+  List<Widget> _qrActions({
+    required VoidCallback? scan,
+    required VoidCallback? importImage,
+  }) => [
+    _mutedLabel('只读解析交通一卡通乘车码，查看账户、机构、时效和原始数据。'),
+    _gap(18),
+    Row(
+      children: [
+        Expanded(
+          child: _button(
+            '扫描二维码',
+            scan,
+            primary: true,
+            icon: Icons.qr_code_scanner_rounded,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _button(
+            '从相册导入',
+            importImage,
+            icon: Icons.photo_library_outlined,
+          ),
+        ),
+      ],
+    ),
+    _gap(18),
+  ];
+
+  Widget _qrSummary(String subtitle, Widget status) => _panel(
+    _stretchColumn([
+      Row(
+        children: [
+          Icon(Icons.qr_code_2_rounded, size: 28, color: t.onTone),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _leadingColumn([
+              _text(
+                '乘车码解析成功',
+                role: GalleryTypography.lead,
+                weight: FontWeight.w600,
+              ),
+              _caption(subtitle),
+            ]),
+          ),
+        ],
+      ),
+      _gap(16),
+      status,
+    ]),
+  );
+
   Widget _qr() {
     final live = _GalleryLiveScope.of(context);
     if (live != null) return _liveQr(live.app);
     final q = c.qr;
     final view = _entry.qrView;
+    final scenarios = view == 'camera'
+        ? <Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _button('已过期乘车码', q.busy ? null : () => q.acquire('expired')),
+                _button('非乘车码', q.busy ? null : () => q.acquire('invalid')),
+                _button('相机不可用', q.busy ? null : () => q.open('camera-error')),
+              ],
+            ),
+          ]
+        : const <Widget>[];
     final title = switch (view) {
       'camera' || 'camera-error' => '扫描乘车码',
       'gallery' => '相册导入',
       _ => '乘车码解析',
     };
-    final note = _text(
-      '使用内置二维码样例预览扫码与导入流程',
-      role: GalleryTypography.caption,
-      color: t.muted,
-      align: TextAlign.center,
-    );
+    final note = _caption('使用内置二维码样例预览扫码与导入流程', align: TextAlign.center);
     return _list([
       _header(title, back: true),
       if (view == 'camera') ...[
         _panel(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 210,
-                  height: 210,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: t.onTone, width: 2),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.qr_code_scanner_rounded,
-                        size: 64,
-                        color: t.onTone,
-                      ),
-                      _gap(14),
-                      _text(
-                        '扫码取景',
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ),
+          _stretchColumn([
+            Center(
+              child: Container(
+                width: 210,
+                height: 210,
+                decoration: BoxDecoration(
+                  border: Border.all(color: t.onTone, width: 2),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.qr_code_scanner_rounded,
+                      size: 64,
+                      color: t.onTone,
+                    ),
+                    _gap(14),
+                    _caption('扫码取景'),
+                  ],
                 ),
               ),
-              _gap(20),
-              _text(
-                '将乘车码二维码对准取景框',
-                role: GalleryTypography.label,
-                color: t.muted,
-                align: TextAlign.center,
-              ),
-              _gap(22),
-              _button(
-                q.busy ? '正在解析…' : '模拟识别乘车码',
-                q.busy ? null : () => q.acquire('valid'),
-                primary: true,
-              ),
-            ],
-          ),
+            ),
+            _gap(20),
+            _mutedLabel('将乘车码二维码对准取景框', align: TextAlign.center),
+            _gap(22),
+            _button(
+              q.busy ? '正在解析…' : '模拟识别乘车码',
+              q.busy ? null : () => q.acquire('valid'),
+              primary: true,
+            ),
+          ]),
           color: t.surface2,
           radius: 22,
         ),
@@ -724,17 +703,7 @@ extension _GalleryInspection on _GalleryViewState {
         _gap(20),
         note,
         _gap(16),
-        _expand('qr:scenarios', '其他扫码状态', [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _button('已过期乘车码', q.busy ? null : () => q.acquire('expired')),
-              _button('非乘车码', q.busy ? null : () => q.acquire('invalid')),
-              _button('相机不可用', q.busy ? null : () => q.open('camera-error')),
-            ],
-          ),
-        ], surface: false),
+        _expandLazy('qr:scenarios', '其他扫码状态', () => scenarios, surface: false),
       ] else if (view == 'camera-error') ...[
         _empty(
           '相机不可用',
@@ -759,11 +728,7 @@ extension _GalleryInspection on _GalleryViewState {
         _gap(20),
         note,
       ] else if (view == 'gallery') ...[
-        _text(
-          '选择一张内置图片，查看识别结果。',
-          role: GalleryTypography.label,
-          color: t.muted,
-        ),
+        _mutedLabel('选择一张内置图片，查看识别结果。'),
         _gap(18),
         for (final sample in [
           ('valid', '有效乘车码', 'JT/T 1179 模拟载荷 · 335 字节'),
@@ -788,11 +753,7 @@ extension _GalleryInspection on _GalleryViewState {
                   role: GalleryTypography.field,
                   weight: FontWeight.w600,
                 ),
-                subtitle: _text(
-                  sample.$3,
-                  role: GalleryTypography.caption,
-                  color: t.muted,
-                ),
+                subtitle: _caption(sample.$3),
                 onTap: q.busy ? null : () => q.acquire(sample.$1),
               ),
               padding: const EdgeInsets.all(16),
@@ -802,58 +763,12 @@ extension _GalleryInspection on _GalleryViewState {
         _gap(16),
         note,
       ] else ...[
-        _text(
-          '只读解析交通一卡通乘车码，查看账户、机构、时效和原始数据。',
-          role: GalleryTypography.label,
-          color: t.muted,
+        ..._qrActions(
+          scan: q.busy ? null : () => q.open('camera'),
+          importImage: q.busy ? null : () => q.open('gallery'),
         ),
-        _gap(18),
-        Row(
-          children: [
-            Expanded(
-              child: _button(
-                '扫描二维码',
-                q.busy ? null : () => q.open('camera'),
-                primary: true,
-                icon: Icons.qr_code_scanner_rounded,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _button(
-                '从相册导入',
-                q.busy ? null : () => q.open('gallery'),
-                icon: Icons.photo_library_outlined,
-              ),
-            ),
-          ],
-        ),
-        _gap(18),
         if (q.busy) _qrBusy(),
-        if (q.error != null) ...[
-          _panel(
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _text(
-                  q.error!.startsWith('图片') ? '图片未识别到二维码' : '解析失败',
-                  role: GalleryTypography.lead,
-                  weight: FontWeight.w600,
-                  color: t.warn,
-                ),
-                _gap(8),
-                _text(q.error!, role: GalleryTypography.label, color: t.muted),
-                _gap(8),
-                _text(
-                  '可重新扫描二维码或从相册导入。',
-                  role: GalleryTypography.caption,
-                  color: t.muted,
-                ),
-              ],
-            ),
-          ),
-          _gap(14),
-        ],
+        if (q.error != null) ...[_qrError(q.error!, showRetry: true), _gap(14)],
         if (q.result != null)
           ..._qrResult(q.result!)
         else if (q.raw.isNotEmpty)
@@ -865,11 +780,7 @@ extension _GalleryInspection on _GalleryViewState {
             surface: false,
           )
         else if (q.error == null)
-          _empty(
-            '尚未获取二维码',
-            '扫描二维码或从相册导入，\n查看 JT/T 1179 乘车码读取信息。',
-            icon: Icons.qr_code_2_rounded,
-          ),
+          _qrEmpty(),
         if (q.result != null || q.error != null) ...[
           _gap(12),
           _button('清除解析结果', q.clear, icon: Icons.delete_outline_rounded),
@@ -879,6 +790,29 @@ extension _GalleryInspection on _GalleryViewState {
       ],
     ], id: 'qr-${q.view}');
   }
+
+  Widget _qrEmpty() => _empty(
+    '尚未获取二维码',
+    '扫描二维码或从相册导入，\n查看 JT/T 1179 乘车码读取信息。',
+    icon: Icons.qr_code_2_rounded,
+  );
+
+  Widget _qrError(String message, {bool showRetry = false}) => _panel(
+    _leadingColumn([
+      _text(
+        message.startsWith('图片') ? '图片未识别到二维码' : '解析失败',
+        role: GalleryTypography.lead,
+        weight: FontWeight.w600,
+        color: t.warn,
+      ),
+      _gap(8),
+      _mutedLabel(message),
+      if (showRetry) ...[_gap(8), _caption('可重新扫描二维码或从相册导入。')],
+    ]),
+  );
+
+  String _qrByte(int value) =>
+      '0x${value.toRadixString(16).padLeft(2, '0').toUpperCase()}';
 
   Widget _qrBusy() => Padding(
     padding: const EdgeInsets.symmetric(vertical: 14),
@@ -905,114 +839,41 @@ extension _GalleryInspection on _GalleryViewState {
     final validity = capturedAt == null ? null : qr?.validityAt(capturedAt);
     return _list([
       _header('乘车码解析', back: true),
-      _text(
-        '只读解析交通一卡通乘车码，查看账户、机构、时效和原始数据。',
-        role: GalleryTypography.label,
-        color: t.muted,
+      ..._qrActions(
+        scan: app.qrAcquiring
+            ? null
+            : () => scanQrAndParse(
+                context,
+                app,
+                onNotice: _archiveNotice,
+                canPublish: () => c.page == GalleryPage.qr,
+              ),
+        importImage: app.qrAcquiring
+            ? null
+            : () => importQrFromGalleryAndParse(
+                context,
+                app,
+                onNotice: _archiveNotice,
+                canPublish: () => c.page == GalleryPage.qr,
+              ),
       ),
-      _gap(18),
-      Row(
-        children: [
-          Expanded(
-            child: _button(
-              '扫描二维码',
-              app.qrAcquiring
-                  ? null
-                  : () => scanQrAndParse(
-                      context,
-                      app,
-                      onNotice: _archiveNotice,
-                      canPublish: () => c.page == GalleryPage.qr,
-                    ),
-              primary: true,
-              icon: Icons.qr_code_scanner_rounded,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _button(
-              '从相册导入',
-              app.qrAcquiring
-                  ? null
-                  : () => importQrFromGalleryAndParse(
-                      context,
-                      app,
-                      onNotice: _archiveNotice,
-                      canPublish: () => c.page == GalleryPage.qr,
-                    ),
-              icon: Icons.photo_library_outlined,
-            ),
-          ),
-        ],
-      ),
-      _gap(18),
       if (app.qrAcquiring) _qrBusy(),
-      if (app.qrError != null) ...[
-        _panel(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _text(
-                app.qrError!.startsWith('图片') ? '图片未识别到二维码' : '解析失败',
-                role: GalleryTypography.lead,
-                weight: FontWeight.w600,
-                color: t.warn,
-              ),
-              _gap(8),
-              _text(
-                app.qrError!,
-                role: GalleryTypography.label,
-                color: t.muted,
-              ),
-            ],
-          ),
-        ),
-        _gap(14),
-      ],
+      if (app.qrError != null) ...[_qrError(app.qrError!), _gap(14)],
       if (qr != null) ...[
-        _panel(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.qr_code_2_rounded, size: 28, color: t.onTone),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _text(
-                          '乘车码解析成功',
-                          role: GalleryTypography.lead,
-                          weight: FontWeight.w600,
-                        ),
-                        _text(
-                          'JT/T 1179 · ${qr.raw.length} 字节',
-                          role: GalleryTypography.caption,
-                          color: t.muted,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              _gap(16),
-              _text(
-                switch (validity) {
-                  null => '获取时间未记录',
-                  QrValidity.pending => '获取时尚未生效',
-                  QrValidity.valid => '获取时有效',
-                  QrValidity.expired => '获取时已过期',
-                },
-                role: GalleryTypography.caption,
-                color: validity == null
-                    ? t.muted
-                    : validity == QrValidity.valid
-                    ? t.ok
-                    : t.warn,
-              ),
-            ],
+        _qrSummary(
+          'JT/T 1179 · ${qr.raw.length} 字节',
+          _caption(
+            switch (validity) {
+              null => '获取时间未记录',
+              QrValidity.pending => '获取时尚未生效',
+              QrValidity.valid => '获取时有效',
+              QrValidity.expired => '获取时已过期',
+            },
+            color: validity == null
+                ? t.muted
+                : validity == QrValidity.valid
+                ? t.ok
+                : t.warn,
           ),
         ),
         _gap(14),
@@ -1032,10 +893,7 @@ extension _GalleryInspection on _GalleryViewState {
             _kv('用户账户号', qr.userAccountNumberText ?? qr.userAccountNumberHex),
             _kv('发卡机构代码', qr.issuerCodeText ?? qr.issuerCodeHex),
             _kv('发码平台代码', qr.platformCodeText ?? qr.platformCodeHex),
-            _kv(
-              '用户账户类型',
-              '0x${qr.userAccountType.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-            ),
+            _kv('用户账户类型', _qrByte(qr.userAccountType)),
             _kv(
               '单次消费金额上限',
               '${(qr.singleConsumptionLimitFen / 100).toStringAsFixed(2)} 元',
@@ -1068,25 +926,16 @@ extension _GalleryInspection on _GalleryViewState {
             'live-qr:certificate',
             '证书信息',
             () => [
-              _kv(
-                '记录头',
-                '0x${certificate.recordHeader.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-              ),
+              _kv('记录头', _qrByte(certificate.recordHeader)),
               _kv('服务标识', certificate.serviceIdHex),
               _kv('中心 CA 公钥索引', '${certificate.caPublicKeyIndex}'),
-              _kv(
-                '证书格式',
-                '0x${certificate.certificateFormat.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-              ),
+              _kv('证书格式', _qrByte(certificate.certificateFormat)),
               _kv(
                 '证书失效日期',
                 certificate.expiryDateUtc.toIso8601String().split('T').first,
               ),
               _kv('证书序列号', certificate.serialNumberHex),
-              _kv(
-                '公钥签名算法',
-                '0x${certificate.signatureAlgorithm.toRadixString(16).padLeft(2, '0').toUpperCase()}',
-              ),
+              _kv('公钥签名算法', _qrByte(certificate.signatureAlgorithm)),
               _kv('公钥长度', '${certificate.publicKeyLength}'),
               _gap(10),
               _hexBox(certificate.issuerPublicKeyHex),
@@ -1110,11 +959,7 @@ extension _GalleryInspection on _GalleryViewState {
           surface: false,
         )
       else if (!app.qrAcquiring && app.qrError == null)
-        _empty(
-          '尚未获取二维码',
-          '扫描二维码或从相册导入，\n查看 JT/T 1179 乘车码读取信息。',
-          icon: Icons.qr_code_2_rounded,
-        ),
+        _qrEmpty(),
       if (qr != null || app.qrRaw != null || app.qrError != null) ...[
         _gap(12),
         _button(
@@ -1188,40 +1033,11 @@ extension _GalleryInspection on _GalleryViewState {
       ['发卡机构公钥', galleryHex(certificate.sublist(20, 53))],
     ];
     return [
-      _panel(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.qr_code_2_rounded, size: 28, color: t.onTone),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _text(
-                        '乘车码解析成功',
-                        role: GalleryTypography.lead,
-                        weight: FontWeight.w600,
-                      ),
-                      _text(
-                        'JT/T 1179 · ${c.qr.origin == 'gallery' ? '相册导入' : '扫描二维码'}',
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            _gap(16),
-            _text(
-              '${expired ? '二维码已过期' : '获取时有效'}　有效时间 300 秒',
-              role: GalleryTypography.caption,
-              color: expired ? t.warn : t.ok,
-            ),
-          ],
+      _qrSummary(
+        'JT/T 1179 · ${c.qr.origin == 'gallery' ? '相册导入' : '扫描二维码'}',
+        _caption(
+          '${expired ? '二维码已过期' : '获取时有效'}　有效时间 300 秒',
+          color: expired ? t.warn : t.ok,
         ),
       ),
       _gap(14),
@@ -1238,11 +1054,7 @@ extension _GalleryInspection on _GalleryViewState {
         () => [
           ...timing.map((row) => _kv(row[0], row[1])),
           _gap(8),
-          _text(
-            '时间均以 UTC+08:00 显示；状态按获取时刻展示。',
-            role: GalleryTypography.caption,
-            color: t.muted,
-          ),
+          _caption('时间均以 UTC+08:00 显示；状态按获取时刻展示。'),
         ],
         initiallyOpen: true,
         surface: false,
@@ -1274,11 +1086,7 @@ extension _GalleryInspection on _GalleryViewState {
         () => [_hexBox(galleryHex(raw))],
         surface: false,
       ),
-      _text(
-        '仅展示解析信息，未进行密码学签名验证。',
-        role: GalleryTypography.caption,
-        color: t.muted,
-      ),
+      _caption('仅展示解析信息，未进行密码学签名验证。'),
     ];
   }
 }

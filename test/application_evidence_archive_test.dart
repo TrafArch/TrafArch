@@ -10,7 +10,6 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowledge_base.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
@@ -20,11 +19,7 @@ import 'support/test_database.dart';
 void main() {
   test('归档快照保存逐应用证据并随解码保留', () async {
     final database = testDatabase();
-    final controller = ArchiveController(
-      CardRepository(database),
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(CardRepository(database));
     addTearDown(controller.dispose);
     addTearDown(database.close);
 

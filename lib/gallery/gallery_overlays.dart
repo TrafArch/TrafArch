@@ -50,88 +50,73 @@ extension _GalleryOverlays on _GalleryViewState {
                       ),
                     ),
                   ),
-                  child: FocusScope(
-                    autofocus: true,
-                    child: Focus(
-                      autofocus:
-                          type != GalleryOverlay.save &&
-                          type != GalleryOverlay.rename,
-                      skipTraversal: true,
-                      onKeyEvent: (_, event) {
-                        if (event is KeyDownEvent &&
-                            event.logicalKey == LogicalKeyboardKey.escape) {
-                          c.back();
-                          return KeyEventResult.handled;
-                        }
-                        return KeyEventResult.ignored;
-                      },
-                      child: FocusTraversalGroup(
-                        child: Semantics(
-                          scopesRoute: true,
-                          namesRoute: true,
-                          label: _overlayTitle(type),
-                          explicitChildNodes: true,
-                          child: _overlaySurfaceTransition(
-                            type,
-                            DecoratedBox(
-                              decoration: BoxDecoration(
+                  child: _overlayFocus(
+                    autofocus: !nameForm,
+                    child: FocusTraversalGroup(
+                      child: Semantics(
+                        scopesRoute: true,
+                        namesRoute: true,
+                        label: _overlayTitle(type),
+                        explicitChildNodes: true,
+                        child: _overlaySurfaceTransition(
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.vertical(
+                                top: const Radius.circular(24),
+                                bottom: Radius.circular(sheet ? 0 : 24),
+                              ),
+                              boxShadow: t.shadows(GalleryElevation.modal),
+                            ),
+                            child: Material(
+                              key: const ValueKey('gallery-modal-surface'),
+                              color: t.raised,
+                              shape: RoundedRectangleBorder(
+                                side: BorderSide(color: t.line),
                                 borderRadius: BorderRadius.vertical(
                                   top: const Radius.circular(24),
                                   bottom: Radius.circular(sheet ? 0 : 24),
                                 ),
-                                boxShadow: t.shadows(GalleryElevation.modal),
                               ),
-                              child: Material(
-                                key: const ValueKey('gallery-modal-surface'),
-                                color: t.raised,
-                                shape: RoundedRectangleBorder(
-                                  side: BorderSide(color: t.line),
-                                  borderRadius: BorderRadius.vertical(
-                                    top: const Radius.circular(24),
-                                    bottom: Radius.circular(sheet ? 0 : 24),
-                                  ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: SafeArea(
-                                  top: false,
-                                  left: false,
-                                  right: false,
-                                  child: SingleChildScrollView(
-                                    padding: EdgeInsets.all(nameForm ? 18 : 22),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: _text(
-                                                _overlayTitle(type),
-                                                role: GalleryTypography.section,
-                                                weight: FontWeight.w600,
-                                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: SafeArea(
+                                top: false,
+                                left: false,
+                                right: false,
+                                child: SingleChildScrollView(
+                                  padding: EdgeInsets.all(nameForm ? 18 : 22),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: _text(
+                                              _overlayTitle(type),
+                                              role: GalleryTypography.section,
+                                              weight: FontWeight.w600,
                                             ),
-                                            IconButton(
-                                              autofocus:
-                                                  type != GalleryOverlay.save &&
-                                                  type != GalleryOverlay.rename,
-                                              tooltip: '关闭',
-                                              onPressed: c.back,
-                                              icon: const Icon(
-                                                Icons.close_rounded,
-                                                size: 21,
-                                              ),
+                                          ),
+                                          IconButton(
+                                            autofocus:
+                                                type != GalleryOverlay.save &&
+                                                type != GalleryOverlay.rename,
+                                            tooltip: '关闭',
+                                            onPressed: c.back,
+                                            icon: const Icon(
+                                              Icons.close_rounded,
+                                              size: 21,
                                             ),
-                                          ],
-                                        ),
-                                        if (type == GalleryOverlay.delete)
-                                          Divider(height: 17, color: t.line)
-                                        else
-                                          _gap(nameForm ? 8 : 12),
-                                        _overlayBody(type),
-                                      ],
-                                    ),
+                                          ),
+                                        ],
+                                      ),
+                                      if (type == GalleryOverlay.delete)
+                                        Divider(height: 17, color: t.line)
+                                      else
+                                        _gap(nameForm ? 8 : 12),
+                                      _overlayBody(type),
+                                    ],
                                   ),
                                 ),
                               ),
@@ -150,19 +135,16 @@ extension _GalleryOverlays on _GalleryViewState {
     ];
   }
 
-  Widget _overlaySurfaceTransition(GalleryOverlay type, Widget child) {
+  Widget _overlaySurfaceTransition(Widget child) {
     final route = ModalRoute.of(context);
     if (route is! _GalleryPopupRoute || !route._popup) return child;
-    final panel = GalleryRoutePopupDrag(
+    // buildGalleryPopupTransition already applies the centered reveal.
+    return GalleryRoutePopupDrag(
       route: route,
       onProgressChanged: (progress) =>
           route._dragVisibility.value = 1 - progress,
       child: child,
     );
-    // The centered reveal lives in [buildGalleryPopupTransition], which the
-    // route already applies to this page. Repeating the clip and fade here
-    // would reveal and dim the surface twice.
-    return panel;
   }
 
   String _overlayTitle(GalleryOverlay type) => switch (type) {
@@ -247,75 +229,66 @@ extension _GalleryOverlays on _GalleryViewState {
         child: _adaptiveTripDetail(),
       ),
     ),
-    GalleryOverlay.export => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _text('内容预览 · 尚未保存文件', role: GalleryTypography.caption, color: t.warn),
-        _gap(14),
-        _hexBox(_entry.exportText),
-        _gap(14),
-        _button('关闭预览', c.back, primary: true),
-      ],
-    ),
-    GalleryOverlay.importPreview => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _text('文件摘要', role: GalleryTypography.caption, color: t.muted),
-        _gap(14),
-        _text(_entry.exportText, role: GalleryTypography.body),
-        _gap(14),
-        _button('关闭预览', c.back, primary: true),
-      ],
-    ),
+    GalleryOverlay.export => _stretchColumn([
+      _caption('内容预览 · 尚未保存文件', color: t.warn),
+      _gap(14),
+      _hexBox(_entry.exportText),
+      _gap(14),
+      _button('关闭预览', c.back, primary: true),
+    ]),
+    GalleryOverlay.importPreview => _stretchColumn([
+      _caption('文件摘要'),
+      _gap(14),
+      _text(_entry.exportText, role: GalleryTypography.body),
+      _gap(14),
+      _button('关闭预览', c.back, primary: true),
+    ]),
     GalleryOverlay.contributors => _contributorSheetBody(scrollController!),
     GalleryOverlay.licenseDetail => _licenseDetailSheetBody(scrollController!),
     GalleryOverlay.annualLetter => const SizedBox.shrink(),
   };
 
-  Widget _deleteConfirmation() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: t.tone,
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(Icons.credit_card_rounded, color: t.onTone),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _text(
-                _selectedCard.name,
-                role: GalleryTypography.card,
-                color: t.onTone,
-              ),
-            ),
-          ],
-        ),
+  Widget _deleteConfirmation() => _stretchColumn([
+    Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: t.tone,
+        borderRadius: BorderRadius.circular(14),
       ),
-      _gap(12),
-      _text(
-        '将删除本卡及其读取记录。删除后可通过顶部消息撤回。',
-        role: GalleryTypography.body,
-        color: t.muted,
-      ),
-      _gap(20),
-      Row(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: _button('取消', c.back)),
-          const SizedBox(width: 10),
+          Icon(Icons.credit_card_rounded, color: t.onTone),
+          const SizedBox(width: 12),
           Expanded(
-            child: _button('删除卡片', () {
-              unawaited(_confirmDeleteWalletCard(_entry.cardId));
-            }, dangerFilled: true),
+            child: _text(
+              _selectedCard.name,
+              role: GalleryTypography.card,
+              color: t.onTone,
+            ),
           ),
         ],
       ),
-    ],
-  );
+    ),
+    _gap(12),
+    _text(
+      '将删除本卡及其读取记录。删除后可通过顶部消息撤回。',
+      role: GalleryTypography.body,
+      color: t.muted,
+    ),
+    _gap(20),
+    Row(
+      children: [
+        Expanded(child: _button('取消', c.back)),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _button('删除卡片', () {
+            unawaited(_confirmDeleteWalletCard(_entry.cardId));
+          }, dangerFilled: true),
+        ),
+      ],
+    ),
+  ]);
 
   Widget _gallerySheet(GalleryOverlay type) => _GallerySheet(
     key: ValueKey('gallery-sheet-${_entry.id}'),
@@ -363,8 +336,8 @@ extension _GalleryOverlays on _GalleryViewState {
               namesRoute: true,
               label: _overlayTitle(type),
               explicitChildNodes: true,
-              child: _dropdownFocus(
-                FocusTraversalGroup(
+              child: _overlayFocus(
+                child: FocusTraversalGroup(
                   policy: WidgetOrderTraversalPolicy(),
                   child: Shortcuts(
                     shortcuts: const {
@@ -488,22 +461,23 @@ extension _GalleryOverlays on _GalleryViewState {
         ),
       );
 
-  Widget _dropdownFocus(Widget child) => FocusScope(
-    autofocus: true,
-    child: Focus(
-      autofocus: true,
-      skipTraversal: true,
-      onKeyEvent: (_, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.escape) {
-          c.back();
-          return KeyEventResult.handled;
-        }
-        return KeyEventResult.ignored;
-      },
-      child: child,
-    ),
-  );
+  Widget _overlayFocus({bool autofocus = true, required Widget child}) =>
+      FocusScope(
+        autofocus: true,
+        child: Focus(
+          autofocus: autofocus,
+          skipTraversal: true,
+          onKeyEvent: (_, event) {
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
+              c.back();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: child,
+        ),
+      );
 
   List<Widget> _dropdownItems(GalleryOverlay type) {
     if (type == GalleryOverlay.annualYear) {
@@ -652,102 +626,80 @@ extension _GalleryOverlays on _GalleryViewState {
             detailCrop: session.detail,
             listCrop: session.list,
           );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _face(preview),
-        if (preview.image != null) ...[
-          _gap(12),
-          _walletCardSurface(preview, id: 'face-list'),
-        ],
-        _gap(18),
-        _text('卡面预设', role: GalleryTypography.label, weight: FontWeight.w600),
+    return _stretchColumn([
+      _face(preview),
+      if (preview.image != null) ...[
         _gap(12),
-        Row(
-          children:
-              [
-                    ('blue', '海蓝'),
-                    ('teal', '青玉'),
-                    ('graphite', '鸢紫'),
-                    ('amber', '暖铜'),
-                  ]
-                  .map(
-                    (pair) => Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: TextButton(
-                          onPressed: () => _selectFacePreset(pair.$1),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.all(4),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color:
-                                    card.face == pair.$1 &&
-                                        card.image == null &&
-                                        session == null
-                                    ? t.onTone
-                                    : Colors.transparent,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Container(
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    colors: _faceColors(pair.$1),
-                                  ),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                              _gap(8),
-                              _text(
-                                pair.$2,
-                                role: GalleryTypography.caption,
-                                color: t.muted,
-                              ),
-                            ],
-                          ),
-                        ),
+        _walletCardSurface(preview, id: 'face-list'),
+      ],
+      _gap(18),
+      _text('卡面预设', role: GalleryTypography.label, weight: FontWeight.w600),
+      _gap(12),
+      Row(
+        children: [
+          for (final preset in GalleryCardFace.values)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: TextButton(
+                  onPressed: () => _selectFacePreset(preset.id),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.all(4),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(
+                        color:
+                            card.face == preset.id &&
+                                card.image == null &&
+                                session == null
+                            ? t.onTone
+                            : Colors.transparent,
+                        width: 2,
                       ),
                     ),
-                  )
-                  .toList(),
-        ),
-        _gap(16),
-        _button(
-          _pickingFaceImage ? '正在打开相册…' : '从相册选择图片',
-          _pickingFaceImage ? null : _pickFaceImage,
-          icon: Icons.photo_library_outlined,
-        ),
-        if (session != null) ...[
-          _gap(8),
-          _button('调整图片', c.resumeFaceCrop, icon: Icons.crop_outlined),
-        ],
-        _gap(8),
-        _text(
-          '卡面图片及裁切设置保存在本机，不会上传',
-          role: GalleryTypography.caption,
-          color: t.muted,
-        ),
-        if (_faceImageError != null) ...[
-          _gap(8),
-          Semantics(
-            liveRegion: true,
-            child: _text(
-              _faceImageError!,
-              role: GalleryTypography.caption,
-              color: t.danger,
+                  ),
+                  child: Column(
+                    children: [
+                      Container(
+                        height: 42,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [preset.start, preset.end],
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      _gap(8),
+                      _caption(preset.name),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ),
         ],
-        _gap(10),
-        _button('完成', () => _commitFaceSheet(session), primary: true),
+      ),
+      _gap(16),
+      _button(
+        _pickingFaceImage ? '正在打开相册…' : '从相册选择图片',
+        _pickingFaceImage ? null : _pickFaceImage,
+        icon: Icons.photo_library_outlined,
+      ),
+      if (session != null) ...[
+        _gap(8),
+        _button('调整图片', c.resumeFaceCrop, icon: Icons.crop_outlined),
       ],
-    );
+      _gap(8),
+      _caption('卡面图片及裁切设置保存在本机，不会上传'),
+      if (_faceImageError != null) ...[
+        _gap(8),
+        Semantics(
+          liveRegion: true,
+          child: _caption(_faceImageError!, color: t.danger),
+        ),
+      ],
+      _gap(10),
+      _button('完成', () => _commitFaceSheet(session), primary: true),
+    ]);
   }
 }
 
@@ -930,6 +882,88 @@ class _GallerySheetState extends State<_GallerySheet> {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  Widget _sheetHandle(GalleryTokens t) => Padding(
+    padding: const EdgeInsets.only(top: 10, bottom: 8),
+    child: Center(
+      child: Container(
+        key: const ValueKey('gallery-sheet-handle'),
+        width: 40,
+        height: 4,
+        decoration: BoxDecoration(
+          color: t.mutedText,
+          borderRadius: BorderRadius.circular(2),
+        ),
+      ),
+    ),
+  );
+
+  Widget _sheetSurface(
+    GalleryTokens t,
+    BorderRadius corners,
+    ScrollController scroll, {
+    required bool drawer,
+    bool sized = false,
+  }) => _tripSurface(
+    DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: corners,
+        boxShadow: t.shadows(GalleryElevation.modal),
+      ),
+      child: Material(
+        key: const ValueKey('gallery-modal-surface'),
+        color: t.raised,
+        shape: RoundedRectangleBorder(
+          borderRadius: corners,
+          side: BorderSide(color: t.line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: sized ? MainAxisSize.min : MainAxisSize.max,
+          children: [
+            if (drawer)
+              const SizedBox.shrink()
+            else if (sized)
+              _sheetHandle(t)
+            else
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragUpdate: _dragHandle,
+                child: _sheetHandle(t),
+              ),
+            Padding(
+              padding: sized
+                  ? const EdgeInsets.fromLTRB(18, 0, 8, 6)
+                  : EdgeInsets.fromLTRB(18, drawer ? 8 : 0, 8, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      style: GalleryTypography.section.copyWith(
+                        color: t.text,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: widget.onClose,
+                    icon: const Icon(Icons.close_rounded, size: 21),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, color: t.line),
+            if (sized)
+              Flexible(fit: FlexFit.loose, child: _content(scroll))
+            else
+              Expanded(child: _content(scroll)),
+          ],
+        ),
+      ),
+    ),
+  );
+
   /// Reserve the trip content height on the first visible frame. The 90%
   /// ceiling still scrolls long details or enlarged text.
   Widget _contentSizedSheet() {
@@ -942,64 +976,12 @@ class _GallerySheetState extends State<_GallerySheet> {
           constraints: BoxConstraints(
             maxHeight: constraints.maxHeight * expanded,
           ),
-          child: _tripSurface(
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: corners,
-                boxShadow: t.shadows(GalleryElevation.modal),
-              ),
-              child: Material(
-                key: const ValueKey('gallery-modal-surface'),
-                color: t.raised,
-                shape: RoundedRectangleBorder(
-                  borderRadius: corners,
-                  side: BorderSide(color: t.line),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 8),
-                      child: Center(
-                        child: Container(
-                          key: const ValueKey('gallery-sheet-handle'),
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: t.mutedText,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 0, 8, 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              widget.title,
-                              style: GalleryTypography.section.copyWith(
-                                color: t.text,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '关闭',
-                            onPressed: widget.onClose,
-                            icon: const Icon(Icons.close_rounded, size: 21),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(height: 1, color: t.line),
-                    Flexible(fit: FlexFit.loose, child: _content(_sizedScroll)),
-                  ],
-                ),
-              ),
-            ),
+          child: _sheetSurface(
+            t,
+            corners,
+            _sizedScroll,
+            drawer: false,
+            sized: true,
           ),
         ),
       ),
@@ -1076,85 +1058,11 @@ class _GallerySheetState extends State<_GallerySheet> {
                           initialChildSize: drawer ? 1 : _initial,
                           minChildSize: drawer ? 1 : minimum,
                           maxChildSize: drawer ? 1 : expanded,
-                          builder: (context, scrollController) => _tripSurface(
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                borderRadius: corners,
-                                boxShadow: t.shadows(GalleryElevation.modal),
-                              ),
-                              child: Material(
-                                key: const ValueKey('gallery-modal-surface'),
-                                color: t.raised,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: corners,
-                                  side: BorderSide(color: t.line),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Column(
-                                  children: [
-                                    if (drawer)
-                                      const SizedBox.shrink()
-                                    else
-                                      GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onVerticalDragUpdate: _dragHandle,
-                                        child: Padding(
-                                          padding: const EdgeInsets.only(
-                                            top: 10,
-                                            bottom: 8,
-                                          ),
-                                          child: Center(
-                                            child: Container(
-                                              key: const ValueKey(
-                                                'gallery-sheet-handle',
-                                              ),
-                                              width: 40,
-                                              height: 4,
-                                              decoration: BoxDecoration(
-                                                color: t.mutedText,
-                                                borderRadius:
-                                                    BorderRadius.circular(2),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    Padding(
-                                      padding: EdgeInsets.fromLTRB(
-                                        18,
-                                        drawer ? 8 : 0,
-                                        8,
-                                        6,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              widget.title,
-                                              style: GalleryTypography.section
-                                                  .copyWith(
-                                                    color: t.text,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                            ),
-                                          ),
-                                          IconButton(
-                                            tooltip: '关闭',
-                                            onPressed: widget.onClose,
-                                            icon: const Icon(
-                                              Icons.close_rounded,
-                                              size: 21,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    Divider(height: 1, color: t.line),
-                                    Expanded(child: _content(scrollController)),
-                                  ],
-                                ),
-                              ),
-                            ),
+                          builder: (context, scrollController) => _sheetSurface(
+                            t,
+                            corners,
+                            scrollController,
+                            drawer: drawer,
                           ),
                         ),
                 ),

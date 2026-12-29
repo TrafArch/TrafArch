@@ -461,47 +461,42 @@ class _GalleryReadPromptState extends State<_GalleryReadPrompt>
         if (widget.reading)
           Padding(
             padding: const EdgeInsets.fromLTRB(40, 12, 40, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // The caption row is reserved even before the first real
-                // percentage, so null → value does not move the bar.
-                SizedBox(
-                  height: 18,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    // The bar announces the same percentage; this caption is
-                    // the visual copy only.
-                    child: ExcludeSemantics(
-                      child: Text(
-                        percent == null ? '' : '$percent%',
-                        key: const ValueKey('home-read-percent'),
-                        style: GalleryTypography.caption.copyWith(
-                          color: t.muted,
-                        ),
-                      ),
+            child: _stretchColumn([
+              // The caption row is reserved even before the first real
+              // percentage, so null → value does not move the bar.
+              SizedBox(
+                height: 18,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  // The bar announces the same percentage; this caption is
+                  // the visual copy only.
+                  child: ExcludeSemantics(
+                    child: Text(
+                      percent == null ? '' : '$percent%',
+                      key: const ValueKey('home-read-percent'),
+                      style: GalleryTypography.caption.copyWith(color: t.muted),
                     ),
                   ),
                 ),
-                TickerMode(
-                  enabled: !_reduceMotion,
-                  child: LinearProgressIndicator(
-                    key: const ValueKey('home-read-progress'),
-                    value: fraction,
-                    minHeight: 4,
-                    borderRadius: BorderRadius.circular(2),
-                    color: t.action,
-                    backgroundColor: t.tone,
-                    semanticsLabel: widget.stage.semanticsLabel,
-                    semanticsValue: percent != null
-                        ? '$percent%'
-                        : widget.stage == _ReadPromptStage.reading
-                        ? '读取中'
-                        : null,
-                  ),
+              ),
+              TickerMode(
+                enabled: !_reduceMotion,
+                child: LinearProgressIndicator(
+                  key: const ValueKey('home-read-progress'),
+                  value: fraction,
+                  minHeight: 4,
+                  borderRadius: BorderRadius.circular(2),
+                  color: t.action,
+                  backgroundColor: t.tone,
+                  semanticsLabel: widget.stage.semanticsLabel,
+                  semanticsValue: percent != null
+                      ? '$percent%'
+                      : widget.stage == _ReadPromptStage.reading
+                      ? '读取中'
+                      : null,
                 ),
-              ],
-            ),
+              ),
+            ]),
           )
         else
           const SizedBox(height: 16),

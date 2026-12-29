@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/shared/presentation/adaptive_layout.dart';
 
+import 'support/gallery_finders.dart';
+
 const _states = [
   ui.DisplayFeatureState.unknown,
   ui.DisplayFeatureState.postureFlat,
@@ -53,7 +55,7 @@ void main() {
             ),
           );
           expect(
-            tester.getRect(find.byKey(const ValueKey('whole-page'))),
+            tester.rectByValueKey('whole-page'),
             const Rect.fromLTWH(0, 0, 1000, 800),
           );
           expect(pageMedia!.size, const Size(1000, 800));

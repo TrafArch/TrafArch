@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -8,8 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
+
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+import 'support/platform_channels.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,66 +20,39 @@ void main() {
   const navigationKey = ValueKey('gallery-navigation');
   const capsuleKey = ValueKey('nav-capsule');
   final capsule = find.byKey(capsuleKey);
-  Finder destination(GalleryPage page) =>
-      find.byKey(ValueKey('nav-${page.name}'));
+  Finder destination(GalleryPage page) => find.byValueKey('nav-${page.name}');
 
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
   });
 
   tearDown(() => controller.dispose());
 
   Future<void> pumpGallery(WidgetTester tester, {required bool docked}) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     controller.update(() {
       controller.monet = false;
       controller.docked = docked;
     });
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
   }
 
   for (final docked in [false, true]) {
     testWidgets('${docked ? '下沉' : '悬浮'}底栏切换页面振动一次，重复点按不振动', (tester) async {
-      final haptics = <Object?>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        (call) async {
-          if (call.method == 'HapticFeedback.vibrate') {
-            haptics.add(call.arguments);
-          }
-          return null;
-        },
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform,
-          null,
-        ),
-      );
+      final haptics = interceptHaptics(tester);
       await pumpGallery(tester, docked: docked);
       expect(controller.mainPage, GalleryPage.home);
 
-      await tester.tap(find.byKey(const ValueKey('nav-trips')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-trips'));
       expect(controller.mainPage, GalleryPage.trips);
       expect(haptics, ['HapticFeedbackType.selectionClick']);
 
       // The current page is inert: no haptic, no navigation event.
-      await tester.tap(find.byKey(const ValueKey('nav-trips')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-trips'));
       expect(controller.mainPage, GalleryPage.trips);
       expect(haptics, hasLength(1));
 
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
       expect(controller.mainPage, GalleryPage.cards);
       expect(haptics, hasLength(2));
     });
@@ -84,14 +60,13 @@ void main() {
 
   testWidgets('超椭圆外壳沿用 TrafArch 玻璃材质', (tester) async {
     final navigation = find.byKey(navigationKey);
-    Finder inside(Finder matching) =>
-        find.descendant(of: navigation, matching: matching);
+    Finder inside(Finder matching) => navigation.descendant(matching);
     for (final mode in [ThemeMode.light, ThemeMode.dark]) {
       controller.update(() => controller.themeMode = mode);
       await pumpGallery(tester, docked: false);
       final tokens = Theme.of(tester.element(navigation))
           .extension<GalleryTokens>()!;
-      final bar = find.byKey(const ValueKey('nav-bar'));
+      final bar = find.byValueKey('nav-bar');
       final surface =
           tester.widget<Container>(bar).decoration! as ShapeDecoration;
       final shape = surface.shape as RoundedSuperellipseBorder;
@@ -103,17 +78,13 @@ void main() {
         tester.widget<ClipRSuperellipse>(clip).borderRadius,
         shape.borderRadius,
       );
-      final blur = find.descendant(
-        of: clip,
-        matching: find.byType(BackdropFilter),
-      );
+      final blur = clip.descendant(find.byType(BackdropFilter));
       expect(
         tester.widget<BackdropFilter>(blur).filter,
         ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
       );
-      final shadow = find.ancestor(
-        of: clip,
-        matching: find.byWidgetPredicate(
+      final shadow = clip.ancestor(
+        find.byWidgetPredicate(
           (widget) =>
               widget is DecoratedBox &&
               widget.decoration is ShapeDecoration &&
@@ -160,18 +131,15 @@ void main() {
     await pumpGallery(tester, docked: true);
     final tokens = Theme.of(tester.element(navigation))
         .extension<GalleryTokens>()!;
-    final docked = tester.widget<Container>(
-      find.byKey(const ValueKey('nav-bar')),
-    );
+    final docked = tester.widget<Container>(find.byValueKey('nav-bar'));
     expect(
       (docked.decoration! as BoxDecoration).color,
       tokens.dockedNavigationSurface,
     );
     expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('gallery-navigation')),
-        matching: find.byType(BackdropFilter),
-      ),
+      find
+          .byValueKey('gallery-navigation')
+          .descendant(find.byType(BackdropFilter)),
       findsNothing,
     );
   });
@@ -183,22 +151,7 @@ void main() {
       addTearDown(
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
-      final haptics = <Object?>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        (call) async {
-          if (call.method == 'HapticFeedback.vibrate') {
-            haptics.add(call.arguments);
-          }
-          return null;
-        },
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform,
-          null,
-        ),
-      );
+      final haptics = interceptHaptics(tester);
       await pumpGallery(tester, docked: false);
       final home = destination(GalleryPage.home);
       final expert = destination(GalleryPage.expert);
@@ -289,7 +242,7 @@ void main() {
     await pumpGallery(tester, docked: false);
     final trips = destination(GalleryPage.trips);
     final focusContext = tester.element(
-      find.descendant(of: trips, matching: find.byIcon(Icons.route_outlined)),
+      trips.descendant(find.byIcon(Icons.route_outlined)),
     );
     Focus.of(focusContext).requestFocus();
     await tester.pump();

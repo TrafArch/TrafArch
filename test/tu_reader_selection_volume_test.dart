@@ -33,6 +33,31 @@ class _CountedDocument extends CardArchiveDocument {
   }
 }
 
+Widget _selectionButton(
+  TuReaderImport selection,
+  ValueChanged<TuReaderCardChoices?> onResult,
+) => MaterialApp(
+  home: Builder(
+    builder: (context) => Scaffold(
+      body: TextButton(
+        onPressed: () async {
+          onResult(await showTuReaderCardSelection(context, selection));
+        },
+        child: const Text('选择备份'),
+      ),
+    ),
+  ),
+);
+Future<void> _openSelection(
+  WidgetTester tester,
+  TuReaderImport selection,
+  ValueChanged<TuReaderCardChoices?> onResult,
+) async {
+  await tester.pumpWidget(_selectionButton(selection, onResult));
+  await tester.tap(find.text('选择备份'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test('1000 个导入来源各自查询目标时只索引一次档案', () {
     final docs = [
@@ -88,22 +113,7 @@ void main() {
       ],
     );
     TuReaderCardChoices? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showTuReaderCardSelection(context, selection);
-              },
-              child: const Text('选择备份'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('选择备份'));
-    await tester.pumpAndSettle();
+    await _openSelection(tester, selection, (value) => result = value);
     expect(find.textContaining('序列号'), findsOneWidget);
     final tile = tester.widget<CheckboxListTile>(
       find.widgetWithText(CheckboxListTile, '同名卡'),
@@ -132,22 +142,7 @@ void main() {
     expect(plan.documents, hasLength(1));
     expect(plan.unassignedSources, {'ok'});
     TuReaderCardChoices? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showTuReaderCardSelection(context, selection);
-              },
-              child: const Text('选择备份'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('选择备份'));
-    await tester.pumpAndSettle();
+    await _openSelection(tester, selection, (value) => result = value);
     expect(find.textContaining('来源标识冲突'), findsNWidgets(2));
     await tester.tap(find.text('来源 ok'));
     await tester.pumpAndSettle();
@@ -172,22 +167,7 @@ void main() {
       ],
     );
     TuReaderCardChoices? result;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showTuReaderCardSelection(context, selection);
-              },
-              child: const Text('选择备份'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('选择备份'));
-    await tester.pumpAndSettle();
+    await _openSelection(tester, selection, (value) => result = value);
     final sources = find.byType(CheckboxListTile);
     expect(sources.evaluate().length, inInclusiveRange(2, 20));
     expect(find.text('来源 999'), findsNothing);

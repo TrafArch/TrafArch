@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
@@ -9,10 +8,12 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/test_app.dart';
 import 'support/gallery_async.dart';
+import 'support/gallery_fixture.dart';
 import 'support/test_database.dart';
 
 class _IndexRow extends SavedCard {
@@ -54,30 +55,6 @@ class _IndexRepository extends CardRepository {
   Stream<List<SavedCard>> watchWalletIndex() => Stream.value(rows);
 }
 
-class _IndexApp extends AppDependencies {
-  _IndexApp(this.cardRepository)
-    : super(
-        database: cardRepository.db,
-        bundle: MissingTestAssets(),
-        settingsStore: MemorySettingsStore(),
-        logger: AppLogger(store: MemoryLogStore()),
-      );
-
-  @override
-  final _IndexRepository cardRepository;
-}
-
-class _EmptyFaces implements GalleryFaceStore {
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
-
-  @override
-  Future<void> delete(String cardId) async {}
-
-  @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
-}
-
 class _CountedId extends GalleryCard {
   _CountedId(super.json) : super.fromJson();
 
@@ -93,27 +70,25 @@ class _CountedId extends GalleryCard {
 void main() {
   testWidgets('卡包收到 1000 行索引时只取一次原始卡号和时间，预览保留显示值', (tester) async {
     final repo = _IndexRepository(testDatabase());
-    final app = _IndexApp(repo);
+    final app = WalletTestApp(repo);
     addTearDown(app.dispose);
-    final preferences = GalleryPreferences(faceStore: _EmptyFaces());
+    final preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
     addTearDown(preferences.dispose);
     await tester.runAsync(app.init);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(
         liveApp: app,
         preferences: preferences,
         railLineCatalog: GalleryRailLineCatalog.empty(),
       ),
     );
-    await tester.pumpAndSettle();
     final controller = await tester
         .widget<FutureBuilder<GalleryController>>(
           find.byType(FutureBuilder<GalleryController>),
         )
         .future!;
     controller.navigate(GalleryPage.cards);
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => controller.savedCards.length == 1000,
       '卡包索引应完整发布',
     );
@@ -142,19 +117,18 @@ void main() {
       ..cards.addAll(cards)
       ..navigate(GalleryPage.cards);
     addTearDown(controller.dispose);
-    final preferences = GalleryPreferences(faceStore: _EmptyFaces());
+    final preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
     addTearDown(preferences.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, preferences: preferences),
     );
-    await tester.pumpAndSettle();
     cards.last.reads = 0;
     controller.update(() => cards.first.name = '更新后的卡名');
     await tester.pump();
     expect(find.text('更新后的卡名'), findsOneWidget);
     expect(cards.last.reads, lessThanOrEqualTo(1));
 
-    final departing = find.byKey(const ValueKey('wallet-departure-test-0'));
+    final departing = find.byValueKey('wallet-departure-test-0');
     controller.update(() => cards.first.saved = false);
     await tester.pump();
     expect(departing, findsOneWidget);
@@ -162,6 +136,6 @@ void main() {
     await tester.pump();
     expect(departing, findsNothing);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('wallet-item-test-0')), findsOneWidget);
+    expect(find.byValueKey('wallet-item-test-0'), findsOneWidget);
   });
 }

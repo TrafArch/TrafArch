@@ -3,6 +3,8 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 
+import 'support/archive_captures.dart';
+
 void main() {
   test('重庆旧公交交易用受理城市和线路识别设施，保留原始线路字段', () {
     for (final (line, name, mode) in [
@@ -14,10 +16,7 @@ void main() {
         ArchiveHistoryRecord(
           kind: ArchiveRecordKind.transaction,
           cardCityCode: '5810',
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           fields: {
             'time': 1,
             'sequence': 1,
@@ -71,7 +70,7 @@ void main() {
   });
 
   test('空类型名的合法旧交易仍可展示', () {
-    final entries = presentArchiveTrips([
+    final entries = presentRecordsOnly([
       const ArchiveHistoryRecord(
         kind: ArchiveRecordKind.transaction,
         context: ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
@@ -85,7 +84,7 @@ void main() {
         },
         sources: [],
       ),
-    ], onDiagnostics: (_) {});
+    ]);
     expect(entries.entries.single.info.title, '其他 · 序号 1');
   });
 
@@ -118,7 +117,7 @@ void main() {
   });
 
   test('0x1A零值及未知扩展不虚构进出站事件', () {
-    final entries = presentArchiveTrips([
+    final entries = presentRecordsOnly([
       const ArchiveHistoryRecord(
         kind: ArchiveRecordKind.rail,
         context: ArchiveContext(),
@@ -133,7 +132,7 @@ void main() {
         },
         sources: [],
       ),
-    ], onDiagnostics: (_) {});
+    ]);
     expect(entries.entries, hasLength(1));
     expect(entries.entries.single.dateText, '日期未知');
     expect(entries.entries.single.info.title, isNot('进站'));

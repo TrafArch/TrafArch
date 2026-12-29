@@ -19,6 +19,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
+import 'support/archive_memory.dart';
+
 ArchiveDisplayData _projectImport(
   ArchiveDisplayKey key,
   CardArchiveDocument doc,
@@ -186,7 +188,9 @@ void main() {
         parseVersion: 1,
         payloadJson: '{"v":99,"capture":"B"}',
       );
-      await repository.importDocuments([b.copyWith(batches: [batch])]);
+      await repository.importDocuments([
+        b.copyWith(batches: [batch]),
+      ]);
       final full = ArchiveExportOptions(mode: ArchiveExportMode.fullBackup);
       await controller.export(options: full);
       expect(CardArchiveBundle.decode(store.saved!).cards, hasLength(2));
@@ -264,10 +268,7 @@ void main() {
         ),
       );
       // Simulate a stale legacy index in the in-memory test database only.
-      await db.customStatement(
-        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-        [mixed.encode(), selected.card.id],
-      );
+      await overwriteArchivePayload(db, mixed.encode(), selected.card.id);
       for (final mode in ArchiveExportMode.values) {
         await expectLater(
           controller.export(

@@ -2,7 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:drift/drift.dart' show Value, Variable;
+import 'package:drift/drift.dart' show Value;
 
 import '../../../protocols/bytes.dart' show bytesEqual;
 import '../../../protocols/transit/card_parser.dart' show CardParserIds;
@@ -18,6 +18,7 @@ import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../../protocols/transit/tunion/tunion_trip_matcher.dart';
 import '../domain/captured_archive_time.dart';
 import '../data/app_database.dart';
+import '../data/src/archive_queries.dart';
 import '../domain/card_session_snapshot.dart';
 import '../data/card_repository.dart';
 import '../domain/archive_balance.dart';
@@ -171,7 +172,25 @@ class ArchiveHistoryRecord {
   }
 }
 
+const _localSections = [
+  'lingnanTong',
+  'shenzhenTong',
+  'macauPass',
+  'localCardTrips',
+];
+
+const _legacyProfiles = {
+  suzhouCitizenCardName: 'suzhou_suxin',
+  '苏州·计次卡': 'suzhou_cika',
+  '深圳通': 'shenzhen',
+  '武汉通': 'wuhan',
+  '北京互通卡': 'beijing',
+  '天府通': 'tft',
+};
+
 class LocalCardHistoryRecord {
+  bool get isLocalTrip => _localSections.contains(cardType);
+
   final String cardType;
   final Map<String, dynamic> fields;
   final String batchId;
@@ -391,11 +410,13 @@ class ArchiveHistoryResult {
     if (source?.context.minorUnitDigits != null) {
       return source!.context.formatAmount(saved.balanceFen!);
     }
-    return ArchiveContext(
-      currencyCode: saved.currencyCode,
-      minorUnitDigits: 2,
-    ).formatAmount(saved.balanceFen!);
+    return _savedAmount(saved);
   }
+
+  static String? _savedAmount(SavedCard saved) => ArchiveContext(
+    currencyCode: saved.currencyCode,
+    minorUnitDigits: 2,
+  ).formatAmount(saved.balanceFen!);
 
   String? get balanceObservationLabel =>
       balanceInterpretation?.observationLabel ??
@@ -413,10 +434,7 @@ class ArchiveHistoryResult {
         saved.balanceFen == null) {
       return null;
     }
-    return ArchiveContext(
-      currencyCode: saved.currencyCode,
-      minorUnitDigits: 2,
-    ).formatAmount(saved.balanceFen!);
+    return _savedAmount(saved);
   }
 
   Map<String, bool> get latestObservedFields =>
@@ -495,16 +513,7 @@ class ArchiveHistory {
   Future<ArchiveHistoryResult> load(String cardId) =>
       repository.db.transaction(() async {
         final rows = await repository.getArchiveRows(cardId);
-        final time = await repository.db
-            .customSelect(
-              'SELECT observed_at FROM archive_field_observation_times '
-              'WHERE card_id=? AND field_name=?',
-              variables: [
-                Variable<String>(cardId),
-                Variable<String>('balanceFen'),
-              ],
-            )
-            .getSingleOrNull();
+        final time = await repository.db.archiveBalanceTime(cardId);
         return project(rows, balanceObservedAt: time?.read<int>('observed_at'));
       });
 
@@ -844,20 +853,16 @@ class ArchiveHistory {
         final raw = fields['rawBody'];
         // The Macau file rotates physical slots. Its complete raw body keeps the
         // on-card sequence, timestamp, terminal and evidence for other fields.
-        final tft = fields['profile'] == 'tft';
-        final wuhanLog = fields['profile'] == 'wuhan' &&
-            fields['fileSelector'] == 0xC4;
-        final lingnanLog =
-            section == 'lingnanTong' || fields['profile'] == 'lingnan';
+        final profile = fields['profile'];
+        final cyclic = fields['fileSelector'] == 0xC4;
+        final tft = profile == 'tft';
+        final wuhanLog = cyclic && profile == 'wuhan';
+        final lingnanLog = section == 'lingnanTong' || profile == 'lingnan';
         final shenzhenLog =
-            (section == 'shenzhenTong' || fields['profile'] == 'shenzhen') &&
-            fields['fileSelector'] == 0xC4;
+            cyclic && (section == 'shenzhenTong' || profile == 'shenzhen');
         final suzhouLog =
-            (fields['profile'] == 'suzhou_suxin' ||
-                fields['profile'] == 'suzhou_cika') &&
-            fields['fileSelector'] == 0xC4;
-        final beijingLog =
-            fields['profile'] == 'beijing' && fields['fileSelector'] == 0xC4;
+            cyclic && (profile == 'suzhou_suxin' || profile == 'suzhou_cika');
+        final beijingLog = cyclic && profile == 'beijing';
         final rotates =
             lingnanLog || shenzhenLog || suzhouLog || beijingLog || wuhanLog;
         final hasFullLog =
@@ -894,7 +899,7 @@ class ArchiveHistory {
           // in one scan if several physical slots contain identical bytes.
           final identity = jsonEncode([
             if (suzhouLog) ...[
-              fields['profile'],
+              profile,
               directory,
             ] else if (wuhanLog)
               'wuhan'
@@ -906,7 +911,7 @@ class ArchiveHistory {
             if (!wuhanLog) walletNumber,
             raw,
           ]);
-          final slots = rotatingSlots.putIfAbsent(identity, () => {});
+          final slots = rotatingSlots[identity] ??= {};
           if (wuhanLog &&
               slots.isNotEmpty &&
               wuhanEcho != null &&
@@ -936,7 +941,7 @@ class ArchiveHistory {
           key = jsonEncode(
             canonicalArchiveJson({
               'type': section,
-              'profile': ?fields['profile'],
+              'profile': ?profile,
               'directory': ?directory,
               if (directory != null || tft)
                 'fileSelector': fields['fileSelector'],
@@ -949,7 +954,7 @@ class ArchiveHistory {
             }),
           );
         }
-        if ((tft || fields['profile'] == 'suzhou_suxin') &&
+        if ((tft || profile == 'suzhou_suxin') &&
             walletCurrency is String &&
             walletCurrency.isNotEmpty) {
           (walletCurrencies[key] ??= {}).add(walletCurrency);
@@ -1022,23 +1027,19 @@ class ArchiveHistory {
           }
         }
       }
-      for (final section in const [
-        'lingnanTong',
-        'shenzhenTong',
-        'macauPass',
-        'localCardTrips',
-      ]) {
+      final primaryProfile = _legacyProfiles[primaryLabel];
+      for (final section in _localSections) {
         final payload = snapshot.extensions[section];
         if (payload is! Map) continue;
         // Captures from before per-application records use only this section.
         // New captures keep directory/file provenance in applicationEvidence.
         if (section == 'localCardTrips' &&
-            projected.contains(switch (primaryLabel) {
-              suzhouCitizenCardName => 'suzhou_suxin',
-              '苏州·计次卡' => 'suzhou_cika',
-              '天府通' => 'tft',
-              _ => null,
-            })) {
+            const {
+              'suzhou_suxin',
+              'suzhou_cika',
+              'tft',
+            }.contains(primaryProfile) &&
+            projected.contains(primaryProfile)) {
           continue;
         }
         final rows = payload['records'];
@@ -1047,21 +1048,8 @@ class ArchiveHistory {
           if (row is! Map) continue;
           final fields = Map<String, dynamic>.from(row);
           // Legacy captures identify the wallet once for the whole section.
-          if (section == 'localCardTrips' && fields['profile'] == null) {
-            switch (primaryLabel) {
-              case suzhouCitizenCardName:
-                fields['profile'] = 'suzhou_suxin';
-              case '苏州·计次卡':
-                fields['profile'] = 'suzhou_cika';
-              case '深圳通':
-                fields['profile'] = 'shenzhen';
-              case '武汉通':
-                fields['profile'] = 'wuhan';
-              case '北京互通卡':
-                fields['profile'] = 'beijing';
-              case '天府通':
-                fields['profile'] = 'tft';
-            }
+          if (section == 'localCardTrips' && primaryProfile != null) {
+            fields['profile'] ??= primaryProfile;
           }
           // Older standalone TFT captures kept the monetary unit on the
           // snapshot. A different primary application cannot supply it.
@@ -1163,11 +1151,12 @@ class ArchiveHistory {
         }
         final raw = envelope[name];
         if (raw == null) continue;
-        final items = name == 'rail' || name == 'bus' ? [raw] : raw;
+        final singleRecord = name == 'rail' || name == 'bus';
+        final items = singleRecord ? [raw] : raw;
         if (items is! List) continue;
         for (var i = 0; i < items.length; i++) {
           final original = items[i];
-          final path = name == 'rail' || name == 'bus' ? name : '$name[$i]';
+          final path = singleRecord ? name : '$name[$i]';
           if (original is! Map<String, dynamic> ||
               !validateSnapshotRecord(original, section.key, path, [])) {
             continue;
@@ -1526,7 +1515,7 @@ Map<String, _PhysicalProcessSlot> _recoverPhysicalProcessSlots(
         final length = command[4];
         if (length > 0 &&
             (command.length == 5 + length || command.length == 6 + length)) {
-          selected = _bytesHex(command.sublist(5, 5 + length)) == aid;
+          selected = LocalHex.bytesToHex(command.sublist(5, 5 + length)) == aid;
         }
       }
       continue;
@@ -1545,7 +1534,7 @@ Map<String, _PhysicalProcessSlot> _recoverPhysicalProcessSlots(
     // 6C retries contribute only their eventual 9000 response. Bulk reads,
     // wrappers and truncated records cannot give one physical 48-byte slot.
     if (response.length != 50) continue;
-    final raw = _bytesHex(response.sublist(0, 48));
+    final raw = LocalHex.bytesToHex(response.sublist(0, 48));
     if (RegExp(r'^(?:00)+$|^(?:FF)+$').hasMatch(raw)) continue;
     rawCounts[raw] = (rawCounts[raw] ?? 0) + 1;
     candidates.add((
@@ -1616,10 +1605,6 @@ List<int>? _evidenceBytes(Object? value) =>
         value.every((byte) => byte is int && byte >= 0 && byte <= 255)
     ? List<int>.from(value)
     : null;
-
-String _bytesHex(List<int> bytes) => bytes
-    .map((byte) => byte.toRadixString(16).padLeft(2, '0').toUpperCase())
-    .join();
 
 /// Sorts object keys recursively before hashing archived evidence.
 Object? canonicalArchiveJson(Object? value) {

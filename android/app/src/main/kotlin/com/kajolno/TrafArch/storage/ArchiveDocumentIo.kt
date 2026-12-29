@@ -19,15 +19,13 @@ internal object ArchiveDocumentIo {
     fun displayName(query: () -> String?): String =
         runCatching(query).getOrNull()?.takeIf(String::isNotBlank) ?: "所选文件（系统未提供文件名）"
 
-    fun validateFileName(name: String): String {
-        require(name.isNotBlank() && name.length <= 240 && name.endsWith(".json", ignoreCase = true) &&
-            name.none { it.code < 32 || it in "\\/:*?\"<>|" }) { "需要有效的 JSON 文件名" }
-        return name
-    }
+    fun validateFileName(name: String) = validateName(name, "JSON")
 
-    fun validatePngFileName(name: String): String {
-        require(name.isNotBlank() && name.length <= 240 && name.endsWith(".png", ignoreCase = true) &&
-            name.none { it.code < 32 || it in "\\/:*?\"<>|" }) { "需要有效的 PNG 文件名" }
+    fun validatePngFileName(name: String) = validateName(name, "PNG")
+
+    private fun validateName(name: String, format: String): String {
+        require(name.length <= 240 && name.endsWith(".$format", ignoreCase = true) &&
+            name.none { it.code < 32 || it in "\\/:*?\"<>|" }) { "需要有效的 $format 文件名" }
         return name
     }
 
@@ -82,7 +80,7 @@ internal object ArchiveDocumentIo {
         try {
             val channel = output.channel
             val written = channel.position()
-            if (written > 0L && written <= limit && channel.size() == written) {
+            if (written in 1L..limit.toLong() && channel.size() == written) {
                 channel.truncate(0L)
             }
         } catch (cleanup: Exception) {

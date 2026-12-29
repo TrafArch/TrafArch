@@ -1,3 +1,4 @@
+import '../../protocols/bytes.dart' show formatHexByte;
 import '../../protocols/transit/city_union/city_union_codec.dart';
 import '../../protocols/transit/city_union/city_union_models.dart';
 import '../../protocols/transit/city_union/qingdao_metro_tap.dart';
@@ -5,6 +6,7 @@ import '../reference_data/data/city_union_lookup_rules.dart';
 import '../reference_data/data/tunion_knowledge_base.dart';
 import '../reference_data/domain/reference_match.dart';
 import '../reference_data/domain/station_codes.dart';
+import 'src/transaction_order.dart';
 
 typedef QingdaoMetroLink = ({String id, bool isEntry});
 
@@ -58,7 +60,7 @@ class CuTransactionView {
   };
 
   String get sourceLabel =>
-      'CU 0x${record.sfi.toRadixString(16).toUpperCase().padLeft(2, '0')}'
+      'CU 0x${formatHexByte(record.sfi)}'
       '${record.recordNumber == null ? '' : ' #${record.recordNumber}'}';
 
   String get timeLabel => transactionTime == null
@@ -87,26 +89,28 @@ class CuTransactionView {
 
   int? get interpretedAmountFen => record.interpretedAmountFen;
 
-  String? amountText({String symbol = '¥'}) {
+  String? amountText() {
     final fen = interpretedAmountFen;
     if (fen == null) return null;
     final sign = record.kind == CityUnionTransactionKind.recharge ? '+' : '-';
-    return '$sign$symbol${(fen.abs() / 100).toStringAsFixed(2)}';
+    return '$sign¥${(fen.abs() / 100).toStringAsFixed(2)}';
   }
 }
 
-List<CuTransactionView> analyzeCuTransactions(
-  Iterable<CityUnionFileView> files,
-  KnowledgeBase knowledge, {
-  bool busLookupEnabled = true,
-}) {
-  final results = <CuTransactionView>[];
-  final metro = _matchLatestQingdaoMetro(files);
-  for (final record in files.whereType<CityUnionWalletTransaction>()) {
-    final time = CityUnionLookupRules.transactionTime(
+DateTime? _transactionTime(CityUnionWalletTransaction record) =>
+    CityUnionLookupRules.transactionTime(
       record.transactionDate,
       record.transactionTime,
     );
+
+List<CuTransactionView> analyzeCuTransactions(
+  Iterable<CityUnionFileView> files,
+  KnowledgeBase knowledge,
+) {
+  final results = <CuTransactionView>[];
+  final metro = _matchLatestQingdaoMetro(files);
+  for (final record in files.whereType<CityUnionWalletTransaction>()) {
+    final time = _transactionTime(record);
     // Issuer city is not proof of the transaction's accepting region. Only an
     // independently recognized terminal classification can establish it here.
     final link = metro[record];
@@ -125,7 +129,7 @@ List<CuTransactionView> analyzeCuTransactions(
               regionCode: region,
               decodedCarrierType: identity.carrier,
               transactionTime: time,
-              busLookupEnabled: busLookupEnabled,
+              busLookupEnabled: true,
             ),
           );
     results.add(
@@ -139,19 +143,7 @@ List<CuTransactionView> analyzeCuTransactions(
       ),
     );
   }
-  // Keep unknown timestamps in file order; never turn them into epoch dates.
-  final indexed = results.indexed.toList();
-  indexed.sort((a, b) {
-    final first = a.$2.transactionTime;
-    final second = b.$2.transactionTime;
-    if (first == null || second == null) {
-      if (first == null && second == null) return a.$1.compareTo(b.$1);
-      return first == null ? 1 : -1;
-    }
-    final timeOrder = second.compareTo(first);
-    return timeOrder == 0 ? a.$1.compareTo(b.$1) : timeOrder;
-  });
-  return List.unmodifiable(indexed.map((entry) => entry.$2));
+  return newestTransactions(results, (view) => view.transactionTime);
 }
 
 /// Only the vendor-specific latest in/out clocks can establish direction.
@@ -187,14 +179,8 @@ Map<CityUnionWalletTransaction, QingdaoMetroLink> _matchLatestQingdaoMetro(
       entry.recordNumber != exit.recordNumber! + 1) {
     return const {};
   }
-  final from = CityUnionLookupRules.transactionTime(
-    entry.transactionDate,
-    entry.transactionTime,
-  );
-  final to = CityUnionLookupRules.transactionTime(
-    exit.transactionDate,
-    exit.transactionTime,
-  );
+  final from = _transactionTime(entry);
+  final to = _transactionTime(exit);
   if (from == null ||
       to == null ||
       to.difference(from) > const Duration(hours: 24)) {

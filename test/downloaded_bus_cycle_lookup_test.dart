@@ -13,7 +13,6 @@ import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dar
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/downloaded_bus_cycle_lookup.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_record_context.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
@@ -21,10 +20,17 @@ import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_region_live_source.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 
+import 'support/hex_fixture.dart';
 import 'support/online_reference_fixture.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
+  Future<DownloadedBusCycleSupplements?> supplementFor(
+    KnowledgeBase reference,
+    List<TUnionProcessRecord> records, {
+    OpenDownloadedBusDatabase open = _openCatalog,
+  }) => supplementBusCycles(knowledge: reference, records: records, open: open);
+
   final brt = _cycle(city: '1000', field: '0443000A000100');
   final brtRouteOnly = _cycle(city: '1000', field: '04430000000100');
   final beijingOrdinal = _cycle(city: '1000', field: '002A000A000100');
@@ -41,9 +47,9 @@ void main() {
     () async {
       final reference = _reference();
       var opens = 0;
-      final supplement = (await supplementBusCycles(
-        knowledge: reference,
-        records: [brt, brtRouteOnly],
+      final supplement = (await supplementFor(
+        reference,
+        [brt, brtRouteOnly],
         open: () {
           opens++;
           return _openCatalog();
@@ -99,11 +105,7 @@ void main() {
       );
       final database = AppDatabase(NativeDatabase.memory());
       addTearDown(database.close);
-      final archive = ArchiveController(
-        CardRepository(database),
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
+      final archive = ArchiveController(CardRepository(database));
       addTearDown(archive.dispose);
       archive.stage(live, 'fresh', record.time, const []);
       final snapshot = CardSessionSnapshot.decode(
@@ -146,18 +148,18 @@ void main() {
       expect(_existing(reference, beijingOrdinal).lineLabel, '42');
       expect(_existing(reference, beijingOrdinal).stationLabel, '第10站');
       expect(
-        await supplementBusCycles(
-          knowledge: reference,
-          records: [after, beijingOrdinal],
-          open: unexpectedOpen,
-        ),
+        await supplementFor(reference, [
+          after,
+          beijingOrdinal,
+        ], open: unexpectedOpen),
         isNull,
       );
-      final supplement = (await supplementBusCycles(
-        knowledge: reference,
-        records: [old, unrelated, after, shanghai],
-        open: _openCatalog,
-      ))!;
+      final supplement = (await supplementFor(reference, [
+        old,
+        unrelated,
+        after,
+        shanghai,
+      ]))!;
       final results = supplement.locations;
       expect(results[unrelated.trip!], isNull);
       expect(results[after.trip!], isNull);
@@ -191,11 +193,7 @@ void main() {
     final one = record('000B');
     final two = record('0015');
     final twelve = record('0079');
-    final supplement = await supplementBusCycles(
-      knowledge: reference,
-      records: [one, two, twelve],
-      open: _openCatalog,
-    );
+    final supplement = await supplementFor(reference, [one, two, twelve]);
     final locations = supplement!.locations;
     expect(locations.keys, [twelve.trip!]);
     for (final (process, line) in [(one, '1'), (two, '2'), (twelve, 'M12路')]) {
@@ -205,14 +203,7 @@ void main() {
         {'line': line},
       );
     }
-    expect(
-      await supplementBusCycles(
-        knowledge: reference,
-        records: [one, two],
-        open: _openCatalog,
-      ),
-      isNull,
-    );
+    expect(await supplementFor(reference, [one, two]), isNull);
   });
 
   test(
@@ -238,11 +229,7 @@ void main() {
       final alias = _cycle(city: '2900', field: '31140000000000');
       expect(_existing(reference, alias).lineLabel, '站点库别名');
       expect(
-        await supplementBusCycles(
-          knowledge: reference,
-          records: [alias],
-          open: unexpectedOpen,
-        ),
+        await supplementFor(reference, [alias], open: unexpectedOpen),
         isNull,
       );
       final old = _cycle(
@@ -254,11 +241,7 @@ void main() {
       final current = _existing(reference, old);
       expect(current.pendingRoute?.formula, isNull);
       expect(current.lineLabel, '测试运营商');
-      final result = await supplementBusCycles(
-        knowledge: reference,
-        records: [old],
-        open: _openCatalog,
-      );
+      final result = await supplementFor(reference, [old]);
       final applied = current.withSupplement(result!.locations[old.trip!]);
       expect(applied.lineLabel, '测试2路');
       expect(applied.match, same(current.match));
@@ -283,11 +266,11 @@ void main() {
       final placeholder = _cycle(city: '2900', field: '260FFFFFFFFF00');
       final service = _cycle(city: '6900', field: '04440000000000');
       expect(_existing(_reference(), service).isExplicitMiss, isTrue);
-      final supplement = await supplementBusCycles(
-        knowledge: _reference(),
-        records: [operator, placeholder, service],
-        open: _openCatalog,
-      );
+      final supplement = await supplementFor(_reference(), [
+        operator,
+        placeholder,
+        service,
+      ]);
       final result = supplement?.locations ?? const {};
       expect(result[operator.trip!], isNull);
       expect(result[placeholder.trip!], isNull);
@@ -310,14 +293,7 @@ void main() {
         ),
         () async => throw StateError('cannot access reference storage'),
       ]) {
-        expect(
-          await supplementBusCycles(
-            knowledge: reference,
-            records: [brt],
-            open: open,
-          ),
-          isNull,
-        );
+        expect(await supplementFor(reference, [brt], open: open), isNull);
       }
       expect(_existing(reference, brt).isExplicitMiss, isTrue);
     },
@@ -352,11 +328,7 @@ void main() {
       final reference = _reference(stations);
       expect(_existing(reference, brt).match.confidence, confidence);
       expect(
-        await supplementBusCycles(
-          knowledge: reference,
-          records: [brt],
-          open: unexpectedOpen,
-        ),
+        await supplementFor(reference, [brt], open: unexpectedOpen),
         isNull,
       );
     }
@@ -369,29 +341,21 @@ void main() {
       final short = _cycle(city: '1000', field: '0443000A000100', length: 36);
       final rail = _cycle(city: '1000', field: '0443000A000100', app: 1);
       expect(
-        await supplementBusCycles(
-          knowledge: KnowledgeBase.empty(),
-          records: [brt],
-          open: unexpectedOpen,
-        ),
+        await supplementFor(KnowledgeBase.empty(), [brt], open: unexpectedOpen),
         isNull,
       );
       expect(
-        await supplementBusCycles(
-          knowledge: _reference(),
-          records: [
-            unknownCity,
-            short,
-            rail,
-            const TUnionProcessRecord(
-              sfi: 0x1A,
-              recordNumber: 2,
-              recordName: '1A',
-              raw: [],
-            ),
-          ],
-          open: unexpectedOpen,
-        ),
+        await supplementFor(_reference(), [
+          unknownCity,
+          short,
+          rail,
+          const TUnionProcessRecord(
+            sfi: 0x1A,
+            recordNumber: 2,
+            recordName: '1A',
+            raw: [],
+          ),
+        ], open: unexpectedOpen),
         isNull,
       );
     },
@@ -440,16 +404,10 @@ TUnionProcessRecord _cycle({
     ..[0] = 6
     ..[9] = app
     ..[20] = 200;
-  void set(int offset, String hex) {
-    for (var i = 0; i < hex.length; i += 2) {
-      raw[offset + i ~/ 2] = int.parse(hex.substring(i, i + 2), radix: 16);
-    }
-  }
-
-  set(1, terminal);
-  set(10, field);
-  set(25, civilTime);
-  set(32, city);
+  raw.setAll(1, fromHex(terminal));
+  raw.setAll(10, fromHex(field));
+  raw.setAll(25, fromHex(civilTime));
+  raw.setAll(32, fromHex(city));
   return TUnionProcessRecord(
     sfi: 0x1E,
     recordNumber: 1,

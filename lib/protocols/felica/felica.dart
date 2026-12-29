@@ -17,7 +17,7 @@ export 'models/amusement_ic_data.dart';
 export 'models/felica_card_type.dart';
 export 'models/felica_models.dart';
 export 'models/felica_capture.dart';
-export 'models/suica_transaction_details.dart';
+export 'models/suica_transaction_details.dart' hide suicaProcesses;
 export 'parsers/felica_block_parser.dart';
 export 'parsers/amusement_ic_parser.dart';
 export 'parsers/suica_record_parser.dart';
@@ -26,6 +26,6 @@ export 'protocol/felica_protocol.dart';
 export 'protocol/felica_response.dart';
 export 'transport.dart';
 
-export 'felica_failure_mapping.dart';
+export 'felica_failure_mapping.dart' hide statusWithEvidence;
 export 'protocol/felica_frame_evidence.dart';
 export 'models/felica_service_probe.dart';

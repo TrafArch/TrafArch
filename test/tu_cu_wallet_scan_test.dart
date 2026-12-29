@@ -7,6 +7,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/hex_fixture.dart';
+
 void main() {
   test(
     'the TU unit rejects foreign DF names and never selects electronic cash',
@@ -60,10 +62,7 @@ void main() {
     final scan = TuCuWalletScan(
       ApduExchange(
         transceive: (apdu) async {
-          final hex = apdu
-              .map((b) => b.toRadixString(16).padLeft(2, '0'))
-              .join()
-              .toUpperCase();
+          final hex = toHex(apdu);
           commands.add(hex);
           if (hex.contains('A000000632010106') ||
               hex.contains('A00000000386980701')) {

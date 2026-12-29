@@ -65,7 +65,7 @@ void main() {
   group('decodeQrFromRgba', () {
     test('可识别二维码并还原原始字节', () {
       const text = 'TrafArch-qr-dart-fallback-2026';
-      final image = _renderQr(text);
+      final image = _renderPayload(QrPayload.fromString(text));
       final decoded = decodeQrFromRgba(image.rgba, image.side, image.side);
       expect(decoded, isNotNull);
       expect(decoded!.payload, utf8.encode(text));
@@ -79,7 +79,7 @@ void main() {
     });
 
     test('反色二维码仅绿色分量不同，允许未对齐的只读 RGBA 视图', () {
-      final image = _renderQr('GREEN');
+      final image = _renderPayload(QrPayload.fromString('GREEN'));
       final rgba = Uint8List.view(Uint8List(image.rgba.length + 1).buffer, 1);
       for (var i = 0; i < rgba.length; i += 4) {
         rgba[i] = 0x40;
@@ -241,39 +241,23 @@ Future<Uint8List> _transparentQrPng(Uint8List raw) async {
   }
 }
 
-/// 将二维码渲染为 RGBA 像素：每模块 [scale] 像素，四周 [quietZone] 模块静区。
-({Uint8List rgba, int side}) _renderQr(
-  String text, {
-  int scale = 8,
-  int quietZone = 4,
-}) => _renderPayload(
-  QrPayload.fromString(text),
-  scale: scale,
-  quietZone: quietZone,
-);
-
+/// 每模块渲染 [scale] 个像素，四周保留四个模块的静区。
 ({Uint8List rgba, int side}) _renderPayload(
   QrPayload payload, {
   int scale = 8,
-  int quietZone = 4,
 }) {
   final qrImage = QrImage(
     QrCode(payload: payload, errorCorrectLevel: QrErrorCorrectLevel.low),
   );
-  return _renderModules(
-    qrImage.moduleCount,
-    qrImage.isDark,
-    scale: scale,
-    quietZone: quietZone,
-  );
+  return _renderModules(qrImage.moduleCount, qrImage.isDark, scale: scale);
 }
 
 ({Uint8List rgba, int side}) _renderModules(
   int modules,
   bool Function(int row, int col) isDark, {
   int scale = 8,
-  int quietZone = 4,
 }) {
+  const quietZone = 4;
   final side = (modules + quietZone * 2) * scale;
   final rgba = Uint8List(side * side * 4);
   for (var i = 0; i < rgba.length; i += 4) {

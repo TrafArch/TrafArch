@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -11,6 +10,8 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_pa
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
 import 'fixtures/shenyang_cycles_20261109.dart';
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
 
 // The reported 1E slot 11 occurs once in transit_card_log_20261109_163523.json.
 // It also occurs in the older 20261030 fixture, then at physical slot 3 and
@@ -23,20 +24,11 @@ void main() {
   test('本次日志全部30条过程记录八次保存后数量不增长且保留240个来源', () {
     final cycles = [
       for (final raw in shenyangCycles20261109)
-        const TUnionProcessParser().parseCycleTrip([
-          for (var i = 0; i < raw.length; i += 2)
-            int.parse(raw.substring(i, i + 2), radix: 16),
-        ])!,
+        const TUnionProcessParser().parseCycleTrip(fromHex(raw))!,
     ];
     final payload = CardSessionSnapshot(
       parseVersion: kTripParseVersion,
-      context: const ArchiveContext(
-        systemId: 'tunion',
-        applicationId: 'A000000632010105',
-        currencyCode: 'CNY',
-        minorUnitDigits: 2,
-        clockBasis: 'device-local-card-time-unverified',
-      ),
+      context: tunionLocalContext,
       cardCityCode: '1000',
       processTrips: cycles,
       recordProvenance: {
@@ -52,11 +44,7 @@ void main() {
     final original = _history([payload]);
     final repeated = _history(List.filled(8, payload));
     ArchiveTripProjection project(ArchiveHistoryResult history) =>
-        presentArchiveTrips(
-          history.records,
-          batches: history.batches,
-          onDiagnostics: (_) {},
-        );
+        projectCapturedTrips(history);
     final one = project(original);
     final eight = project(repeated);
 
@@ -92,11 +80,7 @@ void main() {
       for (final record in history.records) record.fields,
     ]);
 
-    final projection = presentArchiveTrips(
-      history.records,
-      batches: history.batches,
-      onDiagnostics: (_) {},
-    );
+    final projection = projectCapturedTrips(history);
 
     expect(projection.journeys, hasLength(2));
     final repeated = projection.journeys.singleWhere(
@@ -117,10 +101,7 @@ void main() {
       history.batches.map((batch) => batch.decoded.rawJson),
       payloads.reversed,
     );
-    expect(
-      jsonEncode([for (final record in history.records) record.fields]),
-      before,
-    );
+    expect(savedRecordFields(history), before);
     for (final payload in payloads) {
       expect(CardSessionSnapshot.decode(payload)!.encode(), payload);
     }
@@ -128,19 +109,10 @@ void main() {
 }
 
 String _snapshot({required int balance, required int slot}) {
-  final cycle = const TUnionProcessParser().parseCycleTrip([
-    for (var i = 0; i < _exitRaw.length; i += 2)
-      int.parse(_exitRaw.substring(i, i + 2), radix: 16),
-  ])!;
+  final cycle = const TUnionProcessParser().parseCycleTrip(fromHex(_exitRaw))!;
   return CardSessionSnapshot(
     parseVersion: kTripParseVersion,
-    context: const ArchiveContext(
-      systemId: 'tunion',
-      applicationId: 'A000000632010105',
-      currencyCode: 'CNY',
-      minorUnitDigits: 2,
-      clockBasis: 'device-local-card-time-unverified',
-    ),
+    context: tunionLocalContext,
     cardCityCode: '1000',
     trips: [
       TransitTrip(
@@ -182,27 +154,16 @@ String _snapshot({required int balance, required int slot}) {
   ).encode();
 }
 
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: const SavedCard(
-      id: 'synthetic-repeated-exit',
-      cardFingerprint: 'synthetic-repeated-exit',
-      cardType: 'china_tunion',
-      identificationSource: 'test',
-      cardNumber: '00000001',
-      createdAt: 1,
-      updatedAt: 9,
-    ),
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'read-$i',
-          cardId: 'synthetic-repeated-exit',
-          cardFingerprint: 'synthetic-repeated-exit',
-          readAt: i + 1,
-          parseVersion: kTripParseVersion,
-          payloadJson: payloads[i],
-        ),
-    ],
+ArchiveHistoryResult _history(List<String> payloads) => historyFromCaptures(
+  const SavedCard(
+    id: 'synthetic-repeated-exit',
+    cardFingerprint: 'synthetic-repeated-exit',
+    cardType: 'china_tunion',
+    identificationSource: 'test',
+    cardNumber: '00000001',
+    createdAt: 1,
+    updatedAt: 9,
   ),
+  payloads,
+  versionAt: (_) => kTripParseVersion,
 );

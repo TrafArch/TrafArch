@@ -6,6 +6,8 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 
+import 'support/archive_memory.dart';
+
 class _TransferReads extends QueryInterceptor {
   var selects = 0;
   var writes = 0;
@@ -247,8 +249,7 @@ void main() {
       }
       expect(trace.returnedUnselectedSnapshot, isFalse);
       expect(
-        (await repository.exportDocuments(cardIds: {other.card.id}))
-            .single
+        (await repository.exportDocuments(cardIds: {other.card.id})).single
             .toJson(),
         other.toJson(),
       );
@@ -349,20 +350,14 @@ void main() {
                 .encode()
                 .replaceFirst('"tuReaderDatabase"', r'"tu\u0052eaderDatabase"')
                 .replaceFirst('"source-A"', r'"source-\u0041"');
-      await db.customStatement(
-        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-        [payload, owner.card.id],
-      );
+      await overwriteArchivePayload(db, payload, owner.card.id);
     }
     for (final (index, payload) in [
       (1, '{broken'),
       (2, r'{"card":{"tuReaderDatabase":"{\"source-A\":[]}"}}'),
       (3, '{"card":{"tuReaderDatabase":"not JSON"}}'),
     ]) {
-      await db.customStatement(
-        'UPDATE archive_documents SET payload_json=? WHERE card_id=?',
-        [payload, cards[index].card.id],
-      );
+      await overwriteArchivePayload(db, payload, cards[index].card.id);
     }
     final incoming = _document(999).copyWith(
       batches: const [],

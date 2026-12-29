@@ -183,11 +183,15 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
     super.dispose();
   }
 
-  Future<void> _retryRead(Set<String> ids) async {
+  void _beginAction() {
     setState(() {
       busy = true;
       error = null;
     });
+  }
+
+  Future<void> _retryRead(Set<String> ids) async {
+    _beginAction();
     await _reload(ids);
     if (!mounted) return;
     setState(() => busy = false);
@@ -197,10 +201,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
   }
 
   Future<void> _export() async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    _beginAction();
     final result = await widget.app.exportLog(sessionIds: Set.of(selected));
     if (!mounted) return;
     if (result == null || result.failed) {
@@ -232,10 +233,7 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    setState(() {
-      busy = true;
-      error = null;
-    });
+    _beginAction();
     final requested = Set.of(selected);
     final originalSizes = {
       for (final s in sessions)
@@ -336,14 +334,10 @@ class _DiagnosticExportDialogState extends State<_DiagnosticExportDialog> {
       for (final s in sessions)
         if (s.readFailed) s.id,
     };
+    final chosen = sessions.where((s) => selected.contains(s.id));
     final canExport =
-        selected.isNotEmpty &&
-        sessions
-            .where((s) => selected.contains(s.id))
-            .every((s) => s.hasExportContent);
-    final canDelete =
-        selected.isNotEmpty &&
-        sessions.where((s) => selected.contains(s.id)).every((s) => !s.running);
+        selected.isNotEmpty && chosen.every((s) => s.hasExportContent);
+    final canDelete = selected.isNotEmpty && chosen.every((s) => !s.running);
     return PopScope(
       canPop: !busy,
       child: AlertDialog(

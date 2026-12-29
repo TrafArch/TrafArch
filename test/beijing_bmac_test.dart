@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
@@ -16,49 +15,41 @@ import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evi
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/archive_field_round_trip.dart';
+import 'support/hex_fixture.dart';
+import 'support/local_wallet_fixture.dart';
+import 'support/local_wallet_history.dart';
+
+LocalCardReader _legacyReader(
+  _Link link, {
+  List<int>? expiry,
+  (int, int)? Function(List<int> command)? rowFor,
+}) => LocalCardReader((cmd) async {
+  final response = await link.call(cmd);
+  if (LocalHex.bytesToHex(cmd) == '00B084003C') {
+    response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
+    if (expiry != null) response.setRange(28, 32, expiry);
+  }
+  final row = rowFor?.call(cmd);
+  if (row == null) return response;
+  return sw9000(
+    walletRecord(
+      sequence: row.$1,
+      amount: 100,
+      kind: row.$2,
+      terminal: '100000010203',
+      timestamp: '20261021123020',
+    ),
+  );
+});
 
 Future<Map<String, dynamic>> _beijing(List<(int, int)> rows) async {
-  final link = _Link();
-  final result = await LocalCardReader((cmd) async {
-    final response = await link.call(cmd);
-    if (LocalHex.bytesToHex(cmd) == '00B084003C') {
-      response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
-    }
-    if (cmd[1] == 0xB2 && cmd[3] == 0xc4 && cmd[2] <= rows.length) {
-      final (sequence, type) = rows[cmd[2] - 1];
-      return [
-        0,
-        sequence,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        100,
-        type,
-        0x10,
-        0,
-        0,
-        1,
-        2,
-        3,
-        0x20,
-        0x26,
-        0x10,
-        0x21,
-        0x12,
-        0x30,
-        0x20,
-        0x90,
-        0,
-      ];
-    }
-    return response;
-  }).scan();
-  return result.applications
-      .singleWhere((app) => app.appId == 'df1001')
-      .toJson();
+  final scan = await _legacyReader(
+    _Link(),
+    rowFor: (cmd) => cmd[1] == 0xB2 && cmd[3] == 0xc4 && cmd[2] <= rows.length
+        ? rows[cmd[2] - 1]
+        : null,
+  ).scan();
+  return scan.applications.singleApp('df1001').toJson();
 }
 
 CardSessionSnapshot _capture(
@@ -83,39 +74,25 @@ CardSessionSnapshot _capture(
   },
 );
 
-ArchiveBatchEvidence _batch(String id, CardSessionSnapshot snapshot) =>
-    ArchiveBatchEvidence(
-      id: id,
-      readAt: 0,
-      storedParseVersion: 1,
-      origin: 'nfc',
-      timeSource: 'captured',
-      issues: const [],
-      decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
-    );
-
-ArchiveHistoryResult _history(List<ArchiveBatchEvidence> batches) =>
-    ArchiveHistoryResult(
-      card: null,
-      batches: batches,
-      localCardRecords: ArchiveHistory.projectLocalCardRecords(batches),
-    );
-
 void main() {
   const motSelect = '00A404001091560000144D4F542E424D4143303031';
   const motRecord = '00B2011C32';
+  Future<IsoDepScan> scanMot(List<String> commands, {bool lost = false}) =>
+      LocalCardReader((cmd) async {
+        final hex = LocalHex.bytesToHex(cmd);
+        commands.add(hex);
+        if (hex == motSelect) return [0x90, 0];
+        if (hex == motRecord) {
+          if (lost) throw _lost;
+          return [0xAB, 0xCD, 0x90, 0];
+        }
+        return [0x6A, 0x82];
+      }).scan();
+
   test('MOT.BMAC001 alone retains its raw file without inventing any wallet fields', () async {
     final commands = <String>[];
-    final scan = await LocalCardReader((cmd) async {
-      final hex = LocalHex.bytesToHex(cmd);
-      commands.add(hex);
-      if (hex == motSelect) return [0x90, 0];
-      if (hex == motRecord) return [0xAB, 0xCD, 0x90, 0];
-      return [0x6A, 0x82];
-    }).scan();
-    final evidence = scan.applications.singleWhere(
-      (a) => a.appId == 'mot_bmac',
-    );
+    final scan = await scanMot(commands);
+    final evidence = scan.applications.singleApp('mot_bmac');
     expect(evidence.confirmed, isTrue);
     expect(evidence.observations['SFI 0x03 #1'], 'ABCD');
     expect(evidence.recordCount, 0);
@@ -137,22 +114,13 @@ void main() {
   });
   test('MOT.BMAC001 tag loss preserves the selected application and stops the next probe', () async {
     final commands = <String>[];
-    final scan = await LocalCardReader((cmd) async {
-      final hex = LocalHex.bytesToHex(cmd);
-      commands.add(hex);
-      if (hex == motSelect) return [0x90, 0];
-      if (hex == motRecord) throw _lost;
-      return [0x6A, 0x82];
-    }).scan();
-    final ev = scan.applications.singleWhere((e) => e.appId == 'mot_bmac');
+    final scan = await scanMot(commands, lost: true);
+    final ev = scan.applications.singleApp('mot_bmac');
     expect(ev.confirmed, isTrue);
     expect(ev.state, ApplicationProbeState.partial);
     expect(ev.transportFailure?.kind, TransportFailureKind.tagLost);
     expect(commands.last, motRecord);
-    expect(
-      scan.applications.singleWhere((e) => e.appId == 'suzhou_suxin').probed,
-      isFalse,
-    );
+    expect(scan.applications.singleApp('suzhou_suxin').probed, isFalse);
   });
 
   for (final mfPresent in [false, true]) {
@@ -169,9 +137,7 @@ void main() {
           return [0x6A, 0x82];
         }).scan();
         expect(commands.where((c) => c == '00A40000021001'), hasLength(1));
-        final evidence = scan.applications.singleWhere(
-          (a) => a.appId == 'df1001',
-        );
+        final evidence = scan.applications.singleApp('df1001');
         expect(evidence.state, ApplicationProbeState.confirmed);
         expect(evidence.displayName, 'DF 1001');
         expect(evidence.balanceFen, isNull);
@@ -186,16 +152,8 @@ void main() {
 
   test('legacy issuer marker keeps the ten-byte number and original overdraft offset', () async {
     final link = _Link()..balance = 0;
-    final result = await LocalCardReader((cmd) async {
-      final response = await link.call(cmd);
-      if (LocalHex.bytesToHex(cmd) == '00B084003C') {
-        response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
-      }
-      return response;
-    }).read();
-    final evidence = result!.applications.singleWhere(
-      (a) => a.appId == 'df1001',
-    );
+    final result = await _legacyReader(link).read();
+    final evidence = result!.applications.singleApp('df1001');
     expect(evidence.confirmed, isTrue);
     expect(evidence.cardNumber, '10000000000012345678');
     expect(evidence.balanceFen, -99);
@@ -209,23 +167,17 @@ void main() {
     );
   });
   test('北京互通钱包保留同秒同额但交易序号不同的流水', () async {
-    final link = _Link();
-    final result = await LocalCardReader((cmd) async {
-      final response = await link.call(cmd);
-      final hex = LocalHex.bytesToHex(cmd);
-      if (hex == '00B084003C') {
-        response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
-      }
-      if (const ['00B201C417', '00B202C417', '00B203C417'].contains(hex)) {
-        final sequence = cmd[2] == 1 ? 19 : 18;
-        return [
-          0, sequence, 0, 0, 0, 0, 0, 0, 100, 6,
-          0x10, 0, 0, 1, 2, 3, 0x20, 0x26, 0x10, 0x21, 0x12, 0x30, 0x20,
-          0x90, 0,
-        ];
-      }
-      return response;
-    }).read();
+    final result = await _legacyReader(
+      _Link(),
+      rowFor: (cmd) =>
+          const [
+            '00B201C417',
+            '00B202C417',
+            '00B203C417',
+          ].contains(LocalHex.bytesToHex(cmd))
+          ? (cmd[2] == 1 ? 19 : 18, 6)
+          : null,
+    ).read();
     expect(result!.readResult.info.isBeijing, isTrue);
     expect(result.readResult.trips.map((row) => row.statusCode), [19, 18]);
   });
@@ -234,7 +186,7 @@ void main() {
     final app = await _beijing([(19, 6), (18, 6), (17, 2)]);
     for (final primary in [true, false]) {
       final snapshot = _capture(app, primary: primary);
-      final history = _history([_batch('read', snapshot)]);
+      final history = localHistory([localBatch('read', snapshot)]);
       final spending = projectGalleryArchiveSpending(history);
       expect(spending.total, 200);
       expect(spending.entries, hasLength(2));
@@ -245,7 +197,7 @@ void main() {
 
   test('北京互通卡的复合消费计入支出，充值保留正数', () async {
     final snapshot = _capture(await _beijing([(19, 9), (18, 0x12)]));
-    final history = _history([_batch('read', snapshot)]);
+    final history = localHistory([localBatch('read', snapshot)]);
     expect(projectGalleryArchiveSpending(history).total, 100);
     final fields = await reimportArchiveFields(snapshot.encode());
     expect(
@@ -260,9 +212,9 @@ void main() {
     for (final primary in [true, false]) {
       final before = _capture(first, primary: primary);
       final after = _capture(second, primary: !primary);
-      final history = _history([
-        _batch('later', after),
-        _batch('first', before),
+      final history = localHistory([
+        localBatch('later', after),
+        localBatch('first', before),
       ]);
       expect(projectGalleryArchiveSpending(history).total, 300);
       expect(
@@ -283,7 +235,10 @@ void main() {
       extensions: {'localCardTrips': first.extensions['localCardTrips']},
     );
     final after = _capture(await _beijing([(20, 6), (19, 6)]));
-    final history = _history([_batch('old', old), _batch('new', after)]);
+    final history = localHistory([
+      localBatch('old', old),
+      localBatch('new', after),
+    ]);
     expect(projectGalleryArchiveSpending(history).total, 200);
   });
 
@@ -297,9 +252,9 @@ void main() {
         'cardNumber': '10000000000000000002',
       },
     });
-    final history = _history([
-      _batch('first', _capture(app)),
-      _batch('second', other),
+    final history = localHistory([
+      localBatch('first', _capture(app)),
+      localBatch('second', other),
     ]);
     expect(projectGalleryArchiveSpending(history).total, 200);
   });
@@ -316,14 +271,15 @@ void main() {
         'payload': {...app['payload'] as Map, 'profiles': profiles},
       });
       expect(
-        projectGalleryArchiveSpending(_history([_batch('read', snapshot)]))
-            .entries,
+        projectGalleryArchiveSpending(
+          localHistory([localBatch('read', snapshot)]),
+        ).entries,
         isEmpty,
       );
     }
     final unknown = _capture(await _beijing([(19, 0x7f)]));
     expect(
-      projectGalleryArchiveSpending(_history([_batch('read', unknown)]))
+      projectGalleryArchiveSpending(localHistory([localBatch('read', unknown)]))
           .entries,
       isEmpty,
     );
@@ -334,15 +290,7 @@ void main() {
       ([0x20, 0x29, 0x10, 0x01], DateTime(2029, 10, 1)),
       ([0x20, 0x29, 0x02, 0x31], null),
     ]) {
-      final link = _Link();
-      final result = await LocalCardReader((cmd) async {
-        final response = await link.call(cmd);
-        if (LocalHex.bytesToHex(cmd) == '00B084003C') {
-          response.setRange(0, 10, [0x10, 0, 0, 0, 0, 0, 0x12, 0x34, 0x56, 0x78]);
-          response.setRange(28, 32, raw);
-        }
-        return response;
-      }).read();
+      final result = await _legacyReader(_Link(), expiry: raw).read();
       expect(result!.readResult.info.expiryDate, expected);
     }
   });
@@ -357,9 +305,7 @@ void main() {
       return response;
     }).scan();
     expect(result.result, isNull);
-    final evidence = result.applications.singleWhere(
-      (a) => a.appId == 'df1001',
-    );
+    final evidence = result.applications.singleApp('df1001');
     expect(evidence.confirmed, isFalse);
     expect(
       link.commands.map(LocalHex.bytesToHex),
@@ -398,14 +344,19 @@ void main() {
     expect(link.commands.where((c) => c[1] == 0xB2).length, 3);
   });
 
+  Future<(CardInfo, CardExtras)> readWallet(_Link link) async {
+    final info = CardInfo();
+    final extras = CardExtras();
+    final reader = BeijingBmac(ApduExchange(transceive: link.call));
+    expect(await reader.select(info, [], extras), isTrue);
+    await reader.read(info, [], extras);
+    return (info, extras);
+  }
+
   for (final balance in [0, 12345]) {
     test('wallet $balance uses documented overdraft offset', () async {
       final link = _Link()..balance = balance;
-      final info = CardInfo();
-      final extras = CardExtras();
-      final reader = BeijingBmac(ApduExchange(transceive: link.call));
-      expect(await reader.select(info, [], extras), isTrue);
-      await reader.read(info, [], extras);
+      final (info, _) = await readWallet(link);
       expect(info.observedBalance, balance == 0 ? -123 : balance);
     });
   }
@@ -427,11 +378,7 @@ void main() {
       final link = _Link()
         ..rejectBalance = true
         ..badOptional = true;
-      final info = CardInfo();
-      final extras = CardExtras();
-      final reader = BeijingBmac(ApduExchange(transceive: link.call));
-      expect(await reader.select(info, [], extras), isTrue);
-      await reader.read(info, [], extras);
+      final (info, extras) = await readWallet(link);
       expect(info.observedBalance, isNull);
       final entries = extras.slots['bmac.recharges']! as List;
       expect((entries.first as Map)['dateBcdValid'], isFalse);
@@ -516,10 +463,7 @@ class _Link {
   Future<List<int>> call(List<int> command) async {
     commands.add(List.of(command));
     if (failed) callsAfterFailure++;
-    final hex = command
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
+    final hex = toHex(command);
     if (hex == failAt) {
       failed = true;
       throw _lost;

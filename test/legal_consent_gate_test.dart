@@ -8,6 +8,7 @@ import 'package:transit_card_analyzer/app/legal_consent_gate.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/gallery_wallpaper.dart';
 
 void main() {
@@ -56,19 +57,16 @@ void main() {
       return null;
     });
     final store = MemorySettingsStore();
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     final accept = find.widgetWithText(FilledButton, '同意并继续');
     final title = find.text(LegalConsentPrompt.title);
     final element = tester.element(title);
     expect(find.text('正在确认 Firebase 分析状态。'), findsOneWidget);
     expect(find.byType(SwitchListTile), findsNothing);
     expect(tester.widget<FilledButton>(accept).onPressed, isNull);
-    await tester.tap(find.text('隐私政策'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('隐私政策'));
     expect(opened, 1);
-    await tester.tap(find.text('不同意并退出'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('不同意并退出'));
     expect(exits, 1);
     expect(changes, isEmpty);
     query.complete(true);
@@ -146,14 +144,10 @@ void main() {
       }
       return null;
     });
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     expect(find.text(LegalConsentPrompt.title), findsOneWidget);
-    await tester.tap(find.text(AppSupport.eulaLabel));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('隐私政策'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAndSettle(find.text(AppSupport.eulaLabel));
+    await tester.tapAndPump(find.text('隐私政策'), advanceMs: 400);
     expect(opened, [
       'https://www.trafarch.top/eula.html',
       'https://www.trafarch.top/privacy.html',
@@ -161,17 +155,14 @@ void main() {
     expect(copied, [AppSupport.privacy]);
     expect(find.text('链接已复制到剪贴板，请前往浏览器打开'), findsOneWidget);
     await tester.tapAt(const Offset(4, 4));
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     final exitsBeforeDecline = exits;
-    await tester.tap(find.text('不同意并退出'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('不同意并退出'));
     expect(exits, exitsBeforeDecline + 1);
     expect(find.byKey(home), findsNothing);
     expect(store.values, isEmpty);
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     expect(find.text(LegalConsentPrompt.title), findsOneWidget);
   });
 
@@ -180,8 +171,7 @@ void main() {
     await tester.pumpWidget(gate(store));
     expect(find.byKey(home), findsNothing);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('同意并继续'));
-    await tester.pump();
+    await tester.tapAndPump(find.text('同意并继续'));
     expect(
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
@@ -192,8 +182,7 @@ void main() {
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
     expect(find.byKey(home), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     expect(find.byKey(home), findsOneWidget);
     expect(find.text(LegalConsentPrompt.title), findsNothing);
   });
@@ -214,8 +203,7 @@ void main() {
         SettingsKeys.legalConsent: oldReceipt,
         SettingsKeys.monetEnabled: 'false',
       });
-      await tester.pumpWidget(gate(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(gate(store));
       expect(find.byKey(home), findsNothing);
       expect(find.text(LegalConsentPrompt.title), findsOneWidget);
       expect(collection.contains(true), isFalse);
@@ -224,8 +212,7 @@ void main() {
         choice,
       );
       expect(store.values[SettingsKeys.legalConsent], oldReceipt);
-      await tester.tap(find.text('同意并继续'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('同意并继续'));
       expect(
         store.values[SettingsKeys.legalConsent],
         'v3:analytics-${choice ? 'on' : 'off'}',
@@ -233,8 +220,7 @@ void main() {
       expect(store.values[SettingsKeys.monetEnabled], 'false');
       expect(find.byKey(home), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
-      await tester.pumpWidget(gate(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(gate(store));
       expect(find.byKey(home), findsOneWidget);
     });
   }
@@ -260,8 +246,7 @@ void main() {
           ? 'v3:analytics-on'
           : 'v3:analytics-off';
       final store = MemorySettingsStore({SettingsKeys.legalConsent: receipt});
-      await tester.pumpWidget(gate(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(gate(store));
       expect(find.byKey(home), findsOneWidget);
       expect(find.text(LegalConsentPrompt.title), findsNothing);
       expect(store.values[SettingsKeys.legalConsent], receipt);
@@ -280,16 +265,14 @@ void main() {
     final store = MemorySettingsStore({
       SettingsKeys.legalConsent: 'v2:analytics-off',
     });
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     expect(find.byKey(home), findsNothing);
     expect(find.text('无法读取同意记录，请重新确认。'), findsNothing);
     final tile = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
     expect(tile.value, isFalse);
     expect(tile.onChanged, isNull);
     expect(store.values[SettingsKeys.legalConsent], 'v2:analytics-off');
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(find.byKey(home), findsOneWidget);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     expect(changes, isNot(contains(true)));
@@ -298,20 +281,17 @@ void main() {
   testWidgets('无法读取或保存时不会放行，保存失败后可以重试', (tester) async {
     final store = _FailingStore()
       ..values[SettingsKeys.legalConsent] = 'v2:analytics-off';
-    await tester.pumpWidget(gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gate(store));
     expect(find.text('无法读取同意记录，请重新确认。'), findsOneWidget);
     expect(
       tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
       isFalse,
     );
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(find.text('未能保存同意记录，请重试。'), findsOneWidget);
     expect(find.byKey(home), findsNothing);
     store.failWrites = false;
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(find.byKey(home), findsOneWidget);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
   });

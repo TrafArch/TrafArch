@@ -15,3 +15,11 @@ Future<void> pumpUntilGalleryReady(
   }
   expect(ready(), isTrue, reason: reason);
 }
+
+extension GalleryWait on WidgetTester {
+  Future<void> waitUntil(bool Function() ready, String reason) =>
+      pumpUntilGalleryReady(this, ready, reason);
+
+  Future<void> waitForText(String text, String reason) =>
+      waitUntil(() => find.text(text).evaluate().isNotEmpty, reason);
+}

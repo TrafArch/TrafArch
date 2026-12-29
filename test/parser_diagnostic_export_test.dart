@@ -5,17 +5,17 @@ import 'package:transit_card_analyzer/features/qr/application/qr_controller.dart
 import 'package:transit_card_analyzer/features/scan/application/parser_diagnostic_capture.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/settings/application/diagnostic_export.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/felica_card_type.dart';
 import 'package:transit_card_analyzer/protocols/felica/models/felica_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/shared/diagnostics/diagnostic_event.dart';
 
+import 'support/app_log_fixture.dart';
+
 void main() {
   test('双应用与地方解析器分别按字段归档，并保留同次响应证据', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final sink = logger.startSession('dual');
     final outcome = TransitReadOutcome(
       ParsedCard(
@@ -54,21 +54,18 @@ void main() {
     ]);
     final tu = (groups.first['fieldGroups'] as List).cast<Map>();
     expect(
-      tu.singleWhere(
-        (g) => g['category'] == 'balance',
-      )['records'][0]['fields']['balanceFen'],
+      exportedGroup(tu, 'balance')['records'][0]['fields']['balanceFen'],
       120,
     );
     final cu = (groups.last['fieldGroups'] as List).cast<Map>();
     expect(
-      cu.singleWhere(
-        (g) => g['category'] == 'balance',
-      )['records'][0]['fields']['balanceFen'],
+      exportedGroup(cu, 'balance')['records'][0]['fields']['balanceFen'],
       200,
     );
     expect(
-      cu.singleWhere(
-        (g) => g['category'] == 'response.file1A',
+      exportedGroup(
+        cu,
+        'response.file1A',
       )['records'][0]['fields']['issuerCode'],
       '0012',
     );
@@ -96,8 +93,7 @@ void main() {
         ],
       ),
     );
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final sink = logger.startSession('felica');
     for (final record in captureParserRecords(felica)) {
       sink.event('parser_record', data: record);
@@ -118,8 +114,7 @@ void main() {
   });
 
   test('旧会话仅依据已冻结字段分类，不从原始帧重新解析', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
+    final logger = recordingLogger();
     final sink = logger.startSession('old');
     sink.event('card_info', data: {'parserId': 'lingnan_tunion'});
     sink.event(
@@ -141,9 +136,8 @@ void main() {
   });
 
   test('二维码失败保留原始字节并按解析器分类导出', () async {
-    final logger = AppLogger(store: MemoryLogStore())..enabled = true;
-    addTearDown(logger.close);
-    final qr = QrController(log: (_) {}, diagnostics: logger);
+    final logger = recordingLogger();
+    final qr = QrController(diagnostics: logger);
     addTearDown(qr.dispose);
     expect(qr.parseQrBytes([0x80, 0, 1]), isFalse);
     final session = (await logger.readSessions()).single;

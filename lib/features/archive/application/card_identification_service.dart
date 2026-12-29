@@ -17,104 +17,69 @@ class CardIdentificationService {
 
   const CardIdentificationService(this.knowledge);
 
+  static const _parserTypes = {
+    CardParserIds.shanghaiTunion: CardTypes.shanghaiTransitUnion,
+    CardParserIds.harbinTunion: CardTypes.harbinTransitUnion,
+    CardParserIds.shenzhenTunion: CardTypes.shenzhenTunion,
+    CardParserIds.lingnanTunion: CardTypes.lingnanTunion,
+  };
+
   /// 按解析器分派识别（新增卡型解析器时在此登记识别逻辑）；
   /// 无法确定卡型或无法生成稳定指纹（关键标识未读到）时返回 null，
   /// 调用方跳过建档（不猜测）。
   IdentifiedCard? identify(ParsedCard card, {CardIdentity? analysisIdentity}) {
     switch (card.parserId) {
       case CardParserIds.tunion:
+      case CardParserIds.shenzhenTunion:
+      case CardParserIds.lingnanTunion:
         return _identifyTUnion(card, analysisIdentity);
       case CardParserIds.shanghaiTunion:
         return _identifyShanghaiTransitUnion(card, analysisIdentity);
       case CardParserIds.harbinTunion:
-        return card.selectedAidHex.replaceAll(' ', '').toUpperCase() ==
-                'A00000000386980701'
-            ? _identifyCityUnion(card, cardType: CardTypes.harbinTransitUnion)
-            : _identifyTUnion(
-                card,
-                analysisIdentity,
-                cardType: CardTypes.harbinTransitUnion,
-              );
-      case CardParserIds.shenzhenTunion:
-        return _identifyTUnion(
-          card,
-          analysisIdentity,
-          cardType: CardTypes.shenzhenTunion,
-        );
-      case CardParserIds.lingnanTunion:
-        return _identifyTUnion(
-          card,
-          analysisIdentity,
-          cardType: CardTypes.lingnanTunion,
-        );
+        return _selectedAid(card) == 'A00000000386980701'
+            ? _identifyCityUnion(card)
+            : _identifyTUnion(card, analysisIdentity);
       case CardParserIds.lingnanTong:
-        final fingerprint = CardFingerprint.build(
-          system: CardParserIds.lingnanTong,
-          issuerId: card.info.issuerId,
-          cardNumber: card.info.applicationSerial,
-        );
-        if (fingerprint == null) return null;
-        return IdentifiedCard(
-          fingerprint: fingerprint,
-          identity: resolve(
-            cardType: CardTypes.lingnanTong,
-            officialName: '岭南通',
-            source: CardIdentificationSources.parserOnly,
-          ),
-          cardNumber: card.info.applicationSerial,
-        );
       case CardParserIds.beijingBmac:
+        final lingnan = card.parserId == CardParserIds.lingnanTong;
+        final number = card.info.applicationSerial;
         final fingerprint = CardFingerprint.build(
-          system: CardParserIds.beijingBmac,
-          cardNumber: card.info.applicationSerial,
+          system: card.parserId,
+          issuerId: lingnan ? card.info.issuerId : null,
+          cardNumber: number,
         );
         if (fingerprint == null) return null;
         return IdentifiedCard(
           fingerprint: fingerprint,
           identity: resolve(
-            cardType: CardTypes.beijingBmac,
-            officialName: '北京市政交通一卡通（BMAC）',
-            cityName: '北京',
+            cardType: lingnan ? CardTypes.lingnanTong : CardTypes.beijingBmac,
+            officialName: lingnan ? '岭南通' : '北京市政交通一卡通（BMAC）',
+            cityName: lingnan ? null : '北京',
             source: CardIdentificationSources.parserOnly,
           ),
-          cardNumber: card.info.applicationSerial,
+          cardNumber: number,
         );
       case CardParserIds.localCard:
-        final local = card.localCard;
-        if (local == null) return null;
-        // 通用地方卡（武汉通 / 北京互通卡 / 深圳通本地 / 苏州苏薪·计次 /
-        // 天府通等）：以解析器级系统标识 + 应用到卡号构建稳定指纹，
-        // 正式卡名用解析结果（卡种可读名），城市 / 发行方不猜测。
-        if (local.info.isMacauPass != true) {
-          final fingerprint = CardFingerprint.build(
-            system: CardParserIds.localCard,
-            cardNumber: local.info.cardNumber,
-          );
-          if (fingerprint == null) return null;
-          return IdentifiedCard(
-            fingerprint: fingerprint,
-            identity: resolve(
-              cardType: CardTypes.localCard,
-              officialName: local.info.cardKindLabel,
-              source: CardIdentificationSources.parserOnly,
-            ),
-            cardNumber: local.info.displayCardNumber ?? local.info.cardNumber,
-          );
-        }
+        final info = card.localCard?.info;
+        if (info == null) return null;
+        // 地方卡与澳门通都用应用卡号构建稳定指纹，展示卡号不参与匹配。
         final fingerprint = CardFingerprint.build(
           system: CardParserIds.localCard,
-          cardNumber: local.info.cardNumber,
+          cardNumber: info.cardNumber,
         );
         if (fingerprint == null) return null;
+        final macau = info.isMacauPass;
         return IdentifiedCard(
           fingerprint: fingerprint,
           identity: resolve(
-            cardType: CardTypes.macauPass,
-            officialName: '澳门通',
-            cityName: '澳门',
+            cardType: macau ? CardTypes.macauPass : CardTypes.localCard,
+            officialName: macau ? '澳门通' : info.cardKindLabel,
+            cityName: macau ? '澳门' : null,
             source: CardIdentificationSources.parserOnly,
           ),
-          cardNumber: local.info.cardNumber,
+          cardNumber: macau
+              ? info.cardNumber
+              : info.displayCardNumber ?? info.cardNumber,
         );
       case CardParserIds.cityUnion:
         return _identifyCityUnion(card);
@@ -148,14 +113,24 @@ class CardIdentificationService {
     );
   }
 
+  String _selectedAid(ParsedCard card) =>
+      card.selectedAidHex.replaceAll(' ', '').toUpperCase();
+
+  String _source(String? name, String? city, {String? issuer}) => name != null
+      ? CardIdentificationSources.cardCatalog
+      : issuer != null
+      ? CardIdentificationSources.issuerFingerprint
+      : city != null
+      ? CardIdentificationSources.cityCode
+      : CardIdentificationSources.parserOnly;
+
   /// 交通联合（JT/T 978.2）：正式卡名与发卡地取自维护的卡种目录
   /// （卡号前缀库：卡号 IIN 优先，回退发卡机构标识）；发行方与城市
   /// 回退发卡机构指纹库与城市码表识别结果。均未命中时保持未知。
   IdentifiedCard? _identifyTUnion(
     ParsedCard card,
-    CardIdentity? analysisIdentity, {
-    String? cardType,
-  }) {
+    CardIdentity? analysisIdentity,
+  ) {
     final info = card.info;
     final catalog =
         knowledge.cardPrefixes.lookup(info.displayCardNumber) ??
@@ -164,15 +139,8 @@ class CardIdentificationService {
     final issuerName = analysisIdentity?.operatorName;
     final cityName =
         catalog?.city ??
-        _cityNameOf(info.cityCode) ??
+        _cityNameOf(knowledge.cities, info.cityCode) ??
         analysisIdentity?.cityName;
-    final source = officialName != null
-        ? CardIdentificationSources.cardCatalog
-        : issuerName != null
-        ? CardIdentificationSources.issuerFingerprint
-        : cityName != null
-        ? CardIdentificationSources.cityCode
-        : CardIdentificationSources.parserOnly;
     // 置信度仅采用识别引擎的规则化证据权重（无证据时不记录，不做主观评分）。
     final rawConfidence = analysisIdentity?.confidence;
     final confidence = rawConfidence == null || rawConfidence <= 0
@@ -180,13 +148,13 @@ class CardIdentificationService {
         : rawConfidence;
     final identity = resolve(
       cardType:
-          cardType ??
+          _parserTypes[card.parserId] ??
           CardTypes.regionalTunionType(info.applicationSerial) ??
           _refineTUnionType(officialName),
       officialName: officialName,
       issuerName: issuerName,
       cityName: cityName,
-      source: source,
+      source: _source(officialName, cityName, issuer: issuerName),
       confidence: confidence,
     );
     final fingerprint = CardFingerprint.build(
@@ -203,14 +171,10 @@ class CardIdentificationService {
   }
 
   /// CU 卡名按公共信息四字节发行标识识别；城市目录仅提供地区参考。
-  IdentifiedCard? _identifyCityUnion(ParsedCard card, {String? cardType}) {
-    CjT331PublicInfo? publicInfo;
-    for (final view in card.cityUnionFiles) {
-      if (view is CjT331PublicInfo) {
-        publicInfo = view;
-        break;
-      }
-    }
+  IdentifiedCard? _identifyCityUnion(ParsedCard card) {
+    final publicInfo = card.cityUnionFiles
+        .whereType<CjT331PublicInfo>()
+        .firstOrNull;
     // An erased CU serial still has raw bytes, but cannot identify a card.
     if (publicInfo == null || publicInfo.applicationSerialNumber == null) {
       return null;
@@ -223,17 +187,12 @@ class CardIdentificationService {
     final catalogCity = catalog?.city.trim();
     final cityName = catalogCity != null && catalogCity.isNotEmpty
         ? catalogCity
-        : _cuCityNameOf(publicInfo.cityCode);
-    final source = officialName != null
-        ? CardIdentificationSources.cardCatalog
-        : cityName != null
-        ? CardIdentificationSources.cityCode
-        : CardIdentificationSources.parserOnly;
+        : _cityNameOf(knowledge.cuCities, publicInfo.cityCode);
     final identity = resolve(
-      cardType: cardType ?? CardTypes.cityUnion,
+      cardType: _parserTypes[card.parserId] ?? CardTypes.cityUnion,
       officialName: officialName,
       cityName: cityName,
-      source: source,
+      source: _source(officialName, cityName),
     );
     final fingerprint = CardFingerprint.build(
       system: CardParserIds.cityUnion,
@@ -250,35 +209,20 @@ class CardIdentificationService {
     );
   }
 
-  /// TU 城市代码 → 城市名；不与 CU 城市码命名空间混用。
-  String? _cityNameOf(String? code) {
+  /// 由调用方选择 TU 或 CU 城市表，避免混用代码命名空间。
+  String? _cityNameOf(CityTable? cities, String? code) {
     final trimmed = code?.trim();
-    if (trimmed == null || trimmed.isEmpty) return null;
-    return knowledge.cities.lookup(trimmed.toUpperCase())?.name ??
-        knowledge.cities.lookup(trimmed)?.name;
-  }
-
-  String? _cuCityNameOf(String? code) {
-    final trimmed = code?.trim();
-    if (trimmed == null || trimmed.isEmpty) return null;
-    return knowledge.cuCities?.lookup(trimmed.toUpperCase())?.name ??
-        knowledge.cuCities?.lookup(trimmed)?.name;
+    if (cities == null || trimmed == null || trimmed.isEmpty) return null;
+    return cities.lookup(trimmed.toUpperCase())?.name ??
+        cities.lookup(trimmed)?.name;
   }
 
   /// 卡种目录细化规则：按已验证的卡种目录（卡名特征）细化交通联合卡型；
   /// 未命中保持通用卡型 [CardTypes.chinaTunion]。新增卡种时在此维护。
-  static const _tunionTypeRefinements = <String, String>{
-    '八达通': CardTypes.octopusTunion,
-  };
-
-  static String _refineTUnionType(String? officialName) {
-    if (officialName != null) {
-      for (final entry in _tunionTypeRefinements.entries) {
-        if (officialName.contains(entry.key)) return entry.value;
-      }
-    }
-    return CardTypes.chinaTunion;
-  }
+  static String _refineTUnionType(String? officialName) =>
+      officialName?.contains('八达通') == true
+      ? CardTypes.octopusTunion
+      : CardTypes.chinaTunion;
 
   /// 上海交通卡（交通联合版）：卡型已由专用识别器以「辅助前缀 + 应用结构」
   /// 双重确认，这里只产出卡名 / 城市 / 发行方与稳定指纹。
@@ -291,19 +235,14 @@ class CardIdentificationService {
     CardIdentity? analysisIdentity,
   ) {
     final info = card.info;
-    final aid = card.selectedAidHex.replaceAll(' ', '').toUpperCase();
+    final aid = _selectedAid(card);
     // TU 钱包 / 电子现金 AID 前缀：A0000006320101（05 钱包 / 06 现金）。
     final tuSelected = aid.isEmpty || aid.startsWith('A0000006320101');
     final tuUsable =
         tuSelected && (info.displayCardNumber != null || info.issuerId != null);
-    if (tuUsable) {
-      return _identifyTUnion(
-        card,
-        analysisIdentity,
-        cardType: CardTypes.shanghaiTransitUnion,
-      );
-    }
-    return _identifyCityUnion(card, cardType: CardTypes.shanghaiTransitUnion);
+    return tuUsable
+        ? _identifyTUnion(card, analysisIdentity)
+        : _identifyCityUnion(card);
   }
 }
 

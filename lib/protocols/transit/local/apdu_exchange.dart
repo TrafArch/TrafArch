@@ -78,7 +78,6 @@ class ApduExchange {
     bool verbose = false,
     List<ApduRecord>? records,
     bool strict = false,
-    int flags = 0xC0,
   }) async {
     final result = await exchange(
       apdu,
@@ -86,15 +85,27 @@ class ApduExchange {
     );
     final response = result.response;
     if (response == null) return null;
-    final skipSwCheck = (flags & 0x40) == 0;
-    if (verbose && (skipSwCheck || result.isSuccess)) {
-      records?.add(
-        ApduRecord()
-          ..commandHex = compactHex(result.effectiveCommand.bytes)
-          ..response = response.raw
-          ..label = label,
-      );
+    if (verbose && result.isSuccess && records != null) {
+      final command = compactHex(result.effectiveCommand.bytes);
+      records.add(ApduRecord.frame(command, response.raw, label));
     }
     return result.isSuccess ? response.data : null;
   }
+}
+
+/// Bind the destination and checking policy for a run of reads in the same
+/// application. The command, order and stopping conditions stay with its reader.
+extension LocalFileReads on ApduExchange {
+  Future<List<int>?> Function(List<int>, String) reader(
+    List<ApduRecord> records, {
+    bool strict = false,
+    bool verbose = false,
+  }) =>
+      (command, label) => call(
+        command,
+        label,
+        records: records,
+        strict: strict,
+        verbose: verbose,
+      );
 }

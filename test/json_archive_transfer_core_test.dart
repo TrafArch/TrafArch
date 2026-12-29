@@ -7,8 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
-import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
+
+import 'support/archive_memory.dart';
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -53,9 +54,8 @@ void main() {
     addTearDown(second.close);
     final repo = CardRepository(first);
     Future<CardArchiveDocument> capture(CardRepository store, int time) async {
-      await store.saveIdentity(
-        fingerprint: 'same-wallet',
-        identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+      await const ArchiveTestWallet('same-wallet').save(
+        store,
         readAt: DateTime.fromMillisecondsSinceEpoch(time, isUtc: true),
         sessionDataJson: CardSessionSnapshot(
           extensions: {'captureAttemptId': 'device-read-$time'},
@@ -100,13 +100,10 @@ void main() {
     test(
       'full backups merge a replayed batch, newer first: $newerFirst',
       () async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        final source = CardRepository(db);
+        final (_, source) = memoryArchive();
         Future<CardArchiveDocument> capture(int time) async {
-          await source.saveIdentity(
-            fingerprint: 'test-wallet',
-            identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+          await const ArchiveTestWallet('test-wallet').save(
+            source,
             readAt: DateTime.fromMillisecondsSinceEpoch(time, isUtc: true),
             sessionDataJson: CardSessionSnapshot(
               extensions: {'captureAttemptId': 'read-$time'},
@@ -128,9 +125,7 @@ void main() {
         final old = await capture(100);
         final recent = await capture(200);
         expect(recent.batches.single.id, old.batches.single.id);
-        final target = AppDatabase(NativeDatabase.memory());
-        addTearDown(target.close);
-        final repo = CardRepository(target);
+        final (_, repo) = memoryArchive();
         final first = newerFirst ? recent : old;
         final second = newerFirst ? old : recent;
         await repo.importDocuments([first]);
@@ -158,9 +153,7 @@ void main() {
   test(
     'full backup keeps replay envelopes after the wallet has changed',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repo = CardRepository(db);
+      final (_, repo) = memoryArchive();
       final base = _document('card', 'batch');
       CardArchiveDocument backup(String attempt, int lastReadAt) {
         final replay = CardSessionSnapshot(
@@ -195,9 +188,7 @@ void main() {
   test(
     'full backup rejects changes outside known replay metadata atomically',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repo = CardRepository(db);
+      final (_, repo) = memoryArchive();
       String raw({String clock = 'a', int response = 144}) =>
           CardSessionSnapshot(
             extensions: {
@@ -238,9 +229,7 @@ void main() {
   );
 
   test('preview and failing conflict leave all cards unchanged', () async {
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    final repository = CardRepository(db);
+    final (_, repository) = memoryArchive();
     final original = _document('card-1', 'batch-1');
     await repository.importDocuments([original]);
     final preview = await repository.previewImportDocuments([
@@ -265,12 +254,9 @@ void main() {
   });
 
   test('merge retains local name and latest per-field observations', () async {
-    final db = AppDatabase(NativeDatabase.memory());
-    addTearDown(db.close);
-    final repository = CardRepository(db);
-    await repository.saveIdentity(
-      fingerprint: 'fingerprint-card-1',
-      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+    final (db, repository) = memoryArchive();
+    await const ArchiveTestWallet('fingerprint-card-1').save(
+      repository,
       cardNumber: '000123',
       balanceFen: 500,
       currencyCode: 'CNY',
@@ -290,14 +276,12 @@ void main() {
       merged.batches.firstWhere((b) => b.id == 'incoming').cardId,
       local.id,
     );
-    await repository.saveIdentity(
-      fingerprint: local.cardFingerprint,
-      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+    await ArchiveTestWallet(local.cardFingerprint).save(
+      repository,
       readAt: DateTime.fromMillisecondsSinceEpoch(600, isUtc: true),
     );
-    await repository.saveIdentity(
-      fingerprint: local.cardFingerprint,
-      identity: const CardArchiveIdentity(cardType: 'china_tunion'),
+    await ArchiveTestWallet(local.cardFingerprint).save(
+      repository,
       balanceFen: 300,
       currencyCode: 'HKD',
       readAt: DateTime.fromMillisecondsSinceEpoch(300, isUtc: true),
@@ -308,9 +292,7 @@ void main() {
   test(
     'imported partial rows keep repeated identical rows and deduplicate replay',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       final source = _document('partial', 'unused').copyWith(
         card: _document(
           'partial',
@@ -411,9 +393,7 @@ void main() {
     test(
       'merge preserves displaced scalar evidence when incoming is ${incomingIsNewer ? 'newer' : 'older'}',
       () async {
-        final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(db.close);
-        final repository = CardRepository(db);
+        final (_, repository) = memoryArchive();
         const localRaw = ' {"v":99,"local":"scalar only"}\n';
         const incomingRaw = '{invalid incoming scalar';
         final local = _document('card-1', 'local-batch').copyWith(
@@ -479,9 +459,7 @@ void main() {
   test(
     'missing incoming summary fields cannot advance retained observation times',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       final baseline = _document('card-1', 'unused').copyWith(batches: []);
       final original = baseline.copyWith(
         card: baseline.card.copyWith(
@@ -552,9 +530,7 @@ void main() {
   test(
     'unknown selected currency does not resurrect a previous currency clock',
     () async {
-      final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(db.close);
-      final repository = CardRepository(db);
+      final (_, repository) = memoryArchive();
       final baseline = _document('card-1', 'unused').copyWith(batches: []);
       await repository.importDocuments([
         baseline.copyWith(

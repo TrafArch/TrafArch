@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -8,11 +7,13 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_async.dart';
+import 'support/gallery_fixture.dart';
 import 'support/rail_visual_fixture.dart';
 
 void main() {
@@ -36,12 +37,7 @@ void main() {
       return work.path;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
-    final controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    final controller = sampleGalleryController();
     addTearDown(controller.dispose);
     controller.trips = [
       {
@@ -57,20 +53,17 @@ void main() {
     ];
     GalleryApp gallery([GalleryRailLineCatalog? override]) =>
         GalleryApp(controller: controller, railLineCatalog: override);
-    await tester.pumpWidget(gallery());
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gallery());
     expect(find.text('开始读取'), findsOneWidget);
     expect(requests, 0);
     controller.hasRead = true;
     controller.navigate(GalleryPage.trips);
     await tester.pumpAndSettle();
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    Finder icon(String end) => find.descendant(
-      of: find.byKey(ValueKey('trip-$end-line-badge')),
-      matching: find.byType(SvgPicture),
-    );
-    await pumpUntilGalleryReady(
-      tester,
+    Finder icon(String end) => find
+        .byValueKey('trip-$end-line-badge')
+        .descendant(find.byType(SvgPicture));
+    await tester.waitUntil(
       () => icon('entry').evaluate().isNotEmpty,
       '首个徽章挂载后应显示已下载的图标',
     );
@@ -89,8 +82,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(icon('exit'), findsOneWidget);
     expect(tester.widget<MaterialApp>(find.byType(MaterialApp)), same(app));
-    await tester.pumpWidget(gallery(GalleryRailLineCatalog.empty()));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(gallery(GalleryRailLineCatalog.empty()));
     expect(icon('entry'), findsNothing);
     expect(icon('exit'), findsNothing);
     await tester.pumpWidget(gallery());

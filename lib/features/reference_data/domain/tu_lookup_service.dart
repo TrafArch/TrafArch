@@ -55,6 +55,36 @@ class TuLookupValue {
     this.sourceEntry,
   });
 
+  /// A rail prefix can have an extra column; process terminals require
+  /// exactly three labels or preserve their original row.
+  StationCodeEntry asEntry(String? type, String? line, String? station) =>
+      StationCodeEntry(
+        code: sourceKey,
+        sourceKey: sourceKey,
+        sourceField: sourceField,
+        type: type,
+        line: line,
+        station: station,
+        system: 'tu',
+        kind: 'metro',
+        datasetFile: 'tu:lookup',
+        rawValueJson: sourceEntry?.rawValueJson ?? jsonEncode(rawValue),
+      );
+
+  String? get intercityLine {
+    if (rawValue case [_, String line, '']
+        when line.contains('城际') &&
+            RegExp(r'^\d{4}[0-9A-F]{2}(?:[0-9A-F]{2})?$').hasMatch(sourceKey)) {
+      return line;
+    }
+    return null;
+  }
+
+  bool containsStation(String key, String? station) =>
+      key.length == (sourceKey.length == 6 ? 8 : 12) &&
+      key.startsWith(sourceKey) &&
+      (station ?? '').trim().isNotEmpty;
+
   StationMatchEvidence get evidence => StationMatchEvidence(
     sourceField: sourceField,
     sourceKey: sourceKey,
@@ -157,38 +187,40 @@ class TuLookupService {
           for (final rule in rules) {
             // An incomplete cutoff breaks the ordering of this rename chain.
             // Keep the last verified labels and the original source values.
-            if (rule is! List ||
-                rule.length < 4 ||
-                rule[0] is! Map ||
-                rule[1] is! String ||
-                rule[2] is! String ||
-                rule[3] is! String) {
+            if (rule case [
+              Map date,
+              String type,
+              String line,
+              String station,
+              ...,
+            ]) {
+              final cutoff = _historyCutoff(date[r'$date_literal']);
+              if (cutoff == null) break;
+              // Two instants or two civil clocks are comparable directly. If
+              // only one is zoned, apply a historical label only when the order
+              // is certain for every supported offset. Otherwise keep the
+              // verified base label, just as for a missing transaction clock.
+              final margin = instant == cutoff.zoned
+                  ? Duration.zero
+                  : _maxHistoryOffset;
+              if (cutoff.clock.difference(clock) <= margin) break;
+              candidates = [
+                for (final row in candidates)
+                  // User presentation overrides keep priority over dated names.
+                  if (row.userOverride)
+                    row
+                  else
+                    _presentation(
+                      row,
+                      type: type == '*' ? row.type : type,
+                      line: line == '*' ? row.line : line,
+                      station: station == '*' ? row.station : station,
+                    ),
+              ];
+              evidence.add(item.evidence);
+            } else {
               break;
             }
-            final cutoff = _historyCutoff((rule[0] as Map)[r'$date_literal']);
-            if (cutoff == null) break;
-            // Two instants or two civil clocks are comparable directly. If
-            // only one is zoned, apply a historical label only when the order
-            // is certain for every supported offset. Otherwise keep the
-            // verified base label, just as for a missing transaction clock.
-            final margin = instant == cutoff.zoned
-                ? Duration.zero
-                : _maxHistoryOffset;
-            if (cutoff.clock.difference(clock) <= margin) break;
-            candidates = [
-              for (final row in candidates)
-                // User presentation overrides keep priority over dated names.
-                if (row.userOverride)
-                  row
-                else
-                  _presentation(
-                    row,
-                    type: rule[1] == '*' ? row.type : rule[1] as String,
-                    line: rule[2] == '*' ? row.line : rule[2] as String,
-                    station: rule[3] == '*' ? row.station : rule[3] as String,
-                  ),
-            ];
-            evidence.add(item.evidence);
           }
         }
       }
@@ -281,9 +313,15 @@ class TuLookupService {
     DateTime? time,
     required int? appType,
   }) {
+    if (!_validCity(city)) return StationMatch.unmatched;
+    final raw = field.toUpperCase();
+    // The parser retains the reserved trailing byte; original pos is 6 bytes.
+    if (!RegExp(r'^(?:[0-9A-F]{12}|[0-9A-F]{14})$').hasMatch(raw)) {
+      return StationMatch.unmatched;
+    }
     final original = _resolveCycleNative(
-      city: city,
-      field: field,
+      city: city!,
+      raw: raw,
       terminalId: terminalId,
       time: time,
       appType: appType,
@@ -291,36 +329,32 @@ class TuLookupService {
     final verified = _verifiedCycleStation(original, city, field, appType);
     if (verified != null) return verified;
     final citySource = source;
-    final raw = field.toUpperCase();
     if (appType != 1 ||
-        !_validCity(city) ||
-        !RegExp(r'^(?:[0-9A-F]{12}|[0-9A-F]{14})$').hasMatch(raw) ||
         citySource is! TuCityRailFieldSource ||
         original.confidence == StationMatchConfidence.ambiguous ||
         original.confidence == StationMatchConfidence.unavailable ||
         (original.stationName ?? '').trim().isNotEmpty) {
       return original;
     }
-    const railKinds = {'metro', 'tram', 'light_rail', 'intercity_rail'};
+    const railKinds = StationCodeTable.railKinds;
     final originalKind = original.entry?.kind;
     if (originalKind != null && !railKinds.contains(originalKind)) {
       return original;
     }
-    final cityCode = city!;
     final pos = raw.substring(0, 12);
-    final full = '$cityCode$pos';
+    final full = '$city$pos';
     var longest = 0;
     final candidates = <StationCodeEntry>[];
     for (final row
         in (citySource as TuCityRailFieldSource).cityRailFieldCandidates(
-          cityCode,
+          city,
         )) {
       if (row.system != 'tu' || !railKinds.contains(row.kind)) continue;
       final key = row.sourceKey ?? row.code;
       // A city-prefixed key consumes four fewer position characters. Equal
       // position prefixes retain all evidence, irrespective of spelling.
-      final prefixedLength = key.startsWith(cityCode) && full.startsWith(key)
-          ? key.length - cityCode.length
+      final prefixedLength = key.startsWith(city) && full.startsWith(key)
+          ? key.length - city.length
           : 0;
       final bareLength = pos.startsWith(key) ? key.length : 0;
       final consumed = prefixedLength > bareLength
@@ -396,19 +430,13 @@ class TuLookupService {
   }
 
   StationMatch _resolveCycleNative({
-    required String? city,
-    required String field,
+    required String city,
+    required String raw,
     String? terminalId,
     DateTime? time,
     required int? appType,
   }) {
-    if (!_validCity(city)) return StationMatch.unmatched;
-    final raw = field.toUpperCase();
-    // The parser retains the reserved trailing byte; original pos is 6 bytes.
-    if (!RegExp(r'^(?:[0-9A-F]{12}|[0-9A-F]{14})$').hasMatch(raw)) {
-      return StationMatch.unmatched;
-    }
-    if (appType == 0x0A) return _resolveIntercityCycle(city!, raw, time);
+    if (appType == 0x0A) return _resolveIntercityCycle(city, raw, time);
     final pos = raw.substring(0, 12);
     final q = terminalId?.toUpperCase();
     // The Beijing suburban railway capture uses the same full native
@@ -432,36 +460,17 @@ class TuLookupService {
     }
     final shenzhen = resolveShenzhenTerminal(city: city, terminal: q);
     if (!shenzhen.isUnmatched) return shenzhen;
-    String? special;
-    if (city == '3910' || city == '7010') {
-      special = '$city${pos.substring(2, 4)}${pos.substring(6, 8)}';
-    } else if (city == '4520' && validTerminal && q.startsWith('45200000')) {
-      special = '$city${q.substring(8, 12)}';
-    } else if (city == '3320' && pos.substring(0, 2) != '00') {
-      special = '${city}00${pos.substring(0, 2)}00${pos.substring(2, 4)}';
-    } else if (city == '6510') {
-      special = '$city${pos.substring(4, 8)}';
-    }
+    final terminal = validTerminal ? q : null;
+    final special = TunionBusCaller.specialRailKey(city, pos, terminal);
     if (special != null) {
       final hit = resolveRailKey(city: city, key: special, time: time);
       if (!hit.isUnmatched) return hit;
     }
     final generic = resolveRailKey(city: city, key: '$city$pos', time: time);
     if (!generic.isUnmatched) return generic;
-    if (city == '7910' &&
-        validTerminal &&
-        q.startsWith('79100000') &&
-        q.substring(8, 10) != '00' &&
-        RegExp(r'^\d{2}$').hasMatch(q.substring(10, 12))) {
-      final station = int.parse(q.substring(10, 12))
-          .toRadixString(16)
-          .toUpperCase()
-          .padLeft(4, '0');
-      return resolveRailKey(
-        city: city,
-        key: '${city}00${q.substring(8, 10)}$station',
-        time: time,
-      );
+    final fallback = TunionBusCaller.terminalRailKey(city, terminal);
+    if (fallback != null) {
+      return resolveRailKey(city: city, key: fallback, time: time);
     }
     return _miss;
   }
@@ -481,7 +490,6 @@ class TuLookupService {
         )) {
       final row = candidate.station;
       final prefix = candidate.prefix;
-      final value = prefix.rawValue;
       final key = row.sourceKey ?? row.code;
       final owner = candidate.city;
       // The native source dictionary, application 0A and full field layout
@@ -492,18 +500,10 @@ class TuLookupService {
           row.sourceField != prefix.sourceField ||
           row.system != 'tu' ||
           !const {'metro', 'intercity_rail'}.contains(row.kind) ||
-          value is! List ||
-          value.length != 3 ||
-          value[1] is! String ||
-          !(value[1] as String).contains('城际') ||
-          value[2] != '' ||
-          !RegExp(r'^[0-9A-F]{6}(?:[0-9A-F]{2})?$')
-              .hasMatch(prefix.sourceKey) ||
+          prefix.intercityLine == null ||
           !prefix.sourceKey.startsWith(owner) ||
-          key.length != (prefix.sourceKey.length == 6 ? 8 : 12) ||
-          !key.startsWith(prefix.sourceKey) ||
-          key != '$owner${raw.substring(0, key.length - 4)}' ||
-          (row.station ?? '').trim().isEmpty) {
+          !prefix.containsStation(key, row.station) ||
+          key != '$owner${raw.substring(0, key.length - 4)}') {
         continue;
       }
       byCity.putIfAbsent(owner, () => []).add(candidate);
@@ -604,24 +604,15 @@ class TuLookupService {
       city != '0000' &&
       city != '9999';
 
-  static StationCodeEntry _localPresentationRow(TuLookupValue row) {
-    final raw = row.rawValue;
-    final valid =
-        raw is List && raw.length == 3 && raw.every((v) => v is String);
-    if (!valid && row.sourceEntry != null) return row.sourceEntry!;
-    return StationCodeEntry(
-      code: row.sourceKey,
-      sourceKey: row.sourceKey,
-      sourceField: row.sourceField,
-      type: valid ? raw[0] as String : null,
-      line: valid ? raw[1] as String : null,
-      station: valid ? raw[2] as String : null,
-      system: 'tu',
-      kind: 'metro',
-      datasetFile: 'tu:lookup',
-      rawValueJson: row.sourceEntry?.rawValueJson ?? jsonEncode(raw),
-    );
-  }
+  static StationCodeEntry _localPresentationRow(TuLookupValue row) =>
+      switch (row.rawValue) {
+        [String type, String line, String station] => row.asEntry(
+          type,
+          line,
+          station,
+        ),
+        _ => row.sourceEntry ?? row.asEntry(null, null, null),
+      };
 
   static StationCodeEntry _localPresentation(
     StationCodeEntry row,

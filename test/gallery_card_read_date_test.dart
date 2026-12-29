@@ -1,9 +1,8 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_calendar.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
+
+import 'support/gallery_fixture.dart';
 
 void main() {
   test('行程日期按卡内年月日与设备今天比较，昨天可跨年', () {
@@ -17,10 +16,7 @@ void main() {
     expect(galleryTripDateLabel(DateTime(2026, 3, 7), march9), '3月7日');
   });
 
-  final data = GalleryData(
-    jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-        as GalleryRecord,
-  );
+  final data = GalleryData(gallerySample());
   test('详情只给精确到月的有效期标注未记录日', () {
     for (final (valid, label) in [
       ('2029-12-31', '2029-12-31'),

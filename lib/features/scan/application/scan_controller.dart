@@ -7,6 +7,7 @@ import '../../../platform/nfc/nfc_models.dart';
 import '../../../platform/nfc/nfc_service.dart';
 import '../../../platform/nfc/nfc_session_id.dart';
 import '../../../platform/nfc/transport_failure_mapper.dart';
+import '../../../protocols/bytes.dart' show formatHexByte;
 import '../../../protocols/felica/felica.dart' show FelicaReadStateInfo;
 import '../../../protocols/transport/transport_failure.dart';
 import '../domain/card_read_outcome.dart';
@@ -35,13 +36,11 @@ class ScanController extends OwnedNotifier {
     required this.channel,
     required this.felicaChannel,
     required this.coordinator,
-    required this.logEvent,
     this.diagnostics,
   });
   final NfcChannel channel;
   final FelicaChannel felicaChannel;
   final CardReadCoordinator coordinator;
-  final void Function(String) logEvent;
   final DiagnosticRecorder? diagnostics;
   final _recordings = <String, _ScanRecording>{};
   Future<void> Function(CardReadOutcome, String, DateTime, bool Function())?
@@ -170,25 +169,6 @@ class ScanController extends OwnedNotifier {
     if (_closing == id && releaseError == null) _closing = null;
   }
 
-  // Keep the last accepted evidence available if a foreground candidate is
-  // declined. Session IDs, close ownership and diagnostics are never restored.
-  void Function() preserveEvidence() {
-    final previousTag = tag;
-    final previousOutcome = outcome;
-    final previousTrace = trace;
-    final previousFrames = frames;
-    return () {
-      tag = previousTag;
-      outcome = previousOutcome;
-      _trace
-        ..clear()
-        ..addAll(previousTrace);
-      _frames
-        ..clear()
-        ..addAll(previousFrames);
-    };
-  }
-
   Future<void> scanOnce({NfcScanResult? discovered}) async {
     if (disposed || scanning || releasing) return;
     if (discovered != null &&
@@ -200,10 +180,7 @@ class ScanController extends OwnedNotifier {
     final id = discovered?.sessionId ?? nextNfcSessionId();
     _listening = null;
     final recording = _ScanRecording(diagnostics?.startSession(id));
-    recording.started = recording.sink?.recording == true;
     _recordings[id] = recording;
-    final attemptDone = Completer<void>();
-    recording.done = attemptDone;
     recording.sink?.event('scan_waiting', phase: DiagnosticPhase.waiting);
     _session = id;
     phase = ScanPhase.waiting;
@@ -256,9 +233,8 @@ class ScanController extends OwnedNotifier {
         },
       );
       for (final issue in found.metadataIssues) {
-        _log(
+        _appendTrace(
           'NFC metadata [${issue.stage}] ${issue.exception}: ${issue.message ?? ""}',
-          persist: false,
         );
         recording.sink?.event(
           'metadata_issue',
@@ -294,7 +270,7 @@ class ScanController extends OwnedNotifier {
         onStage: (stage) {
           if (_current(id)) {
             recording.stage = stage;
-            _log('== $stage ==', persist: false);
+            _appendTrace('== $stage ==');
             recording.sink?.event(
               'protocol_stage',
               phase: DiagnosticPhase.reading,
@@ -330,36 +306,19 @@ class ScanController extends OwnedNotifier {
       await _close(id);
       if (!_current(id)) return;
       outcome = result;
-      final applications = switch (result) {
-        TransitReadOutcome(:final applications) ||
-        UnsupportedReadOutcome(:final applications) => applications,
-        FelicaReadOutcome(:final applications) => applications,
-      };
-      _terminalFailure ??= applications
+      _terminalFailure ??= result.applications
           .map((a) => a.transportFailure)
           .whereType<TransportFailure>()
           .where((f) => f.stopsSession)
           .firstOrNull;
       for (final decoded in captureResponseFields(result, recording.frames)) {
-        recording.sink?.event(
-          'response_fields',
-          phase: DiagnosticPhase.processing,
-          data: decoded,
-        );
+        recording.sink?.processing('response_fields', decoded);
       }
-      recording.sink?.event(
-        'card_info',
-        phase: DiagnosticPhase.processing,
-        data: captureCardInfo(result),
-      );
+      recording.sink?.processing('card_info', captureCardInfo(result));
       if (recording.sink?.recording == true) {
         try {
           for (final record in captureParserRecords(result)) {
-            recording.sink?.event(
-              'parser_record',
-              phase: DiagnosticPhase.processing,
-              data: record,
-            );
+            recording.sink?.processing('parser_record', record);
           }
         } catch (_) {
           recording.sink?.event(
@@ -371,29 +330,21 @@ class ScanController extends OwnedNotifier {
       }
       if (result case TransitReadOutcome(:final card)) {
         for (final record in captureProcessRecords(card)) {
-          recording.sink?.event(
-            'process_record',
-            phase: DiagnosticPhase.processing,
-            data: record,
-          );
+          recording.sink?.processing('process_record', record);
         }
       }
       recording.result = switch (result) {
         UnsupportedReadOutcome() => DiagnosticOutcome.unsupported,
         _ => DiagnosticOutcome.success,
       };
-      recording.sink?.event(
-        'read_result',
-        phase: DiagnosticPhase.processing,
-        data: {
-          'family': switch (result) {
-            TransitReadOutcome() => 'transit',
-            FelicaReadOutcome() => 'felica',
-            UnsupportedReadOutcome() => 'unsupported',
-          },
-          'frames': recording.frameCount,
+      recording.sink?.processing('read_result', {
+        'family': switch (result) {
+          TransitReadOutcome() => 'transit',
+          FelicaReadOutcome() => 'felica',
+          UnsupportedReadOutcome() => 'unsupported',
         },
-      );
+        'frames': recording.frameCount,
+      });
       // Empty or unexpected Polling replies also leave us without an IDm.
       // A platform failure keeps its own code and reconnect policy below.
       if (result case FelicaReadOutcome(:final card)
@@ -460,7 +411,7 @@ class ScanController extends OwnedNotifier {
       }
       recording.finish();
       _recordings.remove(id);
-      attemptDone.complete();
+      recording.done.complete();
       if (_current(id)) {
         if (rejectedBeforeRegistration) _session = null;
         if (scanning) {
@@ -561,13 +512,31 @@ class ScanController extends OwnedNotifier {
       'selectedApplication': recording?.selectedApplication,
       'selectedDirectory': recording?.selectedDirectory,
     };
+    final transport = isFelica ? 'nfc-f' : 'iso-dep';
+    void publish({List<int>? response, Object? error}) {
+      (recording?.companion?.frames ?? _frames).add(
+        CapturedFrame(
+          sessionId: id,
+          index: frameIndex,
+          transport: transport,
+          capturedAt: at,
+          command: bytes,
+          response: response,
+          error: error?.toString(),
+          errorCode: error is PlatformException ? error.code : null,
+        ),
+      );
+      final reply = response == null ? '!! $error' : '<< ${_hex(response)}';
+      _appendTrace('>> ${isFelica ? 'FeliCa ' : ''}${_hex(bytes)}\n$reply');
+    }
+
     var recorded = false;
     recording?.sink?.event(
       'exchange_started',
       phase: DiagnosticPhase.reading,
       data: {
         'index': frameIndex,
-        'transport': isFelica ? 'nfc-f' : 'iso-dep',
+        'transport': transport,
         'command': bytes,
         ...context,
       },
@@ -620,20 +589,7 @@ class ScanController extends OwnedNotifier {
         );
         throw PlatformException(code: 'STALE_SESSION');
       }
-      (recording?.companion?.frames ?? _frames).add(
-        CapturedFrame(
-          sessionId: id,
-          index: frameIndex,
-          transport: isFelica ? 'nfc-f' : 'iso-dep',
-          capturedAt: at,
-          command: bytes,
-          response: response,
-        ),
-      );
-      _log(
-        '>> ${isFelica ? 'FeliCa ' : ''}${_hex(bytes)}\n<< ${_hex(response)}',
-        persist: false,
-      );
+      publish(response: response);
       return response;
     } catch (e, stack) {
       final failure = mapNfcFailure(e, stack);
@@ -652,49 +608,21 @@ class ScanController extends OwnedNotifier {
       }
       if (_current(id)) {
         if (failure.stopsSession) _terminalFailure = failure;
-        (recording?.companion?.frames ?? _frames).add(
-          CapturedFrame(
-            sessionId: id,
-            index: frameIndex,
-            transport: isFelica ? 'nfc-f' : 'iso-dep',
-            capturedAt: at,
-            command: bytes,
-            error: '$e',
-            errorCode: e is PlatformException ? e.code : null,
-          ),
-        );
-        _log(
-          '>> ${isFelica ? 'FeliCa ' : ''}${_hex(bytes)}\n!! $e',
-          persist: false,
-        );
+        publish(error: e);
       }
       throw failure; // Failure is never converted into an empty card response.
     }
   }
 
-  void _log(String message, {bool persist = true}) {
-    final recording = _recordings[_session];
-    (recording?.companion?.trace ?? _trace).add(message);
-    if (!persist && diagnostics == null) {
-      logEvent(message);
-    }
-    // All frames remain available for the current read; persistent logging is
-    // governed independently by SettingsController.
-    if (persist) {
-      final sink = recording?.sink;
-      if (sink != null) {
-        sink.event(
-          'message',
-          phase: DiagnosticPhase.processing,
-          data: {'message': message},
-        );
-      } else {
-        logEvent(message);
-      }
-    }
-  }
+  // Raw frames have dedicated diagnostic events. Keep each one in the live
+  // trace without duplicating it as a persistent message.
+  void _appendTrace(String message) =>
+      (_recordings[_session]?.companion?.trace ?? _trace).add(message);
 
-  void addDiagnostic(String message) => _log(message);
+  void addDiagnostic(String message) {
+    _appendTrace(message);
+    _recordings[_session]?.sink?.processing('message', {'message': message});
+  }
 
   void refreshWaitingDiagnostics() {
     final id = _session;
@@ -723,18 +651,13 @@ class ScanController extends OwnedNotifier {
     Map<String, Object?> data,
   ) {
     if (!_current(id)) return;
-    _recordings[id]?.sink?.event(
-      type,
-      phase: DiagnosticPhase.processing,
-      data: data,
-    );
+    _recordings[id]?.sink?.processing(type, data);
   }
 
   /// Shutdown joins accepted acquisition before closing its diagnostic writer.
   Future<void> finishPending() async {
     await Future.wait([
-      for (final recording in _recordings.values)
-        if (recording.done != null) recording.done!.future,
+      for (final recording in _recordings.values) recording.done.future,
     ]);
   }
 
@@ -778,7 +701,6 @@ class ScanController extends OwnedNotifier {
       if (!disposed &&
           (_session == id || (_session == null && _closing == id))) {
         releaseError = 'NFC 连接释放失败：$e';
-        if (recording?.sink == null) logEvent(releaseError!);
         notifyListeners();
       }
     }
@@ -816,16 +738,19 @@ class ScanController extends OwnedNotifier {
     super.dispose();
   }
 
-  static String _hex(List<int> bytes) => bytes
-      .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join(' ');
+  static String _hex(List<int> bytes) => bytes.map(formatHexByte).join(' ');
+}
+
+extension on DiagnosticSessionSink {
+  void processing(String type, Map<String, Object?> data) =>
+      event(type, phase: DiagnosticPhase.processing, data: data);
 }
 
 class _ScanRecording {
-  _ScanRecording(this.sink);
+  _ScanRecording(this.sink) : started = sink?.recording == true;
   DiagnosticSessionSink? sink;
-  bool started = false;
-  Completer<void>? done;
+  bool started;
+  final done = Completer<void>();
   DiagnosticOutcome result = DiagnosticOutcome.failed;
   int frameCount = 0;
   int successfulFrames = 0;

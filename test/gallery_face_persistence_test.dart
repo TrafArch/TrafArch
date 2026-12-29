@@ -8,6 +8,8 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
+import 'support/gallery_actions.dart';
+
 class _MemoryFaceStore implements GalleryFaceStore {
   final values = <String, GalleryFaceSnapshot>{};
   final reads = <String>[];
@@ -88,11 +90,34 @@ GalleryFaceSnapshot _photo(int value) => GalleryFaceSnapshot(
   list: const GalleryFaceCrop(),
 );
 
+GalleryCard _faceCard(String id, String name, String tail, String face) =>
+    GalleryCard.live(
+      id: id,
+      saved: true,
+      name: name,
+      tail: tail,
+      pan: '未提供',
+      rawBalance: '0',
+      city: '测试',
+      type: '交通卡',
+      valid: '未知',
+      when: '未知',
+      count: '0',
+      face: face,
+      applications: const [],
+      currencyCode: null,
+    );
+
+GalleryPreferences _preferencesFor(GalleryFaceStore store) {
+  final prefs = GalleryPreferences(faceStore: store);
+  addTearDown(prefs.dispose);
+  return prefs;
+}
+
 void main() {
   test('取消纯预热后不保留迟到的图片或读取结果，下次显示时重新读取', () async {
     final store = _DeferredFaceRead();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     final temporary = _photoCard('a');
     var current = true;
     final warming = prefs.preloadFaceImage(temporary, isCurrent: () => current);
@@ -114,8 +139,7 @@ void main() {
 
   test('可见卡片接手已取消的预热时只读一次，下一次显示仍命中缓存', () async {
     final store = _DeferredFaceRead();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     final temporary = _photoCard('a');
     var current = true;
     final warming = prefs.preloadFaceImage(temporary, isCurrent: () => current);
@@ -136,8 +160,7 @@ void main() {
 
   test('预热取消不丢失正在保存或保存失败的编辑', () async {
     final store = _DelayedFaceStore()..failWrites = true;
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     final replacement = _photo(3);
     final saving = prefs.persistFaceSnapshot('a', replacement);
     await store.writing.future;
@@ -157,8 +180,7 @@ void main() {
 
   test('后台卡面读取失败保持安静，打开卡包时可重试', () async {
     final store = _FailingFaceRead()..values['a'] = _photo(1);
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     var notifications = 0;
     prefs.addListener(() => notifications++);
     await prefs.preloadFaceImage(_photoCard('a'));
@@ -173,8 +195,7 @@ void main() {
 
   test('预加载晚于编辑完成，第一帧仍采用刚保存的图片', () async {
     final store = _DeferredFaceRead();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     final warming = prefs.preloadFaceImage(_photoCard('a'));
     final replacement = _photo(2);
     await prefs.persistFaceSnapshot('a', replacement);
@@ -189,8 +210,7 @@ void main() {
 
   test('后台读图达到缓存上限时优先保留卡包顶部的图片', () async {
     final store = _MemoryFaceStore();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     for (var i = 0; i < 5; i++) {
       final id = 'card-$i';
       store.values[id] = GalleryFaceSnapshot(
@@ -217,8 +237,7 @@ void main() {
     'concurrent restores await one read and one apply per projection',
     () async {
       final store = _DeferredFaceRead();
-      final prefs = GalleryPreferences(faceStore: store);
-      addTearDown(prefs.dispose);
+      final prefs = _preferencesFor(store);
       final card = _photoCard('same');
       final row = _photoCard(card.id);
       final attempts = Expando<int>();
@@ -251,8 +270,7 @@ void main() {
 
   test('restore cache separates source ids for the same card', () async {
     final store = _MemoryFaceStore();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     store.values['saved-a'] = _photo(1);
     store.values['saved-b'] = _photo(2);
     final card = _photoCard('live:fp');
@@ -265,8 +283,7 @@ void main() {
   test('late read cannot replace a newer same-id edit or clear', () async {
     for (final clear in [false, true]) {
       final store = _DeferredFaceRead();
-      final prefs = GalleryPreferences(faceStore: store);
-      addTearDown(prefs.dispose);
+      final prefs = _preferencesFor(store);
       final card = _photoCard('same');
       final old = prefs.restoreFaceImage(card);
       final current = _photo(2);
@@ -298,10 +315,9 @@ void main() {
       ..navigate(GalleryPage.cards);
     addTearDown(prefs.dispose);
     addTearDown(controller.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, preferences: prefs),
     );
-    await tester.pumpAndSettle();
     expect(store.reads, contains(card.id));
 
     controller.navigate(GalleryPage.settings);
@@ -336,8 +352,7 @@ void main() {
     'scrolled image faces release the byte cache for a new projection',
     () async {
       final store = _MemoryFaceStore();
-      final prefs = GalleryPreferences(faceStore: store);
-      addTearDown(prefs.dispose);
+      final prefs = _preferencesFor(store);
       for (var i = 0; i < 10; i++) {
         final visible = _photoCard('photo-$i');
         store.values[visible.id] = GalleryFaceSnapshot(
@@ -362,8 +377,7 @@ void main() {
     () async {
       final store = _FailingFaceRead();
       final card = _photoCard('retry');
-      final prefs = GalleryPreferences(faceStore: store);
-      addTearDown(prefs.dispose);
+      final prefs = _preferencesFor(store);
       store.values[card.id] = GalleryFaceSnapshot(
         image: Uint8List.fromList([17]),
         width: 1,
@@ -385,8 +399,7 @@ void main() {
 
   test('pending and failed face edits survive projection changes', () async {
     final store = _DelayedFaceStore();
-    final prefs = GalleryPreferences(faceStore: store);
-    addTearDown(prefs.dispose);
+    final prefs = _preferencesFor(store);
     final editor = _photoCard('editing')
       ..image = Uint8List.fromList([17])
       ..imageSize = const Size(1, 1);
@@ -410,110 +423,68 @@ void main() {
     expect(row.image, same(editor.image));
   });
 
-  test('restores, replaces and clears card images with crop geometry', () async {
-    final store = _MemoryFaceStore();
-    final first = GalleryPreferences(faceStore: store);
-    final card = GalleryCard.live(
-      id: 'card-a',
-      saved: true,
-      name: '测试卡',
-      tail: '1234',
-      pan: '未提供',
-      rawBalance: '0',
-      city: '测试',
-      type: '交通卡',
-      valid: '未知',
-      when: '未知',
-      count: '0',
-      face: 'blue',
-      applications: const [],
-      currencyCode: null,
-    );
-    card.image = Uint8List.fromList([1, 2, 3, 4]);
-    card.imageSize = const Size(1200, 800);
-    card.detailCrop = const GalleryFaceCrop(
-      scale: 1.7,
-      offsetX: .25,
-      offsetY: -.4,
-      rotation: .1,
-    );
-    card.listCrop = const GalleryFaceCrop(
-      scale: 2.1,
-      offsetX: -.3,
-      offsetY: .2,
-    );
-    await first.saveFaceImage(card);
-    first.dispose();
+  test(
+    'restores, replaces and clears card images with crop geometry',
+    () async {
+      final store = _MemoryFaceStore();
+      final first = GalleryPreferences(faceStore: store);
+      final card = _faceCard('card-a', '测试卡', '1234', 'blue');
+      card.image = Uint8List.fromList([1, 2, 3, 4]);
+      card.imageSize = const Size(1200, 800);
+      card.detailCrop = const GalleryFaceCrop(
+        scale: 1.7,
+        offsetX: .25,
+        offsetY: -.4,
+        rotation: .1,
+      );
+      card.listCrop = const GalleryFaceCrop(
+        scale: 2.1,
+        offsetX: -.3,
+        offsetY: .2,
+      );
+      await first.saveFaceImage(card);
+      first.dispose();
 
-    final restored = GalleryCard.live(
-      id: 'card-a',
-      saved: true,
-      name: '测试卡',
-      tail: '1234',
-      pan: '未提供',
-      rawBalance: '0',
-      city: '测试',
-      type: '交通卡',
-      valid: '未知',
-      when: '未知',
-      count: '0',
-      face: 'blue',
-      applications: const [],
-      currencyCode: null,
-    );
-    final other = GalleryCard.live(
-      id: 'card-b',
-      saved: true,
-      name: '另一张卡',
-      tail: '5678',
-      pan: '未提供',
-      rawBalance: '0',
-      city: '测试',
-      type: '交通卡',
-      valid: '未知',
-      when: '未知',
-      count: '0',
-      face: 'teal',
-      applications: const [],
-      currencyCode: null,
-    );
-    final nextLaunch = GalleryPreferences(faceStore: store);
-    await nextLaunch.restoreFaceImages([restored, other]);
+      final restored = _faceCard('card-a', '测试卡', '1234', 'blue');
+      final other = _faceCard('card-b', '另一张卡', '5678', 'teal');
+      final nextLaunch = GalleryPreferences(faceStore: store);
+      await nextLaunch.restoreFaceImages([restored, other]);
 
-    expect(restored.image, [1, 2, 3, 4]);
-    expect(restored.imageSize, const Size(1200, 800));
-    expect(restored.detailCrop.scale, 1.7);
-    expect(restored.detailCrop.offsetX, .25);
-    expect(restored.detailCrop.offsetY, -.4);
-    expect(restored.detailCrop.rotation, .1);
-    expect(restored.listCrop.scale, 2.1);
-    expect(restored.listCrop.offsetX, -.3);
-    expect(restored.listCrop.offsetY, .2);
-    expect(
-      other.image,
-      isNull,
-      reason: 'image must remain associated by card id',
-    );
+      expect(restored.image, [1, 2, 3, 4]);
+      expect(restored.imageSize, const Size(1200, 800));
+      expect(restored.detailCrop.scale, 1.7);
+      expect(restored.detailCrop.offsetX, .25);
+      expect(restored.detailCrop.offsetY, -.4);
+      expect(restored.detailCrop.rotation, .1);
+      expect(restored.listCrop.scale, 2.1);
+      expect(restored.listCrop.offsetX, -.3);
+      expect(restored.listCrop.offsetY, .2);
+      expect(
+        other.image,
+        isNull,
+        reason: 'image must remain associated by card id',
+      );
 
-    // A mounted wallet preview and the detail editor can have distinct
-    // projections of the same archive while sharing the same chosen face.
-    final walletPreview = GalleryCard.preview(restored);
-    restored.image = Uint8List.fromList([5, 6, 7, 8]);
-    await nextLaunch.saveFaceImage(restored);
-    await nextLaunch.restoreFaceImage(walletPreview);
-    expect(walletPreview.image, same(restored.image));
-    final projected = GalleryCard.preview(restored)..image = null;
-    await nextLaunch.restoreFaceImages([projected]);
-    expect(projected.image, [5, 6, 7, 8]);
+      // A mounted wallet preview and the detail editor can have distinct
+      // projections of the same archive while sharing the same chosen face.
+      final walletPreview = GalleryCard.preview(restored);
+      restored.image = Uint8List.fromList([5, 6, 7, 8]);
+      await nextLaunch.saveFaceImage(restored);
+      await nextLaunch.restoreFaceImage(walletPreview);
+      expect(walletPreview.image, same(restored.image));
+      final projected = GalleryCard.preview(restored)..image = null;
+      await nextLaunch.restoreFaceImages([projected]);
+      expect(projected.image, [5, 6, 7, 8]);
 
-    await nextLaunch.clearFaceImage('card-a');
-    await nextLaunch.restoreFaceImage(walletPreview);
-    expect(walletPreview.image, isNull);
-    projected.image = null;
-    await nextLaunch.restoreFaceImages([projected]);
-    expect(projected.image, isNull);
-    expect(await store.read('card-a'), isNull);
-    expect(await store.read('card-b'), isNull);
-    nextLaunch.dispose();
-  });
+      await nextLaunch.clearFaceImage('card-a');
+      await nextLaunch.restoreFaceImage(walletPreview);
+      expect(walletPreview.image, isNull);
+      projected.image = null;
+      await nextLaunch.restoreFaceImages([projected]);
+      expect(projected.image, isNull);
+      expect(await store.read('card-a'), isNull);
+      expect(await store.read('card-b'), isNull);
+      nextLaunch.dispose();
+    },
+  );
 }

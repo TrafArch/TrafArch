@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:collection';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -8,11 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/trips/journey_transport_icon.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/rail_visual_fixture.dart';
 
@@ -35,12 +36,7 @@ void main() {
     railCatalog = await loadRailVisualFixture();
   });
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
     controller.hasRead = true;
     controller.monet = false;
     controller.navigate(GalleryPage.trips);
@@ -55,10 +51,9 @@ void main() {
     tester.view.physicalSize = const Size(412, 892);
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, railLineCatalog: railLineCatalog),
     );
-    await tester.pumpAndSettle();
   }
 
   for (final count in [301, 1000]) {
@@ -87,7 +82,7 @@ void main() {
           .length;
       expect(mounted, inInclusiveRange(1, 16));
       expect(formatted, hasLength(mounted));
-      expect(find.byKey(const ValueKey('trip-date-12月7日')), findsOneWidget);
+      expect(find.byValueKey('trip-date-12月7日'), findsOneWidget);
       final scroll = tester
           .state<ScrollableState>(galleryVerticalScroll())
           .position;
@@ -97,8 +92,7 @@ void main() {
       expect(formatted.length, lessThan(25));
       final row = find.textContaining('入口 ').hitTestable().first;
       final title = tester.widget<Text>(row).data;
-      await tester.tap(row);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(row);
       expect(controller.overlay, GalleryOverlay.trip);
       expect(controller.selectedTrip?['entryStation'], title);
     });
@@ -148,8 +142,7 @@ void main() {
         expect(text.style!.fontWeight, weight, reason: value);
       }
     }
-    await tester.tap(find.text('陆家嘴'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('陆家嘴'));
     for (final text in tester.widgetList<Text>(find.text('08:42'))) {
       expect(text.style!.fontSize, 14);
       expect(text.style!.fontWeight, FontWeight.w400);
@@ -169,9 +162,9 @@ void main() {
     tester,
   ) async {
     await mount(tester);
-    final heading = find.byKey(const ValueKey('trip-date-今天'));
+    final heading = find.byValueKey('trip-date-今天');
     expect(heading, findsOneWidget);
-    final label = find.descendant(of: heading, matching: find.text('今天'));
+    final label = heading.descendant(find.text('今天'));
     final style = tester.widget<Text>(label).style!;
     expect(style.fontSize, GalleryTypography.section.fontSize);
     expect(style.height, 26 / 18);
@@ -230,15 +223,13 @@ void main() {
     for (final theme in [ThemeMode.light, ThemeMode.dark]) {
       controller.update(() => controller.themeMode = theme);
       await tester.pumpAndSettle();
-      final railIcon = find.descendant(
-        of: find.byType(JourneyTransportIcon),
-        matching: find.byIcon(Icons.train_outlined),
-      );
+      final railIcon = find
+          .byType(JourneyTransportIcon)
+          .descendant(find.byIcon(Icons.train_outlined));
       expect(railIcon, findsOneWidget);
       expect(tester.getSize(railIcon), const Size(23, 23));
-      final badge = find.ancestor(
-        of: railIcon,
-        matching: find.byWidgetPredicate(
+      final badge = railIcon.ancestor(
+        find.byWidgetPredicate(
           (w) =>
               w is Container &&
               w.constraints?.maxWidth == 34 &&
@@ -278,19 +269,17 @@ void main() {
       for (final mode in [ThemeMode.light, ThemeMode.dark]) {
         controller.update(() => controller.themeMode = mode);
         await tester.pumpAndSettle();
-        final picture = find.descendant(
-          of: find.byKey(const ValueKey('trip-entry-line-badge')),
-          matching: find.byType(SvgPicture),
-        );
+        final picture = find
+            .byValueKey('trip-entry-line-badge')
+            .descendant(find.byType(SvgPicture));
         expect(
           tester.widget<SvgPicture>(picture).bytesLoader,
           isA<SvgBytesLoader>(),
         );
         expect(tester.getSize(picture).aspectRatio, closeTo(2, .01));
-        final background = find.descendant(
-          of: find.byKey(const ValueKey('trip-exit-line-badge')),
-          matching: find.byType(DecoratedBox),
-        );
+        final background = find
+            .byValueKey('trip-exit-line-badge')
+            .descendant(find.byType(DecoratedBox));
         expect(
           tester.widget<DecoratedBox>(background).decoration,
           isA<BoxDecoration>().having(
@@ -328,14 +317,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         final transport = find.byType(JourneyTransportIcon);
-        expect(
-          find.descendant(of: transport, matching: find.byType(SvgPicture)),
-          findsNothing,
-        );
-        final fallback = find.descendant(
-          of: transport,
-          matching: find.byIcon(icon),
-        );
+        expect(transport.descendant(find.byType(SvgPicture)), findsNothing);
+        final fallback = transport.descendant(find.byIcon(icon));
         expect(fallback, findsOneWidget);
         final tokens = Theme.of(tester.element(fallback))
             .extension<GalleryTokens>()!;
@@ -365,24 +348,16 @@ void main() {
           record,
     ];
     await mount(tester);
-    final row = find.byKey(const ValueKey('trip-one-way'));
+    final row = find.byValueKey('trip-one-way');
     expect(row, findsOneWidget);
     expect(
-      find.descendant(
-        of: row,
-        matching: find.byKey(const ValueKey('trip-direction-arrow')),
-      ),
+      row.descendant(find.byValueKey('trip-direction-arrow')),
       findsNothing,
     );
     for (final value in ['07:52', '49 路', '汉口路江西中路']) {
-      expect(
-        find.descendant(of: row, matching: find.text(value)),
-        findsOneWidget,
-      );
+      expect(row.descendant(find.text(value)), findsOneWidget);
     }
-    final time = tester.widget<Text>(
-      find.descendant(of: row, matching: find.text('07:52')),
-    );
+    final time = tester.widget<Text>(row.descendant(find.text('07:52')));
     // 单向公交仅记录上车，时间与常规时间同为 14dp 且不加粗。
     expect(time.style!.fontSize, 14);
     expect(time.style!.fontWeight, FontWeight.w400);
@@ -391,17 +366,10 @@ void main() {
     expect(find.text('−¥2.47'), findsOneWidget);
     expect(find.text('¥61.39'), findsNothing);
     await tester.ensureVisible(row);
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    final sheet = find.byKey(const ValueKey('gallery-modal-surface'));
-    expect(
-      find.descendant(of: sheet, matching: find.text('−¥2.47')),
-      findsWidgets,
-    );
-    expect(
-      find.descendant(of: sheet, matching: find.text('¥61.39')),
-      findsOneWidget,
-    );
+    await tester.tapAndSettle(row);
+    final sheet = find.byValueKey('gallery-modal-surface');
+    expect(sheet.descendant(find.text('−¥2.47')), findsWidgets);
+    expect(sheet.descendant(find.text('¥61.39')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -409,7 +377,7 @@ void main() {
     'summary remains a single surface through scrolling, reversal and restoration',
     (tester) async {
       await mount(tester);
-      final summary = find.byKey(const ValueKey('trips-summary'));
+      final summary = find.byValueKey('trips-summary');
       final element = tester.element(summary);
       final initial = tester.getRect(summary);
       final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
@@ -421,9 +389,8 @@ void main() {
         final rect = tester.getRect(summary);
         expect(rect.top, closeTo(initial.top, .1));
         expect(rect.height, lessThanOrEqualTo(initial.height));
-        final amount = find.descendant(
-          of: summary,
-          matching: find.text(controller.current.balance(false)),
+        final amount = summary.descendant(
+          find.text(controller.current.balance(false)),
         );
         final text = tester.getRect(amount);
         expect(rect.right - text.right, inInclusiveRange(15.9, 18.1));
@@ -451,51 +418,35 @@ void main() {
       expect(find.text('今天'), findsOneWidget);
       expect(find.text('昨天'), findsOneWidget);
       expect(find.text('未记录'), findsWidgets);
-      final summary = tester.getRect(
-        find.byKey(const ValueKey('trips-summary')),
-      );
+      final summary = tester.rectByValueKey('trips-summary');
       expect(summary.height, lessThanOrEqualTo(80));
       final time = tester.getRect(find.text('08:07'));
       final station = tester.getRect(find.text('徐家汇').first);
       expect(time.bottom, lessThan(station.top));
       // 线路徽章移到时间右侧，不再与站点同组。
       final badge = tester.getRect(
-        find.byKey(const ValueKey('trip-entry-line-badge')).first,
+        find.byValueKey('trip-entry-line-badge').first,
       );
       expect(badge.left, greaterThan(time.right));
       expect(badge.center.dy, closeTo(time.center.dy, 1.5));
       expect(badge.bottom, lessThanOrEqualTo(station.top));
-      await tester.tap(find.text('陆家嘴'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('陆家嘴'));
       expect(controller.overlay, GalleryOverlay.trip);
       expect(find.textContaining('本行程为内置样例摘要'), findsNothing);
       expect(find.text('未记录换乘站'), findsNothing);
       tester.view.physicalSize = const Size(1200, 900);
       await tester.pumpAndSettle();
-      final drawer = find.byKey(const ValueKey('gallery-modal-surface'));
+      final drawer = find.byValueKey('gallery-modal-surface');
+      expect(drawer.descendant(find.text('未记录换乘站')), findsNothing);
       expect(
-        find.descendant(of: drawer, matching: find.text('未记录换乘站')),
-        findsNothing,
-      );
-      expect(
-        find.descendant(
-          of: drawer,
-          matching: find.byKey(const ValueKey('trip-endpoints')),
-        ),
+        drawer.descendant(find.byValueKey('trip-endpoints')),
         findsOneWidget,
       );
-      expect(
-        find.descendant(of: drawer, matching: find.text('0x18 交易 / 0x1E 过程')),
-        findsOneWidget,
-      );
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      expect(drawer.descendant(find.text('0x18 交易 / 0x1E 过程')), findsOneWidget);
+      await tester.popAndSettle();
       expect(drawer, findsNothing);
       expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('trip-endpoints')),
-          matching: find.text('陆家嘴'),
-        ),
+        find.byValueKey('trip-endpoints').descendant(find.text('陆家嘴')),
         findsOneWidget,
       );
       expect(jsonEncode(controller.trips), original);
@@ -520,9 +471,7 @@ void main() {
             isNull,
             reason: '$theme $width $scale',
           );
-          final summary = tester.getRect(
-            find.byKey(const ValueKey('trips-summary')),
-          );
+          final summary = tester.rectByValueKey('trips-summary');
           final title = tester.getRect(find.text(controller.current.name));
           expect(summary.contains(title.topLeft), isTrue);
           expect(
@@ -555,10 +504,9 @@ void main() {
           tester.view.physicalSize = Size(width, 1800);
           tester.platformDispatcher.textScaleFactorTestValue = scale;
           await tester.pumpAndSettle();
-          final endpoints = find.byKey(const ValueKey('trip-endpoints')).first;
-          final arrow = find.descendant(
-            of: endpoints,
-            matching: find.byKey(const ValueKey('trip-direction-arrow')),
+          final endpoints = find.byValueKey('trip-endpoints').first;
+          final arrow = endpoints.descendant(
+            find.byValueKey('trip-direction-arrow'),
           );
           final block = tester.getRect(endpoints);
           final rect = tester.getRect(arrow);

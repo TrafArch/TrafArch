@@ -9,9 +9,10 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+import 'support/archive_captures.dart';
 
 void main() {
   test(
@@ -65,10 +66,7 @@ void main() {
       expect(archiveRecordBalanceFen(bySequence[41]!), 11850);
       expect(archiveRecordBalanceIsRecorded(bySequence[40]!), isFalse);
       expect(archiveRecordBalanceIsRecorded(bySequence[39]!), isTrue);
-      final entries = presentArchiveTrips(
-        history.records,
-        onDiagnostics: (_) {},
-      ).entries;
+      final entries = projectRecordsOnly(history).entries;
       expect(
         entries
             .singleWhere((entry) => entry.info.title.contains('序号 40'))
@@ -128,10 +126,7 @@ void main() {
     final record = history.records.single;
     expect(archiveRecordBalanceFen(record), isNull);
     expect(archiveRecordText(record), isNot(contains('余额')));
-    final info = presentArchiveTrips(
-      history.records,
-      onDiagnostics: (_) {},
-    ).entries.single.info;
+    final info = projectRecordsOnly(history).entries.single.info;
     expect(info.subText, isNull);
     expect(info.fields.where((field) => field.$1.contains('余额')), isEmpty);
     expect(projectArchiveRecords([history]).single['balance'], isNull);

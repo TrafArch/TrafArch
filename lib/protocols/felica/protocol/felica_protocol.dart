@@ -108,11 +108,11 @@ class FelicaProtocol {
     ),
     'Polling',
     expectedCode: 0x01,
-    decode: (resp) {
+    decode: (resp, stage) {
       // Keep optional request data as raw evidence; do not infer a product.
       if (resp.data.length < 8) {
         throw FelicaProtocolException(
-          'Polling',
+          stage,
           'PMm 数据不足：${resp.data.length} 字节',
           reason: FelicaFailureReason.malformed,
           raw: resp.raw,
@@ -131,16 +131,8 @@ class FelicaProtocol {
     'Request System Code',
     expectedCode: 0x0D,
     expectedIdm: idm,
-    decode: (resp) {
-      final count = _count(resp, 0, 'Request System Code');
-      if (resp.data.length != 1 + count * 2) {
-        throw FelicaProtocolException(
-          'Request System Code',
-          '系统码数量 $count 与数据长度 ${resp.data.length - 1} 不符',
-          reason: FelicaFailureReason.malformed,
-          raw: resp.raw,
-        );
-      }
+    decode: (resp, stage) {
+      final count = _validatedCount(resp, stage, '系统码');
       return List<int>.unmodifiable([
         for (var i = 0; i < count; i++)
           (resp.data[1 + i * 2] << 8) | resp.data[2 + i * 2],
@@ -158,17 +150,13 @@ class FelicaProtocol {
       'Request Service',
       expectedCode: 0x03,
       expectedIdm: idm,
-      decode: (resp) {
-        final count = _count(resp, 0, 'Request Service');
-        if (count != services.length || resp.data.length != 1 + count * 2) {
-          throw FelicaProtocolException(
-            'Request Service',
-            '密钥版本数量 $count（期望 ${services.length}）'
-                '与数据长度 ${resp.data.length - 1} 不符',
-            reason: FelicaFailureReason.malformed,
-            raw: resp.raw,
-          );
-        }
+      decode: (resp, stage) {
+        final count = _validatedCount(
+          resp,
+          stage,
+          '密钥版本',
+          expected: services.length,
+        );
         return List<int>.unmodifiable([
           for (var i = 0; i < count; i++)
             FelicaHex.readLe16(resp.data, 1 + i * 2),
@@ -193,10 +181,10 @@ class FelicaProtocol {
       'Read Without Encryption',
       expectedCode: 0x07,
       expectedIdm: idm,
-      decode: (resp) {
+      decode: (resp, stage) {
         if (resp.data.length < 2) {
           throw FelicaProtocolException(
-            'Read Without Encryption',
+            stage,
             '响应缺少状态字节',
             reason: FelicaFailureReason.malformed,
             raw: resp.raw,
@@ -206,47 +194,45 @@ class FelicaProtocol {
         final status2 = resp.data[1];
         // Rejected reads may contain only two status bytes. Keep any additional
         // bytes in raw, without treating them as successfully read blocks.
-        if (status1 != 0 || status2 != 0) {
-          return FelicaBlockReadResult(
-            idm: resp.idm,
-            status1: status1,
-            status2: status2,
-            blocks: const [],
-            raw: resp.raw,
+        var blocks = const <List<int>>[];
+        if (status1 == 0 && status2 == 0) {
+          const size = FelicaCommand.blockSize;
+          final count = _validatedCount(
+            resp,
+            stage,
+            '块',
+            expected: elements.length,
+            blockRead: true,
           );
-        }
-        final count = _count(resp, 2, 'Read Without Encryption');
-        if (count != elements.length ||
-            resp.data.length != 3 + count * FelicaCommand.blockSize) {
-          throw FelicaProtocolException(
-            'Read Without Encryption',
-            '块数量 $count（期望 ${elements.length}）'
-                '与数据长度 ${resp.data.length - 3} 不符',
-            reason: FelicaFailureReason.malformed,
-            status: 0,
-            raw: resp.raw,
-          );
+          blocks = List<List<int>>.unmodifiable([
+            for (var i = 0; i < count; i++)
+              List<int>.unmodifiable(
+                resp.data.sublist(3 + i * size, 3 + (i + 1) * size),
+              ),
+          ]);
         }
         return FelicaBlockReadResult(
           idm: resp.idm,
           status1: status1,
           status2: status2,
           raw: resp.raw,
-          blocks: List<List<int>>.unmodifiable([
-            for (var i = 0; i < count; i++)
-              List<int>.unmodifiable(
-                resp.data.sublist(
-                  3 + i * FelicaCommand.blockSize,
-                  3 + (i + 1) * FelicaCommand.blockSize,
-                ),
-              ),
-          ]),
+          blocks: blocks,
         );
       },
     );
   }
 
-  int _count(FelicaResponse resp, int offset, String stage) {
+  // Request System Code and Request Service return a count and 16-bit entries.
+  // A successful block read prefixes the count with its two status bytes.
+  int _validatedCount(
+    FelicaResponse resp,
+    String stage,
+    String field, {
+    int? expected,
+    bool blockRead = false,
+  }) {
+    final offset = blockRead ? 2 : 0;
+    final width = blockRead ? FelicaCommand.blockSize : 2;
     if (resp.data.length <= offset) {
       throw FelicaProtocolException(
         stage,
@@ -255,7 +241,19 @@ class FelicaProtocol {
         raw: resp.raw,
       );
     }
-    return resp.data[offset];
+    final count = resp.data[offset];
+    final length = resp.data.length - offset - 1;
+    if ((expected != null && count != expected) || length != count * width) {
+      final expectation = expected == null ? ' ' : '（期望 $expected）';
+      throw FelicaProtocolException(
+        stage,
+        '$field数量 $count$expectation与数据长度 $length 不符',
+        reason: FelicaFailureReason.malformed,
+        status: blockRead ? 0 : null,
+        raw: resp.raw,
+      );
+    }
+    return count;
   }
 
   Future<T> _exchange<T>(
@@ -263,7 +261,7 @@ class FelicaProtocol {
     String stage, {
     required int expectedCode,
     List<int>? expectedIdm,
-    required T Function(FelicaResponse response) decode,
+    required T Function(FelicaResponse response, String stage) decode,
   }) async {
     if (_terminalFailure case final error?) throw error;
     final request = List<int>.unmodifiable(frame);
@@ -342,7 +340,7 @@ class FelicaProtocol {
           request: request,
         );
       }
-      return decode(response);
+      return decode(response, stage);
     } on FormatException catch (error, stack) {
       failure = FelicaProtocolException(
         stage,

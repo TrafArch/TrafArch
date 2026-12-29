@@ -14,6 +14,11 @@ import 'update_service.dart';
 
 typedef UpdatePresenter = Future<bool> Function(Future<void> Function() show);
 
+Future<void> _present(
+  UpdatePresenter? presenter,
+  Future<void> Function() show,
+) => presenter == null ? show() : presenter(show);
+
 bool get _appInForeground {
   final state = WidgetsBinding.instance.lifecycleState;
   return state == null || state == AppLifecycleState.resumed;
@@ -127,6 +132,11 @@ class _UpdatePromptState extends State<UpdatePrompt>
     _schedule();
   }
 
+  bool _currentSource(UpdateController? controller, UpdateService service) =>
+      mounted &&
+      identical(widget.controller, controller) &&
+      identical(widget.service, service);
+
   Future<void> _check() async {
     if (!mounted) return;
     final controller = widget.controller;
@@ -134,9 +144,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
     try {
       await _checkApk(controller, service);
     } finally {
-      if (mounted &&
-          identical(widget.controller, controller) &&
-          identical(widget.service, service)) {
+      if (_currentSource(controller, service)) {
         _apkCheckSettled = true;
         _schedule();
       }
@@ -153,14 +161,11 @@ class _UpdatePromptState extends State<UpdatePrompt>
       return;
     }
     final manifest = await service.checkOnce();
-    if (!mounted ||
-        widget.controller != null ||
-        !identical(widget.service, service) ||
-        manifest == null ||
-        !manifest.isNewerThan(service.currentBuild)) {
-      return;
+    if (_currentSource(controller, service) &&
+        manifest != null &&
+        manifest.isNewerThan(service.currentBuild)) {
+      _pendingLink = manifest;
     }
-    _pendingLink = manifest;
   }
 
   bool get _pending =>
@@ -201,12 +206,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
             await showUpdateDialog(context, link, openUrl: widget.openUrl);
           }
 
-          final presenter = widget.presenter;
-          if (presenter == null) {
-            await present();
-          } else {
-            await presenter(present);
-          }
+          await _present(widget.presenter, present);
           return;
         }
         await _showRelease(
@@ -269,12 +269,7 @@ class _UpdatePromptState extends State<UpdatePrompt>
           await route;
         }
 
-        final presenter = widget.presenter;
-        if (presenter == null) {
-          await present();
-        } else {
-          await presenter(present);
-        }
+        await _present(widget.presenter, present);
       } finally {
         _referencePresenting = false;
       }
@@ -528,11 +523,7 @@ Future<bool> _showRelease(
       }
     }
 
-    if (presenter == null) {
-      await present();
-    } else {
-      await presenter(present);
-    }
+    await _present(presenter, present);
     return shown;
   }
 

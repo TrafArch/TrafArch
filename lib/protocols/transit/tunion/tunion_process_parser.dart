@@ -1,3 +1,4 @@
+import '../../bytes.dart';
 import 'tunion_codec.dart';
 import 'tunion_models.dart';
 
@@ -30,9 +31,11 @@ class TUnionProcessParser {
   /// 0x1A 记录 1（城市轨道应用信息记录）字段体标准长度：85 字节。
   static const _railBodyLength = 0x55;
 
-  /// 完整格式记录头长度：记录 ID（27）+ 记录号 + 记录长度 + 应用有效
-  /// 标识 + 互联互通交易标识 + 应用锁定标志 + 交易流水号（8 字节）。
-  static const _railHeaderLength = 0x0E;
+  /// 0x1A 轨道和公交记录头长度：14 字节。
+  /// [0-1] 记录标识 27 01 / 27 02　[2] 记录长度（自 [3] 起计数，标准值 0x7D）
+  /// [3] 应用有效标识　[4] 互联互通交易标识　[5] 应用锁定标志
+  /// [6-13] 交易流水号（BCD）。记录体布局不因记录头而改变。
+  static const _recordHeaderLength = 0x0E;
 
   /// 完整格式记录长度字段值：0x7D = 记录总长 128 − 3（记录 ID / 记录号 /
   /// 长度字段自身）。
@@ -46,12 +49,6 @@ class TUnionProcessParser {
   static const _busExitTimeOffset = 0x4B;
   static const _busFareOffset = 0x52;
   static const _busMileageOffset = 0x56;
-
-  /// 0x1A 记录 2 记录头长度：14 字节。
-  /// [0-1] 记录标识 27 02　[2] 记录长度（自 [3] 起计数，标准值 0x7D）
-  /// [3] 应用有效标识　[4] 互联互通交易标识　[5] 应用锁定标志
-  /// [6-13] 交易流水号（BCD）。记录体布局不因记录头而改变。
-  static const _busRecordHeaderLength = 14;
 
   /// 解码 0x1E 公共交通过程信息循环记录（48 字节）。
   ///
@@ -75,16 +72,9 @@ class TUnionProcessParser {
     if (typeCode == 0x00 || typeCode == 0xFF) return null;
     final time = TUnionCodec.parseBcdDateTime(data.sublist(0x19, 0x20));
     if (time == null) return null;
-    final terminalId =
-        TUnionCodec.bcdString(data.sublist(0x01, 0x09)) ??
-        TUnionCodec.hexBytes(data.sublist(0x01, 0x09)) ??
-        '';
-    final cityCode = data.length >= 0x22
-        ? TUnionCodec.hexBytes(data.sublist(0x20, 0x22))
-        : null;
-    final acquirerId = data.length >= 0x2A
-        ? TUnionCodec.hexBytes(data.sublist(0x22, 0x2A))
-        : null;
+    final terminalId = TUnionCodec.bcdOrHex(data.sublist(0x01, 0x09));
+    final cityCode = _hexAt(data, 0x20, 2);
+    final acquirerId = _hexAt(data, 0x22, 8);
     // transit_card_log_20261030_195428, complete 19:51 read: EP 03/04
     // balances are corroborated by adjacent EC records and the 0x18 ledger.
     // The same capture's EC rail and EP bus fields are big endian. Beijing
@@ -103,10 +93,7 @@ class TUnionProcessParser {
       typeCode: typeCode,
       terminalId: terminalId,
       appTypeCode: data[0x09],
-      lineStationCode:
-          TUnionCodec.bcdString(data.sublist(0x0A, 0x11)) ??
-          TUnionCodec.hexBytes(data.sublist(0x0A, 0x11)) ??
-          '',
+      lineStationCode: TUnionCodec.bcdOrHex(data.sublist(0x0A, 0x11)),
       amountFen: moneyInt(data, 0x11, 4),
       balanceFen: moneyInt(data, 0x15, 4),
       time: time,
@@ -153,17 +140,17 @@ class TUnionProcessParser {
       if (payload[1] != recordNumber || payload[2] != _railRecordLengthField) {
         return null;
       }
-      base = _railHeaderLength;
+      base = _recordHeaderLength;
     }
 
     // 记录头有效不代表已写入行程；检查字段体及所有未知/自定义尾部，
     // 仅完全为空白时不产出过程事件，原始记录仍由读取层完整保留。
-    if (payload.skip(base).every((byte) => byte == 0x00 || byte == 0xFF)) {
+    if (payload.skip(base).every(_isPadding)) {
       return null;
     }
 
-    final entryTimeBytes = _slice(payload, base + 0x35, base + 0x3C);
-    final exitTimeBytes = _slice(payload, base + 0x3C, base + 0x43);
+    final (entryTime, entryDigits) = _clockAt(payload, base + 0x35);
+    final (exitTime, exitDigits) = _clockAt(payload, base + 0x3C);
     return TransitRecord(
       statusCode: payload[base],
       issuerCustom: _issuerCustomAt(payload, base),
@@ -175,18 +162,10 @@ class TUnionProcessParser {
       exitStationId: _hexAt(payload, base + 0x1D, 8),
       entryTerminalId: _hexAt(payload, base + 0x25, 8),
       exitTerminalId: _hexAt(payload, base + 0x2D, 8),
-      entryTime: entryTimeBytes == null
-          ? null
-          : TUnionCodec.parseBcdDateTime(entryTimeBytes),
-      entryTimeBcd: entryTimeBytes == null
-          ? null
-          : TUnionCodec.bcdString(entryTimeBytes),
-      exitTime: exitTimeBytes == null
-          ? null
-          : TUnionCodec.parseBcdDateTime(exitTimeBytes),
-      exitTimeBcd: exitTimeBytes == null
-          ? null
-          : TUnionCodec.bcdString(exitTimeBytes),
+      entryTime: entryTime,
+      entryTimeBcd: entryDigits,
+      exitTime: exitTime,
+      exitTimeBcd: exitDigits,
       annotateAmountFen: _beIntAt(payload, base + 0x43, 4),
       entryLineCode: _byteAt(payload, base + 0x47),
       exitLineCode: _byteAt(payload, base + 0x48),
@@ -212,9 +191,7 @@ class TUnionProcessParser {
   /// 自定义区字节转 HEX；全 0x00 / 0xFF（未读取到有效信息）返回 null，
   /// 展示层据此不展示该字段。
   static String? _customHexOrNull(List<int> bytes) =>
-      bytes.every((b) => b == 0x00 || b == 0xFF)
-      ? null
-      : TUnionCodec.hexBytes(bytes);
+      isPaddingOnly(bytes) ? null : TUnionCodec.hexBytes(bytes);
 
   /// 解码 0x1A 记录 2（公共汽电车应用信息记录，标准 88 字节）。
   ///
@@ -254,8 +231,8 @@ class TUnionProcessParser {
     }
     if (isBusTailOnly(payload)) return null;
 
-    final entryTimeBytes = _slice(payload, 0x20, 0x27);
-    final exitTimeBytes = _slice(payload, _busExitTimeOffset, _busFareOffset);
+    final (entryTime, entryDigits) = _clockAt(payload, 0x20);
+    final (exitTime, exitDigits) = _clockAt(payload, _busExitTimeOffset);
     return BusTransitRecord(
       hasRecordHeader: hasHeader,
       issuerCustomHex: payload.length > _busRecordLength
@@ -269,12 +246,8 @@ class TUnionProcessParser {
       entryStationCode: _hexAt(payload, 0x0F, 1),
       entryVehicleId: _hexAt(payload, 0x10, 8),
       entryTerminalId: _hexAt(payload, 0x18, 8),
-      entryTime: entryTimeBytes == null
-          ? null
-          : TUnionCodec.parseBcdDateTime(entryTimeBytes),
-      entryTimeBcd: entryTimeBytes == null
-          ? null
-          : TUnionCodec.bcdString(entryTimeBytes),
+      entryTime: entryTime,
+      entryTimeBcd: entryDigits,
       annotateAmountFen: _beIntAt(payload, 0x27, 4),
       directionCode: _byteAt(payload, 0x2B),
       exitCityCode: _hexAt(payload, 0x2C, 2),
@@ -284,12 +257,8 @@ class TUnionProcessParser {
       exitStationCode: _hexAt(payload, 0x3A, 1),
       exitVehicleId: _hexAt(payload, 0x3B, 8),
       exitTerminalId: _hexAt(payload, 0x43, 8),
-      exitTime: exitTimeBytes == null
-          ? null
-          : TUnionCodec.parseBcdDateTime(exitTimeBytes),
-      exitTimeBcd: exitTimeBytes == null
-          ? null
-          : TUnionCodec.bcdString(exitTimeBytes),
+      exitTime: exitTime,
+      exitTimeBcd: exitDigits,
       transactionAmountFen: _beIntAt(payload, _busFareOffset, 4),
       mileage: _beIntAt(payload, _busMileageOffset, 2),
       rawHex: TUnionCodec.hexBytes(payload),
@@ -313,78 +282,50 @@ class TUnionProcessParser {
   /// 与解码结果 rawHex 对应的字节。核对快照只剥离相同的封装，
   /// 不重新解码金额、时间等字段。公交记录的 14 字节头仅用于结构探测。
   static List<int> recordPayload(List<int> data, {bool bus = false}) {
-    final raw = _unwrapRecordTemplate(data) ?? data;
-    return bus ? _busRecordBody(raw).$1 : raw;
+    // 最多剥离 3 层 70 模板。长度头不合法时保留当前层；
+    // 模板声明长度超出响应时保留可用字节，包括完整头后的空前缀。
+    for (var depth = 0; depth < 3 && data.length >= 3; depth++) {
+      final template = TUnionCodec.recordTemplateAt(data, 0);
+      if (template == null) break;
+      final (header, length) = template;
+      final end = header + length;
+      data = data.sublist(header, end <= data.length ? end : null);
+    }
+    return bus ? _busRecordBody(data).$1 : data;
   }
 
   static (List<int>, bool) _busRecordBody(List<int> raw) =>
       _isBusRecordWithHeader(raw)
-      ? (raw.sublist(_busRecordHeaderLength), true)
+      ? (raw.sublist(_recordHeaderLength), true)
       : (raw, false);
 
   /// 探测 0x1A 记录 2 是否携带 14 字节记录头：以记录标识 27 02 开头
   /// （0x27 不是合法交易状态取值，误判概率极低），且记录长度字节自洽
   /// （等于剩余长度）或等于标准值 0x7D。只有没有 27 标记时才按裸记录体解析。
   static bool _isBusRecordWithHeader(List<int> raw) {
-    if (raw.length <= _busRecordHeaderLength) return false;
+    if (raw.length <= _recordHeaderLength) return false;
     if (raw[0] != 0x27 || raw[1] != 0x02) return false;
     final declared = raw[2];
     return declared == raw.length - 3 || declared == 0x7D;
   }
 
-  /// 剥离 70 记录模板（TLV）返回内容；非模板或长度头不合法时返回 null。
-  ///
-  /// 支持多层嵌套模板（真机存在“70 模板内再套 70 模板”的实现）：
-  /// 最多剥离 3 层，遇长度头不合法即停止并返回已剥出的最内层内容。
-  /// 模板声明长度超出实际数据（记录被截断）时，取剩余全部可用字节。
-  static List<int>? _unwrapRecordTemplate(List<int> data) {
-    List<int>? result;
-    var current = data;
-    for (var depth = 0; depth < 3; depth++) {
-      final next = _unwrapOneTemplate(current);
-      if (next == null) break;
-      result = next;
-      current = next;
-    }
-    return result;
+  /// 保留原始 BCD 及独立日历校验结果，非法日期仍可能有合法数字。
+  static (DateTime?, String?) _clockAt(List<int> data, int offset) {
+    if (offset + 7 > data.length) return (null, null);
+    final bytes = data.sublist(offset, offset + 7);
+    return (TUnionCodec.parseBcdDateTime(bytes), TUnionCodec.bcdString(bytes));
   }
 
-  /// 剥离单层 70 记录模板（TLV）返回内容；非模板或长度头不合法时返回 null。
-  /// 0x80 不定长与 0x83~0xFF 超过两字节的长度头在记录场景不合法，按不剥离处理。
-  static List<int>? _unwrapOneTemplate(List<int> data) {
-    if (data.length < 3 || data[0] != 0x70) return null;
-    var pos = 1;
-    var len = data[pos++];
-    if (len == 0x81) {
-      if (pos >= data.length) return null;
-      len = data[pos++];
-    } else if (len == 0x82) {
-      if (pos + 1 >= data.length) return null;
-      len = (data[pos] << 8) | data[pos + 1];
-      pos += 2;
-    } else if (len >= 0x80) {
-      return null;
-    }
-    if (len == 0) return null;
-    final end = pos + len;
-    return end <= data.length ? data.sublist(pos, end) : data.sublist(pos);
-  }
+  /// 仅解码完整字段，不将截断的 HEX 或部分金额视为有效值。
+  static String? _hexAt(List<int> data, int offset, int length) =>
+      offset + length <= data.length
+      ? TUnionCodec.hexBytes(data.sublist(offset, offset + length))
+      : null;
 
-  /// 按 [start, end) 切分；越界返回 null（不截断取值）。
-  static List<int>? _slice(List<int> d, int start, int end) =>
-      d.length >= end ? d.sublist(start, end) : null;
-
-  /// 偏移处 HEX 字符串；越界返回 null。
-  static String? _hexAt(List<int> d, int off, int len) {
-    final bytes = _slice(d, off, off + len);
-    return bytes == null ? null : TUnionCodec.hexBytes(bytes);
-  }
-
-  /// 偏移处大端整数；越界返回 null（避免截断出错误值）。
-  static int? _beIntAt(List<int> d, int off, int len) {
-    final bytes = _slice(d, off, off + len);
-    return bytes == null ? null : TUnionCodec.beInt(d, off, len);
-  }
+  static int? _beIntAt(List<int> data, int offset, int length) =>
+      offset + length <= data.length
+      ? TUnionCodec.beInt(data, offset, length)
+      : null;
 
   /// 偏移处单字节；越界返回 null。
   static int? _byteAt(List<int> d, int off) => d.length > off ? d[off] : null;

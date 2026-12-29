@@ -95,9 +95,7 @@ class _AnnualLetterHostState extends State<_AnnualLetterHost> {
   @override
   Widget build(BuildContext context) {
     return _AnnualLetterPull(
-      enabled: true,
       read: _c.annualLetterOpenedYears.contains(widget.year),
-      reduceMotion: widget.reduceMotion,
       blocked: widget.blocked || _celebrating,
       onOpen: _open,
       child: Stack(
@@ -116,17 +114,13 @@ class _AnnualLetterHostState extends State<_AnnualLetterHost> {
 
 class _AnnualLetterPull extends StatefulWidget {
   const _AnnualLetterPull({
-    required this.enabled,
     required this.read,
-    required this.reduceMotion,
     required this.blocked,
     required this.onOpen,
     required this.child,
   });
 
-  final bool enabled;
   final bool read;
-  final bool reduceMotion;
   final bool blocked;
   final VoidCallback onOpen;
   final Widget child;
@@ -161,7 +155,7 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
   @override
   void didUpdateWidget(_AnnualLetterPull oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.enabled || widget.blocked) {
+    if (widget.blocked) {
       _reset(immediate: true);
       _opening = false;
     }
@@ -221,7 +215,7 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
   }
 
   void _onPointerDown(PointerDownEvent event) {
-    if (!widget.enabled || widget.blocked || _opening) return;
+    if (widget.blocked || _opening) return;
     _pointer = event.pointer;
   }
 
@@ -231,12 +225,7 @@ class _AnnualLetterPullState extends State<_AnnualLetterPull>
     _dragging = true;
     _rebound.stop();
     final dy = event.delta.dy;
-    if (dy < 0 && _atBottom) {
-      setState(() {
-        _distance = (_distance - dy).clamp(0, annualLetterPullThreshold + 30);
-      });
-      _syncPullHaptic();
-    } else if (dy > 0 && _distance > 0) {
+    if ((dy < 0 && _atBottom) || (dy > 0 && _distance > 0)) {
       setState(() {
         _distance = (_distance - dy).clamp(0, annualLetterPullThreshold + 30);
       });

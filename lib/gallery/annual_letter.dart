@@ -48,13 +48,8 @@ bool annualLetterPlaceholderCity(String label) {
 }
 
 class AnnualLetterCity {
-  const AnnualLetterCity({
-    required this.id,
-    required this.label,
-    required this.named,
-  });
+  const AnnualLetterCity({required this.label, required this.named});
 
-  final String id;
   final String label;
   final bool named;
 }
@@ -86,7 +81,6 @@ class AnnualLetterSnapshot {
       cities: [
         for (final city in summary.cities)
           AnnualLetterCity(
-            id: city.place.id,
             label: _cityDisplayName(city, labels),
             named: !annualLetterPlaceholderCity(city.place.label),
           ),
@@ -178,21 +172,14 @@ String annualLetterCitySummary(AnnualLetterSnapshot snapshot) {
   return '去过 $count 座城市';
 }
 
-String annualLetterCityList(
-  AnnualLetterSnapshot snapshot, {
-  int? visibleNamedLimit,
-}) {
+String annualLetterCityList(AnnualLetterSnapshot snapshot) {
   if (snapshot.cityCount == 0) return '';
   final named = snapshot.namedCities;
   if (named.isEmpty) return '';
-  final limit = visibleNamedLimit ?? named.length;
-  final shown = named.take(limit).map((city) => city.label).toList();
-  final omittedNamed = named.length - shown.length;
   final parts = <String>[
-    if (shown.isNotEmpty) shown.join('、'),
+    named.map((city) => city.label).join('、'),
     if (snapshot.unnamedCityCount > 0)
       '另有 ${snapshot.unnamedCityCount} 处地区名称待确认',
-    if (omittedNamed > 0) '另有 $omittedNamed 座城市',
   ];
   return parts.join('\n');
 }
@@ -203,8 +190,7 @@ String normalizeAnnualLetterNickname(String raw) =>
 int annualLetterGraphemeCount(String value) => value.characters.length;
 
 String? annualLetterNicknameError(String raw) {
-  final normalized = raw.replaceAll(RegExp(r'[\r\n]+'), ' ');
-  if (annualLetterGraphemeCount(normalized.trim()) >
+  if (annualLetterGraphemeCount(normalizeAnnualLetterNickname(raw)) >
       annualLetterNicknameLimit) {
     return '昵称最多 20 个字符';
   }
@@ -258,13 +244,48 @@ class AnnualLetterCardColors {
   );
 }
 
+/// Keep the letter card's measured and painted typography in sync.
+extension AnnualLetterCardTextStyles on AnnualLetterCardColors {
+  TextStyle get kickerStyle => TextStyle(
+    color: kicker,
+    fontSize: 32,
+    height: 1.3,
+    fontWeight: FontWeight.w600,
+  );
+  TextStyle get yearStyle => TextStyle(
+    color: muted,
+    fontSize: 38,
+    height: 1.2,
+    letterSpacing: 3,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
+  TextStyle get titleStyle => TextStyle(
+    color: text,
+    fontSize: 60,
+    height: 1.24,
+    fontWeight: FontWeight.w600,
+    fontFamily: 'serif',
+    letterSpacing: -2,
+  );
+  TextStyle get cityStyle =>
+      TextStyle(color: text, fontSize: 37, height: 1.4, fontFamily: 'serif');
+  TextStyle get headingStyle => TextStyle(
+    color: muted,
+    fontSize: 28,
+    height: 1.3,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 2,
+  );
+  TextStyle get noteStyle =>
+      TextStyle(color: muted, fontSize: 28, height: 1.35);
+}
+
 class AnnualLetterCardLayout {
   const AnnualLetterCardLayout({
     required this.height,
     required this.night,
     required this.title,
     required this.cityLines,
-    required this.visibleNamedLimit,
   });
 
   factory AnnualLetterCardLayout.measure({
@@ -292,7 +313,6 @@ class AnnualLetterCardLayout {
   final bool night;
   final String title;
   final List<String> cityLines;
-  final int visibleNamedLimit;
 
   AnnualLetterCardColors get colors =>
       night ? AnnualLetterCardColors.night : AnnualLetterCardColors.day;
@@ -310,50 +330,21 @@ AnnualLetterCardLayout _layoutOnce({
       ? AnnualLetterCardColors.night
       : AnnualLetterCardColors.day;
   final title = annualLetterCardTitle(snapshot.year, nickname);
-  final kickerStyle = TextStyle(
-    color: colors.kicker,
-    fontSize: 32,
-    height: 1.3,
-    fontWeight: FontWeight.w600,
-  );
-  final yearStyle = TextStyle(
-    color: colors.muted,
-    fontSize: 38,
-    height: 1.2,
-    letterSpacing: 3,
-    fontFeatures: const [FontFeature.tabularFigures()],
-  );
-  final titleStyle = TextStyle(
-    color: colors.text,
-    fontSize: 60,
-    height: 1.24,
-    fontWeight: FontWeight.w600,
-    fontFamily: 'serif',
-    letterSpacing: -2,
-  );
-  final cityStyle = TextStyle(
-    color: colors.text,
-    fontSize: 37,
-    height: 1.4,
-    fontFamily: 'serif',
-  );
-  final headingStyle = TextStyle(
-    color: colors.muted,
-    fontSize: 28,
-    height: 1.3,
-    fontWeight: FontWeight.w500,
-    letterSpacing: 2,
-  );
-  final noteStyle = TextStyle(color: colors.muted, fontSize: 28, height: 1.35);
+  final cityStyle = colors.cityStyle;
+  final yearStyle = colors.yearStyle;
   final cityLines = _cardCityLines(snapshot, namedLimit, cityStyle);
   final yearWidth = _textWidth('${snapshot.year}', yearStyle);
   var content = 35.0;
-  content += _textHeight('年度乘车纪念', kickerStyle, annualLetterCardContentWidth);
+  content += _textHeight(
+    '年度乘车纪念',
+    colors.kickerStyle,
+    annualLetterCardContentWidth,
+  );
   content += 12.0;
   content += math.max(
     _textHeight(
       title,
-      titleStyle,
+      colors.titleStyle,
       annualLetterCardContentWidth - yearWidth - 24,
     ),
     _textHeight('${snapshot.year}', yearStyle, annualLetterCardContentWidth),
@@ -361,7 +352,7 @@ AnnualLetterCardLayout _layoutOnce({
   content += 29.0 + 2.0 + 25.0 + 138.0;
   content += _textHeight(
     annualLetterCardCitiesHeading(snapshot),
-    headingStyle,
+    colors.headingStyle,
     annualLetterCardContentWidth,
   );
   content += 12.0;
@@ -371,7 +362,8 @@ AnnualLetterCardLayout _layoutOnce({
   final note = snapshot.coverageNote;
   if (note != null && note.isNotEmpty) {
     content +=
-        16.0 + _textHeight(note, noteStyle, annualLetterCardContentWidth);
+        16.0 +
+        _textHeight(note, colors.noteStyle, annualLetterCardContentWidth);
   }
   content += 22.0;
   final minContent =
@@ -385,7 +377,6 @@ AnnualLetterCardLayout _layoutOnce({
     night: night,
     title: title,
     cityLines: cityLines,
-    visibleNamedLimit: namedLimit,
   );
 }
 
@@ -444,12 +435,7 @@ List<String> _wrapCityLines(String text, TextStyle style, String separator) {
     var current = '';
     for (final city in cities) {
       final candidate = current.isEmpty ? city : '$current$separator$city';
-      final painter = TextPainter(
-        text: TextSpan(text: candidate, style: style),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final fits = painter.width <= annualLetterCardContentWidth;
-      painter.dispose();
+      final fits = _textWidth(candidate, style) <= annualLetterCardContentWidth;
       if (fits) {
         current = candidate;
         continue;
@@ -478,12 +464,7 @@ List<String> _splitLongName(String name, TextStyle style) {
   var current = '';
   for (final grapheme in name.characters) {
     final candidate = '$current$grapheme';
-    final painter = TextPainter(
-      text: TextSpan(text: candidate, style: style),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final fits = painter.width <= annualLetterCardContentWidth;
-    painter.dispose();
+    final fits = _textWidth(candidate, style) <= annualLetterCardContentWidth;
     if (!fits && current.isNotEmpty) {
       lines.add(current);
       current = grapheme;

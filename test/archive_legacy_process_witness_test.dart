@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
-import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
@@ -11,6 +10,9 @@ import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
+
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
 
 // Exact 1E bodies from physical slots 11 and 12 of the reported
 // transit_card_log_20261109_163523.json; status words are omitted.
@@ -25,10 +27,7 @@ const _entryRaw =
 void main() {
   test('模拟v12未知交易与后续独立沈阳16出站只展示一次且保留两批原文', () {
     final payloads = [_oldPayload(), _newPayload()];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(1));
     final journey = projection.journeys.single;
@@ -54,10 +53,7 @@ void main() {
 
   test('模拟v12未知出站观察可被后续真实11和12槽完成行程吸收而不重写旧快照', () {
     final payloads = [_oldPayload(), _newPayload(withEntry: true)];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(1));
     final journey = projection.journeys.single;
@@ -83,10 +79,7 @@ void main() {
 
   test('模拟旧交易已保存完整matchedProcess时继续按16原码恢复出站身份', () {
     final payloads = [_oldPayload(withMatchedProcess: true), _newPayload()];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(1));
     expect(projection.journeys.single.events, hasLength(2));
@@ -113,10 +106,7 @@ void main() {
         ),
         _newPayload(),
       ];
-      final history = _history(payloads);
-      final before = _savedFields(history);
-
-      final projection = _present(history);
+      final (history, before, projection) = _projectReads(payloads);
 
       expect(projection.journeys, hasLength(2), reason: difference);
       for (final journey in projection.journeys) {
@@ -141,10 +131,7 @@ void main() {
 
   test('模拟同批次两个相同1E候选不能任取一个为未知旧交易提供身份', () {
     final payloads = [_oldPayload(processCount: 2), _newPayload()];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     final transaction = projection.journeys
         .expand((journey) => journey.events)
@@ -166,10 +153,7 @@ void main() {
 
   test('模拟同批次两条交易指向一个1E时不能为任一未知交易授予见证', () {
     final payloads = [_oldPayload(transactionCount: 2), _newPayload()];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(3));
     final transactions = projection.journeys
@@ -193,10 +177,7 @@ void main() {
       _oldPayload(rideStatusName: '进站', isEntry: true),
       _newPayload(),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(2));
     expect(
@@ -336,10 +317,7 @@ void main() {
       }),
       _newPayload(),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     final transaction = projection.journeys
         .expand((journey) => journey.events)
@@ -362,10 +340,7 @@ void main() {
       ),
       _newPayload(processRaw: raw),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final projection = _present(history);
+    final (history, before, projection) = _projectReads(payloads);
 
     expect(projection.journeys, hasLength(1));
     final journey = projection.journeys.single;
@@ -453,13 +428,7 @@ String _snapshot({
   required List<int> slots,
 }) => CardSessionSnapshot(
   parseVersion: parseVersion,
-  context: const ArchiveContext(
-    systemId: 'tunion',
-    applicationId: 'A000000632010105',
-    currencyCode: 'CNY',
-    minorUnitDigits: 2,
-    clockBasis: 'device-local-card-time-unverified',
-  ),
+  context: tunionLocalContext,
   cardCityCode: '1000',
   trips: trips,
   processTrips: processes,
@@ -485,20 +454,20 @@ String _snapshot({
 ).encode();
 
 TUnionTripRecord _cycle(String raw) =>
-    const TUnionProcessParser().parseCycleTrip(_bytes(raw))!;
+    const TUnionProcessParser().parseCycleTrip(fromHex(raw))!;
 
 // This second city's entire 48-byte record is synthetic. It uses the ordinary
 // EC exit type, BE money and a zero-padded matching 12-digit basic terminal.
 String _syntheticStandardExitRaw() {
   final raw = List<int>.filled(48, 0);
   raw[0] = 0x02;
-  raw.setRange(1, 9, _bytes('0000300001000099'));
+  raw.setRange(1, 9, fromHex('0000300001000099'));
   raw[9] = 0x01;
-  raw.setRange(10, 17, _bytes('00010001000100'));
-  raw.setRange(17, 32, _bytes('000001C20000050A20261025122525'));
-  raw.setRange(32, 34, _bytes('1000'));
-  raw.setRange(34, 42, _bytes('01011000FFFFFFFF'));
-  return _hex(raw);
+  raw.setRange(10, 17, fromHex('00010001000100'));
+  raw.setRange(17, 32, fromHex('000001C20000050A20261025122525'));
+  raw.setRange(32, 34, fromHex('1000'));
+  raw.setRange(34, 42, fromHex('01011000FFFFFFFF'));
+  return toHex(raw);
 }
 
 Map<String, dynamic> _fields(Map<String, dynamic> payload, String section) =>
@@ -514,21 +483,13 @@ String _changedPayload(
 }
 
 String _replaceRawByte(String original, int offset, int value) {
-  final raw = _bytes(original);
+  final raw = fromHex(original);
   raw[offset] = value;
-  return _hex(raw);
+  return toHex(raw);
 }
 
-String _hex(List<int> raw) => raw
-    .map((value) => value.toRadixString(16).padLeft(2, '0'))
-    .join()
-    .toUpperCase();
-
 void _expectUnknownUnmerged(List<String> payloads) {
-  final history = _history(payloads);
-  final before = _savedFields(history);
-
-  final projection = _present(history);
+  final (history, before, projection) = _projectReads(payloads);
 
   final transactionJourney = projection.journeys.singleWhere(
     (journey) => journey.events.any(
@@ -582,7 +543,7 @@ String _syntheticTransactionRaw({
     raw[5 + i] = (amountFen >> (8 * (3 - i))) & 0xFF;
   }
   raw[9] = 0x09;
-  raw.setRange(10, 16, _bytes(terminalId));
+  raw.setRange(10, 16, fromHex(terminalId));
   final civil = [
     time.year.toString().padLeft(4, '0'),
     for (final value in [
@@ -594,67 +555,31 @@ String _syntheticTransactionRaw({
     ])
       value.toString().padLeft(2, '0'),
   ].join();
-  raw.setRange(16, 23, _bytes(civil));
-  return raw
-      .map((value) => value.toRadixString(16).padLeft(2, '0'))
-      .join()
-      .toUpperCase();
+  raw.setRange(16, 23, fromHex(civil));
+  return toHex(raw);
 }
 
-List<int> _bytes(String raw) => [
-  for (var i = 0; i < raw.length; i += 2)
-    int.parse(raw.substring(i, i + 2), radix: 16),
-];
-
-ArchiveTripProjection _present(ArchiveHistoryResult history) =>
-    presentArchiveTrips(
-      history.records,
-      batches: history.batches,
-      onDiagnostics: (_) {},
-    );
-
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: const SavedCard(
-      id: 'synthetic-legacy-process-witness',
-      cardFingerprint: 'synthetic-legacy-process-witness',
-      cardType: 'china_tunion',
-      identificationSource: 'synthetic-test',
-      cardNumber: '00000001',
-      createdAt: 1,
-      updatedAt: 2,
-    ),
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'read-$i',
-          cardId: 'synthetic-legacy-process-witness',
-          cardFingerprint: 'synthetic-legacy-process-witness',
-          readAt: i + 1,
-          parseVersion:
-              (jsonDecode(payloads[i]) as Map<String, dynamic>)['parseVersion']
-                  as int,
-          payloadJson: payloads[i],
-        ),
-    ],
+ArchiveHistoryResult _history(List<String> payloads) => historyFromCaptures(
+  const SavedCard(
+    id: 'synthetic-legacy-process-witness',
+    cardFingerprint: 'synthetic-legacy-process-witness',
+    cardType: 'china_tunion',
+    identificationSource: 'synthetic-test',
+    cardNumber: '00000001',
+    createdAt: 1,
+    updatedAt: 2,
   ),
+  payloads,
+  versionAt: (i) =>
+      (jsonDecode(payloads[i]) as Map<String, dynamic>)['parseVersion'] as int,
 );
-
-String _savedFields(ArchiveHistoryResult history) =>
-    jsonEncode([for (final record in history.records) record.fields]);
 
 void _expectUnchanged(
   ArchiveHistoryResult history,
   List<String> payloads,
   String before,
 ) {
-  expect(_savedFields(history), before);
-  expect(history.batches, hasLength(payloads.length));
-  for (final batch in history.batches) {
-    final index = int.parse(batch.id.split('-').last);
-    expect(batch.decoded.rawJson, payloads[index]);
-    expect(batch.decoded.snapshot!.encode(), payloads[index]);
-  }
+  expectPreservedCaptures(history, payloads, before);
   final old = history.batches.singleWhere((batch) => batch.id == 'read-0');
   final original = jsonDecode(old.decoded.rawJson) as Map<String, dynamic>;
   final transactions = original['trips'] as List;
@@ -667,4 +592,11 @@ void _expectUnchanged(
       expect(fields['isEntry'], isFalse);
     }
   }
+}
+
+(ArchiveHistoryResult, String, ArchiveTripProjection) _projectReads(
+  List<String> payloads,
+) {
+  final history = _history(payloads);
+  return (history, savedRecordFields(history), projectCapturedTrips(history));
 }

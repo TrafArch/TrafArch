@@ -2,9 +2,6 @@ import 'city_union/city_union_models.dart';
 import 'local/local_card_models.dart';
 import 'tunion/tunion_models.dart';
 
-/// APDU 收发函数签名：发送命令字节，返回响应字节（含 SW1SW2）。
-typedef ApduTransceive = Future<List<int>> Function(List<int> apdu);
-
 /// 解析器稳定标识（界面按解析器分派展示用；新增卡型解析器时在此登记，
 /// 如未来住建部一卡通）。
 abstract final class CardParserIds {
@@ -46,21 +43,7 @@ abstract final class CardParserIds {
       parserId == shenzhenTunion;
 }
 
-/// 统一卡片解析器接口。
-/// v0.1 仅接入交通联合（JT/T 978.2）一种卡型；
-abstract class CardParser {
-  /// 解析器稳定标识（[CardParserIds] 常量，不随展示名与本地化变化）。
-  String get parserId;
-
-  /// 解析器名称（用于界面展示）。
-  String get parserName;
-
-  /// 探测并解析：不是本解析器支持的卡片时返回 null。
-  Future<ParsedCard?> parse();
-}
-
 /// 解析结果。
-/// v0.1 暂以交通联合字段直接承载；接入多卡型后收敛为通用载荷 + 各卡型详情。
 class ParsedCard {
   /// 产出该结果的解析器标识（[CardParserIds] 常量；空串表示未声明）。
   /// 专家页据此分派卡型专属字段与页签的展示。
@@ -83,8 +66,7 @@ class ParsedCard {
   final List<CityUnionFileView> cityUnionFiles;
 
   /// 地方交通卡识读结果（卡信息 + 乘车流水 + 扩展槽位）；
-  /// 由 [LocalCardParser]（parserId [CardParserIds.localCard]）产出，
-  /// 其它解析器产出时为 null。
+  /// 由地方钱包探测产出，其他解析结果可为空。
   final ReadResult? localCard;
 
   final String selectedAidHex;

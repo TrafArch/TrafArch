@@ -27,11 +27,7 @@ class OctopusDetectionEvidence {
   });
 
   /// 尚未接入任何已验证产品规则时的证据：只表示通道为 NFC-F。
-  const OctopusDetectionEvidence.unverified()
-    : isNfcF = true,
-      matchesOctopusTUnionProfile = false,
-      matchesLingnanDualProfile = false,
-      matchesShenzhenTongDualProfile = false;
+  const OctopusDetectionEvidence.unverified() : this(isNfcF: true);
 }
 
 /// 八达通产品识别器：只在证据唯一命中时返回产品档案。

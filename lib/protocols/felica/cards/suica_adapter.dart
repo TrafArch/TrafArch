@@ -45,39 +45,33 @@ class SuicaAdapter implements FelicaCardAdapter {
 
   @override
   Future<FelicaScanResult> read(FelicaCardContext context) async {
-    final statuses = <FelicaReadStatus>[];
-    final rawBlocks = <FelicaRawBlock>[];
-    final records = <SuicaHistoryRecord>[];
-
     if (context.idmBytes.length != FelicaCommand.idmLength) {
-      return _genericFallback(
-        context,
-        'IDm 长度异常（${context.idmBytes.length} 字节），未读取 SF 服务',
-      );
+      return _genericFallback(context, [
+        FelicaReadStatus(
+          stage: 'Suica 卡型识别',
+          state: FelicaReadState.unsupported,
+          message: 'IDm 长度异常（${context.idmBytes.length} 字节），未读取 SF 服务',
+        ),
+      ]);
     }
 
     final probe = await _serviceProbe(context);
     final serviceVerified = probe.verified;
-    statuses.add(
-      FelicaReadStatus(
-        stage: 'Suica 服务验证',
-        state: serviceVerified
-            ? FelicaReadState.success
-            : FelicaReadState.accessDenied,
-        message: serviceVerified
-            ? 'SF 服务 0x090F 可用'
-            : 'SF 服务 0x090F 不可用（卡内无该服务或访问被拒）',
-        rawResponse: probe.error?.raw,
-        transportFailure: probe.error?.transportFailure,
-      ),
+    final serviceStatus = statusWithEvidence(
+      'Suica 服务验证',
+      serviceVerified ? FelicaReadState.success : FelicaReadState.accessDenied,
+      serviceVerified ? 'SF 服务 0x090F 可用' : 'SF 服务 0x090F 不可用（卡内无该服务或访问被拒）',
+      probe.error,
     );
-    if (!serviceVerified) {
-      return _unverifiedService(context, statuses);
-    }
+    if (!serviceVerified) return _genericFallback(context, [serviceStatus]);
 
+    final rawBlocks = <FelicaRawBlock>[];
+    final records = <SuicaHistoryRecord>[];
     int? balanceYen;
-    var walletState = FelicaWalletReadState.notDetected;
     String? walletError;
+    FelicaReadState balanceState;
+    String balanceMessage;
+    FelicaProtocolException? balanceFailure;
 
     try {
       final result = await context.protocol.readWithoutEncryption(
@@ -87,27 +81,13 @@ class SuicaAdapter implements FelicaCardAdapter {
           FelicaCommand.blockListElement(0, SuicaServiceCodes.balanceBlock),
         ],
       );
-      if (!result.ok) {
-        walletState = FelicaWalletReadState.failed;
-        walletError = '余额块读取失败（状态 ${FelicaHex.wordCode(result.statusCode)}）';
-        statuses.add(
-          FelicaReadStatus(
-            stage: 'Suica 余额',
-            state: FelicaReadState.failed,
-            message: walletError,
-          ),
-        );
-        rawBlocks.add(FelicaRawBlock(label: '余额块 0', error: walletError));
-      } else if (result.blocks.isEmpty) {
-        walletState = FelicaWalletReadState.failed;
-        walletError = '余额块读取成功但未返回数据';
-        statuses.add(
-          FelicaReadStatus(
-            stage: 'Suica 余额',
-            state: FelicaReadState.failed,
-            message: walletError,
-          ),
-        );
+      final accepted = result.ok;
+      if (!accepted || result.blocks.isEmpty) {
+        balanceState = FelicaReadState.failed;
+        walletError = accepted
+            ? '余额块读取成功但未返回数据'
+            : '余额块读取失败（状态 ${FelicaHex.wordCode(result.statusCode)}）';
+        balanceMessage = walletError;
         rawBlocks.add(FelicaRawBlock(label: '余额块 0', error: walletError));
       } else {
         final block = result.blocks.first;
@@ -116,65 +96,39 @@ class SuicaAdapter implements FelicaCardAdapter {
         // valid fields even if the balance gate or a later request fails.
         records.add(recordParser.parseBlock(blockNumber: 0, bytes: block));
         if (block.length != FelicaCommand.blockSize) {
-          walletState = FelicaWalletReadState.failed;
+          balanceState = FelicaReadState.partial;
           walletError = '余额块长度异常：${block.length} 字节（期望 16）';
-          statuses.add(
-            FelicaReadStatus(
-              stage: 'Suica 余额',
-              state: FelicaReadState.partial,
-              message: '$walletError，不解析余额与历史记录',
-            ),
-          );
+          balanceMessage = '$walletError，不解析余额与历史记录';
         } else {
           balanceYen = detector.verifiedBalanceYen(block);
           if (balanceYen == null) {
-            walletState = FelicaWalletReadState.failed;
+            balanceState = FelicaReadState.partial;
             walletError = SuicaRecordParser.isBlankHistoryBlock(block)
                 ? '余额块为空，无法确认余额'
                 : '余额超出合理范围，未通过格式校验';
-            statuses.add(
-              FelicaReadStatus(
-                stage: 'Suica 余额',
-                state: FelicaReadState.partial,
-                message: '$walletError（块 0），不解析历史记录',
-              ),
-            );
+            balanceMessage = '$walletError（块 0），不解析历史记录';
           } else {
-            walletState = FelicaWalletReadState.success;
-            statuses.add(
-              FelicaReadStatus(
-                stage: 'Suica 余额',
-                state: FelicaReadState.success,
-                message: '余额 $balanceYen 日元（块 0）',
-              ),
-            );
+            balanceState = FelicaReadState.success;
+            balanceMessage = '余额 $balanceYen 日元（块 0）';
           }
         }
       }
     } on FelicaProtocolException catch (e) {
-      walletState = FelicaWalletReadState.failed;
+      balanceFailure = e;
+      balanceState = e.readState;
       walletError = '余额块读取异常：${e.message}';
-      statuses.add(
-        FelicaReadStatus(
-          stage: 'Suica 余额',
-          state: e.readState,
-          message: walletError,
-          rawResponse: e.raw,
-          transportFailure: e.transportFailure,
-        ),
-      );
+      balanceMessage = walletError;
       rawBlocks.add(FelicaRawBlock(label: '余额块 0', error: walletError));
     }
-
-    if (balanceYen != null) {
-      await _readHistory(
-        context,
-        statuses: statuses,
-        rawBlocks: rawBlocks,
-        records: records,
-      );
-    }
-
+    final balanceStatus = statusWithEvidence(
+      'Suica 余额',
+      balanceState,
+      balanceMessage,
+      balanceFailure,
+    );
+    final historyStatus = balanceYen == null
+        ? null
+        : await _readHistory(context, rawBlocks, records);
     final detection = detector.detect(
       isNfcF: true,
       systemCode: FelicaHex.systemCodeText(context.systemCodes),
@@ -182,7 +136,12 @@ class SuicaAdapter implements FelicaCardAdapter {
       hasVerifiedSuicaService: true,
       hasVerifiedSuicaRecord: balanceYen != null,
     );
-    statuses.insert(1, detection.toStatus());
+    final statuses = [
+      serviceStatus,
+      detection.toStatus(),
+      balanceStatus,
+      ?historyStatus,
+    ];
 
     return FelicaScanResult(
       cardType: cardType,
@@ -198,7 +157,9 @@ class SuicaAdapter implements FelicaCardAdapter {
           balanceMinorUnits: balanceYen,
           currency: FelicaCardProfiles.suica.currency,
           fractionDigits: FelicaCardProfiles.suica.fractionDigits,
-          readState: walletState,
+          readState: balanceYen == null
+              ? FelicaWalletReadState.failed
+              : FelicaWalletReadState.success,
           note: balanceYen == null ? '余额暂不可读取' : null,
           errorMessage: walletError,
         ),
@@ -222,16 +183,15 @@ class SuicaAdapter implements FelicaCardAdapter {
   }
 
   /// 分批读取历史块；失败只标记部分成功，已读到的余额与记录不受影响。
-  Future<void> _readHistory(
-    FelicaCardContext context, {
-    required List<FelicaReadStatus> statuses,
-    required List<FelicaRawBlock> rawBlocks,
-    required List<SuicaHistoryRecord> records,
-  }) async {
+  Future<FelicaReadStatus> _readHistory(
+    FelicaCardContext context,
+    List<FelicaRawBlock> rawBlocks,
+    List<SuicaHistoryRecord> records,
+  ) async {
+    const stage = 'Suica 历史记录';
     const first = SuicaServiceCodes.historyFirstBlock;
     const last = SuicaServiceCodes.historyLastBlock;
     const chunk = SuicaServiceCodes.historyChunk;
-    var ok = true;
     var recordCount = records.where((record) => !record.isBlank).length;
 
     // Block zero was read for the wallet above; do not read or append it twice.
@@ -247,31 +207,16 @@ class SuicaAdapter implements FelicaCardAdapter {
           serviceCodes: _sfServiceCodes,
           blockListElements: elements,
         );
-        if (!result.ok) {
-          ok = false;
-          statuses.add(
-            FelicaReadStatus(
-              stage: 'Suica 历史记录',
-              state: FelicaReadState.partial,
-              message:
-                  '块 $start-$end 读取失败'
-                  '（状态 ${FelicaHex.wordCode(result.statusCode)}），停止读取历史',
-            ),
+        final ok = result.ok;
+        if (!ok || result.blocks.length != elements.length) {
+          final reason = ok
+              ? '返回 ${result.blocks.length} 块（期望 ${elements.length}）'
+              : '读取失败（状态 ${FelicaHex.wordCode(result.statusCode)}）';
+          return FelicaReadStatus(
+            stage: stage,
+            state: FelicaReadState.partial,
+            message: '块 $start-$end $reason，停止读取历史',
           );
-          break;
-        }
-        if (result.blocks.length != elements.length) {
-          ok = false;
-          statuses.add(
-            FelicaReadStatus(
-              stage: 'Suica 历史记录',
-              state: FelicaReadState.partial,
-              message:
-                  '块 $start-$end 返回 ${result.blocks.length} 块'
-                  '（期望 ${elements.length}），停止读取历史',
-            ),
-          );
-          break;
         }
         for (var i = 0; i < result.blocks.length; i++) {
           final blockNumber = start + i;
@@ -287,56 +232,26 @@ class SuicaAdapter implements FelicaCardAdapter {
           if (!record.isBlank) recordCount++;
         }
       } on FelicaProtocolException catch (e) {
-        ok = false;
-        statuses.add(
-          FelicaReadStatus(
-            stage: 'Suica 历史记录',
-            state: e.transportFailure != null || e.stopsSession
-                ? e.readState
-                : FelicaReadState.partial,
-            message: '块 $start-$end 读取异常：${e.message}',
-            rawResponse: e.raw,
-            transportFailure: e.transportFailure,
-          ),
+        return statusWithEvidence(
+          stage,
+          e.transportFailure != null || e.stopsSession
+              ? e.readState
+              : FelicaReadState.partial,
+          '块 $start-$end 读取异常：${e.message}',
+          e,
         );
-        break;
       }
     }
 
-    if (ok) {
-      statuses.add(
-        FelicaReadStatus(
-          stage: 'Suica 历史记录',
-          state: FelicaReadState.success,
-          message: '已读取块 $first-$last，有效记录 $recordCount 条',
-        ),
-      );
-    }
+    return FelicaReadStatus(
+      stage: stage,
+      state: FelicaReadState.success,
+      message: '已读取块 $first-$last，有效记录 $recordCount 条',
+    );
   }
 
-  /// 防御式回退：IDm 异常时不做任何服务访问，按通用 FeliCa 展示。
+  /// IDm 异常或服务不可用时不读取任何块，按通用 FeliCa 展示。
   static FelicaScanResult _genericFallback(
-    FelicaCardContext context,
-    String reason,
-  ) => FelicaScanResult(
-    cardType: FelicaCardProfiles.generic.cardType,
-    displayName: FelicaCardProfiles.generic.displayName,
-    cardProductType: FelicaCardType.unknown,
-    idm: context.idm,
-    systemCodes: context.systemCodes,
-    frames: context.protocol.frames,
-    statuses: [
-      FelicaReadStatus(
-        stage: 'Suica 卡型识别',
-        state: FelicaReadState.unsupported,
-        message: reason,
-      ),
-    ],
-    scannedAt: DateTime.now(),
-  );
-
-  /// 服务不可用：不读取块，也不把卡型标成 Suica。
-  static FelicaScanResult _unverifiedService(
     FelicaCardContext context,
     List<FelicaReadStatus> statuses,
   ) => FelicaScanResult(

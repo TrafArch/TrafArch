@@ -21,7 +21,6 @@ import '../features/transit_analysis/balance_interpretation.dart';
 import '../protocols/transit/card_parser.dart';
 import '../features/reference_data/data/tunion_knowledge_base.dart';
 import '../platform/storage/settings_store.dart';
-import '../platform/browser/feedback_browser.dart';
 import '../protocols/felica/felica.dart';
 import '../platform/storage/app_logger.dart';
 import '../platform/storage/log_exporter.dart';
@@ -70,7 +69,6 @@ export '../features/archive/application/archive_controller.dart'
 /// resources; this object wires their lifetimes and propagates UI notifications.
 class AppDependencies extends OwnedNotifier {
   AppDependencies({
-    @Deprecated('随时读取已在正式版移除。') bool readAnytimeAvailable = false,
     NfcChannel? channel,
     Stream<NfcAdapterState>? nfcAdapterStates,
     Future<bool?> Function()? felicaReaderSupport,
@@ -82,12 +80,9 @@ class AppDependencies extends OwnedNotifier {
     AppDatabase? database,
     UpdateService? updateService,
     ReferenceStreamUpdate? updateReferenceStream,
-    FeedbackBrowser? feedbackBrowser,
     ArchiveDocumentStore? archiveDocumentStore,
-    ImageDocumentStore? imageDocumentStore,
     MemoryPlatform? memoryPlatform,
-    OpenDownloadedBusDatabase? openBusDatabase,
-  }) : _openBusDatabase = openBusDatabase ?? openDownloadedBusTuWithIdentity {
+  }) {
     updates =
         updateService ??
         UpdateService(
@@ -113,15 +108,10 @@ class AppDependencies extends OwnedNotifier {
           appVersion: AppInfo.version,
           buildNumber: AppInfo.buildNumber,
         );
-    final exporter = logExporter ?? const MethodChannelLogExporter();
     _database = database ?? AppDatabase();
     _ownsDatabase = database == null;
     final store = settingsStore ?? FileSettingsStore();
-    settings = SettingsController(
-      store,
-      _logger,
-      browser: feedbackBrowser ?? const MethodChannelFeedbackBrowser(),
-    );
+    settings = SettingsController(store, _logger);
     references = ReferenceDataController(assets);
     referenceUpdates = updateReferenceStream == null
         ? ReferenceUpdateCoordinator.production(references)
@@ -131,20 +121,21 @@ class AppDependencies extends OwnedNotifier {
           );
     _startupReferenceUpdates =
         Platform.isAndroid || updateReferenceStream != null;
-    qr = QrController(log: (_) {}, diagnostics: _logger);
-    diagnostics = DiagnosticsController(_logger, exporter);
-    archive = ArchiveController(CardRepository(_database), exporter, (_) {});
+    qr = QrController(diagnostics: _logger);
+    diagnostics = DiagnosticsController(
+      _logger,
+      logExporter ?? const MethodChannelLogExporter(),
+    );
+    archive = ArchiveController(CardRepository(_database));
     archiveTransfer = ArchiveTransferController(
       archive.repository,
       archiveDocumentStore ?? const MethodChannelArchiveDocumentStore(),
       knowledge: () => references.knowledge,
     );
-    images = imageDocumentStore ?? const MethodChannelImageDocumentStore();
     scan = ScanController(
       channel: channel ?? const MethodChannelNfcChannel(),
       felicaChannel: felicaChannel ?? const MethodChannelFelicaChannel(),
       coordinator: const CardReadCoordinator(),
-      logEvent: (_) {},
       diagnostics: _logger,
     );
     scan.onStarted = () {
@@ -202,18 +193,16 @@ class AppDependencies extends OwnedNotifier {
   late final DiagnosticsController diagnostics;
   late final ArchiveController archive;
   late final ArchiveTransferController archiveTransfer;
-  late final ImageDocumentStore images;
+  final ImageDocumentStore images = const MethodChannelImageDocumentStore();
   late final ScanController scan;
   late final AppLogger _logger;
   late final AppDatabase _database;
   late final bool _ownsDatabase;
   late final List<OwnedNotifier> _children;
-  final OpenDownloadedBusDatabase _openBusDatabase;
   ScanPresentation? _view;
   Future<void>? _initializing;
   Future<void>? _archiveIndexPreparation;
   int _scanRequest = 0;
-  int _lastStartedRead = 0;
   int? _unifiedScanRequest;
   int? _completedScanRequest;
   bool _gallerySave = false;
@@ -653,7 +642,7 @@ class AppDependencies extends OwnedNotifier {
         await supplementBusCycles(
           knowledge: knowledge,
           records: card.transitProcessRecords,
-          open: _openBusDatabase,
+          open: openDownloadedBusTuWithIdentity,
         ),
       _ => null,
     };
@@ -678,48 +667,36 @@ class AppDependencies extends OwnedNotifier {
         'fields': trip.toJson(),
       });
     }
-    archive.stage(
-      view,
-      id,
-      readAt,
-      scan.frames,
-      metadataIssues: scan.tag?.metadataIssues ?? const [],
-      prepareSave: !deferSave,
-    );
-    _completedCapture = archive.pending;
-    final capturedCard = view.parsedCard;
-    if (capturedCard != null) {
+    _stageCapture(view, id, readAt, prepareSave: !deferSave);
+    if (view.parsedCard case final parsed?) {
       final identified = archive.identified;
       scan.addStructuredDiagnostic(id, 'card_info', {
         'cardNumber':
             identified?.cardNumber ??
-            capturedCard.localCard?.info.cardNumber ??
+            parsed.localCard?.info.cardNumber ??
             view.cityUnionPublicInfo?.cityCardNumber ??
-            capturedCard.info.displayCardNumber,
-        'applicationSerialRaw': capturedCard.info.applicationSerial,
+            parsed.info.displayCardNumber,
+        'applicationSerialRaw': parsed.info.applicationSerial,
         'cardName':
             identified?.displayName ??
             view.knowledge.cardPrefixes
-                .lookupByIssuerId(capturedCard.info.issuerId)
+                .lookupByIssuerId(parsed.info.issuerId)
                 ?.cardName ??
             view.cityUnionCard?.cardName ??
-            capturedCard.localCard?.info.cardKindLabel ??
-            capturedCard.parserName,
-        'cardType': identified?.identity.cardType ?? capturedCard.parserId,
+            parsed.localCard?.info.cardKindLabel ??
+            parsed.parserName,
+        'cardType': identified?.identity.cardType ?? parsed.parserId,
         'cardTypeLabel': identified == null
-            ? capturedCard.parserName
+            ? parsed.parserName
             : cardTypeLabel(identified.identity.cardType),
         'cardFamily': view.analysis?.identity.cardFamily,
-        'cardKindRaw': capturedCard.info.cardKind,
-        'cardTypeRaw': capturedCard.info.cardTypeId,
-        'parserId': capturedCard.parserId,
-        'parserName': capturedCard.parserName,
-        'selectedAid': capturedCard.selectedAidHex,
+        'cardKindRaw': parsed.info.cardKind,
+        'cardTypeRaw': parsed.info.cardTypeId,
+        'parserId': parsed.parserId,
+        'parserName': parsed.parserName,
+        'selectedAid': parsed.selectedAidHex,
         'identificationState': 'resolved',
       });
-    }
-    final parsed = view.parsedCard;
-    if (parsed != null) {
       final balance = view.balanceInterpretation;
       final display = balance?.isOctopusTunion == true
           ? balance!.accountBalanceText
@@ -901,32 +878,6 @@ class AppDependencies extends OwnedNotifier {
     if (_ordinaryStop case final closing?) await closing;
   }
 
-  /// A tap away from home is provisional until the save decision is resolved.
-  /// Restore display data only, never the old radio session or acquisition ID.
-  void Function() preserveRead() {
-    final restoreEvidence = scan.preserveEvidence();
-    final restoreArchive = archive.preserveSession();
-    final previous = (
-      view: _view,
-      completedScanRequest: _completedScanRequest,
-      completedCapture: _completedCapture,
-      recoveredCapture: recoveredCapture,
-      recoveryNotice: recoveryNotice,
-    );
-    final request = _scanRequest + 1;
-    return () {
-      if (disposed || _lastStartedRead != request) return;
-      restoreEvidence();
-      restoreArchive();
-      _view = previous.view;
-      _completedScanRequest = previous.completedScanRequest;
-      _completedCapture = previous.completedCapture;
-      recoveredCapture = previous.recoveredCapture;
-      recoveryNotice = previous.recoveryNotice;
-      notifyListeners();
-    };
-  }
-
   ArchiveConflictPolicy get archiveConflictPolicy =>
       settings.archiveConflictPolicy;
   bool get monetEnabled => settings.monetEnabled;
@@ -977,13 +928,11 @@ class AppDependencies extends OwnedNotifier {
     String? cityCode,
     int? decodedCarrierType,
     DateTime? transactionTime,
-    bool busLookupEnabled = false,
   }) => references.resolveCuStationName(
     terminalNumber,
     cityCode: cityCode,
     decodedCarrierType: decodedCarrierType,
     transactionTime: transactionTime,
-    busLookupEnabled: busLookupEnabled,
   );
   bool _parseQr(bool Function() parse) {
     _qrContentRevision++;
@@ -1082,15 +1031,13 @@ class AppDependencies extends OwnedNotifier {
   }) async {
     if (_qrAcquiring || nfcUnavailableMessage != null) return;
     final request = ++_scanRequest;
-    if (disposed || _preparingRecovery || savingRecoveredCapture) {
-      return;
-    }
+    if (disposed || _preparingRecovery || savingRecoveredCapture) return;
+    bool current() => !disposed && request == _scanRequest;
     claimStartupNavigation();
     final supersedesRead =
         _unifiedScanRequest != null ||
         scan.scanning ||
         (discovered == null && scan.listening);
-    _lastStartedRead = request;
     _unifiedScanRequest = request;
     notifyListeners();
     try {
@@ -1098,35 +1045,31 @@ class AppDependencies extends OwnedNotifier {
         await _stopOrdinaryScan();
       }
       if (_ordinaryStop case final closing?) await closing;
-      if (disposed || request != _scanRequest || nfcReleaseFailed) {
-        return;
-      }
+      if (!current() || nfcReleaseFailed) return;
       // Keep the initialized ordinary reader's synchronous discovery start.
       if (!settings.initialized) await settings.initialize();
-      if (disposed || request != _scanRequest) return;
+      if (!current()) return;
       _gallerySave = gallerySave;
       // scanOnce completes only after its physical NFC close barrier.
       await scan.scanOnce(discovered: discovered);
-      if (disposed || request != _scanRequest || scan.releaseError != null) {
+      if (!current() || scan.releaseError != null) return;
+      final view = _view;
+      if (view == null ||
+          !current() ||
+          nfcReleaseFailed ||
+          scan.phase != ScanPhase.complete ||
+          !identical(_view, view)) {
         return;
       }
-      final view = _view;
-      if (view == null) return;
-      if (!disposed &&
-          request == _scanRequest &&
-          !nfcReleaseFailed &&
-          scan.phase == ScanPhase.complete &&
-          identical(_view, view)) {
-        _completedScanRequest = request;
-        if (_deferredCaptureId case final id?) {
-          _stageCapture(view, id);
-        }
-        if (!disposed && request == _scanRequest) {
-          await archive.autoSave(
-            policy: settings.archiveConflictPolicy,
-            existingOnly: !autoSaveEnabled,
-          );
-        }
+      _completedScanRequest = request;
+      if (_deferredCaptureId case final id?) {
+        _stageCapture(view, id, scan.tag!.timestamp);
+      }
+      if (current()) {
+        await archive.autoSave(
+          policy: settings.archiveConflictPolicy,
+          existingOnly: !autoSaveEnabled,
+        );
       }
     } finally {
       if (_unifiedScanRequest == request) {
@@ -1136,14 +1079,19 @@ class AppDependencies extends OwnedNotifier {
     }
   }
 
-  void _stageCapture(ScanPresentation view, String id) {
-    final readAt = scan.tag!.timestamp;
+  void _stageCapture(
+    ScanPresentation view,
+    String id,
+    DateTime readAt, {
+    bool prepareSave = true,
+  }) {
     archive.stage(
       view,
       id,
       readAt,
       scan.frames,
-      metadataIssues: scan.tag!.metadataIssues,
+      metadataIssues: scan.tag?.metadataIssues ?? const [],
+      prepareSave: prepareSave,
     );
     _completedCapture = archive.pending;
   }
@@ -1169,11 +1117,8 @@ class AppDependencies extends OwnedNotifier {
     return stopping;
   }
 
-  Future<bool> acceptPendingSave(
-    String id, {
-    ArchiveConflictPolicy? conflictPolicy,
-  }) async =>
-      (await savePendingCard(id, conflictPolicy: conflictPolicy)).succeeded;
+  Future<bool> acceptPendingSave(String id) async =>
+      (await savePendingCard(id)).succeeded;
 
   Future<ArchiveSaveResult> savePendingCard(
     String id, {
@@ -1191,13 +1136,6 @@ class AppDependencies extends OwnedNotifier {
       onClaim: _discardRecoveryFile,
     );
   }
-
-  @Deprecated('随时读取已在正式版移除，仅用于旧调用兼容。')
-  bool get readAnytimeEnabled => settings.readAnytimeEnabled;
-
-  @Deprecated('随时读取已在正式版移除。')
-  Future<void> setReadAnytimeEnabled(bool enabled) =>
-      settings.setReadAnytimeEnabled(enabled);
 
   /// Keep the ordinary recovery check lightweight. Imported cards may still
   /// have their original identity until the first confirmed NFC overwrite.

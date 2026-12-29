@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,11 +8,11 @@ import 'package:transit_card_analyzer/features/settings/application/settings_con
 import 'package:transit_card_analyzer/features/settings/presentation/firebase_analytics_tile.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
-import 'support/gallery_scroll.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_wallpaper.dart';
 
 void main() {
@@ -60,31 +58,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
     expect(changes, [false]);
-    await tester.tap(find.text('不同意并退出'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('不同意并退出'));
     expect(changes, [false]);
     expect(store.values, isEmpty);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(changes, [false]);
     expect(find.text('未能保存同意记录，请重试。'), findsOneWidget);
     store.fail = false;
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(store.values, isEmpty);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(changes, [false, false]);
   });
 
   testWidgets('旧同意记录不自动授权分析，设置页可切换且重启保留', (tester) async {
     final store = MemorySettingsStore({SettingsKeys.legalConsent: 'true'});
-    final gallery = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    final gallery = sampleGalleryController();
     addTearDown(gallery.dispose);
     gallery.navigate(GalleryPage.settings);
     Future<void> start() async {
@@ -105,42 +94,32 @@ void main() {
       matching: find.byIcon(Icons.analytics_outlined),
     );
     expect(analyticsIcon, findsNothing);
+    Future<void> revealPreference(double distance) async {
+      await tester.scrollGalleryTo(tile, distance);
+      await tester.pumpAndSettle();
+      expect(analyticsIcon, findsOneWidget);
+    }
+
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(changes, [false, true]);
-    await tester.scrollUntilVisible(
-      tile,
-      180,
-      scrollable: galleryVerticalScroll(),
-    );
-    await tester.pumpAndSettle();
-    expect(analyticsIcon, findsOneWidget);
+    await revealPreference(180);
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(changes.last, isFalse);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     await start();
     expect(find.text(LegalConsentPrompt.title), findsNothing);
     expect(changes.last, isFalse);
-    await tester.scrollUntilVisible(
-      tile,
-      160,
-      scrollable: galleryVerticalScroll(),
-    );
-    await tester.pumpAndSettle();
-    expect(analyticsIcon, findsOneWidget);
+    await revealPreference(160);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     failEnabling = true;
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(find.text('未能更新 Firebase 分析，请重试。'), findsOneWidget);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     failEnabling = false;
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(changes.last, isTrue);
     await start();
     expect(changes.last, isTrue);
@@ -190,22 +169,35 @@ void main() {
     });
   }
 
+  Completer<bool> delayQuery() {
+    final query = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isAvailable') return query.future;
+      changes.add(call.arguments as bool);
+      return null;
+    });
+    return query;
+  }
+
+  MemorySettingsStore optedInStore() {
+    final store = MemorySettingsStore({
+      SettingsKeys.legalConsent: 'v3:analytics-on',
+    });
+    return store;
+  }
+
+  AnalyticsPreferenceScope preferenceOf(WidgetTester tester) {
+    final preference = AnalyticsPreferenceScope.maybeOf(tester.element(tile))!;
+    return preference;
+  }
+
   for (final hasSdk in [true, false]) {
     testWidgets('查询期间撤回先保存关闭选择，迟到查询不会启动采集 hasSdk=$hasSdk', (tester) async {
-      final query = Completer<bool>();
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'isAvailable') return query.future;
-        changes.add(call.arguments as bool);
-        return null;
-      });
-      final store = MemorySettingsStore({
-        SettingsKeys.legalConsent: 'v3:analytics-on',
-      });
+      final query = delayQuery();
+      final store = optedInStore();
       await tester.pumpWidget(withPreference(store));
       await tester.pump();
-      final preference = AnalyticsPreferenceScope.maybeOf(
-        tester.element(tile),
-      )!;
+      final preference = preferenceOf(tester);
       await tester.tap(tile);
       await tester.pump();
       final write = preference.pendingWrite!();
@@ -223,12 +215,7 @@ void main() {
   }
 
   testWidgets('查询期间撤回写入失败，迟到查询不执行旧授权并保留重试', (tester) async {
-    final query = Completer<bool>();
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'isAvailable') return query.future;
-      changes.add(call.arguments as bool);
-      return null;
-    });
+    final query = delayQuery();
     final store = _RollbackFailingStore()
       ..values[SettingsKeys.legalConsent] = 'v3:analytics-on';
     await tester.pumpWidget(withPreference(store));
@@ -242,8 +229,7 @@ void main() {
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
     expect(find.textContaining('请重试'), findsOneWidget);
     store.canDisable = true;
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     expect(changes.last, isFalse);
     expect(find.textContaining('请重试'), findsNothing);
@@ -265,15 +251,11 @@ void main() {
         }
         return null;
       });
-      final store = MemorySettingsStore({
-        SettingsKeys.legalConsent: 'v3:analytics-on',
-      });
+      final store = optedInStore();
       await tester.pumpWidget(withPreference(store));
       await tester.pump();
       expect(changes, [true]);
-      final preference = AnalyticsPreferenceScope.maybeOf(
-        tester.element(tile),
-      )!;
+      final preference = preferenceOf(tester);
       final logger = AppLogger(store: MemoryLogStore());
       final settings = SettingsController(store, logger)
         ..pendingConsentWrite = preference.pendingWrite
@@ -307,16 +289,13 @@ void main() {
   for (final enable in [true, false]) {
     testWidgets('已保存首次同意时应用分析选择异常，不再要求重复同意 enable=$enable', (tester) async {
       final store = MemorySettingsStore();
-      await tester.pumpWidget(withPreference(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(withPreference(store));
       if (!enable) {
-        await tester.tap(tile);
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(tile);
       }
       failEnabling = enable;
       failDisabling = !enable;
-      await tester.tap(find.text('同意并继续'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('同意并继续'));
       expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
       expect(find.byKey(const Key('home')), findsOneWidget);
       expect(find.text('不同意并退出'), findsNothing);
@@ -329,8 +308,7 @@ void main() {
       expect(changes, isNot(contains(true)));
       failEnabling = failDisabling = false;
       await tester.pumpWidget(const SizedBox());
-      await tester.pumpWidget(withPreference(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(withPreference(store));
       expect(find.byKey(const Key('home')), findsOneWidget);
       expect(tester.widget<SwitchListTile>(tile).value, isFalse);
       expect(changes, isNot(contains(true)));
@@ -340,18 +318,15 @@ void main() {
   testWidgets('已同意后开启分析失败且回写关闭选择失败，展示真实偏好并允许撤回', (tester) async {
     final store = _RollbackFailingStore();
     failEnabling = true;
-    await tester.pumpWidget(withPreference(store));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(withPreference(store));
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(find.byKey(const Key('home')), findsOneWidget);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
     expect(tester.widget<SwitchListTile>(tile).value, isTrue);
     expect(find.textContaining('未能保存关闭选择'), findsOneWidget);
     expect(changes.last, isFalse);
     store.canDisable = true;
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
     expect(find.textContaining('未能保存关闭选择'), findsNothing);
@@ -365,19 +340,16 @@ void main() {
       failQuery = queryError;
       final store = _RollbackFailingStore();
       store.values[SettingsKeys.legalConsent] = 'v3:analytics-on';
-      await tester.pumpWidget(withPreference(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(withPreference(store));
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
       expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
       expect(find.textContaining('撤回'), findsOneWidget);
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(tile);
       expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-on');
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
       expect(find.textContaining('请重试'), findsOneWidget);
       store.canDisable = true;
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(tile);
       expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
       expect(tester.widget<SwitchListTile>(tile).value, isFalse);
       expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
@@ -385,8 +357,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       available = true;
       failQuery = false;
-      await tester.pumpWidget(withPreference(store));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(withPreference(store));
       expect(tester.widget<SwitchListTile>(tile).value, isFalse);
       expect(changes.last, isFalse);
       expect(changes, isNot(contains(true)));
@@ -395,22 +366,16 @@ void main() {
 
   for (final recovered in [false, true]) {
     testWidgets('查询和停用都失败后撤回授权仍会确认停用状态，通道恢复=$recovered', (tester) async {
-      final store = MemorySettingsStore({
-        SettingsKeys.legalConsent: 'v3:analytics-on',
-      });
+      final store = optedInStore();
       failQuery = true;
       failDisabling = true;
-      await tester.pumpWidget(withPreference(store));
-      await tester.pumpAndSettle();
-      final preference = AnalyticsPreferenceScope.maybeOf(
-        tester.element(tile),
-      )!;
+      await tester.mountAndSettle(withPreference(store));
+      final preference = preferenceOf(tester);
       final before = preference.failureRevision!();
       expect(tester.widget<SwitchListTile>(tile).value, isTrue);
       failQuery = false;
       failDisabling = !recovered;
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(tile);
       expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
       expect(tester.widget<SwitchListTile>(tile).value, isFalse);
       expect(changes, recovered ? [false] : isEmpty);
@@ -423,22 +388,14 @@ void main() {
   }
 
   testWidgets('分析查询没有回执也按本机协议启动，迟到查询不能开启已撤回的分析', (tester) async {
-    final query = Completer<bool>();
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'isAvailable') return query.future;
-      changes.add(call.arguments as bool);
-      return null;
-    });
-    final store = MemorySettingsStore({
-      SettingsKeys.legalConsent: 'v3:analytics-on',
-    });
+    final query = delayQuery();
+    final store = optedInStore();
     await tester.pumpWidget(withPreference(store));
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('home')), findsOneWidget);
     expect(changes, [false]);
-    await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(tile);
     expect(store.values[SettingsKeys.legalConsent], 'v3:analytics-off');
     query.complete(true);
     await tester.pumpAndSettle();
@@ -455,12 +412,9 @@ void main() {
       await retry.future;
       return null;
     });
-    final store = MemorySettingsStore({
-      SettingsKeys.legalConsent: 'v3:analytics-on',
-    });
-    await tester.pumpWidget(withPreference(store));
-    await tester.pumpAndSettle();
-    final preference = AnalyticsPreferenceScope.maybeOf(tester.element(tile))!;
+    final store = optedInStore();
+    await tester.mountAndSettle(withPreference(store));
+    final preference = preferenceOf(tester);
     final before = preference.failureRevision!();
     await tester.tap(tile);
     await tester.pump();
@@ -493,8 +447,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(changes, isEmpty);
     expect(find.byKey(home), findsOneWidget);
   });

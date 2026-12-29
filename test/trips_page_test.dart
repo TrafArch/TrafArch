@@ -1,5 +1,6 @@
 import 'package:transit_card_analyzer/features/reference_data/data/reference_package.dart';
 
+import 'support/hex_fixture.dart';
 import 'support/published_reference_fixture.dart';
 
 import 'package:transit_card_analyzer/features/reference_data/data/tu_database.dart';
@@ -64,10 +65,7 @@ void main() {
 
   group('行程解析管道（模型级）', () {
     test('命中站点代码表：解析出城市 / 线路 / 站点 / 类型', () async {
-      final app = await _scan(
-        _FakeNfcChannel()
-          ..enqueueWalletScript(record: _record(terminal: '391002003100')),
-      );
+      final app = await _scanWallet(record: _record(terminal: '391002003100'));
       final trip = app.analysis!.trips.single;
       expect(
         app.knowledgeBase!.stationCodes
@@ -83,9 +81,7 @@ void main() {
     });
 
     test('终端未匹配规则：保持无位置（不猜测）', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(record: _record()),
-      );
+      final app = await _scanWallet();
       final trip = app.analysis!.trips.single;
       expect(trip.isConsume, isTrue);
       expect(trip.hasLocation, isFalse);
@@ -95,11 +91,7 @@ void main() {
     });
 
     test('充值交易（0x02）：类型与 + 金额', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', rawType: 0x02),
-        ),
-      );
+      final app = await _scanWallet(record: _record(rawType: 0x02));
       final trip = app.analysis!.trips.single;
       expect(trip.typeName, '充值');
       expect(trip.isConsume, isFalse);
@@ -108,11 +100,9 @@ void main() {
     });
 
     test('充值交易配对 0x1E：保留原始记录余额，钱包优先', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', rawType: 0x02),
-          cycleRecord: _cycleRecord(typeCode: 0x09),
-        ),
+      final app = await _scanWallet(
+        record: _record(rawType: 0x02),
+        cycleRecord: _cycleRecord(typeCode: 0x09),
       );
       final trip = app.analysis!.trips.single;
       expect(trip.typeName, '充值');
@@ -132,11 +122,9 @@ void main() {
     ]) {
       test('方向错配或未知类型 ${types.$1}/${types.$2}：余额与站点分别取证', () async {
         final database = _memoryDatabase();
-        final app = await _scan(
-          _FakeNfcChannel()..enqueueWalletScript(
-            record: _record(rawType: types.$1),
-            cycleRecord: _cycleRecord(typeCode: types.$2),
-          ),
+        final app = await _scanWallet(
+          record: _record(rawType: types.$1),
+          cycleRecord: _cycleRecord(typeCode: types.$2),
           database: database,
         );
         final trip = app.analysis!.trips.single;
@@ -155,10 +143,7 @@ void main() {
 
     test('同分钟不同秒且POS不匹配不融合、不作为余额证据', () async {
       final cycle = _cycleRecord()..[31] = 0x01;
-      final app = await _scan(
-        _FakeNfcChannel()
-          ..enqueueWalletScript(record: _record(), cycleRecord: cycle),
-      );
+      final app = await _scanWallet(cycleRecord: cycle);
       final trip = app.analysis!.trips.single;
       expect(trip.stationLabel, isNull);
       expect(trip.displayProcessKey, isNull);
@@ -169,12 +154,7 @@ void main() {
 
     test('同分钟多候选优先精确秒余额配对', () async {
       final other = _cycleRecord()..[31] = 0x01;
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(),
-          cycleRecord: [...other, ..._cycleRecord()],
-        ),
-      );
+      final app = await _scanWallet(cycleRecord: [...other, ..._cycleRecord()]);
       final trip = app.analysis!.trips.single;
       expect(trip.balanceAfterFen, 10000);
       expect(trip.matchedProcessTrip!.balanceFen, 5340);
@@ -183,11 +163,8 @@ void main() {
     });
 
     test('精确秒重复候选不能作为余额证据', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(),
-          cycleRecord: [..._cycleRecord(), ..._cycleRecord()],
-        ),
+      final app = await _scanWallet(
+        cycleRecord: [..._cycleRecord(), ..._cycleRecord()],
       );
       final trip = app.analysis!.trips.single;
       expect(trip.balanceAfterFen, 10000);
@@ -196,10 +173,7 @@ void main() {
     });
 
     test('站点编码未收录：线路命中名称、站点回退原始编码', () async {
-      final app = await _scan(
-        _FakeNfcChannel()
-          ..enqueueWalletScript(record: _record(terminal: '391002999999')),
-      );
+      final app = await _scanWallet(record: _record(terminal: '391002999999'));
       final trip = app.analysis!.trips.single;
       expect(
         app.knowledgeBase!.stationCodes.lookupLineName(
@@ -213,12 +187,7 @@ void main() {
     });
 
     test('终端未命中：0x1E 出站记录按时间 + 金额配对补齐位置 / 分类 / 余额', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          cycleRecord: _cycleRecord(),
-        ),
-      );
+      final app = await _scanWallet(cycleRecord: _cycleRecord());
       final trip = app.analysis!.trips.single;
       expect(trip.cityName, '福州市');
       expect(trip.lineLabel, '2号线');
@@ -230,13 +199,11 @@ void main() {
     });
 
     test('无 0x1E：按钱包余额与交易金额倒推交易后余额', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: [
-            ..._record(seq: 2, amountFen: 1000, day: 2, rawType: 0x02),
-            ..._record(seq: 1, amountFen: 4660, day: 1),
-          ],
-        ),
+      final app = await _scanWallet(
+        record: [
+          ..._record(seq: 2, amountFen: 1000, day: 2, rawType: 0x02),
+          ..._record(seq: 1, amountFen: 4660, day: 1),
+        ],
       );
       final trips = app.analysis!.trips;
       expect(trips.length, 2);
@@ -251,11 +218,9 @@ void main() {
     });
 
     test('复合消费（0x09）配对 0x1E 出站：状态短名与站点', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', rawType: 0x09),
-          cycleRecord: _cycleRecord(),
-        ),
+      final app = await _scanWallet(
+        record: _record(rawType: 0x09),
+        cycleRecord: _cycleRecord(),
       );
       final trip = app.analysis!.trips.single;
       expect(trip.rideStatusName, '出站');
@@ -264,42 +229,28 @@ void main() {
     });
 
     test('复合消费（0x09）未配对 0x1E：无状态短名（不猜测）', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', rawType: 0x09),
-        ),
-      );
+      final app = await _scanWallet(record: _record(rawType: 0x09));
       final trip = app.analysis!.trips.single;
       expect(trip.typeName, '复合消费');
       expect(trip.rideStatusName, isNull);
     });
 
     test('异地用卡：0x1E 交易城市与卡片城市不同', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          cycleRecord: _cycleRecord(cityCode: '1100'),
-        ),
+      final app = await _scanWallet(
+        cycleRecord: _cycleRecord(cityCode: '1100'),
       );
       expect(app.isRemoteUse(app.analysis!.trips.single.cityCode), isTrue);
     });
 
     test('异地用卡：0x1A 进出站记录按出闸城市判定', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-        ),
-      );
+      final app = await _scanWallet(varRecord: _railRecord());
       expect(app.isRemoteUse(app.railTransitRecord?.exitCityCode), isTrue);
     });
 
     test('0 元交易配对 0x1E 进站：进入进站态', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', amountFen: 0),
-          cycleRecord: _cycleRecord(typeCode: 0x01, amountFen: 0),
-        ),
+      final app = await _scanWallet(
+        record: _record(amountFen: 0),
+        cycleRecord: _cycleRecord(typeCode: 0x01, amountFen: 0),
       );
       final trip = app.analysis!.trips.single;
       expect(trip.isEntry, isTrue);
@@ -310,20 +261,14 @@ void main() {
     });
 
     test('0 元交易未配对进站记录：保持普通行程（不猜测）', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', amountFen: 0),
-        ),
-      );
+      final app = await _scanWallet(record: _record(amountFen: 0));
       expect(app.analysis!.trips.single.isEntry, isFalse);
     });
 
     test('0 元交易配对 0x1E 出站：不误判为进站', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', amountFen: 0),
-          cycleRecord: _cycleRecord(typeCode: 0x04, amountFen: 0),
-        ),
+      final app = await _scanWallet(
+        record: _record(amountFen: 0),
+        cycleRecord: _cycleRecord(typeCode: 0x04, amountFen: 0),
       );
       final trip = app.analysis!.trips.single;
       expect(trip.isEntry, isFalse);
@@ -331,11 +276,9 @@ void main() {
     });
 
     test('0 元交易配对 0x1A 记录 1 进站：补齐进站城市与站点', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', amountFen: 0),
-          varRecord: _railRecord(entryTime: DateTime(2024, 5, 1, 8, 30)),
-        ),
+      final app = await _scanWallet(
+        record: _record(amountFen: 0),
+        varRecord: _railRecord(entryTime: DateTime(2024, 5, 1, 8, 30)),
       );
       final trip = app.analysis!.trips.single;
       expect(trip.isEntry, isTrue);
@@ -345,11 +288,9 @@ void main() {
     });
 
     test('0 元交易未配对上 0x1A：不补齐（不猜测）', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012', amountFen: 0),
-          varRecord: _railRecord(), // 进站 2026-08-08 09:06:02，与交易不同分钟
-        ),
+      final app = await _scanWallet(
+        record: _record(amountFen: 0),
+        varRecord: _railRecord(), // 进站 2026-08-08 09:06:02，与交易不同分钟
       );
       final trip = app.analysis!.trips.single;
       expect(trip.isEntry, isFalse);
@@ -358,12 +299,7 @@ void main() {
     });
 
     test('0x1A 记录 1：解析出城市轨道进出站记录', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-        ),
-      );
+      final app = await _scanWallet(varRecord: _railRecord());
       final rec = app.railTransitRecord!;
       expect(rec.statusName, '出闸');
       expect(rec.entryTime, DateTime(2026, 8, 8, 9, 6, 2));
@@ -379,22 +315,16 @@ void main() {
     });
 
     test('0x1A 记录 1 未写入：不产出进出站记录', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: List.filled(85, 0x00), // 初始值（全 0）
-        ),
+      final app = await _scanWallet(
+        varRecord: List.filled(85, 0x00), // 初始值（全 0）
       );
       expect(app.railTransitRecord, isNull);
       expect(app.analysis!.trips.single.hasLocation, isFalse);
     });
 
     test('0x1A 逐条读取不可用：按整体数据前缀解析', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varBlob: _railRecord(), // 整体读取兜底：85 字节裸字段体
-        ),
+      final app = await _scanWallet(
+        varBlob: _railRecord(), // 整体读取兜底：85 字节裸字段体
       );
       final rec = app.railTransitRecord!;
       expect(rec.entryTime, DateTime(2026, 8, 8, 9, 6, 2));
@@ -409,13 +339,10 @@ void main() {
       <int>[1, 2, 3],
     ]) {
       test('空白或无效 1E 不隐藏 1A：${invalid.first}', () async {
-        final app = await _scan(
-          _FakeNfcChannel()..enqueueWalletScript(
-            record: _record(),
-            varRecord: _railRecord(),
-            busRecord: _busRecord(),
-            cycleRecord: invalid,
-          ),
+        final app = await _scanWallet(
+          varRecord: _railRecord(),
+          busRecord: _busRecord(),
+          cycleRecord: invalid,
         );
         expect(app.railTransitRecord, isNotNull);
         expect(app.busTransitRecord, isNotNull);
@@ -423,12 +350,9 @@ void main() {
     }
 
     test('0x1A 与 0x1E 同时出现（城市轨道）：以 0x1E 为准', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-          cycleRecord: _cycleRecord(), // 0x1E：城市轨道交通行业
-        ),
+      final app = await _scanWallet(
+        varRecord: _railRecord(),
+        cycleRecord: _cycleRecord(), // 0x1E：城市轨道交通行业
       );
       expect(app.railTransitRecord, isNotNull); // 原始 1A 保留，按侧关联
       final trip = app.analysis!.trips.single;
@@ -440,23 +364,17 @@ void main() {
     });
 
     test('0x1A 与 0x1E 同时出现（公共汽电车）：不抑制未关联 0x1A', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-          cycleRecord: _cycleRecord(appTypeCode: 0x02), // 0x1E：公共汽电车行业
-        ),
+      final app = await _scanWallet(
+        varRecord: _railRecord(),
+        cycleRecord: _cycleRecord(appTypeCode: 0x02), // 0x1E：公共汽电车行业
       );
       expect(app.railTransitRecord, isNotNull); // 不跨行业全量隐藏
       expect(app.analysis!.trips.single.appTypeName, '公共汽电车');
     });
 
     test('0x1A 记录 2：解析出公共汽电车上下车记录', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          busRecord: _busRecord(), // 记录 1 缺省为初始值
-        ),
+      final app = await _scanWallet(
+        busRecord: _busRecord(), // 记录 1 缺省为初始值
       );
       final rec = app.busTransitRecord!;
       expect(rec.statusName, '未知(0x02)'); // 实测取值未收录，显式未知
@@ -471,24 +389,18 @@ void main() {
     });
 
     test('0x1A 记录 2 未写入：不产出上下车记录', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-          busRecord: List.filled(88, 0x00), // 记录 2 初始值（全 0）
-        ),
+      final app = await _scanWallet(
+        varRecord: _railRecord(),
+        busRecord: List.filled(88, 0x00), // 记录 2 初始值（全 0）
       );
       expect(app.busTransitRecord, isNull);
       expect(app.railTransitRecord, isNotNull);
     });
 
     test('0x1A 记录 2 与 0x1E（公共汽电车）：以 0x1E 为准', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          busRecord: _busRecord(),
-          cycleRecord: _cycleRecord(appTypeCode: 0x02), // 0x1E：公共汽电车行业
-        ),
+      final app = await _scanWallet(
+        busRecord: _busRecord(),
+        cycleRecord: _cycleRecord(appTypeCode: 0x02), // 0x1E：公共汽电车行业
       );
       expect(app.busTransitRecord, isNotNull); // 原始公交侧保留
       final trip = app.analysis!.trips.single;
@@ -498,71 +410,50 @@ void main() {
     });
 
     test('0x1A 记录 2 与 0x1E（城市轨道）：不抑制未关联公交记录', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          busRecord: _busRecord(),
-          cycleRecord: _cycleRecord(), // 0x1E：城市轨道交通行业
-        ),
+      final app = await _scanWallet(
+        busRecord: _busRecord(),
+        cycleRecord: _cycleRecord(), // 0x1E：城市轨道交通行业
       );
       expect(app.busTransitRecord, isNotNull); // 不跨行业全量隐藏
       expect(app.analysis!.trips.single.appTypeName, '城市轨道交通');
     });
 
     test('0x1A 仅有整体数据：轨道按记录 1 前缀解析，公交不猜测', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varBlob: [..._railRecord(), ..._busRecord()], // 85 + 88 字节拼接
-        ),
+      final app = await _scanWallet(
+        varBlob: [..._railRecord(), ..._busRecord()], // 85 + 88 字节拼接
       );
       expect(app.railTransitRecord, isNotNull); // 前缀按记录 1 解析
       expect(app.busTransitRecord, isNull); // 记录 2 起始位置不可定位
     });
 
-    test('八达通 TU 行程保留人民币口径，与港币账户余额分开', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
+    for (final (name, prefixHkd) in [
+      ('八达通 TU 行程保留人民币口径，与港币账户余额分开', false),
+      ('八达通前缀声明 HKD 不能把 TU 行程金额直接改标港币', true),
+    ]) {
+      test(name, () async {
+        final app = await _scanWallet(
           varRecord: _railRecord(),
           publicFile: _octopusPublicFile(),
-        ),
-        assets: _octopusAssets,
-      );
-      final trip = app.analysis!.trips.single;
-      expect(trip.amountText, '-¥46.60');
-      expect(trip.balanceAfterFen, isNull);
-      expect(trip.balanceAfterIsRecorded, isNull);
-      expect(trip.matchedProcessTrip, isNull);
-      expect(app.cardCurrency.code, 'CNY');
-      expect(app.cardCurrency.symbol, '¥');
-      expect(app.railTransitRecord!.entryBalanceFen, 2500);
-    });
-
-    test('八达通前缀声明 HKD 不能把 TU 行程金额直接改标港币', () async {
-      final app = await _scan(
-        _FakeNfcChannel()..enqueueWalletScript(
-          record: _record(terminal: '123456789012'),
-          varRecord: _railRecord(),
-          publicFile: _octopusPublicFile(),
-        ),
-        assets: {
-          ..._octopusAssets,
-          // 此处描述港币账户，不能替代 TU 文件自身的金额语义。
-          'tunion_card_meta': jsonEncode({
-            'currencyByPrefix': {'31048500': 'HKD'},
-          }),
-        },
-      );
-      final trip = app.analysis!.trips.single;
-      expect(trip.amountText, '-¥46.60');
-      expect(trip.balanceAfterFen, isNull);
-      expect(trip.balanceAfterIsRecorded, isNull);
-      expect(trip.matchedProcessTrip, isNull);
-      expect(app.cardCurrency.code, 'CNY');
-      expect(app.cardCurrency.symbol, '¥');
-      expect(app.railTransitRecord!.entryBalanceFen, 2500);
-    });
+          assets: !prefixHkd
+              ? _octopusAssets
+              : {
+                  ..._octopusAssets,
+                  // 此处描述港币账户，不能替代 TU 文件自身的金额语义。
+                  'tunion_card_meta': jsonEncode({
+                    'currencyByPrefix': {'31048500': 'HKD'},
+                  }),
+                },
+        );
+        final trip = app.analysis!.trips.single;
+        expect(trip.amountText, '-¥46.60');
+        expect(trip.balanceAfterFen, isNull);
+        expect(trip.balanceAfterIsRecorded, isNull);
+        expect(trip.matchedProcessTrip, isNull);
+        expect(app.cardCurrency.code, 'CNY');
+        expect(app.cardCurrency.symbol, '¥');
+        expect(app.railTransitRecord!.entryBalanceFen, 2500);
+      });
+    }
   });
 
   group('卡片列表与保存流程', () {
@@ -600,6 +491,28 @@ void main() {
 
 /// 注入假通道、假资产包、内存设置存储与内存数据库（卡片档案），
 /// 走一次完整扫描（scanOnce → 解析 → 识别）并返回应用状态。
+Future<AppDependencies> _scanWallet({
+  List<int>? record,
+  List<int>? varRecord,
+  List<int>? varBlob,
+  List<int>? busRecord,
+  List<int>? cycleRecord,
+  List<int>? publicFile,
+  Map<String, String>? assets,
+  AppDatabase? database,
+}) => _scan(
+  _FakeNfcChannel()..enqueueWalletScript(
+    record: record ?? _record(),
+    varRecord: varRecord,
+    varBlob: varBlob,
+    busRecord: busRecord,
+    cycleRecord: cycleRecord,
+    publicFile: publicFile,
+  ),
+  assets: assets,
+  database: database,
+);
+
 Future<AppDependencies> _scan(
   _FakeNfcChannel channel, {
   Map<String, String>? assets,
@@ -892,7 +805,7 @@ List<int> _record({
   (amountFen >> 8) & 0xFF,
   amountFen & 0xFF,
   rawType,
-  ..._bcd(terminal),
+  ...fromHex(terminal),
   0x20,
   0x24,
   0x05,
@@ -900,11 +813,6 @@ List<int> _record({
   0x08,
   0x30,
   0x00, // 08:30:00
-];
-
-List<int> _bcd(String digits) => [
-  for (var i = 0; i < digits.length; i += 2)
-    int.parse(digits.substring(i, i + 2), radix: 16),
 ];
 
 /// 7 字节 BCD 时间戳（YYYYMMDDhhmmss，如 0x20 0x26 … 即 2026 年）。
@@ -985,9 +893,9 @@ List<int> _cycleRecord({
   const balanceFen = 5340;
   return [
     typeCode, // [00] 交易类型：出站
-    ..._bcd('0000300089000340'), // [01-08] 终端编号
+    ...fromHex('0000300089000340'), // [01-08] 终端编号
     appTypeCode, // [09] 应用分类码（0x01 城市轨道交通 / 0x02 公共汽电车）
-    ..._bcd('90020031000000'), // [0A-10] 线路和站点代码
+    ...fromHex('90020031000000'), // [0A-10] 线路和站点代码
     (amountFen >> 24) & 0xFF,
     (amountFen >> 16) & 0xFF,
     (amountFen >> 8) & 0xFF,
@@ -997,8 +905,8 @@ List<int> _cycleRecord({
     (balanceFen >> 8) & 0xFF,
     balanceFen & 0xFF, // [15-18] 记录余额
     0x20, 0x24, 0x05, day, 0x08, 0x30, 0x00, // [19-1F] 交易时间
-    ..._bcd(cityCode), // [20-21] 城市代码
-    ..._bcd('0000000000000000'), // [22-29] 收单机构
+    ...fromHex(cityCode), // [20-21] 城市代码
+    ...fromHex('0000000000000000'), // [22-29] 收单机构
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // [2A-2F] 保留
   ];
 }

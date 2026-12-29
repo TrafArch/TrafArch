@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
+
+import 'support/archive_captures.dart';
 
 void main() {
   for (final consume in [false, true]) {
@@ -12,10 +12,7 @@ void main() {
           // cannot become independent wallet evidence for a new projection.
           final record = ArchiveHistoryRecord(
             kind: ArchiveRecordKind.transaction,
-            context: const ArchiveContext(
-              currencyCode: 'CNY',
-              minorUnitDigits: 2,
-            ),
+            context: cnyContext,
             fields: {
               'time': DateTime(2026, 10, 17, 13, 28).millisecondsSinceEpoch,
               'consume': consume,
@@ -27,9 +24,7 @@ void main() {
             sources: [ArchiveRecordSource('read', 'trips[0]', version, null)],
           );
           final before = Map<String, dynamic>.from(record.fields);
-          final projection = presentArchiveTrips([
-            record,
-          ], onDiagnostics: (_) {});
+          final projection = presentRecordsOnly([record]);
           expect(
             projection.entries.single.journeyEvent!.walletDeltaFen,
             version >= 8 && provenance == false

@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -17,8 +16,12 @@ import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_async.dart';
-import 'support/gallery_scroll.dart';
+import 'support/gallery_fixture.dart';
+import 'support/platform_channels.dart';
 import 'support/test_database.dart';
 
 const _idm = '0102030405060708';
@@ -49,8 +52,7 @@ void main() {
       await _mount(tester, database);
       await _navigateWallet(tester, [card]);
       await tester.tap(_walletCard(card));
-      await pumpUntilGalleryReady(
-        tester,
+      await tester.waitUntil(
         () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
         '打开卡片详情',
       );
@@ -94,22 +96,13 @@ void main() {
     final firstApp = await _mount(tester, database);
     final repository = firstApp.cardRepository;
     await tester.tap(find.widgetWithText(TextButton, '开始读取'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => !firstApp.scanning,
-      'NFC read did not finish',
-    );
+    await tester.waitUntil(() => !firstApp.scanning, 'NFC read did not finish');
     expect(firstApp.hasCompletedRead, isTrue, reason: '${firstApp.error}');
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('保存到卡包').evaluate().isNotEmpty,
-      '显示新卡保存按钮',
-    );
+    await tester.waitForText('保存到卡包', '显示新卡保存按钮');
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存到卡包'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('已保存').evaluate().isNotEmpty,
+    await tester.waitForText(
+      '已保存',
       'the home result did not receive the saved archive projection',
     );
     final saved = (await _runIo(
@@ -121,7 +114,7 @@ void main() {
     expect(before.card!.cardNumber, isNull);
     expect(before.batches, isNotEmpty);
     // The current read now owns the same ID used by the wallet's saved card.
-    expect(find.byKey(ValueKey('card-face-${saved.id}')), findsOneWidget);
+    expect(find.byValueKey('card-face-${saved.id}'), findsOneWidget);
     await tester.pump(const Duration(seconds: 7));
     await _navigateWallet(tester, [saved, other]);
     await _openInformation(tester, saved);
@@ -148,14 +141,12 @@ void main() {
       'JE000 1234 5678 9012',
     );
     await tester.enterText(find.byType(TextFormField), 'JE 1234');
-    await tester.tap(find.widgetWithText(FilledButton, '保存'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.widgetWithText(FilledButton, '保存'));
     expect(find.text('请输入 2 位英文字母和 15 位数字，可带空格'), findsOneWidget);
     final afterInvalid = await _archiveRows(tester, repository, saved);
     expect(afterInvalid.cardExtensions, firstSaved.cardExtensions);
     await tester.enterText(find.byType(TextFormField), 'AB123456789012345');
-    await tester.tap(find.widgetWithText(TextButton, '取消'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.widgetWithText(TextButton, '取消'));
     expect(find.text('JE000 1234 5678 9012'), findsOneWidget);
     final afterCancel = await _archiveRows(tester, repository, saved);
     expect(afterCancel.cardExtensions, firstSaved.cardExtensions);
@@ -193,8 +184,7 @@ void main() {
       cleared.batches.map((batch) => batch.payloadJson),
       before.batches.map((batch) => batch.payloadJson),
     );
-    await tester.tap(find.byTooltip('返回'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('返回'));
     await _openInformation(tester, other);
     expect(find.text('CD111 1222 2333 3444'), findsOneWidget);
     await _unmount(tester);
@@ -214,17 +204,7 @@ void main() {
       await repository.setSuicaManualNumber(card.id, ' je000 1234 5678 9012 ');
       return card;
     });
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final copies = <String>[];
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copies.add((call.arguments as Map)['text'] as String);
-      }
-      return null;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+    final copies = interceptClipboard(tester);
     await _mount(tester, db);
     await _navigateWallet(tester, [card]);
     await _openInformation(tester, card);
@@ -233,9 +213,7 @@ void main() {
     final button = find.byTooltip('复制卡面编号');
     expect(button, findsOneWidget);
     await tester.ensureVisible(button);
-    await tester.tap(button);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAndPump(button, advanceMs: 400);
     expect(copies, ['JE000123456789012']);
     expect(find.textContaining('卡面编号已复制'), findsOneWidget);
     await tester.pump(const Duration(seconds: 6));
@@ -293,8 +271,7 @@ void main() {
       if (index != 0) {
         expect(find.text('无法确认档案身份，暂不能编辑卡面编号。'), findsOneWidget);
       }
-      await tester.tap(find.byTooltip('返回'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('返回'));
     }
     await _unmount(tester);
   });
@@ -334,10 +311,7 @@ Future<SavedCard> _seed(
 }
 
 void _size(WidgetTester tester) {
-  tester.view.physicalSize = const Size(412, 892);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.resetPhysicalSize);
-  addTearDown(tester.view.resetDevicePixelRatio);
+  tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
 }
 
 Future<AppDependencies> _mount(
@@ -353,7 +327,7 @@ Future<AppDependencies> _mount(
     channel: nfc,
     felicaChannel: nfc,
   );
-  final preferences = GalleryPreferences(faceStore: _EmptyFaceStore());
+  final preferences = GalleryPreferences(faceStore: EmptyGalleryFaceStore());
   addTearDown(() {
     if (!app.disposed) app.dispose();
     preferences.dispose();
@@ -363,9 +337,8 @@ Future<AppDependencies> _mount(
     return app;
   });
   await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
-  await pumpUntilGalleryReady(
-    tester,
-    () => find.byKey(const ValueKey('nav-cards')).evaluate().isNotEmpty,
+  await tester.waitUntil(
+    () => find.byValueKey('nav-cards').evaluate().isNotEmpty,
     'Gallery did not mount',
   );
   await tester.pumpAndSettle();
@@ -401,16 +374,14 @@ Future<void> _unmount(WidgetTester tester) async {
   await tester.pump();
 }
 
-Finder _walletCard(SavedCard card) =>
-    find.byKey(ValueKey('wallet-card-${card.id}'));
+Finder _walletCard(SavedCard card) => find.byValueKey('wallet-card-${card.id}');
 
 Future<void> _navigateWallet(
   WidgetTester tester,
   Iterable<SavedCard> cards,
 ) async {
-  await tester.tap(find.byKey(const ValueKey('nav-cards')));
-  await pumpUntilGalleryReady(
-    tester,
+  await tester.tap(find.byValueKey('nav-cards'));
+  await tester.waitUntil(
     () => cards.any((card) => _walletCard(card).evaluate().isNotEmpty),
     'the wallet did not receive its archive projection',
   );
@@ -420,57 +391,32 @@ Future<void> _navigateWallet(
 Future<void> _openInformation(WidgetTester tester, SavedCard card) async {
   final walletCard = _walletCard(card);
   if (walletCard.hitTestable().evaluate().isEmpty) {
-    await tester.scrollUntilVisible(
-      walletCard,
-      160,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(walletCard, 160);
     await tester.pumpAndSettle();
   }
   await tester.tap(walletCard);
-  await pumpUntilGalleryReady(
-    tester,
-    () => find.text('卡片信息').evaluate().isNotEmpty,
-    '卡片详情应显示卡片信息选项卡',
-  );
+  await tester.waitForText('卡片信息', '卡片详情应显示卡片信息选项卡');
   await tester.pumpAndSettle();
   await tester.tap(find.text('卡片信息'));
-  await pumpUntilGalleryReady(
-    tester,
-    () => find.text('完整卡号').evaluate().isNotEmpty,
-    '已选栏目在档案核验通过后显示资料',
-  );
+  await tester.waitForText('完整卡号', '已选栏目在档案核验通过后显示资料');
   await tester.pumpAndSettle();
   expect(find.text('完整卡号'), findsOneWidget);
 }
 
 Future<void> _openEditor(WidgetTester tester, String label) async {
-  await tester.tap(find.widgetWithText(TextButton, label));
-  await tester.pumpAndSettle();
+  await tester.tapAndSettle(find.widgetWithText(TextButton, label));
   expect(find.byType(AlertDialog), findsOneWidget);
 }
 
 Future<void> _saveNumber(WidgetTester tester, String projectedNumber) async {
   await tester.tap(find.widgetWithText(FilledButton, '保存'));
-  await pumpUntilGalleryReady(
-    tester,
+  await tester.waitUntil(
     () =>
         find.byType(AlertDialog).evaluate().isEmpty &&
         find.text(projectedNumber).evaluate().isNotEmpty,
     'the dialog did not close and publish the saved number: $projectedNumber',
   );
   await tester.pumpAndSettle();
-}
-
-class _EmptyFaceStore implements GalleryFaceStore {
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
-
-  @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
-
-  @override
-  Future<void> delete(String cardId) async {}
 }
 
 class _SuicaReader implements NfcChannel, FelicaChannel {

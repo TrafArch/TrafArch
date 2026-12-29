@@ -16,7 +16,6 @@ import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dar
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/octopus/octopus_balance.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
@@ -100,11 +99,7 @@ void main() {
 
   test('归档保留4225与未知港币余额的独立解释，部分读取不改口径', () async {
     final repository = CardRepository(testDatabase());
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(repository);
     addTearDown(controller.dispose);
     controller.stage(
       ScanPresentation(TransitReadOutcome(_card(4225)), _knowledge()),

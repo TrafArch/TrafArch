@@ -2,12 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/services/downloaded_bus_tu.dart';
 
 import 'support/online_reference_fixture.dart';
+import 'support/reference_storage.dart';
 
 void main() {
   late Directory work;
@@ -17,7 +16,7 @@ void main() {
 
   setUpAll(() {
     original = busFixture();
-    digest = _digest(original);
+    digest = fixtureHash(original);
   });
 
   setUp(() async {
@@ -26,21 +25,13 @@ void main() {
     store = DownloadedBusTuStore(() async => work);
   });
 
-  Future<void> install(int revision, Uint8List bytes) => store.install(
-    revision: revision,
-    sha256: _digest(bytes),
-    sqliteBytes: bytes,
-  );
+  Future<void> install(int revision, Uint8List bytes) =>
+      installFixture(store.install, revision, bytes);
 
   Future<Uint8List> editCopy(String statement) async {
     final copy = await File.fromUri(work.uri.resolve('fixture.sqlite'))
         .writeAsBytes(original);
-    final db = sqlite3.open(copy.path);
-    try {
-      db.execute(statement);
-    } finally {
-      db.close();
-    }
+    editFixtureSql(copy, statement);
     return copy.readAsBytes();
   }
 
@@ -66,7 +57,7 @@ void main() {
         final peer = (await second)!;
         try {
           expect((reader.revision, reader.sha256), (8, digest));
-          expect(await check, (revision: 8, sha256: digest, available: true));
+          expectCached(await check, 8, digest, available: true);
           expect(peer.select('PRAGMA query_only').single.values.single, 1);
           expect(requests, 1, reason: 'scanFirst=$scanFirst');
         } finally {
@@ -113,7 +104,7 @@ void main() {
         "INSERT INTO metadata VALUES('padding', hex(zeroblob(150000)))",
       );
       await install(9, bytes);
-      final hash = _digest(bytes);
+      final hash = fixtureHash(bytes);
       final payload = File.fromUri(work.uri.resolve('$hash.sqlite'));
       final modified = await payload.lastModified();
       expect((await store.cachedRevision()).available, isTrue);
@@ -124,11 +115,7 @@ void main() {
       await payload.writeAsBytes(changed);
       await payload.setLastModified(modified);
       expect(await store.open(), isNull);
-      expect(await store.cachedRevision(), (
-        revision: 9,
-        sha256: hash,
-        available: false,
-      ));
+      expectCached(await store.cachedRevision(), 9, hash, available: false);
       await install(9, bytes);
       expect((await store.cachedRevision()).available, isTrue);
     },
@@ -152,11 +139,7 @@ void main() {
   test(
     'persisted identity survives a missing payload and permits exact repair',
     () async {
-      expect(await store.cachedRevision(), (
-        revision: 0,
-        sha256: null,
-        available: false,
-      ));
+      expectCached(await store.cachedRevision(), 0, null, available: false);
       expect(await store.open(), isNull);
       final notices = <int>[];
       store.changes.addListener(() => notices.add(store.changes.value));
@@ -165,12 +148,13 @@ void main() {
       await payload.delete();
 
       final restarted = DownloadedBusTuStore(() async => work);
-      expect(await restarted.identity(), (revision: 8, sha256: digest));
-      expect(await restarted.cachedRevision(), (
-        revision: 8,
-        sha256: digest,
+      expectActive(await restarted.identity(), 8, digest);
+      expectCached(
+        await restarted.cachedRevision(),
+        8,
+        digest,
         available: false,
-      ));
+      );
       expect(await restarted.open(), isNull);
       final variant = await editCopy(
         "INSERT INTO metadata VALUES('fixture', 'next')",
@@ -201,7 +185,7 @@ void main() {
   test('rejects digest, schema and catalog mismatches without switching', () async {
     await install(1, original);
     await expectLater(
-      store.install(revision: 2, sha256: 'a' * 64, sqliteBytes: original),
+      installFixture(store.install, 2, original, digest: 'a' * 64),
       throwsFormatException,
     );
     for (final sql in [
@@ -220,7 +204,7 @@ void main() {
         throwsA(isA<Exception>()),
         reason: sql,
       );
-      expect(await store.identity(), (revision: 1, sha256: digest));
+      expectActive(await store.identity(), 1, digest);
     }
     expect((await store.cachedRevision()).available, isTrue);
   });
@@ -234,10 +218,7 @@ void main() {
       final trailingBytes = Uint8List.fromList([...nullableKey, 0]);
       await expectLater(install(2, invalidMode), throwsFormatException);
       await expectLater(install(2, trailingBytes), throwsFormatException);
-      expect(await store.identity(), (
-        revision: 1,
-        sha256: _digest(nullableKey),
-      ));
+      expectActive(await store.identity(), 1, fixtureHash(nullableKey));
     },
   );
 
@@ -275,7 +256,7 @@ void main() {
         final current = (await store.openWithIdentity())!;
         try {
           expect(current.revision, 2);
-          expect(current.sha256, _digest(bytes));
+          expect(current.sha256, fixtureHash(bytes));
           expect(current.database.select(label).single['value'], 'new');
           expect(old.revision, 1);
           expect(old.sha256, digest);
@@ -289,5 +270,3 @@ void main() {
     },
   );
 }
-
-String _digest(Uint8List bytes) => sha256.convert(bytes).toString();

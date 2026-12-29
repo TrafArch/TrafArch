@@ -178,9 +178,6 @@ class CityUnionCardTable {
     return s.isEmpty ? null : s;
   }
 
-  /// 可查表的城市代码数量（去重后）。
-  int get length => _byCode.length;
-
   /// 条目总数（含无代码、无法查表的地区，如澳门）。
   int get entryCount => _entries.length;
 

@@ -8,7 +8,6 @@ import 'package:transit_card_analyzer/features/archive/data/card_repository.dart
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/domain/pending_card_save.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
 class _SaveTrace extends QueryInterceptor {
@@ -72,11 +71,7 @@ void main() {
   late CardRepository repository;
 
   ArchiveController controller() {
-    final archive = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final archive = ArchiveController(repository);
     addTearDown(archive.dispose);
     return archive;
   }

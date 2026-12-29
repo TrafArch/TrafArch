@@ -108,17 +108,9 @@ class ScanPresentation {
   };
 
   /// 本次会话逐应用探测证据（一芯多应用卡各应用并列保留）。
-  List<ApplicationEvidence> get applications => switch (outcome) {
-    TransitReadOutcome(:final applications) => applications,
-    UnsupportedReadOutcome(:final applications) => applications,
-    FelicaReadOutcome(:final applications) => applications,
-  };
-  CjT331PublicInfo? get cityUnionPublicInfo {
-    for (final file in cityUnionFiles) {
-      if (file is CjT331PublicInfo) return file;
-    }
-    return null;
-  }
+  List<ApplicationEvidence> get applications => outcome.applications;
+  CjT331PublicInfo? get cityUnionPublicInfo =>
+      cityUnionFiles.whereType<CjT331PublicInfo>().firstOrNull;
 
   CityUnionCardInfo? get cityUnionCard => knowledge.cityUnionCards.resolveCard(
     cityCode: cityUnionPublicInfo?.cityCode,

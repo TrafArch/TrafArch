@@ -1,4 +1,5 @@
 import '../../transit_analysis/tunion_analysis_models.dart';
+import 'src/record_evidence.dart';
 
 /// Interpret the balance captured by that parser version, without rebuilding a
 /// ledger from historical display rows or modifying the original process data.
@@ -8,7 +9,11 @@ import '../../transit_analysis/tunion_analysis_models.dart';
 ) {
   final value = fields['balanceAfterFen'];
   final stored = value is int ? value : null;
-  final matched = _matchedProcessBalanceFen(fields);
+  final process = fields['matchedProcess'];
+  final matched =
+      process is Map<String, dynamic> && hasArchiveProcessFields(process)
+      ? process['balanceFen'] as int
+      : null;
   if (parseVersion < kBalanceReconstructionParseVersion) {
     return (fen: matched ?? stored, isRecorded: true);
   }
@@ -24,23 +29,4 @@ import '../../transit_analysis/tunion_analysis_models.dart';
     fen: stored,
     isRecorded: stored != null && matched != null && stored == matched,
   );
-}
-
-int? _matchedProcessBalanceFen(Map<String, dynamic> fields) {
-  final matched = fields['matchedProcess'];
-  if (matched is Map<String, dynamic> &&
-      [
-        'typeCode',
-        'appTypeCode',
-        'amountFen',
-        'balanceFen',
-        'time',
-      ].every((key) => matched[key] is int) &&
-      [
-        'terminalId',
-        'lineStationCode',
-      ].every((key) => matched[key] is String)) {
-    return matched['balanceFen'] as int;
-  }
-  return null;
 }

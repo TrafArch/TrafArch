@@ -2,13 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
-import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_update_coordinator.dart';
 import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
@@ -18,6 +16,7 @@ import 'package:transit_card_analyzer/services/downloaded_visual_pack.dart';
 
 import 'support/online_reference_fixture.dart';
 import 'support/rail_visual_fixture.dart';
+import 'support/reference_storage.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -25,19 +24,33 @@ void main() {
   late Directory cache;
   late DownloadedVisualPackStore store;
 
+  DownloadedVisualPackStore openStore() =>
+      DownloadedVisualPackStore(() async => cache);
+
   setUp(() async {
     work = await Directory.systemTemp.createTemp('visual-test-');
     cache = Directory.fromUri(work.uri.resolve('cache/'));
-    store = DownloadedVisualPackStore(() async => cache);
+    store = openStore();
   });
   tearDown(() => work.delete(recursive: true));
 
+  void useSupportPath(Future<String?> Function(MethodCall) lookup) {
+    setSupportPath(lookup);
+    addTearDown(() => setSupportPath(null));
+  }
+
   Future<void> install(int revision, Uint8List bytes, {String? digest}) =>
-      store.install(
-        revision: revision,
-        sha256: digest ?? _hash(bytes),
-        sqliteBytes: bytes,
-      );
+      installFixture(store.install, revision, bytes, digest: digest);
+
+  Future<void> installDefault() => install(12, visualFixture(work));
+
+  void expectIcon(GalleryRailLineCatalog catalog, String line, String name) {
+    expect(catalog.icon('0100', line)?.path, endsWith('/$name.svg'));
+    expect(
+      catalog.icon('0100', line)?.darkPath,
+      endsWith('/${name}_black.svg'),
+    );
+  }
 
   test('signed startup, mixed versions and visual-only rollback preserve independent caches', () async {
     final oldVisual = visualFixture(work);
@@ -50,17 +63,12 @@ void main() {
     final calls = <ReferenceUpdateStream>[];
     final blobs = <ReferenceUpdateStream>[];
     final stationInstalls = <ReferenceUpdateStream>[];
-    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
-    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
-    final references = ReferenceDataController(rootBundle);
-    addTearDown(references.dispose);
+    useSupportPath((_) async => work.path);
+    final references = testReferences();
     final tuBefore = await references.activeVisualReference('TU');
     final cuBefore = await references.activeVisualReference('CU');
-    expect(tuBefore, (revision: 0, sha256: null));
-    expect(cuBefore, (revision: 0, sha256: null));
+    expectActive(tuBefore, 0, null);
+    expectActive(cuBefore, 0, null);
     final source = StationFixtureBundle();
     final tu = source.tu;
     final cu = source.cu;
@@ -70,14 +78,10 @@ void main() {
     );
     final candidate = await File('${work.path}/tu-fixture.sqlite')
         .writeAsBytes(tu);
-    final fixture = sqlite3.open(candidate.path);
-    try {
-      fixture.execute(
-        "UPDATE reference_package SET value = 'mixed-version-test' WHERE key = 'content_version'",
-      );
-    } finally {
-      fixture.close();
-    }
+    editFixtureSql(
+      candidate,
+      "UPDATE reference_package SET value = 'mixed-version-test' WHERE key = 'content_version'",
+    );
     final newTu = await candidate.readAsBytes();
     final stations = {
       ReferenceUpdateStream.tu: (revision: 1, bytes: tu),
@@ -96,8 +100,8 @@ void main() {
           final slug = isBus ? 'bus-tu' : stream.name;
           final bytes = isBus ? bus : station?.bytes ?? visualBytes;
           final compressed = Uint8List.fromList(gzip.encode(bytes));
-          final digest = _hash(bytes);
-          final gzipDigest = _hash(compressed);
+          final digest = fixtureHash(bytes);
+          final gzipDigest = fixtureHash(compressed);
           final payload = utf8.encode(
             jsonEncode({
               'kind': 'trafarch.$slug',
@@ -120,7 +124,7 @@ void main() {
               stream,
               {
                 'algorithm': 'Ed25519',
-                'keyId': _hash(spki),
+                'keyId': fixtureHash(spki),
                 'payload': _unpadded(payload),
                 'signature': _unpadded(signature.bytes),
               },
@@ -172,7 +176,7 @@ void main() {
     first.dispose();
     expect(calls, order);
     expect(blobs, order);
-    expect(await busStore.identity(), (revision: 1, sha256: _hash(bus)));
+    expectActive(await busStore.identity(), 1, fixtureHash(bus));
     final busReader = (await busStore.open())!;
     try {
       expect(
@@ -189,21 +193,13 @@ void main() {
       busReader.close();
     }
 
-    activeStore = DownloadedVisualPackStore(() async => cache);
-    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    activeStore = openStore();
+    expectActive(await activeStore.identity(), 12, fixtureHash(sqlite));
     final recovered = (await activeStore.load())!;
     expect(recovered.systemSvg('下载城市'), isNotNull);
     final catalog = GalleryRailLineCatalog.fromDownloaded(recovered);
-    expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
-    expect(
-      catalog.icon('0100', '1号线')?.darkPath,
-      endsWith('/download_black.svg'),
-    );
-    expect(catalog.icon('0100', '2号线')?.path, endsWith('/second.svg'));
-    expect(
-      catalog.icon('0100', '2号线')?.darkPath,
-      endsWith('/second_black.svg'),
-    );
+    expectIcon(catalog, '1号线', 'download');
+    expectIcon(catalog, '2号线', 'second');
     final second = startup();
     await second.checkAtStartup();
     second.dispose();
@@ -217,19 +213,21 @@ void main() {
 
     // The second launch has a hot snapshot. Removing only the visual file
     // must trigger a signed, same-revision repair without fetching other data.
-    final payload = File.fromUri(cache.uri.resolve('${_hash(sqlite)}.sqlite'));
+    final payload = File.fromUri(
+      cache.uri.resolve('${fixtureHash(sqlite)}.sqlite'),
+    );
     await payload.delete();
     blobs.clear();
     final repair = startup();
     expect((await repair.check())[2].message, '视觉库：已更新');
     repair.dispose();
     expect(blobs, [ReferenceUpdateStream.visuals]);
-    expect(_hash(await payload.readAsBytes()), _hash(sqlite));
+    expect(fixtureHash(await payload.readAsBytes()), fixtureHash(sqlite));
 
     // Old station data can be used with the new visual data. A later round
     // advances TU even though the CU and visual downloads fail validation.
-    expect(references.knowledge!.packageHashes['TU'], _hash(tu));
-    expect(references.knowledge!.packageHashes['CU'], _hash(cu));
+    expect(references.knowledge!.packageHashes['TU'], fixtureHash(tu));
+    expect(references.knowledge!.packageHashes['CU'], fixtureHash(cu));
     stations[ReferenceUpdateStream.tu] = (revision: 2, bytes: newTu);
     stations[ReferenceUpdateStream.cu] = (revision: 2, bytes: cu);
     visualRevision = 13;
@@ -246,15 +244,17 @@ void main() {
       '公交库：已是最新',
     ]);
     mixed.dispose();
-    expect(await references.activeVisualReference('TU'), (
-      revision: 2,
-      sha256: _hash(newTu),
-    ));
-    expect(await references.activeVisualReference('CU'), (
-      revision: 1,
-      sha256: _hash(cu),
-    ));
-    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    expectActive(
+      await references.activeVisualReference('TU'),
+      2,
+      fixtureHash(newTu),
+    );
+    expectActive(
+      await references.activeVisualReference('CU'),
+      1,
+      fixtureHash(cu),
+    );
+    expectActive(await activeStore.identity(), 12, fixtureHash(sqlite));
     expect(references.knowledge!.loadIssues, isEmpty);
 
     // An old sequence is rejected, but the same old content is accepted
@@ -266,7 +266,7 @@ void main() {
     final restore = startup();
     expect((await restore.check())[2].message, '视觉库：校验未通过，保留现有资料');
     expect(blobs, isEmpty);
-    expect(await activeStore.identity(), (revision: 12, sha256: _hash(sqlite)));
+    expectActive(await activeStore.identity(), 12, fixtureHash(sqlite));
     visualRevision = 14;
     expect((await restore.check()).map((entry) => entry.message), [
       'TU：已是最新',
@@ -277,11 +277,8 @@ void main() {
     restore.dispose();
     expect(blobs, [ReferenceUpdateStream.visuals]);
     expect(stationInstalls, [ReferenceUpdateStream.tu]);
-    final restoredVisuals = DownloadedVisualPackStore(() async => cache);
-    expect(await restoredVisuals.identity(), (
-      revision: 14,
-      sha256: _hash(oldVisual),
-    ));
+    final restoredVisuals = openStore();
+    expectActive(await restoredVisuals.identity(), 14, fixtureHash(oldVisual));
     final restoredCatalog = GalleryRailLineCatalog.fromDownloaded(
       (await restoredVisuals.load())!,
     );
@@ -290,26 +287,23 @@ void main() {
       endsWith('/download.svg'),
     );
     expect(restoredCatalog.icon('0100', '2号线'), isNull);
-    final restartedReferences = ReferenceDataController(rootBundle);
-    addTearDown(restartedReferences.dispose);
-    expect(await restartedReferences.activeVisualReference('TU'), (
-      revision: 2,
-      sha256: _hash(newTu),
-    ));
-    expect(await restartedReferences.activeVisualReference('CU'), (
-      revision: 1,
-      sha256: _hash(cu),
-    ));
+    final restartedReferences = testReferences();
+    expectActive(
+      await restartedReferences.activeVisualReference('TU'),
+      2,
+      fixtureHash(newTu),
+    );
+    expectActive(
+      await restartedReferences.activeVisualReference('CU'),
+      1,
+      fixtureHash(cu),
+    );
   });
 
   test('视觉库检查更新时核对已载入的下载原件，并保留本次仍可用的图标', () async {
-    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(pathChannel, (_) async => work.path);
-    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    useSupportPath((_) async => work.path);
     final bytes = visualFixture(work);
-    final digest = _hash(bytes);
+    final digest = fixtureHash(bytes);
     Future<void> activate() => installDownloadedVisualPack(
       revision: 12,
       sha256: digest,
@@ -322,14 +316,14 @@ void main() {
       work.uri.resolve('visual-packs-v1/$digest.sqlite'),
     );
     await file.writeAsBytes(Uint8List(bytes.length));
-    expect(await cachedDownloadedVisualRevision(), (
-      revision: 12,
-      sha256: digest,
+    expectCached(
+      await cachedDownloadedVisualRevision(),
+      12,
+      digest,
       available: false,
-    ));
+    );
     expect(await loadDownloadedVisualPack(), same(original));
-    final data = ReferenceDataController(rootBundle);
-    addTearDown(data.dispose);
+    final data = testReferences();
     final update = ReferenceUpdateCoordinator.production(data);
     addTearDown(update.dispose);
     final usable = await update.readCache!(ReferenceUpdateStream.visuals);
@@ -339,32 +333,22 @@ void main() {
     expect((await loadDownloadedVisualPack())!.systemSvg('下载城市'), isNotNull);
     await activate();
     expect((await cachedDownloadedVisualRevision()).available, isTrue);
-    expect(_hash(await file.readAsBytes()), digest);
+    expect(fixtureHash(await file.readAsBytes()), digest);
   });
 
   test('目录暂时不可读时，离线提示仍识别本次已加载的站点和视觉资料', () async {
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var blocked = false;
-    messenger.setMockMethodCallHandler(paths, (_) async {
+    useSupportPath((_) async {
       if (blocked) throw PlatformException(code: 'TEMPORARILY_UNAVAILABLE');
       return work.path;
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
     final source = StationFixtureBundle();
-    final data = ReferenceDataController(rootBundle);
-    addTearDown(data.dispose);
+    final data = testReferences();
     for (final (protocol, revision, bytes) in [
       ('TU', 9, source.tu),
       ('CU', 7, source.cu),
     ]) {
-      await data.activateVisualReference(
-        protocol,
-        revision: revision,
-        sha256: _hash(bytes),
-        sqliteBytes: bytes,
-      );
+      await installStations(data, protocol, revision, bytes);
     }
     final bytes = visualFixture(work);
     await install(12, bytes);
@@ -374,8 +358,7 @@ void main() {
     });
     final production = ReferenceUpdateCoordinator.production(data);
     addTearDown(production.dispose);
-    final restarted = ReferenceDataController(rootBundle);
-    addTearDown(restarted.dispose);
+    final restarted = testReferences();
     await restarted.initialize();
     final offline = ReferenceUpdateCoordinator.withDetails(
       (_) async =>
@@ -394,16 +377,18 @@ void main() {
     expect(report.map((entry) => entry.available), [true, true, true, false]);
     expect((await offline.readCache!(ReferenceUpdateStream.tu)).revision, 9);
     expect((await offline.readCache!(ReferenceUpdateStream.cu)).revision, 7);
-    expect(await restarted.cachedStationReference('TU', verifyFile: false), (
-      revision: 9,
-      sha256: _hash(source.tu),
+    expectCached(
+      await restarted.cachedStationReference('TU', verifyFile: false),
+      9,
+      fixtureHash(source.tu),
       available: true,
-    ));
-    expect(await visuals.cachedRevision(verifyFile: false), (
-      revision: 12,
-      sha256: _hash(bytes),
+    );
+    expectCached(
+      await visuals.cachedRevision(verifyFile: false),
+      12,
+      fixtureHash(bytes),
       available: true,
-    ));
+    );
     // Actual update checks still need to verify the stored activation.
     await expectLater(
       data.cachedStationReference('TU'),
@@ -417,7 +402,7 @@ void main() {
 
   test('冷启动并发检查只读一次目录，徽章可复用快照，后续检查仍核对原件', () async {
     final bytes = visualFixture(work);
-    final digest = _hash(bytes);
+    final digest = fixtureHash(bytes);
     await install(12, bytes);
     var requests = 0;
     final restarted = DownloadedVisualPackStore(() async {
@@ -426,7 +411,7 @@ void main() {
     });
     final pending = restarted.cachedRevision();
     expect(restarted.cachedRevision(), same(pending));
-    expect(await pending, (revision: 12, sha256: digest, available: true));
+    expectCached(await pending, 12, digest, available: true);
     final pack = (await restarted.load())!;
     expect(pack.systemSvg('下载城市'), isNotNull);
     expect(requests, 1);
@@ -444,8 +429,7 @@ void main() {
   });
 
   test('徽章与更新检查同时首次读取时共用同一次目录和资料读取', () async {
-    final bytes = visualFixture(work);
-    await install(12, bytes);
+    await installDefault();
     for (final badgeFirst in [false, true]) {
       final gate = Completer<Directory>();
       var requests = 0;
@@ -477,11 +461,7 @@ void main() {
       return Future.value(updated);
     });
     final pending = restarted.cachedRevision();
-    await restarted.install(
-      revision: 13,
-      sha256: _hash(replacement),
-      sqliteBytes: replacement,
-    );
+    await installFixture(restarted.install, 13, replacement);
     final fresh = restarted.cachedRevision();
     expect(fresh, isNot(same(pending)));
     expect((await fresh).revision, 13);
@@ -495,20 +475,18 @@ void main() {
   });
 
   test('视觉库检查遇到损坏的版本指针不能当成未安装，修复后可重新检查', () async {
-    final bytes = visualFixture(work);
-    await install(12, bytes);
+    await installDefault();
     final pointer = File.fromUri(cache.uri.resolve('active.json'));
     final saved = await pointer.readAsBytes();
     await pointer.writeAsString('{}');
-    final restarted = DownloadedVisualPackStore(() async => cache);
+    final restarted = openStore();
     await expectLater(restarted.cachedRevision(), throwsFormatException);
     await pointer.writeAsBytes(saved);
     expect((await restarted.cachedRevision()).available, isTrue);
   });
 
   test('启动时临时无法访问视觉目录，后续加载重试并刷新已显示的线路图标', () async {
-    final bytes = visualFixture(work);
-    await install(12, bytes);
+    await installDefault();
     var requests = 0;
     final interrupted = DownloadedVisualPackStore(() async {
       if (++requests == 1) throw const FileSystemException('temporarily busy');
@@ -531,20 +509,13 @@ void main() {
   test('系统首次未返回应用支持目录，后续离线检查可重新载入本机视觉库', () async {
     final bytes = visualFixture(work);
     await install(12, bytes);
-    const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var ready = false;
-    messenger.setMockMethodCallHandler(
-      pathChannel,
-      (_) async => ready ? cache.path : null,
-    );
-    addTearDown(() => messenger.setMockMethodCallHandler(pathChannel, null));
+    useSupportPath((_) async => ready ? cache.path : null);
     final restarted = DownloadedVisualPackStore(getApplicationSupportDirectory);
     expect(await restarted.load(), isNull);
     ready = true;
     final session = await restarted.cachedRevision(verifyFile: false);
-    expect(session, (revision: 12, sha256: _hash(bytes), available: true));
+    expectCached(session, 12, fixtureHash(bytes), available: true);
     expect((await restarted.load())!.systemSvg('下载城市'), isNotNull);
     expect(restarted.changes.value, 12);
   });
@@ -558,11 +529,7 @@ void main() {
       return Future.value(cache);
     });
     final old = interrupted.load();
-    await interrupted.install(
-      revision: 15,
-      sha256: _hash(bytes),
-      sqliteBytes: bytes,
-    );
+    await installFixture(interrupted.install, 15, bytes);
     final active = interrupted.load();
     first.completeError(const FileSystemException('late error'));
     expect(await old, isNull);
@@ -579,8 +546,8 @@ void main() {
       final bytes = visualFixture(work);
       await install(12, bytes);
       expect(store.changes.value, 12);
-      final restarted = DownloadedVisualPackStore(() async => cache);
-      expect(await restarted.identity(), (revision: 12, sha256: _hash(bytes)));
+      final restarted = openStore();
+      expectActive(await restarted.identity(), 12, fixtureHash(bytes));
       final pack = (await restarted.load())!;
       expect(pack.revision, 12);
       expect(utf8.decode(pack.systemSvg('下载城市')!), contains('<svg'));
@@ -592,11 +559,7 @@ void main() {
       ]);
       final catalog = GalleryRailLineCatalog.fromDownloaded(pack);
       expect(catalog.tuCode('9900', '下载城市', 'cu'), '0100');
-      expect(catalog.icon('0100', '1号线')?.path, endsWith('/download.svg'));
-      expect(
-        catalog.icon('0100', '1号线')?.darkPath,
-        endsWith('/download_black.svg'),
-      );
+      expectIcon(catalog, '1号线', 'download');
       expect(catalog.icon('0100', '2号线'), isNull);
       expect(catalog.paletteColor('2900', '1号线'), isNull);
       expect(catalog.paletteColor('0100', '2号线')?.toARGB32(), 0xff010203);
@@ -610,26 +573,21 @@ void main() {
       await install(5, base);
       final corrupt = Uint8List.fromList([1, 2, 3]);
       await expectLater(install(6, corrupt), throwsA(anything));
-      await expectLater(
-        install(7, visualFixture(work, invalidSql: 'PRAGMA user_version=2')),
-        throwsFormatException,
-      );
-      await expectLater(
-        install(
-          8,
-          visualFixture(work, invalidSql: 'DELETE FROM visual_pack_file'),
-        ),
-        throwsFormatException,
-      );
-      await expectLater(
-        install(9, visualFixture(work, invalidSql: 'DELETE FROM svg_blob')),
-        throwsFormatException,
-      );
+      for (final (revision, sql) in [
+        (7, 'PRAGMA user_version=2'),
+        (8, 'DELETE FROM visual_pack_file'),
+        (9, 'DELETE FROM svg_blob'),
+      ]) {
+        await expectLater(
+          install(revision, visualFixture(work, invalidSql: sql)),
+          throwsFormatException,
+        );
+      }
       await expectLater(
         install(10, base, digest: '0' * 64),
         throwsFormatException,
       );
-      expect(await store.identity(), (revision: 5, sha256: _hash(base)));
+      expectActive(await store.identity(), 5, fixtureHash(base));
       expect((await store.load())?.revision, 5);
       expect(store.changes.value, 5);
     },
@@ -645,7 +603,7 @@ void main() {
       await expectLater(older, throwsStateError);
       await newer;
       await expectLater(install(5, different), throwsStateError);
-      expect(await store.identity(), (revision: 5, sha256: _hash(base)));
+      expectActive(await store.identity(), 5, fixtureHash(base));
       await install(6, different);
       expect((await store.load())?.systemSvg('Other city'), isNotNull);
     },
@@ -656,26 +614,20 @@ void main() {
     () async {
       final base = visualFixture(work);
       await install(7, base);
-      File.fromUri(cache.uri.resolve('${_hash(base)}.sqlite'))
+      File.fromUri(cache.uri.resolve('${fixtureHash(base)}.sqlite'))
           .writeAsStringSync('broken');
-      final restarted = DownloadedVisualPackStore(() async => cache);
+      final restarted = openStore();
       expect(await restarted.load(), isNull);
-      expect(await restarted.identity(), (revision: 7, sha256: _hash(base)));
+      expectActive(await restarted.identity(), 7, fixtureHash(base));
       await expectLater(
-        restarted.install(revision: 6, sha256: _hash(base), sqliteBytes: base),
+        installFixture(restarted.install, 6, base),
         throwsStateError,
       );
-      await restarted.install(
-        revision: 7,
-        sha256: _hash(base),
-        sqliteBytes: base,
-      );
+      await installFixture(restarted.install, 7, base);
       expect((await restarted.load())?.revision, 7);
     },
   );
 }
-
-String _hash(Uint8List data) => sha256.convert(data).toString();
 
 const _spkiPrefix = [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0];
 String _unpadded(List<int> data) => base64UrlEncode(data).replaceAll('=', '');

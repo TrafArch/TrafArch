@@ -7,6 +7,26 @@ import 'package:transit_card_analyzer/features/reference_data/reference_update_t
 import 'package:transit_card_analyzer/features/reference_data/visual_update_service.dart';
 
 void main() {
+  (Completer<void>, ReferenceUpdateCoordinator) delayedUpdates(
+    VisualUpdateResult result,
+  ) {
+    final gate = Completer<void>();
+    final updates = ReferenceUpdateCoordinator((_) async {
+      await gate.future;
+      return result;
+    });
+    addTearDown(updates.dispose);
+    return (gate, updates);
+  }
+
+  Widget settings(
+    ReferenceUpdateCoordinator updates, {
+    GlobalKey<NavigatorState>? navigator,
+  }) => MaterialApp(
+    navigatorKey: navigator,
+    home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
+  );
+
   for (final finishAway in [false, true]) {
     testWidgets('手动检查交通资料离开再进入，延续同一轮进度和结果 离开时完成=$finishAway', (tester) async {
       final cu = Completer<void>();
@@ -20,11 +40,7 @@ void main() {
         return VisualUpdateResult.upToDate;
       });
       addTearDown(updates.dispose);
-      Future<void> show() => tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
-        ),
-      );
+      Future<void> show() => tester.pumpWidget(settings(updates));
       await show();
       await tester.tap(find.text('检查交通资料更新'));
       await tester.pump();
@@ -58,19 +74,10 @@ void main() {
 
   for (final background in [false, true]) {
     testWidgets('手动检查在设置页被覆盖时完成，返回查看后不重复展示（后台=$background）', (tester) async {
-      final gate = Completer<void>();
-      final updates = ReferenceUpdateCoordinator((_) async {
-        await gate.future;
-        return VisualUpdateResult.upToDate;
-      });
-      addTearDown(updates.dispose);
+      final (gate, updates) = delayedUpdates(VisualUpdateResult.upToDate);
       final navigator = GlobalKey<NavigatorState>();
-      Future<void> show() => tester.pumpWidget(
-        MaterialApp(
-          navigatorKey: navigator,
-          home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
-        ),
-      );
+      Future<void> show() =>
+          tester.pumpWidget(settings(updates, navigator: navigator));
       await show();
       await tester.tap(find.text('检查交通资料更新'));
       await tester.pump();
@@ -114,12 +121,7 @@ void main() {
   }
 
   testWidgets('滚出设置列表可见区的交通资料结果要等滚回后才算查看', (tester) async {
-    final gate = Completer<void>();
-    final updates = ReferenceUpdateCoordinator((_) async {
-      await gate.future;
-      return VisualUpdateResult.updated;
-    });
-    addTearDown(updates.dispose);
+    final (gate, updates) = delayedUpdates(VisualUpdateResult.updated);
     final scroll = ScrollController();
     addTearDown(scroll.dispose);
     final startup = updates.checkAtStartup();
@@ -160,18 +162,9 @@ void main() {
   });
 
   testWidgets('单独的启动检查不变成手动检查或被新设置页认领', (tester) async {
-    final gate = Completer<void>();
-    final updates = ReferenceUpdateCoordinator((_) async {
-      await gate.future;
-      return VisualUpdateResult.updated;
-    });
-    addTearDown(updates.dispose);
+    final (gate, updates) = delayedUpdates(VisualUpdateResult.updated);
     final startup = updates.checkAtStartup();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: ReferenceUpdateTile(updates: updates)),
-      ),
-    );
+    await tester.pumpWidget(settings(updates));
     expect(find.textContaining('手动检查 TU'), findsOneWidget);
     expect(tester.widget<ListTile>(find.byType(ListTile)).onTap, isNotNull);
     gate.complete();

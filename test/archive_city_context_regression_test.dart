@@ -2,9 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/domain/archive_context.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
+
+import 'support/archive_captures.dart';
 
 void main() {
   for (final kind in [
@@ -147,7 +148,7 @@ void main() {
 }
 
 ArchiveTripProjection _project(ArchiveHistoryRecord record) =>
-    presentArchiveTrips([record], onDiagnostics: (_) {});
+    presentRecordsOnly([record]);
 
 ArchiveHistoryRecord _record(
   ArchiveRecordKind kind,
@@ -155,12 +156,7 @@ ArchiveHistoryRecord _record(
 ) => ArchiveHistoryRecord(
   kind: kind,
   cardCityCode: '3910',
-  context: const ArchiveContext(
-    systemId: 'tunion',
-    applicationId: 'A000000632010105',
-    currencyCode: 'CNY',
-    minorUnitDigits: 2,
-  ),
+  context: tunionContext,
   fields: {
     'time': 1792972800000,
     'amountFen': 100,

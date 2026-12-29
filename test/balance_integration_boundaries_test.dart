@@ -15,7 +15,6 @@ import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dar
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/balance_interpretation.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
@@ -40,11 +39,7 @@ KnowledgeBase _knowledge() => KnowledgeBase.fromJsonStrings(
 );
 
 ArchiveController _controller(CardRepository repository) {
-  final controller = ArchiveController(
-    repository,
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
+  final controller = ArchiveController(repository);
   addTearDown(controller.dispose);
   return controller;
 }

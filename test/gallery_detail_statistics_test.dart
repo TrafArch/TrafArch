@@ -1,42 +1,33 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.monet = false;
     c.openCard(c.current);
   });
   tearDown(() => c.dispose());
 
-  Future<void> mount(
-    WidgetTester tester, {
-    double width = 412,
-    double scale = 1,
-  }) async {
-    tester.view.physicalSize = Size(width, 1000);
+  Future<void> mount(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(412, 1000);
     tester.view.devicePixelRatio = 1;
-    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    tester.platformDispatcher.textScaleFactorTestValue = 1;
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   testWidgets('landscape calendar can confirm a date without overflow', (
@@ -44,17 +35,14 @@ void main() {
   ) async {
     c.detailTab = 1;
     await mount(tester);
-    await tester.tap(find.byKey(const ValueKey('spending-period-custom')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('spending-period-custom'));
     tester.view.physicalSize = const Size(800, 360);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    final confirm = find.byKey(const ValueKey('range-confirm'));
-    await tester.ensureVisible(confirm);
-    await tester.pumpAndSettle();
-    await tester.tap(confirm);
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('spending-range-dialog')), findsNothing);
+    final confirm = find.byValueKey('range-confirm');
+    await tester.ensureVisibleAndSettle(confirm);
+    await tester.tapAndSettle(confirm);
+    expect(find.byValueKey('spending-range-dialog'), findsNothing);
   });
 
   testWidgets(
@@ -66,12 +54,12 @@ void main() {
       );
       await mount(tester);
       expect(find.textContaining('上次读取'), findsNothing);
-      final face = find.byKey(const ValueKey('detail-card-face-shanghai'));
-      final tabs = find.byKey(const ValueKey('segments-detail-tabs-indicator'));
+      final face = find.byValueKey('detail-card-face-shanghai');
+      final tabs = find.byValueKey('segments-detail-tabs-indicator');
       final faceElement = tester.element(face);
       final tabsElement = tester.element(tabs);
       final faceTitleElement = tester.element(
-        find.byKey(const ValueKey('face-title-shanghai')),
+        find.byValueKey('face-title-shanghai'),
       );
       final expanded = tester.getRect(face);
       final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
@@ -86,7 +74,7 @@ void main() {
         expect(tester.element(face), same(faceElement));
         expect(tester.element(tabs), same(tabsElement));
         expect(
-          tester.element(find.byKey(const ValueKey('face-title-shanghai'))),
+          tester.element(find.byValueKey('face-title-shanghai')),
           same(faceTitleElement),
         );
         expect(find.text('最近交易').hitTestable(), findsOneWidget);
@@ -103,7 +91,7 @@ void main() {
       expect(tester.getSize(face).height, greaterThan(previousHeight));
       expect(tester.element(face), same(faceElement));
       expect(
-        tester.element(find.byKey(const ValueKey('face-title-shanghai'))),
+        tester.element(find.byValueKey('face-title-shanghai')),
         same(faceTitleElement),
       );
     },
@@ -119,42 +107,33 @@ void main() {
       Color periodColor(String name) =>
           (tester
                       .widget<Container>(
-                        find.byKey(ValueKey('spending-period-$name')),
+                        find.byValueKey('spending-period-$name'),
                       )
                       .decoration!
                   as BoxDecoration)
               .color!;
       final tokens = Theme.of(
-        tester.element(find.byKey(const ValueKey('spending-periods'))),
+        tester.element(find.byValueKey('spending-periods')),
       ).extension<GalleryTokens>()!;
       expect(periodColor('all'), tokens.tone);
       expect(periodColor('week'), isNot(tokens.tone));
       final tops = [
         for (final name in ['all', 'week', 'month', 'year', 'custom'])
-          tester.getRect(find.byKey(ValueKey('spending-period-$name'))).top,
+          tester.rectByValueKey('spending-period-$name').top,
       ];
       expect(tops.every((top) => (top - tops.first).abs() < .1), isTrue);
       expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('spending-periods')),
-          matching: find.byIcon(Icons.check),
-        ),
+        find
+            .byValueKey('spending-periods')
+            .descendant(find.byIcon(Icons.check)),
         findsNothing,
       );
-      final overview = find.byKey(const ValueKey('spending-overview'));
-      expect(
-        find.descendant(of: overview, matching: find.text('¥14.00')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: overview, matching: find.text('5 次')),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(const ValueKey('spending-period-month')));
-      await tester.pumpAndSettle();
+      final overview = find.byValueKey('spending-overview');
+      expect(overview.descendant(find.text('¥14.00')), findsOneWidget);
+      expect(overview.descendant(find.text('5 次')), findsOneWidget);
+      await tester.tapAndSettle(find.byValueKey('spending-period-month'));
       expect(find.text('2026-10-01 ～ 2026-10-31'), findsOneWidget);
-      await tester.tap(find.byTooltip('上一时段'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byTooltip('上一时段'));
       expect(find.text('2026-09-01 ～ 2026-09-30'), findsOneWidget);
       c.update(() => c.detailTab = 2);
       await tester.pumpAndSettle();
@@ -185,7 +164,7 @@ void main() {
     c.detailTab = 1;
     await mount(tester);
 
-    final overview = find.byKey(const ValueKey('spending-overview'));
+    final overview = find.byValueKey('spending-overview');
     final categoryEnd = find.text('总开销');
     final scrollable = galleryVerticalScroll();
     Future<void> expectNoDetails() async {
@@ -211,12 +190,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    expect(
-      find.descendant(of: overview, matching: find.text('¥3.21')),
-      findsWidgets,
-    );
+    expect(overview.descendant(find.text('¥3.21')), findsWidgets);
     expect(find.text('消费趋势'), findsOneWidget);
-    expect(find.byKey(const ValueKey('spending-bar-0')), findsOneWidget);
+    expect(find.byValueKey('spending-bar-0'), findsOneWidget);
     expect(find.text('分类开销'), findsOneWidget);
     await expectNoDetails();
     await tester.scrollUntilVisible(
@@ -228,17 +204,12 @@ void main() {
     expect(find.text('公共汽电车'), findsOneWidget);
     expect(find.text('其他'), findsOneWidget);
 
-    await tester.tap(find.text('最近交易'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('最近交易'));
     expect(find.text(transactionTitle), findsOneWidget);
 
     c.update(() => c.liveLedgers = {cardId: []});
-    await tester.tap(find.text('消费统计'));
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(of: overview, matching: find.text('¥0.00')),
-      findsOneWidget,
-    );
+    await tester.tapAndSettle(find.text('消费统计'));
+    expect(overview.descendant(find.text('¥0.00')), findsOneWidget);
     expect(find.text('暂无可绘制的日期记录'), findsOneWidget);
     expect(find.text('分类开销'), findsOneWidget);
     await expectNoDetails();
@@ -266,7 +237,7 @@ void main() {
       ],
     };
     await mount(tester);
-    expect(find.byKey(const ValueKey('trip-date-10月26日')), findsOneWidget);
+    expect(find.byValueKey('trip-date-10月26日'), findsOneWidget);
     final sameDayDividers = find.byWidgetPredicate(
       (widget) => widget is Divider && widget.height == 1,
     );
@@ -278,7 +249,7 @@ void main() {
         tester.getTopLeft(find.text('同日第二笔')).dy,
       ),
     );
-    expect(find.byKey(const ValueKey('trip-date-10月25日')), findsOneWidget);
+    expect(find.byValueKey('trip-date-10月25日'), findsOneWidget);
   });
 
   testWidgets(
@@ -286,13 +257,13 @@ void main() {
     (tester) async {
       c.detailTab = 1;
       await mount(tester);
-      final header = find.byKey(const ValueKey('detail-pinned-header'));
-      final periods = find.byKey(const ValueKey('spending-periods'));
+      final header = find.byValueKey('detail-pinned-header');
+      final periods = find.byValueKey('spending-periods');
       final scroll = galleryVerticalScroll();
       final position = tester.state<ScrollableState>(scroll).position;
       expect(tester.getRect(header).left, tester.getRect(scroll).left);
       expect(tester.getRect(header).right, tester.getRect(scroll).right);
-      expect(find.descendant(of: header, matching: periods), findsOneWidget);
+      expect(header.descendant(periods), findsOneWidget);
       final original = tester.element(periods);
       for (final offset in [100.0, 230.0, 270.0, 350.0]) {
         position.jumpTo(offset.clamp(0, position.maxScrollExtent).toDouble());
@@ -300,7 +271,7 @@ void main() {
         expect(tester.element(periods), same(original));
         expect(tester.getRect(periods).bottom, tester.getRect(header).bottom);
         expect(
-          find.byKey(const ValueKey('spending-period-week')).hitTestable(),
+          find.byValueKey('spending-period-week').hitTestable(),
           findsOneWidget,
         );
       }
@@ -318,32 +289,20 @@ void main() {
       c.detailTab = 1;
       final original = jsonEncode(c.trips);
       await mount(tester);
-      await tester.tap(find.byKey(const ValueKey('spending-period-custom')));
-      await tester.pumpAndSettle();
-      final picker = find.byKey(const ValueKey('spending-range-dialog'));
+      await tester.tapAndSettle(find.byValueKey('spending-period-custom'));
+      final picker = find.byValueKey('spending-range-dialog');
       expect(picker, findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('range-cancel')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('range-cancel'));
       expect(find.text('全部已保留记录'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('spending-period-custom')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('range-day-2026-10-26')));
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('range-day-2026-10-27')));
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('range-confirm')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('spending-period-custom'));
+      await tester.tapAndPump(find.byValueKey('range-day-2026-10-26'));
+      await tester.tapAndPump(find.byValueKey('range-day-2026-10-27'));
+      await tester.tapAndSettle(find.byValueKey('range-confirm'));
       expect(picker, findsNothing);
       expect(find.text('2026-10-26 ～ 2026-10-27'), findsOneWidget);
-      final overview = find.byKey(const ValueKey('spending-overview'));
-      expect(
-        find.descendant(of: overview, matching: find.text('¥12.00')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: overview, matching: find.text('4 次')),
-        findsOneWidget,
-      );
+      final overview = find.byValueKey('spending-overview');
+      expect(overview.descendant(find.text('¥12.00')), findsOneWidget);
+      expect(overview.descendant(find.text('4 次')), findsOneWidget);
       expect(jsonEncode(c.trips), original);
       expect(tester.takeException(), isNull);
     },
@@ -354,11 +313,7 @@ void main() {
     (tester) async {
       c.detailTab = 2;
       await mount(tester);
-      await tester.scrollUntilVisible(
-        find.text('协议'),
-        150,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(find.text('协议'), 150);
       await tester.pumpAndSettle();
       expect(find.text('完整卡号'), findsOneWidget);
       expect(find.text('原始数据'), findsNothing);
@@ -430,10 +385,9 @@ void main() {
       c.update(() {});
       await tester.pumpAndSettle();
       MemoryImage? faceImage() {
-        final images = find.descendant(
-          of: find.byKey(const ValueKey('card-face-shanghai')),
-          matching: find.byType(Image),
-        );
+        final images = find
+            .byValueKey('card-face-shanghai')
+            .descendant(find.byType(Image));
         return tester
             .widgetList<Image>(images)
             .map((image) => image.image)
@@ -451,9 +405,7 @@ void main() {
       scroll.position.jumpTo(350);
       await tester.pumpAndSettle();
       expect(
-        tester
-            .getSize(find.byKey(const ValueKey('detail-card-face-shanghai')))
-            .height,
+        tester.getSize(find.byValueKey('detail-card-face-shanghai')).height,
         lessThan(80),
       );
       expect(

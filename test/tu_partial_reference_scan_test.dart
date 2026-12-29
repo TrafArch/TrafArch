@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +11,8 @@ import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 
 import 'support/published_reference_fixture.dart';
+import 'support/reference_stations.dart';
+import 'support/reference_storage.dart';
 import 'support/test_database.dart';
 import 'support/tu_scenario.dart';
 
@@ -22,6 +23,17 @@ const _cycle =
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  void addStation(TuScenario data, [String name = '示例站']) =>
+      data.add('1000', '100008001900', 'M0.i0.a', '示例线', name);
+
+  void addHistory(TuScenario data, Object rules) {
+    data.history.add({
+      'source_key': '100008001900',
+      'source_field': 'history',
+      'raw_value': rules,
+    });
+  }
 
   for (final bad in <Map<String, Object>>[
     {'priority': '未知'},
@@ -42,7 +54,7 @@ void main() {
         'lineCode': [0, 2],
       };
       final app = await _readWithTu(
-        (data) => data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站'),
+        addStation,
         terminalRules: [
           {
             'id': 'invalid',
@@ -119,23 +131,12 @@ void main() {
       '2026-01-01T10:00:00-15:00',
       '20260101T100000-2400',
     ])
-      [
-        [
-          {r'$date_literal': cutoff},
-          '*',
-          '*',
-          '错误站名',
-        ],
-      ],
+      previousStation(cutoff, '错误站名'),
   ]) {
     test('TU 历史名称规则不完整时沿用原站名和已读流水 $value', () async {
       final app = await _readWithTu((data) {
-        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站');
-        data.history.add({
-          'source_key': '100008001900',
-          'source_field': 'history',
-          'raw_value': value,
-        });
+        addStation(data);
+        addHistory(data, value);
       });
       _expectRead(app);
       expect(
@@ -162,25 +163,8 @@ void main() {
   ]) {
     test('TU 未核实时区的交易不会借用手机时区选择旧名 $cutoff', () async {
       final app = await _readWithTu((data) {
-        data.add(
-          '1000',
-          '100008001900',
-          'M0.i0.a',
-          '示例线',
-          previous ? '基础站名' : '示例站',
-        );
-        data.history.add({
-          'source_key': '100008001900',
-          'source_field': 'history',
-          'raw_value': [
-            [
-              {r'$date_literal': cutoff},
-              '*',
-              '*',
-              previous ? '示例站' : '旧站名',
-            ],
-          ],
-        });
+        addStation(data, previous ? '基础站名' : '示例站');
+        addHistory(data, previousStation(cutoff, previous ? '示例站' : '旧站名'));
       });
       _expectRead(app);
       final snapshot = CardSessionSnapshot.decode(
@@ -194,19 +178,8 @@ void main() {
   for (final zone in ['+08:00', '+14:00', '-14:00']) {
     test('TU 有效历史名称按来源时区执行，保留原始记录 $zone', () async {
       final app = await _readWithTu((data) {
-        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '现名');
-        data.history.add({
-          'source_key': '100008001900',
-          'source_field': 'history',
-          'raw_value': [
-            [
-              {r'$date_literal': '2026-01-01T00:00:00$zone'},
-              '*',
-              '*',
-              '示例站',
-            ],
-          ],
-        });
+        addStation(data, '现名');
+        addHistory(data, previousStation('2026-01-01T00:00:00$zone', '示例站'));
       });
       _expectRead(app);
     });
@@ -224,7 +197,7 @@ void main() {
   ]) {
     test('TU 另一城市的$section缺少有效索引时保留本城站点和历史规则 $item', () async {
       final app = await _readWithTu((data) {
-        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '新站名');
+        addStation(data, '新站名');
         final rows = switch (section) {
           '终端别名' => data.aliases,
           '站名历史' => data.history,
@@ -244,18 +217,7 @@ void main() {
           'source_field': 'M0.i0.a',
           'raw_value': ['轨道', '示例线', ''],
         });
-        data.history.add({
-          'source_key': '100008001900',
-          'source_field': 'history',
-          'raw_value': [
-            [
-              {r'$date_literal': '2026-01-01'},
-              '*',
-              '*',
-              '示例站',
-            ],
-          ],
-        });
+        addHistory(data, previousStation('2026-01-01', '示例站'));
       });
       _expectRead(app);
       final repository = app.knowledgeBase!.tuStations!;
@@ -275,7 +237,7 @@ void main() {
   ]) {
     test('TU 可选轨道前缀缺失字段不影响同城有效站点和钱包 $value', () async {
       final app = await _readWithTu((data) {
-        data.add('1000', '100008001900', 'M0.i0.a', '示例线', '示例站');
+        addStation(data);
         data.prefixes.add({
           'source_key': '100099',
           'source_field': 'M0.i0.a',
@@ -311,15 +273,7 @@ Future<AppDependencies> _readWithTu(
   TuSetup setup, {
   List<Map<String, Object>>? terminalRules,
 }) async {
-  final temp = Directory.systemTemp.createTempSync('trafarch-tu-lookup-');
-  const channel = MethodChannel('plugins.flutter.io/path_provider');
-  final messenger =
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(channel, (_) async => temp.path);
-  addTearDown(() {
-    messenger.setMockMethodCallHandler(channel, null);
-    temp.deleteSync(recursive: true);
-  });
+  useTemporarySupport('trafarch-tu-lookup-');
   final fixture = stationScenario(setup);
   final package = terminalRules == null
       ? fixture.packages['TU']!

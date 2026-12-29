@@ -1,16 +1,14 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 
+import 'gallery_fixture.dart';
 import 'tu_scenario.dart';
 
 /// Generate enough fictitious content to exercise lazy lists and scrolling.
 GalleryRecord galleryKnowledgeFixture() {
-  final root = jsonDecode(
-    File('assets/gallery/fixtures.json').readAsStringSync(),
-  ) as GalleryRecord;
+  final root = gallerySample();
   final systems = root['knowledge']['systems'] as Map;
   for (final system in systems.entries) {
     final tu = system.key == 'tu';

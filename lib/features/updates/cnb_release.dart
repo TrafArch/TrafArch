@@ -60,7 +60,6 @@ class CnbRelease {
         build,
         sdk,
         abi,
-        file,
         entry['bytes'],
         entry['sha256'],
         Uri.https(
@@ -92,12 +91,11 @@ class ApkTarget {
     this.build,
     this.minSdk,
     this.abi,
-    this.file,
     this.bytes,
     this.sha256,
     this.uri,
   );
-  final String version, abi, file, sha256;
+  final String version, abi, sha256;
   final int build, minSdk, bytes;
   final Uri uri;
 

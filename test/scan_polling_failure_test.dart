@@ -40,7 +40,6 @@ void main() {
               channel: link,
               felicaChannel: link,
               coordinator: const CardReadCoordinator(),
-              logEvent: (_) {},
             )
             ..onCompleted = (_, _, _, _) async {
               completed = true;

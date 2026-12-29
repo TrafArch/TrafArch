@@ -13,23 +13,14 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../presentation/archive_record_presenter.dart';
 import '../../trips/local_card_trip_presenter.dart' as local_presenter;
 
-/// Legacy callers may supply only card rows. In that case the exported text
-/// explicitly identifies the missing history.
-String buildCardRecordsExport(
-  List<SavedCard> cards, {
-  DateTime? exportedAt,
-  List<ArchiveHistoryResult>? histories,
-  String? Function(String?, String?)? stationResolver,
-  String? Function(String?, String?)? lineResolver,
-}) {
-  final source =
-      histories ??
-      [
-        for (final card in cards)
-          ArchiveHistory.project(ArchiveRows(card: card, batches: const [])),
-      ];
+/// A card-only export explicitly marks the absence of historical batches.
+String buildCardRecordsExport(List<SavedCard> cards, {DateTime? exportedAt}) {
+  final source = [
+    for (final card in cards)
+      ArchiveHistory.project(ArchiveRows(card: card, batches: const [])),
+  ];
   final text = buildArchiveHistoryExport(source, exportedAt: exportedAt);
-  return histories != null ? text : '兼容导出：调用方仅提供卡片摘要，未查询完整历史批次。\n$text';
+  return '兼容导出：调用方仅提供卡片摘要，未查询完整历史批次。\n$text';
 }
 
 /// Human-readable report, including all batch payloads and diagnostics. This
@@ -101,13 +92,7 @@ String buildArchiveHistoryExport(
       if (!entry.value) buffer.writeln('本次未观察到：${entry.key}；摘要保留既往已观察值');
     }
     final localTrips = history.localCardRecords
-        .where(
-          (record) =>
-              record.cardType == 'localCardTrips' ||
-              record.cardType == 'lingnanTong' ||
-              record.cardType == 'shenzhenTong' ||
-              record.cardType == 'macauPass',
-        )
+        .where((r) => r.isLocalTrip)
         .toList();
     if (history.records.isEmpty &&
         cityUnion.transactions.isEmpty &&

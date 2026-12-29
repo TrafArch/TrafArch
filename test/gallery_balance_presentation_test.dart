@@ -5,6 +5,33 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
 void main() {
+  void expectCurrency(String amount, String code, String expected) {
+    expect(
+      GalleryBalancePresentation.parse(amount, currencyCode: code).displayText,
+      expected,
+    );
+  }
+
+  CardInfo checkLocalBalance(String id, String name) {
+    final localInfo = CardInfo()
+      ..isSZT = true
+      ..balance = 12345;
+    final card = ParsedCard(
+      parserId: id,
+      parserName: name,
+      info: const TUnionCardInfo(),
+      transactions: const [],
+      localCard: ReadResult(
+        info: localInfo,
+        records: const [],
+        extras: CardExtras(),
+      ),
+    );
+
+    expect(GalleryBalancePresentation.observedCardBalanceMinor(card), 12345);
+    return localInfo;
+  }
+
   test(
     'generic TU and a coexisting local wallet keep independent balances',
     () {
@@ -29,41 +56,14 @@ void main() {
     },
   );
   test('a local wallet supplies the 2.x balance when TU balance is absent', () {
-    final localInfo = CardInfo()
-      ..isSZT = true
-      ..balance = 12345;
-    final card = ParsedCard(
-      parserId: CardParserIds.shenzhenTunion,
-      parserName: '深圳通（交通联合版）',
-      info: const TUnionCardInfo(),
-      transactions: const [],
-      localCard: ReadResult(
-        info: localInfo,
-        records: const [],
-        extras: CardExtras(),
-      ),
-    );
-
-    expect(GalleryBalancePresentation.observedCardBalanceMinor(card), 12345);
+    checkLocalBalance(CardParserIds.shenzhenTunion, '深圳通（交通联合版）');
   });
 
   test('a standalone local card supplies its observed balance', () {
-    final localInfo = CardInfo()
-      ..isSZT = true
-      ..balance = 12345;
-    final card = ParsedCard(
-      parserId: CardParserIds.localCard,
-      parserName: '深圳通（PAY.SZT）',
-      info: const TUnionCardInfo(),
-      transactions: const [],
-      localCard: ReadResult(
-        info: localInfo,
-        records: const [],
-        extras: CardExtras(),
-      ),
+    final localInfo = checkLocalBalance(
+      CardParserIds.localCard,
+      '深圳通（PAY.SZT）',
     );
-
-    expect(GalleryBalancePresentation.observedCardBalanceMinor(card), 12345);
     expect(localInfo.currencyCode, isNull);
   });
 
@@ -103,34 +103,10 @@ void main() {
   test(
     'the supplied currency distinguishes identical yen and dollar symbols',
     () {
-      expect(
-        GalleryBalancePresentation.parse(
-          '¥120',
-          currencyCode: 'JPY',
-        ).displayText,
-        'JP￥120',
-      );
-      expect(
-        GalleryBalancePresentation.parse(
-          '¥120',
-          currencyCode: 'CNY',
-        ).displayText,
-        'CNY ¥120',
-      );
-      expect(
-        GalleryBalancePresentation.parse(
-          r'$52.00',
-          currencyCode: 'HKD',
-        ).displayText,
-        r'HK$52.00',
-      );
-      expect(
-        GalleryBalancePresentation.parse(
-          r'$52.00',
-          currencyCode: 'USD',
-        ).displayText,
-        r'USD $52.00',
-      );
+      expectCurrency('¥120', 'JPY', 'JP￥120');
+      expectCurrency('¥120', 'CNY', 'CNY ¥120');
+      expectCurrency(r'$52.00', 'HKD', r'HK$52.00');
+      expectCurrency(r'$52.00', 'USD', r'USD $52.00');
     },
   );
 
@@ -183,13 +159,7 @@ void main() {
       final euro = GalleryBalancePresentation.parse('12.30 EUR');
       expect(euro.prefix, isEmpty);
       expect(euro.suffix, 'EUR');
-      expect(
-        GalleryBalancePresentation.parse(
-          '1,240 JPY',
-          currencyCode: 'EUR',
-        ).displayText,
-        '1,240 JPY',
-      );
+      expectCurrency('1,240 JPY', 'EUR', '1,240 JPY');
     },
   );
 

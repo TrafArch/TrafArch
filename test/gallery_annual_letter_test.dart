@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_identity.dart';
@@ -7,34 +6,23 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
-import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_async.dart';
 import 'support/gallery_scroll.dart';
+import 'support/platform_channels.dart';
 import 'support/test_database.dart';
-
-class _IdleNfc implements NfcChannel {
-  @override
-  Future<NfcScanResult?> scanOnce() async => null;
-
-  @override
-  Future<void> stopScan() async {}
-
-  @override
-  Future<List<int>> transceive(List<int> apdu) async => const [0x6A, 0x82];
-}
 
 void main() {
   Future<AppDependencies> boot(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final nfc = _IdleNfc();
+    tester.useGallerySize(const Size(412, 892), dimensionsOnly: true);
+    final nfc = IdleNfcChannel();
     final app = AppDependencies(
       database: testDatabase(),
       bundle: MissingTestAssets(),
@@ -48,26 +36,26 @@ void main() {
     await tester.runAsync(app.init);
     final preferences = GalleryPreferences();
     addTearDown(preferences.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(
         liveApp: app,
         now: () => DateTime(2026, 12, 27, 12),
         preferences: preferences,
       ),
     );
-    await tester.pumpAndSettle();
     return app;
   }
 
-  Future<void> saveTrip(
+  Future<void> openTicket(
     WidgetTester tester,
     AppDependencies app, {
     required String id,
-    required int year,
-    required int appTypeCode,
-    required String cityCode,
-    required String cityName,
+    int year = 2026,
+    String cityCode = '3100',
+    String cityName = '上海市',
   }) async {
+    await tester.tap(find.byTooltip('年度总结'));
+    await tester.waitForText('还没有已保存的行程', '空卡包应先显示空态');
     final snapshot = CardSessionSnapshot(
       context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
       cardCityCode: cityCode,
@@ -79,7 +67,7 @@ void main() {
       processTrips: [
         TUnionTripRecord(
           typeCode: 6,
-          appTypeCode: appTypeCode,
+          appTypeCode: 2,
           cityCode: cityCode,
           terminalId: '0000000000000073',
           lineStationCode: '00010000000000',
@@ -100,174 +88,10 @@ void main() {
         readAt: DateTime(year, 7, 12, 11),
       ),
     );
-  }
-
-  testWidgets('2026 年度报告可打开来信并进入制卡', (tester) async {
-    final app = await boot(tester);
-    await tester.tap(find.byTooltip('年度总结'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
-      '空卡包应先显示空态',
+    await tester.waitUntil(
+      () => find.byValueKey('annual-ticket').evaluate().isNotEmpty,
+      '$year 年报告应生成车票',
     );
-    await saveTrip(
-      tester,
-      app,
-      id: 'letter-2026',
-      year: 2026,
-      appTypeCode: 2,
-      cityCode: '3100',
-      cityName: '上海市',
-    );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
-      '2026 年报告应生成车票',
-    );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('打开来信').evaluate().isNotEmpty,
-      '2026 年有行程时应露出年末来信入口',
-    );
-    await tester.pumpAndSettle();
-
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-open')),
-      300,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
-    expect(find.text('亲爱的朋友：'), findsOneWidget);
-    expect(find.byKey(const ValueKey('annual-letter-rules')), findsOneWidget);
-    expect(find.text('　　此致'), findsOneWidget);
-    expect(find.text('敬礼'), findsOneWidget);
-    expect(find.textContaining('2026 年 12 月 31 日'), findsOneWidget);
-    expect(
-      tester
-          .widget<Material>(find.byKey(const ValueKey('annual-letter-sheet')))
-          .color,
-      const Color(0xFFF8F4EA),
-    );
-
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-make-card')),
-      300,
-      scrollable: find.descendant(
-        of: find.byKey(const ValueKey('annual-letter-scroll')),
-        matching: find.byType(Scrollable),
-      ),
-    );
-    await tester.tap(find.byKey(const ValueKey('annual-letter-make-card')));
-    await tester.pumpAndSettle();
-    expect(find.text('年度总结卡片'), findsOneWidget);
-    expect(find.text('保存图片'), findsOneWidget);
-    expect(find.text('昼间'), findsOneWidget);
-    expect(find.text('夜间'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('annual-letter-nickname')),
-      findsOneWidget,
-    );
-    expect(find.text('昵称（选填）'), findsOneWidget);
-
-    final save = find.byKey(const ValueKey('annual-letter-save'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => tester.widget<FilledButton>(save).onPressed != null,
-      '昼间插画和应用图标加载完成后应可制卡',
-    );
-    await tester.tap(find.text('夜间'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
-
-    await tester.tap(find.byTooltip('返回来信'));
-    await tester.pumpAndSettle();
-    expect(find.text('亲爱的朋友：'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
-    expect(find.text('再读一次'), findsOneWidget);
-    expect(find.text('年度足迹'), findsOneWidget);
-  });
-
-  testWidgets('没有对应信稿的年份不显示来信入口', (tester) async {
-    final app = await boot(tester);
-    await tester.tap(find.byTooltip('年度总结'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
-      '空卡包应先显示空态',
-    );
-    await saveTrip(
-      tester,
-      app,
-      id: 'letter-2025',
-      year: 2025,
-      appTypeCode: 2,
-      cityCode: '6900',
-      cityName: '重庆市',
-    );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
-      '2025 年报告应生成车票',
-    );
-    expect(find.text('打开来信'), findsNothing);
-  });
-
-  testWidgets('年度足迹下钻从点中入口一镜到底展开', (tester) async {
-    final app = await boot(tester);
-    await tester.tap(find.byTooltip('年度总结'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
-      '空卡包应先显示空态',
-    );
-    await saveTrip(
-      tester,
-      app,
-      id: 'annual-flight-2026',
-      year: 2026,
-      appTypeCode: 2,
-      cityCode: '3100',
-      cityName: '上海市',
-    );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
-      '2026 年报告应生成车票',
-    );
-    await tester.pumpAndSettle();
-    final all = find.byKey(const ValueKey('annual-all-trips'));
-    await tester.ensureVisible(all);
-    await tester.pumpAndSettle();
-    await tester.tap(all);
-    await tester.pump();
-    expect(find.byKey(const ValueKey('annual-page-flight')), findsWidgets);
-    await tester.pumpAndSettle();
-    expect(find.text('全部行程'), findsWidgets);
-  });
-
-  List<Object?> interceptHaptics(WidgetTester tester) {
-    final haptics = <Object?>[];
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'HapticFeedback.vibrate') {
-          haptics.add(call.arguments);
-        }
-        return null;
-      },
-    );
-    addTearDown(() {
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      );
-    });
-    return haptics;
   }
 
   Future<void> openAnnualReport(
@@ -275,63 +99,118 @@ void main() {
     AppDependencies app, {
     required String tripId,
   }) async {
-    await tester.tap(find.byTooltip('年度总结'));
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('还没有已保存的行程').evaluate().isNotEmpty,
-      '空卡包应先显示空态',
+    await openTicket(tester, app, id: tripId);
+    await tester.waitForText('打开来信', '2026 年有行程时应露出年末来信入口');
+  }
+
+  Future<void> openSettledLetter(WidgetTester tester) async {
+    await tester.scrollUntilVisible(
+      find.byValueKey('annual-letter-open'),
+      300,
+      scrollable: find.byType(Scrollable).last,
     );
-    await saveTrip(
+    await tester.pumpAndSettle();
+    await tester.tapAndPump(
+      find.byValueKey('annual-letter-open'),
+      advanceMs: 600,
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('2026 年度报告可打开来信并进入制卡', (tester) async {
+    final app = await boot(tester);
+    await openAnnualReport(tester, app, tripId: 'letter-2026');
+    await tester.pumpAndSettle();
+
+    await openSettledLetter(tester);
+    expect(find.text('亲爱的朋友：'), findsOneWidget);
+    expect(find.byValueKey('annual-letter-rules'), findsOneWidget);
+    expect(find.text('　　此致'), findsOneWidget);
+    expect(find.text('敬礼'), findsOneWidget);
+    expect(find.textContaining('2026 年 12 月 31 日'), findsOneWidget);
+    expect(
+      tester.widget<Material>(find.byValueKey('annual-letter-sheet')).color,
+      const Color(0xFFF8F4EA),
+    );
+
+    await tester.scrollUntilVisible(
+      find.byValueKey('annual-letter-make-card'),
+      300,
+      scrollable: find
+          .byValueKey('annual-letter-scroll')
+          .descendant(find.byType(Scrollable)),
+    );
+    await tester.tapAndSettle(find.byValueKey('annual-letter-make-card'));
+    expect(find.text('年度总结卡片'), findsOneWidget);
+    expect(find.text('保存图片'), findsOneWidget);
+    expect(find.text('昼间'), findsOneWidget);
+    expect(find.text('夜间'), findsOneWidget);
+    expect(find.byValueKey('annual-letter-nickname'), findsOneWidget);
+    expect(find.text('昵称（选填）'), findsOneWidget);
+
+    final save = find.byValueKey('annual-letter-save');
+    await tester.waitUntil(
+      () => tester.widget<FilledButton>(save).onPressed != null,
+      '昼间插画和应用图标加载完成后应可制卡',
+    );
+    await tester.tapAndSettle(find.text('夜间'));
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+
+    await tester.tapAndSettle(find.byTooltip('返回来信'));
+    expect(find.text('亲爱的朋友：'), findsOneWidget);
+    await tester.tapAndSettle(find.byTooltip('关闭'));
+    expect(find.text('再读一次'), findsOneWidget);
+    expect(find.text('年度足迹'), findsOneWidget);
+  });
+
+  testWidgets('没有对应信稿的年份不显示来信入口', (tester) async {
+    final app = await boot(tester);
+    await openTicket(
       tester,
       app,
-      id: tripId,
-      year: 2026,
-      appTypeCode: 2,
-      cityCode: '3100',
-      cityName: '上海市',
+      id: 'letter-2025',
+      year: 2025,
+      cityCode: '6900',
+      cityName: '重庆市',
     );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.byKey(const ValueKey('annual-ticket')).evaluate().isNotEmpty,
-      '2026 年报告应生成车票',
-    );
-    await pumpUntilGalleryReady(
-      tester,
-      () => find.text('打开来信').evaluate().isNotEmpty,
-      '2026 年有行程时应露出年末来信入口',
-    );
-  }
+    expect(find.text('打开来信'), findsNothing);
+  });
+
+  testWidgets('年度足迹下钻从点中入口一镜到底展开', (tester) async {
+    final app = await boot(tester);
+    await openTicket(tester, app, id: 'annual-flight-2026');
+    await tester.pumpAndSettle();
+    final all = find.byValueKey('annual-all-trips');
+    await tester.ensureVisibleAndSettle(all);
+    await tester.tapAndPump(all);
+    expect(find.byValueKey('annual-page-flight'), findsWidgets);
+    await tester.pumpAndSettle();
+    expect(find.text('全部行程'), findsWidgets);
+  });
 
   Future<void> openAnnualLetter(WidgetTester tester, String tripId) async {
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: tripId);
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-open')),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.byValueKey('annual-letter-open'), 300);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tapAndPump(
+      find.byValueKey('annual-letter-open'),
+      advanceMs: 600,
+    );
   }
 
   for (final scale in [1.0, 1.7]) {
     testWidgets('来信横线跟随各段文字基线与字号 $scale', (tester) async {
-      tester.platformDispatcher.textScaleFactorTestValue = scale;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.useGalleryTextScale(scale);
       await openAnnualLetter(tester, 'letter-rules-$scale');
       await tester.pumpAndSettle();
-      final rules = find.byKey(const ValueKey('annual-letter-rules'));
-      final blocks = find.descendant(
-        of: rules,
-        matching: find.byType(CustomPaint),
-      );
+      final rules = find.byValueKey('annual-letter-rules');
+      final blocks = rules.descendant(find.byType(CustomPaint));
       expect(blocks, findsNWidgets(8));
       for (final element in blocks.evaluate()) {
         final block = find.byWidget(element.widget);
         final richText = tester.widget<RichText>(
-          find.descendant(of: block, matching: find.byType(RichText)),
+          block.descendant(find.byType(RichText)),
         );
         final size = tester.getSize(block);
         final paragraph = TextPainter(
@@ -363,21 +242,18 @@ void main() {
 
   testWidgets('打开来信时地铁驶过一次，重开可重播并可中途关闭', (tester) async {
     await openAnnualLetter(tester, 'letter-train');
-    final train = find.byKey(const ValueKey('annual-letter-train'));
+    final train = find.byValueKey('annual-letter-train');
     final width = tester.getSize(train).width;
     expect(train, paints..translate(x: -312, y: 0));
     await tester.pump(GalleryMotion.letterTrain * 0.5);
     expect(train, paints..translate(x: (width - 300) / 2, y: 0));
     await tester.pumpAndSettle();
     expect(train, paints..translate(x: width + 12, y: 0));
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
-    await tester.pump();
+    await tester.tapAndSettle(find.byTooltip('关闭'));
+    await tester.tapAndPump(find.byValueKey('annual-letter-open'));
     expect(train, paints..translate(x: -312, y: 0));
     await tester.pump(GalleryMotion.letterTrain * 0.25);
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('关闭'));
     expect(train, findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -388,7 +264,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await openAnnualLetter(tester, 'letter-train-reduced');
     await tester.pumpAndSettle();
-    final train = find.byKey(const ValueKey('annual-letter-train'));
+    final train = find.byValueKey('annual-letter-train');
     final center = (tester.getSize(train).width - 300) / 2;
     expect(train, paints..translate(x: center, y: 0));
     await tester.pump(GalleryMotion.letterTrain);
@@ -401,20 +277,9 @@ void main() {
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-dark-2026');
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-open')),
-      300,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
+    await openSettledLetter(tester);
     expect(
-      tester
-          .widget<Material>(find.byKey(const ValueKey('annual-letter-sheet')))
-          .color,
+      tester.widget<Material>(find.byValueKey('annual-letter-sheet')).color,
       const Color(0xFF2A2722),
     );
   });
@@ -423,11 +288,7 @@ void main() {
     final haptics = interceptHaptics(tester);
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-pull-2026');
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-open')),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.byValueKey('annual-letter-open'), 300);
     await tester.pumpAndSettle();
     final position = tester
         .state<ScrollableState>(galleryVerticalScroll())
@@ -445,23 +306,19 @@ void main() {
     final haptics = interceptHaptics(tester);
     final app = await boot(tester);
     await openAnnualReport(tester, app, tripId: 'letter-end-2026');
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('annual-letter-open')),
-      300,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(find.byValueKey('annual-letter-open'), 300);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('annual-letter-open')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tapAndPump(
+      find.byValueKey('annual-letter-open'),
+      advanceMs: 600,
+    );
     await tester.pumpAndSettle();
     haptics.clear();
 
-    await tester.drag(
-      find.byKey(const ValueKey('annual-letter-scroll')),
+    await tester.dragAndSettle(
+      find.byValueKey('annual-letter-scroll'),
       const Offset(0, -2400),
     );
-    await tester.pumpAndSettle();
     expect(haptics, isNotEmpty, reason: '页面滑到末尾应振动一次');
   });
 }

@@ -2,14 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/test_app.dart';
 import 'support/test_database.dart';
 
 class _GlanceRepository extends CardRepository {
@@ -26,19 +26,6 @@ class _GlanceRepository extends CardRepository {
   }
 }
 
-class _GlanceApp extends AppDependencies {
-  _GlanceApp(this.cardRepository)
-    : super(
-        database: cardRepository.db,
-        bundle: MissingTestAssets(),
-        settingsStore: MemorySettingsStore(),
-        logger: AppLogger(store: MemoryLogStore()),
-      );
-
-  @override
-  final _GlanceRepository cardRepository;
-}
-
 void main() {
   const wide = Size(1200, 900);
   const count = GalleryGlanceType.cardCount;
@@ -46,10 +33,10 @@ void main() {
   const spending = GalleryGlanceType.todaySpending;
 
   Finder item(GalleryGlanceType type) =>
-      find.byKey(ValueKey('gallery-glance-${type.name}'));
+      find.byValueKey('gallery-glance-${type.name}');
 
   Finder value(GalleryGlanceType type, String text) =>
-      find.descendant(of: item(type), matching: find.text(text));
+      item(type).descendant(find.text(text));
 
   GalleryGlanceConfig config(List<GalleryGlanceType> types) =>
       GalleryGlanceConfig(types: types, hideAmounts: true);
@@ -62,11 +49,12 @@ void main() {
     tester.view.physicalSize = wide;
     addTearDown(tester.view.reset);
     addTearDown(preferences.dispose);
-    final app = _GlanceApp(_GlanceRepository(testDatabase()));
+    final app = WalletTestApp(_GlanceRepository(testDatabase()));
     addTearDown(app.dispose);
     await tester.runAsync(app.init);
-    await tester.pumpWidget(GalleryApp(liveApp: app, preferences: preferences));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(
+      GalleryApp(liveApp: app, preferences: preferences),
+    );
     return app.cardRepository;
   }
 
@@ -133,8 +121,7 @@ void main() {
     expect(first.hasListener, isTrue);
     first.add(const []);
     await tester.pumpAndSettle();
-    await tester.tap(item(count));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(item(count));
     await preferences.setGlance(config([spending, recent]));
     await tester.pumpAndSettle();
     expect(value(recent, '暂无记录'), findsOneWidget);

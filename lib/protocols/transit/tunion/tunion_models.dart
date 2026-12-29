@@ -1,3 +1,5 @@
+import '../../bytes.dart';
+
 /// 交通联合（T-Union）电子钱包卡片信息模型。
 ///
 /// 字段布局对应 JT/T 978.2 附录 B 标准文件：
@@ -64,9 +66,6 @@ class TUnionCardInfo {
     final trimmed = s.replaceFirst(RegExp(r'^0+'), '');
     return trimmed.isEmpty ? s : trimmed;
   }
-
-  /// 发卡日期，即应用生效日期。
-  DateTime? get issueDate => effectiveDate;
 
   /// 全国互联互通启用状态（依据管理信息文件 SFI 0x17「互通卡种」字段
   /// [interopCardType]，JT/T 978.2 部标口径）：
@@ -151,22 +150,17 @@ class TUnionTransaction {
   /// 是否为复合消费交易（0x09，如轨道交通进出站行程的一次性结算）。
   bool get isCompositeConsume => rawType == 0x09;
 
-  /// 兼容旧语义：0 消费，1 其他（充值等）。
-  int get type => isConsume ? 0 : 1;
-
-  String get typeName {
-    switch (rawType) {
-      case 0x02:
-        return '充值';
-      case 0x06:
-        return '消费';
-      case 0x09:
-        return '复合消费';
-      default:
-        return '其他(0x${rawType.toRadixString(16).toUpperCase()})';
-    }
-  }
+  String get typeName => switch (rawType) {
+    0x02 => '充值',
+    0x06 => '消费',
+    0x09 => '复合消费',
+    _ => '其他(0x${rawType.toRadixString(16).toUpperCase()})',
+  };
 }
+
+String _unknownCode(int value) => '未知(0x${formatHexByte(value)})';
+
+String _yuan(int fen) => '${(fen / 100).toStringAsFixed(2)} 元';
 
 /// 公共交通过程信息记录（JT/T 978.2 附录 B.2.4 / B.2.5）。
 ///
@@ -207,17 +201,14 @@ class TUnionProcessRecord {
   });
 
   /// 原始记录字节（空格分隔 HEX，便于逐字节核对）。
-  String get rawHex => raw
-      .map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join(' ');
+  String get rawHex => raw.map(formatHexByte).join(' ');
 
   /// 是否已成功解码为结构化字段（0x1E 行程或 0x1A 记录任一）。
   bool get isDecoded =>
       trip != null || railTransit != null || busTransit != null;
 
   /// 记录内容是否为全 0x00 / 0xFF（未写入 / 擦除态初始值）。
-  bool get isBlank =>
-      raw.isNotEmpty && raw.every((b) => b == 0x00 || b == 0xFF);
+  bool get isBlank => raw.isNotEmpty && isPaddingOnly(raw);
 }
 
 /// 0x1E 公共交通过程信息循环记录（48 字节）解码结果。
@@ -288,13 +279,11 @@ class TUnionTripRecord {
   /// 标准类型及受理方证据确认的地方类型；其余显式标注未知。
   String get typeName => journeyTypeCode != typeCode
       ? '沈阳轨道${journeyTypeCode == 0x01 ? '进站' : '出站'}'
-      : _typeNames[typeCode] ??
-            '未知(0x${typeCode.toRadixString(16).padLeft(2, '0').toUpperCase()})';
+      : _typeNames[typeCode] ?? _unknownCode(typeCode);
 
   /// 应用分类码名称（标准表未收录时显式标注未知）。
   String get appTypeName =>
-      _appTypeNames[appTypeCode] ??
-      '未知(0x${appTypeCode.toRadixString(16).padLeft(2, '0').toUpperCase()})';
+      _appTypeNames[appTypeCode] ?? _unknownCode(appTypeCode);
 
   /// 已识别的应用分类名称；标准表未收录时为 null（展示层只消费已知值）。
   String? get appTypeLabel => _appTypeNames[appTypeCode];
@@ -344,9 +333,9 @@ class TUnionTripRecord {
   String? get operatorCode =>
       lineStationCode.length >= 12 ? lineStationCode.substring(8, 12) : null;
 
-  String get amountText => '${(amountFen / 100).toStringAsFixed(2)} 元';
+  String get amountText => _yuan(amountFen);
 
-  String get balanceText => '${(balanceFen / 100).toStringAsFixed(2)} 元';
+  String get balanceText => _yuan(balanceFen);
 
   static const _typeNames = <int, String>{
     0x01: 'EC 入站/上车/进场等',
@@ -466,9 +455,7 @@ class TransitRecord {
   });
 
   /// 交易状态名称（仅收录实测取值，其余显式标注未知）。
-  String get statusName =>
-      _statusNames[statusCode] ??
-      '未知(0x${statusCode.toRadixString(16).padLeft(2, '0').toUpperCase()})';
+  String get statusName => _statusNames[statusCode] ?? _unknownCode(statusCode);
 
   String? get entryAmountText => _fenText(entryAmountFen);
 
@@ -476,8 +463,7 @@ class TransitRecord {
 
   String? get transactionAmountText => _fenText(transactionAmountFen);
 
-  static String? _fenText(int? fen) =>
-      fen == null ? null : '${(fen / 100).toStringAsFixed(2)} 元';
+  static String? _fenText(int? fen) => fen == null ? null : _yuan(fen);
 
   static const _statusNames = <int, String>{
     0x00: '初始值',
@@ -562,9 +548,7 @@ class BusTransitRecord {
 
   /// 交易状态名称（公交记录仅收录实测确认的初始值，其余显式标注未知，
   /// 不套用轨道记录的"进闸 / 出闸"取值表——避免猜测）。
-  String get statusName =>
-      _statusNames[statusCode] ??
-      '未知(0x${statusCode.toRadixString(16).padLeft(2, '0').toUpperCase()})';
+  String get statusName => _statusNames[statusCode] ?? _unknownCode(statusCode);
 
   /// 方向标识名称（标准表未收录取值时显式"未知方向"）。
   String get directionName => _directionNames[directionCode] ?? '未知方向';

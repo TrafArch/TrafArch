@@ -207,7 +207,7 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
           knowledge.loadIssues.containsKey('CU')) {
         return _GlanceValue.error;
       }
-      return _countValue(knowledge.coverageDatasets.length, '个地区条目');
+      return _countValue(knowledge.coverageRegionCount, '个地区条目');
     }
     final systems = widget.controller.data.knowledge['systems'];
     if (systems is! Map) return _GlanceValue.empty;
@@ -375,7 +375,6 @@ class _GallerySidebarGlanceState extends State<_GallerySidebarGlance> {
     try {
       await showGalleryDialog<void>(
         context: context,
-        useRootNavigator: true,
         builder: (context) => _GlanceEditor(preferences: widget.preferences),
       );
     } finally {

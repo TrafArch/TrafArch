@@ -6,9 +6,11 @@ import 'package:transit_card_analyzer/features/reference_data/data/tunion_knowle
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_engine.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
-import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
+
+import 'support/hex_fixture.dart';
+import 'support/reference_trip.dart';
 
 // User's complete, unchanged 48-byte 0x1E record. Spaces are only separators.
 const _reportedHex =
@@ -68,6 +70,12 @@ void main() {
     }
   });
   const stations = StationCodeTable.empty;
+  TunionBusLocation lookup(String? field, {String? city = '1610'}) =>
+      resolveTunionBusLocation(
+        stations: stations,
+        cityCode: city,
+        field: field,
+      );
   final knowledge = KnowledgeBase(
     cities: CityTable.fromInfos(const [
       CityInfo(code: '1610', name: '太原'),
@@ -105,11 +113,7 @@ void main() {
     final record = const TUnionProcessParser().parseCycleTrip(
       _bytes(_reportedHex),
     )!;
-    final location = resolveTunionBusLocation(
-      stations: stations,
-      cityCode: record.cityCode,
-      field: record.lineStationCode,
-    );
+    final location = lookup(record.lineStationCode, city: record.cityCode);
     expect(location.lineLabel, '864');
     expect(location.stationLabel, isNull);
     expect(location.match.confidence, StationMatchConfidence.unmatched);
@@ -185,11 +189,7 @@ void main() {
     '015E': '86',
   }.entries) {
     test('Taiyuan source rule ${example.key} resolves ${example.value}', () {
-      final location = resolveTunionBusLocation(
-        stations: stations,
-        cityCode: '1610',
-        field: '${example.key}000000D500',
-      );
+      final location = lookup('${example.key}000000D500');
       expect(location.lineLabel, example.value);
       expect(location.stationLabel, isNull);
     });
@@ -208,11 +208,7 @@ void main() {
 
   test('Taiyuan route rules never leak into another city or rail records', () {
     for (final city in [null, '', '0000', 'FFFF', '3910', '1000']) {
-      final location = resolveTunionBusLocation(
-        stations: stations,
-        cityCode: city,
-        field: '0016000000D500',
-      );
+      final location = lookup('0016000000D500', city: city);
       expect(location.lineLabel, isNot('864'), reason: 'city=$city');
     }
     final railBytes = _bytes(_reportedHex)..[9] = 0x01;
@@ -233,24 +229,12 @@ void main() {
       '0000000000D500',
       'FFFF000000D500',
     ]) {
-      expect(
-        resolveTunionBusLocation(
-          stations: stations,
-          cityCode: '1610',
-          field: field,
-        ).lineLabel,
-        isNull,
-        reason: 'field=$field',
-      );
+      expect(lookup(field).lineLabel, isNull, reason: 'field=$field');
     }
   });
 
   test('1A bus location uses the same source rules with no invented stop', () {
-    final location = resolveTunionBusLocation(
-      stations: stations,
-      cityCode: '1610',
-      field: busRecordLocationField('0016', '00', '00D5'),
-    );
+    final location = lookup(busRecordLocationField('0016', '00', '00D5'));
     expect(location.lineLabel, '864');
     expect(location.stationLabel, isNull);
   });
@@ -292,10 +276,7 @@ TripPresentationContext _displayForStations(StationCodeTable stations) =>
 
 List<int> _bytes(String hex) {
   final compact = hex.replaceAll(RegExp(r'\s+'), '');
-  return [
-    for (var i = 0; i < compact.length; i += 2)
-      int.parse(compact.substring(i, i + 2), radix: 16),
-  ];
+  return fromHex(compact);
 }
 
 CardAnalysisResult _analyze(
@@ -308,29 +289,17 @@ CardAnalysisResult _analyze(
   // Only 0x1E was supplied. This 0x18 transaction is an explicit pairing
   // fixture, not a claim about the user's card or its issuing city.
   return AnalysisEngine(knowledge).analyze(
-    ParsedCard(
-      parserName: 'Taiyuan regression',
-      selectedAidHex: 'A000000632010105',
-      info: const TUnionCardInfo(cityCode: '3910'),
-      transactions: [
-        TUnionTransaction(
-          sequence: 1,
-          overdraftLimitFen: 0,
-          amountFen: 100,
-          rawType: 9,
-          terminalId: terminal,
-          time: DateTime(2026, 9, 24, 18, 29, 29),
-        ),
-      ],
-      transitProcessRecords: [
-        TUnionProcessRecord(
-          sfi: 0x1E,
-          recordNumber: 1,
-          recordName: '循环记录 1',
-          raw: raw,
-          trip: record,
-        ),
-      ],
+    referenceCard(
+      'Taiyuan regression',
+      DateTime(2026, 9, 24, 18, 29, 29),
+      terminal: terminal,
+      process: TUnionProcessRecord(
+        sfi: 0x1E,
+        recordNumber: 1,
+        recordName: '循环记录 1',
+        raw: raw,
+        trip: record,
+      ),
     ),
     now: DateTime(2026, 10, 21),
   );

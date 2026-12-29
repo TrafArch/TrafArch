@@ -1,23 +1,18 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
-import 'support/gallery_scroll.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.themeMode = ThemeMode.light;
     c.monet = false;
   });
@@ -30,8 +25,7 @@ void main() {
         FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   test('visible scenes omit footprints and preserve all frozen samples', () {
@@ -52,14 +46,11 @@ void main() {
     ) async {
       c.docked = docked;
       await mount(tester);
-      final navigation = find.byKey(const ValueKey('gallery-navigation'));
+      final navigation = find.byValueKey('gallery-navigation');
       double? itemWidth;
       Rect? previousItem;
       for (final name in ['home', 'trips', 'expert', 'cards']) {
-        final item = find.descendant(
-          of: navigation,
-          matching: find.byKey(ValueKey('nav-$name')),
-        );
+        final item = navigation.descendant(find.byValueKey('nav-$name'));
         expect(item, findsOneWidget);
         final bounds = tester.getRect(item);
         itemWidth ??= bounds.width;
@@ -70,13 +61,11 @@ void main() {
         }
         previousItem = bounds;
       }
-      expect(find.byKey(const ValueKey('nav-footprints')), findsNothing);
+      expect(find.byValueKey('nav-footprints'), findsNothing);
       expect(find.textContaining('足迹'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
       expect(c.page, GalleryPage.cards);
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-home'));
       expect(c.page, GalleryPage.home);
       expect(tester.takeException(), isNull);
     });
@@ -88,10 +77,10 @@ void main() {
     c.navigate(GalleryPage.settings);
     await mount(tester);
     final settingsList = find.byType(ListView).last;
-    await tester.scrollUntilVisible(
+    await tester.scrollGalleryTo(
       find.text('关于 TrafArch'),
       350,
-      scrollable: galleryVerticalScroll(within: settingsList),
+      within: settingsList,
     );
     expect(find.textContaining('足迹'), findsNothing);
     expect(find.text('样例管理'), findsNothing);

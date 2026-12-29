@@ -14,27 +14,23 @@ class TripRecordReader {
   final ApduExchange _apdu;
 
   static const int _maxRecords = 31;
-  static const int _recLen = 0x17;
 
   Future<void> readFile(
     CardInfo info,
     List<ApduRecord> records,
     CardExtras extras,
-    TripFile file, {
-    bool isTU = false,
-    bool force = false,
-  }) async {
+    TripFile file,
+  ) async {
     int lastIdentityIndex = -1;
 
     for (var recNo = 1; recNo <= _maxRecords; recNo++) {
-      final cmd = [0x00, 0xB2, recNo, file.p2 & 0xFF, _recLen];
+      final cmd = file.readCommand(recNo);
       final resp = await _apdu(cmd, '0x18', records: records, strict: true);
       if (resp == null) continue;
 
-      final r = decode(info, resp, file, recNo, isTU: isTU);
+      final r = decode(info, resp, file, recNo);
       if (r == null) continue;
-      if (!force &&
-          lastIdentityIndex >= 0 &&
+      if (lastIdentityIndex >= 0 &&
           bytesEqual(records[lastIdentityIndex].rawBody!, r.rawBody!)) {
         continue;
       }
@@ -50,7 +46,6 @@ class TripRecordReader {
     List<int> body,
     TripFile file,
     int number, {
-    bool isTU = false,
     String? directory,
   }) {
     if (body.length != 23) return null;
@@ -65,30 +60,21 @@ class TripRecordReader {
     if (info.isTFT && time == null && file != TripFile.metro) return null;
     if (time == null &&
         (type == 0 || type == 0xFF) &&
-        (file == TripFile.metro ||
-            body.every((b) => b == 0) ||
-            body.every((b) => b == 0xFF))) {
+        (file == TripFile.metro || LocalHex.isUnwrittenIdentifier(body))) {
       return null;
     }
     final amount = LocalHex.readBEInt(body.sublist(6, 9));
     final suxin =
         info.isSuxin || (info.isSuzhou && !info.isCikaMode && !info.isCika);
-    final credit = !isTU && suxin
-        ? type == 1
-        : type == 2 || type == 0x12;
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
-    final record = ApduRecord()
-      ..recordNumber = number
-      ..fileSelector = file.p2
+    final credit = suxin ? type == 1 : type == 2 || type == 0x12;
+    final record = ApduRecord.purse(body, number, fileSelector: file.p2)
       ..directory = directory
       ..response = body
       ..rawBody = Uint8List.fromList(body)
       ..identity = body.sublist(5, 23)
-      ..label = [?directory, '0x$sfi #$number'].join(' / ')
+      ..label = [?directory, file.recordLabel(number)].join(' / ')
       ..type = 2
-      ..statusCode = LocalHex.readBEInt(body.sublist(0, 2))
-      ..posType = type
-      ..terminalHex = LocalHex.bytesToHex(body.sublist(10, 16));
+      ..statusCode = LocalHex.readBEInt(body.sublist(0, 2));
     final delta = credit ? amount : -amount;
     if (info.isCika || (info.isTFT && directory == '1002')) {
       record.tripDelta = delta;

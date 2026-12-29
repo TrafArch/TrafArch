@@ -1,22 +1,22 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/test_app.dart';
 import 'support/gallery_async.dart';
+import 'support/gallery_fixture.dart';
 import 'support/test_database.dart';
 
 class _WalletRepository extends CardRepository {
@@ -41,44 +41,12 @@ class _WalletRepository extends CardRepository {
   });
 }
 
-class _WalletApp extends AppDependencies {
-  _WalletApp(this.cardRepository)
-    : super(
-        database: cardRepository.db,
-        bundle: MissingTestAssets(),
-        settingsStore: MemorySettingsStore(),
-        logger: AppLogger(store: MemoryLogStore()),
-      );
-
-  @override
-  final _WalletRepository cardRepository;
-}
-
-class _EmptyFaces implements GalleryFaceStore {
-  @override
-  Future<GalleryFaceSnapshot?> read(String cardId) async => null;
-
-  @override
-  Future<void> delete(String cardId) async {}
-
-  @override
-  Future<void> write(String cardId, GalleryFaceSnapshot snapshot) async {}
-}
-
 void main() {
   Future<GalleryController> mount(WidgetTester tester, GalleryPage page) async {
-    final c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    )..navigate(page);
+    final c = sampleGalleryController()..navigate(page);
     addTearDown(c.dispose);
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    tester.useGallerySize(const Size(412, 892));
+    await tester.mountAndSettle(GalleryApp(controller: c));
     return c;
   }
 
@@ -108,13 +76,13 @@ void main() {
     testWidgets('内存档案卡包切回首页途中${resize ? '调整窗口' : '切换主题'}仍保留离场卡片', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(412, 892);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
+      tester.useGallerySize(const Size(412, 892));
       final repo = _WalletRepository(testDatabase());
-      final app = _WalletApp(repo);
+      final app = WalletTestApp(repo);
       addTearDown(app.dispose);
-      final preferences = GalleryPreferences(faceStore: _EmptyFaces());
+      final preferences = GalleryPreferences(
+        faceStore: EmptyGalleryFaceStore(),
+      );
       addTearDown(preferences.dispose);
       await tester.runAsync(() async {
         await app.init();
@@ -134,23 +102,16 @@ void main() {
           ),
         ]);
       });
-      await tester.pumpWidget(
+      await tester.mountAndSettle(
         GalleryApp(liveApp: app, preferences: preferences),
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      final row = find.byKey(const ValueKey('wallet-item-outgoing'));
-      await pumpUntilGalleryReady(
-        tester,
-        () => row.evaluate().isNotEmpty,
-        '卡包索引应已挂载',
-      );
+      await tester.tap(find.byValueKey('nav-cards'));
+      final row = find.byValueKey('wallet-item-outgoing');
+      await tester.waitUntil(() => row.evaluate().isNotEmpty, '卡包索引应已挂载');
       await tester.pumpAndSettle();
       final element = tester.element(row);
       expect(repo.starts, 1);
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.tapAndPump(find.byValueKey('nav-home'), advanceMs: 30);
       expect(tester.element(row), same(element));
       expect(repo.stops, 1);
       final width = tester.getSize(row).width;
@@ -160,8 +121,7 @@ void main() {
       } else {
         await app.settings.setThemeMode(ThemeMode.dark);
       }
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.pumpFromStart(30);
       expect(opacity(tester, GalleryPage.cards), inExclusiveRange(0, 1));
       expect(row, findsOneWidget);
       expect(tester.element(row), same(element));
@@ -184,25 +144,20 @@ void main() {
     final bytes = File('assets/icon/app_icon.png').readAsBytesSync();
     c.update(() => card.image = bytes);
     await tester.pumpAndSettle();
-    final row = find.byKey(ValueKey('wallet-item-${card.id}'));
+    final row = find.byValueKey('wallet-item-${card.id}');
     final rowElement = tester.element(row);
-    final image = find.descendant(
-      of: row,
-      matching: find.byKey(const ValueKey('face-source-image')),
-    );
+    final image = row.descendant(find.byValueKey('face-source-image'));
     final imageElement = tester.element(image);
     final wallet = tester.element(
-      find.byKey(PageStorageKey('gallery-${c.generation}-cards')),
+      find.byStorageKey('gallery-${c.generation}-cards'),
     );
     c.navigate(GalleryPage.expert);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 24));
+    await tester.pumpFromStart(24);
     final expert = tester.element(
-      find.byKey(PageStorageKey('gallery-${c.generation}-expert')),
+      find.byStorageKey('gallery-${c.generation}-expert'),
     );
     c.navigate(GalleryPage.trips);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 24));
+    await tester.pumpFromStart(24);
 
     final rebuilds = await countRebuilds([wallet, expert], () async {
       for (var i = 0; i < 5; i++) {
@@ -237,8 +192,7 @@ void main() {
     c.navigate(GalleryPage.cards);
     await tester.pump();
     c.update(() => c.themeMode = ThemeMode.dark);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
+    await tester.pumpFromStart(90);
     final tokens = Theme.of(tester.element(label)).extension<GalleryTokens>()!;
     expect(tokens.muted, isNot(original));
     expect(color(), tokens.muted);
@@ -246,7 +200,7 @@ void main() {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
     await tester.pump();
-    expect(find.byKey(const ValueKey(GalleryPage.expert)), findsNothing);
+    expect(find.byValueKey(GalleryPage.expert), findsNothing);
     expect(opacity(tester, GalleryPage.cards), 1);
     await tester.pumpAndSettle();
   });
@@ -255,9 +209,8 @@ void main() {
     final c = await mount(tester, GalleryPage.expert);
     c.navigate(GalleryPage.cards);
     await tester.pump();
-    final slot = find.byKey(const ValueKey(GalleryPage.expert));
-    Finder inSlot(Type type) =>
-        find.descendant(of: slot, matching: find.byType(type)).first;
+    final slot = find.byValueKey(GalleryPage.expert);
+    Finder inSlot(Type type) => slot.descendant(find.byType(type)).first;
     final ticker = inSlot(TickerMode);
     final rebuilds = await countRebuilds([tester.element(ticker)], () async {
       for (var i = 0; i < 10; i++) {

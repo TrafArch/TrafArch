@@ -376,7 +376,6 @@ class ReferenceDataController extends OwnedNotifier {
     String? cityCode,
     int? decodedCarrierType,
     DateTime? transactionTime,
-    bool busLookupEnabled = false,
   }) {
     final kb = _kb;
     if (kb == null || terminalNumber == null || terminalNumber.isEmpty) {
@@ -388,7 +387,6 @@ class ReferenceDataController extends OwnedNotifier {
           cityCode: cityCode,
           decodedCarrierType: decodedCarrierType,
           transactionTime: transactionTime,
-          busLookupEnabled: busLookupEnabled,
         )
         ?.displayLabel;
   }

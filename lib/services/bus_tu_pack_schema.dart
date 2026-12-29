@@ -50,7 +50,7 @@ Never _badBusPack(String reason) =>
 
 void _validateBusPack(File file) {
   _requireStandaloneSqlite(file);
-  final db = _openReadOnly(file);
+  final db = openPackDatabase(file);
   try {
     // The established source has SQLite user_version 0. The signed transport
     // manifest's schemaVersion is a separate protocol field, currently 1.
@@ -75,12 +75,7 @@ void _validateBusPack(File file) {
         .isNotEmpty) {
       _badBusPack('unexpected trigger');
     }
-    final integrity = db.select('PRAGMA integrity_check');
-    if (integrity.length != 1 ||
-        integrity.single.values.single != 'ok' ||
-        db.select('PRAGMA foreign_key_check').isNotEmpty) {
-      _badBusPack('database integrity');
-    }
+    if (!packIntegrityOk(db)) _badBusPack('database integrity');
     for (final MapEntry(key: table, value: columns)
         in _busCatalogTables.entries) {
       if (!tables.remove(table)) _badBusPack('missing catalog table');

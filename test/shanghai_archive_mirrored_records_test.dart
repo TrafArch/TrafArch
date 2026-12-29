@@ -6,6 +6,7 @@ import 'package:transit_card_analyzer/features/archive/application/cu_archive_pr
 import 'package:transit_card_analyzer/features/archive/domain/archive_export_options.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/shanghai_archive_mirrored_records.dart';
+import 'package:transit_card_analyzer/features/trips/shanghai_mirrored_records.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/reference_match.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/cu_transaction_analysis.dart';
@@ -16,7 +17,24 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_mo
 
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+
+(CuArchiveProjection, ShanghaiMirroredRecords) _partition(
+  ArchiveHistoryResult history, {
+  int? expectedTransactions,
+}) {
+  final cu = projectCuArchive(history);
+  if (expectedTransactions != null) {
+    expect(cu.transactions, hasLength(expectedTransactions));
+  }
+  return (cu, _partitionCu(history, cu));
+}
+
+ShanghaiMirroredRecords _partitionCu(
+  ArchiveHistoryResult history,
+  CuArchiveProjection cu,
+) => partitionShanghaiArchiveMirroredRecords(history: history, cityUnion: cu);
 
 void main() {
   test('同批重复保存同一 CU 槽的原文仍是一笔扣款', () async {
@@ -27,7 +45,7 @@ void main() {
         duplicateCu: true,
         secondSlot: 1,
       );
-      final native = ArchiveHistoryResult(card: null, batches: [batch]);
+      final native = batchHistory([batch]);
       expect(projectCuArchive(native).transactions, hasLength(1));
       final imported = await reimportArchiveFields(batch.decoded.rawJson);
       expect(
@@ -64,7 +82,7 @@ void main() {
   test('无 TU 镜像时同批两个 CU 扣款槽都要计入，第二批重读不翻倍', () async {
     final batch = _batch('old', includeTu: false, duplicateCu: true);
     final recent = _batch('recent', includeTu: false, duplicateCu: true);
-    final native = ArchiveHistoryResult(card: null, batches: [recent, batch]);
+    final native = batchHistory([recent, batch]);
     expect(projectGalleryArchiveSpending(native).total, 800);
     final imported = await reimportArchiveFields(
       recent.decoded.rawJson,
@@ -117,17 +135,8 @@ void main() {
     test('杭州通同批 $source 镜像只展示及计费一次，字段导出保留来源', () async {
       final full = walletRead('full');
       final batches = [full];
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: batches,
-        records: ArchiveHistory.projectRecords(batches),
-      );
-      final cu = projectCuArchive(history);
-      expect(cu.transactions, hasLength(1));
-      final partition = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = capturedHistory(batches);
+      final (cu, partition) = _partition(history, expectedTransactions: 1);
       expect(partition.mirrored, cu.transactions);
       expect(partition.independent, isEmpty);
       expect(projectGalleryArchiveSpending(history).total, recharge ? 0 : 400);
@@ -146,16 +155,8 @@ void main() {
         walletRead('cu-only', includeTu: false),
         walletRead('full'),
       ];
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: batches,
-        records: ArchiveHistory.projectRecords(batches),
-      );
-      final cu = projectCuArchive(history);
-      final partition = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = capturedHistory(batches);
+      final (cu, partition) = _partition(history);
       expect(partition.independent, isEmpty);
       expect(cu.sources[partition.mirrored.single]!.map((s) => s.batchId), [
         'cu-only',
@@ -165,32 +166,23 @@ void main() {
     });
 
     test('杭州通同批 $source 原文相同但选中其他 AID 时保留 CU', () {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [walletRead('wrong-aid', applicationId: 'A00000000386980701')],
-      );
-      final cu = projectCuArchive(history);
-      expect(cu.transactions, hasLength(1));
-      final partition = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = batchHistory([
+        walletRead('wrong-aid', applicationId: 'A00000000386980701'),
+      ]);
+      final (cu, partition) = _partition(history, expectedTransactions: 1);
       expect(partition.independent, cu.transactions);
     });
 
     for (final invalid in ['wrong-amount', 'bad-date']) {
       test('杭州通重读 $source 时相同 TU 原文的 $invalid 冲突使 CU 保持独立', () {
-        final history = ArchiveHistoryResult(
-          card: null,
-          batches: [walletRead('conflict', mode: invalid), walletRead('full')],
-        );
+        final history = batchHistory([
+          walletRead('conflict', mode: invalid),
+          walletRead('full'),
+        ]);
         final cu = projectCuArchive(history);
         final view = cu.transactions.single;
         expect(cu.sources[view]!.map((s) => s.batchId), ['conflict', 'full']);
-        final partition = partitionShanghaiArchiveMirroredRecords(
-          history: history,
-          cityUnion: cu,
-        );
+        final partition = _partitionCu(history, cu);
         expect(partition.independent, [view]);
       });
     }
@@ -198,26 +190,18 @@ void main() {
 
   for (final cardType in ['shanghai_transit_union', 'harbin_transit_union']) {
     test('杭州通发卡城市与 $cardType 卡种冲突时保留 CU 0x1A 充值', () {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [
-          _batch(
-            'conflict',
-            parser: CardParserIds.tunion,
-            applicationId: aid,
-            cardCityCode: '3310',
-            displayCardType: cardType,
-            sfi: 0x1A,
-            recharge: true,
-          ),
-        ],
-      );
-      final cu = projectCuArchive(history);
-      expect(cu.transactions, hasLength(1));
-      final partition = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = batchHistory([
+        _batch(
+          'conflict',
+          parser: CardParserIds.tunion,
+          applicationId: aid,
+          cardCityCode: '3310',
+          displayCardType: cardType,
+          sfi: 0x1A,
+          recharge: true,
+        ),
+      ]);
+      final (cu, partition) = _partition(history, expectedTransactions: 1);
       expect(partition.independent, cu.transactions);
     });
   }
@@ -256,7 +240,7 @@ void main() {
       ([twoSlots, full], 2),
       ([differentWallet, full], 1),
     ]) {
-      final history = ArchiveHistoryResult(card: null, batches: batches);
+      final history = batchHistory(batches);
       final partition = partitionShanghaiArchiveMirroredRecords(
         history: history,
         cityUnion: projectCuArchive(history),
@@ -307,13 +291,8 @@ void main() {
         recharge: true,
         sfi: sfi,
       );
-      final history = ArchiveHistoryResult(card: null, batches: [full, cuOnly]);
-      final cu = projectCuArchive(history);
-      expect(cu.transactions, hasLength(1));
-      final partition = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = batchHistory([full, cuOnly]);
+      final (cu, partition) = _partition(history, expectedTransactions: 1);
       expect(partition.independent, isEmpty);
       expect(cu.sources[partition.mirrored.single]!.map((s) => s.batchId), [
         'full',
@@ -323,30 +302,17 @@ void main() {
   }
 
   test('同批 CU 0x06 两个槽位有相同充值原文，一个 TU 观察只能解释一个槽位', () {
-    final history = ArchiveHistoryResult(
-      card: null,
-      batches: [
+    final history = batchHistory([
+      for (final id in ['full', 'repeat'])
         _batch(
-          'full',
+          id,
           applicationId: aid,
           recharge: true,
           sfi: 0x06,
           duplicateCu: true,
         ),
-        _batch(
-          'repeat',
-          applicationId: aid,
-          recharge: true,
-          sfi: 0x06,
-          duplicateCu: true,
-        ),
-      ],
-    );
-    final cu = projectCuArchive(history);
-    final partition = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
+    ]);
+    final (cu, partition) = _partition(history);
     expect(cu.transactions, hasLength(2));
     expect(partition.independent, hasLength(1));
     expect(partition.mirrored, hasLength(1));
@@ -357,12 +323,8 @@ void main() {
     'same captured Shanghai batch folds matching CU and preserves evidence',
     () {
       final batch = _batch('one');
-      final history = ArchiveHistoryResult(card: null, batches: [batch]);
-      final cu = projectCuArchive(history);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = batchHistory([batch]);
+      final (cu, result) = _partition(history);
       expect(result.mirrored, cu.transactions);
       expect(result.independent, isEmpty);
       expect(cu.sources[result.mirrored.single]!.single.batchId, 'one');
@@ -371,31 +333,21 @@ void main() {
   );
 
   test('every source batch needs its own matching TU observation', () {
-    final history = ArchiveHistoryResult(
-      card: null,
-      batches: [_batch('one'), _batch('two', includeTu: false)],
-    );
+    final history = batchHistory([
+      _batch('one'),
+      _batch('two', includeTu: false),
+    ]);
     final cu = projectCuArchive(history);
     expect(cu.transactions, hasLength(1));
     expect(cu.sources.values.single, hasLength(2));
-    final result = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
+    final result = _partitionCu(history, cu);
     expect(result.mirrored, isEmpty);
     expect(result.independent, cu.transactions);
   });
 
   test('all matching source batches remain attached to the folded view', () {
-    final history = ArchiveHistoryResult(
-      card: null,
-      batches: [_batch('one'), _batch('two')],
-    );
-    final cu = projectCuArchive(history);
-    final result = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
+    final history = batchHistory([_batch('one'), _batch('two')]);
+    final (cu, result) = _partition(history);
     expect(result.mirrored, cu.transactions);
     expect(
       cu.sources[result.mirrored.single]!.map((source) => source.batchId),
@@ -404,35 +356,17 @@ void main() {
   });
 
   test('TU in a different capture cannot substitute for missing same-batch evidence', () {
-    final history = ArchiveHistoryResult(
-      card: null,
-      batches: [
-        _batch('cu-only', includeTu: false),
-        _batch('tu-only', includeCu: false),
-      ],
-    );
-    final cu = projectCuArchive(history);
-    final result = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
-    expect(result.mirrored, isEmpty);
-    expect(result.independent, cu.transactions);
+    final history = batchHistory([
+      _batch('cu-only', includeTu: false),
+      _batch('tu-only', includeCu: false),
+    ]);
+    _expectNoMirror(history);
   });
 
   for (final parser in [null, CardParserIds.tunion, CardParserIds.cityUnion]) {
     test('archive parser $parser cannot fold CU observations', () {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [_batch('other', parser: parser)],
-      );
-      final cu = projectCuArchive(history);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, cu.transactions);
+      final history = batchHistory([_batch('other', parser: parser)]);
+      _expectNoMirror(history);
     });
   }
 
@@ -440,12 +374,8 @@ void main() {
     'captured civil time works independently of current device timezone',
     () {
       final batch = _batch('different-zone', capturedOffsetMinutes: -300);
-      final history = ArchiveHistoryResult(card: null, batches: [batch]);
-      final cu = projectCuArchive(history);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final history = batchHistory([batch]);
+      final (cu, result) = _partition(history);
       expect(result.mirrored, cu.transactions);
     },
   );
@@ -457,48 +387,27 @@ void main() {
     'wrong-raw',
   ]) {
     test('archive evidence problem $mode keeps CU visible', () {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [_batch('bad', mode: mode)],
-      );
-      final cu = projectCuArchive(history);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, cu.transactions);
+      final history = batchHistory([_batch('bad', mode: mode)]);
+      _expectNoMirror(history);
     });
   }
 
   for (final mode in ['wrong-consume', 'wrong-composite', 'wrong-type-name']) {
     test('conflicting captured transaction type $mode keeps CU visible', () {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [_batch('type-conflict', mode: mode)],
-      );
-      final cu = projectCuArchive(history);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, cu.transactions);
+      final history = batchHistory([_batch('type-conflict', mode: mode)]);
+      _expectNoMirror(history);
     });
   }
 
   test('source-free CU view cannot be folded by unrelated batch evidence', () {
     final view = _view();
-    final history = ArchiveHistoryResult(card: null, batches: [_batch('one')]);
+    final history = batchHistory([_batch('one')]);
     final cu = CuArchiveProjection(
       transactions: [view],
       sources: const {},
       issues: const [],
     );
-    final result = partitionShanghaiArchiveMirroredRecords(
-      history: history,
-      cityUnion: cu,
-    );
+    final result = _partitionCu(history, cu);
     expect(result.mirrored, isEmpty);
     expect(result.independent, [view]);
   });
@@ -506,17 +415,11 @@ void main() {
   test(
     'one archived TU observation cannot cover two CU source slots',
     () async {
-      final history = ArchiveHistoryResult(
-        card: null,
-        batches: [_batch('two-slots', duplicateCu: true)],
-      );
+      final history = batchHistory([_batch('two-slots', duplicateCu: true)]);
       final cu = projectCuArchive(history);
       expect(cu.transactions, hasLength(2));
       expect(cu.sources.values.map((s) => s.length), [1, 1]);
-      final result = partitionShanghaiArchiveMirroredRecords(
-        history: history,
-        cityUnion: cu,
-      );
+      final result = _partitionCu(history, cu);
       expect(result.mirrored, hasLength(1));
       expect(result.independent, hasLength(1));
       expect(result.mirrored.single, isNot(same(result.independent.single)));
@@ -647,13 +550,11 @@ ArchiveBatchEvidence _batch(
       };
     }
   }
-  return ArchiveBatchEvidence(
-    id: id,
-    readAt: 1,
-    storedParseVersion: 1,
-    origin: 'test',
-    timeSource: 'test',
-    decoded: CardSessionSnapshot.decodeResult(jsonEncode(json)),
-    issues: const [],
-  );
+  return capturedBatch(id, jsonEncode(json), timeSource: 'test');
+}
+
+void _expectNoMirror(ArchiveHistoryResult history) {
+  final (cu, result) = _partition(history);
+  expect(result.mirrored, isEmpty);
+  expect(result.independent, cu.transactions);
 }

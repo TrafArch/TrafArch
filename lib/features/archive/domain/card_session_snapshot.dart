@@ -9,6 +9,7 @@ import 'archive_context.dart';
 import 'captured_archive_time.dart';
 import 'captured_transaction_balance.dart';
 import 'snapshot_diagnostics.dart';
+import 'src/sorted_json.dart';
 
 export 'archive_context.dart';
 export 'snapshot_diagnostics.dart';
@@ -121,21 +122,12 @@ class CardSessionSnapshot {
       'cityCode': cardCityCode,
       'trips': [for (final t in trips) _tripToJson(t, parseVersion)],
       if (formatVersion == 1) ...{
-        'rail': railRecord == null ? null : _railToJson(railRecord!),
-        'bus': busRecord == null ? null : _busToJson(busRecord!),
+        'rail': railRecord == null ? null : railFields(railRecord!),
+        'bus': busRecord == null ? null : busFields(busRecord!),
       } else ...{
-        'rails': [
-          for (var i = 0; i < rails.length; i++)
-            _withCapturedDisplay(_railToJson(rails[i]), 'rails[$i]'),
-        ],
-        'buses': [
-          for (var i = 0; i < buses.length; i++)
-            _withCapturedDisplay(_busToJson(buses[i]), 'buses[$i]'),
-        ],
-        'cycle': [
-          for (var i = 0; i < processTrips.length; i++)
-            _withCapturedDisplay(_cycleToJson(processTrips[i]), 'cycle[$i]'),
-        ],
+        'rails': _records('rails', rails, railFields),
+        'buses': _records('buses', buses, busFields),
+        'cycle': _records('cycle', processTrips, _cycleToJson),
       },
       if (formatVersion == 3) ...{
         'context': context.toJson(),
@@ -145,17 +137,22 @@ class CardSessionSnapshot {
     });
   }
 
-  Map<String, dynamic> _withCapturedDisplay(
-    Map<String, dynamic> fields,
-    String path,
+  List<Map<String, dynamic>> _records<T>(
+    String key,
+    List<T> rows,
+    Map<String, dynamic> Function(T) encode,
   ) {
-    final provenance = recordProvenance[path];
-    final display = provenance is Map ? provenance['capturedDisplay'] : null;
-    return {
-      ...fields,
-      if (formatVersion == 3 && display is Map && display.isNotEmpty)
-        'capturedDisplay': display,
-    };
+    final result = <Map<String, dynamic>>[];
+    for (var i = 0; i < rows.length; i++) {
+      final fields = encode(rows[i]);
+      final provenance = recordProvenance['$key[$i]'];
+      final display = provenance is Map ? provenance['capturedDisplay'] : null;
+      if (formatVersion == 3 && display is Map && display.isNotEmpty) {
+        fields['capturedDisplay'] = display;
+      }
+      result.add(fields);
+    }
+    return result;
   }
 
   /// Compatibility projection only; history/detail/export use decodeResult so
@@ -211,9 +208,8 @@ class CardSessionSnapshot {
         T? Function(Map<String, dynamic>) convert, {
         String? singleton,
       }) {
-        final raw = singleton == null ? data[key] : data[singleton];
-        if (raw == null && version == 1) return [];
-        if (raw == null && singleton != null) return [];
+        final raw = data[singleton ?? key];
+        if (raw == null && (version == 1 || singleton != null)) return [];
         final items = singleton == null ? raw : [raw];
         if (items is! List) {
           issues.add(SnapshotIssue(key, '应为记录数组，原始内容已保留'));
@@ -331,12 +327,14 @@ class CardSessionSnapshot {
       return null;
     }
     try {
-      final value = jsonDecode(json);
-      if (value is! Map<String, dynamic>) return null;
+      // This decode belongs exclusively to this comparison, including the
+      // nested maps. Use its original fields rather than parsing the JSON again.
+      final snapshot = decoded.snapshot!;
+      final value = {...snapshot.extensions};
       // A partial capture carries a copy of a prior full capture. Replaying
       // the same source batch also changes its device clocks and attempt ID.
       // Compare its content once, retaining the batch ID and every other field.
-      final measured = decoded.snapshot?.context.observedFields['balanceFen'];
+      final measured = snapshot.context.observedFields['balanceFen'];
       final observations = value['observations'];
       if (balanceSource) {
         if (measured != true ||
@@ -408,19 +406,10 @@ class CardSessionSnapshot {
           }
         }
       }
-      return jsonEncode(_stableContent(value));
+      return jsonEncode(sortedArchiveJson(value));
     } on FormatException {
       return null;
     }
-  }
-
-  static Object? _stableContent(Object? value) {
-    if (value is Map) {
-      final keys = value.keys.cast<String>().toList()..sort();
-      return {for (final key in keys) key: _stableContent(value[key])};
-    }
-    if (value is List) return [for (final item in value) _stableContent(item)];
-    return value;
   }
 
   /// 历史批次合并：多份快照按记录身份累积去重（交易按 序号+时间+金额+
@@ -429,45 +418,34 @@ class CardSessionSnapshot {
   static CardSessionSnapshot mergeHistories(
     List<CardSessionSnapshot> histories,
   ) {
-    final tripsById = <String, TransitTrip>{};
-    final railsById = <String, TransitRecord>{};
-    final busesById = <String, BusTransitRecord>{};
-    final cyclesById = <String, TUnionTripRecord>{};
-    String? cityCode;
+    List<T> merged<T extends Object>(
+      List<T> Function(CardSessionSnapshot) records,
+      String Function(T) identity,
+      DateTime Function(T) time,
+    ) {
+      final first = <String, T>{};
+      for (final capture in histories) {
+        for (final row in records(capture)) {
+          first[identity(row)] ??= row;
+        }
+      }
+      return first.values.toList()..sort((a, b) => time(b).compareTo(time(a)));
+    }
+
     // Compatibility projection only. Zero explicitly denotes mixed versions;
     // ArchiveHistory retains the actual version on every source record.
     final versions = histories.map((h) => h.parseVersion).toSet();
-    for (final h in histories) {
-      cityCode ??= h.cardCityCode;
-      for (final t in h.trips) {
-        tripsById.putIfAbsent(_tripKey(t), () => t);
-      }
-      for (final r in h.rails) {
-        railsById.putIfAbsent(_railKey(r), () => r);
-      }
-      for (final b in h.buses) {
-        busesById.putIfAbsent(_busKey(b), () => b);
-      }
-      for (final p in h.processTrips) {
-        cyclesById.putIfAbsent(_cycleKey(p), () => p);
-      }
-    }
-    final trips = tripsById.values.toList()
-      ..sort((a, b) => b.time.compareTo(a.time));
-    final rails = railsById.values.toList()
-      ..sort((a, b) => (_railTime(b)).compareTo(_railTime(a)));
-    final buses = busesById.values.toList()
-      ..sort((a, b) => (_busTime(b)).compareTo(_busTime(a)));
-    final cycles = cyclesById.values.toList()
-      ..sort((a, b) => b.time.compareTo(a.time));
     return CardSessionSnapshot(
-      cardCityCode: cityCode,
+      cardCityCode: histories
+          .map((h) => h.cardCityCode)
+          .whereType<String>()
+          .firstOrNull,
       parseVersion: versions.length == 1 ? versions.single : 0,
       isProjection: true,
-      trips: trips,
-      rails: rails,
-      buses: buses,
-      processTrips: cycles,
+      trips: merged((h) => h.trips, _tripKey, (t) => t.time),
+      rails: merged((h) => h.rails, _railKey, _railTime),
+      buses: merged((h) => h.buses, _busKey, _busTime),
+      processTrips: merged((h) => h.processTrips, _cycleKey, (p) => p.time),
     );
   }
 
@@ -556,7 +534,8 @@ class CardSessionSnapshot {
     final matched = m['matchedProcess'];
     final balance = capturedTransactionBalance(m, parseVersion);
     final location = m['location'];
-    final capturedDisplay = m['capturedDisplay'];
+    final display = m['capturedDisplay'];
+    String? label(String key) => display is Map ? _str(display[key]) : null;
     return TransitTrip(
       time: time,
       wallClockUsesUtcCarrier: floatingUtc,
@@ -580,16 +559,10 @@ class CardSessionSnapshot {
           : null,
       cityName: _str(m['cityName']),
       cityCode: _str(m['cityCode']),
-      locationCityCode: capturedDisplay is Map
-          ? _str(capturedDisplay['locationCityCode'])
-          : null,
-      locationCityName: capturedDisplay is Map
-          ? _str(capturedDisplay['locationCityName'])
-          : null,
+      locationCityCode: label('locationCityCode'),
+      locationCityName: label('locationCityName'),
       lineLabel: _str(m['lineLabel']),
-      resolvedBusLineLabel: capturedDisplay is Map
-          ? _str(capturedDisplay['line'])
-          : null,
+      resolvedBusLineLabel: label('line'),
       stationLabel: _str(m['stationLabel']),
       stationType: _str(m['stationType']),
       appTypeName: _str(m['appTypeName']),
@@ -609,7 +582,14 @@ class CardSessionSnapshot {
     );
   }
 
-  static Map<String, dynamic> _railToJson(TransitRecord r) => {
+  static Map<String, dynamic> _capturedTimes(DateTime? entry, DateTime? exit) =>
+      {
+        if (entry != null) 'entryTime': _civil(entry),
+        if (exit != null) 'exitTime': _civil(exit),
+      };
+
+  /// Exact 1A capture fields, also used to verify archived side evidence.
+  static Map<String, dynamic> railFields(TransitRecord r) => {
     'status': r.statusCode,
     'entryCityCode': r.entryCityCode,
     'exitCityCode': r.exitCityCode,
@@ -617,10 +597,7 @@ class CardSessionSnapshot {
     'exitStationId': r.exitStationId,
     'entryTerminalId': r.entryTerminalId,
     'exitTerminalId': r.exitTerminalId,
-    'capturedTimes': {
-      if (r.entryTime != null) 'entryTime': _civil(r.entryTime!),
-      if (r.exitTime != null) 'exitTime': _civil(r.exitTime!),
-    },
+    'capturedTimes': _capturedTimes(r.entryTime, r.exitTime),
     'entryTime': r.entryTime?.millisecondsSinceEpoch,
     'exitTime': r.exitTime?.millisecondsSinceEpoch,
     'entryBalanceFen': r.entryBalanceFen,
@@ -669,7 +646,8 @@ class CardSessionSnapshot {
     transactionAmountFen: _int(m['transactionAmountFen']),
   );
 
-  static Map<String, dynamic> _busToJson(BusTransitRecord r) => {
+  /// Bus and rail layouts intentionally retain different code types.
+  static Map<String, dynamic> busFields(BusTransitRecord r) => {
     'status': r.statusCode,
     'entryCityCode': r.entryCityCode,
     'exitCityCode': r.exitCityCode,
@@ -679,10 +657,7 @@ class CardSessionSnapshot {
     'exitLineCode': r.exitLineCode,
     'entryTerminalId': r.entryTerminalId,
     'exitTerminalId': r.exitTerminalId,
-    'capturedTimes': {
-      if (r.entryTime != null) 'entryTime': _civil(r.entryTime!),
-      if (r.exitTime != null) 'exitTime': _civil(r.exitTime!),
-    },
+    'capturedTimes': _capturedTimes(r.entryTime, r.exitTime),
     'entryTime': r.entryTime?.millisecondsSinceEpoch,
     'exitTime': r.exitTime?.millisecondsSinceEpoch,
     'amountFen': r.transactionAmountFen,

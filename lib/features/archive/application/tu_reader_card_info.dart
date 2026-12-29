@@ -4,6 +4,7 @@ import '../../../protocols/transit/city_union/city_union_models.dart';
 import '../../../protocols/transit/city_union/cj_t331_public_info_parser.dart';
 import '../../../protocols/transit/local/cards/lingnan_tong.dart';
 import '../../../protocols/transit/local/cards/shenzhentong.dart';
+import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/multiapp/application_evidence.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
@@ -92,11 +93,8 @@ Set<String> tuReaderApplicationBrands(TuReaderFields extensions) => {
         ?_applicationBrand(tuReaderHex(app['selected_aid'])),
 };
 
-String? _applicationBrand(String? aid) => switch (aid) {
-  tuReaderAppyAid || _ticlAid => 'lingnan',
-  _sztAid => 'shenzhen',
-  _ => tuReaderProtocolForAid(aid)?.toLowerCase(),
-};
+String? _applicationBrand(String? aid) =>
+    aid == tuReaderAppyAid ? 'lingnan' : _walletFamily(aid);
 
 typedef _WalletKey = (Object?, Object?, String);
 
@@ -218,7 +216,7 @@ int? _decodeWalletBalance(String? wallet, String? balance) {
   return switch (wallet) {
     'tu' => int.parse(balance, radix: 16),
     'cu' => CommonUnitCu.decodeWalletBalance(balance),
-    'lingnan' => LingnanTong.decodeWalletBalance(_bytes(balance)),
+    'lingnan' => LingnanTong.decodeWalletBalance(LocalHex.hexToBytes(balance)),
     'shenzhen' => Shenzhentong.decodeWalletBalance(
       int.parse(balance, radix: 16),
     ),
@@ -234,48 +232,19 @@ Set<String> tuReaderCardFingerprints(TuReaderFields extensions) =>
 Set<String> tuReaderSnapshotFingerprints(Iterable<TuReaderFields> snapshots) {
   final fingerprints = <String>{};
   for (final snapshot in snapshots) {
-    final apps = snapshot['apps'];
-    if (apps is! List) continue;
-    final files = _binaryFiles(snapshot['raw']);
-    for (final app in apps.whereType<TuReaderFields>()) {
-      final aid = tuReaderHex(app['selected_aid']);
-      final appId = app['app_id'];
-      if (appId is! int) continue;
-      final protocol = tuReaderProtocolForAid(aid);
-      final body = _fileBody(
-        _publicInfo(aid, files[(appId, 0x15)]),
-        length: aid == tuReaderAppyAid ? 70 : 30,
-        allowLonger: protocol == 'CU',
-      );
-      if (body == null) continue;
-      final CjT331PublicInfo? cuPublic;
-      if (protocol == 'CU') {
-        cuPublic = CjT331PublicInfoParser.parse(body);
-        if (_cuRawFingerprint(cuPublic) case final raw?) fingerprints.add(raw);
-      } else {
-        cuPublic = null;
+    for (final app in _publicApplications(snapshot)) {
+      if (app.cu case final cu?) {
+        if (_cuRawFingerprint(cu) case final raw?) fingerprints.add(raw);
       }
-      final (system, issuer, number) = switch (protocol) {
-        'TU' => _tuIdentity(CommonUnitTu.decodeCardInfo(body, null, null)),
-        'CU' => _cuIdentity(cuPublic!),
-        _ when aid == tuReaderAppyAid => _lingnanIdentity(
-          LingnanTong.decodeAppyInfo(body),
-        ),
-        _ => (null, null, null),
-      };
-      if (system == null ||
-          !_validIdentifier(issuer) ||
-          !_validIdentifier(number)) {
+      if (!_validIdentifier(app.issuer) || !_validIdentifier(app.number)) {
         continue;
       }
-      if (CardFingerprint.build(
-            system: system,
-            issuerId: issuer,
-            cardNumber: number,
-          )
-          case final fingerprint?) {
-        fingerprints.add(fingerprint);
-      }
+      final fingerprint = CardFingerprint.build(
+        system: app.system,
+        issuerId: app.issuer,
+        cardNumber: app.number,
+      );
+      if (fingerprint != null) fingerprints.add(fingerprint);
     }
   }
   return fingerprints;
@@ -308,25 +277,6 @@ String? _cuRawFingerprint(CjT331PublicInfo public) {
     cardNumber: serial,
   );
 }
-
-(String, String?, String?) _tuIdentity(TUnionCardInfo info) =>
-    (CardParserIds.tunion, info.issuerId, info.displayCardNumber);
-
-(String, String?, String?) _cuIdentity(CjT331PublicInfo info) => (
-  CardParserIds.cityUnion,
-  info.issuerCode,
-  info.applicationSerialNumberRawHex,
-);
-
-(String, String?, String?) _lingnanIdentity(
-  ({
-    String? cardNumber,
-    String? issuerCode,
-    DateTime? issueDate,
-    DateTime? expiryDate,
-  })
-  info,
-) => (CardParserIds.lingnanTong, info.issuerCode, info.cardNumber);
 
 String? _publicInfo(String? aid, Set<String>? observations) => observations
     ?.map((hex) => tuReaderPublicInfoBody(aid, hex))
@@ -380,10 +330,39 @@ typedef _ApplicationIdentity = ({String serial, String? issuer});
 Map<(int, String), _ApplicationIdentity> _applicationIdentities(
   TuReaderFields snapshot,
 ) {
-  final apps = snapshot['apps'];
-  if (apps is! List) return const {};
-  final files = _binaryFiles(snapshot['raw']);
   final result = <(int, String), _ApplicationIdentity>{};
+  for (final app in _publicApplications(snapshot)) {
+    if (!_validIdentifier(app.serial)) continue;
+    // The first two CU bytes can be non-BCD. The next two are the city.
+    final issuer = app.cu == null
+        ? app.issuer
+        : tuReaderHex(app.cu!.rawHex)?.substring(0, 4);
+    result[(app.id, app.aid)] = (
+      serial: app.serial!,
+      issuer: _validIdentifier(issuer) ? issuer : null,
+    );
+  }
+  return result;
+}
+
+// An NFC identity can use a display number. Source conflicts must compare the
+// original serial, including leading zeros, under that application's own AID.
+typedef _PublicApplication = ({
+  int id,
+  String aid,
+  String system,
+  String? issuer,
+  String? serial,
+  String? number,
+  CjT331PublicInfo? cu,
+});
+
+Iterable<_PublicApplication> _publicApplications(
+  TuReaderFields snapshot,
+) sync* {
+  final apps = snapshot['apps'];
+  if (apps is! List) return;
+  final files = _binaryFiles(snapshot['raw']);
   for (final app in apps.whereType<TuReaderFields>()) {
     final id = app['app_id'];
     final aid = tuReaderHex(app['selected_aid']);
@@ -395,33 +374,39 @@ Map<(int, String), _ApplicationIdentity> _applicationIdentities(
       allowLonger: protocol == 'CU',
     );
     if (body == null) continue;
-    final String? serial;
-    final String? issuer;
+    final String system;
+    final String? serial, issuer, number;
+    CjT331PublicInfo? cu;
     switch (protocol) {
       case 'TU':
         final info = CommonUnitTu.decodeCardInfo(body, null, null);
+        system = CardParserIds.tunion;
         serial = info.applicationSerial;
         issuer = info.issuerId;
+        number = info.displayCardNumber;
       case 'CU':
-        final info = CjT331PublicInfoParser.parse(body);
-        serial = info.applicationSerialNumberRawHex;
-        // The first two bytes can be non-BCD. The next two are the city.
-        issuer = tuReaderHex(info.rawHex)?.substring(0, 4);
+        cu = CjT331PublicInfoParser.parse(body);
+        system = CardParserIds.cityUnion;
+        serial = number = cu.applicationSerialNumberRawHex;
+        issuer = cu.issuerCode;
       case _ when aid == tuReaderAppyAid:
         final info = LingnanTong.decodeAppyInfo(body);
-        serial = info.cardNumber;
+        system = CardParserIds.lingnanTong;
+        serial = number = info.cardNumber;
         issuer = info.issuerCode;
       default:
         continue;
     }
-    if (_validIdentifier(serial)) {
-      result[(id, aid)] = (
-        serial: serial!,
-        issuer: _validIdentifier(issuer) ? issuer : null,
-      );
-    }
+    yield (
+      id: id,
+      aid: aid,
+      system: system,
+      issuer: issuer,
+      serial: serial,
+      number: number,
+      cu: cu,
+    );
   }
-  return result;
 }
 
 CardArchiveDocument matchTuReaderCardInfo(
@@ -593,11 +578,6 @@ bool _validIdentifier(String? text) =>
     text != null && text.isNotEmpty && !RegExp(r'^(?:0+|F+)$').hasMatch(text);
 String? _date(DateTime? value) => value?.toIso8601String().split('T').first;
 
-List<int> _bytes(String hex) => [
-  for (var i = 0; i < hex.length; i += 2)
-    int.parse(hex.substring(i, i + 2), radix: 16),
-];
-
 List<int>? _fileBody(
   String? hex, {
   required int length,
@@ -608,12 +588,8 @@ List<int>? _fileBody(
   if (hex.length == size ||
       (hex.length == size + 4 && hex.endsWith('9000')) ||
       (allowLonger && hex.length > size)) {
-    final bytes = _bytes(hex.substring(0, size));
-    if (bytes.every((byte) => byte == 0) ||
-        bytes.every((byte) => byte == 0xFF)) {
-      return null;
-    }
-    return bytes;
+    final bytes = LocalHex.hexToBytes(hex.substring(0, size));
+    return LocalHex.isUnwrittenIdentifier(bytes) ? null : bytes;
   }
   return null;
 }

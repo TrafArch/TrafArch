@@ -1,3 +1,4 @@
+import '../../bytes.dart';
 import '../local/local_card_models.dart';
 import '../local/local_hex.dart';
 import '../local/cards/macau_pass_card.dart';
@@ -118,7 +119,6 @@ class ApplicationEvidence {
     Object? readError,
     TransportFailure? transportFailure,
     Object? payload,
-    List<String> notes = const [],
   }) => ApplicationEvidence(
     appId: appId,
     displayName: displayName,
@@ -136,7 +136,6 @@ class ApplicationEvidence {
     readError: readError,
     transportFailure: transportFailure,
     payload: payload,
-    notes: notes,
   );
 
   factory ApplicationEvidence.failed(
@@ -164,17 +163,11 @@ class ApplicationEvidence {
       'probed': probed,
       'confirmed': confirmed,
       'readSucceeded': readSucceeded,
-      if (cardNumber != null) 'cardNumber': cardNumber,
-      if (balanceFen != null) 'balanceFen': balanceFen,
+      'cardNumber': ?cardNumber,
+      'balanceFen': ?balanceFen,
       if (recordCount != 0) 'recordCount': recordCount,
       if (summary == null && records.isNotEmpty)
-        'records': [
-          for (final record in records)
-            if (appId == 'macau')
-              captureMacauPassRecord(record)
-            else
-              captureLocalRecord(record),
-        ],
+        'records': captureWalletRecords(records, macau: appId == 'macau'),
       if (observations.isNotEmpty) 'observations': observations,
       if (notes.isNotEmpty) 'notes': notes,
       if (readError != null) 'readError': '$readError',
@@ -187,7 +180,7 @@ class ApplicationEvidence {
     if (failure == null) return null;
     return {
       'kind': failure.kind.name,
-      if (failure.code != null) 'code': failure.code,
+      'code': ?failure.code,
       'message': failure.message,
     };
   }
@@ -281,32 +274,30 @@ class ApplicationEvidence {
     }
   }
 
-  static String _file(int value) =>
-      '0x${value.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+  static String _file(int value) => '0x${formatHexByte(value)}';
+
+  static final _states = ApplicationProbeState.values.asNameMap();
+  static final _failureKinds = TransportFailureKind.values.asNameMap();
+
+  static T? _named<T extends Enum>(Map<String, T> values, Object? name) =>
+      name is String ? values[name] : null;
 
   /// 从快照 / 诊断投影恢复；损坏条目返回 null，由调用方按容错策略保留原文。
   static ApplicationEvidence? tryParse(Object? raw) {
     if (raw is! Map || isRetiredBankEntry(raw)) return null;
     final json = Map<String, dynamic>.from(raw);
-    final stateName = json['state'];
-    final state = stateName is String
-        ? ApplicationProbeState.values.asNameMap()[stateName]
-        : null;
     final failure = json['transportFailure'];
     final failureMap = failure is Map
         ? Map<String, dynamic>.from(failure)
         : null;
-    final kindName = failureMap?['kind'];
-    final failureKind = kindName is String
-        ? TransportFailureKind.values.asNameMap()[kindName]
-        : null;
-    final notesRaw = json['notes'];
     final observations = json['observations'];
     final rawPayload = json['payload'];
     final transportFailure = failureMap == null
         ? null
         : TransportFailure(
-            kind: failureKind ?? TransportFailureKind.unknown,
+            kind:
+                _named(_failureKinds, failureMap['kind']) ??
+                TransportFailureKind.unknown,
             message: failureMap['message']?.toString() ?? '',
             code: failureMap['code']?.toString(),
           );
@@ -325,14 +316,7 @@ class ApplicationEvidence {
     final macau = json['appId'] == 'macau';
     final rows = payload is ReadResult
         ? payload.records
-        : <ApduRecord>[
-            if (json['records'] case final List rawRows)
-              for (final row in rawRows.whereType<Map>())
-                if (macau)
-                  ?restoreMacauPassApplicationRecord(row)
-                else
-                  restoreApplicationRecord(row),
-          ];
+        : restoreWalletRecords(json['records'], macau: macau);
     final stored = json['balanceFen'];
     final minor = macau && payload is ReadResult && payload.info.isMacauPass
         ? payload.info.observedBalance
@@ -344,7 +328,7 @@ class ApplicationEvidence {
     return ApplicationEvidence(
       appId: json['appId']?.toString() ?? '',
       displayName: json['displayName']?.toString() ?? '',
-      state: state ?? ApplicationProbeState.notProbed,
+      state: _named(_states, json['state']) ?? ApplicationProbeState.notProbed,
       probed: json['probed'] == true,
       confirmed: json['confirmed'] == true,
       readSucceeded: json['readSucceeded'] == true,
@@ -366,8 +350,7 @@ class ApplicationEvidence {
               entry.key as String: entry.value as String,
       },
       notes: [
-        for (final note in notesRaw is List ? notesRaw : const [])
-          if (note is String) note,
+        if (json['notes'] case final List notes) ...notes.whereType<String>(),
       ],
     );
   }

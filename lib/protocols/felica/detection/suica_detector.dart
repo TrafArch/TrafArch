@@ -91,39 +91,21 @@ class SuicaDetector {
       );
     }
 
-    final evidence = <String>[];
-
-    if (systemCode != null && systemCode.isNotEmpty) {
-      evidence.add('已获取系统代码');
-    }
-
-    if (idm != null && idm.isNotEmpty) {
-      evidence.add('已获取 IDm');
-    }
-
-    if (hasVerifiedSuicaService) {
-      evidence.add('匹配已验证的 Suica 服务');
-    }
-
-    if (hasVerifiedSuicaRecord) {
-      evidence.add('匹配已验证的 Suica 记录格式');
-    }
-
-    if (hasVerifiedSuicaService && hasVerifiedSuicaRecord) {
-      return FelicaDetectionResult(
-        type: FelicaCardType.suica,
-        confidence: RecognitionConfidence.confirmed,
-        evidence: evidence,
-        displayName: 'Suica',
-      );
-    }
+    final evidence = <String>[
+      if (systemCode != null && systemCode.isNotEmpty) '已获取系统代码',
+      if (idm != null && idm.isNotEmpty) '已获取 IDm',
+      if (hasVerifiedSuicaService) '匹配已验证的 Suica 服务',
+      if (hasVerifiedSuicaRecord) '匹配已验证的 Suica 记录格式',
+    ];
 
     if (hasVerifiedSuicaService) {
       return FelicaDetectionResult(
         type: FelicaCardType.suica,
-        confidence: RecognitionConfidence.probable,
+        confidence: hasVerifiedSuicaRecord
+            ? RecognitionConfidence.confirmed
+            : RecognitionConfidence.probable,
         evidence: evidence,
-        displayName: '疑似 Suica',
+        displayName: hasVerifiedSuicaRecord ? 'Suica' : '疑似 Suica',
       );
     }
 

@@ -1,16 +1,15 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/app/app_dependencies.dart';
 import 'package:transit_card_analyzer/features/settings/application/settings_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
 import 'support/test_database.dart';
 
 SettingsController _controller(SettingsStore store) =>
@@ -98,11 +97,8 @@ void main() {
       await tester.runAsync(app.init);
       expect(app.hapticEnabled, isTrue);
 
-      tester.view.physicalSize = const Size(412, 892);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
+      tester.useGallerySize(const Size(412, 892));
+      await tester.mountAndSettle(GalleryApp(liveApp: app));
 
       final live = _liveAdapter(tester);
       final controller = live.controller;
@@ -143,11 +139,8 @@ void main() {
       await tester.runAsync(app.init);
       expect(app.hapticEnabled, isFalse);
 
-      tester.view.physicalSize = const Size(412, 892);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(GalleryApp(liveApp: app));
-      await tester.pumpAndSettle();
+      tester.useGallerySize(const Size(412, 892));
+      await tester.mountAndSettle(GalleryApp(liveApp: app));
       expect(_liveAdapter(tester).controller.hapticEnabled, isFalse);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -156,10 +149,7 @@ void main() {
   });
 
   test('样例模式只改会话状态，reset 恢复默认开启', () {
-    final json = jsonDecode(
-      File('assets/gallery/fixtures.json').readAsStringSync(),
-    ) as GalleryRecord;
-    final controller = GalleryController(GalleryData(json));
+    final controller = sampleGalleryController();
     addTearDown(controller.dispose);
     expect(controller.hapticEnabled, isTrue);
 

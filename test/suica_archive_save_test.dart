@@ -13,11 +13,9 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_docum
 import 'package:transit_card_analyzer/features/archive/domain/card_name_extension.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
-import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
+import 'support/archive_felica_app.dart';
 import 'support/test_database.dart';
 
 FelicaReadOutcome _read({
@@ -83,20 +81,6 @@ FelicaReadOutcome _read({
   ),
 );
 
-AppDependencies _app(AppDatabase database, {_Memory? memory}) {
-  final app = AppDependencies(
-    database: database,
-    memoryPlatform: memory ?? _Memory(),
-    bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore(),
-    logger: AppLogger(store: MemoryLogStore()),
-  );
-  addTearDown(() {
-    if (!app.disposed) app.dispose();
-  });
-  return app;
-}
-
 Future<void> _complete(
   AppDependencies app,
   FelicaReadOutcome outcome,
@@ -110,24 +94,15 @@ Future<void> _complete(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('部分读取后重试原时刻的余额读取，保留原始批次和整日元来源', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     final repo = app.cardRepository;
-    Future<void> save(String attempt, int ms, int? amount) async {
-      await _complete(
-        app,
-        _read(balance: amount),
-        attempt,
-        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
-      );
-      expect(await app.acceptPendingSave(attempt), isTrue);
-    }
 
-    await save('original', 100, 900);
-    await save('partial', 200, null);
+    await _saveSuica(app, 100, 900, attempt: 'original');
+    await _saveSuica(app, 200, null, attempt: 'partial');
     final original = (await repo.exportDocuments()).single;
     expect(original.card.balanceText, 'JP￥900');
-    await save('retry', 100, 900);
+    await _saveSuica(app, 100, 900, attempt: 'retry');
     final retried = (await repo.exportDocuments()).single;
     expect(retried.card.balanceText, 'JP￥900');
     expect(retried.card.sessionDataJson, original.card.sessionDataJson);
@@ -137,10 +112,10 @@ void main() {
     expect(history.balanceSource!.batchId, original.batches.last.id);
     expect(history.balanceSource!.observedAt, 100);
     expect(history.batches, hasLength(2));
-    await save('next', 300, 800);
+    await _saveSuica(app, 300, 800, attempt: 'next');
     final changed = (await repo.exportDocuments()).single;
     expect(changed.batches, hasLength(3));
-    await save('retry-partial', 200, null);
+    await _saveSuica(app, 200, null, attempt: 'retry-partial');
     final late = (await repo.exportDocuments()).single;
     expect(late.batches.map((b) => b.readAt), [300, 200, 100]);
     expect(late.batches, changed.batches);
@@ -148,23 +123,14 @@ void main() {
   });
 
   test('补存旧的部分读取不引用未来余额，重试不会重复入批', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     final repo = app.cardRepository;
-    Future<void> save(String attempt, int at, int? balance) async {
-      await _complete(
-        app,
-        _read(balance: balance),
-        attempt,
-        DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
-      );
-      expect(await app.acceptPendingSave(attempt), isTrue);
-    }
 
-    await save('partial', 100, null);
-    await save('measured', 200, 900);
+    await _saveSuica(app, 100, null, attempt: 'partial');
+    await _saveSuica(app, 200, 900, attempt: 'measured');
     final first = (await repo.exportDocuments()).single;
-    await save('retry', 100, null);
+    await _saveSuica(app, 100, null, attempt: 'retry');
     final retry = (await repo.exportDocuments()).single;
     expect(retry.batches.map((b) => b.readAt), [200, 100]);
     expect(retry.batches, first.batches);
@@ -180,13 +146,15 @@ void main() {
     expect(await app.acceptPendingSave('different'), isTrue);
     final changed = (await repo.exportDocuments()).single;
     expect(changed.batches, hasLength(3));
-    final added = changed.batches.singleWhere((b) => !first.batches.contains(b));
+    final added = changed.batches.singleWhere(
+      (b) => !first.batches.contains(b),
+    );
     expect(added.payloadJson, isNot(contains('"retainedBalanceSource"')));
     expect(changed.card, first.card);
   });
 
   test('合并独立备份时同刻或较新一次漏读余额，摘要与详情都保留原日元精度', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     final repo = app.cardRepository;
     await app.init();
     Future<CardArchiveDocument> capture(int ms, int? amount) async {
@@ -236,7 +204,7 @@ void main() {
   });
 
   test('晚保存的同内容重读按余额观察时间更新日元来源，较早一笔不会回退', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     Future<void> read(int ms, {bool partial = false}) async {
       await _complete(
@@ -294,57 +262,38 @@ void main() {
   });
 
   test('部分读取已复用旧批次时，晚到余额只更新摘要，不增加一次虚假读取', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     final repo = app.cardRepository;
-    Future<void> save(int ms, int? balance) async {
-      await _complete(
-        app,
-        _read(balance: balance),
-        'capture-$ms',
-        DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
-      );
-      expect(await app.acceptPendingSave('capture-$ms'), isTrue);
-    }
 
-    await save(100, 900);
-    await save(200, null);
-    await save(300, null);
+    await _saveSuica(app, 100, 900);
+    await _saveSuica(app, 200, null);
+    await _saveSuica(app, 300, null);
     final original = (await repo.exportDocuments()).single;
     expect(original.batches.map((b) => b.readAt), [200, 100]);
-    await save(250, 900);
+    await _saveSuica(app, 250, 900);
     final history = await ArchiveHistory(repo).load(original.card.id);
     expect(history.card!.lastReadAt, 300);
     expect(history.balanceSource!.observedAt, 250);
     expect(history.balanceText, 'JP￥900');
     expect(history.batches.map((b) => b.readAt), [200, 100]);
-    await save(400, 850);
+    await _saveSuica(app, 400, 850);
     final updated = (await repo.exportDocuments()).single;
     expect(updated.batches.map((b) => b.readAt), [400, 200, 100]);
     expect(updated.batches[1], original.batches.first);
     expect(updated.card.balanceText, 'JP￥850');
   });
 
-  Future<void> saveTruncated(AppDependencies app, int at, int? balance) async {
-    await _complete(
-      app,
-      _read(balance: balance, truncatedBlock: true),
-      'capture-$at',
-      DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
-    );
-    expect(await app.acceptPendingSave('capture-$at'), isTrue);
-  }
-
   test('交替读出和漏读相同余额时，来源重读不增加部分读取批次', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     final repo = app.cardRepository;
 
-    await saveTruncated(app, 100, 900);
-    await saveTruncated(app, 200, null);
+    await _saveSuica(app, 100, 900, truncated: true);
+    await _saveSuica(app, 200, null, truncated: true);
     final first = (await repo.exportDocuments()).single;
-    await saveTruncated(app, 300, 900);
-    await saveTruncated(app, 400, null);
+    await _saveSuica(app, 300, 900, truncated: true);
+    await _saveSuica(app, 400, null, truncated: true);
     final replay = (await repo.exportDocuments()).single;
     expect(replay.batches.map((b) => b.readAt), [200, 100]);
     expect(replay.batches.map((b) => b.id), first.batches.map((b) => b.id));
@@ -360,7 +309,9 @@ void main() {
     expect(expected, isNotNull);
     for (final changed in [
       {'batchId': 'another-batch'},
-      {'payloadJson': jsonEncode({...original, 'futureEvidence': true})},
+      {
+        'payloadJson': jsonEncode({...original, 'futureEvidence': true}),
+      },
       {'observedAt': null},
     ]) {
       final raw = jsonEncode({
@@ -373,26 +324,26 @@ void main() {
     final merged = (await repo.exportDocuments()).single;
     expect(merged.batches, replay.batches);
     expect(merged.card.sessionDataJson, replay.card.sessionDataJson);
-    await saveTruncated(app, 500, 850);
-    await saveTruncated(app, 600, null);
+    await _saveSuica(app, 500, 850, truncated: true);
+    await _saveSuica(app, 600, null, truncated: true);
     final changed = (await repo.exportDocuments()).single;
     expect(changed.batches.map((b) => b.readAt), [600, 500, 200, 100]);
     expect(changed.card.balanceText, 'JP￥850');
   });
 
   test('余额来源更新过的摘要转入保留摘要后，不再重复展示和导出不完整块', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     final repo = app.cardRepository;
 
-    await saveTruncated(app, 100, 900);
-    await saveTruncated(app, 300, null);
-    await saveTruncated(app, 200, 850);
+    await _saveSuica(app, 100, 900, truncated: true);
+    await _saveSuica(app, 300, null, truncated: true);
+    await _saveSuica(app, 200, 850, truncated: true);
     final earlier = (await repo.exportDocuments()).single;
     expect(earlier.card.balanceText, 'JP￥850');
     expect(earlier.batches, hasLength(3));
     await repo.deleteCard(earlier.card.id);
-    await saveTruncated(app, 400, 800);
+    await _saveSuica(app, 400, 800, truncated: true);
     final later = (await repo.exportDocuments()).single;
     await repo.deleteCard(later.card.id);
     for (final (first, second) in [(earlier, later), (later, earlier)]) {
@@ -453,8 +404,8 @@ void main() {
 
   for (final partial in [false, true]) {
     test('同一备份重读后双向合并保留整日元，重读后再部分读取=$partial', () async {
-      final a = _app(testDatabase());
-      final b = _app(testDatabase());
+      final a = felicaArchiveApp(testDatabase());
+      final b = felicaArchiveApp(testDatabase());
       await a.init();
       await b.init();
       Future<void> read(
@@ -500,7 +451,8 @@ void main() {
         expect(history.batches, hasLength(doc.batches.length));
         if (!partial) {
           final retained = doc.retainedSummaries.singleWhere(
-            (summary) => summary['card']['sessionDataJson'] == replay.payloadJson,
+            (summary) =>
+                summary['card']['sessionDataJson'] == replay.payloadJson,
           );
           final uncertain = ArchiveHistory.project(
             ArchiveRows(
@@ -549,7 +501,7 @@ void main() {
     addTearDown(() async {
       if (!closed) await db.close();
     });
-    final app = _app(db);
+    final app = felicaArchiveApp(db);
     await app.init();
     await _complete(app, _read(), 'suica-one', DateTime(2026, 11, 16, 10));
     final pending = app.pendingCardSave;
@@ -607,7 +559,7 @@ void main() {
   test(
     'invalid or absent IDm cannot create a Suica archive identity',
     () async {
-      final app = _app(testDatabase());
+      final app = felicaArchiveApp(testDatabase());
       await app.init();
       for (final idm in [
         null,
@@ -630,7 +582,7 @@ void main() {
   );
 
   test('different IDm creates separate cards and successful empty history observes zero', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     for (final idm in ['0102030405060708', '0102030405060709']) {
       await _complete(
@@ -647,21 +599,19 @@ void main() {
   });
 }
 
-class _Memory implements MemoryPlatform {
-  String? text;
-  @override
-  void listen(Future<bool> Function(bool kill) handler) {}
-  @override
-  void dispose() {}
-  @override
-  Future<String?> readRecovery() async => text;
-  @override
-  Future<void> clearRecovery() async {
-    text = null;
-  }
-
-  @override
-  Future<void> writeRecovery(String content) async {
-    text = content;
-  }
+Future<void> _saveSuica(
+  AppDependencies app,
+  int ms,
+  int? balance, {
+  String? attempt,
+  bool truncated = false,
+}) async {
+  final id = attempt ?? 'capture-$ms';
+  await _complete(
+    app,
+    _read(balance: balance, truncatedBlock: truncated),
+    id,
+    DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+  );
+  expect(await app.acceptPendingSave(id), isTrue);
 }

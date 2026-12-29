@@ -8,6 +8,7 @@ import '../../reference_data/data/city_union_lookup_rules.dart';
 import '../../reference_data/domain/reference_match.dart';
 import '../../reference_data/domain/station_codes.dart';
 import '../../transit_analysis/cu_transaction_analysis.dart';
+import '../../transit_analysis/src/transaction_order.dart';
 import 'archive_history.dart';
 
 /// Keeps the captured CU decoding and reference results as source evidence.
@@ -241,19 +242,8 @@ CuArchiveProjection projectCuArchive(ArchiveHistoryResult history) {
           );
     }
   }
-  final indexed = records.values.indexed.toList();
-  indexed.sort((a, b) {
-    final first = a.$2.transactionTime;
-    final second = b.$2.transactionTime;
-    if (first == null || second == null) {
-      if (first == null && second == null) return a.$1.compareTo(b.$1);
-      return first == null ? 1 : -1;
-    }
-    final timeOrder = second.compareTo(first);
-    return timeOrder == 0 ? a.$1.compareTo(b.$1) : timeOrder;
-  });
   return CuArchiveProjection(
-    transactions: List.unmodifiable(indexed.map((entry) => entry.$2)),
+    transactions: newestTransactions(records.values, (v) => v.transactionTime),
     sources: Map.unmodifiable({
       for (final entry in records.entries)
         entry.value: List<ArchiveRecordSource>.unmodifiable(

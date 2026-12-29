@@ -87,14 +87,13 @@ class CityUnionTerminalMatcher {
     String? cityCode,
     int? decodedCarrierType,
     DateTime? transactionTime,
-    bool busLookupEnabled = false,
   }) => resolve(
     terminal,
     CuLookupContext(
       regionCode: cityCode ?? '',
       decodedCarrierType: decodedCarrierType,
       transactionTime: transactionTime,
-      busLookupEnabled: busLookupEnabled,
+      busLookupEnabled: true,
     ),
   ).value;
 
@@ -141,13 +140,10 @@ class CityUnionRegionDatabaseContent {
     required this.cities,
     this.live,
     this.terminalMatcher = CityUnionTerminalMatcher.empty,
-    this.databaseVersion,
   });
   final List<CuRegionRow> cities;
   final CityUnionRegionKnowledgeDb? live;
   final CityUnionTerminalMatcher terminalMatcher;
-  final int? databaseVersion;
-  List<StationDataset> get stationDatasets => live?.lazyDatasets() ?? const [];
 }
 
 class CityUnionRegionDatabase {
@@ -175,7 +171,6 @@ class CityUnionRegionDatabase {
         ],
         live: live,
         terminalMatcher: CityUnionTerminalMatcher.live(live),
-        databaseVersion: 1,
       );
     } catch (_) {
       package.close();
@@ -186,12 +181,11 @@ class CityUnionRegionDatabase {
 
 /// Direct queries against the complete independent CU package. No derived
 /// runtime schema, terminal tails or internal station IDs are used as card keys.
-class CityUnionRegionKnowledgeDb implements LiveRegionLines {
+class CityUnionRegionKnowledgeDb {
   CityUnionRegionKnowledgeDb(this.package);
   final ReferencePackage package;
   Database get db => package.db;
   int get terminalRuleCount => package.counts['terminal_index'] ?? 0;
-  int get busRouteCount => package.counts['bus_routes'] ?? 0;
   ReferenceMatch<StationCodeEntry> resolveTerminal(
     String? terminal,
     CuLookupContext context,
@@ -466,7 +460,6 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
     );
   }
 
-  @override
   List<RegionOverview> queryOverviews() => [
     for (final r in db.select(
       'SELECT r.region_code,r.region_name,COUNT(s.station_id) AS entries,'
@@ -475,64 +468,11 @@ class CityUnionRegionKnowledgeDb implements LiveRegionLines {
       'GROUP BY r.region_code,r.region_name ORDER BY r.region_code',
     ))
       RegionOverview(
-        system: 'cu',
         code: '${r['region_code']}',
-        name: '${r['region_name']}',
         lineCount: r['lines'] as int,
         stationCount: r['entries'] as int,
       ),
   ];
 
-  @override
-  Future<List<StationCodeEntry>> searchEntries(
-    String cityKey,
-    String system,
-    String query,
-  ) async {
-    if (system != 'cu') return const [];
-    final needle = query.trim().toLowerCase();
-    if (needle.isEmpty) return const [];
-    final rows = db.select(
-      'SELECT DISTINCT * FROM station_lookup WHERE region_code=? AND '
-      '(lower(COALESCE(line_name, \'\')) LIKE ? OR '
-      'lower(COALESCE(station_name, \'\')) LIKE ? OR '
-      'lower(COALESCE(source_key, \'\')) LIKE ? OR '
-      'lower(COALESCE(line_code, \'\')) LIKE ? OR '
-      'lower(COALESCE(station_code, \'\')) LIKE ?) LIMIT 100',
-      [cityKey, '%$needle%', '%$needle%', '$needle%', '$needle%', '$needle%'],
-    );
-    return [
-      for (final row in rows) _entry(row, CuLookupContext(regionCode: cityKey)),
-    ];
-  }
-
-  @override
-  Future<List<RegionLineCoverage>> linesForRegion(
-    String cityKey,
-    String system,
-  ) async {
-    if (system != 'cu') return const [];
-    final lines = <String, Set<String>>{};
-    for (final r in db.select(
-      'SELECT line_name,station_name FROM stations WHERE region_code=?',
-      [cityKey],
-    )) {
-      final line = r['line_name'] as String?;
-      final station = r['station_name'] as String?;
-      if (station == null || station.isEmpty) continue;
-      (lines[line == null || line.isEmpty ? '未标注线路' : line] ??= {}).add(
-        station,
-      );
-    }
-    final names = lines.keys.toList()..sort();
-    return [
-      for (final line in names)
-        RegionLineCoverage(line, lines[line]!.toList()..sort()),
-    ];
-  }
-
-  List<StationDataset> lazyDatasets() => [
-    for (final r in queryOverviews()) LiveRegionDataset(this, r),
-  ];
   void close() => package.close();
 }

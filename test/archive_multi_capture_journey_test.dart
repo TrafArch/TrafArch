@@ -20,14 +20,15 @@ import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_card_presentation.dart';
 import 'package:transit_card_analyzer/gallery/gallery_archive_spending.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 import 'package:transit_card_analyzer/shared/domain/archive_conflict_policy.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
+import 'support/hex_fixture.dart';
 import 'support/test_database.dart';
 
 typedef _Journey = JourneyPresentation<TripCardPresentation<ArchiveRecordKind>>;
@@ -138,11 +139,11 @@ void main() {
         null,
         includeShanghaiOverdraft: false,
       ).records.single;
-      expect(_hex(restored.raw), slot);
+      expect(toHex(restored.raw), slot);
       expect(restored.busTransit, isNull);
       expect(batch.issues, isEmpty);
     }
-    _expectUnchanged(history, payloads, '[]');
+    expectPreservedCaptures(history, payloads, '[]');
   });
 
   test('旧公交记录保留有效终端、可核实的零时刻及原文不足的记录', () {
@@ -420,11 +421,7 @@ void main() {
   test('同一张卡覆盖保存两次只保留最新等价批次', () async {
     final database = testDatabase();
     final repository = CardRepository(database);
-    final controller = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final controller = ArchiveController(repository);
     addTearDown(controller.dispose);
 
     final application = _rail();
@@ -510,10 +507,7 @@ void main() {
         marker: 'same-transaction-read-1',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(history.records, hasLength(2));
     expect(
@@ -522,7 +516,7 @@ void main() {
     );
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('新增的卡种展示标签不会把旧档案中同一次乘车显示两遍', () {
@@ -538,10 +532,7 @@ void main() {
           marker: tagged ? 'with-display-type' : 'before-display-type',
         ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
@@ -549,7 +540,7 @@ void main() {
       'read-0',
       'read-1',
     });
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('同一原始1A进站由进行中更新为完成后只呈现完成行程并保留两批证据', () {
@@ -557,10 +548,7 @@ void main() {
       _snapshot(rails: [_rail(status: 1, withExit: false)], marker: 'entry'),
       _snapshot(rails: [_rail()], marker: 'completed'),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(history.records, hasLength(2));
     expect(journeys, hasLength(1));
@@ -571,7 +559,7 @@ void main() {
       'read-0',
       'read-1',
     });
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('重读补齐站名时同一笔1A扣款导回一次，保留各批原始金额', () async {
@@ -827,10 +815,7 @@ void main() {
       for (var i = 0; i < 8; i++)
         _snapshot(rails: [_rail()], marker: 'full-read-$i'),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(history.batches, hasLength(8));
     expect(history.records, hasLength(1));
@@ -841,7 +826,7 @@ void main() {
     expect(journeys.single.events.expand((event) => event.sourceIds).toSet(), {
       for (var i = 0; i < 8; i++) 'read-$i',
     });
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('进行中的1A在后续被0x18消费两侧时仍与已完成行程共用原始1A证据', () {
@@ -864,10 +849,7 @@ void main() {
         marker: 'completed-by-transactions',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
@@ -889,7 +871,7 @@ void main() {
       'read-0',
       'read-1',
     });
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('独立读取的进站与出站不因交易序号连续或原始槽号相邻而跨批次配对', () {
@@ -905,10 +887,7 @@ void main() {
         marker: 'exit-only',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(2));
     expect(
@@ -919,7 +898,7 @@ void main() {
       journeys.map((journey) => journey.state),
       contains(JourneyState.inProgress),
     );
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('相同0x18原文的未知到已知余额不拆散各自批次内已经完成的行程', () {
@@ -933,16 +912,13 @@ void main() {
         marker: 'known-balance',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
     expect(journeys.single.balanceAfterText, '¥ 97.00');
     expect(journeys.single.events, hasLength(4));
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('相同0x18原文关联不同捕获的1A原文仍按完整原批次呈现一段行程', () {
@@ -966,10 +942,7 @@ void main() {
           marker: 'application-link-$index',
         ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(1));
     expect(journeys.single.state, JourneyState.completed);
@@ -978,7 +951,7 @@ void main() {
       'read-0',
       'read-1',
     });
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('同批次重复的相同原始进站候选保持多义不得被全历史去重后恢复成完成', () {
@@ -988,10 +961,7 @@ void main() {
         marker: 'ambiguous-duplicate-entry',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(
       journeys.any((journey) => journey.state == JourneyState.completed),
@@ -1002,7 +972,7 @@ void main() {
       3,
       reason: '同一批次两个原始路径上的候选不能当作重复读取折叠',
     );
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('旧批次的两个相同进站候选不得被后续干净完整行程吸收其中任意一个', () {
@@ -1016,10 +986,7 @@ void main() {
         marker: 'clean-completed-capture',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(3));
     expect(
@@ -1031,7 +998,7 @@ void main() {
       hasLength(2),
     );
     expect(journeys.expand((journey) => journey.events).length, 4);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('相同站名和时间但原始1A进站终端不同的两批记录保持两段进行中', () {
@@ -1047,10 +1014,7 @@ void main() {
         marker: 'different-entry-terminal',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(2));
     expect(
@@ -1058,7 +1022,7 @@ void main() {
       isTrue,
     );
     expect(journeys.every((journey) => journey.events.length == 1), isTrue);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('相同交易原文的两个已确认余额冲突不能静默采用最新金额', () {
@@ -1072,10 +1036,7 @@ void main() {
         marker: 'conflicting-confirmed-balance',
       ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, isNotEmpty);
     expect(
@@ -1091,7 +1052,7 @@ void main() {
       );
     }
     expect(journeys.expand((journey) => journey.events).length, 4);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('同一进站对应两个不同的已完成出站证据必须同时保留而不选择最新终点', () {
@@ -1099,10 +1060,7 @@ void main() {
       _snapshot(rails: [_rail(destination: 2)], marker: 'destination-two'),
       _snapshot(rails: [_rail(destination: 3)], marker: 'destination-three'),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(journeys, hasLength(2));
     expect(
@@ -1114,7 +1072,7 @@ void main() {
       hasLength(2),
     );
     expect(journeys.expand((journey) => journey.events).length, 4);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 
   test('八达通TU同一历史行程不随当前钱包观察变化拆分且不借用观察金额作行程后余额', () {
@@ -1139,10 +1097,7 @@ void main() {
           marker: 'later-wallet-observation',
         ),
       ];
-      final history = _history(payloads);
-      final before = _savedFields(history);
-
-      final journeys = _journeys(history);
+      final (history, before, journeys) = _projectReads(payloads);
 
       expect(journeys, hasLength(1), reason: 'verified=$withVerifiedAccount');
       expect(journeys.single.state, JourneyState.completed);
@@ -1179,7 +1134,7 @@ void main() {
           {6000, 5700},
         );
       }
-      _expectUnchanged(history, payloads, before);
+      expectPreservedCaptures(history, payloads, before);
     }
   });
 
@@ -1219,10 +1174,7 @@ void main() {
           marker: 'different-wallet-$difference',
         ),
       ];
-      final history = _history(payloads);
-      final before = _savedFields(history);
-
-      final journeys = _journeys(history);
+      final (history, before, journeys) = _projectReads(payloads);
 
       expect(journeys, hasLength(2), reason: difference);
       expect(
@@ -1234,7 +1186,7 @@ void main() {
         isTrue,
       );
       expect(journeys.expand((journey) => journey.events).length, 4);
-      _expectUnchanged(history, payloads, before);
+      expectPreservedCaptures(history, payloads, before);
     }
   });
 
@@ -1278,10 +1230,7 @@ void main() {
         _snapshot(rails: [_rail()], marker: 'first-context'),
         _snapshot(rails: [_rail()], context: context, marker: 'other-context'),
       ];
-      final history = _history(payloads);
-      final before = _savedFields(history);
-
-      final journeys = _journeys(history);
+      final (history, before, journeys) = _projectReads(payloads);
 
       expect(journeys, hasLength(2));
       expect(
@@ -1289,7 +1238,7 @@ void main() {
         isTrue,
       );
       expect(journeys.expand((journey) => journey.events).length, 4);
-      _expectUnchanged(history, payloads, before);
+      expectPreservedCaptures(history, payloads, before);
     });
   }
 
@@ -1302,16 +1251,13 @@ void main() {
           )..['trips'][0]['rawHex'] = '000042AB',
         ),
     ];
-    final history = _history(payloads);
-    final before = _savedFields(history);
-
-    final journeys = _journeys(history);
+    final (history, before, journeys) = _projectReads(payloads);
 
     expect(history.records, hasLength(1));
     expect(history.records.single.sources, hasLength(2));
     expect(journeys, hasLength(2));
     expect(journeys.every((journey) => journey.events.length == 1), isTrue);
-    _expectUnchanged(history, payloads, before);
+    expectPreservedCaptures(history, payloads, before);
   });
 }
 
@@ -1326,35 +1272,21 @@ class _CountedFields extends MapView<String, dynamic> {
   }
 }
 
-List<_Journey> _journeys(ArchiveHistoryResult history) => presentArchiveTrips(
-  history.records,
-  batches: history.batches,
-  onDiagnostics: (_) {},
-).journeys;
+List<_Journey> _journeys(ArchiveHistoryResult history) =>
+    projectCapturedTrips(history).journeys;
 
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: const SavedCard(
-      id: 'multi-capture-card',
-      cardFingerprint: 'synthetic-multi-capture-fingerprint',
-      cardType: 'china_tunion',
-      identificationSource: 'test',
-      cardNumber: '00000001',
-      createdAt: 1,
-      updatedAt: 8,
-    ),
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'read-$i',
-          cardId: 'multi-capture-card',
-          cardFingerprint: 'synthetic-multi-capture-fingerprint',
-          readAt: i + 1,
-          parseVersion: 12,
-          payloadJson: payloads[i],
-        ),
-    ],
+ArchiveHistoryResult _history(List<String> payloads) => historyFromCaptures(
+  const SavedCard(
+    id: 'multi-capture-card',
+    cardFingerprint: 'synthetic-multi-capture-fingerprint',
+    cardType: 'china_tunion',
+    identificationSource: 'test',
+    cardNumber: '00000001',
+    createdAt: 1,
+    updatedAt: 8,
   ),
+  payloads,
+  versionAt: (_) => 12,
 );
 
 String _snapshot({
@@ -1456,7 +1388,6 @@ ArchiveContext _octopusContext(
 // 128-byte record envelope. Every side is decoded by the real parser.
 TransitRecord _rail({
   int status = 2,
-  bool withEntry = true,
   bool withExit = true,
   int destination = 2,
   int? issuerMarker,
@@ -1464,15 +1395,13 @@ TransitRecord _rail({
 }) {
   final raw = List<int>.filled(0x55, 0);
   raw[0] = status;
-  if (withEntry) {
-    _putHex(raw, 0x01, '1000');
-    _putHex(raw, 0x05, '01011000FFFFFFFF');
-    _putHex(raw, 0x15, '1000751301000001');
-    _putHex(raw, 0x25, entryTerminal);
-    _putHex(raw, 0x35, '20261031140229');
-    raw[0x47] = 0x15;
-    _putInt(raw, 0x4D, 10000);
-  }
+  _putHex(raw, 0x01, '1000');
+  _putHex(raw, 0x05, '01011000FFFFFFFF');
+  _putHex(raw, 0x15, '1000751301000001');
+  _putHex(raw, 0x25, entryTerminal);
+  _putHex(raw, 0x35, '20261031140229');
+  raw[0x47] = 0x15;
+  _putInt(raw, 0x4D, 10000);
   if (withExit) {
     _putHex(raw, 0x03, '1000');
     _putHex(raw, 0x0D, '01011000FFFFFFFF');
@@ -1548,15 +1477,12 @@ TransitTrip _trip({required bool entry, int? balance, String? applicationKey}) {
     displayProcessKey: cycleDisplayKey(process),
     displayApplicationKey: applicationKey,
     matchedProcessTrip: process,
-    rawHex: _hex(raw),
+    rawHex: toHex(raw),
   );
 }
 
 void _putHex(List<int> target, int start, String hex) {
-  target.setRange(start, start + hex.length ~/ 2, [
-    for (var i = 0; i < hex.length; i += 2)
-      int.parse(hex.substring(i, i + 2), radix: 16),
-  ]);
+  target.setRange(start, start + hex.length ~/ 2, fromHex(hex));
 }
 
 void _putInt(List<int> target, int start, int value) {
@@ -1565,32 +1491,15 @@ void _putInt(List<int> target, int start, int value) {
   }
 }
 
-String _hex(List<int> raw) => raw
-    .map((byte) => byte.toRadixString(16).padLeft(2, '0').toUpperCase())
-    .join();
-
 List<int> _hexBytes(String hex) {
   final normalized = hex.replaceAll(RegExp(r'\s+'), '');
   expect(normalized.length.isEven, isTrue);
-  return [
-    for (var i = 0; i < normalized.length; i += 2)
-      int.parse(normalized.substring(i, i + 2), radix: 16),
-  ];
+  return fromHex(normalized);
 }
 
-String _savedFields(ArchiveHistoryResult history) =>
-    jsonEncode([for (final record in history.records) record.fields]);
-
-void _expectUnchanged(
-  ArchiveHistoryResult history,
-  List<String> originalPayloads,
-  String fieldsBefore,
+(ArchiveHistoryResult, String, List<_Journey>) _projectReads(
+  List<String> payloads,
 ) {
-  expect(_savedFields(history), fieldsBefore);
-  expect(history.batches, hasLength(originalPayloads.length));
-  for (final batch in history.batches) {
-    final index = int.parse(batch.id.split('-').last);
-    expect(batch.decoded.rawJson, originalPayloads[index]);
-    expect(batch.decoded.snapshot!.encode(), originalPayloads[index]);
-  }
+  final history = _history(payloads);
+  return (history, savedRecordFields(history), _journeys(history));
 }

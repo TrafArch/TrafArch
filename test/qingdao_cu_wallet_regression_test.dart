@@ -11,6 +11,9 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_mo
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 
+import 'support/hex_fixture.dart';
+import 'support/trip_archive_replay.dart';
+
 const _cuWithLe = '00A4040009A0000000038698070100';
 const _cuWithoutLe = '00A4040009A00000000386980701';
 const _mfWithoutLe = '00A40000023F00';
@@ -50,7 +53,7 @@ void main() {
               apdu[1] == 0xB0 &&
               apdu[2] == 0x95 &&
               apdu[4] == 0) {
-            response.setRange(10, 20, chip._hex(serial));
+            response.setRange(10, 20, fromHex(serial));
           }
           return response;
         }).read())!;
@@ -93,12 +96,16 @@ void main() {
         return tail;
       }
       final command = chip.commands.last;
-      if (!{_cuWithoutLe, _cuPublic, '805C000204', _cuFirstRecord}
-          .contains(command)) {
+      if (!{
+        _cuWithoutLe,
+        _cuPublic,
+        '805C000204',
+        _cuFirstRecord,
+      }.contains(command)) {
         return response;
       }
       final body = command == _cuWithoutLe
-          ? chip._hex('6F0B8409A00000000386980701')
+          ? fromHex('6F0B8409A00000000386980701')
           : response.sublist(0, response.length - 2);
       pending.addAll(body.skip(2));
       return [...body.take(2), 0x61, 0x40];
@@ -109,7 +116,7 @@ void main() {
     expect(cu.cardNumber, isNotNull);
     expect(cu.balanceFen, 520);
     expect(cu.trips.first.recordNumber, 1);
-    expect(cu.trips.first.response, chip._hex('${_metroDebit}9000'));
+    expect(cu.trips.first.response, fromHex('${_metroDebit}9000'));
     final start = chip.commands.indexOf(_cuWithoutLe);
     expect(chip.commands.skip(start).takeWhile((c) => c != '00B202C417'), [
       _cuWithoutLe,
@@ -168,8 +175,8 @@ void main() {
         final response = await chip.call(apdu);
         if (chip._selected != 'cu') return response;
         return switch (chip.commands.last) {
-          _cuPublic => chip._hex('${prefix.substring(0, 20)}6120'),
-          '00C0000020' => chip._hex('${prefix.substring(20)}6101'),
+          _cuPublic => fromHex('${prefix.substring(0, 20)}6120'),
+          '00C0000020' => fromHex('${prefix.substring(20)}6101'),
           _ => response,
         };
       }).scan();
@@ -279,32 +286,28 @@ void main() {
     },
   );
 
-  test(
-    'Qingdao TU selection disconnect retains CU and stops APDUs',
-    () async {
-      final chip = _Chip(metroPair: true, interruptAt: _tuSelect);
-      final result = (await LocalCardReader(chip.call).read())!;
-      expect(result.parsedCard.selectedAidHex, 'A00000000386980701');
-      expect(result.parsedCard.transactions, isEmpty);
-      expect(
-        result.parsedCard.cityUnionFiles
-            .whereType<CityUnionWalletTransaction>(),
-        hasLength(3),
-      );
-      expect(
-        result.readResult.transportFailure?.kind,
-        TransportFailureKind.tagLost,
-      );
-      expect(chip.commands.last, _tuSelect);
-      expect(chip.commands, isNot(contains('00B201D400')));
-      final cu = result.applications.where((a) => a.appId == 'cu').single;
-      expect(cu.readError, isNull);
-      expect(cu.recordCount, 3);
-      final tu = result.applications.singleWhere((app) => app.appId == 'tu');
-      expect(tu.state, ApplicationProbeState.failed);
-      expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
-    },
-  );
+  test('Qingdao TU selection disconnect retains CU and stops APDUs', () async {
+    final chip = _Chip(metroPair: true, interruptAt: _tuSelect);
+    final result = (await LocalCardReader(chip.call).read())!;
+    expect(result.parsedCard.selectedAidHex, 'A00000000386980701');
+    expect(result.parsedCard.transactions, isEmpty);
+    expect(
+      result.parsedCard.cityUnionFiles.whereType<CityUnionWalletTransaction>(),
+      hasLength(3),
+    );
+    expect(
+      result.readResult.transportFailure?.kind,
+      TransportFailureKind.tagLost,
+    );
+    expect(chip.commands.last, _tuSelect);
+    expect(chip.commands, isNot(contains('00B201D400')));
+    final cu = result.applications.where((a) => a.appId == 'cu').single;
+    expect(cu.readError, isNull);
+    expect(cu.recordCount, 3);
+    final tu = result.applications.singleWhere((app) => app.appId == 'tu');
+    expect(tu.state, ApplicationProbeState.failed);
+    expect(tu.transportFailure?.kind, TransportFailureKind.tagLost);
+  });
 
   test(
     'Qingdao rejected CU data still allows the full TU process scan',
@@ -455,9 +458,7 @@ void main() {
       final views = analyzeCuTransactions(files, KnowledgeBase.empty());
       expect(completeQingdaoMetroLinks(views), hasLength(1));
       expect(views.first.amountText(), '-¥1.80');
-      final archived = projectCuArchive(
-        ArchiveHistoryResult(card: null, batches: [_batch('read', views)]),
-      );
+      final archived = projectCuBatches([_batch('read', views)]);
       expect(completeQingdaoMetroLinks(archived.transactions), hasLength(1));
       if (interrupted) {
         expect(chip.commands.last, '00B208CC00');
@@ -504,26 +505,16 @@ void main() {
       final old = _batch('old', [
         for (final view in views) view.withQingdaoMetro(null),
       ]);
-      final split = projectCuArchive(
-        ArchiveHistoryResult(
-          card: null,
-          batches: [
-            old,
-            _batch('exit-only', [views[0]]),
-            _batch('entry-only', [views[1]]),
-          ],
-        ),
-      );
+      final split = projectCuBatches([
+        old,
+        _batch('exit-only', [views[0]]),
+        _batch('entry-only', [views[1]]),
+      ]);
       expect(split.issues, isEmpty);
       expect(split.transactions, hasLength(3));
       expect(completeQingdaoMetroLinks(split.transactions), isEmpty);
 
-      final archived = projectCuArchive(
-        ArchiveHistoryResult(
-          card: null,
-          batches: [old, _batch('matched', views)],
-        ),
-      );
+      final archived = projectCuBatches([old, _batch('matched', views)]);
       expect(archived.issues, isEmpty);
       expect(archived.transactions, hasLength(3));
       expect(completeQingdaoMetroLinks(archived.transactions), hasLength(1));
@@ -671,10 +662,7 @@ class _Chip {
   var _selected = '';
 
   Future<List<int>> call(List<int> apdu) async {
-    final command = apdu
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
+    final command = toHex(apdu);
     commands.add(command);
     if (command == interruptAt) {
       throw const TransportFailure(
@@ -693,7 +681,7 @@ class _Chip {
     }
     if (command == _cuWithoutLe) {
       _selected = 'cu';
-      return _hex('${cuFci}9000');
+      return fromHex('${cuFci}9000');
     }
     if (apdu[1] == 0xB2 &&
         apdu[4] == 0 &&
@@ -705,14 +693,14 @@ class _Chip {
             : apdu[2] == 24
             ? _tuCycle.replaceFirst('132051', '132052')
             : '00' * 48;
-        return _hex(
+        return fromHex(
           '$raw'
           '9000',
         );
       }
     }
     if (_selected == 'tu') {
-      return _hex(switch (command) {
+      return fromHex(switch (command) {
         '00B0950000' => '${_tuPublicBytes}9000',
         '00B0960000' => '01${'00' * 54}9000',
         '00B0970000' => '000001564500$city${'00' * 52}9000',
@@ -744,11 +732,6 @@ class _Chip {
         '${'00' * 7}20261114165240${'00' * 8}00002710${'00' * 6}9000',
       _ => '6A82',
     };
-    return _hex(response);
+    return fromHex(response);
   }
-
-  List<int> _hex(String response) => [
-    for (var i = 0; i < response.length; i += 2)
-      int.parse(response.substring(i, i + 2), radix: 16),
-  ];
 }

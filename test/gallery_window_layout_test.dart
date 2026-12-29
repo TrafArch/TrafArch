@@ -1,29 +1,19 @@
-import 'dart:convert';
-import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
-Finder verticalScroll() => find
-    .byWidgetPredicate(
-      (widget) =>
-          widget is Scrollable && widget.axisDirection == AxisDirection.down,
-    )
-    .last;
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
+import 'support/gallery_scroll.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
   });
   tearDown(() => c.dispose());
 
@@ -35,8 +25,7 @@ void main() {
     tester.view.physicalSize = size;
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   testWidgets(
@@ -50,8 +39,10 @@ void main() {
       });
       c.navigate(GalleryPage.expert);
       await tester.pumpAndSettle();
-      await tester.drag(verticalScroll(), const Offset(0, -100));
-      await tester.pumpAndSettle();
+      await tester.dragAndSettle(
+        galleryVerticalScroll(),
+        const Offset(0, -100),
+      );
       final appState = tester.state(find.byType(GalleryApp));
       final route = c.navigationStack.first;
       for (final size in const [
@@ -63,12 +54,14 @@ void main() {
         Size(1200, 900),
         Size(390, 844),
       ]) {
-        final scrollState = tester.state<ScrollableState>(verticalScroll());
+        final scrollState = tester.state<ScrollableState>(
+          galleryVerticalScroll(),
+        );
         final offset = scrollState.position.pixels;
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
         expect(
-          tester.state<ScrollableState>(verticalScroll()),
+          tester.state<ScrollableState>(galleryVerticalScroll()),
           same(scrollState),
         );
         expect(
@@ -80,11 +73,10 @@ void main() {
         expect(c.expertTab, 3);
         expect(c.source, '当前卡片');
         for (final page in GalleryController.visibleMainPages) {
-          final nav = find.byKey(ValueKey('nav-${page.name}'));
+          final nav = find.byValueKey('nav-${page.name}');
           expect(tester.getSize(nav).width, greaterThanOrEqualTo(47.99));
           expect(nav.hitTestable(), findsOneWidget);
-          await tester.tap(nav);
-          await tester.pumpAndSettle();
+          await tester.tapAndSettle(nav);
           expect(c.page, page);
           expect(tester.takeException(), isNull, reason: '$size ${page.name}');
         }
@@ -111,7 +103,7 @@ void main() {
             for (final page in GalleryController.visibleMainPages) {
               c.navigate(page);
               await tester.pumpAndSettle();
-              final nav = find.byKey(const ValueKey('nav-home'));
+              final nav = find.byValueKey('nav-home');
               expect(tester.getSize(nav).width, greaterThanOrEqualTo(47.99));
               expect(tester.getBottomLeft(nav).dy, lessThanOrEqualTo(700));
               expect(find.byTooltip('设置').hitTestable(), findsOneWidget);
@@ -125,18 +117,13 @@ void main() {
           c.openCard(c.current);
           c.update(() => c.detailTab = 1);
           await tester.pumpAndSettle();
-          await tester.scrollUntilVisible(
-            find.byKey(PageStorageKey('gallery-${c.generation}-detail-tabs')),
+          await tester.scrollGalleryTo(
+            find.byStorageKey('gallery-${c.generation}-detail-tabs'),
             120,
-            scrollable: verticalScroll(),
           );
           await tester.pumpAndSettle();
           expect(find.text('消费统计').hitTestable(), findsWidgets);
-          await tester.scrollUntilVisible(
-            find.text('消费趋势'),
-            180,
-            scrollable: verticalScroll(),
-          );
+          await tester.scrollGalleryTo(find.text('消费趋势'), 180);
           await tester.pumpAndSettle();
           expect(
             tester.takeException(),
@@ -172,17 +159,13 @@ void main() {
           ),
         ];
         await tester.pumpAndSettle();
-        final pane = tester.getRect(
-          find.byKey(const ValueKey('gallery-safe-window')),
-        );
+        final pane = tester.rectByValueKey('gallery-safe-window');
         expect(pane.overlaps(hinge), isFalse);
         if (hinge.left == 300) expect(pane.left, 320);
         if (hinge.top == 250) expect(pane.top, 270);
         if (hinge.left == 490) expect(pane.left, 0);
         if (hinge.top == 390) expect(pane.top, 0);
-        final nav = tester.getRect(
-          find.byKey(const ValueKey('gallery-navigation')),
-        );
+        final nav = tester.rectByValueKey('gallery-navigation');
         expect(pane.contains(nav.center), isTrue);
         expect(nav.overlaps(hinge), isFalse);
         for (final type in [
@@ -229,16 +212,14 @@ void main() {
             ),
           ];
           await tester.pumpAndSettle();
-          final rect = tester.getRect(
-            find.byKey(const ValueKey('main-page-header')),
-          );
+          final rect = tester.rectByValueKey('main-page-header');
           expect(rect.top, top);
           if (top == 24) {
             original ??= rect;
             expect(rect, original);
           }
           expect(
-            tester.getRect(find.byKey(const ValueKey('gallery-safe-window'))),
+            tester.rectByValueKey('gallery-safe-window'),
             const Rect.fromLTWH(0, 0, 1000, 800),
           );
           expect(tester.takeException(), isNull);
@@ -269,8 +250,7 @@ void main() {
       c.openCard(card);
       await tester.pumpAndSettle();
       final button = find.byTooltip('${card.name} 管理');
-      await tester.tap(button);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(button);
       expect(c.navigationStack.last.anchorId, 'detail-card-${card.id}');
       for (final size in const [
         Size(1000, 800),
@@ -279,9 +259,7 @@ void main() {
       ]) {
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
-        final menu = tester.getRect(
-          find.byKey(const ValueKey('gallery-dropdown')),
-        );
+        final menu = tester.rectByValueKey('gallery-dropdown');
         final anchor = tester.getRect(button);
         expect(menu.right, closeTo(anchor.right, .1));
         expect(menu.top, closeTo(anchor.bottom + 6, .1));
@@ -291,16 +269,14 @@ void main() {
       await tester.pumpAndSettle();
       final list = find.byType(CustomScrollView).first;
       final scroll = tester.state<ScrollableState>(
-        find.descendant(of: list, matching: find.byType(Scrollable)).first,
+        list.descendant(find.byType(Scrollable)).first,
       );
       scroll.position.jumpTo(scroll.position.maxScrollExtent);
       await tester.pumpAndSettle();
       expect(c.overlay, GalleryOverlay.cardMenu);
       expect(find.byTooltip('${card.name} 管理').hitTestable(), findsNothing);
       final pinnedAnchor = tester.getRect(button);
-      final pinnedMenu = tester.getRect(
-        find.byKey(const ValueKey('gallery-dropdown')),
-      );
+      final pinnedMenu = tester.rectByValueKey('gallery-dropdown');
       expect(pinnedMenu.top, closeTo(pinnedAnchor.bottom + 6, .1));
     },
   );
@@ -334,8 +310,9 @@ void main() {
               same(input),
             );
             expect(input!.text, '窗口切换中的草稿');
-            await tester.ensureVisible(find.widgetWithText(FilledButton, '确认'));
-            await tester.pumpAndSettle();
+            await tester.ensureVisibleAndSettle(
+              find.widgetWithText(FilledButton, '确认'),
+            );
             final confirm = tester.getRect(
               find.widgetWithText(FilledButton, '确认'),
             );
@@ -363,7 +340,7 @@ void main() {
       await tester.pumpAndSettle();
       final start = find.widgetWithText(TextButton, '开始读取');
       final navTop = tester
-          .getTopLeft(find.byKey(const ValueKey('gallery-navigation')))
+          .getTopLeft(find.byValueKey('gallery-navigation'))
           .dy;
       // The floating bar covers the center of this unusually short viewport;
       // drag the visible content above it, as a user would.
@@ -379,8 +356,7 @@ void main() {
       await Scrollable.ensureVisible(tester.element(settings), alignment: 1);
       await tester.pumpAndSettle();
       expect(settings.hitTestable(), findsOneWidget);
-      await tester.tap(settings);
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(settings);
       expect(c.page, GalleryPage.settings);
       expect(tester.takeException(), isNull);
     },
@@ -390,12 +366,8 @@ void main() {
     'wide surfaces center beside the rail and reading stays alive on resize',
     (tester) async {
       await mount(tester, size: const Size(1200, 900));
-      final header = tester.getRect(
-        find.byKey(const ValueKey('main-page-header')),
-      );
-      final rail = tester.getRect(
-        find.byKey(const ValueKey('gallery-navigation')),
-      );
+      final header = tester.rectByValueKey('main-page-header');
+      final rail = tester.rectByValueKey('gallery-navigation');
       expect(header.width, 720);
       expect(header.center.dx, (rail.right + 1200) / 2);
       c.read();
@@ -404,9 +376,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(c.readState, GalleryReadState.reading);
       expect(
-        tester
-            .getSize(find.byKey(const ValueKey('home-read-illustration')))
-            .height,
+        tester.getSize(find.byValueKey('home-read-illustration')).height,
         96,
       );
       expect(tester.takeException(), isNull);

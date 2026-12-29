@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
+import 'support/felica_frames.dart';
+
 // The card identifier is synthetic. All three command/response payloads follow
 // the supplied NFC-F trace, including the 16-byte 0117 block and its counter.
 const _idm = [0x01, 0x01, 0x13, 0x01, 0x11, 0x22, 0x33, 0x44];
@@ -54,6 +56,18 @@ List<int> _response(List<int> command, [List<int> read = _readResponse]) =>
       0x0c => _systemResponse,
       _ => read,
     };
+
+Future<FelicaScanResult> _readProfile(int rom, int chip, {List<int>? denied}) =>
+    FelicaReader((frame) async {
+      if (frame[1] == 0) {
+        return List.of(_pollingResponse)
+          ..[10] = rom
+          ..[11] = chip;
+      }
+      return denied == null
+          ? _response(frame)
+          : _response(frame, _readResponseWith(status: denied));
+    }).read(preferredSystemCode: 0x8008);
 
 void main() {
   test('逐系统探测入口按实卡三帧读取八达通港币钱包', () async {
@@ -125,14 +139,7 @@ void main() {
       (0x03, 0x32, 5000, -1500),
       (0x55, 0x32, null, null),
     ]) {
-      final result = await FelicaReader((frame) async {
-        if (frame[1] == 0) {
-          return List.of(_pollingResponse)
-            ..[10] = rom
-            ..[11] = chip;
-        }
-        return _response(frame);
-      }).read(preferredSystemCode: 0x8008);
+      final result = await _readProfile(rom, chip);
       final wallet = result.wallets.single;
       expect(wallet.balanceMinorUnits, net);
       expect(wallet.octopusPurseValue!.includingReserveMinor, 3500);
@@ -142,14 +149,7 @@ void main() {
 
   test('已识别的租用卡和 Mini 不能因读钱包失败被合并为全国通', () async {
     for (final (rom, chip) in [(3, 0x32), (1, 0x44)]) {
-      final result = await FelicaReader((frame) async {
-        if (frame[1] == 0) {
-          return List.of(_pollingResponse)
-            ..[10] = rom
-            ..[11] = chip;
-        }
-        return _response(frame, _readResponseWith(status: const [0, 0xA8]));
-      }).read(preferredSystemCode: 0x8008);
+      final result = await _readProfile(rom, chip, denied: const [0, 0xA8]);
       expect(result.wallets.single.octopusPurseValue, isNull);
       expect(result.octopusPhysicalProfile.conflictsWithChinaTUnion, isTrue);
     }
@@ -170,15 +170,4 @@ List<int> _readResponseWith({
   List<int> idm = _idm,
   List<int> status = const [0x00, 0x00],
   int count = 1,
-  int raw = 850,
-}) {
-  final block = <int>[
-    (raw >> 24) & 0xFF,
-    (raw >> 16) & 0xFF,
-    (raw >> 8) & 0xFF,
-    raw & 0xFF,
-    ...List<int>.filled(12, 0),
-  ];
-  final payload = <int>[0x07, ...idm, ...status, count, ...block];
-  return [payload.length + 1, ...payload];
-}
+}) => blocksReply(idm, [octopusBlock(850)], count: count, status: status);

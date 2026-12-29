@@ -41,13 +41,6 @@ class GalleryRailLineCatalog {
   // Catalogs are shared by badges but must not keep superseded packs alive.
   static final _byPack = Expando<GalleryRailLineCatalog>();
 
-  static Future<GalleryRailLineCatalog> load() async {
-    final downloaded = await loadDownloadedVisualPack();
-    return downloaded == null
-        ? GalleryRailLineCatalog.empty()
-        : GalleryRailLineCatalog.fromDownloaded(downloaded);
-  }
-
   factory GalleryRailLineCatalog.fromDownloaded(
     DownloadedVisualPack downloaded,
   ) => _byPack[downloaded] ??= GalleryRailLineCatalog._(

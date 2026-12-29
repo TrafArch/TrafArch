@@ -11,12 +11,12 @@ import 'package:transit_card_analyzer/features/reference_data/domain/reference_m
 import 'package:transit_card_analyzer/features/scan/application/card_read_coordinator.dart';
 import 'package:transit_card_analyzer/features/scan/application/scan_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
-import 'package:transit_card_analyzer/platform/nfc/felica_channel.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_service.dart';
 import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/app_scan_fixture.dart';
 import 'support/published_reference_fixture.dart';
 import 'support/online_reference_fixture.dart';
 import 'support/test_database.dart';
@@ -276,8 +276,7 @@ void main() {
     () async {
       final channel = _Sessions();
       final coordinator = _Coordinator();
-      final scan = _scan(channel, coordinator);
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, coordinator);
       final completed = <String>[];
       scan.onCompleted = (_, id, _, _) async => completed.add(id);
       final first = scan.scanOnce();
@@ -308,8 +307,7 @@ void main() {
     'physical release precedes the completion and archive callback',
     () async {
       final channel = _Sessions();
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final releasedAtPublication = <String>[];
       scan.onCompleted = (_, id, _, isCurrent) async {
         expect(isCurrent(), isTrue);
@@ -328,8 +326,7 @@ void main() {
   test('mismatched echoed session is rejected before parsing', () async {
     final channel = _Sessions();
     final coordinator = _Coordinator();
-    final scan = _scan(channel, coordinator);
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, coordinator);
     final pending = scan.scanOnce();
     channel.pending.values.single.complete(_tag('wrong-session'));
     await pending;
@@ -347,8 +344,7 @@ void main() {
       () async {
         final channel = _Sessions()
           ..closeFailure = PlatformException(code: 'STALE_SESSION');
-        final scan = _scan(channel, _Coordinator());
-        addTearDown(scan.dispose);
+        final scan = testScan(channel, _Coordinator());
         final pending = scan.scanOnce();
         channel.pending.values.single.completeError(
           PlatformException(code: code),
@@ -371,8 +367,7 @@ void main() {
       final channel = _ForegroundSessions()
         ..closeFailure = PlatformException(code: 'STALE_SESSION')
         ..closeGate.complete();
-      final scan = _scan(channel, const CardReadCoordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, const CardReadCoordinator());
       final attempt = foreground
           ? expectLater(scan.waitForTag(), throwsA(isA<PlatformException>()))
           : scan.scanOnce();
@@ -397,8 +392,7 @@ void main() {
     test('前台等卡被拒绝登记后可重新等卡 closeFirst=$closeFirst', () async {
       final channel = _ForegroundSessions()
         ..closeFailure = PlatformException(code: 'STALE_SESSION');
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final waiting = scan.waitForTag();
       final id = channel.pending.keys.single;
       final stopping = scan.stop();
@@ -431,14 +425,11 @@ void main() {
       if (failClose) {
         channel.closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
       }
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final waiting = scan.waitForTag();
       final id = channel.pending.keys.single;
       final failed = expectLater(waiting, throwsA(isA<PlatformException>()));
-      channel.pending[id]!.completeError(
-        PlatformException(code: 'NFC_SCAN_FAILED', details: {'sessionId': id}),
-      );
+      channel.failDiscovery(id, 'NFC_SCAN_FAILED');
       await Future<void>.delayed(Duration.zero);
       expect(scan.listening, isFalse);
       var returned = false;
@@ -466,14 +457,11 @@ void main() {
   test('前台等卡异常的关闭回执到达前不能启动手动扫描', () async {
     final channel = _ForegroundSessions()
       ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
-    final scan = _scan(channel, _Coordinator());
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _Coordinator());
     final waiting = scan.waitForTag();
     final id = channel.pending.keys.single;
     final failed = expectLater(waiting, throwsA(isA<PlatformException>()));
-    channel.pending[id]!.completeError(
-      PlatformException(code: 'NFC_SCAN_FAILED', details: {'sessionId': id}),
-    );
+    channel.failDiscovery(id, 'NFC_SCAN_FAILED');
     await Future<void>.delayed(Duration.zero);
     final retry = scan.scanOnce();
     final launches = channel.pending.length;
@@ -490,15 +478,12 @@ void main() {
   test('前台等卡已登记后断电仍须等待该会话释放成功', () async {
     final channel = _ForegroundSessions()
       ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
-    final scan = _scan(channel, _Coordinator());
-    addTearDown(scan.dispose);
+    final scan = testScan(channel, _Coordinator());
     final waiting = scan.waitForTag();
     final id = channel.pending.keys.single;
     channel.closeGate.complete();
     await scan.stopListening();
-    channel.pending[id]!.completeError(
-      PlatformException(code: 'NFC_DISABLED', details: {'sessionId': id}),
-    );
+    channel.failDiscovery(id, 'NFC_DISABLED');
     expect(await waiting, isNull);
     expect(scan.releaseError, contains('NFC_CLOSE_FAILED'));
     expect(await scan.waitForTag(), isNull);
@@ -514,8 +499,7 @@ void main() {
     () async {
       final channel = _Sessions()
         ..closeFailure = PlatformException(code: 'STALE_SESSION');
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final pending = scan.scanOnce();
       final stopping = scan.stop();
       channel.pending.values.single.completeError(
@@ -532,13 +516,10 @@ void main() {
     () async {
       final channel = _Sessions()
         ..closeFailure = PlatformException(code: 'NFC_CLOSE_FAILED');
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final pending = scan.scanOnce();
       final id = channel.pending.keys.single;
-      channel.pending[id]!.completeError(
-        PlatformException(code: 'NFC_DISABLED', details: {'sessionId': id}),
-      );
+      channel.failDiscovery(id, 'NFC_DISABLED');
       await pending;
       expect(channel.closed, [id]);
       expect(scan.releaseError, contains('NFC_CLOSE_FAILED'));
@@ -556,8 +537,7 @@ void main() {
     'release failure remains visible after otherwise successful parsing',
     () async {
       final channel = _Sessions()..closeFailure = StateError('release failed');
-      final scan = _scan(channel, _Coordinator());
-      addTearDown(scan.dispose);
+      final scan = testScan(channel, _Coordinator());
       final pending = scan.scanOnce();
       channel.pending.values.single.complete(_tag(channel.pending.keys.single));
       await pending;
@@ -566,14 +546,6 @@ void main() {
     },
   );
 }
-
-ScanController _scan(_Sessions channel, CardReadCoordinator coordinator) =>
-    ScanController(
-      channel: channel,
-      felicaChannel: const MethodChannelFelicaChannel(),
-      coordinator: coordinator,
-      logEvent: (_) {},
-    );
 
 NfcScanResult _tag(String id) => NfcScanResult(
   isoDepConnected: false,
@@ -611,6 +583,12 @@ class _Sessions implements SessionNfcChannel {
   final pending = <String, Completer<NfcScanResult?>>{};
   final closed = <String>[];
   Object? closeFailure;
+  void failDiscovery(String id, String code) {
+    pending[id]!.completeError(
+      PlatformException(code: code, details: {'sessionId': id}),
+    );
+  }
+
   @override
   Future<NfcScanResult?> scanSession(String sessionId) =>
       (pending[sessionId] = Completer<NfcScanResult?>()).future;

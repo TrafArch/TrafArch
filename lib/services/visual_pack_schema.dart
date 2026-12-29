@@ -23,14 +23,8 @@ Never _invalid(String field) =>
     throw FormatException('Invalid visual pack: $field');
 
 DownloadedVisualPack _readPack(File file, int revision, String digest) {
-  final db = sqlite3.open(
-    '${file.uri}?immutable=1',
-    uri: true,
-    mode: OpenMode.readOnly,
-  );
+  final db = openPackDatabase(file);
   try {
-    db.execute('PRAGMA trusted_schema=OFF');
-    db.execute('PRAGMA query_only=ON');
     if (db.select('PRAGMA user_version').single.values.single != 1) {
       _invalid('schema version');
     }
@@ -68,12 +62,7 @@ DownloadedVisualPack _readPack(File file, int revision, String digest) {
         _invalid('$name foreign keys');
       }
     }
-    final integrity = db.select('PRAGMA integrity_check');
-    if (integrity.length != 1 ||
-        integrity.single.values.single != 'ok' ||
-        db.select('PRAGMA foreign_key_check').isNotEmpty) {
-      _invalid('database integrity');
-    }
+    if (!packIntegrityOk(db)) _invalid('database integrity');
 
     final records = db.select('SELECT id, version, metadata FROM visual_pack');
     if (records.length != 1 ||
@@ -90,7 +79,7 @@ DownloadedVisualPack _readPack(File file, int revision, String digest) {
       if (blobs.containsKey(digest) ||
           svg is! Uint8List ||
           svg.isEmpty ||
-          _hash(svg) != digest) {
+          packHash(svg) != digest) {
         _invalid('SVG blob digest');
       }
       final text = utf8.decode(svg);

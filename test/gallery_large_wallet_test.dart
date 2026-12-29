@@ -7,6 +7,9 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_scroll.dart';
 
 class _CountedCard extends GalleryCard {
@@ -69,9 +72,7 @@ void main() {
     testWidgets('wallet limits layout and face reads with $count cards', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(380, 780);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
+      tester.useGallerySize(const Size(380, 780));
       final balances = <String>{};
       final cards = List.generate(count, (i) => _CountedCard(i, balances));
       final c = GalleryController(GalleryData.live())
@@ -91,8 +92,9 @@ void main() {
       final prefs = GalleryPreferences(faceStore: faces);
       addTearDown(prefs.dispose);
       addTearDown(c.dispose);
-      await tester.pumpWidget(GalleryApp(controller: c, preferences: prefs));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(
+        GalleryApp(controller: c, preferences: prefs),
+      );
       final rows = _walletRows();
       final mounted = rows.evaluate().length;
       expect(mounted, inInclusiveRange(1, 15));
@@ -119,10 +121,7 @@ void main() {
             identical((w.image as MemoryImage).bytes, image.image),
       );
       expect(
-        find.descendant(
-          of: find.byKey(ValueKey('wallet-card-${cards[8].id}')),
-          matching: photo,
-        ),
+        find.byValueKey('wallet-card-${cards[8].id}').descendant(photo),
         findsOneWidget,
       );
       expect(faces.reads.where((id) => id == cards[8].id), hasLength(1));
@@ -144,17 +143,16 @@ void main() {
     testWidgets(
       'bulk arrival of $count cards lays out just the viewport on its first frame',
       (tester) async {
-        tester.view.physicalSize = const Size(380, 780);
-        tester.view.devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
+        tester.useGallerySize(const Size(380, 780));
         final c = GalleryController(GalleryData.live())
           ..monet = false
           ..navigate(GalleryPage.cards);
         addTearDown(c.dispose);
         final prefs = GalleryPreferences(faceStore: _Faces());
         addTearDown(prefs.dispose);
-        await tester.pumpWidget(GalleryApp(controller: c, preferences: prefs));
-        await tester.pumpAndSettle();
+        await tester.mountAndSettle(
+          GalleryApp(controller: c, preferences: prefs),
+        );
         final balances = <String>{};
         c.update(
           () => c.cards.addAll(

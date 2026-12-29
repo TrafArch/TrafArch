@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import '../../shared/application/owned_notifier.dart';
+import '../../shared/card_clock.dart';
 import '../../shared/diagnostics/diagnostic_event.dart';
 import 'diagnostic_log_store.dart';
 
@@ -18,7 +19,6 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     this.buildNumber = 'unknown',
     this.maxBytes = 20 * 1024 * 1024,
     this.maxSessions = 30,
-    this.maxAge = const Duration(days: 7),
     this.maxQueueBytes = 1024 * 1024,
     this.maxSessionBytes = 8 * 1024 * 1024,
     DateTime Function()? now,
@@ -29,12 +29,14 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   final String buildNumber;
   final int maxBytes;
   final int maxSessions;
-  final Duration maxAge;
+  static const _maxAge = Duration(days: 7);
   final int maxQueueBytes;
   final int maxSessionBytes;
   final DateTime Function() _now;
   final _active = <String, _SessionSink>{};
   bool isRecording(String id) => _active.containsKey(id);
+  bool _busy(String id) =>
+      _active.containsKey(id) || _writesBySession.containsKey(id);
   final _incomplete = <String>{};
   final _cleanup = StreamController<DiagnosticCleanup>.broadcast();
   Stream<DiagnosticCleanup> get cleanupResults => _cleanup.stream;
@@ -186,10 +188,11 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   }) {
     final active = _active.keys.toSet();
     final selectedIds = ids == null ? null : Set<String>.of(ids);
+    bool selected(String id) => selectedIds == null || selectedIds.contains(id);
     return _readBarrier(() async {
       final sessions = <DiagnosticSession>[];
       for (final entry in await _store.entries()) {
-        if (selectedIds != null && !selectedIds.contains(entry.id)) continue;
+        if (!selected(entry.id)) continue;
         final LogSnapshot snapshot;
         try {
           snapshot = await _store.readEntry(entry);
@@ -222,8 +225,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
       // A failed first write may leave no file at all. Keep that loss visible
       // during this process instead of presenting it as an empty log history.
       for (final id in _incomplete) {
-        if ((selectedIds == null || selectedIds.contains(id)) &&
-            !sessions.any((session) => session.id == id)) {
+        if (selected(id) && !sessions.any((session) => session.id == id)) {
           sessions.add(
             DiagnosticSession.parse(
               id,
@@ -234,31 +236,24 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
           );
         }
       }
-      if (selectedIds == null || selectedIds.contains('legacy')) {
+      if (selected('legacy')) {
         String? legacy;
+        var failed = false;
         try {
           legacy = await _store.readLegacy();
         } catch (_) {
           if (!includeUnreadable) rethrow;
-          sessions.add(
-            DiagnosticSession(
-              id: 'legacy',
-              raw: '',
-              events: const [],
-              bytes: 0,
-              legacy: true,
-              readFailed: true,
-            ),
-          );
+          failed = true;
         }
-        if (legacy != null && legacy.isNotEmpty) {
+        if (failed || (legacy != null && legacy.isNotEmpty)) {
           sessions.add(
             DiagnosticSession(
               id: 'legacy',
-              raw: legacy,
+              raw: legacy ?? '',
               events: const [],
-              bytes: utf8.encode(legacy).length,
+              bytes: legacy == null ? 0 : utf8.encode(legacy).length,
               legacy: true,
+              readFailed: failed,
             ),
           );
         }
@@ -279,13 +274,10 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
     var count = entries.length;
     (Object, StackTrace)? failure;
     for (final entry in entries) {
-      if (_active.containsKey(entry.id) ||
-          _writesBySession.containsKey(entry.id)) {
-        continue;
-      }
+      if (_busy(entry.id)) continue;
       if (bytes <= maxBytes &&
           count <= maxSessions &&
-          _now().difference(entry.modifiedAt) <= maxAge) {
+          _now().difference(entry.modifiedAt) <= _maxAge) {
         continue;
       }
       // Plan the same retention window even when a file is temporarily
@@ -316,9 +308,7 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   Future<void> deleteSessions(Set<String> ids) {
     final selected = Set<String>.of(ids);
     return _readBarrier(() async {
-      if (selected.any(
-        (id) => _active.containsKey(id) || _writesBySession.containsKey(id),
-      )) {
+      if (selected.any(_busy)) {
         throw StateError('Session is still recording');
       }
       for (final id in selected) {
@@ -346,12 +336,8 @@ class AppLogger extends OwnedNotifier implements DiagnosticRecorder {
   }
 
   /// 时间戳格式：yyyy-MM-dd HH:mm:ss.SSS。
-  static String formatTimestamp(DateTime t) {
-    String pad2(int v) => v.toString().padLeft(2, '0');
-    return '${t.year}-${pad2(t.month)}-${pad2(t.day)} '
-        '${pad2(t.hour)}:${pad2(t.minute)}:${pad2(t.second)}'
-        '.${t.millisecond.toString().padLeft(3, '0')}';
-  }
+  static String formatTimestamp(DateTime t) =>
+      '${cardDateTimeText(t)}.${t.millisecond.toString().padLeft(3, '0')}';
 }
 
 Future<DiagnosticSession> _parseStoredSession(

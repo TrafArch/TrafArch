@@ -6,6 +6,7 @@ import '../card_parser.dart';
 import 'city_union_codec.dart';
 import 'city_union_file_parser.dart';
 import 'city_union_models.dart';
+import 'cj_t331_public_info_parser.dart';
 import 'qingdao_metro_tap.dart';
 import '../tunion/tunion_apdu.dart';
 import '../tunion/tunion_models.dart';
@@ -27,14 +28,9 @@ import '../local/local_hex.dart';
 /// 不折算余额差额（不猜测）。公共信息后优先读取可选余额，再读取记录；
 /// 失败证据与部分数据分别保存。
 class CommonUnitCu {
-  CommonUnitCu(this._apdu, {this.onProgress});
+  CommonUnitCu(this._apdu);
 
   final ApduExchange _apdu;
-
-  /// 模块内部识读进度（0.0–1.0）：供统一识读流程映射为整体百分比；可空。
-  final void Function(double progress)? onProgress;
-
-  void _report(double progress) => onProgress?.call(progress);
 
   /// 城市一卡通应用 AID（住建部 CPU 交通卡 / 数字城市一卡通）。
   static const List<int> walletAid = [
@@ -50,7 +46,7 @@ class CommonUnitCu {
   ];
 
   /// 公共应用基本信息文件（SFI 0x15）标准长度 0x1E = 30 字节。
-  static const _publicFileSize = 0x1E;
+  static const _publicFileSize = CjT331PublicInfoParser.expectedLength;
 
   /// TripReader CU 标准记录通道最多读取 31 条。
   static const _maxRecordNumber = 31;
@@ -99,23 +95,19 @@ class CommonUnitCu {
     CardInfo info,
     List<ApduRecord> records, {
     bool readBalance = false,
-    ParsedCard? tuWallet,
   }) async {
     if (_selectedAid == null) return null;
     try {
-      await readSelectedWallet(readBalance: readBalance, tuWallet: tuWallet);
+      await readSelectedWallet(readBalance: readBalance);
     } finally {
-      resolveWallet(info, records, tuWallet: tuWallet);
+      resolveWallet(info, records);
     }
     return parsedCard;
   }
 
   /// Capture the selected CU files, including the prefix of an interrupted read.
   /// [resolveWallet] can then check their ownership once the TU probe finishes.
-  Future<void> readSelectedWallet({
-    bool readBalance = false,
-    ParsedCard? tuWallet,
-  }) async {
+  Future<void> readSelectedWallet({bool readBalance = false}) async {
     if (_selectedAid == null) return;
     parsedCard = null;
     stalePublicFile = false;
@@ -123,30 +115,28 @@ class CommonUnitCu {
     final files = _capturedFiles = <CityUnionFileView>[];
     await _readPublicInfo(files);
     final public = files.whereType<CjT331PublicInfo>().firstOrNull;
-    if (_matchesTuIdentity(public, tuWallet)) return;
     if (readBalance) await _readBalance();
     for (final sfi in const [0x18, 0x10, 0x1A, 0x06]) {
       await _readRecords(sfi, files);
     }
-    final debits = _resolveMirrors(files, public, tuWallet)
-        .whereType<CityUnionWalletTransaction>()
-        .where(
-          (r) =>
-              r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
-        );
+    final debits = files.whereType<CityUnionWalletTransaction>().where(
+      (r) => r.sfi == 0x18 && r.kind == CityUnionTransactionKind.consumption,
+    );
     final pendingClocks = <int>{
       if (debits.any((r) => r.amountRaw == 0) &&
-          debits.any((r) => r.amountRaw > 0)) ...[3, 7],
+          debits.any((r) => r.amountRaw > 0)) ...[
+        3,
+        7,
+      ],
     };
     await _readRecords(0x19, files, pendingClocks: pendingClocks);
     for (final slot in pendingClocks) {
-      final resp = await _exchange(TUnionApdu.readRecord(0x19, slot, le: 0x20));
-      if (!_isSuccess(resp)) continue;
-      final data = _stripSw(resp);
+      final data = await _exchange(TUnionApdu.readRecord(0x19, slot, le: 0x20));
+      if (data == null) continue;
       final tap = QingdaoMetroTap(slot, data);
       if (tap.clock != null) {
         files.add(tap);
-      } else if (data.length != 23 && !_isBlankRecord(data)) {
+      } else if (data.length != 23 && !isPaddingOnly(data)) {
         files.add(
           CityUnionRawFileView(
             sfi: 0x19,
@@ -158,7 +148,6 @@ class CommonUnitCu {
       }
     }
     if (public != null) await _readDisplayNumber(public, files);
-    _report(1);
   }
 
   /// Publish one CU capture, using only bytes already read from the card.
@@ -261,7 +250,7 @@ class CommonUnitCu {
       selectedAidHex: CityUnionCodec.hex(walletAid),
     );
     if (balance != null) info.balance = balance;
-    _appendRecords(info, records, files);
+    _appendRecords(records, files);
   }
 
   // ---- CU 应用与文件读取 ----
@@ -269,57 +258,60 @@ class CommonUnitCu {
   /// CU 专用 SELECT 兼容：保留带 Le 主路径，状态字拒绝后仅尝试一次
   /// 无 Le case 3。共享 exchange 按 hasLe 校正 6C，不会改写 FID/AID。
   /// 传输异常直接传播，不能继续尝试下一条命令。
-  Future<List<int>> _selectWithCompatibility(List<int> withLe) async {
+  Future<List<int>?> _selectWithCompatibility(List<int> withLe) async {
     final response = await _exchange(withLe);
-    if (_isSuccess(response)) return response;
+    if (response != null) return response;
     return _exchange(withLe.sublist(0, withLe.length - 1));
   }
 
-  Future<List<int>> _selectMf() =>
+  Future<List<int>?> _selectMf() =>
       _selectWithCompatibility(TUnionApdu.selectFile(const [0x3F, 0x00]));
 
   /// MF 状态字拒绝不阻止按 AID 选择；CLA 00 带/无 Le 后才尝试
   /// CLA 80 带/无 Le，每次成功立即停止，不改变 TU 的命令构建默认值。
   Future<bool> _selectApplication() async {
-    final master = await _selectMf();
-    if (_isSuccess(master)) _directoryFci = _stripSw(master);
+    _directoryFci = await _selectMf() ?? const [];
     for (final cla in const [0x00, 0x80]) {
-      final resp = await _selectWithCompatibility(
+      final fci = await _selectWithCompatibility(
         TUnionApdu.select(walletAid, cla: cla),
       );
-      if (_isSuccess(resp)) {
-        final fci = _stripSw(resp);
-        final matches = BerTlvParser.selectedAidMatches(fci, walletAid);
-        if (matches == false) continue;
-        _fciNamesWallet = matches == true;
-        if (fci.isNotEmpty) {
-          observations['SELECT FCI'] = CityUnionCodec.hex(fci);
-        }
-        _selectedAid = walletAid;
-        return true;
+      if (fci == null) continue;
+      final matches = BerTlvParser.selectedAidMatches(fci, walletAid);
+      if (matches == false) continue;
+      _fciNamesWallet = matches == true;
+      if (fci.isNotEmpty) {
+        observations['SELECT FCI'] = CityUnionCodec.hex(fci);
       }
+      _selectedAid = walletAid;
+      return true;
     }
     return false;
   }
 
   /// 读取当前 CU 应用的 0x15 公共信息并保留非标准长度。
   Future<void> _readPublicInfo(List<CityUnionFileView> out) async {
+    const sfi = CityUnionFileIds.publicBasicInfo;
+    CityUnionFileView parsePrefix(List<int> data) {
+      final body = data.length > _publicFileSize
+          ? data.sublist(0, _publicFileSize)
+          : data;
+      try {
+        return CityUnionFileParser.parse(sfi, body);
+      } on FormatException catch (e) {
+        return CityUnionRawFileView(sfi: sfi, raw: body, reason: e.message);
+      }
+    }
+
     final List<int>? public;
     try {
-      public = await _readTransparentFile(
-        CityUnionFileIds.publicBasicInfo,
-        _publicFileSize,
-      );
+      public = await _readTransparentFile(sfi, _publicFileSize);
     } on ApduTransportException catch (error) {
       if (error.interruptedPrefix case final prefix?) {
         observations['SFI 0x15（续帧中断）'] = CityUnionCodec.hex(prefix);
         // The interruption precludes a later TU comparison. Require the
         // same independent CU ownership as for mirrored wallet records.
         if (prefix.length >= _publicFileSize) {
-          final file = _parseSafely(
-            CityUnionFileIds.publicBasicInfo,
-            prefix.sublist(0, _publicFileSize),
-          );
+          final file = parsePrefix(prefix);
           if (file is CjT331PublicInfo && _hasIndependentIdentity(file)) {
             out.add(file);
           }
@@ -327,26 +319,17 @@ class CommonUnitCu {
       }
       rethrow;
     }
-    if (public != null) {
-      if (public.length > _publicFileSize) {
-        out.add(
-          _parseSafely(
-            CityUnionFileIds.publicBasicInfo,
-            public.sublist(0, _publicFileSize),
-          ),
-        );
-        out.add(
-          CityUnionRawFileView(
-            sfi: CityUnionFileIds.publicBasicInfo,
-            raw: public,
-            reason: '公共信息响应 ${public.length} 字节：按前 30 字节解析，完整响应保留',
-          ),
-        );
-      } else {
-        out.add(_parseSafely(CityUnionFileIds.publicBasicInfo, public));
-      }
+    if (public == null) return;
+    out.add(parsePrefix(public));
+    if (public.length > _publicFileSize) {
+      out.add(
+        CityUnionRawFileView(
+          sfi: sfi,
+          raw: public,
+          reason: '公共信息响应 ${public.length} 字节：按前 30 字节解析，完整响应保留',
+        ),
+      );
     }
-    _report(0.3); // 0x15 公共应用基本信息读取完成
   }
 
   Future<void> _readDisplayNumber(
@@ -354,8 +337,7 @@ class CommonUnitCu {
     List<CityUnionFileView> files,
   ) async {
     _selectedAid = null;
-    final mf = await _selectMf();
-    if (!_isSuccess(mf)) return;
+    if (await _selectMf() == null) return;
     final extra = await _readTransparentFile(0x05, 0x2C);
     if (extra == null) return;
     observations['MF SFI 0x05'] = CityUnionCodec.hex(extra);
@@ -378,13 +360,11 @@ class CommonUnitCu {
   }) async {
     List<int>? firstData;
     for (var slot = 1; slot <= _maxRecordNumber; slot++) {
-      final resp = await _exchange(
+      final data = await _exchange(
         TUnionApdu.readRecord(sfi, slot, le: sfi == 0x19 ? 0 : 0x17),
       );
-      if (!_isSuccess(resp)) break;
-      final data = _stripSw(resp);
-      if (data.isEmpty) break;
-      if (_isBlankRecord(data)) continue;
+      if (data == null || data.isEmpty) break;
+      if (isPaddingOnly(data)) continue;
       if (firstData != null && bytesEqual(firstData, data)) break;
       firstData ??= data;
       // The ordinary read (including a 6C20 retry) can already supply the
@@ -397,46 +377,31 @@ class CommonUnitCu {
           continue;
         }
       }
-      final kind = CityUnionFileParser.walletRecordKind(sfi, data);
-      CityUnionWalletTransaction? record;
-      String? reason;
-      if (kind == null) {
-        reason = '记录长度或交易类型与钱包布局不符';
-      } else {
-        record = CityUnionFileParser.parseWalletRecord(
-          sfi,
-          data,
-          kind: kind,
-          recordNumber: slot,
-        );
-        final verifyWalletFields =
-            sfi == 0x18 ||
-            (sfi == 0x06 && kind == CityUnionTransactionKind.recharge);
-        if (verifyWalletFields &&
-            !CityUnionFileParser.hasVerifiableWalletFields(record)) {
-          reason = '交易日期、时间或金额无法核实';
-        }
-      }
-      out.add(
-        reason == null
-            ? record!
-            : CityUnionRawFileView(
-                sfi: sfi,
-                recordNumber: slot,
-                raw: data,
-                reason: '第 $slot 槽 · $reason',
-              ),
-      );
+      out.add(_walletRecord(sfi, slot, data));
     }
   }
 
-  /// 按 SFI 解析单条记录；布局不符时保留原始字节（不丢弃、不猜测）。
-  CityUnionFileView _parseSafely(int sfi, List<int> data) {
-    try {
-      return CityUnionFileParser.parse(sfi, data);
-    } on FormatException catch (e) {
-      return CityUnionRawFileView(sfi: sfi, raw: data, reason: e.message);
-    }
+  static CityUnionFileView _walletRecord(int sfi, int slot, List<int> data) {
+    CityUnionFileView raw(String reason) => CityUnionRawFileView(
+      sfi: sfi,
+      recordNumber: slot,
+      raw: data,
+      reason: '第 $slot 槽 · $reason',
+    );
+    final kind = CityUnionFileParser.walletRecordKind(sfi, data);
+    if (kind == null) return raw('记录长度或交易类型与钱包布局不符');
+    final record = CityUnionFileParser.parseWalletRecord(
+      sfi,
+      data,
+      kind: kind,
+      recordNumber: slot,
+    );
+    final verify =
+        sfi == 0x18 ||
+        (sfi == 0x06 && kind == CityUnionTransactionKind.recharge);
+    return verify && !CityUnionFileParser.hasVerifiableWalletFields(record)
+        ? raw('交易日期、时间或金额无法核实')
+        : record;
   }
 
   /// READ BINARY 读取透明（二进制）文件；全空数据返回 null。
@@ -445,20 +410,16 @@ class CommonUnitCu {
   /// 的解释不一致导致数据起点偏移）；成功响应不按长度丢弃或静默拼接，
   /// 由上层解析标准前缀并保留超长/短响应证据。
   Future<List<int>?> _readTransparentFile(int sfi, int length) async {
-    final whole = await _exchange(
-      TUnionApdu.readBinary(sfi, offset: 0, le: length),
-    );
-    if (!_isSuccess(whole)) return null;
-    final data = _stripSw(whole);
+    final data = await _exchange(TUnionApdu.readBinary(sfi, le: length));
+    if (data == null) return null;
     // 短成功响应也交给上层保存原始证据，不伪造有效公共信息。
-    if (data.length >= length && data.every((b) => b == 0x00 || b == 0xFF)) {
-      return null;
-    }
-    return data;
+    return data.length >= length && isPaddingOnly(data) ? null : data;
   }
 
   /// GET RESPONSE 独立修正本帧 Le。仅文件与余额读取允许 6700 / 6C00 校正。
-  Future<List<int>> _exchange(List<int> apdu) async {
+  /// 仅依状态字提取数据。成功的空响应与拒绝（null）不同；
+  /// SELECT 的 FCI 身份仍由应用选择步骤核实，不能把不匹配当作 Le 拒绝。
+  Future<List<int>?> _exchange(List<int> apdu) async {
     const read = ExchangePolicy(
       correct6c00: true,
       retry6700: true,
@@ -472,16 +433,11 @@ class CommonUnitCu {
         _ => select,
       },
     );
-    return result.response?.raw ?? const [];
+    final response = result.response;
+    return response != null && response.isSuccess
+        ? List<int>.of(response.data)
+        : null;
   }
-
-  bool _isSuccess(List<int> resp) => ApduSw.isSuccess(resp);
-
-  static List<int> _stripSw(List<int> resp) =>
-      resp.length >= 2 ? resp.sublist(0, resp.length - 2) : const [];
-
-  static bool _isBlankRecord(List<int> d) =>
-      d.every((b) => b == 0x00 || b == 0xFF);
 
   // ---- 新架构回填（保持不变） ----
 
@@ -508,35 +464,23 @@ class CommonUnitCu {
   }
 
   /// CU 消费、充值、异地通道 → 新架构流水（type == 2）。
-  void _appendRecords(
-    CardInfo info,
-    List<ApduRecord> records,
-    List<CityUnionFileView> files,
-  ) {
-    for (final f in files) {
-      final hex = f.rawHex.replaceAll(' ', '');
-      final raw = [
-        for (var i = 0; i < hex.length; i += 2)
-          int.parse(hex.substring(i, i + 2), radix: 16),
-      ];
-      if (f is CityUnionWalletTransaction) {
-        records.add(
-          ApduRecord()
-            ..type = 2
-            ..label =
-                'CU ${CityUnionCodec.sfiLabel(f.sfi)}#${f.recordNumber ?? f.sequence}'
-            ..timestamp =
-                (f.transactionTime == null
-                    ? null
-                    : _dateTimeOf(f.transactionDate, f.transactionTime)) ??
-                DateTime.fromMillisecondsSinceEpoch(0)
-            ..response = [...raw, 0x90, 0x00]
-            ..recordNumber = f.recordNumber ?? f.sequence
-            ..posType = f.transactionType
-            ..fileSelector = f.sfi
-            ..terminalHex = f.terminalHex ?? '',
-        );
-      }
+  void _appendRecords(List<ApduRecord> records, List<CityUnionFileView> files) {
+    for (final f in files.whereType<CityUnionWalletTransaction>()) {
+      final slot = f.recordNumber ?? f.sequence;
+      final time = f.transactionTime == null
+          ? null
+          : _dateTimeOf(f.transactionDate, f.transactionTime);
+      records.add(
+        ApduRecord()
+          ..type = 2
+          ..label = 'CU ${CityUnionCodec.sfiLabel(f.sfi)}#$slot'
+          ..timestamp = time ?? DateTime.fromMillisecondsSinceEpoch(0)
+          ..response = [...LocalHex.hexToBytes(f.rawHex), 0x90, 0x00]
+          ..recordNumber = slot
+          ..posType = f.transactionType
+          ..fileSelector = f.sfi
+          ..terminalHex = f.terminalHex ?? '',
+      );
     }
   }
 
@@ -561,9 +505,8 @@ class CommonUnitCu {
   Future<void> _readBalance() async {
     for (final selector in const [0x02, 0x01]) {
       for (final cla in const [0x80, 0x00]) {
-        final resp = await _exchange([cla, 0x5C, 0x00, selector, 0x04]);
-        if (!_isSuccess(resp)) continue;
-        final data = _stripSw(resp);
+        final data = await _exchange([cla, 0x5C, 0x00, selector, 0x04]);
+        if (data == null) continue;
         final key = CityUnionCodec.hexByte(selector);
         balanceResponses[key] = CityUnionCodec.hex(data);
         observations['GET BALANCE P2=$key'] = balanceResponses[key]!;

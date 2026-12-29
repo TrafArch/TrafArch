@@ -1,11 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+
+import 'support/gallery_fixture.dart';
 
 void main() {
   GallerySpendingSummary weeklySummary(
@@ -21,10 +22,7 @@ void main() {
   );
   late GalleryController c;
   setUp(() {
-    final json = jsonDecode(
-      File('assets/gallery/fixtures.json').readAsStringSync(),
-    ) as GalleryRecord;
-    c = GalleryController(GalleryData(json));
+    c = sampleGalleryController();
   });
   tearDown(() => c.dispose());
 

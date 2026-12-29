@@ -28,19 +28,33 @@ final _civilIso = RegExp(
   r'(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))?$',
 );
 
-RegExpMatch? _checkedCivil(String civil) {
-  final match = _civilIso.firstMatch(civil);
+/// Decode the printed calendar fields before interpreting a zone or offset.
+/// UTC here is an arithmetic carrier, not a claim about the card's timezone.
+({DateTime wall, String? zone})? archiveCivilClock(String text) {
+  final match = _civilIso.firstMatch(text);
   if (match == null) return null;
-  // DateTime.tryParse normalizes invalid dates such as February 30.
-  final wall = match[1]!;
+  final zone = match[2];
+  final wall = text.substring(0, text.length - (zone?.length ?? 0));
   final date = DateTime.tryParse('${wall}Z');
-  return date != null && archiveCivilText(date) == wall ? match : null;
+  // DateTime.tryParse normalizes invalid dates such as February 30.
+  if (date == null || archiveCivilText(date) != match[1]) return null;
+  return (wall: date, zone: zone);
+}
+
+/// Null indicates conflicting claims. An explicit numeric offset is checked
+/// separately by the import and display rules that support offset timestamps.
+bool? archiveClockUsesUtc(Map clock, String? zone) {
+  final utc = zone == 'Z' || clock['basis'] == 'utc' || clock['isUtc'] == true;
+  final local =
+      clock['basis'] == 'parser-local-unverified' || clock['isUtc'] == false;
+  return utc && local ? null : utc;
 }
 
 /// The device recorded this read, so a legacy timestamp without a zone
 /// keeps its local-time semantics. Card clocks keep their own basis below.
 DateTime? tryParseArchiveReadTime(Object? value) {
-  if (value is! String || _checkedCivil(value.replaceFirst(' ', 'T')) == null) {
+  if (value is! String ||
+      archiveCivilClock(value.replaceFirst(' ', 'T')) == null) {
     return null;
   }
   return DateTime.tryParse(value)?.toLocal();
@@ -54,15 +68,11 @@ CapturedArchiveTime? readCapturedArchiveTime(
   if (representation is! Map) return null;
   final civil = representation['civil'];
   if (civil is! String) return null;
-  final match = _checkedCivil(civil);
-  if (match == null) return null;
-  final zone = match[2];
-  final utc =
-      representation['basis'] == 'utc' || representation['isUtc'] == true;
-  final local =
-      representation['basis'] == 'parser-local-unverified' ||
-      representation['isUtc'] == false;
-  if ((utc || zone == 'Z') && local) return null;
+  final clock = archiveCivilClock(civil);
+  if (clock == null) return null;
+  final zone = clock.zone;
+  final utc = archiveClockUsesUtc(representation, zone);
+  if (utc == null) return null;
   if (zone == null && !utc) {
     return (text: civil, basis: 'card_local_unverified');
   }

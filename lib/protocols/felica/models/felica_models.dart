@@ -32,16 +32,19 @@ extension FelicaReadStateInfo on FelicaReadState {
     FelicaReadState.failed => '读取失败',
   };
 
-  /// 只有通道级错误使用失败样式：partial / unsupported 表示受限而非错误。
-  bool get isFailure => switch (this) {
-    FelicaReadState.success ||
-    FelicaReadState.partial ||
-    FelicaReadState.unsupported => false,
-    FelicaReadState.accessDenied ||
-    FelicaReadState.tagLost ||
-    FelicaReadState.malformed ||
-    FelicaReadState.failed => true,
+  // The wire state order is independent of the declaration order.
+  int get _priority => switch (this) {
+    FelicaReadState.tagLost => 6,
+    FelicaReadState.malformed => 5,
+    FelicaReadState.failed => 4,
+    FelicaReadState.accessDenied => 3,
+    FelicaReadState.partial => 2,
+    FelicaReadState.unsupported => 1,
+    FelicaReadState.success => 0,
   };
+
+  /// 只有通道级错误使用失败样式：partial / unsupported 表示受限而非错误。
+  bool get isFailure => _priority >= FelicaReadState.accessDenied._priority;
 }
 
 /// 单个读取阶段的结果（阶段名 + 状态 + 说明）。
@@ -131,28 +134,21 @@ class FelicaWallet {
   /// 按本钱包的币种与小数位格式化金额（交易记录同样复用）。
   String formatAmount(int value) {
     if (currency == 'JPY') return formatJpyAmount(value);
-    final digits = fractionDigits < 0
-        ? 0
-        : (fractionDigits > 6 ? 6 : fractionDigits);
+    final digits = fractionDigits.clamp(0, 6);
     final sign = value < 0 ? '-' : '';
     final abs = value.abs();
     var unit = 1;
     for (var i = 0; i < digits; i++) {
       unit *= 10;
     }
-    final whole = _groupThousands(abs ~/ unit);
-    if (digits == 0) {
-      return switch (currency) {
-        'HKD' => '${sign}HK\$$whole',
-        'CNY' => '$sign¥$whole',
-        _ => '$sign$whole${currency.isEmpty ? '' : ' $currency'}',
-      };
-    }
-    final fraction = (abs % unit).toString().padLeft(digits, '0');
+    final whole = groupAmountDigits((abs ~/ unit).toString());
+    final amount = digits == 0
+        ? whole
+        : '$whole.${(abs % unit).toString().padLeft(digits, '0')}';
     return switch (currency) {
-      'HKD' => '${sign}HK\$$whole.$fraction',
-      'CNY' => '$sign¥$whole.$fraction',
-      _ => '$sign$whole.$fraction${currency.isEmpty ? '' : ' $currency'}',
+      'HKD' => '${sign}HK\$$amount',
+      'CNY' => '$sign¥$amount',
+      _ => '$sign$amount${currency.isEmpty ? '' : ' $currency'}',
     };
   }
 
@@ -179,16 +175,6 @@ class FelicaWallet {
     note: note ?? this.note,
     errorMessage: errorMessage ?? this.errorMessage,
   );
-
-  static String _groupThousands(int value) {
-    final digits = value.toString();
-    final buffer = StringBuffer();
-    for (var i = 0; i < digits.length; i++) {
-      if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
-      buffer.write(digits[i]);
-    }
-    return buffer.toString();
-  }
 }
 
 /// 一条 FeliCa 交易记录。
@@ -294,25 +280,13 @@ class FelicaScanResult {
   /// 全部阶段成功才算 success；没有任何阶段信息时视为不支持。
   FelicaReadState get state {
     if (statuses.isEmpty) return FelicaReadState.unsupported;
-    if (statuses.any((s) => s.state == FelicaReadState.tagLost)) {
-      return FelicaReadState.tagLost;
+    var result = FelicaReadState.success;
+    for (final status in statuses) {
+      final state = status.state;
+      if (state == FelicaReadState.tagLost) return state;
+      if (state._priority > result._priority) result = state;
     }
-    if (statuses.any((s) => s.state == FelicaReadState.malformed)) {
-      return FelicaReadState.malformed;
-    }
-    if (statuses.any((s) => s.state == FelicaReadState.failed)) {
-      return FelicaReadState.failed;
-    }
-    if (statuses.any((s) => s.state == FelicaReadState.accessDenied)) {
-      return FelicaReadState.accessDenied;
-    }
-    if (statuses.any((s) => s.state == FelicaReadState.partial)) {
-      return FelicaReadState.partial;
-    }
-    if (statuses.every((s) => s.state == FelicaReadState.success)) {
-      return FelicaReadState.success;
-    }
-    return FelicaReadState.unsupported;
+    return result;
   }
 
   String get stateText => state.label;

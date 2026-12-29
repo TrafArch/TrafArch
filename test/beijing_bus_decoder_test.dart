@@ -3,6 +3,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/beijing_bus_decoder.dart';
 
 void main() {
+  BeijingBusDecodeResult? decode(String field) =>
+      decodeBeijingBus(cityCode: '1000', field: field);
+
+  void checkLineLabels(Map<String, String> fixtures) {
+    for (final entry in fixtures.entries) {
+      test('${entry.key} displays ${entry.value}', () {
+        expect(decode(entry.key)!.lineLabel, entry.value);
+      });
+    }
+  }
+
   // Literal txLine fixtures reconstructed from Trip Reader's Beijing branch:
   // AbstractC0299a0.m764r, simple JADX lines 7564–8135.
   // The display expectations are source-derived, not real-card observations.
@@ -77,7 +88,7 @@ void main() {
     };
     for (final entry in fixtures.entries) {
       test('${entry.key} displays ${entry.value}', () {
-        final result = decodeBeijingBus(cityCode: '1000', field: entry.key);
+        final result = decode(entry.key);
         expect(result, isNotNull);
         expect(result!.lineLabel, entry.value);
       });
@@ -131,14 +142,7 @@ void main() {
       '9809000A000100': '快速直达专线201', // 38921
       '980B000A000100': '快速直达专线203', // 38923
     };
-    for (final entry in fixtures.entries) {
-      test('${entry.key} displays ${entry.value}', () {
-        expect(
-          decodeBeijingBus(cityCode: '1000', field: entry.key)!.lineLabel,
-          entry.value,
-        );
-      });
-    }
+    checkLineLabels(fixtures);
   });
 
   group('district operators and exceptional full route codes', () {
@@ -202,51 +206,35 @@ void main() {
       '005A000A002F00': '郊90', // 90, operator 002F
       'A80A000A123400': '其他18', // 43018, operator 1234
     };
-    for (final entry in fixtures.entries) {
-      test('${entry.key} displays ${entry.value}', () {
-        expect(
-          decodeBeijingBus(cityCode: '1000', field: entry.key)!.lineLabel,
-          entry.value,
-        );
-      });
-    }
+    checkLineLabels(fixtures);
   });
 
   group('raw segments and station ordinals', () {
-    test('ordinary bus integration fixture displays 1 and 第10站', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: '0001000A000100',
-      )!;
-      expect(result.rawLineCode, '0001');
-      expect(result.rawStationCode, '000A');
-      expect(result.rawOperatorCode, '0001');
-      expect(result.lineLabel, '1');
+    void checkSegments(
+      String field,
+      String line,
+      String station,
+      String operator,
+      String label,
+    ) {
+      final result = decode(field)!;
+      expect(result.rawLineCode, line);
+      expect(result.rawStationCode, station);
+      expect(result.rawOperatorCode, operator);
+      expect(result.lineLabel, label);
       expect(result.stationLabel, '第10站');
+    }
+
+    test('ordinary bus integration fixture displays 1 and 第10站', () {
+      checkSegments('0001000A000100', '0001', '000A', '0001', '1');
     });
 
     test('keeps all leading zeros and uses HEX for the station ordinal', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: '0012000A000100',
-      )!;
-      expect(result.rawLineCode, '0012');
-      expect(result.rawStationCode, '000A');
-      expect(result.rawOperatorCode, '0001');
-      expect(result.lineLabel, '18');
-      expect(result.stationLabel, '第10站');
+      checkSegments('0012000A000100', '0012', '000A', '0001', '18');
     });
 
     test('accepts lowercase HEX without changing raw segment spelling', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: 'cf62000a002fef',
-      )!;
-      expect(result.rawLineCode, 'cf62');
-      expect(result.rawStationCode, '000a');
-      expect(result.rawOperatorCode, '002f');
-      expect(result.lineLabel, '平谷–三河');
-      expect(result.stationLabel, '第10站');
+      checkSegments('cf62000a002fef', 'cf62', '000a', '002f', '平谷–三河');
     });
 
     const stations = <String, String?>{
@@ -259,28 +247,19 @@ void main() {
     };
     for (final entry in stations.entries) {
       test('${entry.key} station is ${entry.value}', () {
-        expect(
-          decodeBeijingBus(cityCode: '1000', field: entry.key)!.stationLabel,
-          entry.value,
-        );
+        expect(decode(entry.key)!.stationLabel, entry.value);
       });
     }
 
     test('retains non-ordinal station bytes without inventing a name', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: '0001010A000100',
-      )!;
+      final result = decode('0001010A000100')!;
       expect(result.rawStationCode, '010A');
       expect(result.lineLabel, '1');
       expect(result.stationLabel, isNull);
     });
 
     test('a route without a source label cannot acquire a station label', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: '2AFB000A000100',
-      )!;
+      final result = decode('2AFB000A000100')!;
       expect(result.rawLineCode, '2AFB');
       expect(result.rawStationCode, '000A');
       expect(result.lineLabel, isNull);
@@ -288,10 +267,7 @@ void main() {
     });
 
     test('last byte is preserved by caller but has no display semantics', () {
-      final result = decodeBeijingBus(
-        cityCode: '1000',
-        field: '0012000A0001FF',
-      )!;
+      final result = decode('0012000A0001FF')!;
       expect(result.lineLabel, '18');
       expect(result.stationLabel, '第10站');
     });
@@ -327,13 +303,13 @@ void main() {
       '００１２０００Ａ０００１００',
     ]) {
       test('rejects malformed raw field ${field.codeUnits}', () {
-        expect(decodeBeijingBus(cityCode: '1000', field: field), isNull);
+        expect(decode(field), isNull);
       });
     }
 
     for (final field in ['00000000000000', '0000000A000100']) {
       test('rejects absent line code in $field', () {
-        expect(decodeBeijingBus(cityCode: '1000', field: field), isNull);
+        expect(decode(field), isNull);
       });
     }
   });

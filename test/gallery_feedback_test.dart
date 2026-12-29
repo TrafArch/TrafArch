@@ -1,20 +1,21 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_feedback.dart';
 import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+
 void main() {
   setUpAll(() => GalleryFeedbackHost.debugAnimateCountdown = true);
-  final surface = find.byKey(const ValueKey('gallery-feedback'));
+  final surface = find.byValueKey('gallery-feedback');
   late BuildContext pageContext;
 
   Future<void> mount(
@@ -76,8 +77,8 @@ void main() {
   }
 
   const current = '当前版本已是最新版本';
-  final fill = find.byKey(const ValueKey('update-countdown-fill'));
-  final close = find.byKey(const ValueKey('gallery-feedback-dismiss'));
+  final fill = find.byValueKey('update-countdown-fill');
+  final close = find.byValueKey('gallery-feedback-dismiss');
 
   Future<void> showCurrent(WidgetTester tester) async {
     GalleryFeedbackHost.show(
@@ -169,9 +170,7 @@ void main() {
     }
     expect(colors, hasLength(3));
     GalleryFeedbackHost.show(pageContext, '已复制');
-    await tester.tap(close);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tapAndPump(close, advanceMs: 40);
     expect(tester.getTopLeft(surface).dy, lessThan(36));
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.text(current), findsNothing);
@@ -230,8 +229,7 @@ void main() {
       type: GalleryFeedbackType.error,
       lifetime: const Duration(seconds: 2),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pumpFromStart(1500);
     await mount(tester, reduced: true, accessible: true, cleanup: false);
     await tester.pump(const Duration(seconds: 9));
     expect(surface, findsOneWidget);
@@ -259,8 +257,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 8));
     expect(skips, 0);
-    await tester.tap(find.text('更新'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('更新'));
     expect((updates, skips), (1, 0));
     expect(surface, findsNothing);
   });
@@ -290,18 +287,14 @@ void main() {
     await mount(tester);
     await showCurrent(tester);
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(close);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tapAndPump(close, advanceMs: 40);
     await showCurrent(tester);
     await showCurrent(tester);
     await tester.pump(const Duration(milliseconds: 120));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 240));
+    await tester.pumpFromStart(240);
     expect(find.text(current), findsOneWidget);
     expect(tester.getRect(fill), tester.getRect(surface));
-    await tester.tap(close);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(close);
     expect(surface, findsNothing);
   });
 
@@ -324,42 +317,27 @@ void main() {
   testWidgets(
     'save feedback survives dialogs and navigation, clears on reset',
     (tester) async {
-      final controller = GalleryController(
-        GalleryData(
-          jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-              as GalleryRecord,
-        ),
-      );
+      final controller = sampleGalleryController();
       addTearDown(controller.dispose);
-      tester.view.physicalSize = const Size(412, 892);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
+      tester.useGallerySize(const Size(412, 892));
       controller.hasRead = true;
-      await tester.pumpWidget(GalleryApp(controller: controller));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(GalleryApp(controller: controller));
       controller.showOverlay(GalleryOverlay.save);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '通勤卡');
-      await tester.tap(find.text('确认'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 240));
+      await tester.tapAndPump(find.text('确认'), advanceMs: 240);
       expect(surface, findsOneWidget);
       expect(find.text('已保存到卡包'), findsOneWidget);
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
       expect(tester.getSize(surface).width, greaterThan(300));
-      await tester.tap(find.byKey(const ValueKey('nav-trips')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tapAndPump(find.byValueKey('nav-trips'), advanceMs: 300);
       expect(controller.page, GalleryPage.trips);
       expect(surface, findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tapAndPump(find.byValueKey('nav-cards'), advanceMs: 300);
       expect(controller.page, GalleryPage.cards);
       expect(surface, findsOneWidget);
       controller.reset();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpFromStart(120);
       expect(surface, findsNothing);
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
@@ -547,8 +525,7 @@ void main() {
       );
       if (!createdInBackground) {
         ask();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 240));
+        await tester.pumpFromStart(240);
         await tester.pump(const Duration(seconds: 4));
       }
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -562,17 +539,13 @@ void main() {
       await tester.pump();
       expect(skipped, 0);
       await tester.pump(const Duration(seconds: 3));
-      await tester.tap(find.text('更新'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tapAndPump(find.text('更新'), advanceMs: 120);
       expect(updates, 1);
       expect(skipped, 0);
       ask();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 240));
+      await tester.pumpFromStart(240);
       await tester.pump(const Duration(seconds: 7));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpFromStart(120);
       expect(skipped, 1);
       expect(find.text('更新'), findsNothing);
     });
@@ -582,8 +555,7 @@ void main() {
     await mount(tester, reduced: true);
     await show(tester, '已保存到卡包');
     final origin = tester.getTopLeft(surface);
-    await tester.drag(surface, const Offset(-80, 0));
-    await tester.pumpAndSettle();
+    await tester.dragAndSettle(surface, const Offset(-80, 0));
     expect(tester.getTopLeft(surface), origin);
     expect(find.text('已保存到卡包'), findsOneWidget);
     final gesture = await tester.startGesture(origin + const Offset(40, 12));
@@ -593,8 +565,7 @@ void main() {
     await gesture.up();
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(surface).dx, closeTo(origin.dx, .5));
-    await tester.drag(surface, const Offset(160, 0));
-    await tester.pumpAndSettle();
+    await tester.dragAndSettle(surface, const Offset(160, 0));
     expect(surface, findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -634,11 +605,9 @@ void main() {
       await touch.up();
       await tester.pumpAndSettle();
       expect((undo, update, skip), (0, 0, 0));
-      await tester.tap(find.text('更新'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('更新'));
       expect((undo, update, skip), (0, 1, 0));
-      await tester.tap(find.text('撤回'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('撤回'));
       expect((undo, update, skip), (1, 1, 0));
     });
   }
@@ -665,8 +634,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(skips, 0);
     expect(tester.getTopLeft(surface), origin);
-    await tester.tap(find.text('更新'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('更新'));
     expect((updates, skips), (1, 0));
   });
 
@@ -703,9 +671,10 @@ void main() {
     expect(initial.dx, resting.dx);
     expect(resting.dy, 36);
     expect(find.byIcon(Icons.warning_rounded), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('gallery-feedback-dismiss')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
+    await tester.tapAndPump(
+      find.byValueKey('gallery-feedback-dismiss'),
+      advanceMs: 120,
+    );
     expect(surface, findsNothing);
   });
 
@@ -726,9 +695,8 @@ void main() {
         actionLabel: '撤销',
         onAction: () => actions++,
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 240));
-      final action = find.byKey(const ValueKey('gallery-feedback-action'));
+      await tester.pumpFromStart(240);
+      final action = find.byValueKey('gallery-feedback-action');
       final node = tester.getSemantics(action).getSemanticsData();
       expect(node.label, '撤销');
       expect(node.hasAction(SemanticsAction.tap), isTrue);
@@ -736,9 +704,7 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(action, findsOneWidget);
       await tester.tap(action);
-      await tester.tap(action);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tapAndPump(action, advanceMs: 120);
       expect(actions, 1);
       expect(surface, findsNothing);
       await tester.pump(const Duration(seconds: 10));

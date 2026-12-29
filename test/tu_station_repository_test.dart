@@ -7,49 +7,36 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/data/tu_station_repository.dart';
 
+import 'support/reference_stations.dart';
+
 void main() {
   late Database db;
   late TuStationRepository repo;
 
+  const shanghai = (name: '上海', code: '2900');
+  const beijing = (name: '北京', code: '1000');
+  void metro(
+    ({String name, String code}) city,
+    int id,
+    String line,
+    String station,
+    String field,
+    String key, [
+    String confidence = 'high',
+  ]) {
+    final (:code, :name) = city;
+    db.execute(
+      'INSERT INTO "region_${name}_$code" VALUES'
+      "(?,'metro',?,?,?,?,?,?,?,NULL,?)",
+      [id, line, station, '$name地铁', field, key, code, name, confidence],
+    );
+  }
+
   setUp(() {
     db = sqlite3.openInMemory();
-    db.execute('''
-CREATE TABLE regions(
-  region_id INTEGER PRIMARY KEY,
-  region_code TEXT NOT NULL,
-  region_name TEXT NOT NULL,
-  province TEXT,
-  table_name TEXT NOT NULL,
-  code_source TEXT
-)''');
-    db.execute('''
-CREATE TABLE "region_上海_2900"(
-  station_id INTEGER PRIMARY KEY,
-  transport_type TEXT,
-  line_name TEXT,
-  station_name TEXT,
-  system_name TEXT,
-  source_field TEXT,
-  source_key TEXT,
-  source_region_code TEXT,
-  source_region_name TEXT,
-  raw_value_json TEXT,
-  confidence TEXT
-)''');
-    db.execute('''
-CREATE TABLE "region_北京_1000"(
-  station_id INTEGER PRIMARY KEY,
-  transport_type TEXT,
-  line_name TEXT,
-  station_name TEXT,
-  system_name TEXT,
-  source_field TEXT,
-  source_key TEXT,
-  source_region_code TEXT,
-  source_region_name TEXT,
-  raw_value_json TEXT,
-  confidence TEXT
-)''');
+    createTestRegions(db);
+    createTestStations(db, 'region_上海_2900');
+    createTestStations(db, 'region_北京_1000');
 
     db.execute(
       "INSERT INTO regions VALUES(1,'2900','上海','上海市','region_上海_2900','tu')",
@@ -59,16 +46,8 @@ CREATE TABLE "region_北京_1000"(
     );
 
     // 上海：12 位 source_key，线路/站点片段右填充零
-    db.execute(
-      "INSERT INTO \"region_上海_2900\" VALUES"
-      "(1,'metro','10号线','航中路','上海地铁','M0.i0.a','290000100018',"
-      "'2900','上海',NULL,'high')",
-    );
-    db.execute(
-      "INSERT INTO \"region_上海_2900\" VALUES"
-      "(2,'metro','2号线','人民广场','上海地铁','M0.i1.a','290000200031',"
-      "'2900','上海',NULL,'high')",
-    );
+    metro(shanghai, 1, '10号线', '航中路', 'M0.i0.a', '290000100018');
+    metro(shanghai, 2, '2号线', '人民广场', 'M0.i1.a', '290000200031');
     // 北京：8 位 source_key
     db.execute(
       "INSERT INTO \"region_北京_1000\" VALUES"
@@ -103,6 +82,9 @@ CREATE TABLE "region_北京_1000"(
       );
       repo.invalidate();
     }
+
+    StationMatch terminalMatch(String? city, String? terminal) =>
+        service.resolveShenzhenTerminal(city: city, terminal: terminal);
 
     StationMatch cycle({
       String? city = '5840',
@@ -159,12 +141,7 @@ CREATE TABLE "region_北京_1000"(
     });
     test('city, terminal length, hex and application boundaries', () {
       for (final city in [null, '5180', '5830']) {
-        expect(
-          service
-              .resolveShenzhenTerminal(city: city, terminal: terminal)
-              .isUnmatched,
-          isTrue,
-        );
+        expect(terminalMatch(city, terminal).isUnmatched, isTrue);
       }
       for (final id in [
         null,
@@ -174,24 +151,14 @@ CREATE TABLE "region_北京_1000"(
         '00000003ABCDEF12',
         '00000002ABCDEFGH',
       ]) {
-        expect(
-          service
-              .resolveShenzhenTerminal(city: '5840', terminal: id)
-              .isUnmatched,
-          isTrue,
-        );
+        expect(terminalMatch('5840', id).isUnmatched, isTrue);
       }
       for (final app in [null, 0, 2, 255]) {
         expect(cycle(app: app).isUnmatched, isTrue);
       }
       db.execute("DELETE FROM sz WHERE source_field='M0.y.b'");
       insert('5180', 'M0.y.b', '不足五位');
-      expect(
-        service
-            .resolveShenzhenTerminal(city: '5840', terminal: terminal)
-            .isUnmatched,
-        isTrue,
-      );
+      expect(terminalMatch('5840', terminal).isUnmatched, isTrue);
       insert('5180A', 'M0.y.b', '五位可用');
       expect(cycle().stationName, '五位可用');
     });
@@ -229,12 +196,21 @@ CREATE TABLE "region_北京_1000"(
     });
   });
 
+  List<TuStationRecord> find(
+    String city,
+    String key, {
+    String? sourceField,
+    String? transportType,
+  }) => repo.findStations(
+    sourceKey: key,
+    regionCode: city,
+    sourceField: sourceField,
+    transportType: transportType,
+  );
+
   group('source_key 精确查询', () {
     test('地区 + source_key 命中唯一站点', () {
-      final rows = repo.findStations(
-        sourceKey: '290000100018',
-        regionCode: '2900',
-      );
+      final rows = find('2900', '290000100018');
       expect(rows, hasLength(1));
       expect(rows.first.stationName, '航中路');
       expect(rows.first.lineName, '10号线');
@@ -244,52 +220,27 @@ CREATE TABLE "region_北京_1000"(
     });
 
     test('source_field 收窄可区分同键多来源', () {
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(4,'metro','10号线','航中路','上海地铁','M0.i0.b','290000100018',"
-        "'2900','上海',NULL,'medium')",
-      );
+      metro(shanghai, 4, '10号线', '航中路', 'M0.i0.b', '290000100018', 'medium');
       repo.invalidate();
-      expect(
-        repo.findStations(sourceKey: '290000100018', regionCode: '2900'),
-        hasLength(2),
-      );
-      final narrowed = repo.findStations(
-        sourceKey: '290000100018',
-        sourceField: 'M0.i0.a',
-        regionCode: '2900',
-      );
+      expect(find('2900', '290000100018'), hasLength(2));
+      final narrowed = find('2900', '290000100018', sourceField: 'M0.i0.a');
       expect(narrowed, hasLength(1));
       expect(narrowed.first.confidence, 'high');
     });
 
     test('transport_type 不匹配时不返回（不模糊匹配）', () {
-      expect(
-        repo.findStations(
-          sourceKey: '290000100018',
-          regionCode: '2900',
-          transportType: 'bus',
-        ),
-        isEmpty,
-      );
+      expect(find('2900', '290000100018', transportType: 'bus'), isEmpty);
     });
 
     test('空编码 / 未知地区返回空', () {
-      expect(repo.findStations(sourceKey: '  ', regionCode: '2900'), isEmpty);
-      expect(
-        repo.findStations(sourceKey: '290000100018', regionCode: '9999'),
-        isEmpty,
-      );
+      expect(find('2900', '  '), isEmpty);
+      expect(find('9999', '290000100018'), isEmpty);
     });
 
     test('片段切分：12 位取 5-8 / 9-12，8 位取 5-6 / 7-8', () {
-      final sh = repo
-          .findStations(sourceKey: '290000100018', regionCode: '2900')
-          .first;
+      final sh = find('2900', '290000100018').first;
       expect(sh.segments, ('0010', '0018'));
-      final bj = repo
-          .findStations(sourceKey: '10000118', regionCode: '1000')
-          .first;
+      final bj = find('1000', '10000118').first;
       expect(bj.segments, ('01', '18'));
     });
   });
@@ -317,11 +268,7 @@ CREATE TABLE "region_北京_1000"(
     });
 
     test('左填充零同样命中', () {
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(5,'metro','3号线','测试站','上海地铁','M0.i2.a','290000030008',"
-        "'2900','上海',NULL,'high')",
-      );
+      metro(shanghai, 5, '3号线', '测试站', 'M0.i2.a', '290000030008');
       repo.invalidate();
       expect(repo.fragLineStation('2900', '3', '8'), hasLength(1));
     });
@@ -333,11 +280,7 @@ CREATE TABLE "region_北京_1000"(
     });
 
     test('站点片段单独命中可跨线路', () {
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(6,'metro','11号线','另一个18号站','上海地铁','M0.i3.a','290000110018',"
-        "'2900','上海',NULL,'high')",
-      );
+      metro(shanghai, 6, '11号线', '另一个18号站', 'M0.i3.a', '290000110018');
       repo.invalidate();
       expect(repo.fragStation('2900', '18'), hasLength(2));
     });
@@ -356,11 +299,7 @@ CREATE TABLE "region_北京_1000"(
     });
 
     test('尾码 "00" 参与匹配（不因零值被丢弃）', () {
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(8,'metro','5号线','零号站','上海地铁','M0.i4.a','290000050000',"
-        "'2900','上海',NULL,'high')",
-      );
+      metro(shanghai, 8, '5号线', '零号站', 'M0.i4.a', '290000050000');
       repo.invalidate();
       final rows = repo.lineStationTail('2900', '5', '00');
       expect(rows, hasLength(1));
@@ -374,11 +313,7 @@ CREATE TABLE "region_北京_1000"(
 
   group('歧义不泄露站名', () {
     test('同键不同站名时 stationName / entry 均为 null', () {
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(10,'metro','10号线','另一个航中路','上海地铁','M0.i0.d','290000100018',"
-        "'2900','上海',NULL,'low')",
-      );
+      metro(shanghai, 10, '10号线', '另一个航中路', 'M0.i0.d', '290000100018', 'low');
       repo.invalidate();
       final r = repo.resolve(sourceKey: '290000100018', regionCode: '2900');
       expect(r.confidence, TuStationMatchConfidence.ambiguous);
@@ -406,18 +341,8 @@ CREATE TABLE "region_缺列_3000"(
         "(1,'metro','1号线','甲','300000010001')",
       );
       repo.invalidate();
-      expect(
-        repo.findStations(
-          sourceKey: '300000010001',
-          regionCode: '3000',
-          sourceField: 'M0.i0.a',
-        ),
-        isEmpty,
-      );
-      expect(
-        repo.findStations(sourceKey: '300000010001', regionCode: '3000'),
-        hasLength(1),
-      );
+      expect(find('3000', '300000010001', sourceField: 'M0.i0.a'), isEmpty);
+      expect(find('3000', '300000010001'), hasLength(1));
       expect(
         repo.queryOverviews().firstWhere((o) => o.code == '3000').stationCount,
         1,
@@ -441,10 +366,7 @@ CREATE TABLE "region_回退_4000"(
         "(1,'metro','1号线','乙','400000010009')",
       );
       repo.invalidate();
-      final rows = repo.findStations(
-        sourceKey: '400000010009',
-        regionCode: '4000',
-      );
+      final rows = find('4000', '400000010009');
       expect(rows, hasLength(1));
       expect(rows.first.stationName, '乙');
     });
@@ -524,11 +446,7 @@ CREATE TABLE "region_回退_4000"(
         repo.resolve(sourceKey: '290000100018', regionCode: '2900').confidence,
         TuStationMatchConfidence.exact,
       );
-      db.execute(
-        "INSERT INTO \"region_上海_2900\" VALUES"
-        "(7,'metro','10号线','另一个航中路','上海地铁','M0.i0.c','290000100018',"
-        "'2900','上海',NULL,'low')",
-      );
+      metro(shanghai, 7, '10号线', '另一个航中路', 'M0.i0.c', '290000100018', 'low');
       repo.invalidate();
       expect(
         repo.resolve(sourceKey: '290000100018', regionCode: '2900').confidence,
@@ -555,52 +473,26 @@ CREATE TABLE "region_回退_4000"(
       );
       repo.invalidate();
       // 表不存在 → 返回空，不抛异常
-      expect(repo.findStations(sourceKey: '1', regionCode: '9999'), isEmpty);
+      expect(find('9999', '1'), isEmpty);
     });
   });
 
   group('北京 10 位 HEX 编码（昌平线 0x5E）', () {
     setUp(() {
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(20,'metro','昌平线','昌平西山口','北京地铁','M0.i0.a','10005E0013',"
-        "'1000','北京',NULL,'high')",
-      );
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(21,'metro','昌平线','北邵洼','北京地铁','M0.i1.a','10005E001B',"
-        "'1000','北京',NULL,'high')",
-      );
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(22,'metro','昌平线','西二旗','北京地铁','M0.i2.a','10005E0029',"
-        "'1000','北京',NULL,'high')",
-      );
+      metro(beijing, 20, '昌平线', '昌平西山口', 'M0.i0.a', '10005E0013');
+      metro(beijing, 21, '昌平线', '北邵洼', 'M0.i1.a', '10005E001B');
+      metro(beijing, 22, '昌平线', '西二旗', 'M0.i2.a', '10005E0029');
       // 5 号线同站号：验证 5E 不会再被当成 5
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(23,'metro','5号线','五号线测试站','北京地铁','M0.i3.a','1000050013',"
-        "'1000','北京',NULL,'high')",
-      );
+      metro(beijing, 23, '5号线', '五号线测试站', 'M0.i3.a', '1000050013');
       // 十进制撞码回归：0x1B 的十进制 27 等于真实站码 0x27，
       // 0x1D 的十进制 29 等于真实站码 0x29。
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(24,'metro','昌平线','南邵','北京地铁','M0.i4.a','10005E001D',"
-        "'1000','北京',NULL,'high')",
-      );
-      db.execute(
-        "INSERT INTO \"region_北京_1000\" VALUES"
-        "(25,'metro','昌平线','生命科学园','北京地铁','M0.i5.a','10005E0027',"
-        "'1000','北京',NULL,'high')",
-      );
+      metro(beijing, 24, '昌平线', '南邵', 'M0.i4.a', '10005E001D');
+      metro(beijing, 25, '昌平线', '生命科学园', 'M0.i5.a', '10005E0027');
       repo.invalidate();
     });
 
     test('10 位键切分为 2 位线路 + 4 位站点', () {
-      final row = repo
-          .findStations(sourceKey: '10005E0013', regionCode: '1000')
-          .first;
+      final row = find('1000', '10005E0013').first;
       expect(row.segments, ('5E', '0013'));
     });
 
@@ -623,40 +515,28 @@ CREATE TABLE "region_回退_4000"(
       expect(rows.first.lineName, '5号线');
     });
 
-    test('0x1E 字段 005E0029 命中昌平线西二旗', () {
+    StationMatch beijingField(String field) {
       final table = StationCodeTable.empty.withLiveSources([
         TuRegionLiveSource(repo),
       ]);
-      final m = table.matchLineStationField(
-        field: '005E0029000000',
-        cityCode: '1000',
-      );
-      expect(m.confidence, StationMatchConfidence.exact);
+      final match = table.matchLineStationField(field: field, cityCode: '1000');
+      expect(match.confidence, StationMatchConfidence.exact);
+      return match;
+    }
+
+    test('0x1E 字段 005E0029 命中昌平线西二旗', () {
+      final m = beijingField('005E0029000000');
       expect(m.lineName, '昌平线');
       expect(m.stationName, '西二旗');
     });
 
     test('0x1E 001B 不被十进制撞码 0027 干扰（北邵洼）', () {
-      final table = StationCodeTable.empty.withLiveSources([
-        TuRegionLiveSource(repo),
-      ]);
-      final m = table.matchLineStationField(
-        field: '005E001B000000',
-        cityCode: '1000',
-      );
-      expect(m.confidence, StationMatchConfidence.exact);
+      final m = beijingField('005E001B000000');
       expect(m.stationName, '北邵洼');
     });
 
     test('0x1E 001D 命中南邵而非西二旗（十六进制 29 撞码）', () {
-      final table = StationCodeTable.empty.withLiveSources([
-        TuRegionLiveSource(repo),
-      ]);
-      final m = table.matchLineStationField(
-        field: '005E001D000000',
-        cityCode: '1000',
-      );
-      expect(m.confidence, StationMatchConfidence.exact);
+      final m = beijingField('005E001D000000');
       expect(m.stationName, '南邵');
     });
 
@@ -668,24 +548,19 @@ CREATE TABLE "region_回退_4000"(
           system: 'tu',
           kind: 'metro',
           codes: {
-            '10005E001B': StationCodeEntry(
-              code: '10005E001B',
-              line: '昌平线',
-              station: '北邵洼',
-              system: 'tu',
-              kind: 'metro',
-              lineCode: '5E',
-              stationCode: '001B',
-            ),
-            '10005E0027': StationCodeEntry(
-              code: '10005E0027',
-              line: '昌平线',
-              station: '生命科学园',
-              system: 'tu',
-              kind: 'metro',
-              lineCode: '5E',
-              stationCode: '0027',
-            ),
+            for (final (key, code, name) in [
+              ('10005E001B', '001B', '北邵洼'),
+              ('10005E0027', '0027', '生命科学园'),
+            ])
+              key: StationCodeEntry(
+                code: key,
+                line: '昌平线',
+                station: name,
+                system: 'tu',
+                kind: 'metro',
+                lineCode: '5E',
+                stationCode: code,
+              ),
           },
         ),
       ]);

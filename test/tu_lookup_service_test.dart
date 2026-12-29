@@ -4,6 +4,7 @@ import 'package:transit_card_analyzer/features/reference_data/data/tu_region_liv
 import 'package:transit_card_analyzer/features/reference_data/domain/station_codes.dart';
 import 'package:transit_card_analyzer/features/reference_data/domain/tu_lookup_service.dart';
 
+import 'support/reference_stations.dart';
 import 'support/tu_scenario.dart';
 
 void main() {
@@ -31,20 +32,25 @@ void main() {
       data.history.add({
         'source_field': 'M0.W.b',
         'source_key': '331000020001',
-        'raw_value': [
-          [
-            {r'$date_literal': '2020-01-01T00:00:00Z'},
-            '*',
-            '*',
-            '旧站',
-          ],
-        ],
+        'raw_value': previousStation('2020-01-01T00:00:00Z', '旧站'),
       });
     });
     addTearDown(db.close);
     repository = TuStationRepository(db);
     lookup = TuLookupService(repository);
   });
+
+  StationMatch cycle(
+    String? city,
+    String field, {
+    int? appType = 1,
+    String? terminal,
+  }) => lookup.resolveCycle(
+    city: city,
+    field: field,
+    appType: appType,
+    terminalId: terminal,
+  );
 
   test('complete keys take precedence and conflicts remain ambiguous', () {
     final table = StationCodeTable.empty.withLive(
@@ -56,18 +62,10 @@ void main() {
           .stationName,
       '完整键站',
     );
-    final hit = lookup.resolveCycle(
-      city: '1121',
-      field: '00060032000000',
-      appType: 1,
-    );
+    final hit = cycle('1121', '00060032000000');
     expect(hit.stationName, '长键站');
     expect(hit.entry?.sourceKey, '112100060032');
-    final conflict = lookup.resolveCycle(
-      city: '6020',
-      field: '00020208000000',
-      appType: 1,
-    );
+    final conflict = cycle('6020', '00020208000000');
     expect(conflict.confidence, StationMatchConfidence.ambiguous);
     expect(
       conflict.candidates.map((e) => e.station),
@@ -79,17 +77,18 @@ void main() {
     'terminal aliases respect source priority, city and the history cutoff',
     () {
       final cutoff = DateTime.utc(2020);
-      final before = lookup.resolveBasic(
-        city: '3310',
-        terminal: 'ABC000000001',
-        time: cutoff.subtract(const Duration(microseconds: 1)),
-      );
+      StationMatch resolve(DateTime time, {bool floating = false}) =>
+          lookup.resolveBasic(
+            city: '3310',
+            terminal: 'ABC000000001',
+            time: time,
+            wallClockUsesUtcCarrier: floating,
+          );
+      final before = resolve(cutoff.subtract(const Duration(microseconds: 1)));
       expect(before.stationName, '旧站');
-      final floating = lookup.resolveBasic(
-        city: '3310',
-        terminal: 'ABC000000001',
-        time: cutoff.subtract(const Duration(microseconds: 1)),
-        wallClockUsesUtcCarrier: true,
+      final floating = resolve(
+        cutoff.subtract(const Duration(microseconds: 1)),
+        floating: true,
       );
       expect(floating.stationName, '新站');
       expect(before.lineName, '测试线');
@@ -97,11 +96,7 @@ void main() {
         before.evidence.map((e) => e.sourceField),
         containsAll(['M0.s.a', 'M0.W.b']),
       );
-      final at = lookup.resolveBasic(
-        city: '3310',
-        terminal: 'ABC000000001',
-        time: cutoff,
-      );
+      final at = resolve(cutoff);
       expect(at.stationName, '新站');
       expect(at.entry?.sourceKey, '331000020001');
       expect(
@@ -116,22 +111,11 @@ void main() {
     () {
       for (final type in [null, 0, 2, 0x39, 0xFF]) {
         expect(
-          lookup
-              .resolveCycle(
-                city: '2220',
-                field: '08010000000000',
-                appType: type,
-              )
-              .isUnmatched,
+          cycle('2220', '08010000000000', appType: type).isUnmatched,
           isTrue,
         );
       }
-      expect(
-        lookup
-            .resolveCycle(city: null, field: '08010000000000', appType: 1)
-            .isUnmatched,
-        isTrue,
-      );
+      expect(cycle(null, '08010000000000').isUnmatched, isTrue);
       expect(
         lookup.resolveRailKey(city: '3040', key: '22200801').isUnmatched,
         isTrue,
@@ -143,14 +127,7 @@ void main() {
         isTrue,
       );
       expect(
-        lookup
-            .resolveCycle(
-              city: '3310',
-              field: '00000000000000',
-              terminalId: '413101784816',
-              appType: 1,
-            )
-            .isUnmatched,
+        cycle('3310', '00000000000000', terminal: '413101784816').isUnmatched,
         isTrue,
       );
     },

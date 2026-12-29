@@ -12,6 +12,7 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
@@ -42,12 +43,7 @@ void main() {
     ),
   );
   String snapshot(int count, bool withRail) => CardSessionSnapshot(
-    context: const ArchiveContext(
-      currencyCode: 'CNY',
-      minorUnitDigits: 2,
-      systemId: 'tunion',
-      applicationId: 'A000000632010105',
-    ),
+    context: tunionContext,
     rails: [if (withRail) rail],
     trips: [for (var i = 0; i < count; i++) debit],
   ).encode();
@@ -156,34 +152,15 @@ void main() {
           .trips
           .single;
       final capture = CardSessionSnapshot(
-        context: const ArchiveContext(
-          currencyCode: 'CNY',
-          minorUnitDigits: 2,
-          systemId: 'tunion',
-          applicationId: 'A000000632010105',
-        ),
+        context: tunionContext,
         trips: [trip],
         processTrips: [cycle],
         rails: [if (!bus) railExit],
         buses: [if (bus) busExit],
       ).encode();
       ArchiveHistoryResult project(String payload) {
-        final batches = [
-          ArchiveBatchEvidence(
-            id: 'test',
-            readAt: 1,
-            storedParseVersion: 1,
-            origin: 'test',
-            timeSource: 'captured',
-            decoded: CardSessionSnapshot.decodeResult(payload),
-            issues: const [],
-          ),
-        ];
-        return ArchiveHistoryResult(
-          card: null,
-          batches: batches,
-          records: ArchiveHistory.projectRecords(batches),
-        );
+        final batches = [capturedBatch('test', payload)];
+        return capturedHistory(batches);
       }
 
       final original = project(capture);
@@ -274,12 +251,7 @@ void main() {
       );
       String capture(bool hasWallet) {
         final payload = CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-            systemId: 'tunion',
-            applicationId: 'A000000632010105',
-          ),
+          context: tunionContext,
           processTrips: [cycle],
           trips: [if (hasWallet) wallet],
         ).encode();
@@ -307,21 +279,9 @@ void main() {
             if (reread) capture(false),
             capture(true),
           ].indexed)
-            ArchiveBatchEvidence(
-              id: 'capture-$i',
-              readAt: 2 - i,
-              storedParseVersion: 1,
-              origin: 'test',
-              timeSource: 'captured',
-              decoded: CardSessionSnapshot.decodeResult(payload),
-              issues: const [],
-            ),
+            capturedBatch('capture-$i', payload, readAt: 2 - i),
         ];
-        final original = ArchiveHistoryResult(
-          card: null,
-          batches: batches,
-          records: ArchiveHistory.projectRecords(batches),
-        );
+        final original = capturedHistory(batches);
         final restored = await reimportArchiveFields(
           capture(!reread),
           previousSnapshots: [if (reread) capture(true)],
@@ -368,21 +328,9 @@ void main() {
           if (reread) snapshot(0, true),
           jsonEncode(older),
         ].indexed)
-          ArchiveBatchEvidence(
-            id: 'capture-$i',
-            readAt: 2 - i,
-            storedParseVersion: 1,
-            origin: 'test',
-            timeSource: 'captured',
-            decoded: CardSessionSnapshot.decodeResult(payload),
-            issues: const [],
-          ),
+          capturedBatch('capture-$i', payload, readAt: 2 - i),
       ];
-      final original = ArchiveHistoryResult(
-        card: null,
-        batches: batches,
-        records: ArchiveHistory.projectRecords(batches),
-      );
+      final original = capturedHistory(batches);
       expect(projectGalleryArchiveSpending(original).total, 600);
       final history = await reimportArchiveFields(
         reread ? snapshot(0, true) : jsonEncode(older),

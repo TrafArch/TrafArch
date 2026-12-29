@@ -19,6 +19,9 @@ import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
 
+import 'support/archive_fixtures.dart';
+import 'support/archive_memory.dart';
+
 /// 卡片档案链路测试：识别（不猜测）→ 指纹（稳定、可复现）→ 仓库
 /// （不重复建档、不覆盖自定义名称）→ 名称展示规则。
 void main() {
@@ -189,7 +192,7 @@ void main() {
           },
         },
       );
-      final card = _savedCard(
+      final card = savedCardFixture(
         cardType: CardTypes.macauPass,
         balanceFen: stored,
         currencyCode: 'MOP',
@@ -204,17 +207,7 @@ void main() {
       ..isMacauPass = true
       ..cardNumber = '6132766247'
       ..balance = 165;
-    final card = ParsedCard(
-      parserId: CardParserIds.localCard,
-      parserName: '地方交通卡 · 澳门通',
-      info: TUnionCardInfo(),
-      transactions: const [],
-      localCard: ReadResult(
-        info: localInfo,
-        records: const [],
-        extras: CardExtras(),
-      ),
-    );
+    final card = _localCard(localInfo, '地方交通卡 · 澳门通');
 
     final identified = CardIdentificationService(KnowledgeBase.empty())
         .identify(card)!;
@@ -230,17 +223,7 @@ void main() {
       ..isWHCTC = true
       ..cardNumber = '0102030405'
       ..balance = 1000;
-    final card = ParsedCard(
-      parserId: CardParserIds.localCard,
-      parserName: '地方交通卡 · 武汉通',
-      info: TUnionCardInfo(),
-      transactions: const [],
-      localCard: ReadResult(
-        info: localInfo,
-        records: const [],
-        extras: CardExtras(),
-      ),
-    );
+    final card = _localCard(localInfo, '地方交通卡 · 武汉通');
 
     final identified = CardIdentificationService(KnowledgeBase.empty())
         .identify(card)!;
@@ -253,17 +236,7 @@ void main() {
 
   test('通用地方卡缺少卡号：无法生成指纹，跳过建档', () {
     final localInfo = CardInfo()..isWHCTC = true;
-    final card = ParsedCard(
-      parserId: CardParserIds.localCard,
-      parserName: '地方交通卡 · 武汉通',
-      info: TUnionCardInfo(),
-      transactions: const [],
-      localCard: ReadResult(
-        info: localInfo,
-        records: const [],
-        extras: CardExtras(),
-      ),
-    );
+    final card = _localCard(localInfo, '地方交通卡 · 武汉通');
     expect(
       CardIdentificationService(KnowledgeBase.empty()).identify(card),
       isNull,
@@ -325,7 +298,7 @@ void main() {
 
   group('SavedCardDisplayName 名称展示规则', () {
     test('旧岭南通单标档案只读显示新名称，自定义名仍优先', () {
-      final old = _savedCard(
+      final old = savedCardFixture(
         cardType: CardTypes.lingnanTong,
         officialName: '岭南通·羊城通',
         issuerName: null,
@@ -334,7 +307,7 @@ void main() {
       expect(old.officialName, '岭南通·羊城通');
       expect(old.displayName, '岭南通');
       expect(old.subtitle, '岭南通');
-      final renamed = _savedCard(
+      final renamed = savedCardFixture(
         cardType: CardTypes.lingnanTong,
         officialName: '岭南通·羊城通',
         customName: '通勤卡',
@@ -356,19 +329,19 @@ void main() {
     });
 
     test('无自定义名称：展示正式卡名；副标题为发行方 · 城市', () {
-      final card = _savedCard();
+      final card = savedCardFixture();
       expect(card.displayName, '福路通·榕城通');
       expect(card.subtitle, '示例运营方 · 福州市');
     });
 
     test('有自定义名称：主名称用自定义名称，副标题保留正式卡名', () {
-      final card = _savedCard(customName: '上学用的卡');
+      final card = savedCardFixture(customName: '上学用的卡');
       expect(card.displayName, '上学用的卡');
       expect(card.subtitle, '福路通·榕城通 · 示例运营方 · 福州市');
     });
 
     test('无正式卡名与发行方城市：回退卡型兜底名称（不猜测）', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         officialName: null,
         issuerName: null,
         cityName: null,
@@ -378,7 +351,7 @@ void main() {
     });
 
     test('未知卡型：展示未识别交通卡', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         cardType: 'mystery',
         officialName: null,
         issuerName: null,
@@ -388,7 +361,7 @@ void main() {
     });
 
     test('卡号 / 余额 / 交易条数 / 最近读取时间展示文本', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         balanceFen: 200,
         currencyCode: 'CNY',
         transactionCount: 41,
@@ -402,12 +375,12 @@ void main() {
     });
 
     test('余额货币按存储的货币代码展示（如 HKD）', () {
-      final card = _savedCard(balanceFen: 200, currencyCode: 'HKD');
+      final card = savedCardFixture(balanceFen: 200, currencyCode: 'HKD');
       expect(card.balanceText, 'HK\$ 2.00');
     });
 
     test('未记录快照：卡号兜底文案，余额 / 条数 / 时间为 null', () {
-      final card = _savedCard(
+      final card = savedCardFixture(
         cardNumber: null,
         balanceFen: null,
         transactionCount: null,
@@ -500,9 +473,12 @@ void main() {
     });
 
     test('sessionSnapshot：解码档案中保存的行程记录快照', () {
-      expect(_savedCard().sessionSnapshot, isNull);
-      expect(_savedCard(sessionDataJson: 'not-json').sessionSnapshot, isNull);
-      final card = _savedCard(
+      expect(savedCardFixture().sessionSnapshot, isNull);
+      expect(
+        savedCardFixture(sessionDataJson: 'not-json').sessionSnapshot,
+        isNull,
+      );
+      final card = savedCardFixture(
         sessionDataJson: const CardSessionSnapshot(cardCityCode: '3910')
             .encode(),
       );
@@ -526,6 +502,10 @@ void main() {
     });
 
     tearDown(() => db.close());
+
+    const identity = CardArchiveIdentity(cardType: CardTypes.chinaTunion);
+    const wallet = ArchiveTestWallet('tunion:1:2', identity: identity);
+    const otherWallet = ArchiveTestWallet('tunion:1:1', identity: identity);
 
     test('首次保存新建档案并记录最近读取时间', () async {
       await repository.saveIdentity(
@@ -608,9 +588,8 @@ void main() {
     });
 
     test('保存读取快照：余额 / 货币 / 交易条数随重复读取更新', () async {
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         balanceFen: 200,
         currencyCode: 'CNY',
         transactionCount: 41,
@@ -621,9 +600,8 @@ void main() {
       expect(row.currencyCode, 'CNY');
       expect(row.transactionCount, 41);
 
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         balanceFen: 350,
         currencyCode: 'CNY',
         transactionCount: 42,
@@ -635,9 +613,8 @@ void main() {
     });
 
     test('行程记录快照：新捕获单独保存，旧原文保留在历史批次', () async {
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: '{"trips":[{"sequence":1}]}',
         readAt: DateTime(2026, 1, 1),
       );
@@ -645,11 +622,7 @@ void main() {
       expect(row.sessionDataJson, '{"trips":[{"sequence":1}]}');
 
       // 再次读取未解析到行程：保留本次空捕获，旧内容仍在独立历史批次。
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
-        readAt: DateTime(2026, 1, 2),
-      );
+      await wallet.save(repository, readAt: DateTime(2026, 1, 2));
       row = (await db.select(db.savedCards).get()).single;
       final latest = CardSessionSnapshot.decodeResult(row.sessionDataJson!);
       expect(latest.formatVersion, 3);
@@ -661,9 +634,8 @@ void main() {
       );
 
       // 重新解析到行程：更新为新快照
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: '{"trips":[{"sequence":1},{"sequence":2}]}',
         readAt: DateTime(2026, 1, 3),
       );
@@ -693,17 +665,15 @@ void main() {
         ],
       ).encode();
 
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: capture('read-a', '2026-01-01T00:00:00Z'),
         readAt: DateTime(2026, 1, 1),
       );
       final first = (await db.select(db.cardReadBatches).get()).single;
 
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: capture('read-b', '2026-01-01T00:01:00Z'),
         readAt: DateTime(2026, 1, 2),
       );
@@ -717,9 +687,8 @@ void main() {
       expect(batches.single.payloadJson, contains('read-b'));
       expect(batches.single.payloadJson, isNot(contains('read-a')));
 
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: capture('read-c', '2026-01-01T00:02:00Z'),
         readAt: DateTime(2026, 1, 1, 12),
       );
@@ -729,16 +698,8 @@ void main() {
     });
 
     test('watchCards：最近读取的卡片在前', () async {
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:1',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
-        readAt: DateTime(2026, 1, 1),
-      );
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
-        readAt: DateTime(2026, 1, 2),
-      );
+      await otherWallet.save(repository, readAt: DateTime(2026, 1, 1));
+      await wallet.save(repository, readAt: DateTime(2026, 1, 2));
 
       final cards = await repository.watchCards().first;
       expect(cards.map((c) => c.cardFingerprint).toList(), [
@@ -748,14 +709,12 @@ void main() {
     });
 
     test('deleteCard：删除档案并清理其读取批次，其他卡片不受影响', () async {
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:1',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await otherWallet.save(
+        repository,
         sessionDataJson: '{"trips":[{"sequence":1}]}',
       );
-      await repository.saveIdentity(
-        fingerprint: 'tunion:1:2',
-        identity: const CardArchiveIdentity(cardType: CardTypes.chinaTunion),
+      await wallet.save(
+        repository,
         sessionDataJson: '{"trips":[{"sequence":2}]}',
       );
       final cards = await repository.watchCards().first;
@@ -816,11 +775,10 @@ KnowledgeBase _knowledge() => KnowledgeBase.fromJsonStrings(
 TUnionCardInfo _tunionInfo({
   String? serial = '03105060012345678900',
   String? issuerId = '1122334455667788',
-  String? cityCode = '3910',
 }) => TUnionCardInfo(
   applicationSerial: serial,
   issuerId: issuerId,
-  cityCode: cityCode,
+  cityCode: '3910',
 );
 
 ParsedCard _tunionCard(TUnionCardInfo info) => ParsedCard(
@@ -846,35 +804,10 @@ ParsedCard _cityUnionCard() => ParsedCard(
   ],
 );
 
-SavedCard _savedCard({
-  String cardType = CardTypes.chinaTunion,
-  String? officialName = '福路通·榕城通',
-  String? customName,
-  String? issuerName = '示例运营方',
-  String? cityName = '福州市',
-  String? cardNumber = '3105060012345678900',
-  int? balanceFen,
-  String? currencyCode,
-  int? transactionCount,
-  String? sessionDataJson,
-  int? lastReadAt = 1000,
-}) => SavedCard(
-  id: 'card-1',
-  cardFingerprint: 'tunion:1:2',
-  cardType: cardType,
-  officialName: officialName,
-  customName: customName,
-  issuerName: issuerName,
-  cityName: cityName,
-  identificationSource: CardIdentificationSources.cardCatalog,
-  identificationConfidence: 0.85,
-  cardNumber: cardNumber,
-  balanceFen: balanceFen,
-  currencyCode: currencyCode,
-  transactionCount: transactionCount,
-  sessionDataJson: sessionDataJson,
-  cardImagePath: null,
-  lastReadAt: lastReadAt,
-  createdAt: 900,
-  updatedAt: 1000,
+ParsedCard _localCard(CardInfo info, String name) => ParsedCard(
+  parserId: CardParserIds.localCard,
+  parserName: name,
+  info: TUnionCardInfo(),
+  transactions: const [],
+  localCard: ReadResult(info: info, records: const [], extras: CardExtras()),
 );

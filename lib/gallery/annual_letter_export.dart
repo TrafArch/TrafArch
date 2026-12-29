@@ -127,51 +127,28 @@ void _paintContent(
   final kicker = _paintText(
     canvas,
     '年度乘车纪念',
-    TextStyle(
-      color: colors.kicker,
-      fontSize: 32,
-      height: 1.3,
-      fontWeight: FontWeight.w600,
-    ),
+    colors.kickerStyle,
     Offset(annualLetterCardInset, y),
     annualLetterCardContentWidth,
   );
+  final yearStyle = colors.yearStyle;
   final year = _measureSize(
     '${snapshot.year}',
-    TextStyle(
-      color: colors.muted,
-      fontSize: 38,
-      height: 1.2,
-      letterSpacing: 3,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    ),
+    yearStyle,
     annualLetterCardContentWidth,
   );
   y += kicker.height + 12;
   final titleHeight = _paintText(
     canvas,
     layout.title,
-    TextStyle(
-      color: colors.text,
-      fontSize: 60,
-      height: 1.24,
-      fontWeight: FontWeight.w600,
-      fontFamily: 'serif',
-      letterSpacing: -2,
-    ),
+    colors.titleStyle,
     Offset(annualLetterCardInset, y),
     annualLetterCardContentWidth - year.width - 24,
   );
   _paintText(
     canvas,
     '${snapshot.year}',
-    TextStyle(
-      color: colors.muted,
-      fontSize: 38,
-      height: 1.2,
-      letterSpacing: 3,
-      fontFeatures: const [FontFeature.tabularFigures()],
-    ),
+    yearStyle,
     Offset(annualLetterCardInset, y + titleHeight.height - year.height),
     annualLetterCardContentWidth,
     align: TextAlign.right,
@@ -206,20 +183,9 @@ void _paintContent(
   );
   y += 138;
 
-  final headingStyle = TextStyle(
-    color: colors.muted,
-    fontSize: 28,
-    height: 1.3,
-    fontWeight: FontWeight.w500,
-    letterSpacing: 2,
-  );
-  final cityStyle = TextStyle(
-    color: colors.text,
-    fontSize: 37,
-    height: 1.4,
-    fontFamily: 'serif',
-  );
-  final noteStyle = TextStyle(color: colors.muted, fontSize: 28, height: 1.35);
+  final headingStyle = colors.headingStyle;
+  final cityStyle = colors.cityStyle;
+  final noteStyle = colors.noteStyle;
   var citiesHeight =
       _measureText(
         annualLetterCardCitiesHeading(snapshot),
@@ -409,15 +375,8 @@ Size _measureSize(String text, TextStyle style, double width) {
   return size;
 }
 
-double _measureText(String text, TextStyle style, double width) {
-  final painter = TextPainter(
-    text: TextSpan(text: text, style: style),
-    textDirection: TextDirection.ltr,
-  )..layout(maxWidth: width);
-  final height = painter.height;
-  painter.dispose();
-  return height;
-}
+double _measureText(String text, TextStyle style, double width) =>
+    _measureSize(text, style, width).height;
 
 Size _paintText(
   Canvas canvas,
@@ -478,16 +437,5 @@ Future<Uint8List> encodeAnnualLetterPng({
     }
   } finally {
     picture.dispose();
-  }
-}
-
-Future<bool> annualLetterArtAvailable(AssetBundle bundle) async {
-  try {
-    await bundle.load(annualLetterDayAsset);
-    await bundle.load(annualLetterNightAsset);
-    await bundle.load(annualLetterIconAsset);
-    return true;
-  } catch (_) {
-    return false;
   }
 }

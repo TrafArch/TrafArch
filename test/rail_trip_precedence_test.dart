@@ -2,9 +2,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
+
+import 'support/archive_captures.dart';
 
 const _terminal = '0000300089000340';
 final _entryTime = DateTime(2026, 8, 8, 9, 6, 2);
@@ -97,12 +98,12 @@ void main() {
     final fields = _transactionFields(_processJson(process))
       ..['displayApplicationKey'] = trip.displayApplicationKey
       ..['displayProcessKey'] = trip.displayProcessKey;
-    final projection = presentArchiveTrips([
+    final projection = presentRecordsOnly([
       _record(ArchiveRecordKind.transaction, fields),
       _record(ArchiveRecordKind.rail, _railJson(rail)),
       _record(ArchiveRecordKind.process, _processJson(process)),
       _record(ArchiveRecordKind.rail, _railJson(rail), batches: ['other']),
-    ], onDiagnostics: (_) {});
+    ]);
     expect(projection.entries, hasLength(4));
   });
   group('行程流：1A + 1E + 18', () {
@@ -223,7 +224,7 @@ void main() {
             ])
               _record(kind, _railJson(_rail()), batches: batches),
         ];
-        final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+        final projection = presentRecordsOnly(records);
         for (final kind in [ArchiveRecordKind.rail, ArchiveRecordKind.bus]) {
           expect(
             projection.entries.where((entry) => entry.source == kind),
@@ -236,14 +237,14 @@ void main() {
     }
 
     test('无效过程字段不隐藏 1A', () {
-      final projection = presentArchiveTrips([
+      final projection = presentRecordsOnly([
         _record(ArchiveRecordKind.process, {'rawHex': '0000'}),
         _record(
           ArchiveRecordKind.transaction,
           _transactionFields({'rawHex': 'FFFF'}),
         ),
         _record(ArchiveRecordKind.rail, _railJson(_rail())),
-      ], onDiagnostics: (_) {});
+      ]);
       expect(
         projection.entries.where(
           (entry) => entry.source == ArchiveRecordKind.rail,
@@ -278,7 +279,7 @@ void main() {
         _record(ArchiveRecordKind.process, _processJson(process)),
         _record(ArchiveRecordKind.process, _processJson(unrelatedProcess)),
       ];
-      final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+      final projection = presentRecordsOnly(records);
       expect(
         projection.entries.where(
           (entry) => entry.source == ArchiveRecordKind.transaction,
@@ -316,7 +317,7 @@ void main() {
         ),
         _record(ArchiveRecordKind.process, _processJson(process)),
       ];
-      final projection = presentArchiveTrips(records, onDiagnostics: (_) {});
+      final projection = presentRecordsOnly(records);
       expect(projection.entries, hasLength(3)); // 无展示关联证据，保留 1A 两侧
       expect(projection.processRecordCount, 1);
       expect(projection.mergedRecordCount, 1); // 已关联 1E 并入 18

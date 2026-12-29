@@ -12,6 +12,8 @@ import 'package:transit_card_analyzer/protocols/transit/card_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_file_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 
+import 'support/trip_archive_replay.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -114,9 +116,7 @@ void main() {
     () {
       final capture = captureCuProjection([_view()]);
       final batches = [_batch('a', capture), _batch('b', capture)];
-      final projection = projectCuArchive(
-        ArchiveHistoryResult(card: null, batches: batches),
-      );
+      final projection = projectCuBatches(batches);
       expect(projection.transactions, hasLength(1));
       final transaction = projection.transactions.single;
       final entry = describeCuTrip(
@@ -140,9 +140,7 @@ void main() {
       final tuOnly = [
         _batch('tu', capture, systemId: CardParserIds.shanghaiTunion),
       ];
-      final tuProjection = projectCuArchive(
-        ArchiveHistoryResult(card: null, batches: tuOnly),
-      );
+      final tuProjection = projectCuBatches(tuOnly);
       expect(
         tuProjection.isRemoteUse(tuProjection.transactions.single, tuOnly),
         isFalse,
@@ -155,17 +153,13 @@ void main() {
           cuCity: '2000',
         ),
       ];
-      final dualProjection = projectCuArchive(
-        ArchiveHistoryResult(card: null, batches: dual),
-      );
+      final dualProjection = projectCuBatches(dual);
       expect(
         dualProjection.isRemoteUse(dualProjection.transactions.single, dual),
         isFalse,
       );
       final partial = [...batches, _batch('unknown', capture, cuCity: '0000')];
-      final partialProjection = projectCuArchive(
-        ArchiveHistoryResult(card: null, batches: partial),
-      );
+      final partialProjection = projectCuBatches(partial);
       expect(
         partialProjection.isRemoteUse(
           partialProjection.transactions.single,

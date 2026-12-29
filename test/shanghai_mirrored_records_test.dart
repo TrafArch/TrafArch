@@ -8,13 +8,21 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_fi
 import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 
+import 'support/local_wallet_fixture.dart';
+
+void _expectIndependent(TUnionTransaction tu, CuTransactionView cu) {
+  final result = _partition([tu], [cu]);
+  expect(result.mirrored, isEmpty);
+  expect(result.independent, [cu]);
+}
+
 void main() {
   test('哈尔滨双应用仅将原文完全匹配的 CU 记录折叠展示', () {
     final view = _cu(_bytes());
-    final result = partitionShanghaiMirroredRecords(
-      wallet: MirroredWallet.identify(parserId: CardParserIds.harbinTunion),
-      tunionTransactions: [_tu(view)],
-      cityUnionTransactions: [view],
+    final result = _partition(
+      [_tu(view)],
+      [view],
+      parserId: CardParserIds.harbinTunion,
     );
     expect(result.mirrored, [view]);
     expect(result.independent, isEmpty);
@@ -47,11 +55,7 @@ void main() {
       'ordinary parser $parserId keeps all CU records in primary display',
       () {
         final view = _cu(_bytes());
-        final result = partitionShanghaiMirroredRecords(
-          wallet: MirroredWallet.identify(parserId: parserId),
-          tunionTransactions: [_tu(view)],
-          cityUnionTransactions: [view],
-        );
+        final result = _partition([_tu(view)], [view], parserId: parserId);
         expect(result.mirrored, isEmpty);
         expect(result.independent, [view]);
       },
@@ -61,9 +65,7 @@ void main() {
   test('raw-byte disagreement cannot fold otherwise equal transactions', () {
     final view = _cu(_bytes());
     final changedReserved = _cu(_bytes()..[2] = 1);
-    final result = _partition([_tu(view)], [changedReserved]);
-    expect(result.mirrored, isEmpty);
-    expect(result.independent, [changedReserved]);
+    _expectIndependent(_tu(view), changedReserved);
   });
 
   test(
@@ -83,9 +85,7 @@ void main() {
     test('missing or malformed TU raw evidence stays independent: $raw', () {
       final view = _cu(_bytes());
       final tu = _tu(view, rawHex: raw, preserveMissingRaw: true);
-      final result = _partition([tu], [view]);
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, [view]);
+      _expectIndependent(tu, view);
     });
   }
 
@@ -108,18 +108,14 @@ void main() {
         date: field == 'date' ? '2026-10-25' : null,
         time: field == 'time' ? '23:04:05' : null,
       );
-      final result = _partition([_tu(original)], [changed]);
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, [changed]);
+      _expectIndependent(_tu(original), changed);
     });
   }
 
   test('malformed CU raw evidence cannot be used to fold records', () {
     final original = _cu(_bytes());
     final changed = _copyCu(original, rawHex: 'not a transaction');
-    final result = _partition([_tu(original)], [changed]);
-    expect(result.mirrored, isEmpty);
-    expect(result.independent, [changed]);
+    _expectIndependent(_tu(original), changed);
   });
 
   for (final (date, time) in const [
@@ -130,9 +126,7 @@ void main() {
     test('invalid captured CU calendar fields stay visible: $date $time', () {
       final original = _cu(_bytes());
       final changed = _copyCu(original, date: date, time: time);
-      final result = _partition([_tu(original)], [changed]);
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, [changed]);
+      _expectIndependent(_tu(original), changed);
     });
   }
 
@@ -140,9 +134,7 @@ void main() {
     test('blank raw bytes cannot support conflicting populated fields', () {
       final original = _cu(_bytes());
       final changed = _copyCu(original, rawHex: raw);
-      final result = _partition([_tu(original, rawHex: raw)], [changed]);
-      expect(result.mirrored, isEmpty);
-      expect(result.independent, [changed]);
+      _expectIndependent(_tu(original, rawHex: raw), changed);
     });
   }
 
@@ -152,9 +144,7 @@ void main() {
       () {
         final original = _cu(_bytes());
         final otherFile = _cu(_bytes(), sfi: sfi);
-        final result = _partition([_tu(original)], [otherFile]);
-        expect(result.mirrored, isEmpty);
-        expect(result.independent, [otherFile]);
+        _expectIndependent(_tu(original), otherFile);
       },
     );
   }
@@ -209,10 +199,10 @@ void main() {
       final cuOnly = _partition([], rows);
       expect(cuOnly.independent, [older, extraSlot, debit, main]);
       expect(cuOnly.mirrored, [copy]);
-      final harbin = partitionShanghaiMirroredRecords(
-        wallet: MirroredWallet.identify(parserId: CardParserIds.harbinTunion),
-        tunionTransactions: [_tu(main)],
-        cityUnionTransactions: rows,
+      final harbin = _partition(
+        [_tu(main)],
+        rows,
+        parserId: CardParserIds.harbinTunion,
       );
       expect(harbin.independent, [copy, older, extraSlot, debit]);
     },
@@ -237,38 +227,22 @@ void main() {
 
 ShanghaiMirroredRecords _partition(
   Iterable<TUnionTransaction> tu,
-  Iterable<CuTransactionView> cu,
-) => partitionShanghaiMirroredRecords(
-  wallet: MirroredWallet.identify(parserId: CardParserIds.shanghaiTunion),
+  Iterable<CuTransactionView> cu, {
+  String? parserId = CardParserIds.shanghaiTunion,
+}) => partitionShanghaiMirroredRecords(
+  wallet: MirroredWallet.identify(parserId: parserId),
   tunionTransactions: tu,
   cityUnionTransactions: cu,
 );
 
-List<int> _bytes({int sequence = 14, int amount = 400, int type = 9}) => [
-  sequence >> 8,
-  sequence & 0xFF,
-  0,
-  0,
-  0,
-  (amount >> 24) & 0xFF,
-  (amount >> 16) & 0xFF,
-  (amount >> 8) & 0xFF,
-  amount & 0xFF,
-  type,
-  0x20,
-  0x00,
-  0x11,
-  0x01,
-  0x26,
-  0x18,
-  0x20,
-  0x26,
-  0x10,
-  0x24,
-  0x23,
-  0x04,
-  0x04,
-];
+List<int> _bytes({int sequence = 14, int amount = 400, int type = 9}) =>
+    walletRecord(
+      sequence: sequence,
+      amount: amount,
+      kind: type,
+      terminal: '200011012618',
+      timestamp: '20261024230404',
+    );
 
 CuTransactionView _cu(
   List<int> bytes, {

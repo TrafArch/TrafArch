@@ -113,24 +113,23 @@ TunionBusLocation resolveTunionBusLocation({
     return alias.stationName;
   }
 
-  final cityLine = fallbackAllowed
-      ? decodeTunionCityBusLine(
-          cityCode: cityCode,
-          field: field,
-          context: context,
-          shanghaiRouteName: shanghaiName,
-        )
-      : null;
+  // Beijing already resolved the Simplified Chinese line with its stop
+  // ordinal. Other cities and languages use the same shared formulas here.
+  final line = !fallbackAllowed
+      ? null
+      : switch ((cityCode, context.language)) {
+          ('1000', 1) => decoded?.lineLabel,
+          ('1610', 1) => decodeTaiyuanBusLine(cityCode: cityCode, field: field),
+          _ => decodeTunionCityBusLine(
+            cityCode: cityCode,
+            field: field,
+            context: context,
+            shanghaiRouteName: shanghaiName,
+          ),
+        };
   if (aliasIssue != null && match.isUnmatched) {
     return TunionBusLocation(match: aliasIssue!);
   }
-  final line = context.language == 1
-      ? decoded?.lineLabel ??
-            (fallbackAllowed
-                ? decodeTaiyuanBusLine(cityCode: cityCode, field: field)
-                : null) ??
-            cityLine
-      : cityLine;
   final terminal = context.terminalId;
   if (fallbackAllowed &&
       (match.isUnmatched || compatibility != null) &&

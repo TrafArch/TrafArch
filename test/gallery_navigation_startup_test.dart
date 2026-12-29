@@ -7,13 +7,16 @@ import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
-void main() {
-  final home = find.byKey(const ValueKey('nav-home'));
-  final trips = find.byKey(const ValueKey('nav-trips'));
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 
-  Finder backgrounds(Finder item) => find.descendant(
-    of: item,
-    matching: find.byWidgetPredicate(
+void main() {
+  final home = find.byValueKey('nav-home');
+  final trips = find.byValueKey('nav-trips');
+
+  Finder backgrounds(Finder item) => item.descendant(
+    find.byWidgetPredicate(
       (widget) =>
           widget is DecoratedBox &&
           widget.decoration is BoxDecoration &&
@@ -27,27 +30,21 @@ void main() {
   }) async {
     final controller = GalleryController(GalleryData.live())..docked = docked;
     addTearDown(controller.dispose);
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    tester.useGallerySize(const Size(412, 892));
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     return controller;
   }
 
   testWidgets('悬浮底栏仅绘制共享胶囊，不为每个入口构建透明背景和尺寸动画', (tester) async {
     await mount(tester, docked: false);
     for (final page in GalleryController.visibleMainPages) {
-      final item = find.byKey(ValueKey('nav-${page.name}'));
+      final item = find.byValueKey('nav-${page.name}');
       expect(backgrounds(item), findsNothing);
-      expect(
-        find.descendant(of: item, matching: find.byType(AnimatedContainer)),
-        findsNothing,
-      );
-      final icon = find.descendant(of: item, matching: find.byType(Icon));
+      expect(item.descendant(find.byType(AnimatedContainer)), findsNothing);
+      final icon = item.descendant(find.byType(Icon));
       expect(tester.getSize(icon), const Size.square(20));
     }
-    expect(find.byKey(const ValueKey('nav-capsule')), findsOneWidget);
+    expect(find.byValueKey('nav-capsule'), findsOneWidget);
   });
 
   testWidgets('振动偏好不触发底栏重建，点击仍按最新偏好反馈', (tester) async {
@@ -62,7 +59,7 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
     final elements = GalleryController.visibleMainPages
-        .map((page) => tester.element(find.byKey(ValueKey('nav-${page.name}'))))
+        .map((page) => tester.element(find.byValueKey('nav-${page.name}')))
         .toSet();
     final previous = debugOnRebuildDirtyWidget;
     var rebuilds = 0;
@@ -81,14 +78,12 @@ void main() {
       debugOnRebuildDirtyWidget = previous;
     }
     expect(rebuilds, 0);
-    await tester.tap(trips);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(trips);
     expect(controller.mainPage, GalleryPage.trips);
     expect(haptics, 0);
     controller.update(() => controller.hapticEnabled = true);
     await tester.pump();
-    await tester.tap(home);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(home);
     expect(haptics, 1);
   });
 
@@ -100,8 +95,8 @@ void main() {
     });
     await tester.pump();
     expect(tester.widget(home), isNot(same(original)));
-    final bar = find.byKey(const ValueKey('nav-bar'));
-    final label = find.descendant(of: home, matching: find.text('首页'));
+    final bar = find.byValueKey('nav-bar');
+    final label = home.descendant(find.text('首页'));
     expect(label, findsOneWidget);
     final initial = tester.getSize(bar);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -124,12 +119,8 @@ void main() {
       final decoration =
           tester.widget<DecoratedBox>(background).decoration as BoxDecoration;
       final alpha = decoration.color!.a;
-      final icon = tester.widget<Icon>(
-        find.descendant(of: item, matching: find.byType(Icon)),
-      );
-      final text = tester.widget<Text>(
-        find.descendant(of: item, matching: find.byType(Text)),
-      );
+      final icon = tester.widget<Icon>(item.descendant(find.byType(Icon)));
+      final text = tester.widget<Text>(item.descendant(find.byType(Text)));
       expect(tester.getSize(background), const Size(56, 28));
       expect(icon.color, Color.lerp(t.muted, t.onTone, alpha));
       expect(text.style!.color, icon.color);

@@ -1,7 +1,45 @@
 library;
 
+import '../../bytes.dart';
+
 /// The interpretation of bytes 6..9 depends on the processing operation.
 enum SuicaRecordKind { rail, bus, shopping, special, unknown }
+
+/// 处理码的名称与默认记录类别共用一张表。终端修正规则由解析器应用。
+const suicaProcesses = {
+  0x01: (label: '乘车扣款', kind: SuicaRecordKind.rail),
+  0x02: (label: '充值', kind: SuicaRecordKind.special),
+  0x03: (label: '购买磁票', kind: SuicaRecordKind.special),
+  0x04: (label: '补票结算', kind: SuicaRecordKind.special),
+  0x05: (label: '补票后进站', kind: SuicaRecordKind.special),
+  0x06: (label: '窗口出站', kind: SuicaRecordKind.special),
+  0x07: (label: '新卡发行', kind: SuicaRecordKind.special),
+  0x08: (label: '窗口扣款', kind: SuicaRecordKind.special),
+  0x0C: (label: '路面电车', kind: SuicaRecordKind.bus),
+  0x0D: (label: '公交（PiTaPa）', kind: SuicaRecordKind.bus),
+  0x0F: (label: '公交（IruCa）', kind: SuicaRecordKind.bus),
+  0x11: (label: '补发', kind: SuicaRecordKind.special),
+  0x13: (label: '新干线扣款', kind: SuicaRecordKind.rail),
+  0x14: (label: '进站自动充值', kind: SuicaRecordKind.special),
+  0x15: (label: '出站自动充值', kind: SuicaRecordKind.special),
+  0x17: (label: '公交自动充值', kind: SuicaRecordKind.bus),
+  0x18: (label: '公交自动充值', kind: SuicaRecordKind.bus),
+  0x1B: (label: '公交扣款', kind: SuicaRecordKind.bus),
+  0x1D: (label: '公交扣款', kind: SuicaRecordKind.bus),
+  0x1F: (label: '公交充值', kind: SuicaRecordKind.bus),
+  0x23: (label: '购买活动票', kind: SuicaRecordKind.bus),
+  0x33: (label: '取消', kind: SuicaRecordKind.special),
+  0x46: (label: '购物', kind: SuicaRecordKind.shopping),
+  0x48: (label: '积分充值', kind: SuicaRecordKind.special),
+  0x49: (label: '现金存入', kind: SuicaRecordKind.shopping),
+  0x4A: (label: '取消购物', kind: SuicaRecordKind.shopping),
+  0x4B: (label: '入场购物', kind: SuicaRecordKind.shopping),
+  0x84: (label: '其他补票结算', kind: SuicaRecordKind.special),
+  0x85: (label: '其他补票后进站', kind: SuicaRecordKind.special),
+  0x99: (label: '里程票扣款', kind: SuicaRecordKind.special),
+  0xC6: (label: '现金组合购物', kind: SuicaRecordKind.shopping),
+  0xCB: (label: '现金组合入场购物', kind: SuicaRecordKind.shopping),
+};
 
 /// A code may be present without describing a station that can be looked up.
 enum SuicaStationStatus { available, notRecorded, suppressed }
@@ -31,9 +69,8 @@ class SuicaStationCode {
         SuicaStationStatus.suppressed => '特殊端点，不匹配站名',
       };
 
-  String get codeText => [areaCode, lineCode, stationCode]
-      .map((code) => code.toRadixString(16).padLeft(2, '0').toUpperCase())
-      .join('/');
+  String get codeText =>
+      [areaCode, lineCode, stationCode].map(formatHexByte).join('/');
 
   Map<String, Object?> toJson() => {
     'areaCode': areaCode,
@@ -84,7 +121,7 @@ class SuicaTransactionDetails {
   };
 
   String get processLabel =>
-      _processLabels[processCode] ?? '未知处理（${_hex(processCode)}）';
+      suicaProcesses[processCode]?.label ?? '未知处理（${_hex(processCode)}）';
 
   String get terminalLabel =>
       _terminalLabels[terminalCode] ?? '未知终端（${_hex(terminalCode)}）';
@@ -116,43 +153,7 @@ class SuicaTransactionDetails {
     'balanceChangeYen': balanceChangeYen,
   };
 
-  static String _hex(int value) =>
-      '0x${value.toRadixString(16).padLeft(2, '0').toUpperCase()}';
-
-  static const _processLabels = <int, String>{
-    0x01: '乘车扣款',
-    0x02: '充值',
-    0x03: '购买磁票',
-    0x04: '补票结算',
-    0x05: '补票后进站',
-    0x06: '窗口出站',
-    0x07: '新卡发行',
-    0x08: '窗口扣款',
-    0x0C: '路面电车',
-    0x0D: '公交（PiTaPa）',
-    0x0F: '公交（IruCa）',
-    0x11: '补发',
-    0x13: '新干线扣款',
-    0x14: '进站自动充值',
-    0x15: '出站自动充值',
-    0x17: '公交自动充值',
-    0x18: '公交自动充值',
-    0x1B: '公交扣款',
-    0x1D: '公交扣款',
-    0x1F: '公交充值',
-    0x23: '购买活动票',
-    0x33: '取消',
-    0x46: '购物',
-    0x48: '积分充值',
-    0x49: '现金存入',
-    0x4A: '取消购物',
-    0x4B: '入场购物',
-    0x84: '其他补票结算',
-    0x85: '其他补票后进站',
-    0x99: '里程票扣款',
-    0xC6: '现金组合购物',
-    0xCB: '现金组合入场购物',
-  };
+  static String _hex(int value) => '0x${formatHexByte(value)}';
 
   static const _terminalLabels = <int, String>{
     0x03: '补票机',

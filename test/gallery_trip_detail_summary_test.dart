@@ -1,22 +1,19 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+import 'support/gallery_fixture.dart';
+
 void main() {
   late GalleryController controller;
 
   setUp(() {
-    controller = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    controller = sampleGalleryController();
   });
 
   tearDown(() => controller.dispose());
@@ -26,13 +23,10 @@ void main() {
     GalleryRecord trip, {
     Size size = const Size(1000, 892),
   }) async {
-    tester.view.physicalSize = size;
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(size);
     controller.hasRead = true;
     controller.navigate(GalleryPage.trips);
-    await tester.pumpWidget(GalleryApp(controller: controller));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: controller));
     controller.showOverlay(GalleryOverlay.trip, trip: trip);
     await tester.pumpAndSettle();
   }
@@ -52,24 +46,15 @@ void main() {
     };
     await openTrip(tester, trip);
 
-    final surface = find.byKey(const ValueKey('gallery-modal-surface'));
+    final surface = find.byValueKey('gallery-modal-surface');
     for (final value in ['城市轨道交通', '上海', '-¥4.00']) {
-      expect(
-        find.descendant(of: surface, matching: find.text(value)),
-        findsWidgets,
-      );
+      expect(surface.descendant(find.text(value)), findsWidgets);
     }
     for (final value in ['进站', '出站', '徐家汇', '陆家嘴', '08:07', '08:42']) {
-      expect(
-        find.descendant(of: surface, matching: find.text(value)),
-        findsOneWidget,
-      );
+      expect(surface.descendant(find.text(value)), findsOneWidget);
     }
     expect(
-      find.descendant(
-        of: surface,
-        matching: find.byKey(const ValueKey('trip-endpoints')),
-      ),
+      surface.descendant(find.byValueKey('trip-endpoints')),
       findsOneWidget,
     );
   });
@@ -103,13 +88,8 @@ void main() {
     });
     expect(find.text('1E-ENTRY'), findsNothing);
     expect(find.text('终端编号'), findsOneWidget);
-    final row = find
-        .ancestor(of: find.text('终端编号'), matching: find.byType(Row))
-        .first;
-    expect(
-      find.descendant(of: row, matching: find.text('未记录')),
-      findsOneWidget,
-    );
+    final row = find.text('终端编号').ancestor(find.byType(Row)).first;
+    expect(row.descendant(find.text('未记录')), findsOneWidget);
   });
 
   testWidgets('详情隐藏 0x1E 过程记录终端并保留其他来源终端', (tester) async {

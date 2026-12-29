@@ -17,10 +17,9 @@ Future<T?> showGalleryDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
-  bool useRootNavigator = true,
   bool useSurfaceTransition = false,
 }) {
-  final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final navigator = Navigator.of(context, rootNavigator: true);
   return navigator.push(
     GalleryDialogRoute<T>(
       context: context,

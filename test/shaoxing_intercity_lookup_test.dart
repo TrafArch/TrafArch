@@ -18,16 +18,24 @@ void main() {
   });
   tearDownAll(() => database.close());
 
+  StationMatch resolve({
+    String city = '3370',
+    String field = '01211A04000000',
+    int appType = 0x0A,
+    String? terminal,
+    TuLookupService? service,
+  }) => (service ?? lookup).resolveCycle(
+    city: city,
+    field: field,
+    terminalId: terminal,
+    appType: appType,
+  );
+
   test(
     'Shaoxing intercity position resolves the complete native station key',
     () {
       // 2026-11-04 1E entry: position 0121, terminal-local suffix 1A04.
-      final match = lookup.resolveCycle(
-        city: '3370',
-        field: '01211A04000000',
-        terminalId: '4131014305290000',
-        appType: 0x0A,
-      );
+      final match = resolve(terminal: '4131014305290000');
 
       expect(match.confidence, StationMatchConfidence.exact);
       expect(match.lineName, '甲城际');
@@ -42,11 +50,9 @@ void main() {
   test(
     'intercity exit resolves from its own native city without changing input',
     () {
-      final match = lookup.resolveCycle(
-        city: '3370',
+      final match = resolve(
         field: '11351501000000',
-        terminalId: '4131018830620000',
-        appType: 0x0A,
+        terminal: '4131018830620000',
       );
 
       expect(match.confidence, StationMatchConfidence.exact);
@@ -63,95 +69,47 @@ void main() {
     '01211G04000000',
   ]) {
     test('unverified Shaoxing intercity layout stays unmatched: $field', () {
-      expect(
-        lookup
-            .resolveCycle(city: '3370', field: field, appType: 0x0A)
-            .isUnmatched,
-        isTrue,
-      );
+      expect(resolve(field: field).isUnmatched, isTrue);
     });
   }
 
   for (final appType in [0x00, 0x02, 0x0E]) {
     test('other applications do not use the intercity adapter: $appType', () {
-      expect(
-        lookup
-            .resolveCycle(
-              city: '3370',
-              field: '01211A04000000',
-              appType: appType,
-            )
-            .isUnmatched,
-        isTrue,
-      );
+      expect(resolve(appType: appType).isUnmatched, isTrue);
     });
   }
 
   test('the existing industry-0A records of another city stay unmatched', () {
     // The 2026-11-01 capture has a different city, receiver and position map.
     for (final field in ['41111504000000', '42361A03000000']) {
-      expect(
-        lookup
-            .resolveCycle(city: '5330', field: field, appType: 0x0A)
-            .isUnmatched,
-        isTrue,
-      );
+      expect(resolve(city: '5330', field: field).isUnmatched, isTrue);
     }
   });
 
-  test('short native prefixes do not establish an intercity station', () {
+  void expectUnmatched(StationCodeEntry row) {
     final service = TuLookupService(
-      _SourceOverride(
-        repository,
-        replaceRail: true,
-        rows: [_row(key: '337001', station: '短前缀碰撞')],
-      ),
+      _SourceOverride(repository, replaceRail: true, rows: [row]),
     );
-    expect(
-      service
-          .resolveCycle(city: '3370', field: '01211A04000000', appType: 0x0A)
-          .isUnmatched,
-      isTrue,
-    );
+    expect(resolve(service: service).isUnmatched, isTrue);
+  }
+
+  test('short native prefixes do not establish an intercity station', () {
+    expectUnmatched(_row(key: '337001', station: '短前缀碰撞'));
   });
 
   test('a different source namespace cannot supply the intercity station', () {
-    final service = TuLookupService(
-      _SourceOverride(
-        repository,
-        replaceRail: true,
-        rows: [_row(sourceField: 'M0.C.b', station: '终端命名空间碰撞')],
-      ),
-    );
-    expect(
-      service
-          .resolveCycle(city: '3370', field: '01211A04000000', appType: 0x0A)
-          .isUnmatched,
-      isTrue,
-    );
+    expectUnmatched(_row(sourceField: 'M0.C.b', station: '终端命名空间碰撞'));
   });
 
   test('a stationless native row cannot complete the intercity endpoint', () {
-    final service = TuLookupService(
-      _SourceOverride(repository, replaceRail: true, rows: [_row(station: '')]),
-    );
-    expect(
-      service
-          .resolveCycle(city: '3370', field: '01211A04000000', appType: 0x0A)
-          .isUnmatched,
-      isTrue,
-    );
+    expectUnmatched(_row(station: ''));
   });
 
   test('conflicting complete intercity keys retain ambiguity and evidence', () {
     final service = TuLookupService(
       _SourceOverride(repository, rows: [_row(station: '同码冲突站')]),
     );
-    final match = service.resolveCycle(
-      city: '3370',
-      field: '01211A04000000',
-      appType: 0x0A,
-    );
+    final match = resolve(service: service);
 
     expect(match.confidence, StationMatchConfidence.ambiguous);
     expect(match.lineName, isNull);
@@ -171,9 +129,7 @@ void main() {
       _SourceOverride(repository, issue: 'synthetic read failure'),
     );
     expect(
-      service
-          .resolveCycle(city: '3370', field: '01211A04000000', appType: 0x0A)
-          .confidence,
+      resolve(service: service).confidence,
       StationMatchConfidence.unavailable,
     );
   });

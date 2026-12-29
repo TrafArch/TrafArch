@@ -40,11 +40,12 @@ class LocalWalletSession {
   void _recordFrames(ApduExchangeResult result) {
     for (final frame in result.frames) {
       records.add(
-        ApduRecord()
-          ..directory = directory
-          ..commandHex = LocalHex.bytesToHex(frame.command)
-          ..response = frame.response
-          ..label = label
+        ApduRecord.frame(
+            LocalHex.bytesToHex(frame.command),
+            frame.response,
+            label,
+            directory: directory,
+          )
           ..hasError =
               frame.failure != null ||
               (identical(frame, result.frames.last) && !result.isSuccess),
@@ -86,8 +87,28 @@ class LocalWalletSession {
     return false;
   }
 
+  /// The same SFI and length drive the wire command and the evidence label.
+  /// Transaction logs have their own short-record recovery in readTransactions.
+  Future<List<int>?> readFile(
+    int sfi,
+    int length, {
+    int? record,
+    bool optional = false,
+  }) {
+    final file = '0x${TUnionCodec.hexByte(sfi)}';
+    final command = record == null
+        ? TUnionApdu.readBinary(sfi, le: length)
+        : TUnionApdu.readRecord(sfi, record, le: length);
+    return read(
+      command,
+      record == null ? file : '$file #$record',
+      length: length,
+      optional: optional,
+    );
+  }
+
   Future<void> readPurse({required bool suxin}) async {
-    final raw = await read(const [0, 0xB0, 0x95, 0, 0x1E], '0x15', length: 30);
+    final raw = await readFile(0x15, 30);
     if (raw != null) {
       info.rawInfo = raw;
       info.issuerCode2 = LocalHex.bytesToHex(raw.sublist(0, 4));
@@ -123,7 +144,6 @@ class LocalWalletSession {
   }
 
   Future<void> readTransactions(TripFile file) async {
-    final sfi = file.sfi.toRadixString(16).padLeft(2, '0').toUpperCase();
     // Each auxiliary file may mirror more than one purchase with identical
     // amount, terminal and second. Match prior entries once per file, keeping
     // the monetary and ride-count directories independent.
@@ -136,8 +156,8 @@ class LocalWalletSession {
     final seenBodies = <String>{};
     for (var number = 1; number <= 31; number++) {
       final data = await read(
-        [0, 0xB2, number, file.p2, 0x17],
-        '0x$sfi #$number',
+        file.readCommand(number),
+        file.recordLabel(number),
         optional: true,
       );
       if (data == null) break;

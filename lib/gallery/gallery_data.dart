@@ -23,17 +23,13 @@ class GalleryFaceCrop {
   final double offsetY;
   final double rotation;
 
-  GalleryFaceCrop copyWith({
-    double? scale,
-    double? offsetX,
-    double? offsetY,
-    double? rotation,
-  }) => GalleryFaceCrop(
-    scale: scale ?? this.scale,
-    offsetX: offsetX ?? this.offsetX,
-    offsetY: offsetY ?? this.offsetY,
-    rotation: rotation ?? this.rotation,
-  );
+  GalleryFaceCrop copyWith({double? scale, double? offsetX, double? offsetY}) =>
+      GalleryFaceCrop(
+        scale: scale ?? this.scale,
+        offsetX: offsetX ?? this.offsetX,
+        offsetY: offsetY ?? this.offsetY,
+        rotation: rotation,
+      );
 }
 
 /// A frozen design snapshot. This loader never opens production reference DBs.
@@ -124,14 +120,9 @@ class GalleryData {
 }
 
 class GalleryScene {
-  GalleryScene(
-    this.id,
-    this.group,
-    this.name,
-    this.query,
-    this.variant,
-    this.width,
-  );
+  // Keep the original positions and type checks for the fixture's group,
+  // title and preview width. Only the scene command is retained.
+  GalleryScene(this.id, String _, String _, this.query, this.variant, int? _);
 
   factory GalleryScene.fromList(List<dynamic> row) => GalleryScene(
     row[0] as String,
@@ -143,11 +134,8 @@ class GalleryScene {
   );
 
   final String id;
-  final String group;
-  final String name;
   final GalleryRecord query;
   final String? variant;
-  final int? width;
 }
 
 class GalleryCard {
@@ -314,12 +302,12 @@ class GalleryCard {
 }
 
 enum GalleryCurrency {
-  cny(100, '元'),
-  jpy(1, '日元'),
-  hkd(100, '港元'),
-  mop(100, '澳门元');
+  cny(100),
+  jpy(1),
+  hkd(100),
+  mop(100);
 
-  const GalleryCurrency(this.scale, this.unit);
+  const GalleryCurrency(this.scale);
   static GalleryCurrency? fromCode(String? code) => switch (code) {
     'CNY' => cny,
     'JPY' => jpy,
@@ -328,7 +316,6 @@ enum GalleryCurrency {
     _ => null,
   };
   final int scale;
-  final String unit;
 
   String format(int amount) => switch (this) {
     cny => '¥${formatGalleryMoney(amount)}',

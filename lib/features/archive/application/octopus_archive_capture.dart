@@ -10,6 +10,7 @@ import '../domain/card_fingerprint.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/card_types.dart';
 import '../domain/pending_card_save.dart';
+import 'src/capture_evidence.dart';
 
 String? _idm(Object? idm) {
   if (idm is! String) return null;
@@ -64,15 +65,7 @@ PendingCardSave? captureOctopusArchive(
         if (result != null) 'octopusPurse': captureOctopusPurse(result),
         'felicaSystems': captureFelicaSystems(card),
       },
-      rawEvidence: [
-        for (final issue in metadataIssues)
-          {
-            'kind': 'native_metadata_issue',
-            'sessionId': attemptId,
-            ...issue.toJson(),
-          },
-        for (final frame in frames) frame.toJson(),
-      ],
+      rawEvidence: archiveEvidence(attemptId, frames, metadataIssues).toList(),
     ).encode(),
   );
 }

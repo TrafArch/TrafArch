@@ -15,7 +15,15 @@ class DemoDate extends Date { static now() { return Date.parse('2026-10-27T09:41
 const context = vm.createContext({Date:DemoDate,URLSearchParams,location:{search:'?read=1'},matchMedia:()=>({matches:false,addEventListener(){}}),document:{querySelectorAll:()=>[el]},setTimeout:()=>0,clearTimeout(){},Blob,URL,console});
 vm.runInContext(script, context);
 const run = code => vm.runInContext(code, context);
-const data = JSON.parse(run('JSON.stringify({cards:CARDS,trips:DATA.trips,ledgers:CARD_LEDGER,raw:CARD_RAW,rawFields:RAW_FIELDS,footprints:FOOTPRINTS,palettes:PALETTES,sources:SOURCES,modes:MODES,expertTabs:TABS,qrValid:qrFixture(false),qrExpired:qrFixture(true)})'));
+const data = JSON.parse(run(`JSON.stringify({
+  cards: CARDS.map(({time, place, faceImg, ...card}) => card),
+  trips: DATA.trips, ledgers: CARD_LEDGER,
+  raw: {shanghai: {sfi18: CARD_RAW.shanghai.sfi18, sfi1e: CARD_RAW.shanghai.sfi1e}},
+  footprints: FOOTPRINTS, sources: SOURCES, modes: MODES, expertTabs: TABS,
+  qrValid: qrFixture(false), qrExpired: qrFixture(true)
+})`));
+delete data.qrValid.acquiredAt;
+delete data.qrExpired.acquiredAt;
 run(`globalThis.sections=[]; expertSection=(title,rows,open=true,extra='')=>{sections.push({title,rows,open,extra});return '';};`);
 // The source mockup can embed complete production reference snapshots.
 const emptySystem = name => ({

@@ -14,8 +14,12 @@ import 'package:transit_card_analyzer/gallery/gallery_layout.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/gallery_back_gesture.dart';
 import 'support/gallery_capture.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 import 'support/gallery_wallpaper.dart';
 
@@ -69,12 +73,7 @@ void main() {
   });
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
   });
   tearDown(() => c.dispose());
   Future<void> mount(
@@ -83,35 +82,26 @@ void main() {
     double height = 892,
     GlobalKey? boundary,
   }) async {
-    tester.view.physicalSize = Size(width, height);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
+    tester.useGallerySize(Size(width, height));
+    await tester.mountAndSettle(
       RepaintBoundary(
         key: boundary,
         child: GalleryApp(controller: c),
       ),
     );
-    await tester.pumpAndSettle();
   }
 
   // The main route remains mounted offstage after an opaque subpage settles.
   // Include it when measuring the retained bar and its interaction guards.
-  final navigation = find.byKey(
-    const ValueKey('gallery-navigation'),
-    skipOffstage: false,
-  );
+  final navigation = find.byValueKey('gallery-navigation', skipOffstage: false);
   double navigationTop(WidgetTester tester) => tester.getTopLeft(navigation).dy;
   void expectNavigationBlocked(WidgetTester tester, bool blocked) {
     expect(navigation, findsOneWidget);
     expect(
       tester
           .widget<IgnorePointer>(
-            find
-                .ancestor(
-                  of: navigation,
-                  matching: find.byType(IgnorePointer, skipOffstage: false),
-                )
+            navigation
+                .ancestor(find.byType(IgnorePointer, skipOffstage: false))
                 .first,
           )
           .ignoring,
@@ -120,11 +110,8 @@ void main() {
     expect(
       tester
           .widget<ExcludeFocus>(
-            find
-                .ancestor(
-                  of: navigation,
-                  matching: find.byType(ExcludeFocus, skipOffstage: false),
-                )
+            navigation
+                .ancestor(find.byType(ExcludeFocus, skipOffstage: false))
                 .first,
           )
           .excluding,
@@ -133,11 +120,8 @@ void main() {
     expect(
       tester
           .widget<ExcludeSemantics>(
-            find
-                .ancestor(
-                  of: navigation,
-                  matching: find.byType(ExcludeSemantics, skipOffstage: false),
-                )
+            navigation
+                .ancestor(find.byType(ExcludeSemantics, skipOffstage: false))
                 .first,
           )
           .excluding,
@@ -154,8 +138,7 @@ void main() {
       final resting = navigationTop(tester);
       expectNavigationBlocked(tester, false);
 
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pump();
+      await tester.tapAndPump(find.byTooltip('设置'));
       expect(navigationTop(tester), closeTo(resting, .1));
       await tester.pump(const Duration(milliseconds: 130));
       final entering = navigationTop(tester);
@@ -178,24 +161,19 @@ void main() {
 
       // Use the settings entry to reach the next level of the actual stack.
       await tester.ensureVisible(find.text('知识库'));
-      await tester.tap(find.text('知识库'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 130));
+      await tester.tapAndPump(find.text('知识库'), advanceMs: 130);
       expect(c.page, GalleryPage.knowledge);
       expect(navigationTop(tester), closeTo(sunk, .1));
       await tester.pumpAndSettle();
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      await tester.previewBackSwipe(.5);
       expect(navigationTop(tester), closeTo(sunk, .1));
-      await sendBackGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.cancelBackSwipeAndSettle();
       expect(navigationTop(tester), closeTo(sunk, .1));
 
       c.back();
       await tester.pumpAndSettle();
       expect(navigationTop(tester), closeTo(sunk, .1));
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      await tester.previewBackSwipe(.5);
       final preview = navigationTop(tester);
       expect(preview, closeTo((resting + sunk) / 2, .1));
       expectNavigationBlocked(tester, true);
@@ -206,8 +184,7 @@ void main() {
       expect(c.page, GalleryPage.settings);
 
       c.back();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpFromStart(120);
       expect(navigationTop(tester), inExclusiveRange(resting, sunk));
       await tester.pumpAndSettle();
       expect(navigationTop(tester), closeTo(resting, .1));
@@ -221,9 +198,7 @@ void main() {
   ) async {
     await mount(tester);
     final resting = navigationTop(tester);
-    await tester.tap(find.byKey(const ValueKey('nav-cards')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAndPump(find.byValueKey('nav-cards'), advanceMs: 90);
     expect(navigationTop(tester), closeTo(resting, .1));
     await tester.pumpAndSettle();
     expect(navigationTop(tester), closeTo(resting, .1));
@@ -234,8 +209,7 @@ void main() {
         card: c.savedCards.first,
         anchor: const Rect.fromLTWH(330, 180, 36, 36),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pumpFromStart(120);
       expect(navigationTop(tester), closeTo(resting, .1));
       await tester.pumpAndSettle();
       expect(navigationTop(tester), closeTo(resting, .1));
@@ -252,17 +226,13 @@ void main() {
     c.docked = true;
     await mount(tester);
     final resting = navigationTop(tester);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 130));
+    await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 130);
     expect(navigationTop(tester), closeTo(resting, .1));
     await tester.pumpAndSettle();
     expect(navigationTop(tester), closeTo(resting, .1));
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    await tester.previewBackSwipe(.5);
     expect(navigationTop(tester), closeTo(resting, .1));
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     c.back();
     await tester.pumpAndSettle();
     expect(navigationTop(tester), closeTo(resting, .1));
@@ -277,8 +247,7 @@ void main() {
         const FakeAccessibilityFeatures(disableAnimations: true);
     await mount(tester);
     final resting = navigationTop(tester);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pump();
+    await tester.tapAndPump(find.byTooltip('设置'));
     expect(navigationTop(tester) - resting, closeTo(62 + 18 + 8, .1));
     expectNavigationBlocked(tester, true);
     c.back();
@@ -294,9 +263,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await mount(tester);
     final resting = navigationTop(tester);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 70));
+    await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 70);
     expect(navigationTop(tester), inExclusiveRange(resting, resting + 88));
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
@@ -315,8 +282,7 @@ void main() {
     'floating navigation preserves selection and scroll through card detail',
     (tester) async {
       await mount(tester, height: 520);
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
       final wallet = galleryVerticalScroll();
       final position = tester.state<ScrollableState>(wallet).position;
       expect(position.maxScrollExtent, greaterThan(0));
@@ -326,14 +292,11 @@ void main() {
       final card = c.savedCards[2];
       await tester.ensureVisible(find.text(card.name).first);
       final savedOffset = position.pixels;
-      await tester.tap(find.text(card.name).first);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 90));
+      await tester.tapAndPump(find.text(card.name).first, advanceMs: 90);
       expect(c.page, GalleryPage.detail);
       expect(navigationTop(tester), greaterThan(resting));
       await tester.pumpAndSettle();
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+      await tester.previewBackSwipe(.4);
       final preview = navigationTop(tester);
       await sendBackGesture(tester, 'commitBackGesture');
       expect(navigationTop(tester), closeTo(preview, .1));
@@ -348,9 +311,7 @@ void main() {
       );
 
       // Reverse an entry before it completes, then immediately open another.
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 70);
       final entering = navigationTop(tester);
       c.back();
       await tester.pump();
@@ -375,10 +336,9 @@ void main() {
     (tester) async {
       final semantics = tester.ensureSemantics();
       await mount(tester);
-      final home = find.byKey(const ValueKey('nav-home'), skipOffstage: false);
-      final gesture = find.descendant(
-        of: home,
-        matching: find.byType(GestureDetector, skipOffstage: false),
+      final home = find.byValueKey('nav-home', skipOffstage: false);
+      final gesture = home.descendant(
+        find.byType(GestureDetector, skipOffstage: false),
       );
       final focus = Focus.of(tester.element(gesture));
       focus.requestFocus();
@@ -386,9 +346,7 @@ void main() {
       expect(focus.hasFocus, isTrue);
       expect(find.semantics.byLabel('首页'), findsOne);
       final oldHit = tester.getCenter(home);
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 30);
       expectNavigationBlocked(tester, true);
       expect(home.hitTestable(), findsNothing);
       expect(focus.canRequestFocus, isFalse);
@@ -422,8 +380,7 @@ void main() {
           tester.view.padding = FakeViewPadding(bottom: safe);
           await tester.pumpAndSettle();
           final resting = navigationTop(tester);
-          await tester.tap(find.byTooltip('设置'));
-          await tester.pumpAndSettle();
+          await tester.tapAndSettle(find.byTooltip('设置'));
           expect(
             navigationTop(tester) - resting,
             closeTo(62 + safe + 18 + 8, .1),
@@ -453,17 +410,13 @@ void main() {
   testWidgets('side rail ignores subpage route progress', (tester) async {
     await mount(tester, width: 1024);
     final resting = tester.getRect(navigation);
-    await tester.tap(find.byTooltip('设置'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 130));
+    await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 130);
     expect(tester.getRect(navigation), resting);
     await tester.pumpAndSettle();
     expect(tester.getRect(navigation), resting);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+    await tester.previewBackSwipe(.5);
     expect(tester.getRect(navigation), resting);
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     c.back();
     await tester.pumpAndSettle();
     expect(tester.getRect(navigation), resting);
@@ -494,25 +447,20 @@ void main() {
 
       final resting = navigationTop(tester);
       await capture('nav-rest');
-      await tester.tap(find.byTooltip('设置'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAndPump(find.byTooltip('设置'), advanceMs: 60);
       expect(navigationTop(tester), greaterThan(resting + 8));
       await capture('nav-entering');
       await tester.pumpAndSettle();
       final sunk = navigationTop(tester);
       expect(sunk - resting, closeTo(62 + 24 + 18 + 8, .1));
       await capture('nav-sunk');
-      await sendBackGesture(tester, 'startBackGesture');
-      await sendBackGesture(tester, 'updateBackGestureProgress', .5);
+      await tester.previewBackSwipe(.5);
       await capture('nav-back-preview');
-      await sendBackGesture(tester, 'cancelBackGesture');
-      await tester.pumpAndSettle();
+      await tester.cancelBackSwipeAndSettle();
       expect(navigationTop(tester), closeTo(sunk, .1));
       await capture('nav-back-cancelled');
       c.back();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpFromStart(200);
       expect(navigationTop(tester), inExclusiveRange(resting, sunk));
       await capture('nav-returning');
       await tester.pumpAndSettle();
@@ -538,7 +486,7 @@ void main() {
       for (final page in GalleryController.visibleMainPages) {
         c.navigate(page);
         await tester.pumpAndSettle();
-        final capsule = find.byKey(const ValueKey('nav-capsule'));
+        final capsule = find.byValueKey('nav-capsule');
         final origin = tester.getTopLeft(capsule).dx;
         for (final dx in [-170.0, 170.0]) {
           await swipe(tester, dx);
@@ -555,9 +503,9 @@ void main() {
     (tester) async {
       await mount(tester);
       Finder surface(GalleryPage page) => find
+          .byKey(ValueKey(page))
           .descendant(
-            of: find.byKey(ValueKey(page)),
-            matching: find.byWidgetPredicate(
+            find.byWidgetPredicate(
               (widget) =>
                   widget is ListView ||
                   widget is ReorderableListView ||
@@ -574,22 +522,18 @@ void main() {
             ),
           )
           .opacity;
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.tapAndPump(find.byValueKey('nav-cards'), advanceMs: 60);
       expect(tester.getTopLeft(home).dx, lessThan(0));
       expect(tester.getTopLeft(cards).dx, greaterThan(0));
       final beforeReverse = opacity(GalleryPage.home);
       expect(beforeReverse, inExclusiveRange(0, 1));
       expect(opacity(GalleryPage.cards), inExclusiveRange(0, 1));
-      await tester.tap(find.byKey(const ValueKey('nav-home')));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 30));
+      await tester.tapAndPump(find.byValueKey('nav-home'), advanceMs: 30);
       expect(opacity(GalleryPage.home), greaterThan(beforeReverse));
       await tester.pumpAndSettle();
       expect(c.page, GalleryPage.home);
       expect(tester.getTopLeft(home).dx, 0);
-      expect(find.byKey(const ValueKey(GalleryPage.cards)), findsNothing);
+      expect(find.byValueKey(GalleryPage.cards), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -599,23 +543,17 @@ void main() {
       c.hasRead = true;
       c.navigate(GalleryPage.expert);
       await mount(tester, width: 360);
-      final strip = find.byKey(
-        PageStorageKey('gallery-${c.generation}-expert-tabs'),
-      );
-      await tester.drag(strip, const Offset(-220, 0));
-      await tester.pumpAndSettle();
+      final strip = find.byStorageKey('gallery-${c.generation}-expert-tabs');
+      await tester.dragAndSettle(strip, const Offset(-220, 0));
       expect(c.page, GalleryPage.expert);
       expect(c.expertTab, 0);
-      await tester.tap(find.text('APDU / Raw Data'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('APDU / Raw Data'));
       expect(c.expertTab, 3);
       await swipe(tester, -160);
       expect(c.page, GalleryPage.expert);
       expect(c.expertTab, 3);
-      await tester.tap(find.byKey(const ValueKey('nav-cards')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('nav-expert')));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.byValueKey('nav-cards'));
+      await tester.tapAndSettle(find.byValueKey('nav-expert'));
       await swipe(tester, 160);
       expect(c.page, GalleryPage.expert);
       expect(c.expertTab, 3);
@@ -654,11 +592,11 @@ void main() {
             MediaQueryData(viewPadding: EdgeInsets.only(bottom: safe)),
             docked: docked,
           );
-          final nav = find.byKey(const ValueKey('nav-home'));
+          final nav = find.byValueKey('nav-home');
           final navBottom = tester.getBottomLeft(nav).dy;
           expect(navBottom, lessThanOrEqualTo(892 - layout.bottomSpace + .1));
           final list = tester.widget<ListView>(
-            find.byKey(PageStorageKey('gallery-${c.generation}-home-inspect')),
+            find.byStorageKey('gallery-${c.generation}-home-inspect'),
           );
           expect((list.padding! as EdgeInsets).bottom, layout.listBottom);
           tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -692,21 +630,16 @@ void main() {
     for (final width in [412.0, 360.0, 320.0]) {
       for (final scale in [1.0, 1.5, 2.0]) {
         tester.view.physicalSize = Size(width, 2400);
-        tester.platformDispatcher.textScaleFactorTestValue = scale;
-        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        tester.useGalleryTextScale(scale);
         c.update(() {});
         await tester.pumpAndSettle();
         final currencyLeftEdges = <double>[];
         for (final card in c.savedCards) {
-          final currencyFinder = find.byKey(
-            ValueKey('wallet-currency-${card.id}'),
-          );
-          final numberFinder = find.byKey(ValueKey('wallet-number-${card.id}'));
+          final currencyFinder = find.byValueKey('wallet-currency-${card.id}');
+          final numberFinder = find.byValueKey('wallet-number-${card.id}');
           final currency = tester.getRect(currencyFinder);
           final number = tester.getRect(numberFinder);
-          final panel = tester.getRect(
-            find.byKey(ValueKey('wallet-card-${card.id}')),
-          );
+          final panel = tester.rectByValueKey('wallet-card-${card.id}');
           final appliedScale =
               currency.width / tester.getSize(currencyFinder).width;
           currencyLeftEdges.add(currency.left);
@@ -725,9 +658,7 @@ void main() {
           ('octopus', r'HK$'),
         ]) {
           expect(
-            tester
-                .widget<Text>(find.byKey(ValueKey('wallet-currency-$id')))
-                .data,
+            tester.widget<Text>(find.byValueKey('wallet-currency-$id')).data,
             label,
           );
         }
@@ -755,10 +686,8 @@ void main() {
           tester.view.padding = FakeViewPadding(bottom: bottom, right: right);
           c.update(() => c.docked = docked);
           await tester.pumpAndSettle();
-          final navigation = tester.getRect(
-            find.byKey(const ValueKey('gallery-navigation')),
-          );
-          final home = tester.getRect(find.byKey(const ValueKey('nav-home')));
+          final navigation = tester.rectByValueKey('gallery-navigation');
+          final home = tester.rectByValueKey('nav-home');
           expect(navigation.right, lessThanOrEqualTo(892 - right));
           expect(home.bottom, lessThanOrEqualTo(412 - bottom));
           expect(tester.takeException(), isNull);
@@ -778,9 +707,8 @@ void main() {
         card: c.savedCards.first,
         anchor: anchor,
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 35));
-      final menu = find.byKey(const ValueKey('gallery-dropdown'));
+      await tester.pumpFromStart(35);
+      final menu = find.byValueKey('gallery-dropdown');
       expect(tester.getRect(menu).right, closeTo(anchor.right, .1));
       await tester.pumpAndSettle();
       expect(tester.getRect(menu).bottom, closeTo(anchor.top - 6, .1));
@@ -798,14 +726,14 @@ void main() {
       mockGalleryWallpaper(tester, () => seed);
       await mount(tester);
       expect(c.hasRead, isFalse);
-      GalleryTokens tokens() => Theme.of(
-        tester.element(find.byKey(const ValueKey('gallery-brand-mark'))),
-      ).extension<GalleryTokens>()!;
+      GalleryTokens tokens() =>
+          Theme.of(tester.element(find.byValueKey('gallery-brand-mark')))
+              .extension<GalleryTokens>()!;
       final initial = tokens().action;
       expect(tokens().dynamic, isTrue);
       expect(initial, GalleryColorEngine.tokens(seed, dark: false).primary);
       final mark = tester.widget<SvgPicture>(
-        find.byKey(const ValueKey('gallery-brand-mark')),
+        find.byValueKey('gallery-brand-mark'),
       );
       expect(mark.colorFilter, isNotNull);
       expect((mark.bytesLoader as SvgAssetLoader).colorMapper, isNull);
@@ -836,33 +764,21 @@ void main() {
       c.hasRead = true;
       c.current.saved = true;
       await mount(tester, width: 320);
+      void expectFontSize(Finder field, double size) {
+        expect(tester.widget<Text>(field).style!.fontSize, size);
+      }
+
       for (final scale in [1.0, 1.5, 2.0]) {
-        tester.platformDispatcher.textScaleFactorTestValue = scale;
-        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        tester.useGalleryTextScale(scale);
         c.update(() {});
         await tester.pumpAndSettle();
-        final face = tester.getRect(
-          find.byKey(const ValueKey('card-face-shanghai')),
-        );
-        final title = tester.getRect(
-          find.byKey(const ValueKey('face-title-shanghai')),
-        );
-        final number = tester.getRect(
-          find.byKey(const ValueKey('face-card-number-shanghai')),
-        );
-        expect(
-          find.byKey(const ValueKey('face-balance-label-shanghai')),
-          findsNothing,
-        );
-        final currency = tester.getRect(
-          find.byKey(const ValueKey('face-currency-shanghai')),
-        );
-        final balance = tester.getRect(
-          find.byKey(const ValueKey('face-number-shanghai')),
-        );
-        final brand = tester.getRect(
-          find.byKey(const ValueKey('face-brand-shanghai')),
-        );
+        final face = tester.rectByValueKey('card-face-shanghai');
+        final title = tester.rectByValueKey('face-title-shanghai');
+        final number = tester.rectByValueKey('face-card-number-shanghai');
+        expect(find.byValueKey('face-balance-label-shanghai'), findsNothing);
+        final currency = tester.rectByValueKey('face-currency-shanghai');
+        final balance = tester.rectByValueKey('face-number-shanghai');
+        final brand = tester.rectByValueKey('face-brand-shanghai');
         expect(title.left, closeTo(face.left + 20, 1.5));
         expect(title.top, closeTo(face.top + 20, 1.5));
         expect(currency.left, closeTo(title.left, 1.5));
@@ -874,50 +790,20 @@ void main() {
         expect(brand.right, closeTo(face.right - 20, 1.5));
         expect(brand.bottom, closeTo(number.bottom, 1.5));
         expect(brand.size, const Size(64, 86));
-        final tunion = tester.getRect(
-          find.byKey(const ValueKey('face-tunion-shanghai')),
-        );
-        final cityUnion = tester.getRect(
-          find.byKey(const ValueKey('face-cu-shanghai')),
-        );
+        final tunion = tester.rectByValueKey('face-tunion-shanghai');
+        final cityUnion = tester.rectByValueKey('face-cu-shanghai');
         expect(tunion.size, const Size(64, 42));
         expect(cityUnion.size, const Size(64, 42));
         expect(tunion.left, closeTo(cityUnion.left, .5));
         expect(tunion.right, closeTo(cityUnion.right, .5));
         expect(cityUnion.top - tunion.bottom, closeTo(2, .5));
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('face-title-shanghai')))
-              .style!
-              .fontSize,
-          20,
-        );
-        expect(
-          tester
-              .widget<Text>(
-                find.byKey(const ValueKey('face-currency-shanghai')),
-              )
-              .style!
-              .fontSize,
-          14,
-        );
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('face-number-shanghai')))
-              .style!
-              .fontSize,
-          20,
-        );
-        expect(
-          tester
-              .widget<Text>(
-                find.descendant(
-                  of: find.byKey(const ValueKey('face-card-number-shanghai')),
-                  matching: find.byType(Text),
-                ),
-              )
-              .style!
-              .fontSize,
+        expectFontSize(find.byValueKey('face-title-shanghai'), 20);
+        expectFontSize(find.byValueKey('face-currency-shanghai'), 14);
+        expectFontSize(find.byValueKey('face-number-shanghai'), 20);
+        expectFontSize(
+          find
+              .byValueKey('face-card-number-shanghai')
+              .descendant(find.byType(Text)),
           14,
         );
         expect(tester.takeException(), isNull);
@@ -940,11 +826,11 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(
-      tester.getSize(find.byKey(const ValueKey('face-brand-shanghai'))),
+      tester.getSize(find.byValueKey('face-brand-shanghai')),
       const Size(68, 44),
     );
     expect(
-      tester.getSize(find.byKey(const ValueKey('face-tunion-shanghai'))),
+      tester.getSize(find.byValueKey('face-tunion-shanghai')),
       const Size(68, 44),
     );
     expect(tester.takeException(), isNull);
@@ -960,9 +846,9 @@ void main() {
           ..themeMode = ThemeMode.light;
         await mount(tester);
 
-        final nav = find.byKey(const ValueKey('nav-home'), skipOffstage: false);
-        final header = find.byKey(
-          const ValueKey('main-action-group'),
+        final nav = find.byValueKey('nav-home', skipOffstage: false);
+        final header = find.byValueKey(
+          'main-action-group',
           skipOffstage: false,
         );
         final homeLabel = find.descendant(
@@ -970,7 +856,7 @@ void main() {
           matching: find.text('首页', skipOffstage: false),
           skipOffstage: false,
         );
-        final bar = find.byKey(const ValueKey('nav-bar'), skipOffstage: false);
+        final bar = find.byValueKey('nav-bar', skipOffstage: false);
 
         void expectCurrentChrome() {
           final tokens = Theme.of(tester.element(header))
@@ -996,18 +882,11 @@ void main() {
           ('深色', ThemeMode.dark),
           ('浅色', ThemeMode.light),
         ]) {
-          await tester.tap(find.byTooltip('设置'));
-          await tester.pumpAndSettle();
+          await tester.tapAndSettle(find.byTooltip('设置'));
           final option = find.text(label);
-          await tester.scrollUntilVisible(
-            option,
-            250,
-            scrollable: galleryVerticalScroll(),
-          );
-          await tester.ensureVisible(option);
-          await tester.pumpAndSettle();
-          await tester.tap(option);
-          await tester.pump();
+          await tester.scrollGalleryTo(option, 250);
+          await tester.ensureVisibleAndSettle(option);
+          await tester.tapAndPump(option);
           expect(c.themeMode, targetMode);
           await tester.pump(
             Duration(milliseconds: targetMode == ThemeMode.dark ? 120 : 300),
@@ -1037,14 +916,13 @@ void main() {
       c.monet = false;
       c.themeMode = ThemeMode.light;
       await mount(tester);
-      final mark = find.byKey(const ValueKey('gallery-brand-mark'));
+      final mark = find.byValueKey('gallery-brand-mark');
       ThemeData theme() => Theme.of(tester.element(mark));
       GalleryTokens tokens() => theme().extension<GalleryTokens>()!;
       final initial = tokens();
       final originalElement = tester.element(mark);
       c.update(() => c.palette = 'teal');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 130));
+      await tester.pumpFromStart(130);
       final middle = tokens();
       expect(middle.canvas, isNot(initial.canvas));
       expect(
@@ -1074,8 +952,7 @@ void main() {
       );
 
       c.update(() => c.palette = 'amber');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pumpFromStart(80);
       tester.platformDispatcher.accessibilityFeaturesTestValue =
           const FakeAccessibilityFeatures(disableAnimations: true);
       await tester.pump();
@@ -1098,7 +975,7 @@ void main() {
     mockGalleryWallpaper(tester, () => const Color(0xfffbc02d));
     c.themeMode = ThemeMode.dark;
     await mount(tester);
-    final brand = find.byKey(const ValueKey('gallery-brand-mark'));
+    final brand = find.byValueKey('gallery-brand-mark');
     final t = Theme.of(tester.element(brand)).extension<GalleryTokens>()!;
     expect(t.dynamic, isTrue);
     expect(t.surface.toARGB32(), 0xff201c16);
@@ -1106,18 +983,16 @@ void main() {
       find.widgetWithText(TextButton, '开始读取'),
     );
     expect(read.style!.backgroundColor!.resolve({}), t.action);
-    final capsule = tester.widget<DecoratedBox>(
-      find.byKey(const ValueKey('nav-capsule')),
-    );
+    final capsule = tester.widget<DecoratedBox>(find.byValueKey('nav-capsule'));
     expect((capsule.decoration as ShapeDecoration).color, t.tone);
 
-    final panel = find.byKey(const ValueKey('gallery-modal-surface'));
+    final panel = find.byValueKey('gallery-modal-surface');
     c.hasRead = true;
     c.showOverlay(GalleryOverlay.trip, trip: c.trips.first);
     await tester.pumpAndSettle();
     expect(tester.widget<Material>(panel).color, t.surface);
     final handle = tester.widget<Container>(
-      find.byKey(const ValueKey('gallery-sheet-handle')),
+      find.byValueKey('gallery-sheet-handle'),
     );
     expect((handle.decoration! as BoxDecoration).color, t.mutedText);
     c.back();
@@ -1126,7 +1001,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<Material>(panel).color, t.surface);
     final input = tester.widget<InputDecorator>(
-      find.descendant(of: panel, matching: find.byType(InputDecorator)),
+      panel.descendant(find.byType(InputDecorator)),
     );
     expect(input.decoration.fillColor, t.inputContainer);
     expect(input.decoration.focusedBorder!.borderSide.color, t.action);
@@ -1144,9 +1019,9 @@ void main() {
       // Gallery interpolates the Material and chart roles in one transition.
       expect(app.themeAnimationDuration, Duration.zero);
       expect(app.themeAnimationCurve, Curves.easeInOutCubic);
-      GalleryTokens tokens() => Theme.of(
-        tester.element(find.byKey(const ValueKey('gallery-brand-mark'))),
-      ).extension<GalleryTokens>()!;
+      GalleryTokens tokens() =>
+          Theme.of(tester.element(find.byValueKey('gallery-brand-mark')))
+              .extension<GalleryTokens>()!;
       expect(tokens().dynamic, isTrue);
       expect(
         tokens().action,
@@ -1210,8 +1085,7 @@ void main() {
       c.cards[2].rawBalance = '暂不可用';
       c.cards[3].rawBalance = 'HK\$123456.78';
       await mount(tester, width: 320);
-      tester.platformDispatcher.textScaleFactorTestValue = 2;
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.useGalleryTextScale(2);
       Future<void> auditEntireList(String state) async {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: state);
@@ -1221,7 +1095,7 @@ void main() {
             )
             .first;
         final scroll = tester.state<ScrollableState>(
-          find.descendant(of: list, matching: find.byType(Scrollable)).first,
+          list.descendant(find.byType(Scrollable)).first,
         );
         scroll.position.jumpTo(0);
         await tester.pumpAndSettle();

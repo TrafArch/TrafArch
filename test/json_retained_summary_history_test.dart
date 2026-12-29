@@ -13,6 +13,7 @@ import 'package:transit_card_analyzer/features/archive/domain/card_session_snaps
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 
+import 'support/archive_captures.dart';
 import 'support/test_database.dart';
 
 void main() {
@@ -134,10 +135,7 @@ CardArchiveDocument _document(String id, int at, int sequence) =>
         updatedAt: at,
         lastReadAt: at,
         sessionDataJson: CardSessionSnapshot(
-          context: const ArchiveContext(
-            currencyCode: 'CNY',
-            minorUnitDigits: 2,
-          ),
+          context: cnyContext,
           trips: [
             TransitTrip(
               time: DateTime.utc(2026, 10, 26, 8, sequence),

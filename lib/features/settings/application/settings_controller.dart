@@ -10,14 +10,10 @@ import '../../../shared/domain/archive_conflict_policy.dart';
 class SettingsController extends OwnedNotifier {
   @Deprecated('随时读取已在正式版移除，仅用于旧安装迁移兼容。')
   bool get readAnytimeEnabled => _values[SettingsKeys.readAnytimeEnabled] == 'true';
-  SettingsController(
-    this.store,
-    this.logger, {
-    this._browser = const MethodChannelFeedbackBrowser(),
-  });
+  SettingsController(this.store, this.logger);
+  static const FeedbackBrowser _browser = MethodChannelFeedbackBrowser();
   final SettingsStore store;
   final AppLogger logger;
-  final FeedbackBrowser _browser;
   final Map<String, String> _values = {};
   final Map<String, int> _revisions = {};
   ArchiveConflictPolicy? _archiveConflictPolicy =
@@ -204,10 +200,6 @@ class SettingsController extends OwnedNotifier {
     await write;
     await logger.flush();
   }
-
-  @Deprecated('随时读取已在正式版移除；仅保存旧偏好，不启动非首页监听。')
-  Future<void> setReadAnytimeEnabled(bool value) =>
-      _set(SettingsKeys.readAnytimeEnabled, value.toString());
 
   Future<void> setAutoSaveEnabled(bool value) =>
       _set(SettingsKeys.autoSaveEnabled, value.toString());

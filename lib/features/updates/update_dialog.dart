@@ -330,11 +330,12 @@ class _UpdateDialogState extends State<UpdateDialog> {
         FilledButton(onPressed: enabled ? callback : null, child: Text(label));
     Widget dismiss(String label) =>
         TextButton(onPressed: _close, child: Text(label));
+    List<Widget> choice(String later, String action, VoidCallback callback) => [
+      dismiss(later),
+      mainAction(action, callback),
+    ];
     final actions = switch (c.stage) {
-      UpdateStage.available => [
-        dismiss('暂不更新'),
-        mainAction('下载更新', c.startDownload),
-      ],
+      UpdateStage.available => choice('暂不更新', '下载更新', c.startDownload),
       UpdateStage.downloading || UpdateStage.verifying => [
         TextButton(
           onPressed: !c.working && c.foreground ? c.cancelDownload : null,
@@ -342,23 +343,15 @@ class _UpdateDialogState extends State<UpdateDialog> {
         ),
         FilledButton(onPressed: _close, child: const Text('收起')),
       ],
-      UpdateStage.cleanupFailed => [
-        dismiss('关闭'),
-        mainAction('重试删除', c.discard),
-      ],
-      UpdateStage.failed => [
-        dismiss('关闭'),
-        mainAction('重新下载', c.startDownload),
-      ],
-      UpdateStage.ready => [dismiss('稍后安装'), mainAction('安装', c.install)],
-      UpdateStage.fallback => [
-        dismiss('稍后安装'),
-        mainAction(c.resumedPermission ? '继续安装' : '使用备用安装', c.installFallback),
-      ],
-      UpdateStage.permission => [
-        dismiss('稍后安装'),
-        mainAction('去设置', c.settings),
-      ],
+      UpdateStage.cleanupFailed => choice('关闭', '重试删除', c.discard),
+      UpdateStage.failed => choice('关闭', '重新下载', c.startDownload),
+      UpdateStage.ready => choice('稍后安装', '安装', c.install),
+      UpdateStage.fallback => choice(
+        '稍后安装',
+        c.resumedPermission ? '继续安装' : '使用备用安装',
+        c.installFallback,
+      ),
+      UpdateStage.permission => choice('稍后安装', '去设置', c.settings),
       UpdateStage.preparing || UpdateStage.external => [dismiss('收起')],
       UpdateStage.confirm || UpdateStage.waiting || UpdateStage.lost => [
         dismiss('收起'),
@@ -406,6 +399,7 @@ class _PackageCard extends StatelessWidget {
     final current = controller.device;
     final universal = apk.abi == CnbRelease.universal;
     final offering = controller.stage == UpdateStage.available;
+    final muted = theme.textTheme.bodySmall?.copyWith(color: tokens.muted);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: tokens.surfaceContainer,
@@ -418,10 +412,7 @@ class _PackageCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (offering && current != null) ...[
-              Text(
-                '当前版本  ${current.version} (${current.build})',
-                style: theme.textTheme.bodySmall?.copyWith(color: tokens.muted),
-              ),
+              Text('当前版本  ${current.version} (${current.build})', style: muted),
               const SizedBox(height: 5),
             ],
             Text(
@@ -440,9 +431,7 @@ class _PackageCard extends StatelessWidget {
                 Icon(Icons.android_rounded, size: 18, color: tokens.action),
                 Text(
                   universal ? '通用包' : '${apk.abi}${offering ? ' · 推荐' : ''}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: tokens.muted,
-                  ),
+                  style: muted,
                 ),
                 Text(
                   '${_mib(apk.bytes)} MiB',

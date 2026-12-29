@@ -1,3 +1,4 @@
+import '../../protocols/bytes.dart' show formatHexByte;
 import '../archive/domain/captured_archive_time.dart';
 import '../archive/domain/card_session_snapshot.dart';
 import '../transit_analysis/tunion_analysis_models.dart';
@@ -92,7 +93,7 @@ List<ExpertTransaction> recoveredExpertTransactions(
         (
           time: _clock({'civil': row['time']}),
           amount: '$amount 分（币种未知）',
-          type: '0x${type.toRadixString(16).toUpperCase().padLeft(2, '0')}',
+          type: '0x${formatHexByte(type)}',
           sequence: '$sequence',
           terminal: terminal.isEmpty ? '未知' : terminal,
           location: '未知',

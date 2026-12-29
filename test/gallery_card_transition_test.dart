@@ -8,6 +8,8 @@ import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_preferences.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_back_gesture.dart';
 import 'support/gallery_knowledge_fixture.dart';
 
@@ -44,14 +46,13 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, preferences: preferences),
     );
-    await tester.pumpAndSettle();
   }
 
-  Finder source(String id) => find.byKey(ValueKey('wallet-card-$id'));
-  Finder flight(String id) => find.byKey(ValueKey('wallet-card-flight-$id'));
+  Finder source(String id) => find.byValueKey('wallet-card-$id');
+  Finder flight(String id) => find.byValueKey('wallet-card-flight-$id');
 
   testWidgets(
     'wallet card flies between measured endpoints in both directions',
@@ -59,16 +60,15 @@ void main() {
       await mount(tester);
       final card = controller.savedCards.first;
       final before = tester.getRect(source(card.id));
-      await tester.tap(source(card.id));
-      await tester.pump();
+      await tester.tapAndPump(source(card.id));
       expect(tester.getRect(flight(card.id)), before);
       await tester.pump(const Duration(milliseconds: 60));
       expect(flight(card.id), findsOneWidget);
       final intermediate = tester.getRect(flight(card.id));
       expect(intermediate.height, greaterThan(before.height));
       expect(intermediate.top, lessThan(before.top));
-      final row = find.byKey(const ValueKey('wallet-flight-row'));
-      final detail = find.byKey(const ValueKey('wallet-flight-detail'));
+      final row = find.byValueKey('wallet-flight-row');
+      final detail = find.byValueKey('wallet-flight-detail');
       expect(tester.widget<Opacity>(row).opacity, inExclusiveRange(0, 1));
       expect(tester.widget<Opacity>(detail).opacity, inExclusiveRange(0, 1));
       expect(intermediate.height, greaterThan(300));
@@ -83,8 +83,7 @@ void main() {
       expect(row, findsNothing);
       expect(controller.page, GalleryPage.detail);
       controller.back();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.pumpFromStart(70);
       expect(flight(card.id), findsOneWidget);
       await tester.pumpAndSettle();
       expect(controller.page, GalleryPage.cards);
@@ -98,23 +97,18 @@ void main() {
   ) async {
     await mount(tester);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .4);
+    await tester.tapAndSettle(source(card.id));
+    await tester.previewBackSwipe(.4);
     expect(flight(card.id), findsOneWidget);
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     expect(controller.page, GalleryPage.detail);
     expect(
       tester.getRect(flight(card.id)),
       const Rect.fromLTWH(0, 0, 412, 892),
     );
-    expect(find.byKey(const ValueKey('wallet-flight-scrim')), findsNothing);
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .6);
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    expect(find.byValueKey('wallet-flight-scrim'), findsNothing);
+    await tester.previewBackSwipe(.6);
+    await tester.commitBackSwipeAndSettle();
     expect(controller.page, GalleryPage.cards);
     expect(controller.navigationStack.length, 1);
     expect(flight(card.id), findsNothing);
@@ -126,32 +120,21 @@ void main() {
     final oldName = card.name = '工作日早高峰的公交和地铁通勤卡' * 3;
     await mount(tester);
     final before = tester.getRect(source(card.id));
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${card.name} 管理'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('重命名'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(source(card.id));
+    await tester.tapAndSettle(find.byTooltip('${card.name} 管理'));
+    await tester.tapAndSettle(find.text('重命名'));
     await tester.enterText(find.byType(TextField), '通勤卡');
-    await tester.tap(find.text('确认'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('确认'));
     expect(card.name, '通勤卡');
     await tester.binding.handlePopRoute();
     await tester.pump();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 230));
-    final row = find.byKey(const ValueKey('wallet-flight-row'));
+    await tester.pumpFromStart(230);
+    final row = find.byValueKey('wallet-flight-row');
     expect(controller.page, GalleryPage.cards);
     expect(row, findsOneWidget);
     expect(tester.takeException(), isNull);
-    expect(
-      find.descendant(of: row, matching: find.text(oldName)),
-      findsNothing,
-    );
-    expect(
-      find.descendant(of: row, matching: find.text('通勤卡')),
-      findsOneWidget,
-    );
+    expect(row.descendant(find.text(oldName)), findsNothing);
+    expect(row.descendant(find.text('通勤卡')), findsOneWidget);
     await tester.pumpAndSettle();
     expect(tester.getRect(source(card.id)).height, lessThan(before.height));
     expect(tester.takeException(), isNull);
@@ -160,8 +143,7 @@ void main() {
   testWidgets('同卡档案刷新后预测性返回展示最新卡面，取消后继续查看原详情', (tester) async {
     await mount(tester);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(source(card.id));
 
     final updated = GalleryCard.preview(card)
       ..name = '地铁换乘公交工作日通勤卡' * 3
@@ -170,28 +152,20 @@ void main() {
       controller.cards[controller.cards.indexOf(card)] = updated;
     });
     await tester.pumpAndSettle();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
-    final row = find.byKey(const ValueKey('wallet-flight-row'));
+    await tester.previewBackSwipe(.8);
+    final row = find.byValueKey('wallet-flight-row');
     for (final text in [updated.name, '88.01']) {
-      expect(
-        find.descendant(of: row, matching: find.text(text)),
-        findsOneWidget,
-      );
+      expect(row.descendant(find.text(text)), findsOneWidget);
     }
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     expect(controller.page, GalleryPage.detail);
     expect(controller.selectedCard, same(updated));
     // A live archive update replaces the row object even for the same ID.
     controller.back();
     await tester.pump();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpFromStart(200);
     final target = tester.getRect(source(card.id));
-    final viewport = tester.getRect(
-      find.byKey(const ValueKey('wallet-flight-scrim')),
-    );
+    final viewport = tester.rectByValueKey('wallet-flight-scrim');
     final returning = tester.getRect(flight(card.id));
     final progress =
         (returning.width - target.width) / (viewport.width - target.width);
@@ -206,13 +180,10 @@ void main() {
   testWidgets('预测性返回停在预览期间同卡档案刷新，转场同步最新名称和余额', (tester) async {
     await mount(tester);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
-    final row = find.byKey(const ValueKey('wallet-flight-row'));
-    Finder inRow(String value) =>
-        find.descendant(of: row, matching: find.text(value));
+    await tester.tapAndSettle(source(card.id));
+    await tester.previewBackSwipe(.8);
+    final row = find.byValueKey('wallet-flight-row');
+    Finder inRow(String value) => row.descendant(find.text(value));
     expect(inRow(card.name), findsOneWidget);
 
     final updated = GalleryCard.preview(card)
@@ -228,8 +199,7 @@ void main() {
     final name = tester.widget<Text>(inRow(updated.name));
     await sendBackGesture(tester, 'updateBackGestureProgress', .9);
     expect(tester.widget<Text>(inRow(updated.name)), same(name));
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    await tester.commitBackSwipeAndSettle();
     expect(controller.page, GalleryPage.cards);
     expect(find.text(updated.name), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -240,13 +210,11 @@ void main() {
     final pending = Completer<GalleryFaceSnapshot?>();
     (preferences.faceStore as _Faces).reads[card.id] = pending.future;
     await mount(tester);
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
-    final preview = find.byKey(const ValueKey('wallet-flight-row'));
-    final image = find.byKey(const ValueKey('face-source-image'));
-    final previewImage = find.descendant(of: preview, matching: image);
+    await tester.tapAndSettle(source(card.id));
+    await tester.previewBackSwipe(.8);
+    final preview = find.byValueKey('wallet-flight-row');
+    final image = find.byValueKey('face-source-image');
+    final previewImage = preview.descendant(image);
     expect(preview, findsOneWidget);
     expect(previewImage, findsNothing);
     final bytes = base64Decode(
@@ -268,8 +236,7 @@ void main() {
     expect((rendered.image as MemoryImage).bytes, same(bytes));
     await sendBackGesture(tester, 'updateBackGestureProgress', .9);
     expect(previewImage, findsOneWidget);
-    await sendBackGesture(tester, 'cancelBackGesture');
-    await tester.pumpAndSettle();
+    await tester.cancelBackSwipeAndSettle();
     expect(controller.page, GalleryPage.detail);
     expect(image, findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -278,11 +245,9 @@ void main() {
   testWidgets('预测性返回停留时切换窗口，预览按当前卡包位置和手势进度对齐', (tester) async {
     await mount(tester);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
-    await sendBackGesture(tester, 'startBackGesture');
-    await sendBackGesture(tester, 'updateBackGestureProgress', .8);
-    final scrim = find.byKey(const ValueKey('wallet-flight-scrim'));
+    await tester.tapAndSettle(source(card.id));
+    await tester.previewBackSwipe(.8);
+    final scrim = find.byValueKey('wallet-flight-scrim');
     for (final size in const [Size(1200, 900), Size(412, 892)]) {
       tester.view.physicalSize = size;
       await tester.pumpAndSettle();
@@ -297,8 +262,7 @@ void main() {
       expect(actual.width, closeTo(expected.width, .1));
       expect(actual.height, closeTo(expected.height, .1));
     }
-    await sendBackGesture(tester, 'commitBackGesture');
-    await tester.pumpAndSettle();
+    await tester.commitBackSwipeAndSettle();
     expect(controller.page, GalleryPage.cards);
     expect(source(card.id).hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -309,14 +273,11 @@ void main() {
   ) async {
     await mount(tester);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAndPump(source(card.id), advanceMs: 90);
     controller.back();
     await tester.pumpAndSettle();
     expect(flight(card.id), findsNothing);
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(source(card.id));
     expect(controller.page, GalleryPage.detail);
     expect(tester.takeException(), isNull);
   });
@@ -324,8 +285,7 @@ void main() {
   testWidgets('reduced motion opens the detail with no flight', (tester) async {
     await mount(tester, reduce: true);
     final card = controller.savedCards.first;
-    await tester.tap(source(card.id));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(source(card.id));
     expect(flight(card.id), findsNothing);
     expect(controller.page, GalleryPage.detail);
     expect(tester.takeException(), isNull);
@@ -338,8 +298,7 @@ void main() {
     final card = controller.savedCards.first;
     expect(source(card.id).hitTestable(), findsOneWidget);
     controller.openCard(card);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 70));
+    await tester.pumpFromStart(70);
     expect(flight(card.id), findsNothing);
     await tester.pumpAndSettle();
     expect(controller.page, GalleryPage.detail);

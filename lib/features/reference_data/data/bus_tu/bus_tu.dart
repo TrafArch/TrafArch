@@ -271,7 +271,7 @@ final class BusTuDatabase {
     }
 
     if (classification == 2 || classification == 4) {
-      if (_matchesRail(cityCode, city, terminal, line)) return null;
+      if (_matchesRail(city, terminal, line)) return null;
     } else {
       final match = _prefix('M0.S.c', '$city$line', city: city);
       if (match.excluded) return null;
@@ -280,7 +280,7 @@ final class BusTuDatabase {
       }
     }
     if (!showBusNo ||
-        (carrier != 1 && (classification != 1 || carrier == 13))) {
+        !TunionBusCaller.routeFallbackAllowed(classification, carrier)) {
       return null;
     }
     final route = formula();
@@ -367,38 +367,15 @@ final class BusTuDatabase {
 
   // Rail labels are outside this catalog, but an original rail lookup hit
   // still prevents the generic carrier-1 route fallback.
-  static bool _matchesRail(
-    int cityCode,
-    String city,
-    String terminal,
-    String line,
-  ) {
-    final special = switch (cityCode) {
-      3910 || 7010 => '$city${line.substring(2, 4)}${line.substring(6, 8)}',
-      4520 when terminal.startsWith('45200000') =>
-        '$city${terminal.substring(8, 12)}',
-      3320 when !line.startsWith('00') =>
-        '${city}00${line.substring(0, 2)}00${line.substring(2, 4)}',
-      6510 => '$city${line.substring(4, 8)}',
-      _ => null,
-    };
-    if ((special != null && _hasRailPrefix(special)) ||
-        _hasRailPrefix('$city$line')) {
+  static bool _matchesRail(String city, String terminal, String line) {
+    final special = TunionBusCaller.specialRailKey(city, line, terminal);
+    if ((special != null && TunionBusCaller.hasRailPrefix(special)) ||
+        TunionBusCaller.hasRailPrefix('$city$line')) {
       return true;
     }
-    if (cityCode != 7910 ||
-        !terminal.startsWith('79100000') ||
-        terminal.substring(8, 10) == '00') {
-      return false;
-    }
-    final number = int.tryParse(terminal.substring(10, 12));
-    return number != null &&
-        _hasRailPrefix(
-          '${city}00${terminal.substring(8, 10)}${number.toRadixString(16).toUpperCase().padLeft(4, '0')}',
-        );
+    final fallback = TunionBusCaller.terminalRailKey(city, terminal);
+    return fallback != null && TunionBusCaller.hasRailPrefix(fallback);
   }
-
-  static bool _hasRailPrefix(String key) => TunionBusCaller.hasRailPrefix(key);
 
   /// Look up just the missing name. An existing formula or operator hit may
   /// request a name, but must never acquire a different station or service.

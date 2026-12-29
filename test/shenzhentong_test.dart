@@ -13,6 +13,48 @@ import 'package:transit_card_analyzer/protocols/transit/local/local_hex.dart';
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 import 'package:transit_card_analyzer/protocols/transit/multiapp/application_evidence.dart';
 
+import 'support/hex_fixture.dart';
+import 'support/local_wallet_fixture.dart';
+
+const _tagLost = TransportFailure(
+  kind: TransportFailureKind.tagLost,
+  code: 'TAG_LOST',
+  message: 'synthetic tag loss',
+);
+
+Future<LocalReadOutcome> _balance(List<int>? body, {List<int>? basic}) async {
+  final reader = LocalCardReader((command) async {
+    final cmd = toHex(command);
+    if (basic != null && cmd == '00B0950020') return sw9000(basic);
+    if (cmd == '805C000204') {
+      return body == null ? [0x69, 0x85] : sw9000(body);
+    }
+    return _respond(command);
+  });
+  return (await reader.read())!;
+}
+
+Future<(CardInfo, List<ApduRecord>)> _readLogs(
+  List<int> basic,
+  List<int> first,
+  List<int> second,
+) async {
+  final info = CardInfo();
+  final records = <ApduRecord>[];
+  final reader = Shenzhentong(
+    ApduExchange(
+      transceive: (cmd) async => switch (toHex(cmd)) {
+        '00B0950020' => sw9000(basic),
+        '00B201C400' => sw9000(first),
+        '00B202C400' => sw9000(second),
+        _ => [0x6A, 0x83],
+      },
+    ),
+  );
+  await reader.read(info, records);
+  return (info, records);
+}
+
 void main() {
   test('PAY.SZT 空白编号不转换为十进制档案号，余额高位仍按钱包布局解释', () async {
     final service = CardIdentificationService(KnowledgeBase.empty());
@@ -23,16 +65,13 @@ void main() {
       ('00FF00FF', '4278255360'),
     ]) {
       final basic = _basic()..setRange(16, 20, LocalHex.hexToBytes(serial));
-      final result = (await LocalCardReader((command) async {
-        return switch (_hex(command)) {
-          '00B0950020' => _ok(basic),
-          '805C000204' => _ok(List.filled(4, 0xFF)),
-          _ => _respond(command),
-        };
-      }).read())!;
-      final wallet = result.applications.singleWhere((a) => a.appId == 'shenzhen');
+      final result = await _balance(List.filled(4, 0xFF), basic: basic);
+      final wallet = result.applications.singleApp('shenzhen');
       final identity = service.identify(result.parsedCard);
-      expect(identity?.fingerprint, number == null ? null : 'local_card::$number');
+      expect(
+        identity?.fingerprint,
+        number == null ? null : 'local_card::$number',
+      );
       expect(wallet.cardNumber, number);
       expect(result.readResult.info.rawInfo, basic);
       expect(result.readResult.info.expiryDate, DateTime(2030, 12, 31));
@@ -75,9 +114,7 @@ void main() {
       expect(link.cuSelects, 4);
       expect(link.tuReads, 1);
       expect(card.info.balanceFen, 500);
-      final szt = outcome.applications.singleWhere(
-        (app) => app.appId == 'shenzhen',
-      );
+      final szt = outcome.applications.singleApp('shenzhen');
       expect(szt.confirmed, isTrue);
       expect(szt.balanceFen, 12345);
       expect(szt.recordCount, 2);
@@ -115,13 +152,11 @@ void main() {
       );
       expect(outcome.parsedCard.info.balanceFen, isNull);
       expect(
-        outcome.applications.singleWhere((app) => app.appId == 'tu').state,
+        outcome.applications.singleApp('tu').state,
         ApplicationProbeState.partial,
       );
       expect(link.sztSelects, 1);
-      final evidence = outcome.applications.singleWhere(
-        (a) => a.appId == 'shenzhen',
-      );
+      final evidence = outcome.applications.singleApp('shenzhen');
       expect(evidence.confirmed, !failSelect);
       expect(evidence.balanceFen, failSelect ? null : 12345);
     });
@@ -138,12 +173,14 @@ void main() {
       );
       expect(link.afterFailure, 0);
       expect(link.sztSelects, 1);
-      final shenzhen = outcome.applications.singleWhere((a) => a.appId == 'shenzhen');
+      final shenzhen = outcome.applications.singleApp('shenzhen');
       expect(shenzhen.state, ApplicationProbeState.partial);
       expect(shenzhen.balanceFen, failAt == '805C000204' ? null : 12345);
       expect(outcome.parsedCard.info.balanceFen, shenzhen.balanceFen);
-      expect(outcome.applications.singleWhere((a) => a.appId == 'tu').state,
-          ApplicationProbeState.notProbed);
+      expect(
+        outcome.applications.singleApp('tu').state,
+        ApplicationProbeState.notProbed,
+      );
     });
   }
 
@@ -151,18 +188,20 @@ void main() {
     final link = _TuLink(failAt: '00A40400075041592E535A54');
     final scan = await LocalCardReader(link.call).scan();
     expect(scan.result, isNull);
-    final shenzhen = scan.applications.singleWhere((a) => a.appId == 'shenzhen');
+    final shenzhen = scan.applications.singleApp('shenzhen');
     expect(shenzhen.transportFailure?.kind, TransportFailureKind.tagLost);
     expect(shenzhen.confirmed, isFalse);
-    expect(scan.applications.singleWhere((a) => a.appId == 'tu').state,
-        ApplicationProbeState.notProbed);
+    expect(
+      scan.applications.singleApp('tu').state,
+      ApplicationProbeState.notProbed,
+    );
     expect(link.afterFailure, 0);
   });
 
   test('PAY.SZT 独立识别并按 Wiki 偏移读取专用文件', () async {
     final commands = <String>[];
     final result = await LocalCardReader((command) async {
-      commands.add(_hex(command));
+      commands.add(toHex(command));
       return _respond(command);
     }).read();
     expect(result, isNotNull);
@@ -213,9 +252,7 @@ void main() {
   ]) {
     test('PAY.SZT 余额 $hex 解码为 $fen 分，BCD 仅作对照且保留原文', () async {
       final body = LocalHex.hexToBytes(hex);
-      final result = (await LocalCardReader((command) async {
-        return _hex(command) == '805C000204' ? _ok(body) : _respond(command);
-      }).read())!;
+      final result = await _balance(body);
       final local = result.readResult;
       expect(local.info.observedBalance, fen);
       expect(result.parsedCard.info.balanceFen, fen);
@@ -235,9 +272,7 @@ void main() {
     [0, 0, 0, 0, 1],
   ]) {
     test('PAY.SZT 余额长度 ${body.length} 无效时保留未知与原文', () async {
-      final result = (await LocalCardReader((command) async {
-        return _hex(command) == '805C000204' ? _ok(body) : _respond(command);
-      }).read())!;
+      final result = await _balance(body);
       expect(result.readResult.info.observedBalance, isNull);
       expect(result.parsedCard.info.balanceFen, isNull);
       expect(result.readResult.info.isSZT, isTrue);
@@ -246,9 +281,7 @@ void main() {
   }
 
   test('PAY.SZT 余额拒绝不伪造零余额且仍保留卡片身份', () async {
-    final result = (await LocalCardReader((command) async {
-      return _hex(command) == '805C000204' ? [0x69, 0x85] : _respond(command);
-    }).read())!;
+    final result = await _balance(null);
     expect(result.readResult.info.observedBalance, isNull);
     expect(result.parsedCard.info.balanceFen, isNull);
     expect(result.readResult.info.isSZT, isTrue);
@@ -258,8 +291,8 @@ void main() {
   test('TU 主钱包与 PAY.SZT 高位余额独立，不能对 TU 套深圳本地编码', () async {
     final link = _TuLink();
     final result = (await LocalCardReader((command) async {
-      if (link.selected == 'SZT' && _hex(command) == '805C000204') {
-        return _ok([0x80, 0, 0x30, 0x39]);
+      if (link.selected == 'SZT' && toHex(command) == '805C000204') {
+        return sw9000([0x80, 0, 0x30, 0x39]);
       }
       return link.call(command);
     }).read())!;
@@ -273,11 +306,7 @@ void main() {
   });
 
   test('实卡零余额日志冻结 HEX、BCD 对照和采用编码，不借用其他应用响应', () async {
-    final result = (await LocalCardReader((command) async {
-      return _hex(command) == '805C000204'
-          ? _ok([0x80, 0, 0, 0])
-          : _respond(command);
-    }).read())!;
+    final result = await _balance([0x80, 0, 0, 0]);
     Map<String, Object?> frame(int index, String aid, String stage) => {
       'index': index,
       'selectedApplication': aid,
@@ -308,28 +337,10 @@ void main() {
   });
 
   test('未知交易类型不猜收支，非法 BCD 和日历日期保留原文', () async {
-    final records = <ApduRecord>[];
-    final info = CardInfo();
     final basic = _basic()..setRange(20, 24, [0x20, 0x25, 0x02, 0x29]);
     final invalid = _log(0x09)..[22] = 0x6A;
     final unknown = _log(0x06);
-    final reader = Shenzhentong(
-      ApduExchange(
-        transceive: (cmd) async {
-          switch (_hex(cmd)) {
-            case '00B0950020':
-              return _ok(basic);
-            case '00B201C400':
-              return _ok(invalid);
-            case '00B202C400':
-              return _ok(unknown);
-            default:
-              return [0x6A, 0x83];
-          }
-        },
-      ),
-    );
-    await reader.read(info, records);
+    final (info, records) = await _readLogs(basic, invalid, unknown);
     expect(info.startDate, isNull);
     expect(info.observedBalance, isNull);
     final logs = records.where((r) => r.fileSelector == 0xC4).toList();
@@ -343,25 +354,11 @@ void main() {
   });
 
   test('截短信息不解析卡号，畸形记录保留并继续读取下一条', () async {
-    final info = CardInfo();
-    final records = <ApduRecord>[];
-    final reader = Shenzhentong(
-      ApduExchange(
-        transceive: (cmd) async {
-          switch (_hex(cmd)) {
-            case '00B0950020':
-              return _ok(_basic().sublist(0, 28));
-            case '00B201C400':
-              return _ok([1, 2, 3]);
-            case '00B202C400':
-              return _ok(_log(0x02));
-            default:
-              return [0x6A, 0x83];
-          }
-        },
-      ),
-    );
-    await reader.read(info, records);
+    final (info, records) = await _readLogs(_basic().sublist(0, 28), [
+      1,
+      2,
+      3,
+    ], _log(0x02));
     expect(info.cardNumber, isEmpty);
     expect(info.rawInfo, hasLength(28));
     expect(records.where((r) => r.hasError).single.rawBody, [1, 2, 3]);
@@ -377,13 +374,9 @@ void main() {
     var lost = false;
     final result = await LocalCardReader((cmd) async {
       expect(lost, isFalse);
-      if (_hex(cmd) == '00B201C400') {
+      if (toHex(cmd) == '00B201C400') {
         lost = true;
-        throw const TransportFailure(
-          kind: TransportFailureKind.tagLost,
-          code: 'TAG_LOST',
-          message: 'synthetic tag loss',
-        );
+        throw _tagLost;
       }
       return _respond(cmd);
     }).read();
@@ -400,7 +393,7 @@ void main() {
         transceive: (cmd) async {
           if (cmd[1] == 0xB2) {
             calls++;
-            return _ok(_log(0x09));
+            return sw9000(_log(0x09));
           }
           return [0x6A, 0x82];
         },
@@ -411,56 +404,27 @@ void main() {
   });
 }
 
-List<int> _respond(List<int> cmd) {
-  switch (_hex(cmd)) {
-    case '00A40400075041592E535A54':
-      return _ok([]);
-    case '00B0950020':
-      return _ok(_basic());
-    case '805C000204':
-      return _ok([0, 0, 0x30, 0x39]);
-    case '00B201C400':
-      return _ok(_log(0x09));
-    case '00B202C400':
-      return _ok(_log(0x02));
-    default:
-      return [0x6A, 0x82];
-  }
-}
+List<int> _respond(List<int> cmd) => switch (toHex(cmd)) {
+  '00A40400075041592E535A54' => sw9000([]),
+  '00B0950020' => sw9000(_basic()),
+  '805C000204' => sw9000([0, 0, 0x30, 0x39]),
+  '00B201C400' => sw9000(_log(0x09)),
+  '00B202C400' => sw9000(_log(0x02)),
+  _ => [0x6A, 0x82],
+};
 
 List<int> _basic() => List<int>.filled(32, 0)
   ..setRange(16, 20, [0x67, 0x45, 0x23, 0xF1])
   ..setRange(20, 24, [0x20, 0x24, 0x01, 0x02])
   ..setRange(24, 28, [0x20, 0x30, 0x12, 0x31]);
 
-List<int> _log(int kind) => [
-  0x00,
-  0x17,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0x01,
-  0x2C,
-  kind,
-  0x00,
-  0x12,
-  0x34,
-  0x56,
-  0x78,
-  0x90,
-  0x20,
-  0x26,
-  0x10,
-  0x31,
-  0x12,
-  0x34,
-  0x56,
-];
-List<int> _ok(List<int> bytes) => [...bytes, 0x90, 0x00];
-String _hex(List<int> bytes) =>
-    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
+List<int> _log(int kind) => walletRecord(
+  sequence: 0x17,
+  amount: 0x012c,
+  kind: kind,
+  terminal: '001234567890',
+  timestamp: '20261031123456',
+);
 
 class _TuLink {
   _TuLink({
@@ -481,42 +445,34 @@ class _TuLink {
   int afterFailure = 0;
 
   Future<List<int>> call(List<int> command) async {
-    final hex = _hex(command);
+    final hex = toHex(command);
     if (failed) afterFailure++;
     if (hex == failAt && (failAt != '00B201C400' || selected == 'SZT')) {
       failed = true;
-      throw const TransportFailure(
-        kind: TransportFailureKind.tagLost,
-        code: 'TAG_LOST',
-        message: 'synthetic tag loss',
-      );
+      throw _tagLost;
     }
     if (hex == '00A40000023F0000') {
       selected = null;
-      return _ok([]);
+      return sw9000([]);
     }
     if (hex.contains('A000000632010105')) {
       selected = 'TU';
-      return _ok([]);
+      return sw9000([]);
     }
     if (hex.contains('A00000000386980701')) cuSelects++;
     if (hex == '00A40400075041592E535A54') {
       sztSelects++;
       if (failSztSelect) return [0x6A, 0x82];
       selected = 'SZT';
-      return _ok([]);
+      return sw9000([]);
     }
     if (selected == 'TU') {
       if (hex == '00B0950000') {
         tuReads++;
-        final data = '02215840123456780101${serial}2024010120291231AABB';
-        return _ok([
-          for (var i = 0; i < data.length; i += 2)
-            int.parse(data.substring(i, i + 2), radix: 16),
-        ]);
+        return okHex(tuPublicFile(serial, issuer: '0221584012345678'));
       }
       if (hex == '805C000204') {
-        return rejectTuBalance ? [0x69, 0x85] : _ok([0, 0, 1, 0xF4]);
+        return rejectTuBalance ? [0x69, 0x85] : sw9000([0, 0, 1, 0xF4]);
       }
     }
     if (selected == 'SZT') return _respond(command);

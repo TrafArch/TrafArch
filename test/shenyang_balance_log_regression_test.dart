@@ -1,11 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:drift/drift.dart' show DatabaseConnection;
-import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:transit_card_analyzer/features/archive/application/archive_controller.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_records_json.dart';
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
@@ -14,23 +10,22 @@ import 'package:transit_card_analyzer/features/archive/domain/archive_export_opt
 import 'package:transit_card_analyzer/features/archive/domain/card_archive_document.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/archive/presentation/archive_record_presenter.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
-import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
-import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_adapter.dart';
-import 'package:transit_card_analyzer/features/trips/trip_journey_evidence.dart';
-import 'package:transit_card_analyzer/features/trips/trip_presentation_context.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart';
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/archive_captures.dart';
+import 'support/archive_journey_round_trip.dart';
+import 'support/hex_fixture.dart';
+import 'support/trip_tu_replay.dart';
+import 'support/live_journey_events.dart';
+import 'support/reference_controller.dart';
 import 'support/tu_scenario.dart';
 
 // Exact successful record bodies from transit_card_log_20261030_192727.txt.
@@ -110,69 +105,37 @@ const _completeCycles = <String>[
   '16221041310603401401000100790003000000021C000004562026091218463922101217221000000000000002BC0000', // 1E #29
   '152210413101760741010001009F00030000000000000006722026091218011922101217221000000000000002BC0000', // 1E #30
 ];
-const _completeCycleAmounts = <int>[
-  450, // 1E #1
-  0, // 1E #2
-  450, // 1E #3
-  0, // 1E #4
-  540, // 1E #5
-  0, // 1E #6
-  180, // 1E #7
-  540, // 1E #8
-  0, // 1E #9
-  540, // 1E #10
-  0, // 1E #11
-  100, // 1E #12
-  85, // 1E #13
-  85, // 1E #14
-  100, // 1E #15
-  100, // 1E #16
-  100, // 1E #17
-  100, // 1E #18
-  200, // 1E #19
-  200, // 1E #20
-  540, // 1E #21
-  0, // 1E #22
-  540, // 1E #23
-  0, // 1E #24
-  180, // 1E #25
-  0, // 1E #26
-  540, // 1E #27
-  0, // 1E #28
-  540, // 1E #29
-  0, // 1E #30
-];
-const _completeCycleBalances = <int>[
-  840, // 1E #1
-  1290, // 1E #2
-  1290, // 1E #3
-  1740, // 1E #4
-  740, // 1E #5
-  1280, // 1E #6
-  1280, // 1E #7
-  1000, // 1E #8
-  1000, // 1E #9
-  1000, // 1E #10
-  1540, // 1E #11
-  1540, // 1E #12
-  1640, // 1E #13
-  1725, // 1E #14
-  1810, // 1E #15
-  910, // 1E #16
-  1010, // 1E #17
-  1110, // 1E #18
-  1510, // 1E #19
-  1110, // 1E #20
-  1310, // 1E #21
-  1850, // 1E #22
-  850, // 1E #23
-  1390, // 1E #24
-  1570, // 1E #25
-  1570, // 1E #26
-  570, // 1E #27
-  1110, // 1E #28
-  1110, // 1E #29
-  1650, // 1E #30
+const _expectedCycles = [
+  (amountFen: 450, balanceFen: 840), // 1E #1
+  (amountFen: 0, balanceFen: 1290), // 1E #2
+  (amountFen: 450, balanceFen: 1290), // 1E #3
+  (amountFen: 0, balanceFen: 1740), // 1E #4
+  (amountFen: 540, balanceFen: 740), // 1E #5
+  (amountFen: 0, balanceFen: 1280), // 1E #6
+  (amountFen: 180, balanceFen: 1280), // 1E #7
+  (amountFen: 540, balanceFen: 1000), // 1E #8
+  (amountFen: 0, balanceFen: 1000), // 1E #9
+  (amountFen: 540, balanceFen: 1000), // 1E #10
+  (amountFen: 0, balanceFen: 1540), // 1E #11
+  (amountFen: 100, balanceFen: 1540), // 1E #12
+  (amountFen: 85, balanceFen: 1640), // 1E #13
+  (amountFen: 85, balanceFen: 1725), // 1E #14
+  (amountFen: 100, balanceFen: 1810), // 1E #15
+  (amountFen: 100, balanceFen: 910), // 1E #16
+  (amountFen: 100, balanceFen: 1010), // 1E #17
+  (amountFen: 100, balanceFen: 1110), // 1E #18
+  (amountFen: 200, balanceFen: 1510), // 1E #19
+  (amountFen: 200, balanceFen: 1110), // 1E #20
+  (amountFen: 540, balanceFen: 1310), // 1E #21
+  (amountFen: 0, balanceFen: 1850), // 1E #22
+  (amountFen: 540, balanceFen: 850), // 1E #23
+  (amountFen: 0, balanceFen: 1390), // 1E #24
+  (amountFen: 180, balanceFen: 1570), // 1E #25
+  (amountFen: 0, balanceFen: 1570), // 1E #26
+  (amountFen: 540, balanceFen: 570), // 1E #27
+  (amountFen: 0, balanceFen: 1110), // 1E #28
+  (amountFen: 540, balanceFen: 1110), // 1E #29
+  (amountFen: 0, balanceFen: 1650), // 1E #30
 ];
 
 const _sequences = [128, 583, 582, 581, 580, 127, 579, 578, 577, 126];
@@ -180,34 +143,20 @@ const _balances = [1840, 840, 1290, 1290, 1740, 1740, 740, 1280, 1280, 1460];
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const paths = MethodChannel('plugins.flutter.io/path_provider');
-  late Directory directory;
   late ReferenceDataController reference;
   late ScanPresentation view;
 
   setUpAll(() async {
-    directory = Directory.systemTemp.createTempSync(
+    reference = await openTestReference(
       'trafarch-shenyang-balance-',
-    );
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
-    reference = ReferenceDataController(
-      stationScenario((data) {
+      () => stationScenario((data) {
         data.add('2210', '2210000A041F', 'M0.i0.a', '10号线', '甲站');
         data.add('2210', '22100003014D', 'M0.i0.a', '3号线', '乙站');
       }),
     );
-    await reference.initialize();
     expect(reference.error, isNull);
     expect(reference.knowledge!.loadIssues, isEmpty);
     view = await _readObservedPrefix(reference);
-  });
-
-  tearDownAll(() {
-    reference.dispose();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, null);
-    directory.deleteSync(recursive: true);
   });
 
   test('沈阳日志掉卡前10条交易沿充值与消费混合账本重建全部余额', () {
@@ -293,10 +242,7 @@ void main() {
       final before = jsonEncode([
         for (final record in history.records) record.fields,
       ]);
-      final projection = presentArchiveTrips(
-        history.records,
-        onDiagnostics: (_) {},
-      );
+      final projection = presentRecordsOnly(history.records);
       expect(projection.transactionCount, 10);
       final target = projection.entries.singleWhere(
         (entry) => entry.info.title.endsWith('序号 579'),
@@ -342,10 +288,7 @@ void main() {
       expect(targetRows, hasLength(1));
       expect(targetRows.single['balance'], '7.40');
       // The projection/export must not rewrite any captured record.
-      expect(
-        jsonEncode([for (final record in history.records) record.fields]),
-        before,
-      );
+      expect(savedRecordFields(history), before);
       expect(
         CardSessionSnapshot.decode(saved.encoded)!.encode(),
         saved.encoded,
@@ -387,7 +330,7 @@ void main() {
       for (var i = 1; i <= 30; i++) i,
     ]);
     _expectCompleteCycles(complete.cycleProcessTrips);
-    final journeys = projectJourneys(_completeLiveEvents(complete, reference));
+    final journeys = projectJourneys(liveJourneyEvents(complete, reference));
     _expectReportedEpJourney(_reportedEpJourney(journeys));
     _expectConfirmedWalletBalances(journeys);
   });
@@ -410,10 +353,7 @@ void main() {
       final before = jsonEncode([
         for (final record in history.records) record.fields,
       ]);
-      final projection = presentArchiveTrips(
-        history.records,
-        onDiagnostics: (_) {},
-      );
+      final projection = presentRecordsOnly(history.records);
       expect(projection.transactionCount, 10);
       final journeys = projectJourneys([
         for (final entry in projection.entries) entry.journeyEvent!,
@@ -463,10 +403,7 @@ void main() {
       );
       expect(entryRow['amount'], isNull);
       expect(entryRow['balance'], '10.00');
-      expect(
-        jsonEncode([for (final record in history.records) record.fields]),
-        before,
-      );
+      expect(savedRecordFields(history), before);
       expect(history.batches.single.decoded.rawJson, saved.encoded);
       expect(
         CardSessionSnapshot.decode(saved.encoded)!.encode(),
@@ -481,10 +418,7 @@ void main() {
     final payload = jsonEncode({
       'v': 3,
       'parseVersion': 11,
-      'context': const ArchiveContext(
-        currencyCode: 'CNY',
-        minorUnitDigits: 2,
-      ).toJson(),
+      'context': cnyContext.toJson(),
       'trips': [],
       'rails': [],
       'buses': [],
@@ -564,7 +498,7 @@ void main() {
     );
     expect(history.batches.single.decoded.rawJson, payload);
     expect(history.records.single.fields['balanceAfterFen'], 168099290);
-    presentArchiveTrips(history.records, onDiagnostics: (_) {});
+    presentRecordsOnly(history.records);
     projectArchiveRecords([history]);
     expect(history.batches.single.decoded.rawJson, payload);
     expect(history.records.single.fields['rawHex'], _transactions[6]);
@@ -597,8 +531,12 @@ void _expectCompleteCycles(Iterable<TUnionTripRecord> cycles) {
   final records = cycles.toList();
   expect(records, hasLength(30));
   expect(records.map((record) => _clean(record.rawHex)), _completeCycles);
-  expect(records.map((record) => record.amountFen), _completeCycleAmounts);
-  expect(records.map((record) => record.balanceFen), _completeCycleBalances);
+  expect(records.map((record) => record.amountFen), [
+    for (final row in _expectedCycles) row.amountFen,
+  ]);
+  expect(records.map((record) => record.balanceFen), [
+    for (final row in _expectedCycles) row.balanceFen,
+  ]);
   // These are the record's own balances. Equal entry/exit balances do not
   // establish whether the operator wrote them before or after the deduction.
   expect(records[7].amountFen, 540);
@@ -646,87 +584,28 @@ void _expectReportedEpJourney<T>(JourneyPresentation<T> journey) {
   expect(_clean(journey.balanceAfterText), '¥4.60');
 }
 
-List<JourneyEvent<TripEntryInfo>> _completeLiveEvents(
-  ScanPresentation view,
-  ReferenceDataController reference,
-) {
-  final rails = [
-    for (final record in view.transitProcessRecords) ?record.railTransit,
-  ];
-  final buses = [
-    for (final record in view.transitProcessRecords) ?record.busTransit,
-  ];
-  final stream = buildTripStream(
-    trips: view.analysis!.trips,
-    rails: rails,
-    buses: buses,
-    processTrips: view.cycleProcessTrips,
-  );
-  final evidence = buildLiveJourneyEvidence(
-    stream: stream,
-    processRecords: view.transitProcessRecords,
-    rails: rails,
-    buses: buses,
-  );
-  final display = TripPresentationContext(
-    currency: view.cardCurrency,
-    cityNameOf: reference.cityNameOf,
-    resolveStationMatch: reference.resolveStationMatch,
-    resolveCycleStationMatch: reference.resolveCycleStationMatch,
-    resolveLineName: reference.resolveLineName,
-    resolveBusLocation: reference.resolveBusLocation,
-  );
-  return [
-    for (final entry in stream)
-      describeJourneyEvent(
-        entry,
-        display,
-        describeTripEntry(entry, display, remote: false),
-        applicationRecordId: evidence[entry]?.applicationRecordId,
-        processPositions: evidence[entry]?.processPositions ?? const {},
-      ),
-  ];
-}
-
 Future<ScanPresentation> _readObservedPrefix(
   ReferenceDataController reference, {
   bool complete = false,
 }) async {
   // SYNTHETIC identity only. No real serial, FCI, or holder data is copied.
-  final public = List<int>.filled(30, 0)
-    ..setRange(0, 8, [1, 1, 0x10, 0, 0xFF, 0xFF, 0xFF, 0xFF])
-    ..setRange(8, 10, [2, 1])
-    ..setRange(10, 20, [
-      0x31,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      0x99,
-      1,
-    ])
-    ..setRange(20, 28, [0x20, 0x26, 1, 1, 0x20, 0x99, 0x12, 0x31]);
-  final management = List<int>.filled(60, 0)..setRange(6, 8, [0x10, 0]);
   final responses = <String, List<int>>{
-    '00A40000023F0000': [0x90, 0],
-    '00A4040008A00000063201010500': [0x90, 0],
-    '00B0950000': [...public, 0x90, 0],
-    '00B0960000': [...List<int>.filled(56, 0), 0x90, 0],
-    '00B0970000': [...management, 0x90, 0],
+    ...tripTuFiles(
+      '01011000FFFFFFFF',
+      holder: true,
+      management: tripTuManagement('1000'),
+    ),
     '805C000204': [0, 0, 7, 0x30, 0x90, 0],
     '00B201C500': [0x6A, 0x86],
     for (final (index, raw) in _transactions.indexed)
-      '00B2${_byte(index + 1)}C400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}C400': [...fromHex(raw), 0x90, 0],
     for (final (index, raw)
         in (complete ? _completeApplications : _applications).indexed)
-      '00B2${_byte(index + 1)}D400': [..._hex(raw), 0x90, 0],
+      '00B2${hexByte(index + 1)}D400': [...fromHex(raw), 0x90, 0],
     if (complete) ...{
       '00B201F500': [0x6A, 0x86],
       for (final (index, raw) in _completeCycles.indexed)
-        '00B2${_byte(index + 1)}F400': [..._hex(raw), 0x90, 0],
+        '00B2${hexByte(index + 1)}F400': [...fromHex(raw), 0x90, 0],
       '00B21FF400': [0x6A, 0x83],
     },
   };
@@ -734,7 +613,7 @@ Future<ScanPresentation> _readObservedPrefix(
   final unit = CommonUnitTu(
     ApduExchange(
       transceive: (command) async {
-        final hex = command.map(_byte).join();
+        final hex = command.map(hexByte).join();
         commands.add(hex);
         if (!complete && hex == '00B20AD400') {
           throw PlatformException(
@@ -777,74 +656,13 @@ Future<ScanPresentation> _readObservedPrefix(
   return ScanPresentation(TransitReadOutcome(card), reference.knowledge!);
 }
 
-Future<
-  ({
-    String encoded,
-    ArchiveHistoryResult history,
-    ArchiveHistoryResult restoredHistory,
-  })
->
-_saveAndRestore(ScanPresentation view) async {
-  final database = AppDatabase(
-    DatabaseConnection(
-      NativeDatabase.memory(),
-      closeStreamsSynchronously: true,
-    ),
-  );
-  final repository = CardRepository(database);
-  final controller = ArchiveController(
-    repository,
-    const MethodChannelLogExporter(),
-    (_) {},
-  );
-  const attempt = 'synthetic-shenyang-capture';
-  try {
-    controller.stage(
+Future<SavedJourney> _saveAndRestore(ScanPresentation view) =>
+    saveAndRestoreJourney(
       view,
-      attempt,
-      DateTime(2026, 10, 30, 19, 27, 27),
-      const [],
+      attempt: 'synthetic-shenyang-capture',
+      readAt: DateTime(2026, 10, 30, 19, 27, 27),
+      checkStaged: (staged) =>
+          expect(staged.trips.map((trip) => trip.balanceAfterFen), _balances),
     );
-    expect(controller.pending, isNotNull);
-    final staged = controller.pending!.sessionDataJson!;
-    expect(
-      CardSessionSnapshot.decode(staged)!.trips
-          .map((trip) => trip.balanceAfterFen),
-      _balances,
-    );
-    expect(await controller.accept(attempt), isTrue);
-    final card = (await repository.getAllCards()).single;
-    final history = await ArchiveHistory(repository).load(card.id);
-    // Accept enriches observed currency/identity metadata. Capture its stored
-    // text as the preservation boundary while checking staged balances above.
-    final encoded = history.batches.single.decoded.rawJson;
-    final rows = await repository.getArchiveRows(card.id);
-    final restored = CardArchiveDocument.decode(
-      CardArchiveDocument(
-        card: rows.card!,
-        batches: rows.batches,
-        fieldObservationTimes: const {},
-      ).encode(),
-    );
-    expect(restored.batches.single.payloadJson, encoded);
-    final restoredHistory = ArchiveHistory.project(
-      ArchiveRows(card: restored.card, batches: restored.batches),
-    );
-    return (
-      encoded: encoded,
-      history: history,
-      restoredHistory: restoredHistory,
-    );
-  } finally {
-    controller.dispose();
-    await database.close();
-  }
-}
 
 String? _clean(String? value) => value?.replaceAll(RegExp(r'\s+'), '');
-String _byte(int value) =>
-    value.toRadixString(16).padLeft(2, '0').toUpperCase();
-List<int> _hex(String value) => [
-  for (var i = 0; i < value.length; i += 2)
-    int.parse(value.substring(i, i + 2), radix: 16),
-];

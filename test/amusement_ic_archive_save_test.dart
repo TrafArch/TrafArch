@@ -8,11 +8,9 @@ import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
-import 'package:transit_card_analyzer/platform/memory/memory_platform.dart';
-import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
-import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
+import 'support/archive_felica_app.dart';
 import 'support/test_database.dart';
 
 const _code = '50101234567890123456';
@@ -45,20 +43,6 @@ FelicaReadOutcome _read({
     scannedAt: DateTime(2026, 11, 16),
   ),
 );
-
-AppDependencies _app(AppDatabase db, {_Memory? memory}) {
-  final app = AppDependencies(
-    database: db,
-    memoryPlatform: memory ?? _Memory(),
-    bundle: MissingTestAssets(),
-    settingsStore: MemorySettingsStore(),
-    logger: AppLogger(store: MemoryLogStore()),
-  );
-  addTearDown(() {
-    if (!app.disposed) app.dispose();
-  });
-  return app;
-}
 
 Future<void> _complete(
   AppDependencies app,
@@ -96,7 +80,7 @@ void main() {
       addTearDown(() async {
         if (!closed) await db.close();
       });
-      final app = _app(db);
+      final app = felicaArchiveApp(db);
       await app.init();
       await _complete(app, _read(), 'first');
       final pending = app.pendingCardSave;
@@ -161,7 +145,7 @@ void main() {
   );
 
   test('AIC automatic saving respects stable code instead of RF IDm', () async {
-    final app = _app(testDatabase());
+    final app = felicaArchiveApp(testDatabase());
     await app.init();
     await _complete(app, _read(idm: null), 'auto-first');
     expect(await app.cardRepository.getAllCards(), isEmpty);
@@ -194,13 +178,13 @@ void main() {
 
   test('AIC recovery retains pending code and brand and saves only on confirmation', () async {
     final db = testDatabase();
-    final memory = _Memory();
-    final app = _app(db, memory: memory);
+    final memory = ArchiveRecovery();
+    final app = felicaArchiveApp(db, memory: memory);
     await app.init();
     await _complete(app, _read(), 'recover');
     expect(await app.handleMemoryPressure(true), isTrue);
     app.dispose();
-    final restored = _app(db, memory: memory);
+    final restored = felicaArchiveApp(db, memory: memory);
     await restored.init();
     expect(await restored.cardRepository.getAllCards(), isEmpty);
     expect(restored.recoveredCapture?.canSave, isTrue);
@@ -218,7 +202,7 @@ void main() {
   test(
     'unidentified AIC or incomplete code and brand cannot create archive',
     () async {
-      final app = _app(testDatabase());
+      final app = felicaArchiveApp(testDatabase());
       await app.init();
       for (final read in [
         _read(type: FelicaCardType.unknown),
@@ -240,18 +224,4 @@ void main() {
       expect(await app.cardRepository.getAllCards(), isEmpty);
     },
   );
-}
-
-class _Memory implements MemoryPlatform {
-  String? text;
-  @override
-  void listen(Future<bool> Function(bool kill) handler) {}
-  @override
-  void dispose() {}
-  @override
-  Future<String?> readRecovery() async => text;
-  @override
-  Future<void> clearRecovery() async => text = null;
-  @override
-  Future<void> writeRecovery(String content) async => text = content;
 }

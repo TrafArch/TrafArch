@@ -3,26 +3,28 @@ import 'dart:async';
 import 'package:drift/drift.dart' show Value, Variable;
 
 import '../../../protocols/transit/card_parser.dart';
+import '../../../protocols/transit/local/local_card_models.dart'
+    show ApduRecord, ReadResult;
 import '../../../protocols/transit/multiapp/local_application_capture.dart';
 import '../../../protocols/felica/models/felica_capture.dart';
 import '../../transit_analysis/balance_interpretation.dart';
 import '../../transit_analysis/tunion_analysis_models.dart';
 import '../../../shared/domain/archive_conflict_policy.dart';
 import '../../transit_analysis/process_journey_positions.dart';
-import '../../../platform/storage/log_exporter.dart';
 import '../../../platform/nfc/nfc_models.dart';
 import '../../../protocols/transit/tunion/tunion_models.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
-import 'card_records_export.dart';
 import 'cu_archive_projection.dart';
 import 'macau_pass_archive_record.dart';
 import 'suica_archive_capture.dart';
 import 'amusement_ic_archive_capture.dart';
 import 'octopus_archive_capture.dart';
+import 'src/capture_evidence.dart';
 import '../domain/card_session_snapshot.dart';
 import '../domain/pending_card_save.dart';
 import '../data/card_repository.dart';
 import '../data/app_database.dart';
+import '../data/src/archive_queries.dart';
 import '../domain/archive_balance.dart';
 import 'archive_history.dart';
 import 'archive_application_display.dart';
@@ -47,9 +49,11 @@ enum ArchiveSaveResult {
 /// Owns pending-save identity and archive side effects. A dialog can only act
 /// on the exact read that was shown, even after the next NFC session starts.
 class ArchiveController extends OwnedNotifier {
-  ArchiveController(this.repository, this.exporter, this.log);
+  ArchiveController(this.repository, [this.log = _ignore]);
+
+  static void _ignore(String message) {}
+
   final CardRepository repository;
-  final LogExporter exporter;
   final void Function(String) log;
   PendingCardSave? pending;
   IdentifiedCard? identified;
@@ -68,30 +72,6 @@ class ArchiveController extends OwnedNotifier {
   }
 
   ArchiveSaveResult? readDecision;
-
-  void Function() preserveSession() {
-    final previous = (
-      pending: pending,
-      identified: identified,
-      fingerprint: fingerprint,
-      saveDisposition: saveDisposition,
-      matchedCard: matchedCard,
-      committedBatch: _committedBatch,
-      readDecision: readDecision,
-      autoSaveNotice: autoSaveNotice,
-    );
-    return () {
-      ++_generation;
-      pending = previous.pending;
-      identified = previous.identified;
-      fingerprint = previous.fingerprint;
-      saveDisposition = previous.saveDisposition;
-      matchedCard = previous.matchedCard;
-      _committedBatch = previous.committedBatch;
-      readDecision = previous.readDecision;
-      autoSaveNotice = previous.autoSaveNotice;
-    };
-  }
 
   void clearSession() {
     ++_generation;
@@ -118,28 +98,15 @@ class ArchiveController extends OwnedNotifier {
     final parsed = view.parsedCard;
     if (parsed == null) {
       try {
-        final item =
-            captureAmusementIcArchive(
-              view,
-              attemptId,
-              readAt,
-              frames,
-              metadataIssues,
-            ) ??
-            captureSuicaArchive(
-              view,
-              attemptId,
-              readAt,
-              frames,
-              metadataIssues,
-            ) ??
-            captureOctopusArchive(
-              view,
-              attemptId,
-              readAt,
-              frames,
-              metadataIssues,
-            );
+        PendingCardSave? item;
+        for (final capture in const [
+          captureAmusementIcArchive,
+          captureSuicaArchive,
+          captureOctopusArchive,
+        ]) {
+          item = capture(view, attemptId, readAt, frames, metadataIssues);
+          if (item != null) break;
+        }
         if (item == null) return;
         if (prepareSave) pending = item;
         fingerprint = item.fingerprint;
@@ -245,6 +212,7 @@ class ArchiveController extends OwnedNotifier {
         }
       }
       final localWallet = parsed.localCard;
+      late final localTrips = localWallet!.trips;
       final macauRecords = localWallet != null && localWallet.info.isMacauPass
           ? [
               for (final record in localWallet.records)
@@ -261,7 +229,7 @@ class ArchiveController extends OwnedNotifier {
       final transactionsObserved =
           parsed.transactionFileObserved ||
           parsed.transactions.isNotEmpty ||
-          (parsed.localCard?.trips.isNotEmpty ?? false) ||
+          (localWallet != null && localTrips.isNotEmpty) ||
           macauHistoryObserved ||
           (parsed.parserId == CardParserIds.cityUnion &&
               view.cityUnionTransactions.isNotEmpty);
@@ -305,41 +273,10 @@ class ArchiveController extends OwnedNotifier {
             'applicationEvidence': [
               for (final application in view.applications) application.toJson(),
             ],
-          if (parsed.localCard?.info.isBmac == true)
-            'beijingBmac': {
-              'cardNumber': parsed.localCard!.info.cardNumber,
-              'balanceFen': parsed.localCard!.info.observedBalance,
-              'readError': parsed.localCard!.readError?.toString(),
-              'observations': parsed.localCard!.extras.slots,
-            },
-          if (parsed.localCard?.info.isLNT == true)
-            'lingnanTong': {
-              'cardNumber': parsed.localCard!.info.cardNumber,
-              'issuerCode': parsed.localCard!.info.issuerCode,
-              'balanceFen': parsed.localCard!.info.observedBalance,
-              'readError': parsed.localCard!.readError?.toString(),
-              'observations': parsed.localCard!.extras.slots,
-              'records': [
-                for (final record in parsed.localCard!.trips)
-                  {
-                    'profile': 'lingnan',
-                    'recordNumber': record.recordNumber,
-                    'fileSelector': record.fileSelector,
-                    'timestamp': record.timestamp.millisecondsSinceEpoch,
-                    'type': record.type,
-                    'subtype': record.posType,
-                    'statusCode': record.statusCode,
-                    'amountDelta': record.balanceDelta,
-                    'terminalHex': record.terminalHex,
-                    'isMetro': record.isMetro,
-                    'yearInferred': true,
-                    'secondsKnown': false,
-                    'rawBody': record.rawBody == null
-                        ? null
-                        : List<int>.of(record.rawBody!),
-                  },
-              ],
-            },
+          if (localWallet != null && localWallet.info.isBmac)
+            'beijingBmac': _captureWallet(localWallet),
+          if (localWallet != null && localWallet.info.isLNT)
+            'lingnanTong': _captureWallet(localWallet, lingnan: localTrips),
           if (macauRecords != null)
             'macauPass': {
               'version': 2,
@@ -362,80 +299,26 @@ class ArchiveController extends OwnedNotifier {
                 'cardNumber': localWallet.info.cardNumber,
               'version': 1,
               'records': [
-                for (final record in localWallet.trips)
+                for (final record in localTrips)
                   if (localWallet.info.isTFT)
                     captureLocalRecord(record)
                   else
-                    {
-                      if (localWallet.info.isSZT) 'profile': 'shenzhen',
-                      'recordNumber': record.recordNumber,
-                      'fileSelector': record.fileSelector,
-                      'statusCode': record.statusCode,
-                      'posType': record.posType,
-                      'timestamp': record.timestamp.millisecondsSinceEpoch,
-                      'balanceDelta': record.balanceDelta,
-                      'cityCode': record.cityCode,
-                      'isMetro': record.isMetro,
-                      'isBus': record.isBus,
-                      'isFerry': record.isFerry,
-                      'isOtherA': record.isOtherA,
-                      'isOtherB': record.isOtherB,
-                      'terminalHex': record.terminalHex,
-                      'label': record.label,
-                      // 原始字节：rawBody 缺失时回退 response（武汉通 /
-                      // TripRecordReader 行程仅写入 response）。
-                      'rawBody': (record.rawBody ?? record.response) == null
-                          ? null
-                          : List<int>.of(record.rawBody ?? record.response!),
-                    },
+                    _captureTrip(record, shenzhen: localWallet.info.isSZT),
               ],
             },
           if (parsed.parserId == CardParserIds.shenzhenTunion &&
-              parsed.localCard != null)
-            'shenzhenTong': {
-              'cardNumber': parsed.localCard!.info.cardNumber,
-              'balanceFen': parsed.localCard!.info.observedBalance,
-              'rawInfo': parsed.localCard!.info.rawInfo,
-              'readError': parsed.localCard!.readError?.toString(),
-              'observations': parsed.localCard!.extras.slots,
-              'records': [
-                for (final record in parsed.localCard!.trips)
-                  {
-                    'profile': 'shenzhen',
-                    'recordNumber': record.recordNumber,
-                    'fileSelector': record.fileSelector,
-                    'statusCode': record.statusCode,
-                    'posType': record.posType,
-                    'timestamp': record.timestamp.millisecondsSinceEpoch,
-                    'balanceDelta': record.balanceDelta,
-                    'cityCode': record.cityCode,
-                    'isMetro': record.isMetro,
-                    'isBus': record.isBus,
-                    'terminalHex': record.terminalHex,
-                    'label': record.label,
-                    'rawBody': (record.rawBody ?? record.response) == null
-                        ? null
-                        : List<int>.of(record.rawBody ?? record.response!),
-                    'hasError': record.hasError,
-                  },
-              ],
-            },
+              localWallet != null)
+            'shenzhenTong': _captureWallet(localWallet, shenzhen: localTrips),
           if (view.cityUnionTransactions.isNotEmpty)
             'cuProjection': captureCuProjection(view.cityUnionTransactions),
         },
         cardCityCode: view.cardCityCode,
-        trips: view.analysis?.trips ?? const [],
+        trips: trips,
         rails: rails,
         buses: buses,
         processTrips: view.cycleProcessTrips,
         rawEvidence: [
-          for (final issue in metadataIssues)
-            {
-              'kind': 'native_metadata_issue',
-              'sessionId': attemptId,
-              ...issue.toJson(),
-            },
-          for (final frame in frames) frame.toJson(),
+          ...archiveEvidence(attemptId, frames, metadataIssues),
           for (final file in parsed.cityUnionFiles)
             {'kind': 'cu_file', 'parserId': parsed.parserId, ...file.toJson()},
           for (final record in parsed.transitProcessRecords)
@@ -521,20 +404,19 @@ class ArchiveController extends OwnedNotifier {
         cardNumber: identity.cardNumber,
         balanceFen: observedBalanceFen,
         currencyCode: currency,
-        transactionCount: transactionsObserved
-            ? (macauRecords != null
-                  ? macauRecords.length
-                  : parsed.parserId == CardParserIds.lingnanTong
-                  ? parsed.localCard!.trips.length
-                  : parsed.parserId == CardParserIds.lingnanTunion ||
-                        parsed.parserId == CardParserIds.shenzhenTunion
-                  ? parsed.transactions.length + parsed.localCard!.trips.length
-                  : parsed.parserId == CardParserIds.localCard
-                  ? parsed.localCard!.trips.length
-                  : parsed.parserId == CardParserIds.cityUnion
-                  ? view.cityUnionTransactions.length
-                  : parsed.transactions.length)
-            : null,
+        transactionCount: !transactionsObserved
+            ? null
+            : macauRecords?.length ??
+                  switch (parsed.parserId) {
+                    CardParserIds.lingnanTong ||
+                    CardParserIds.localCard => localTrips.length,
+                    CardParserIds.lingnanTunion ||
+                    CardParserIds.shenzhenTunion =>
+                      parsed.transactions.length + localTrips.length,
+                    CardParserIds.cityUnion =>
+                      view.cityUnionTransactions.length,
+                    _ => parsed.transactions.length,
+                  },
         sessionDataJson: snapshot.encode(),
       );
       notifyListeners();
@@ -545,13 +427,8 @@ class ArchiveController extends OwnedNotifier {
 
   Future<bool> accept(
     String id, {
-    int? capturedParseVersion,
     ArchiveConflictPolicy conflictPolicy = ArchiveConflictPolicy.overwrite,
-  }) async => (await savePending(
-    id,
-    capturedParseVersion: capturedParseVersion,
-    conflictPolicy: conflictPolicy,
-  )).succeeded;
+  }) async => (await savePending(id, conflictPolicy: conflictPolicy)).succeeded;
 
   Future<ArchiveSaveResult> savePending(
     String id, {
@@ -647,12 +524,10 @@ class ArchiveController extends OwnedNotifier {
 
   Future<bool> cardExists(String fingerprint) async {
     try {
-      final match = await repository.db
-          .customSelect(
-            'SELECT 1 FROM saved_cards WHERE card_fingerprint = ? LIMIT 1',
-            variables: [Variable<String>(fingerprint)],
-          )
-          .getSingleOrNull();
+      final match = await repository.db.archiveRow(
+        'SELECT 1 FROM saved_cards WHERE card_fingerprint = ? LIMIT 1',
+        [Variable<String>(fingerprint)],
+      );
       return match != null;
     } catch (e) {
       log('卡片档案存在性检查失败：$e');
@@ -703,9 +578,7 @@ class ArchiveController extends OwnedNotifier {
     String? equalTimeReplayId,
   ) async {
     final db = repository.db;
-    final saved = await (db.select(
-      db.savedCards,
-    )..where((row) => row.id.equals(id))).getSingle();
+    final saved = await db.archiveCardById(id).getSingle();
     final latest = saved.sessionDataJson;
     if (latest == null) return;
     final snapshot = CardSessionSnapshot.decode(latest);
@@ -715,15 +588,8 @@ class ArchiveController extends OwnedNotifier {
 
     ArchiveBalanceSource? source;
     if (saved.balanceFen != null) {
-      final batches = await (db.select(
-        db.cardReadBatches,
-      )..where((row) => row.cardId.equals(id))).get();
-      final time = await db
-          .customSelect(
-            "SELECT observed_at FROM archive_field_observation_times WHERE card_id=? AND field_name='balanceFen'",
-            variables: [Variable<String>(id)],
-          )
-          .getSingleOrNull();
+      final batches = await db.archiveBatchesFor(id);
+      final time = await db.archiveBalanceTime(id);
       final readAt = item.readAt?.millisecondsSinceEpoch;
       final balanceObservedAt = time?.read<int>('observed_at');
       // Ordinary balance resolution excludes imported summaries. When selecting
@@ -771,6 +637,73 @@ class ArchiveController extends OwnedNotifier {
     }
   }
 
+  // BMAC holds no records here. The other two legacy sections differ in
+  // their issuer/raw evidence. Preserve the original key order and nulls.
+  static Map<String, dynamic> _captureWallet(
+    ReadResult wallet, {
+    List<ApduRecord>? lingnan,
+    List<ApduRecord>? shenzhen,
+  }) => {
+    'cardNumber': wallet.info.cardNumber,
+    if (lingnan != null) 'issuerCode': wallet.info.issuerCode,
+    'balanceFen': wallet.info.observedBalance,
+    if (shenzhen != null) 'rawInfo': wallet.info.rawInfo,
+    'readError': wallet.readError?.toString(),
+    'observations': wallet.extras.slots,
+    if (lingnan != null)
+      'records': [
+        for (final record in lingnan)
+          {
+            'profile': 'lingnan',
+            'recordNumber': record.recordNumber,
+            'fileSelector': record.fileSelector,
+            'timestamp': record.timestamp.millisecondsSinceEpoch,
+            'type': record.type,
+            'subtype': record.posType,
+            'statusCode': record.statusCode,
+            'amountDelta': record.balanceDelta,
+            'terminalHex': record.terminalHex,
+            'isMetro': record.isMetro,
+            'yearInferred': true,
+            'secondsKnown': false,
+            'rawBody': record.rawBody == null
+                ? null
+                : List<int>.of(record.rawBody!),
+          },
+      ]
+    else if (shenzhen != null)
+      'records': [
+        for (final record in shenzhen)
+          _captureTrip(record, shenzhen: true, tunion: true),
+      ],
+  };
+
+  // Keep the original field order and nulls in both legacy snapshot sections.
+  static Map<String, dynamic> _captureTrip(
+    ApduRecord record, {
+    required bool shenzhen,
+    bool tunion = false,
+  }) => {
+    if (shenzhen) 'profile': 'shenzhen',
+    'recordNumber': record.recordNumber,
+    'fileSelector': record.fileSelector,
+    'statusCode': record.statusCode,
+    'posType': record.posType,
+    'timestamp': record.timestamp.millisecondsSinceEpoch,
+    'balanceDelta': record.balanceDelta,
+    'cityCode': record.cityCode,
+    'isMetro': record.isMetro,
+    'isBus': record.isBus,
+    if (!tunion) 'isFerry': record.isFerry,
+    if (!tunion) 'isOtherA': record.isOtherA,
+    if (!tunion) 'isOtherB': record.isOtherB,
+    'terminalHex': record.terminalHex,
+    'label': record.label,
+    // 武汉通 / TripRecordReader 行程仅写入 response。
+    'rawBody': (record.rawBody ?? record.response)?.toList(),
+    if (tunion) 'hasError': record.hasError,
+  };
+
   void decline(String id) {
     if (pending?.pendingSaveId != id) return;
     pending = null;
@@ -816,22 +749,4 @@ class ArchiveController extends OwnedNotifier {
     for (final entry in _writes.entries)
       if (captureId == null || entry.value == captureId) entry.key,
   ]);
-
-  Future<String> exportCards() async {
-    try {
-      final histories = await ArchiveHistory(repository).loadAll();
-      if (histories.isEmpty) return '暂无卡片记录可导出';
-      final now = DateTime.now();
-      final content = buildArchiveHistoryExport(histories, exportedAt: now);
-      final stamp = now.toIso8601String().replaceAll(RegExp(r'[^0-9]'), '');
-      final path = await exporter.saveToDownloads(
-        'transit_card_records_$stamp.txt',
-        content,
-      );
-      return '已导出 ${histories.length} 张卡片到下载目录：$path';
-    } catch (e) {
-      log('卡片导出失败：$e');
-      return '导出失败：$e';
-    }
-  }
 }

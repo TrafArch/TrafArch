@@ -1,26 +1,20 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_app.dart';
 import 'package:transit_card_analyzer/gallery/gallery_balance_presentation.dart';
 import 'package:transit_card_analyzer/gallery/gallery_controller.dart';
-import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_fixture.dart';
 import 'support/gallery_scroll.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.themeMode = ThemeMode.light;
     c.monet = false;
   });
@@ -37,8 +31,7 @@ void main() {
         FakeAccessibilityFeatures(disableAnimations: reduceMotion);
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   testWidgets('wallet keeps balances under names at every reading width', (
@@ -51,9 +44,7 @@ void main() {
       await tester.pumpAndSettle();
       for (final card in c.savedCards) {
         final title = tester.getRect(find.text(card.name));
-        final number = tester.getRect(
-          find.byKey(ValueKey('wallet-number-${card.id}')),
-        );
+        final number = tester.rectByValueKey('wallet-number-${card.id}');
         expect(number.top, greaterThan(title.bottom));
         expect(
           tester
@@ -72,12 +63,8 @@ void main() {
   ) async {
     c.navigate(GalleryPage.settings);
     await mount(tester);
-    await tester.scrollUntilVisible(
-      find.text('外观主题'),
-      250,
-      scrollable: galleryVerticalScroll(),
-    );
-    final indicator = find.byKey(const ValueKey('segments-跟随系统-indicator'));
+    await tester.scrollGalleryTo(find.text('外观主题'), 250);
+    final indicator = find.byValueKey('segments-跟随系统-indicator');
     final tokens = Theme.of(tester.element(indicator))
         .extension<GalleryTokens>()!;
     expect(tokens.segmentTrack.computeLuminance(), greaterThan(.8));
@@ -95,11 +82,9 @@ void main() {
     for (final scale in [1.0, 2.0]) {
       tester.platformDispatcher.textScaleFactorTestValue = scale;
       await tester.pumpAndSettle();
-      final face = find.byKey(ValueKey('card-face-${c.current.id}'));
+      final face = find.byValueKey('card-face-${c.current.id}');
       final texts = tester
-          .widgetList<Text>(
-            find.descendant(of: face, matching: find.byType(Text)),
-          )
+          .widgetList<Text>(face.descendant(find.byType(Text)))
           .map((w) => w.data)
           .toList();
       expect(texts, [
@@ -111,21 +96,11 @@ void main() {
         ).number,
         '3100 0000 0000 6821',
       ]);
-      final title = tester.getRect(
-        find.byKey(ValueKey('face-title-${c.current.id}')),
-      );
-      final currency = tester.getRect(
-        find.byKey(ValueKey('face-currency-${c.current.id}')),
-      );
-      final balance = tester.getRect(
-        find.byKey(ValueKey('face-number-${c.current.id}')),
-      );
-      final number = tester.getRect(
-        find.byKey(ValueKey('face-card-number-${c.current.id}')),
-      );
-      final brand = tester.getRect(
-        find.byKey(ValueKey('detail-face-brand-${c.current.id}')),
-      );
+      final title = tester.rectByValueKey('face-title-${c.current.id}');
+      final currency = tester.rectByValueKey('face-currency-${c.current.id}');
+      final balance = tester.rectByValueKey('face-number-${c.current.id}');
+      final number = tester.rectByValueKey('face-card-number-${c.current.id}');
+      final brand = tester.rectByValueKey('detail-face-brand-${c.current.id}');
       final faceRect = tester.getRect(face);
       expect(title.left, closeTo(faceRect.left + 20, 1.5));
       expect(title.top, closeTo(faceRect.top + 20, 1.5));
@@ -136,12 +111,9 @@ void main() {
       expect(number.bottom, closeTo(faceRect.bottom - 20, 1.5));
       expect(brand.right, closeTo(faceRect.right - 20, 1.5));
       expect(brand.bottom, closeTo(number.bottom, 1.5));
-      expect(
-        find.descendant(of: face, matching: find.byType(SvgPicture)),
-        findsOneWidget,
-      );
+      expect(face.descendant(find.byType(SvgPicture)), findsOneWidget);
       final cityUnion = tester.widget<Image>(
-        find.byKey(ValueKey('detail-face-cu-${c.current.id}')),
+        find.byValueKey('detail-face-cu-${c.current.id}'),
       );
       expect(
         cityUnion.image,
@@ -223,7 +195,7 @@ void main() {
     (tester) async {
       c.openCard(c.cards.firstWhere((card) => card.id == 'suica'));
       await mount(tester);
-      final face = find.byKey(const ValueKey('detail-card-face-suica'));
+      final face = find.byValueKey('detail-card-face-suica');
       final scroll = tester.state<ScrollableState>(galleryVerticalScroll());
       // 记录较短也补足滚动距离，滚到底时卡面完整收为胶囊，内容随之上移。
       expect(scroll.position.maxScrollExtent, greaterThan(0));
@@ -253,18 +225,17 @@ void main() {
       'read smoothly reveals a compact identified card, reduce=$reduceMotion',
       (tester) async {
         await mount(tester, reduceMotion: reduceMotion);
-        final layout = find.byKey(const ValueKey('home-read-layout'));
+        final layout = find.byValueKey('home-read-layout');
         var before = tester.getSize(layout).height;
         double? partial;
-        await tester.tap(find.text('开始读取'));
-        await tester.pump();
+        await tester.tapAndPump(find.text('开始读取'));
         // Sample real frame intervals so exit completion, layout and entry
         // each receive frames rather than advancing past a pending tick.
         for (var frame = 0; frame < 150; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           if (!c.hasRead) before = tester.getSize(layout).height;
           final fade = tester.widget<FadeTransition>(
-            find.byKey(const ValueKey('home-read-stage')),
+            find.byValueKey('home-read-stage'),
           );
           if (c.hasRead &&
               find
@@ -279,17 +250,13 @@ void main() {
         expect(c.hasRead, isTrue);
         await tester.pumpAndSettle();
         final after = tester.getSize(layout).height;
-        final face = tester.getSize(
-          find.byKey(const ValueKey('card-face-shanghai')),
-        );
+        final face = tester.getSize(find.byValueKey('card-face-shanghai'));
         expect(face.width, 328);
         expect(face.height, lessThan(240));
         if (reduceMotion) {
           expect(
             tester
-                .widget<FadeTransition>(
-                  find.byKey(const ValueKey('home-read-stage')),
-                )
+                .widget<FadeTransition>(find.byValueKey('home-read-stage'))
                 .opacity
                 .value,
             1,

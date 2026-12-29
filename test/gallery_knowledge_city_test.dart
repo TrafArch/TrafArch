@@ -11,7 +11,9 @@ import 'package:transit_card_analyzer/gallery/gallery_knowledge_index.dart';
 import 'package:transit_card_analyzer/gallery/gallery_rail_line_catalog.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
-import 'support/gallery_scroll.dart';
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
 import 'support/rail_visual_fixture.dart';
 import 'support/gallery_knowledge_fixture.dart';
 
@@ -49,8 +51,6 @@ void main() {
     String name = '测试市',
     String code = '9999',
     int? lineCount,
-    int? codeCount = 0,
-    bool hasStationData = true,
     required List<GalleryKnowledgeLineView> lines,
   }) => GalleryKnowledgeCityView(
     system: 'TU',
@@ -58,39 +58,32 @@ void main() {
     code: code,
     province: '测试省',
     lineCount: lineCount ?? lines.length,
-    codeCount: codeCount,
+    codeCount: 0,
     lines: lines,
-    hasStationData: hasStationData,
+    hasStationData: true,
   );
 
   Future<GalleryController> openCity(
     WidgetTester tester,
     GalleryKnowledgeCityView view,
   ) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     final controller = GalleryController(GalleryData(fixture()))
       ..openKnowledgeCity(view);
     addTearDown(controller.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, railLineCatalog: railLineCatalog),
     );
-    await tester.pumpAndSettle();
     return controller;
   }
 
-  Finder card(int index) =>
-      find.byKey(ValueKey('knowledge-city-line-TU:$index'));
+  Finder card(int index) => find.byValueKey('knowledge-city-line-TU:$index');
   Finder toggle(int index) =>
-      find.byKey(ValueKey('knowledge-line-toggle-TU:$index'));
-  Finder stationRow(int lineIndex, int stationIndex) => find.byKey(
-    ValueKey('knowledge-city-station-TU:$lineIndex:$stationIndex'),
-  );
-  Finder stationRowOf(String system, int lineIndex, int stationIndex) =>
-      find.byKey(
-        ValueKey('knowledge-city-station-$system:$lineIndex:$stationIndex'),
-      );
+      find.byValueKey('knowledge-line-toggle-TU:$index');
+  Finder stationRow(int lineIndex, int stationIndex) =>
+      find.byValueKey('knowledge-city-station-TU:$lineIndex:$stationIndex');
+  Finder stationRowOf(String system, int lineIndex, int stationIndex) => find
+      .byValueKey('knowledge-city-station-$system:$lineIndex:$stationIndex');
 
   double height(WidgetTester tester, int index) =>
       tester.getSize(card(index)).height;
@@ -114,20 +107,16 @@ void main() {
       ),
     );
 
-    final icon = find.descendant(of: card(0), matching: lineIcon());
+    final icon = card(0).descendant(lineIcon());
     expect(icon, findsOneWidget);
     expect(find.text('1号线'), findsNothing);
     expect(find.bySemanticsLabel(RegExp('1号线')), findsAtLeastNWidgets(1));
     expect(find.text('线路编码 0001'), findsOneWidget);
     expect(tester.getSize(icon).height, closeTo(24, .1));
     expect(find.text('99号线'), findsOneWidget);
-    expect(
-      find.descendant(of: card(1), matching: find.byType(SvgPicture)),
-      findsNothing,
-    );
+    expect(card(1).descendant(find.byType(SvgPicture)), findsNothing);
 
-    await tester.tap(icon);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(icon);
     expect(stationRow(0, 0), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -149,39 +138,28 @@ void main() {
       expect(stationRow(0, 0), findsNothing);
       expect(find.text('线路编号未知'), findsWidgets);
 
-      await tester.tap(toggle(0));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(toggle(0));
       expect(stationRow(0, 0), findsOneWidget);
       expect(find.text('本站1号线-0'), findsOneWidget);
       expect(height(tester, 0), greaterThan(collapsed));
       expect(
         tester
             .widget<AnimatedRotation>(
-              find.descendant(
-                of: card(0),
-                matching: find.byType(AnimatedRotation),
-              ),
+              card(0).descendant(find.byType(AnimatedRotation)),
             )
             .turns,
         .5,
       );
       // 站点没有编码时显示「编码未知」，不猜测、不留空白。
-      expect(
-        find.descendant(of: stationRow(0, 0), matching: find.text('编码未知')),
-        findsOneWidget,
-      );
+      expect(stationRow(0, 0).descendant(find.text('编码未知')), findsOneWidget);
 
-      await tester.tap(toggle(0));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(toggle(0));
       expect(stationRow(0, 0), findsNothing);
       expect(height(tester, 0), closeTo(collapsed, .1));
       expect(
         tester
             .widget<AnimatedRotation>(
-              find.descendant(
-                of: card(0),
-                matching: find.byType(AnimatedRotation),
-              ),
+              card(0).descendant(find.byType(AnimatedRotation)),
             )
             .turns,
         0,
@@ -205,8 +183,7 @@ void main() {
         ],
       ),
     );
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
     expect(find.text('??-0001、0900/未登记'), findsOneWidget);
     expect(find.text('编码未知'), findsNothing);
   });
@@ -216,16 +193,13 @@ void main() {
       tester,
       city(lines: [line('1号线', stations: 2), line('2号线', stations: 4)]),
     );
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
-    await tester.tap(toggle(1));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
+    await tester.tapAndSettle(toggle(1));
     expect(stationRow(0, 0), findsOneWidget);
     expect(stationRow(1, 3), findsOneWidget);
     final second = height(tester, 1);
 
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
     expect(stationRow(0, 0), findsNothing);
     // 收起一张卡不会改动另一张卡的展开状态与高度。
     expect(stationRow(1, 3), findsOneWidget);
@@ -237,15 +211,11 @@ void main() {
   ) async {
     await openCity(tester, city(lines: [line('1号线', stations: 6)]));
     final collapsed = height(tester, 0);
-    await tester.tap(toggle(0));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAndPump(toggle(0), advanceMs: 90);
     final growing = height(tester, 0);
     expect(growing, greaterThan(collapsed));
 
-    await tester.tap(toggle(0));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tapAndPump(toggle(0), advanceMs: 60);
     final retracting = height(tester, 0);
     expect(retracting, lessThan(growing));
 
@@ -258,22 +228,18 @@ void main() {
   testWidgets('reduced motion jumps straight to the target state', (
     tester,
   ) async {
-    tester.platformDispatcher.accessibilityFeaturesTestValue =
-        const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    tester.disableGalleryAnimations();
     await openCity(tester, city(lines: [line('1号线', stations: 6)]));
     final collapsed = height(tester, 0);
 
-    await tester.tap(toggle(0));
-    await tester.pump();
+    await tester.tapAndPump(toggle(0));
     expect(stationRow(0, 0), findsOneWidget);
     final expanded = height(tester, 0);
     expect(expanded, greaterThan(collapsed));
     await tester.pump(const Duration(milliseconds: 400));
     expect(height(tester, 0), closeTo(expanded, .1));
 
-    await tester.tap(toggle(0));
-    await tester.pump();
+    await tester.tapAndPump(toggle(0));
     expect(stationRow(0, 0), findsNothing);
     expect(height(tester, 0), closeTo(collapsed, .1));
   });
@@ -282,19 +248,16 @@ void main() {
     tester,
   ) async {
     await openCity(tester, city(lines: [line('1号线', stations: 5)]));
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
     final station = find.text('本站1号线-0');
     expect(station.hitTestable(), findsOneWidget);
 
-    await tester.tap(toggle(0));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAndPump(toggle(0), advanceMs: 100);
     // 收起动画进行中内容仍在树里，但已退出触控与焦点。
     expect(station, findsOneWidget);
     expect(station.hitTestable(), findsNothing);
     final ignoring = tester.widget<IgnorePointer>(
-      find.ancestor(of: station, matching: find.byType(IgnorePointer)).first,
+      station.ancestor(find.byType(IgnorePointer)).first,
     );
     expect(ignoring.ignoring, isTrue);
     await tester.pumpAndSettle();
@@ -307,20 +270,17 @@ void main() {
     WidgetTester tester,
     GalleryKnowledgeIndex loaded,
   ) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     final controller = GalleryController(GalleryData(fixture()))
       ..navigate(GalleryPage.knowledge);
     addTearDown(controller.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(
         controller: controller,
         railLineCatalog: railLineCatalog,
         loadKnowledgeIndex: () async => loaded,
       ),
     );
-    await tester.pumpAndSettle();
     return controller;
   }
 
@@ -329,25 +289,14 @@ void main() {
   ) async {
     final loaded = await index();
     final controller = await openSearch(tester, loaded);
-    await tester.tap(find.byKey(const ValueKey('knowledge-search-entry')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('knowledge-search-input')),
-      '1号线',
-    );
+    await tester.tapAndSettle(find.byValueKey('knowledge-search-entry'));
+    await tester.enterText(find.byValueKey('knowledge-search-input'), '1号线');
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
-    final result = find.ancestor(
-      of: lineIcon(),
-      matching: find.byType(ListTile),
-    );
+    final result = lineIcon().ancestor(find.byType(ListTile));
     expect(result, findsOneWidget);
-    expect(
-      find.descendant(of: result, matching: find.text('1号线')),
-      findsNothing,
-    );
-    await tester.tap(result);
-    await tester.pumpAndSettle();
+    expect(result.descendant(find.text('1号线')), findsNothing);
+    await tester.tapAndSettle(result);
 
     expect(controller.page, GalleryPage.knowledgeCity);
     expect(controller.knowledgeCityLine, '1号线');
@@ -357,13 +306,10 @@ void main() {
     expect(lineIndex, greaterThanOrEqualTo(0));
     // 定位滚动后吸顶头已收合（与首页一致）：城市名淡出，搜索条顶进标题栏
     // 且仍可点。
-    expect(
-      find.byKey(const ValueKey('knowledge-city-search-position')),
-      findsOneWidget,
-    );
+    expect(find.byValueKey('knowledge-city-search-position'), findsOneWidget);
     expect(find.text(city.name), findsNothing);
     expect(
-      find.byKey(const ValueKey('knowledge-search-entry')).hitTestable(),
+      find.byValueKey('knowledge-search-entry').hitTestable(),
       findsOneWidget,
     );
     expect(stationRowOf(city.system, lineIndex, 0), findsOneWidget);
@@ -375,16 +321,12 @@ void main() {
     expect(
       tester
           .getTopLeft(
-            find.byKey(
-              ValueKey('knowledge-city-line-${city.system}:$lineIndex'),
-            ),
+            find.byValueKey('knowledge-city-line-${city.system}:$lineIndex'),
           )
           .dy,
       greaterThan(
         tester
-            .getRect(
-              find.byKey(const ValueKey('knowledge-city-search-position')),
-            )
+            .getRect(find.byValueKey('knowledge-city-search-position'))
             .bottom,
       ),
     );
@@ -392,14 +334,11 @@ void main() {
     final other = lineIndex == 0 ? 1 : 0;
     expect(stationRowOf(city.system, other, 0), findsNothing);
 
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     expect(controller.page, GalleryPage.knowledgeSearch);
     expect(
       tester
-          .widget<TextField>(
-            find.byKey(const ValueKey('knowledge-search-input')),
-          )
+          .widget<TextField>(find.byValueKey('knowledge-search-input'))
           .controller!
           .text,
       '1号线',
@@ -411,16 +350,11 @@ void main() {
   ) async {
     final loaded = await index();
     final controller = await openSearch(tester, loaded);
-    await tester.tap(find.byKey(const ValueKey('knowledge-search-entry')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('knowledge-search-input')),
-      '示例终点',
-    );
+    await tester.tapAndSettle(find.byValueKey('knowledge-search-entry'));
+    await tester.enterText(find.byValueKey('knowledge-search-input'), '示例终点');
     await tester.pump(const Duration(milliseconds: 280));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '示例终点').first);
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.widgetWithText(ListTile, '示例终点').first);
 
     expect(controller.page, GalleryPage.knowledgeCity);
     expect(controller.knowledgeCityStation, '示例终点');
@@ -445,42 +379,31 @@ void main() {
   testWidgets('the city page restores its scroll position after search', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(412, 892);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+    tester.useGallerySize(const Size(412, 892));
     final controller = GalleryController(GalleryData(fixture()))
       ..navigate(GalleryPage.knowledge);
     addTearDown(controller.dispose);
-    await tester.pumpWidget(
+    await tester.mountAndSettle(
       GalleryApp(controller: controller, loadKnowledgeIndex: index),
     );
-    await tester.pumpAndSettle();
-    final firstCard = find.byKey(const ValueKey('knowledge-city-tu:0'));
-    await tester.tap(firstCard);
-    await tester.pumpAndSettle();
+    final firstCard = find.byValueKey('knowledge-city-tu:0');
+    await tester.tapAndSettle(firstCard);
     final city = controller.selectedKnowledgeCity!;
-    final list = find.byKey(
-      PageStorageKey(
-        'gallery-${controller.generation}-knowledge-city-${city.system}-${city.code}',
-      ),
+    final list = find.byStorageKey(
+      'gallery-${controller.generation}-knowledge-city-${city.system}-${city.code}',
     );
     double offset() => tester
-        .state<ScrollableState>(
-          find.descendant(of: list, matching: find.byType(Scrollable)).first,
-        )
+        .state<ScrollableState>(list.descendant(find.byType(Scrollable)).first)
         .position
         .pixels;
 
-    await tester.drag(list, const Offset(0, -260));
-    await tester.pumpAndSettle();
+    await tester.dragAndSettle(list, const Offset(0, -260));
     final saved = offset();
     expect(saved, greaterThan(0));
 
-    await tester.tap(find.byKey(const ValueKey('knowledge-search-entry')));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byValueKey('knowledge-search-entry'));
     expect(controller.page, GalleryPage.knowledgeSearch);
-    await tester.tap(find.byTooltip('返回'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.byTooltip('返回'));
     expect(controller.page, GalleryPage.knowledgeCity);
     expect(offset(), closeTo(saved, .1));
   });
@@ -501,22 +424,16 @@ void main() {
           key.value.startsWith('knowledge-city-line-TU:');
     });
     expect(built.evaluate().length, lessThan(240));
-    expect(
-      find.byKey(const ValueKey('knowledge-city-line-TU:239')),
-      findsNothing,
+    expect(find.byValueKey('knowledge-city-line-TU:239'), findsNothing);
+    final list = find.byStorageKey(
+      'gallery-${controller.generation}-knowledge-city-TU-9999',
     );
-    final list = find.byKey(
-      PageStorageKey('gallery-${controller.generation}-knowledge-city-TU-9999'),
-    );
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('knowledge-city-line-TU:239')),
+    await tester.scrollGalleryTo(
+      find.byValueKey('knowledge-city-line-TU:239'),
       400,
-      scrollable: galleryVerticalScroll(within: list),
+      within: list,
     );
-    expect(
-      find.byKey(const ValueKey('knowledge-city-line-TU:239')),
-      findsOneWidget,
-    );
+    expect(find.byValueKey('knowledge-city-line-TU:239'), findsOneWidget);
   });
 
   testWidgets('a station heavy line only builds rows while expanded', (
@@ -524,11 +441,9 @@ void main() {
   ) async {
     await openCity(tester, city(lines: [line('长线', stations: 150)]));
     expect(stationRow(0, 149), findsNothing);
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
     expect(stationRow(0, 149), findsOneWidget);
-    await tester.tap(toggle(0));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(toggle(0));
     expect(stationRow(0, 149), findsNothing);
     expect(tester.takeException(), isNull);
   });

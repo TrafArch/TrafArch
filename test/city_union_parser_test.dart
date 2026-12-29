@@ -8,10 +8,18 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/cj_t331_publi
 import 'package:transit_card_analyzer/protocols/transit/city_union/cj_t331_wallet_local_consumption_parser.dart';
 import 'package:transit_card_analyzer/protocols/transit/city_union/cj_t331_wallet_recharge_parser.dart';
 
+import 'support/reader_cu.dart';
+
 void main() {
+  void expectInvalidLength<T>(T Function(List<int>) parse, int length) {
+    for (final n in [length - 1, length + 1]) {
+      expect(() => parse(List.filled(n, 0x00)), throwsFormatException);
+    }
+  }
+
   group('CjT331PublicInfoParser 表5 公共应用基本信息文件', () {
     test('合法 30 字节文件完整解析：BCD/HEX 分别处理', () {
-      final info = CjT331PublicInfoParser.parse(_sampleFile());
+      final info = CjT331PublicInfoParser.parse(cuPublicFile());
 
       expect(info.sfi, 0x15);
       expect(info.fileLabel, '公共应用基本信息文件');
@@ -35,7 +43,7 @@ void main() {
     });
 
     test('字段明细：原始值、解码值、说明与字节范围', () {
-      final info = CjT331PublicInfoParser.parse(_sampleFile());
+      final info = CjT331PublicInfoParser.parse(cuPublicFile());
 
       final issuer = info.fields.first;
       expect(issuer.key, 'issuerCode');
@@ -62,30 +70,30 @@ void main() {
 
     test('BCD 解码保留前导零（不转整数）', () {
       final info = CjT331PublicInfoParser.parse(
-        _sampleFile(issuer: const [0x00, 0x12]),
+        cuPublicFile(issuer: const [0x00, 0x12]),
       );
       expect(info.issuerCode, '0012');
     });
 
     test('互联互通启用标识：00 未启用，非 00 已启用', () {
-      final off = CjT331PublicInfoParser.parse(_sampleFile(enabled: 0x00));
+      final off = CjT331PublicInfoParser.parse(cuPublicFile(enabled: 0x00));
       expect(off.interconnectionEnabled, '00');
       expect(off.isInterconnectionEnabled, isFalse);
       expect(off.fields[5].note, '未启用');
 
-      final on = CjT331PublicInfoParser.parse(_sampleFile(enabled: 0xFF));
+      final on = CjT331PublicInfoParser.parse(cuPublicFile(enabled: 0xFF));
       expect(on.interconnectionEnabled, 'FF');
       expect(on.isInterconnectionEnabled, isTrue);
       expect(on.fields[5].note, '已启用');
     });
 
     test('互联互通标识与城市代码分别展示，不一致时给出提示', () {
-      final same = CjT331PublicInfoParser.parse(_sampleFile());
+      final same = CjT331PublicInfoParser.parse(cuPublicFile());
       expect(same.interconnectionId, same.cityCode);
       expect(same.fields[7].note, '与城市代码一致');
 
       final diff = CjT331PublicInfoParser.parse(
-        _sampleFile(interop: const [0x0B, 0x02]),
+        cuPublicFile(interop: const [0x0B, 0x02]),
       );
       expect(diff.interconnectionId, '0B02');
       expect(diff.cityCode, '0A01'); // 不擅自修改卡片数据
@@ -93,25 +101,18 @@ void main() {
     });
 
     test('长度错误（非 30 字节）抛 FormatException', () {
-      expect(
-        () => CjT331PublicInfoParser.parse(List.filled(29, 0x00)),
-        throwsFormatException,
-      );
-      expect(
-        () => CjT331PublicInfoParser.parse(List.filled(31, 0x00)),
-        throwsFormatException,
-      );
+      expectInvalidLength(CjT331PublicInfoParser.parse, 30);
     });
 
     test('越界字节值抛 FormatException', () {
-      final data = _sampleFile();
+      final data = cuPublicFile();
       data[2] = 0x1FF;
       expect(() => CjT331PublicInfoParser.parse(data), throwsFormatException);
     });
 
     test('BCD 非法只标记该字段，其他字段照常解析', () {
       final info = CjT331PublicInfoParser.parse(
-        _sampleFile(issuer: const [0x1A, 0x23]),
+        cuPublicFile(issuer: const [0x1A, 0x23]),
       );
 
       expect(info.issuerCode, isNull);
@@ -128,7 +129,7 @@ void main() {
 
     test('日期非法（13 月）标记异常并保留 BCD 解码数字串', () {
       final info = CjT331PublicInfoParser.parse(
-        _sampleFile(start: const [0x20, 0x24, 0x13, 0x01]),
+        cuPublicFile(start: const [0x20, 0x24, 0x13, 0x01]),
       );
 
       final start = info.fields[9];
@@ -141,7 +142,7 @@ void main() {
 
     test('日期字段 BCD 非法（0xAB）标记异常', () {
       final info = CjT331PublicInfoParser.parse(
-        _sampleFile(expiry: const [0x20, 0x30, 0xAB, 0x31]),
+        cuPublicFile(expiry: const [0x20, 0x30, 0xAB, 0x31]),
       );
 
       final expiry = info.fields[10];
@@ -153,24 +154,71 @@ void main() {
 
     test('闰年校验：2024-02-29 合法，2023-02-29 非法', () {
       final leap = CjT331PublicInfoParser.parse(
-        _sampleFile(expiry: const [0x20, 0x24, 0x02, 0x29]),
+        cuPublicFile(expiry: const [0x20, 0x24, 0x02, 0x29]),
       );
       expect(leap.applicationExpiryDate, '2024-02-29');
       expect(leap.errors, isEmpty);
 
       final invalid = CjT331PublicInfoParser.parse(
-        _sampleFile(expiry: const [0x20, 0x23, 0x02, 0x29]),
+        cuPublicFile(expiry: const [0x20, 0x23, 0x02, 0x29]),
       );
       expect(invalid.applicationExpiryDate, '20230229');
       expect(invalid.errors, contains('应用有效日期：日期非法'));
     });
   });
 
-  group('CjT331WalletLocalConsumptionParser 表7 电子钱包本地消费交易明细记录', () {
-    test('合法 23 字节单条记录完整解析：HEX 与 BCD 分别处理', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(),
+  void registerWalletErrors(
+    CityUnionWalletTransaction Function(List<int>) parse, {
+    required bool recharge,
+  }) {
+    final date = recharge ? '2026-01-01' : '2024-05-01';
+    final time = recharge ? '12:30:45' : '08:30:00';
+
+    test('终端编号 BCD 非法只标记该字段，其他字段照常解析', () {
+      final record = parse(
+        cuRecord(
+          recharge: recharge,
+          terminal: const [0x1A, 0x34, 0x56, 0x78, 0x90, 0x12],
+        ),
       );
+      expect(record.terminalNumber, isNull);
+      if (recharge) expect(record.fields[4].decoded, isNull);
+      expect(record.fields[4].error, 'BCD 编码非法');
+      expect(record.fields[4].rawHex, '1A 34 56 78 90 12'); // 原始值保留
+      expect(record.errors, contains('交易终端编号：BCD 编码非法'));
+      // 其他字段不受影响
+      expect(record.amountRaw, 1000);
+      expect(record.transactionDate, date);
+      expect(record.errors, hasLength(1));
+    });
+
+    test('日期非法（13 月）标记异常并保留 BCD 数字串', () {
+      final input = recharge
+          ? const [0x20, 0x26, 0x13, 0x01]
+          : const [0x20, 0x24, 0x13, 0x01];
+      final record = parse(cuRecord(recharge: recharge, date: input));
+      expect(record.transactionDate, recharge ? '20261301' : '20241301');
+      expect(record.fields[5].error, '日期非法');
+      if (recharge) expect(record.errors, contains('交易日期：日期非法'));
+      expect(record.transactionTime, time);
+    });
+
+    test('时间非法（25 时）标记异常并保留 BCD 数字串', () {
+      final record = parse(
+        cuRecord(recharge: recharge, time: const [0x25, 0x30, 0x00]),
+      );
+      expect(record.transactionTime, '253000');
+      expect(record.fields[6].error, '时间非法');
+      if (recharge) expect(record.errors, contains('交易时间：时间非法'));
+      expect(record.transactionDate, date);
+    });
+  }
+
+  group('CjT331WalletLocalConsumptionParser 表7 电子钱包本地消费交易明细记录', () {
+    final parse = CjT331WalletLocalConsumptionParser.parseRecord;
+
+    test('合法 23 字节单条记录完整解析：HEX 与 BCD 分别处理', () {
+      final record = parse(cuRecord());
 
       expect(record.sfi, 0x18);
       expect(record.fileLabel, '电子钱包本地消费交易明细记录文件');
@@ -193,9 +241,7 @@ void main() {
     });
 
     test('金额按 HEX 大端解码（不是 BCD 十进制），单位未定义不换算', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(amount: const [0x00, 0x00, 0x03, 0xE8]),
-      );
+      final record = parse(cuRecord(amount: const [0x00, 0x00, 0x03, 0xE8]));
       expect(record.amountRaw, 1000);
       expect(record.amountHex, '000003E8');
       expect(record.interpretedAmountFen, -1000);
@@ -203,27 +249,21 @@ void main() {
     });
 
     test('终端编号 BCD 保留 12 位前导零', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(terminal: const [0x00, 0x12, 0x34, 0x56, 0x78, 0x90]),
+      final record = parse(
+        cuRecord(terminal: const [0x00, 0x12, 0x34, 0x56, 0x78, 0x90]),
       );
       expect(record.terminalNumber, '001234567890');
       expect(record.terminalNumber, hasLength(12));
     });
 
     test('交易类型：06 消费、09 复合消费、其他未知仍保留原始值', () {
-      final consume = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(type: 0x06),
-      );
+      final consume = parse(cuRecord(type: 0x06));
       expect(consume.transactionTypeName, '消费');
 
-      final composite = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(type: 0x09),
-      );
+      final composite = parse(cuRecord(type: 0x09));
       expect(composite.transactionTypeName, '复合消费');
 
-      final unknown = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(type: 0x0A),
-      );
+      final unknown = parse(cuRecord(type: 0x0A));
       expect(unknown.transactionTypeName, '未知类型');
       expect(unknown.fields[3].note, '未知类型');
       expect(consume.interpretedAmountFen, -1000);
@@ -232,56 +272,17 @@ void main() {
     });
 
     test('长度错误（非 23 字节）抛 FormatException', () {
-      expect(
-        () => CjT331WalletLocalConsumptionParser.parseRecord(
-          List.filled(22, 0x00),
-        ),
-        throwsFormatException,
-      );
-      expect(
-        () => CjT331WalletLocalConsumptionParser.parseRecord(
-          List.filled(24, 0x00),
-        ),
-        throwsFormatException,
-      );
+      expectInvalidLength(parse, 23);
     });
 
-    test('终端编号 BCD 非法只标记该字段，其他字段照常解析', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(terminal: const [0x1A, 0x34, 0x56, 0x78, 0x90, 0x12]),
-      );
-
-      expect(record.terminalNumber, isNull);
-      expect(record.fields[4].error, 'BCD 编码非法');
-      expect(record.fields[4].rawHex, '1A 34 56 78 90 12'); // 原始值保留
-      expect(record.errors, contains('交易终端编号：BCD 编码非法'));
-      expect(record.amountRaw, 1000);
-      expect(record.transactionDate, '2024-05-01');
-      expect(record.errors, hasLength(1));
-    });
-
-    test('日期非法（13 月）标记异常并保留 BCD 数字串', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(date: const [0x20, 0x24, 0x13, 0x01]),
-      );
-      expect(record.transactionDate, '20241301');
-      expect(record.fields[5].error, '日期非法');
-      expect(record.transactionTime, '08:30:00');
-    });
-
-    test('时间非法（25 时）标记异常并保留 BCD 数字串', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(time: const [0x25, 0x30, 0x00]),
-      );
-      expect(record.transactionTime, '253000');
-      expect(record.fields[6].error, '时间非法');
-      expect(record.transactionDate, '2024-05-01');
-    });
+    registerWalletErrors(parse, recharge: false);
   });
 
   group('CjT331WalletRechargeParser 表9 电子钱包充值交易明细记录', () {
+    final parse = CjT331WalletRechargeParser.parseRecord;
+
     test('合法 23 字节单条记录完整解析：HEX 与 BCD 分别处理', () {
-      final record = CjT331WalletRechargeParser.parseRecord(_sampleRecharge());
+      final record = parse(cuRecord(recharge: true));
 
       expect(record.sfi, 0x1A);
       expect(record.fileLabel, '电子钱包充值交易明细记录文件');
@@ -305,7 +306,7 @@ void main() {
     });
 
     test('字段明细：字节范围、编码格式与说明', () {
-      final record = CjT331WalletRechargeParser.parseRecord(_sampleRecharge());
+      final record = parse(cuRecord(recharge: true));
 
       final sequence = record.fields[0];
       expect(sequence.key, 'sequence');
@@ -341,8 +342,8 @@ void main() {
 
     test('金额按 HEX 大端解码（不是 BCD 十进制）', () {
       // 0x03E8 作为 HEX 是十进制 1000；若误按 BCD 会解成 "000003E8" 数字串。
-      final record = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(amount: const [0x00, 0x00, 0x03, 0xE8]),
+      final record = parse(
+        cuRecord(recharge: true, amount: const [0x00, 0x00, 0x03, 0xE8]),
       );
       expect(record.amountRaw, 1000);
       expect(record.amountHex, '000003E8');
@@ -350,106 +351,58 @@ void main() {
     });
 
     test('终端编号 BCD 保留 12 位前导零', () {
-      final record = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(terminal: const [0x00, 0x12, 0x34, 0x56, 0x78, 0x90]),
+      final record = parse(
+        cuRecord(
+          recharge: true,
+          terminal: const [0x00, 0x12, 0x34, 0x56, 0x78, 0x90],
+        ),
       );
       expect(record.terminalNumber, '001234567890');
       expect(record.terminalNumber, hasLength(12));
     });
 
     test('交易类型：02 充值、其他未知类型仍解析保留', () {
-      final recharge = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(type: 0x02),
-      );
+      final recharge = parse(cuRecord(recharge: true, type: 0x02));
       expect(recharge.transactionTypeName, '充值');
       expect(recharge.isRecharge, isTrue);
       expect(recharge.fields[3].note, '充值');
 
-      final unknown = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(type: 0x06),
-      );
+      final unknown = parse(cuRecord(recharge: true, type: 0x06));
       expect(unknown.transactionTypeName, '未知类型');
       expect(unknown.isRecharge, isFalse);
       expect(unknown.fields[3].note, '未知类型');
     });
 
     test('长度错误（非 23 字节）抛 FormatException', () {
-      expect(
-        () => CjT331WalletRechargeParser.parseRecord(List.filled(22, 0x00)),
-        throwsFormatException,
-      );
-      expect(
-        () => CjT331WalletRechargeParser.parseRecord(List.filled(24, 0x00)),
-        throwsFormatException,
-      );
+      expectInvalidLength(parse, 23);
     });
 
     test('越界字节值抛 FormatException', () {
-      final data = _sampleRecharge();
+      final data = cuRecord(recharge: true);
       data[10] = 0x1FF;
-      expect(
-        () => CjT331WalletRechargeParser.parseRecord(data),
-        throwsFormatException,
-      );
+      expect(() => parse(data), throwsFormatException);
     });
 
-    test('终端编号 BCD 非法只标记该字段，其他字段照常解析', () {
-      final record = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(terminal: const [0x1A, 0x34, 0x56, 0x78, 0x90, 0x12]),
-      );
-
-      expect(record.terminalNumber, isNull);
-      expect(record.fields[4].decoded, isNull);
-      expect(record.fields[4].error, 'BCD 编码非法');
-      expect(record.fields[4].rawHex, '1A 34 56 78 90 12'); // 原始值保留
-      expect(record.errors, contains('交易终端编号：BCD 编码非法'));
-
-      // 其他字段不受影响
-      expect(record.amountRaw, 1000);
-      expect(record.transactionDate, '2026-01-01');
-      expect(record.errors, hasLength(1));
-    });
-
-    test('日期非法（13 月）标记异常并保留 BCD 数字串', () {
-      final record = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(date: const [0x20, 0x26, 0x13, 0x01]),
-      );
-
-      expect(record.transactionDate, '20261301');
-      expect(record.fields[5].error, '日期非法');
-      expect(record.errors, contains('交易日期：日期非法'));
-      expect(record.transactionTime, '12:30:45'); // 其他字段正常
-    });
-
-    test('时间非法（25 时）标记异常并保留 BCD 数字串', () {
-      final record = CjT331WalletRechargeParser.parseRecord(
-        _sampleRecharge(time: const [0x25, 0x30, 0x00]),
-      );
-
-      expect(record.transactionTime, '253000');
-      expect(record.fields[6].error, '时间非法');
-      expect(record.errors, contains('交易时间：时间非法'));
-      expect(record.transactionDate, '2026-01-01'); // 其他字段正常
-    });
+    registerWalletErrors(parse, recharge: true);
   });
 
   group('CityUnionFileParser 按 SFI 分发', () {
     test('SFI 0x15 分发到表 5 解析器', () {
-      final view = CityUnionFileParser.parse(0x15, _sampleFile());
+      final view = CityUnionFileParser.parse(0x15, cuPublicFile());
       expect(view, isA<CjT331PublicInfo>());
       expect(view.fileLabel, '公共应用基本信息文件');
       expect(view.fields, hasLength(12));
     });
 
     test('SFI 0x18 分发到表 7 本地消费交易记录解析器（单条记录输入）', () {
-      final view = CityUnionFileParser.parse(0x18, _sampleLocal());
+      final view = CityUnionFileParser.parse(0x18, cuRecord());
       expect(view, isA<CjT331WalletLocalConsumption>());
       expect(view.fileLabel, '电子钱包本地消费交易明细记录文件');
       expect(view.fields, hasLength(7));
     });
 
     test('SFI 0x1A 分发到表 9 充值交易记录解析器（单条记录输入）', () {
-      final view = CityUnionFileParser.parse(0x1A, _sampleRecharge());
+      final view = CityUnionFileParser.parse(0x1A, cuRecord(recharge: true));
       expect(view, isA<CjT331WalletRecharge>());
       expect(view.fileLabel, '电子钱包充值交易明细记录文件');
       expect(view.fields, hasLength(7));
@@ -478,7 +431,7 @@ void main() {
 
     test('非 BCD 8 字节序列号进入卡号字段并保留原始指纹', () {
       const bytes = [0xB9, 0x21, 0xDC, 0xAD, 0x7E, 0x32, 0xED, 0xA7];
-      final info = CjT331PublicInfoParser.parse(_sampleFile(serial: bytes));
+      final info = CjT331PublicInfoParser.parse(cuPublicFile(serial: bytes));
       expect(info.applicationSerialNumber, 'B921DCAD7E32EDA7');
       expect(info.displayApplicationSerialNumber, 'B921DCAD7E32EDA7');
       expect(info.applicationSerialNumberRawHex, 'B921DCAD7E32EDA7');
@@ -494,14 +447,14 @@ void main() {
       expect(result.digits, '0000123456789012');
       expect(result.isNumeric, isTrue);
 
-      final info = CjT331PublicInfoParser.parse(_sampleFile(serial: bytes));
+      final info = CjT331PublicInfoParser.parse(cuPublicFile(serial: bytes));
       expect(info.displayApplicationSerialNumber, '0000123456789012');
     });
   });
 
   group('JSON 输出', () {
     test('包含类型化字段、字段明细、异常与原始值', () {
-      final info = CjT331PublicInfoParser.parse(_sampleFile());
+      final info = CjT331PublicInfoParser.parse(cuPublicFile());
       final json = jsonDecode(
         CjT331PublicInfoParser.toPrettyJson(info),
       ) as Map<String, dynamic>;
@@ -517,7 +470,7 @@ void main() {
 
     test('异常字段在 JSON 中带 error 与原始值', () {
       final info = CjT331PublicInfoParser.parse(
-        _sampleFile(issuer: const [0x1A, 0x23]),
+        cuPublicFile(issuer: const [0x1A, 0x23]),
       );
       final json = jsonDecode(
         CjT331PublicInfoParser.toPrettyJson(info),
@@ -531,9 +484,7 @@ void main() {
     });
 
     test('表 7 记录 JSON 包含原始值与解码值', () {
-      final record = CjT331WalletLocalConsumptionParser.parseRecord(
-        _sampleLocal(),
-      );
+      final record = CjT331WalletLocalConsumptionParser.parseRecord(cuRecord());
       final json = jsonDecode(
         CjT331WalletLocalConsumptionParser.toPrettyJson(record),
       ) as Map<String, dynamic>;
@@ -552,7 +503,9 @@ void main() {
     });
 
     test('表 9 记录 JSON 包含原始值与解码值', () {
-      final record = CjT331WalletRechargeParser.parseRecord(_sampleRecharge());
+      final record = CjT331WalletRechargeParser.parseRecord(
+        cuRecord(recharge: true),
+      );
       final json = jsonDecode(
         CjT331WalletRechargeParser.toPrettyJson(record),
       ) as Map<String, dynamic>;
@@ -573,63 +526,3 @@ void main() {
     });
   });
 }
-
-/// 构造表 5 示例文件（默认全字段合法；按需覆盖单个字段）。
-List<int> _sampleFile({
-  List<int> issuer = const [0x01, 0x23],
-  List<int> city = const [0x0A, 0x01],
-  int enabled = 0x01,
-  List<int> interop = const [0x0A, 0x01],
-  List<int> serial = const [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
-  List<int> start = const [0x20, 0x24, 0x01, 0x01],
-  List<int> expiry = const [0x20, 0x30, 0x12, 0x31],
-}) => [
-  ...issuer, // 01-02 发卡方代码（BCD）
-  ...city, // 03-04 城市代码（HEX）
-  0x01, // 05 多算法支持
-  0x26, // 06 行业代码
-  0x00, 0x00, // 07-08 预留
-  enabled, // 09 互联互通启用标识
-  0x02, // 10 应用版本
-  ...interop, // 11-12 互联互通标识
-  ...serial, // 13-20 用户卡应用序列号
-  ...start, // 21-24 应用启动日期
-  ...expiry, // 25-28 应用有效日期
-  0x00, 0x00, // 29-30 预留
-];
-
-/// 构造表 7 示例记录（默认全字段合法，单条 23 字节；消费类型 0x06）。
-List<int> _sampleLocal({
-  List<int> sequence = const [0x00, 0x01],
-  List<int> amount = const [0x00, 0x00, 0x03, 0xE8],
-  int type = 0x06,
-  List<int> terminal = const [0x12, 0x34, 0x56, 0x78, 0x90, 0x12],
-  List<int> date = const [0x20, 0x24, 0x05, 0x01],
-  List<int> time = const [0x08, 0x30, 0x00],
-}) => [
-  ...sequence, // 01-02 电子钱包消费交易序号（HEX）
-  0x00, 0x00, 0x00, // 03-05 预留
-  ...amount, // 06-09 交易金额（HEX 大端）
-  type, // 10 交易类型（06 消费 / 09 复合消费）
-  ...terminal, // 11-16 交易终端编号（BCD）
-  ...date, // 17-20 交易日期（BCD）
-  ...time, // 21-23 交易时间（BCD）
-];
-
-/// 构造表 9 示例记录（默认全字段合法，单条 23 字节；
-List<int> _sampleRecharge({
-  List<int> sequence = const [0x00, 0x01],
-  List<int> amount = const [0x00, 0x00, 0x03, 0xE8],
-  int type = 0x02,
-  List<int> terminal = const [0x12, 0x34, 0x56, 0x78, 0x90, 0x12],
-  List<int> date = const [0x20, 0x26, 0x01, 0x01],
-  List<int> time = const [0x12, 0x30, 0x45],
-}) => [
-  ...sequence, // 01-02 电子钱包充值交易序号（HEX）
-  0x00, 0x00, 0x00, // 03-05 预留
-  ...amount, // 06-09 交易金额（HEX 大端）
-  type, // 10 交易类型（02 充值）
-  ...terminal, // 11-16 交易终端编号（BCD）
-  ...date, // 17-20 交易日期（BCD）
-  ...time, // 21-23 交易时间（BCD）
-];

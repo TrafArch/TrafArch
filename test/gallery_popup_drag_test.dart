@@ -4,6 +4,10 @@ import 'package:flutter/widgets.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_popup_drag.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
+import 'support/gallery_view.dart';
+
 void main() {
   testWidgets('panel and scrim follow the finger and restore together', (
     tester,
@@ -20,8 +24,7 @@ void main() {
     expect(_opacity(tester), closeTo(.89, .001));
 
     await gesture.up(timeStamp: const Duration(milliseconds: 100));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pumpFromStart(80);
     expect(
       tester.getCenter(_panel).dy,
       inExclusiveRange(start.dy, start.dy + 48),
@@ -350,13 +353,10 @@ void main() {
   });
 }
 
-final _panel = find.byKey(const ValueKey('popup panel'));
+final _panel = find.byValueKey('popup panel');
 
-double _opacity(WidgetTester tester) => tester
-    .widget<Opacity>(
-      find.ancestor(of: _panel, matching: find.byType(Opacity)).first,
-    )
-    .opacity;
+double _opacity(WidgetTester tester) =>
+    tester.widget<Opacity>(_panel.ancestor(find.byType(Opacity)).first).opacity;
 
 Widget _list(ScrollController controller) => ListView.builder(
   controller: controller,
@@ -379,10 +379,7 @@ Future<_PopupHarness> _mount(
   EdgeInsets systemInsets = EdgeInsets.zero,
   Widget? child,
 }) async {
-  tester.view.physicalSize = const Size(800, 1000);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.resetPhysicalSize);
-  addTearDown(tester.view.resetDevicePixelRatio);
+  tester.useGallerySize(const Size(800, 1000), dimensionsOnly: true);
   final popup = _PopupHarness();
   addTearDown(popup.enabled.dispose);
   addTearDown(popup.progress.dispose);

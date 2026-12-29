@@ -13,15 +13,13 @@ extension _GalleryPages on _GalleryViewState {
     final live = _GalleryLiveScope.of(context);
     live?._walletPreload.homeBuilt();
     late final card = c.current;
-    final continuous = live?.continuous == true;
     final recovery = live?.app.recoveredCapture;
     late final disposition = recovery != null
         ? recovery.saveDisposition
         : live?.app.archive.saveDisposition;
     late final canSave =
         live == null ||
-        !live._away &&
-            (recovery?.canSave ?? (live.app.pendingCardSave != null));
+        (recovery?.canSave ?? (live.app.pendingCardSave != null));
     late final saveBadge = switch (disposition) {
       CaptureSaveDisposition.skipped => '已跳过',
       CaptureSaveDisposition.discarded => '已放弃',
@@ -61,246 +59,274 @@ extension _GalleryPages on _GalleryViewState {
           (app) => app.confirmed && app.state == ApplicationProbeState.partial,
         );
     final recent = c.trips.where((r) => r['kind'] != 'event').firstOrNull;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: showResult
-              ? 0
-              : _compactHeight
-              ? 8
-              : 32,
-        ),
-        SizedBox(
-          key: const ValueKey('home-card-expansion'),
-          child: !showResult
-              ? _GalleryReadPrompt(
-                  reading: reading,
-                  preparing: c.readState == GalleryReadState.reading,
-                  ready:
-                      !failed &&
-                      !reading &&
-                      nfcMessage == null &&
-                      (continuous ||
-                          live?.promptStage == _ReadPromptStage.waiting),
-                  failed: failed && nfcMessage == null,
-                  compact: _compactHeight,
-                  nfcMessage: nfcMessage,
-                  noNfc: noNfc,
-                  felicaSupported: live == null
-                      ? true
-                      : live.app.felicaReaderSupported,
-                  failureMessage: live?.error,
-                  stage: live?.promptStage ?? _ReadPromptStage.reading,
-                  progress: live?.readProgress,
-                )
-              : _face(card),
-        ),
-        if (live?.app.unreadRecoveryNotice case final notice?) ...[
-          _gap(12),
-          Semantics(
-            liveRegion: true,
-            child: _text(
-              notice,
-              role: GalleryTypography.label,
-              color: t.warn,
-              align: TextAlign.center,
-            ),
+    return _stretchColumn([
+      SizedBox(
+        height: showResult
+            ? 0
+            : _compactHeight
+            ? 8
+            : 32,
+      ),
+      SizedBox(
+        key: const ValueKey('home-card-expansion'),
+        child: !showResult
+            ? _GalleryReadPrompt(
+                reading: reading,
+                preparing: c.readState == GalleryReadState.reading,
+                ready:
+                    !failed &&
+                    !reading &&
+                    nfcMessage == null &&
+                    live?.promptStage == _ReadPromptStage.waiting,
+                failed: failed && nfcMessage == null,
+                compact: _compactHeight,
+                nfcMessage: nfcMessage,
+                noNfc: noNfc,
+                felicaSupported: live == null
+                    ? true
+                    : live.app.felicaReaderSupported,
+                failureMessage: live?.error,
+                stage: live?.promptStage ?? _ReadPromptStage.reading,
+                progress: live?.readProgress,
+              )
+            : _face(card),
+      ),
+      if (live?.app.unreadRecoveryNotice case final notice?) ...[
+        _gap(12),
+        Semantics(
+          liveRegion: true,
+          child: _text(
+            notice,
+            role: GalleryTypography.label,
+            color: t.warn,
+            align: TextAlign.center,
           ),
-        ],
-        if (showResult) ...[
-          _gap(10),
+        ),
+      ],
+      if (showResult) ...[
+        _gap(10),
+        Row(
+          children: [
+            Icon(
+              partial
+                  ? Icons.warning_amber_rounded
+                  : Icons.check_circle_outline,
+              size: 16,
+              color: partial ? t.warn : t.ok,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: _caption(
+                  live == null
+                      ? '今天 09:41 读取成功'
+                      : partial
+                      ? '${card.when} 部分读取'
+                      : '${card.when} 读取完成',
+                  color: partial ? t.warn : t.onTone,
+                ),
+              ),
+            ),
+            _chip(saveBadge),
+          ],
+        ),
+      ],
+      _gap(
+        showResult
+            ? 16
+            : _compactHeight
+            ? 12
+            : 28,
+      ),
+      if (!reading)
+        if (!hasRead || (failed && recovery?.canSave != true))
+          Center(
+            child: SizedBox(
+              width: 240,
+              child: _button(
+                failed ? '重新读取' : '开始读取',
+                readAction,
+                primary: true,
+                icon: Icons.contactless_outlined,
+              ),
+            ),
+          )
+        else if ((!canSave || live?._deciding == true) && !card.saved)
+          _button(
+            '再次读取',
+            readAction,
+            primary: true,
+            icon: Icons.refresh_rounded,
+          )
+        else
           Row(
             children: [
-              Icon(
-                partial
-                    ? Icons.warning_amber_rounded
-                    : Icons.check_circle_outline,
-                size: 16,
-                color: partial ? t.warn : t.ok,
-              ),
-              const SizedBox(width: 8),
               Expanded(
-                child: Semantics(
-                  liveRegion: true,
-                  child: _text(
-                    live == null
-                        ? '今天 09:41 读取成功'
-                        : partial
-                        ? '${card.when} 部分读取'
-                        : '${card.when} 读取完成',
-                    role: GalleryTypography.caption,
-                    color: partial ? t.warn : t.onTone,
-                  ),
+                child: _button(
+                  card.saved
+                      ? '再次读取'
+                      : live == null || recovery != null
+                      ? '保存卡片'
+                      : '保存到卡包',
+                  card.saved
+                      ? readAction
+                      : live == null
+                      ? () => c.showOverlay(GalleryOverlay.save)
+                      : () => _requestLiveSave(live),
+                  primary: true,
+                  icon: card.saved
+                      ? Icons.refresh_rounded
+                      : Icons.save_outlined,
                 ),
               ),
-              _chip(saveBadge),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _button(
+                  card.saved ? '更换卡面' : (failed ? '重新读取' : '再次读取'),
+                  card.saved
+                      ? () => c.showOverlay(GalleryOverlay.face, card: card)
+                      : readAction,
+                  icon: card.saved
+                      ? Icons.palette_outlined
+                      : Icons.refresh_rounded,
+                ),
+              ),
             ],
           ),
-        ],
-        _gap(
-          showResult
-              ? 16
-              : _compactHeight
-              ? 12
-              : 28,
-        ),
-        if (!reading)
-          if (continuous &&
-              recovery == null &&
-              !live!.app.nfcReleaseFailed) ...[
-            if (showResult && card.saved && !live._away)
-              _button(
-                '更换卡面',
-                () => c.showOverlay(GalleryOverlay.face, card: card),
-                icon: Icons.palette_outlined,
-              )
-            else if (showResult && canSave && !live._deciding)
-              _button(
-                '保存到卡包',
-                () => _requestLiveSave(live),
-                primary: true,
-                icon: Icons.save_outlined,
-              ),
-          ] else if (!hasRead || (failed && recovery?.canSave != true))
-            Center(
-              child: SizedBox(
-                width: showResult ? double.infinity : 240,
-                child: _button(
-                  failed ? '重新读取' : '开始读取',
-                  readAction,
-                  primary: true,
-                  icon: Icons.contactless_outlined,
-                ),
-              ),
-            )
-          else if ((!canSave || live?._deciding == true) && !card.saved)
-            _button(
-              '再次读取',
-              readAction,
-              primary: true,
-              icon: Icons.refresh_rounded,
-            )
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: _button(
-                    card.saved
-                        ? '再次读取'
-                        : live == null || recovery != null
-                        ? '保存卡片'
-                        : '保存到卡包',
-                    card.saved
-                        ? readAction
-                        : live == null
-                        ? () => c.showOverlay(GalleryOverlay.save)
-                        : () => _requestLiveSave(live),
-                    primary: true,
-                    icon: card.saved
-                        ? Icons.refresh_rounded
-                        : Icons.save_outlined,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _button(
-                    card.saved ? '更换卡面' : (failed ? '重新读取' : '再次读取'),
-                    card.saved
-                        ? () => c.showOverlay(GalleryOverlay.face, card: card)
-                        : readAction,
-                    icon: card.saved
-                        ? Icons.palette_outlined
-                        : Icons.refresh_rounded,
-                  ),
-                ),
-              ],
-            ),
-        if (showResult && (nfcMessage != null || missingWallet)) ...[
-          _gap(8),
-          Semantics(
-            liveRegion: true,
-            child: _text(
-              nfcMessage ?? '未能读取电子钱包，请保持贴卡并点「再次读取」。',
-              role: GalleryTypography.label,
-              color: t.warn,
-            ),
+      if (showResult && (nfcMessage != null || missingWallet)) ...[
+        _gap(8),
+        Semantics(
+          liveRegion: true,
+          child: _text(
+            nfcMessage ?? '未能读取电子钱包，请保持贴卡并点「再次读取」。',
+            role: GalleryTypography.label,
+            color: t.warn,
           ),
-        ],
-        if (failed && hasRead) ...[
-          _gap(20),
-          _text('读取失败，保留上次结果', role: GalleryTypography.label, color: t.warn),
-          _gap(12),
-          _face(card),
-        ],
-        if (showResult) ...[
-          _gap(16),
-          if (recent != null)
-            _panel(
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        ),
+      ],
+      if (failed && hasRead) ...[
+        _gap(20),
+        _text('读取失败，保留上次结果', role: GalleryTypography.label, color: t.warn),
+        _gap(12),
+        _face(card),
+      ],
+      if (showResult) ...[
+        _gap(16),
+        if (recent != null)
+          _panel(
+            _stretchColumn([
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _text(
-                          recent['kind'] == 'rail' || recent['kind'] == 'bus'
-                              ? '最近一次行程'
-                              : '最近一笔记录',
-                          role: GalleryTypography.caption,
-                          color: t.muted,
-                        ),
-                      ),
-                      _text(
-                        live != null && galleryRecordedDate(recent) != null
-                            ? live.tripDayLabel(galleryRecordedDate(recent)!)
-                            : recent['date'] as String? ?? '今天',
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
+                  Expanded(
+                    child: _caption(
+                      recent['kind'] == 'rail' || recent['kind'] == 'bus'
+                          ? '最近一次行程'
+                          : '最近一笔记录',
+                    ),
                   ),
-                  _gap(8),
-                  _trip(recent, card: card, transitionId: 'recent'),
+                  _caption(
+                    live != null && galleryRecordedDate(recent) != null
+                        ? live.tripDayLabel(galleryRecordedDate(recent)!)
+                        : recent['date'] as String? ?? '今天',
+                  ),
                 ],
               ),
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
-            )
-          else if (c.hasCashPurchases)
-            _empty(
-              '已读到电子现金消费',
-              '可在「行程」中查看消费时间与金额',
-              icon: Icons.receipt_long_outlined,
-            )
-          else if (partial)
-            _empty('本次未读到交易记录', '可在「专家」中查看本次读取详情', icon: Icons.route_outlined)
-          else
-            _empty('暂无行程记录', '这张卡片没有可展示的行程', icon: Icons.route_outlined),
-          Padding(
-            padding: const EdgeInsets.only(top: 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Divider(),
-                TextButton(
-                  onPressed: () => c.navigate(GalleryPage.trips),
-                  style: TextButton.styleFrom(
-                    alignment: Alignment.centerLeft,
-                    padding: EdgeInsets.zero,
-                    foregroundColor: t.onTone,
-                  ),
-                  child: const Text(
-                    '查看全部行程  ›',
-                    style: GalleryTypography.caption,
-                  ),
-                ),
-              ],
+              _gap(8),
+              _trip(recent, card: card, transitionId: 'recent'),
+            ]),
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
+          )
+        else if (c.hasCashPurchases)
+          _empty(
+            '已读到电子现金消费',
+            '可在「行程」中查看消费时间与金额',
+            icon: Icons.receipt_long_outlined,
+          )
+        else if (partial)
+          _empty('本次未读到交易记录', '可在「专家」中查看本次读取详情', icon: Icons.route_outlined)
+        else
+          _empty('暂无行程记录', '这张卡片没有可展示的行程', icon: Icons.route_outlined),
+        Padding(
+          padding: const EdgeInsets.only(top: 20),
+          child: _stretchColumn([
+            const Divider(),
+            TextButton(
+              onPressed: () => c.navigate(GalleryPage.trips),
+              style: TextButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: EdgeInsets.zero,
+                foregroundColor: t.onTone,
+              ),
+              child: const Text('查看全部行程  ›', style: GalleryTypography.caption),
             ),
-          ),
-        ],
+          ]),
+        ),
       ],
-    );
+    ]);
   }
+
+  (double, double) _summaryHeights(
+    BuildContext context,
+    BoxConstraints constraints, {
+    required bool wallet,
+  }) {
+    final width = constraints.maxWidth - 32;
+    double titleHeight(TextStyle style, double available) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: wallet ? '我的卡片' : c.current.name,
+          style: style.copyWith(fontWeight: FontWeight.w400),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: math.max(1, available));
+      final height = painter.height;
+      painter.dispose();
+      return height;
+    }
+
+    final scaler = MediaQuery.textScalerOf(context);
+    final expandedHeight =
+        32.0 +
+        math.max(
+          wallet ? 26.0 : 28.0,
+          math.max(
+            titleHeight(GalleryTypography.card, (width - 97) * .6),
+            wallet
+                ? math.max(
+                    titleHeight(GalleryTypography.section, (width - 97) * .4),
+                    scaler.scale(24) * 1.2,
+                  )
+                : scaler.scale(24) * 1.2,
+          ),
+        );
+    final compactHeight =
+        18.0 +
+        math.max(
+          titleHeight(GalleryTypography.caption, (width - 44) * .6),
+          scaler.scale(18) * 1.2,
+        );
+    return (expandedHeight, compactHeight);
+  }
+
+  Widget _summaryHeader(
+    double expandedHeight,
+    double compactHeight,
+    Widget Function(double) builder,
+  ) => SliverPadding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    sliver: SliverPersistentHeader(
+      pinned: true,
+      delegate: _GalleryCollapsingHeaderDelegate(
+        expandedHeight: _reduceMotion
+            ? compactHeight
+            : math.max(expandedHeight, compactHeight),
+        compactHeight: compactHeight,
+        builder: builder,
+      ),
+    ),
+  );
 
   Widget _trips() {
     final live = _GalleryLiveScope.of(context);
@@ -310,54 +336,16 @@ extension _GalleryPages on _GalleryViewState {
     final empty = c.tripPageRecords.isEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth - 32;
-        double titleHeight(TextStyle style, double available) {
-          final painter = TextPainter(
-            text: TextSpan(
-              text: c.current.name,
-              style: style.copyWith(fontWeight: FontWeight.w400),
-            ),
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout(maxWidth: math.max(1, available));
-          final height = painter.height;
-          painter.dispose();
-          return height;
-        }
-
-        final scaler = MediaQuery.textScalerOf(context);
-        final expandedHeight =
-            32.0 +
-            math.max(
-              28,
-              math.max(
-                titleHeight(GalleryTypography.card, (width - 97) * .6),
-                scaler.scale(24) * 1.2,
-              ),
-            );
-        final compactHeight =
-            18.0 +
-            math.max(
-              titleHeight(GalleryTypography.caption, (width - 44) * .6),
-              scaler.scale(18) * 1.2,
-            );
+        final (expandedHeight, compactHeight) = _summaryHeights(
+          context,
+          constraints,
+          wallet: false,
+        );
         return CustomScrollView(
           key: PageStorageKey('gallery-${c.generation}-trips-${_entry.qrView}'),
           slivers: [
             if (hasResult)
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverPersistentHeader(
-                  pinned: true,
-                  delegate: _GalleryCollapsingHeaderDelegate(
-                    expandedHeight: _reduceMotion
-                        ? compactHeight
-                        : math.max(expandedHeight, compactHeight),
-                    compactHeight: compactHeight,
-                    builder: _tripsSummary,
-                  ),
-                ),
-              ),
+              _summaryHeader(expandedHeight, compactHeight, _tripsSummary),
             SliverPadding(
               padding: EdgeInsets.fromLTRB(
                 16,
@@ -380,22 +368,14 @@ extension _GalleryPages on _GalleryViewState {
                       hasResult &&
                       c.current.applications.contains('suica')) ...[
                     _gap(12),
-                    _text(
-                      'Suica 履历仅含日期时不会补造进出站时刻。',
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                    ),
+                    _caption('Suica 履历仅含日期时不会补造进出站时刻。'),
                   ],
                   if (!c.hasRead)
                     _empty(
                       '尚未读取卡片',
                       '请先在首页读取一张交通卡',
                       icon: Icons.route_outlined,
-                      action: _button(
-                        '前往首页',
-                        () => c.navigate(GalleryPage.home),
-                        primary: true,
-                      ),
+                      action: _goHomeButton(),
                     )
                   else if (trips.isEmpty)
                     _empty(
@@ -442,18 +422,15 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _tripGroupItem(
     ({String? heading, GalleryRecord trip, bool last, String transitionId}) row,
-  ) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (row.heading case final heading?) _tripDateHeading(heading),
-      _tripGroupRow(
-        row.trip,
-        first: row.heading != null,
-        last: row.last,
-        transitionId: row.transitionId,
-      ),
-    ],
-  );
+  ) => _stretchColumn([
+    if (row.heading case final heading?) _tripDateHeading(heading),
+    _tripGroupRow(
+      row.trip,
+      first: row.heading != null,
+      last: row.last,
+      transitionId: row.transitionId,
+    ),
+  ]);
 
   Widget _tripGroupRow(
     GalleryRecord trip, {
@@ -465,12 +442,7 @@ extension _GalleryPages on _GalleryViewState {
   }) {
     const padding = EdgeInsets.symmetric(horizontal: 14);
     final ticket = _trip(trip, card: card, transitionId: transitionId);
-    final content = footer == null
-        ? ticket
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [ticket, footer],
-          );
+    final content = footer == null ? ticket : _stretchColumn([ticket, footer]);
     if (first && last) {
       return _panel(content, padding: padding, radius: 24);
     }
@@ -505,13 +477,10 @@ extension _GalleryPages on _GalleryViewState {
             clipBehavior: Clip.antiAlias,
             child: Padding(
               padding: padding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!first) Divider(height: 1, color: t.line),
-                  content,
-                ],
-              ),
+              child: _stretchColumn([
+                if (!first) Divider(height: 1, color: t.line),
+                content,
+              ]),
             ),
           ),
         ],
@@ -566,78 +535,110 @@ extension _GalleryPages on _GalleryViewState {
   );
 
   /// One pinned surface contracts with scrolling, without overlapping copies.
-  Widget _tripsSummary(double progress) => Container(
-    key: const ValueKey('trips-summary'),
-    padding: EdgeInsets.symmetric(
-      horizontal: 16 + 2 * progress,
-      vertical: 16 - 7 * progress,
-    ),
-    decoration: BoxDecoration(
-      color: t.tone,
-      borderRadius: BorderRadius.circular(24),
-    ),
-    child: Row(
-      children: [
-        SizedBox(
-          width: 40 * (1 - progress),
-          child: Opacity(
-            opacity: 1 - progress,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                width: 40,
-                height: 28,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Icon(
-                    Icons.credit_card_rounded,
-                    size: 28,
-                    color: t.onTone,
+  Widget _tripsSummary(double progress) =>
+      _summaryContent(progress, wallet: false);
+
+  Widget _summaryContent(double progress, {required bool wallet, int? count}) {
+    final width = wallet ? 26.0 : 40.0;
+    final size = wallet ? 26.0 : 28.0;
+    return Container(
+      key: wallet
+          ? const ValueKey('wallet-summary')
+          : const ValueKey('trips-summary'),
+      padding: EdgeInsets.symmetric(
+        horizontal: 16 + 2 * progress,
+        vertical: 16 - 7 * progress,
+      ),
+      decoration: BoxDecoration(
+        color: t.tone,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: width * (1 - progress),
+            child: Opacity(
+              opacity: 1 - progress,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: width,
+                  height: size,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Icon(
+                      wallet
+                          ? Icons.wallet_outlined
+                          : Icons.credit_card_rounded,
+                      size: size,
+                      color: t.onTone,
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-        Expanded(
-          flex: 3,
-          child: _text(
-            c.current.name,
-            role: TextStyle.lerp(
-              GalleryTypography.card,
-              GalleryTypography.caption,
-              progress,
-            )!,
-            weight: FontWeight.w400,
-            color: t.onTone,
-          ),
-        ),
-        SizedBox(width: 12 - 8 * progress),
-        SizedBox(
-          height: 24,
-          width: 1 - progress,
-          child: VerticalDivider(
-            width: 1,
-            color: t.onTone.withValues(alpha: .2 * (1 - progress)),
-          ),
-        ),
-        SizedBox(width: 12 - 8 * progress),
-        Expanded(
-          flex: 2,
-          child: Semantics(
-            label: '当前余额',
-            child: _amount(
-              c.current,
-              size: 24 - 6 * progress,
-              weight: FontWeight.w400,
-              alignment: Alignment.centerRight,
+
+          if (wallet) ...[
+            SizedBox(width: 12 * (1 - progress)),
+            Expanded(
+              child: _text(
+                '我的卡片',
+                role: TextStyle.lerp(
+                  GalleryTypography.card,
+                  GalleryTypography.caption,
+                  progress,
+                )!,
+                color: t.onTone,
+              ),
             ),
-          ),
-        ),
-      ],
-    ),
-  );
+            if (count != null)
+              _text(
+                '$count 张',
+                role: TextStyle.lerp(
+                  GalleryTypography.section,
+                  GalleryTypography.caption,
+                  progress,
+                )!,
+                color: t.onTone,
+              ),
+          ] else ...[
+            Expanded(
+              flex: 3,
+              child: _text(
+                c.current.name,
+                role: TextStyle.lerp(
+                  GalleryTypography.card,
+                  GalleryTypography.caption,
+                  progress,
+                )!,
+                weight: FontWeight.w400,
+                color: t.onTone,
+              ),
+            ),
+            SizedBox(width: 12 - 8 * progress),
+            SizedBox(
+              height: 24,
+              width: 1 - progress,
+              child: VerticalDivider(
+                width: 1,
+                color: t.onTone.withValues(alpha: .2 * (1 - progress)),
+              ),
+            ),
+            SizedBox(width: 12 - 8 * progress),
+            Expanded(
+              flex: 2,
+              child: Semantics(
+                label: '当前余额',
+                child: _amount(c.current, size: 24 - 6 * progress),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget _filterButton(String label, GalleryOverlay overlay) => _menuAnchor(
     'filter-${overlay.name}',
@@ -761,7 +762,7 @@ extension _GalleryPages on _GalleryViewState {
         spacing: 4,
         children: [
           text,
-          _text('补票', role: GalleryTypography.caption, color: t.onTone),
+          _caption('补票', color: t.onTone),
         ],
       );
     }
@@ -785,39 +786,33 @@ extension _GalleryPages on _GalleryViewState {
           : rail
           ? (isEntry ? '进站' : '出站')
           : (isEntry ? '上车' : '下车');
-      final content = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (summaryOnly) ...[
-            _text(label, role: GalleryTypography.caption, color: t.muted),
-            _gap(6),
-          ],
-          if (rail)
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
+      final content = _leadingColumn([
+        if (summaryOnly) ...[_caption(label), _gap(6)],
+        if (rail)
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FittedBox(fit: BoxFit.scaleDown, child: clock),
+              ?badge,
+            ],
+          )
+        else
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                FittedBox(fit: BoxFit.scaleDown, child: clock),
-                ?badge,
+                clock,
+                if (badge != null) ...[const SizedBox(width: 8), badge],
               ],
-            )
-          else
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  clock,
-                  if (badge != null) ...[const SizedBox(width: 8), badge],
-                ],
-              ),
             ),
-          _gap(6),
-          stationLabel(station, isEntry: isEntry),
-        ],
-      );
+          ),
+        _gap(6),
+        stationLabel(station, isEntry: isEntry),
+      ]);
       return Semantics(label: label, child: content);
     }
 
@@ -885,98 +880,77 @@ extension _GalleryPages on _GalleryViewState {
               children: [
                 Icon(Icons.login_rounded, size: 18, color: t.onTone),
                 const SizedBox(width: 12),
-                _text(
-                  trip['time'] as String,
-                  role: GalleryTypography.caption,
-                  mono: true,
-                  color: t.muted,
-                ),
+                _caption(trip['time'] as String, mono: true),
                 const SizedBox(width: 12),
                 _text(
                   trip['title'] as String,
                   role: GalleryTypography.label,
                   weight: FontWeight.w400,
                 ),
-                _text('过程记录', role: GalleryTypography.caption, color: t.muted),
+                _caption('过程记录'),
               ],
             )
           : !rail && !bus
           ? _transactionRow(trip, amount)
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!summaryOnly)
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          _tripTransportIcon(trip),
-                          _text(
-                            facility?.modeLabel ??
-                                (trip['mode'] == '快速公交（BRT）'
-                                    ? '快速公交（BRT）'
-                                    : rail
-                                    ? '轨道交通'
-                                    : '公交'),
-                            role: GalleryJourneyTypography.mode,
-                          ),
-                          if (city.isNotEmpty) ...[
-                            SizedBox(
-                              height: 14,
-                              child: VerticalDivider(width: 1, color: t.muted),
-                            ),
-                            _text(
-                              city,
-                              role: GalleryJourneyTypography.city,
-                              color: t.muted,
-                            ),
-                          ],
-                          if (trip['foreign'] == true)
-                            _chip('异地用卡', weight: FontWeight.w400),
-                          if (dateRange != null)
-                            _text(
-                              '跨日',
-                              role: GalleryTypography.caption,
-                              color: t.muted,
-                            ),
-                        ],
-                      ),
-                      if (entryOnly)
+          : _stretchColumn([
+              if (!summaryOnly)
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _tripTransportIcon(trip),
                         _text(
-                          summary,
-                          role: GalleryTypography.label,
-                          color: t.muted,
-                        )
-                      else if (adjustmentAmount != null)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            _text(
-                              '出站 $amount',
-                              role: GalleryJourneyTypography.amount,
-                            ),
-                            _text(
-                              '补票 $adjustmentAmount',
-                              role: GalleryTypography.label,
-                              color: t.muted,
-                            ),
-                          ],
-                        )
-                      else
-                        _text(amount, role: GalleryJourneyTypography.amount),
-                    ],
-                  ),
-                if (!summaryOnly) _gap(12),
-                journeyPath(),
-              ],
-            ),
+                          facility?.modeLabel ??
+                              (trip['mode'] == '快速公交（BRT）'
+                                  ? '快速公交（BRT）'
+                                  : rail
+                                  ? '轨道交通'
+                                  : '公交'),
+                          role: GalleryJourneyTypography.mode,
+                        ),
+                        if (city.isNotEmpty) ...[
+                          SizedBox(
+                            height: 14,
+                            child: VerticalDivider(width: 1, color: t.muted),
+                          ),
+                          _text(
+                            city,
+                            role: GalleryJourneyTypography.city,
+                            color: t.muted,
+                          ),
+                        ],
+                        if (trip['foreign'] == true)
+                          _chip('异地用卡', weight: FontWeight.w400),
+                        if (dateRange != null) _caption('跨日'),
+                      ],
+                    ),
+                    if (entryOnly)
+                      _mutedLabel(summary)
+                    else if (adjustmentAmount != null)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          _text(
+                            '出站 $amount',
+                            role: GalleryJourneyTypography.amount,
+                          ),
+                          _mutedLabel('补票 $adjustmentAmount'),
+                        ],
+                      )
+                    else
+                      _text(amount, role: GalleryJourneyTypography.amount),
+                  ],
+                ),
+              if (!summaryOnly) _gap(12),
+              journeyPath(),
+            ]),
     );
     if (summaryOnly) return body;
     final anchorId =
@@ -1086,19 +1060,13 @@ extension _GalleryPages on _GalleryViewState {
       ),
       if (record['tuReaderDetails'] != null) ...[
         _gap(4),
-        _text(
+        _caption(
           [record['city'], record['sub']].whereType<String>().join(' · '),
-          role: GalleryTypography.caption,
-          color: t.muted,
         ),
       ],
       if (record['fieldJson'] != null && record['sub'] != '') ...[
         _gap(4),
-        _text(
-          record['sub'] as String,
-          role: GalleryTypography.caption,
-          color: t.muted,
-        ),
+        _caption(record['sub'] as String),
       ],
     ],
   );
@@ -1182,59 +1150,22 @@ extension _GalleryPages on _GalleryViewState {
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth - 32;
-        double titleHeight(TextStyle style, double available) {
-          final painter = TextPainter(
-            text: TextSpan(
-              text: '我的卡片',
-              style: style.copyWith(fontWeight: FontWeight.w400),
-            ),
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout(maxWidth: math.max(1, available));
-          final height = painter.height;
-          painter.dispose();
-          return height;
-        }
-
-        final scaler = MediaQuery.textScalerOf(context);
-        final expandedHeight =
-            32.0 +
-            math.max(
-              26,
-              math.max(
-                titleHeight(GalleryTypography.card, (width - 97) * .6),
-                math.max(
-                  titleHeight(GalleryTypography.section, (width - 97) * .4),
-                  scaler.scale(24) * 1.2,
-                ),
-              ),
-            );
-        final compactHeight =
-            18.0 +
-            math.max(
-              titleHeight(GalleryTypography.caption, (width - 44) * .6),
-              scaler.scale(18) * 1.2,
-            );
+        final (expandedHeight, compactHeight) = _summaryHeights(
+          context,
+          constraints,
+          wallet: true,
+        );
         return CustomScrollView(
           key: PageStorageKey('gallery-${c.generation}-cards'),
           slivers: [
             if (rows.isNotEmpty)
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                sliver: SliverPersistentHeader(
-                  pinned: true,
-                  delegate: _GalleryCollapsingHeaderDelegate(
-                    expandedHeight: _reduceMotion
-                        ? compactHeight
-                        : math.max(expandedHeight, compactHeight),
-                    compactHeight: compactHeight,
-                    builder: (progress) => _walletSummary(
-                      progress,
-                      cards.length,
-                      key: _walletHeaderKey,
-                    ),
-                  ),
+              _summaryHeader(
+                expandedHeight,
+                compactHeight,
+                (progress) => _walletSummary(
+                  progress,
+                  cards.length,
+                  key: _walletHeaderKey,
                 ),
               ),
             SliverPadding(
@@ -1249,11 +1180,7 @@ extension _GalleryPages on _GalleryViewState {
                       child: _empty(
                         '还没有保存的卡片',
                         '读取一张交通卡并保存到卡包',
-                        action: _button(
-                          '前往首页',
-                          () => c.navigate(GalleryPage.home),
-                          primary: true,
-                        ),
+                        action: _goHomeButton(),
                       ),
                     )
                   : SliverReorderableList(
@@ -1468,63 +1395,10 @@ extension _GalleryPages on _GalleryViewState {
   /// The wallet summary contracts into a pinned capsule while scrolling,
   /// mirroring the trips summary animation.
   Widget _walletSummary(double progress, int? count, {Key? key}) =>
-      KeyedSubtree(key: key, child: _walletSummaryContent(progress, count));
-
-  Widget _walletSummaryContent(double progress, int? count) => Container(
-    key: const ValueKey('wallet-summary'),
-    padding: EdgeInsets.symmetric(
-      horizontal: 16 + 2 * progress,
-      vertical: 16 - 7 * progress,
-    ),
-    decoration: BoxDecoration(
-      color: t.tone,
-      borderRadius: BorderRadius.circular(24),
-    ),
-    child: Row(
-      children: [
-        SizedBox(
-          width: 26 * (1 - progress),
-          child: Opacity(
-            opacity: 1 - progress,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: SizedBox(
-                width: 26,
-                height: 26,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Icon(Icons.wallet_outlined, size: 26, color: t.onTone),
-                ),
-              ),
-            ),
-          ),
-        ),
-        SizedBox(width: 12 * (1 - progress)),
-        Expanded(
-          child: _text(
-            '我的卡片',
-            role: TextStyle.lerp(
-              GalleryTypography.card,
-              GalleryTypography.caption,
-              progress,
-            )!,
-            color: t.onTone,
-          ),
-        ),
-        if (count != null)
-          _text(
-            '$count 张',
-            role: TextStyle.lerp(
-              GalleryTypography.section,
-              GalleryTypography.caption,
-              progress,
-            )!,
-            color: t.onTone,
-          ),
-      ],
-    ),
-  );
+      KeyedSubtree(
+        key: key,
+        child: _summaryContent(progress, wallet: true, count: count),
+      );
 
   Future<void> _confirmDeleteWalletCard(String cardId) async {
     if (_confirmingCardDeletion ||
@@ -1683,12 +1557,7 @@ extension _GalleryPages on _GalleryViewState {
                       ),
                     ),
                     _gap(4),
-                    _text(
-                      pair.$2,
-                      role: GalleryTypography.caption,
-                      color: t.muted,
-                      align: TextAlign.center,
-                    ),
+                    _caption(pair.$2, align: TextAlign.center),
                   ],
                 ),
                 padding: const EdgeInsets.symmetric(
@@ -1746,58 +1615,44 @@ extension _GalleryPages on _GalleryViewState {
           for (final station in c.footprints)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        station['kind'] == 'rail'
-                            ? Icons.train_outlined
-                            : Icons.directions_bus_outlined,
-                        color: t.onTone,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _text(
-                              station['name'] as String,
-                              role: GalleryTypography.body,
-                              weight: FontWeight.w600,
-                            ),
-                            _gap(3),
-                            _text(
-                              station['line'] as String,
-                              role: GalleryTypography.caption,
-                              color: t.muted,
-                            ),
-                          ],
+              child: _stretchColumn([
+                Row(
+                  children: [
+                    Icon(
+                      station['kind'] == 'rail'
+                          ? Icons.train_outlined
+                          : Icons.directions_bus_outlined,
+                      color: t.onTone,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _leadingColumn([
+                        _text(
+                          station['name'] as String,
+                          role: GalleryTypography.body,
+                          weight: FontWeight.w600,
                         ),
-                      ),
-                    ],
-                  ),
-                  _gap(6),
-                  Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    spacing: 12,
-                    runSpacing: 4,
-                    children: [
-                      _text(
-                        '${station['visits']} 次到访',
-                        role: GalleryTypography.caption,
-                      ),
-                      _text(
-                        station['last'] as String,
-                        role: GalleryTypography.caption,
-                        color: t.muted,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                        _gap(3),
+                        _caption(station['line'] as String),
+                      ]),
+                    ),
+                  ],
+                ),
+                _gap(6),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    _text(
+                      '${station['visits']} 次到访',
+                      role: GalleryTypography.caption,
+                    ),
+                    _caption(station['last'] as String),
+                  ],
+                ),
+              ]),
             ),
         ],
       ),
@@ -1806,27 +1661,21 @@ extension _GalleryPages on _GalleryViewState {
 
   Widget _overdraftSettings() => _list([
     _header('余额与透支额度', back: true),
-    _panel(
-      Column(
-        children: [
-          _switch(
-            '上海交通卡可透支余额',
-            c.includeOverdraft,
-            c.setIncludeOverdraft,
-            subtitle:
-                '总余额${c.includeOverdraft ? '包含' : '扣除'}固定 8 元额度，CU 余额不重复扣除',
-          ),
-          const Divider(),
-          _switch(
-            '八达通可透支余额',
-            c.includeOctopusOverdraft,
-            c.setIncludeOctopusOverdraft,
-            subtitle: '港币余额${c.includeOctopusOverdraft ? '包含' : '扣除'}该卡的可透支额度',
-          ),
-        ],
+    _panelRows([
+      _switch(
+        '上海交通卡可透支余额',
+        c.includeOverdraft,
+        c.setIncludeOverdraft,
+        subtitle: '总余额${c.includeOverdraft ? '包含' : '扣除'}固定 8 元额度，CU 余额不重复扣除',
       ),
-      padding: EdgeInsets.zero,
-    ),
+      const Divider(),
+      _switch(
+        '八达通可透支余额',
+        c.includeOctopusOverdraft,
+        c.setIncludeOctopusOverdraft,
+        subtitle: '港币余额${c.includeOctopusOverdraft ? '包含' : '扣除'}该卡的可透支额度',
+      ),
+    ]),
   ]);
 
   Widget _settings() {
@@ -1834,283 +1683,248 @@ extension _GalleryPages on _GalleryViewState {
     final body = _list([
       _header('设置', back: true),
       _sectionTitle('读卡与数据'),
-      _panel(
-        Column(
-          children: [
-            _switch(
-              '自动保存',
-              c.autoSaveEnabled,
-              c.setAutoSaveEnabled,
-              subtitle: '开启后各页面新卡自动入包，旧卡行程始终按已有记录策略处理',
-            ),
-            if (live != null) ...[
-              const Divider(),
-              _settingRow(
-                '已存在的记录',
-                () => _selectLiveConflictPolicy(live.app),
-                subtitle:
-                    live.app.settings.configuredArchiveConflictPolicy == null
-                    ? '未能读取原设置，暂时每次询问'
-                    : '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
-                icon: Icons.fact_check_outlined,
-              ),
-            ],
-            const Divider(),
-            _settingRow(
-              '余额与透支额度',
-              () => c.navigate(GalleryPage.overdraftSettings),
-              subtitle: '分别设置上海交通卡和八达通的余额是否包含可透支额度',
-              icon: Icons.account_balance_wallet_outlined,
-            ),
-            const Divider(),
-            _settingRow(
-              '知识库',
-              () => c.navigate(GalleryPage.knowledge),
-              subtitle: live == null
-                  ? 'TU 41 个地区 / CU 7 个地区'
-                  : '使用已安装并校验的本地 TU／CU 参考数据包',
-              icon: Icons.menu_book_outlined,
-            ),
-          ],
+      _panelRows([
+        _switch(
+          '自动保存',
+          c.autoSaveEnabled,
+          c.setAutoSaveEnabled,
+          subtitle: '开启后各页面新卡自动入包，旧卡行程始终按已有记录策略处理',
         ),
-        padding: EdgeInsets.zero,
-      ),
+        if (live != null) ...[
+          const Divider(),
+          _settingRow(
+            '已存在的记录',
+            () => _selectLiveConflictPolicy(live.app),
+            subtitle: live.app.settings.configuredArchiveConflictPolicy == null
+                ? '未能读取原设置，暂时每次询问'
+                : '${live.app.archiveConflictPolicy.label} · 仅影响与当前档案相同的卡片',
+            icon: Icons.fact_check_outlined,
+          ),
+        ],
+        const Divider(),
+        _settingRow(
+          '余额与透支额度',
+          () => c.navigate(GalleryPage.overdraftSettings),
+          subtitle: '分别设置上海交通卡和八达通的余额是否包含可透支额度',
+          icon: Icons.account_balance_wallet_outlined,
+        ),
+        const Divider(),
+        _settingRow(
+          '知识库',
+          () => c.navigate(GalleryPage.knowledge),
+          subtitle: live == null
+              ? 'TU 41 个地区 / CU 7 个地区'
+              : '使用已安装并校验的本地 TU／CU 参考数据包',
+          icon: Icons.menu_book_outlined,
+        ),
+      ]),
       _sectionTitle('数据与备份'),
-      _panel(
-        Column(
-          children: [
-            _settingRow(
-              '导出卡片记录',
-              () {
-                if (live == null) {
-                  c.export(all: true);
-                } else {
-                  unawaited(
-                    exportArchiveJson(
-                      context,
-                      live.app,
-                      navigationRevision: widget.navigationRevision,
-                      onNotice: _archiveNotice,
-                    ),
-                  );
-                }
-              },
-              subtitle: live == null
-                  ? '预览全部已保存卡片的记录，不保存文件'
-                  : '选择字段或完整备份，保存到手机本地',
-              icon: Icons.download_outlined,
-            ),
-            const Divider(),
-            _settingRow(
-              '导入卡片记录',
-              () => unawaited(
-                live == null
-                    ? _importCardRecords()
-                    : live.protect(() => _importLiveArchive(live)),
-              ),
-              subtitle: live == null
-                  ? '选择备份文件预览内容，不修改当前样例'
-                  : '支持 TrafArch JSON 及 TU-Reader 行旅录数据库',
-              icon: Icons.upload_outlined,
-            ),
-          ],
+      _panelRows([
+        _settingRow(
+          '导出卡片记录',
+          () {
+            if (live == null) {
+              c.export(all: true);
+            } else {
+              unawaited(
+                exportArchiveJson(
+                  context,
+                  live.app,
+                  navigationRevision: widget.navigationRevision,
+                  onNotice: _archiveNotice,
+                ),
+              );
+            }
+          },
+          subtitle: live == null ? '预览全部已保存卡片的记录，不保存文件' : '选择字段或完整备份，保存到手机本地',
+          icon: Icons.download_outlined,
         ),
-        padding: EdgeInsets.zero,
-      ),
+        const Divider(),
+        _settingRow(
+          '导入卡片记录',
+          () => unawaited(
+            live == null
+                ? _importCardRecords()
+                : live.protect(() => _importLiveArchive(live)),
+          ),
+          subtitle: live == null
+              ? '选择备份文件预览内容，不修改当前样例'
+              : '支持 TrafArch JSON 及 TU-Reader 行旅录数据库',
+          icon: Icons.upload_outlined,
+        ),
+      ]),
       _sectionTitle('界面与外观'),
       Builder(
         builder: (_) => _panel(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _text('外观主题', size: 14),
-                    _gap(10),
-                    _tabs(
-                      ['跟随系统', '浅色', '深色'],
-                      ThemeMode.values.indexOf(c.themeMode),
-                      (i) => c.setThemeMode(ThemeMode.values[i]),
-                    ),
-                  ],
+          _stretchColumn([
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: _leadingColumn([
+                _text('外观主题', size: 14),
+                _gap(10),
+                _tabs(
+                  ['跟随系统', '浅色', '深色'],
+                  ThemeMode.values.indexOf(c.themeMode),
+                  (i) => c.setThemeMode(ThemeMode.values[i]),
                 ),
-              ),
-              const Divider(),
-              _switch(
-                '莫奈取色',
-                c.monet,
-                c.setMonet,
-                subtitle: c.monet
-                    ? (t.dynamic ? '跟随 Android 系统动态配色' : '系统动态配色不可用，使用默认靛蓝')
-                    : '使用手动选择的主题配色',
-              ),
-              _collapse(
-                !c.monet,
-                (_) => Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
-                  child: Row(
-                    children: GalleryPalette.values.map((palette) {
-                      final roles = GalleryColorEngine.generate(
-                        palette.spec,
-                        dark: t.dark,
-                        highContrast: t.highContrast,
-                      ).roles;
-                      final swatch = roles.primary;
-                      return Expanded(
-                        child: Semantics(
-                          selected: c.palette == palette.id,
-                          child: TextButton(
-                            onPressed: () {
-                              if (c.palette != palette.id) _selectionClick();
-                              c.setManualPalette(palette.id);
-                            },
-                            style: TextButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              minimumSize: Size.zero,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                side: BorderSide(
-                                  color: c.palette == palette.id
-                                      ? t.onTone
-                                      : Colors.transparent,
-                                  width: 2,
-                                ),
+              ]),
+            ),
+            const Divider(),
+            _switch(
+              '莫奈取色',
+              c.monet,
+              c.setMonet,
+              subtitle: c.monet
+                  ? (t.dynamic ? '跟随 Android 系统动态配色' : '系统动态配色不可用，使用默认靛蓝')
+                  : '使用手动选择的主题配色',
+            ),
+            _collapse(
+              !c.monet,
+              (_) => Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                child: Row(
+                  children: GalleryPalette.values.map((palette) {
+                    final roles = GalleryColorEngine.generate(
+                      palette.spec,
+                      dark: t.dark,
+                      highContrast: t.highContrast,
+                    ).roles;
+                    final swatch = roles.primary;
+                    return Expanded(
+                      child: Semantics(
+                        selected: c.palette == palette.id,
+                        child: TextButton(
+                          onPressed: () {
+                            if (c.palette != palette.id) _selectionClick();
+                            c.setManualPalette(palette.id);
+                          },
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            minimumSize: Size.zero,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(
+                                color: c.palette == palette.id
+                                    ? t.onTone
+                                    : Colors.transparent,
+                                width: 2,
                               ),
                             ),
-                            child: Column(
-                              children: [
-                                Container(
-                                  width: 30,
-                                  height: 30,
-                                  decoration: BoxDecoration(
-                                    color: swatch,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: c.palette == palette.id
-                                      ? Icon(
-                                          Icons.check_rounded,
-                                          color: roles.onPrimary,
-                                          size: 18,
-                                        )
-                                      : null,
+                          ),
+                          child: Column(
+                            children: [
+                              Container(
+                                width: 30,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  color: swatch,
+                                  shape: BoxShape.circle,
                                 ),
-                                _gap(7),
-                                _text(
-                                  palette.name,
-                                  role: GalleryTypography.caption,
-                                  color: t.muted,
-                                ),
-                              ],
-                            ),
+                                child: c.palette == palette.id
+                                    ? Icon(
+                                        Icons.check_rounded,
+                                        color: roles.onPrimary,
+                                        size: 18,
+                                      )
+                                    : null,
+                              ),
+                              _gap(7),
+                              _caption(palette.name),
+                            ],
                           ),
                         ),
-                      );
-                    }).toList(),
-                  ),
+                      ),
+                    );
+                  }).toList(),
                 ),
               ),
-              const Divider(),
-              _switch(
-                '震动',
-                c.hapticEnabled,
-                c.setHaptic,
-                subtitle: '控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈',
-              ),
-              const Divider(),
-              _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),
-              _collapse(
-                _preferences.error != null,
-                (_) => Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _text(
-                          _preferences.error!,
-                          role: GalleryTypography.caption,
-                          color: t.warn,
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _preferences.loading
-                            ? null
-                            : _preferences.retry,
-                        child: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const Divider(),
-              Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            ),
+            const Divider(),
+            _switch(
+              '震动',
+              c.hapticEnabled,
+              c.setHaptic,
+              subtitle: '控制开关点击、底栏切换、选择器、滑到页面末尾与上拉来信的系统触感反馈',
+            ),
+            const Divider(),
+            _switch('预测性返回手势', _preferences.enabled, _preferences.setEnabled),
+            _collapse(
+              _preferences.error != null,
+              (_) => Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
                   children: [
-                    _text('底栏样式', size: 14),
-                    _gap(10),
-                    _tabs(
-                      ['悬浮', '下沉'],
-                      c.docked ? 1 : 0,
-                      (i) => c.setDockedNavigation(i == 1),
+                    Expanded(
+                      child: _caption(_preferences.error!, color: t.warn),
+                    ),
+                    TextButton(
+                      onPressed: _preferences.loading
+                          ? null
+                          : _preferences.retry,
+                      child: const Text('重试'),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
+            ),
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: _leadingColumn([
+                _text('底栏样式', size: 14),
+                _gap(10),
+                _tabs(
+                  ['悬浮', '下沉'],
+                  c.docked ? 1 : 0,
+                  (i) => c.setDockedNavigation(i == 1),
+                ),
+              ]),
+            ),
+          ]),
           padding: EdgeInsets.zero,
         ),
       ),
       _sectionTitle('隐私'),
       _panel(const FirebaseAnalyticsTile(), padding: EdgeInsets.zero),
       _sectionTitle('日志'),
-      _panel(
-        Column(
-          children: [
-            _switch(
-              live == null ? '启用运行日志' : '记录运行日志',
-              c.logsEnabled,
-              c.setLogs,
-              subtitle: live == null ? '仅记录本次会话中的界面操作' : '读卡会话仅保存在本机，可在下方手动导出',
-            ),
-            _collapse(
-              c.logsEnabled || live != null,
-              (_) => Column(
-                children: [
-                  const Divider(),
-                  _settingRow(
-                    live == null ? '导出日志' : '诊断日志',
-                    () {
-                      if (live == null) {
-                        c.export(log: true);
-                      } else {
-                        final revision = widget.navigationRevision();
-                        unawaited(
-                          showDiagnosticExportDialog(
-                            context,
-                            live.app,
-                            canPresent: () =>
-                                mounted &&
-                                c.navigationStack.last.id == _entry.id &&
-                                widget.navigationRevision() == revision,
-                          ),
-                        );
-                      }
-                    },
-                    subtitle: live == null ? '预览模拟日志，不保存文件' : '选择读取会话并导出到本机',
-                    icon: Icons.download_outlined,
-                  ),
-                ],
-              ),
-            ),
-          ],
+      _panelRows([
+        _switch(
+          live == null ? '启用运行日志' : '记录运行日志',
+          c.logsEnabled,
+          c.setLogs,
+          subtitle: live == null ? '仅记录本次会话中的界面操作' : '读卡会话仅保存在本机，可在下方手动导出',
         ),
-        padding: EdgeInsets.zero,
-      ),
+        _collapse(
+          c.logsEnabled || live != null,
+          (_) => Column(
+            children: [
+              const Divider(),
+              _settingRow(
+                live == null ? '导出日志' : '诊断日志',
+                () {
+                  if (live == null) {
+                    c.export(log: true);
+                  } else {
+                    final revision = widget.navigationRevision();
+                    unawaited(
+                      showDiagnosticExportDialog(
+                        context,
+                        live.app,
+                        canPresent: () =>
+                            mounted &&
+                            c.navigationStack.last.id == _entry.id &&
+                            widget.navigationRevision() == revision,
+                      ),
+                    );
+                  }
+                },
+                subtitle: live == null ? '预览模拟日志，不保存文件' : '选择读取会话并导出到本机',
+                icon: Icons.download_outlined,
+              ),
+            ],
+          ),
+        ),
+      ]),
       _sectionTitle('帮助与支持'),
       _panel(
         _settingRow(
@@ -2123,87 +1937,77 @@ extension _GalleryPages on _GalleryViewState {
       ),
       _sectionTitle('关于 TrafArch'),
       Builder(
-        builder: (context) => _panel(
-          Column(
-            children: [
-              _aboutHero(live),
-              const Divider(),
-              if (live != null && live.app.updates.isConfigured) ...[
-                UpdateCheckButton(
-                  service: live.app.updates,
-                  controller: live.app.appUpdate,
-                  presenter: live.presentUpdate,
-                  canPresent: () =>
-                      mounted && c.navigationStack.last.id == _entry.id,
-                  onFeedback: (message, isError) => _toast(
-                    message,
-                    type: isError
-                        ? GalleryFeedbackType.error
-                        : message == latestVersionMessage
-                        ? GalleryFeedbackType.updateSuccess
-                        : GalleryFeedbackType.info,
-                  ),
-                ),
-                const Divider(),
-              ],
-              if (live != null &&
-                  !kIsWeb &&
-                  defaultTargetPlatform == TargetPlatform.android) ...[
-                ListTileTheme.merge(
-                  titleTextStyle: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(fontSize: 14, color: t.text),
-                  subtitleTextStyle: GalleryTypography.caption.copyWith(
-                    color: t.muted,
-                  ),
-                  iconColor: t.onTone,
-                  child: ReferenceUpdateTile(
-                    updates: live.app.referenceUpdates,
-                    hostVisible: live._hostVisible,
-                  ),
-                ),
-                const Divider(),
-              ],
-              _settingRow(
-                '致谢',
-                () => _openInformationPage(GalleryPage.acknowledgements),
-                subtitle: '感谢读卡识途及数据贡献者',
-                icon: Icons.volunteer_activism_outlined,
+        builder: (context) => _panelRows([
+          _aboutHero(live),
+          const Divider(),
+          if (live != null && live.app.updates.isConfigured) ...[
+            UpdateCheckButton(
+              service: live.app.updates,
+              controller: live.app.appUpdate,
+              presenter: live.presentUpdate,
+              canPresent: () =>
+                  mounted && c.navigationStack.last.id == _entry.id,
+              onFeedback: (message, isError) => _toast(
+                message,
+                type: isError
+                    ? GalleryFeedbackType.error
+                    : message == latestVersionMessage
+                    ? GalleryFeedbackType.updateSuccess
+                    : GalleryFeedbackType.info,
               ),
-              const Divider(),
-              _settingRow(
-                '开放源代码许可',
-                () => _openInformationPage(GalleryPage.licenses),
-                subtitle: '查看本应用使用的开源软件与许可',
-                icon: Icons.code_rounded,
+            ),
+            const Divider(),
+          ],
+          if (live != null &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android) ...[
+            ListTileTheme.merge(
+              titleTextStyle: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(fontSize: 14, color: t.text),
+              subtitleTextStyle: GalleryTypography.caption.copyWith(
+                color: t.muted,
               ),
-              const Divider(),
-              _contactRow(
-                '隐私政策',
-                '了解数据与隐私保护',
-                Icons.privacy_tip_outlined,
-                link: AppSupport.privacy,
+              iconColor: t.onTone,
+              child: ReferenceUpdateTile(
+                updates: live.app.referenceUpdates,
+                hostVisible: live._hostVisible,
               ),
-              const Divider(),
-              _contactRow(
-                AppSupport.eulaLabel,
-                '查看 TrafArch 的使用条款',
-                Icons.description_outlined,
-                link: AppSupport.eula,
-              ),
-              const Divider(),
-              _contributorRow(),
-            ],
+            ),
+            const Divider(),
+          ],
+          _settingRow(
+            '致谢',
+            () => _openInformationPage(GalleryPage.acknowledgements),
+            subtitle: '感谢读卡识途及数据贡献者',
+            icon: Icons.volunteer_activism_outlined,
           ),
-          padding: EdgeInsets.zero,
-        ),
+          const Divider(),
+          _settingRow(
+            '开放源代码许可',
+            () => _openInformationPage(GalleryPage.licenses),
+            subtitle: '查看本应用使用的开源软件与许可',
+            icon: Icons.code_rounded,
+          ),
+          const Divider(),
+          _contactRow(
+            '隐私政策',
+            '了解数据与隐私保护',
+            Icons.privacy_tip_outlined,
+            link: AppSupport.privacy,
+          ),
+          const Divider(),
+          _contactRow(
+            AppSupport.eulaLabel,
+            '查看 TrafArch 的使用条款',
+            Icons.description_outlined,
+            link: AppSupport.eula,
+          ),
+          const Divider(),
+          _contributorRow(),
+        ]),
       ),
       _gap(24),
-      _text(
-        AppInfo.copyright,
-        role: GalleryTypography.caption,
-        color: t.muted,
-        align: TextAlign.center,
-      ),
+      _caption(AppInfo.copyright, align: TextAlign.center),
       TextButton.icon(
         onPressed: _openingLink == null
             ? () => _openContact(AppSupport.icpFiling)
@@ -2322,9 +2126,7 @@ extension _GalleryPages on _GalleryViewState {
   }) => SwitchListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     title: _text(label, size: 14),
-    subtitle: subtitle == null
-        ? null
-        : _text(subtitle, role: GalleryTypography.caption, color: t.muted),
+    subtitle: subtitle == null ? null : _caption(subtitle),
     value: value,
     onChanged: onChanged == null
         ? null
@@ -2344,9 +2146,7 @@ extension _GalleryPages on _GalleryViewState {
     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     leading: icon == null ? null : Icon(icon, size: 21, color: t.onTone),
     title: _text(label, size: 14),
-    subtitle: subtitle == null
-        ? null
-        : _text(subtitle, role: GalleryTypography.caption, color: t.muted),
+    subtitle: subtitle == null ? null : _caption(subtitle),
     trailing: const Icon(Icons.chevron_right_rounded, size: 18),
     onTap: onTap,
   );
@@ -2370,10 +2170,8 @@ extension _GalleryPages on _GalleryViewState {
           listenable: live?.app.appUpdate ?? kAlwaysDismissedAnimation,
           builder: (context, _) {
             final installed = live?.app.appUpdate?.device;
-            return _text(
+            return _caption(
               '版本 ${installed?.version ?? AppInfo.version} (${installed?.build ?? AppInfo.displayBuildNumber})',
-              role: GalleryTypography.caption,
-              color: t.muted,
             );
           },
         ),
@@ -2459,22 +2257,14 @@ extension _GalleryPages on _GalleryViewState {
                           shape: BoxShape.circle,
                           border: Border.all(color: t.surface, width: 2),
                         ),
-                        child: _text(
-                          '+$extra',
-                          role: GalleryTypography.caption,
-                          color: t.muted,
-                        ),
+                        child: _caption('+$extra'),
                       ),
                     ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            _text(
-              '${galleryContributors.length} 位',
-              role: GalleryTypography.caption,
-              color: t.muted,
-            ),
+            _caption('${galleryContributors.length} 位'),
             const SizedBox(width: 2),
             const Icon(Icons.chevron_right_rounded, size: 18),
           ],

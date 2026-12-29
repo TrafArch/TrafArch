@@ -55,10 +55,7 @@ class OctopusAdapter implements FelicaCardAdapter {
           ? '$_serviceUnavailable；产品类型未确认，不预设第二钱包'
           : _serviceUnavailable,
     );
-    final statuses = <FelicaReadStatus>[];
-    final blocks = <FelicaRawBlock>[];
 
-    const stage = '八达通港币余额';
     OctopusPurseValue? purse;
     List<int>? block;
     FelicaReadState state = FelicaReadState.failed;
@@ -93,22 +90,12 @@ class OctopusAdapter implements FelicaCardAdapter {
         state = failure.readState;
       }
     }
-    blocks.add(
-      FelicaRawBlock(
-        label: '0117 / 0',
-        bytes: block ?? const [],
-        error: purse == null ? message : null,
-      ),
+    final raw = FelicaRawBlock(
+      label: '0117 / 0',
+      bytes: block ?? const [],
+      error: purse == null ? message : null,
     );
-    statuses.add(
-      FelicaReadStatus(
-        stage: stage,
-        state: state,
-        message: message,
-        rawResponse: error?.raw,
-        transportFailure: error?.transportFailure,
-      ),
-    );
+    final status = statusWithEvidence('八达通港币余额', state, message, error);
     final index = wallets.indexWhere(
       (wallet) => wallet.kind == FelicaWalletKind.octopusHkd,
     );
@@ -144,8 +131,8 @@ class OctopusAdapter implements FelicaCardAdapter {
           ? const CrossBorderPaymentInfo.octopusTUnion()
           : null,
       transitCapability: _transitCapabilityText(profile.type),
-      statuses: statuses,
-      rawBlocks: blocks,
+      statuses: [status],
+      rawBlocks: [raw],
       scannedAt: DateTime.now(),
     );
   }

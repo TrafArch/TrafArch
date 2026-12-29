@@ -14,6 +14,8 @@ import 'package:transit_card_analyzer/features/archive/domain/card_archive_ident
 import 'package:transit_card_analyzer/features/archive/domain/card_types.dart';
 import 'package:transit_card_analyzer/features/archive/application/card_identification_service.dart';
 
+import 'support/hex_fixture.dart';
+
 void main() {
   group('CityUnionCardTable 解析与查表', () {
     final table = CityUnionCardTable.fromJson(jsonDecode(_catalogJson));
@@ -123,10 +125,7 @@ void main() {
 
     test('字段视图的空格分隔原始字节可进入实际扫描和归档卡名识别', () {
       final compact = _raw('544B3500');
-      final public = CjT331PublicInfoParser.parse([
-        for (var index = 0; index < compact.length; index += 2)
-          int.parse(compact.substring(index, index + 2), radix: 16),
-      ]);
+      final public = CjT331PublicInfoParser.parse(fromHex(compact));
       expect(public.rawHex, contains(' '));
       final card = ParsedCard(
         parserId: CardParserIds.cityUnion,

@@ -4,7 +4,15 @@ import '../../protocols/felica/models/cross_border_payment.dart';
 import '../../protocols/transit/card_parser.dart';
 import '../../protocols/transit/tunion/tunion_models.dart';
 
-enum BalanceProduct { tunion, octopusTunion, unknown }
+enum BalanceProduct {
+  tunion(BalanceSemantics.direct, 'CNY'),
+  octopusTunion(BalanceSemantics.tuObservation, 'HKD'),
+  unknown(BalanceSemantics.unknown, null);
+
+  const BalanceProduct(this._semantics, this._accountCurrency);
+  final BalanceSemantics _semantics;
+  final String? _accountCurrency;
+}
 
 /// TU 侧观察不等于单港币账户余额，也不代表第二个人民币钱包。
 enum BalanceSemantics { direct, tuObservation, unknown }
@@ -79,26 +87,31 @@ final class BalanceInterpretation {
   final int? accountBalanceMinor;
   final String? metadataCurrency;
   final VerifiedAccountBalance? verifiedAccountBalance;
-  final Map<String, dynamic> _extensions;
-  final Map<String, dynamic>? _originalJson;
+  final Map<String, dynamic> _json;
+  final bool _captured;
 
   BalanceInterpretation._({
     required this.product,
-    required this.semantics,
     required this.rawApplicationSerial,
     required this.parserId,
     required this.selectedAidHex,
     required this.observedAmountMinor,
-    this.matchedPrefix,
-    this.observedCurrency,
-    this.accountCurrency,
-    this.accountBalanceMinor,
     this.metadataCurrency,
     this.verifiedAccountBalance,
     Map<String, dynamic> extensions = const {},
     Map<String, dynamic>? originalJson,
-  }) : _extensions = _copyJson(extensions),
-       _originalJson = originalJson == null ? null : _copyJson(originalJson);
+  }) : semantics = product._semantics,
+       matchedPrefix = product == BalanceProduct.octopusTunion
+           ? octopusPrefix
+           : null,
+       observedCurrency = product == BalanceProduct.unknown ? null : 'CNY',
+       accountCurrency = product._accountCurrency,
+       accountBalanceMinor =
+           verifiedAccountBalance?.amountMinor ??
+           (product == BalanceProduct.tunion ? observedAmountMinor : null),
+       // fromJson already made one detached copy of the whole original object.
+       _captured = originalJson != null,
+       _json = originalJson ?? _copyJson(extensions);
 
   factory BalanceInterpretation.fromParsedCard(
     ParsedCard card, {
@@ -143,35 +156,18 @@ final class BalanceInterpretation {
         : direct
         ? BalanceProduct.tunion
         : BalanceProduct.unknown;
-    final semantics = octopus
-        ? BalanceSemantics.tuObservation
-        : direct
-        ? BalanceSemantics.direct
-        : BalanceSemantics.unknown;
-    final accountCurrency = octopus
-        ? 'HKD'
-        : direct
-        ? 'CNY'
-        : null;
     if (verifiedAccountBalance != null &&
-        verifiedAccountBalance.currency != accountCurrency) {
+        verifiedAccountBalance.currency != product._accountCurrency) {
       throw ArgumentError(
         'Verified balance currency must match the identified account',
       );
     }
     return BalanceInterpretation._(
       product: product,
-      semantics: semantics,
-      matchedPrefix: octopus ? octopusPrefix : null,
       rawApplicationSerial: serial,
       parserId: parserId,
       selectedAidHex: selectedAidHex,
       observedAmountMinor: info.balanceFen,
-      observedCurrency: octopus || direct ? 'CNY' : null,
-      accountCurrency: accountCurrency,
-      accountBalanceMinor:
-          verifiedAccountBalance?.amountMinor ??
-          (direct ? info.balanceFen : null),
       metadataCurrency: metadataCurrency,
       verifiedAccountBalance: verifiedAccountBalance,
       extensions: extensions,
@@ -187,13 +183,11 @@ final class BalanceInterpretation {
     final metadata = _string(json['metadataCurrency']);
     BalanceInterpretation unknown() => BalanceInterpretation._(
       product: BalanceProduct.unknown,
-      semantics: BalanceSemantics.unknown,
       rawApplicationSerial: serial,
       parserId: parser,
       selectedAidHex: aid,
       observedAmountMinor: amount is int ? amount : null,
       metadataCurrency: metadata,
-      extensions: original,
       originalJson: original,
     );
     final accountAmount = json['accountBalanceMinor'];
@@ -239,24 +233,15 @@ final class BalanceInterpretation {
     }
     return BalanceInterpretation._(
       product: resolved.product,
-      semantics: resolved.semantics,
-      matchedPrefix: resolved.matchedPrefix,
       rawApplicationSerial: serial,
       parserId: parser,
       selectedAidHex: aid,
       observedAmountMinor: resolved.observedAmountMinor,
-      observedCurrency: resolved.observedCurrency,
-      accountCurrency: resolved.accountCurrency,
-      accountBalanceMinor: resolved.accountBalanceMinor,
       metadataCurrency: metadata,
       verifiedAccountBalance: verified,
-      extensions: original,
       originalJson: original,
     );
   }
-
-  /// 返回副本，调用方不能通过修改嵌套扩展覆盖历史证据。
-  Map<String, dynamic> get extensions => _copyJson(_extensions);
 
   bool get isOctopusTunion => product == BalanceProduct.octopusTunion;
 
@@ -293,10 +278,10 @@ final class BalanceInterpretation {
   }
 
   /// 解码过的历史对象原样返回，不用当前解释覆盖当时的记录或未知扩展。
-  Map<String, dynamic> toJson() => _originalJson != null
-      ? _copyJson(_originalJson)
+  Map<String, dynamic> toJson() => _captured
+      ? _copyJson(_json)
       : {
-          ..._copyJson(_extensions),
+          ..._copyJson(_json),
           'version': currentVersion,
           'product': product.name,
           'semantics': semantics.name,

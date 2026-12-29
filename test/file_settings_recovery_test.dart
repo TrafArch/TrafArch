@@ -81,6 +81,14 @@ final class _BusySettingsDirectory extends IOOverrides {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  (SettingsController, AppLogger) withLogger([SettingsStore? store]) {
+    final logger = AppLogger(store: MemoryLogStore());
+    addTearDown(logger.close);
+    final controller = SettingsController(store ?? FileSettingsStore(), logger);
+    addTearDown(controller.dispose);
+    return (controller, logger);
+  }
+
   group('启动设置读取', () {
     late _Documents documents;
     late _ObservedFile observed;
@@ -112,10 +120,7 @@ void main() {
         ),
         0xff,
       ]);
-      final logger = AppLogger(store: MemoryLogStore());
-      addTearDown(logger.close);
-      final settings = SettingsController(store, logger);
-      addTearDown(settings.dispose);
+      final (settings, _) = withLogger(store);
       await observed.observe(() async {
         expect(await store.readStartupConsent(), 'v3:analytics-off');
         await Future<void>.delayed(Duration.zero);
@@ -200,10 +205,7 @@ void main() {
         'theme_mode=dark\nlogging_enabled=true\narchive_conflict_policy=skip\n'
         'gallery_predictive_back_enabled=false\ngallery_sidebar_glance=order\n',
       );
-      final logger = AppLogger(store: MemoryLogStore());
-      addTearDown(logger.close);
-      final settings = SettingsController(store, logger);
-      addTearDown(settings.dispose);
+      final (settings, logger) = withLogger(store);
 
       await observed.observe(
         () => Future.wait<void>([
@@ -275,7 +277,7 @@ void main() {
     });
   });
 
-  test('关闭分析后临时目录清理受阻仍报告成功，写入失败则保留旧偏好', () async {
+  Future<Directory> settingsDirectory() async {
     final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
     final previous = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Documents(dir.path);
@@ -283,6 +285,11 @@ void main() {
       PathProviderPlatform.instance = previous;
       await dir.delete(recursive: true);
     });
+    return dir;
+  }
+
+  test('关闭分析后临时目录清理受阻仍报告成功，写入失败则保留旧偏好', () async {
+    final dir = await settingsDirectory();
     final store = FileSettingsStore();
     const key = SettingsKeys.legalConsent;
     await store.write(key, 'v3:analytics-on');
@@ -314,13 +321,7 @@ void main() {
   });
 
   test('旧卡策略所在行无法解码时先询问，保留其他偏好，明确选择后恢复', () async {
-    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
-    final previous = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _Documents(dir.path);
-    addTearDown(() async {
-      PathProviderPlatform.instance = previous;
-      await dir.delete(recursive: true);
-    });
+    final dir = await settingsDirectory();
     final file = File('${dir.path}/${FileSettingsStore.fileName}');
     const key = SettingsKeys.archiveConflictPolicy;
     final original = [
@@ -331,10 +332,7 @@ void main() {
       ...utf8.encode('haptic_enabled=false\n'),
     ];
     await file.writeAsBytes(original);
-    final logger = AppLogger(store: MemoryLogStore());
-    addTearDown(logger.close);
-    final controller = SettingsController(FileSettingsStore(), logger);
-    addTearDown(controller.dispose);
+    final (controller, _) = withLogger();
     await controller.initialize();
     expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.ask);
     expect(controller.configuredArchiveConflictPolicy, isNull);
@@ -358,22 +356,13 @@ void main() {
   });
 
   test('旧卡策略分隔符损坏时不默认覆盖，其他设置写入后仍可重新选择', () async {
-    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
-    final previous = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _Documents(dir.path);
-    addTearDown(() async {
-      PathProviderPlatform.instance = previous;
-      await dir.delete(recursive: true);
-    });
+    final dir = await settingsDirectory();
     final file = File('${dir.path}/${FileSettingsStore.fileName}');
     const key = SettingsKeys.archiveConflictPolicy;
     final damaged = [...utf8.encode(key), 0xff, ...utf8.encode('skip\n')];
     await file.writeAsBytes([...damaged, ...utf8.encode('theme_mode=dark\n')]);
     final store = FileSettingsStore();
-    final logger = AppLogger(store: MemoryLogStore());
-    addTearDown(logger.close);
-    final controller = SettingsController(store, logger);
-    addTearDown(controller.dispose);
+    final (controller, _) = withLogger(store);
     await controller.initialize();
     expect(controller.archiveConflictPolicy, ArchiveConflictPolicy.ask);
     expect(controller.configuredArchiveConflictPolicy, isNull);
@@ -396,13 +385,7 @@ void main() {
   });
 
   test('损坏的设置行不阻断同意记录读取、重写及后续启动', () async {
-    final dir = await Directory.systemTemp.createTemp('trafarch-settings-');
-    final previous = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _Documents(dir.path);
-    addTearDown(() async {
-      PathProviderPlatform.instance = previous;
-      await dir.delete(recursive: true);
-    });
+    final dir = await settingsDirectory();
     final file = File('${dir.path}/${FileSettingsStore.fileName}');
     await file.writeAsBytes([
       ...utf8.encode('theme_mode=dark\n'),
@@ -413,7 +396,10 @@ void main() {
       ...utf8.encode('haptic_enabled=false\n'),
     ]);
     final store = FileSettingsStore();
-    await expectLater(store.read(SettingsKeys.legalConsent), throwsA(isA<FileSystemException>()));
+    await expectLater(
+      store.read(SettingsKeys.legalConsent),
+      throwsA(isA<FileSystemException>()),
+    );
     await store.write(SettingsKeys.legalConsent, 'v2:analytics-off');
     final restarted = FileSettingsStore();
     expect(await restarted.read(SettingsKeys.legalConsent), 'v2:analytics-off');

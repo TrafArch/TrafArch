@@ -1,10 +1,11 @@
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/gallery/gallery_data.dart';
 import 'package:transit_card_analyzer/gallery/gallery_spending.dart';
+
+import 'support/gallery_fixture.dart';
 
 class _CountedDebits extends ListBase<GallerySpendingEntry> {
   _CountedDebits(this.rows);
@@ -312,10 +313,7 @@ void main() {
   });
 
   test('undated frozen Suica and Octopus history remains visible in all', () {
-    final data = GalleryData(
-      jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-          as GalleryRecord,
-    );
+    final data = GalleryData(gallerySample());
     final original = jsonEncode(data.json);
     expect(
       GallerySpendingSummary(GalleryCurrency.jpy, data.ledger('suica')).total,

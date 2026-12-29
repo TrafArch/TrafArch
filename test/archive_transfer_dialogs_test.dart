@@ -337,18 +337,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       ArchiveExportOptions? result;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () async {
-                  result = await showArchiveExportDialog(context);
-                },
-                child: const Text('打开导出'),
-              ),
-            ),
-          ),
-        ),
+        _exportHost((context) async {
+          result = await showArchiveExportDialog(context);
+        }),
       );
       await tester.tap(find.text('打开导出'));
       await tester.pumpAndSettle();
@@ -395,18 +386,9 @@ void main() {
   testWidgets('字段导出至少选择一项，取消选择后不能导出', (tester) async {
     ArchiveExportOptions? result;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showArchiveExportDialog(context);
-              },
-              child: const Text('打开导出'),
-            ),
-          ),
-        ),
-      ),
+      _exportHost((context) async {
+        result = await showArchiveExportDialog(context);
+      }),
     );
     await tester.tap(find.text('打开导出'));
     await tester.pumpAndSettle();
@@ -429,21 +411,9 @@ void main() {
   testWidgets('完整备份无需逐字段选择，单卡范围明确显示', (tester) async {
     ArchiveExportOptions? result;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showArchiveExportDialog(
-                  context,
-                  cardName: '通勤卡',
-                );
-              },
-              child: const Text('打开导出'),
-            ),
-          ),
-        ),
-      ),
+      _exportHost((context) async {
+        result = await showArchiveExportDialog(context, cardName: '通勤卡');
+      }),
     );
     await tester.tap(find.text('打开导出'));
     await tester.pumpAndSettle();
@@ -465,19 +435,10 @@ void main() {
     var returned = false;
     ArchiveExportOptions? result;
     await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () async {
-                result = await showArchiveExportDialog(context);
-                returned = true;
-              },
-              child: const Text('打开导出'),
-            ),
-          ),
-        ),
-      ),
+      _exportHost((context) async {
+        result = await showArchiveExportDialog(context);
+        returned = true;
+      }),
     );
     await tester.tap(find.text('打开导出'));
     await tester.pumpAndSettle();
@@ -488,3 +449,14 @@ void main() {
     expect(result, isNull);
   });
 }
+
+Widget _exportHost(Future<void> Function(BuildContext) open) => MaterialApp(
+  home: Builder(
+    builder: (context) => Scaffold(
+      body: TextButton(
+        onPressed: () => open(context),
+        child: const Text('打开导出'),
+      ),
+    ),
+  ),
+);

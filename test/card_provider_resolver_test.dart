@@ -52,6 +52,9 @@ void main() {
     timestamp: DateTime(2026, 11, 22),
   );
 
+  CardProviderInfo fromHistory(String bytes) =>
+      resolver.resolve(tag(historicalBytes: bytes));
+
   test(
     'Android MT history yields both names from the bundled registry',
     () async {
@@ -72,23 +75,17 @@ void main() {
   );
 
   test('MT preserves each HEX code even when neither is registered', () {
-    final missing = resolver.resolve(
-      tag(historicalBytes: '4D5400FE002086EE12345678'),
-    );
+    final missing = fromHistory('4D5400FE002086EE12345678');
     expect(missing.chip.displayText, '未知（00FE）');
     expect(missing.icCard.displayText, '未知（86EE）');
-    final partial = resolver.resolve(
-      tag(historicalBytes: '4D5400040000000012345678'),
-    );
+    final partial = fromHistory('4D5400040000000012345678');
     expect(partial.chip.state, CardProviderFieldState.found);
     expect(partial.icCard.displayText, '未知（0000）');
   });
 
   test('PC/SC wrapped MT history uses the positions inside the history', () {
     // Beijing transport card envelope from pcsc-tools/smartcard_list.txt.
-    final result = resolver.resolve(
-      tag(historicalBytes: '3B 8A 80 01 4D 54 00 05 00 20 86 64 00 01 D4'),
-    );
+    final result = fromHistory('3B 8A 80 01 4D 54 00 05 00 20 86 64 00 01 D4');
     expect(result.chip.code, '0005');
     expect(result.icCard.code, '8664');
   });
@@ -105,11 +102,7 @@ void main() {
         '3B 8A 80 01 4D 54 00 05 00 20 86 64 00 01 D5', // Incorrect TCK
         '3B 8A 80 01 4D 54 00 05 00 20 86 64 00 01', // Missing TCK
       ]) {
-        expect(
-          resolver.resolve(tag(historicalBytes: value)).hasProviderCode,
-          isFalse,
-          reason: value,
-        );
+        expect(fromHistory(value).hasProviderCode, isFalse, reason: value);
       }
     },
   );
@@ -119,7 +112,7 @@ void main() {
       '3B 6D 00 00 00 81 54 31 00 86 60 11 08 16 00 00 00',
       '3B 8B 80 01 00 81 54 31 00 86 60 11 08 16 00 07',
     ]) {
-      final result = resolver.resolve(tag(historicalBytes: atr));
+      final result = fromHistory(atr);
       expect(result.chip.state, CardProviderFieldState.found, reason: atr);
       expect(result.chip.code, '0081');
       expect(result.chip.displayText, '北京中电华大电子设计（0081）');
@@ -130,39 +123,29 @@ void main() {
   });
 
   test('resolves a historical block whose chip high byte was stripped', () {
-    final result = resolver.resolve(
-      tag(historicalBytes: '81 54 31 00 86 60 11 08 16'),
-    );
+    final result = fromHistory('81 54 31 00 86 60 11 08 16');
 
     expect(result.chip.code, '0081');
     expect(result.icCard.code, '8660');
   });
 
   test('a stripped chip code needs a unique high-byte match', () {
-    final extended = resolver.resolve(
-      tag(historicalBytes: '10 54 31 00 86 60'),
-    );
+    final extended = fromHistory('10 54 31 00 86 60');
     expect(extended.chip.displayText, '芯昇科技（FF10）');
-    final ambiguous = resolver.resolve(
-      tag(historicalBytes: '0E 54 31 00 86 60'),
-    );
+    final ambiguous = fromHistory('0E 54 31 00 86 60');
     expect(ambiguous.chip.displayText, '未提供');
     expect(ambiguous.icCard.code, '8660');
   });
 
   test('a full legacy provider block preserves unregistered codes', () {
-    final result = resolver.resolve(
-      tag(historicalBytes: '00 FE 54 31 00 86 EE 11 08 16'),
-    );
+    final result = fromHistory('00 FE 54 31 00 86 EE 11 08 16');
     expect(result.chip.displayText, '未知（00FE）');
     expect(result.icCard.displayText, '未知（86EE）');
   });
 
   test('keeps duplicate registry codes explicitly ambiguous', () {
-    final result = resolver.resolve(
-      tag(
-        historicalBytes: '3B 8D 80 01 00 81 54 31 00 86 31 11 08 16 00 00 00',
-      ),
+    final result = fromHistory(
+      '3B 8D 80 01 00 81 54 31 00 86 31 11 08 16 00 00 00',
     );
 
     expect(result.icCard.state, CardProviderFieldState.ambiguous);
@@ -171,9 +154,7 @@ void main() {
   });
 
   test('does not guess without a structural reset-information match', () {
-    final result = resolver.resolve(
-      tag(historicalBytes: '00 04 AA BB CC DD 86 60'),
-    );
+    final result = fromHistory('00 04 AA BB CC DD 86 60');
 
     expect(result.chip.displayText, '未提供');
     expect(result.icCard.displayText, '未提供');

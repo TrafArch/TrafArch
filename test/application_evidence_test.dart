@@ -7,15 +7,22 @@ import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dar
 import 'package:transit_card_analyzer/protocols/transport/transport_failure.dart';
 import 'package:transit_card_analyzer/shared/presentation/application_evidence_panel.dart';
 
+ApplicationEvidence _tuWallet({TUnionCardInfo? payload}) =>
+    ApplicationEvidence.succeeded(
+      'tu',
+      '交通联合电子钱包（JT/T 978.2）',
+      cardNumber: '310477000000000001',
+      balanceFen: 10000,
+      recordCount: 3,
+      payload: payload,
+    );
+
+ApplicationEvidence _rejectedMacau() =>
+    ApplicationEvidence.rejected('macau', '澳门通（钱包应用）', reason: '澳门通钱包应用未确认');
 void main() {
   group('ApplicationEvidence 序列化', () {
     test('成功证据往返保留状态、身份、余额、记录数', () {
-      final source = ApplicationEvidence.succeeded(
-        'tu',
-        '交通联合电子钱包（JT/T 978.2）',
-        cardNumber: '310477000000000001',
-        balanceFen: 10000,
-        recordCount: 3,
+      final source = _tuWallet(
         payload: const TUnionCardInfo(
           applicationSerial: '03104770000000000001',
           balanceFen: 10000,
@@ -121,11 +128,7 @@ void main() {
     });
 
     test('拒绝与失败证据保留原因和传输失败类型', () {
-      final rejected = ApplicationEvidence.rejected(
-        'macau',
-        '澳门通（钱包应用）',
-        reason: '澳门通钱包应用未确认',
-      );
+      final rejected = _rejectedMacau();
       final restoredRejected = ApplicationEvidence.tryParse(rejected.toJson())!;
       expect(restoredRejected.state, ApplicationProbeState.selectRejected);
       expect(restoredRejected.notes.single, '澳门通钱包应用未确认');
@@ -233,20 +236,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: ApplicationEvidencePanel(
-              applications: [
-                ApplicationEvidence.succeeded(
-                  'tu',
-                  '交通联合电子钱包（JT/T 978.2）',
-                  cardNumber: '310477000000000001',
-                  balanceFen: 10000,
-                  recordCount: 3,
-                ),
-                ApplicationEvidence.rejected(
-                  'macau',
-                  '澳门通（钱包应用）',
-                  reason: '澳门通钱包应用未确认',
-                ),
-              ],
+              applications: [_tuWallet(), _rejectedMacau()],
             ),
           ),
         ),
@@ -263,24 +253,16 @@ void main() {
     });
 
     test('状态标签覆盖全部状态', () {
-      expect(
-        applicationProbeStateLabel(ApplicationProbeState.notProbed),
-        '未探测',
-      );
-      expect(
-        applicationProbeStateLabel(ApplicationProbeState.selectRejected),
-        '应用未确认',
-      );
-      expect(
-        applicationProbeStateLabel(ApplicationProbeState.confirmed),
-        '已确认',
-      );
-      expect(
-        applicationProbeStateLabel(ApplicationProbeState.readSucceeded),
-        '读取成功',
-      );
-      expect(applicationProbeStateLabel(ApplicationProbeState.partial), '部分读取');
-      expect(applicationProbeStateLabel(ApplicationProbeState.failed), '失败');
+      for (final (state, expected) in const [
+        (ApplicationProbeState.notProbed, '未探测'),
+        (ApplicationProbeState.selectRejected, '应用未确认'),
+        (ApplicationProbeState.confirmed, '已确认'),
+        (ApplicationProbeState.readSucceeded, '读取成功'),
+        (ApplicationProbeState.partial, '部分读取'),
+        (ApplicationProbeState.failed, '失败'),
+      ]) {
+        expect(applicationProbeStateLabel(state), expected);
+      }
     });
   });
 }

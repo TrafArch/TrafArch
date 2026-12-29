@@ -7,6 +7,42 @@ typedef _Entry = TripCardPresentation<ArchiveRecordKind>;
 typedef _Journey = JourneyPresentation<_Entry>;
 typedef _Event = JourneyEvent<_Entry>;
 
+/// Missing evidence is not a conflict. Reject the first different known fact.
+bool archiveFactsAgree<T extends Object>(Iterable<T?> values) {
+  T? known;
+  for (final value in values) {
+    if (value == null) continue;
+    if (known != null && known != value) return false;
+    known = value;
+  }
+  return true;
+}
+
+/// Merging full captures may fill unknown values from consistent facts.
+/// An incomplete witness contributes events only, never an inferred fare.
+JourneyPresentation<T> combineArchiveObservations<T>(
+  List<JourneyPresentation<T>> group, {
+  required bool fillMissing,
+}) {
+  final preferred = group.first;
+  String? known(String? Function(JourneyPresentation<T>) field) => fillMissing
+      ? group.map(field).whereType<String>().firstOrNull
+      : field(preferred);
+  return JourneyPresentation(
+    events: List.unmodifiable([for (final journey in group) ...journey.events]),
+    mode: preferred.mode,
+    state: preferred.state,
+    cityLabel: preferred.cityLabel,
+    start: preferred.start,
+    end: preferred.end,
+    duration: preferred.duration,
+    amountText: known((j) => j.amountText),
+    fareAdjustmentAmountText: known((j) => j.fareAdjustmentAmountText),
+    balanceAfterText: known((j) => j.balanceAfterText),
+    seatLabel: known((j) => j.seatLabel),
+  );
+}
+
 /// Captured transaction facts, excluding display/classification annotations.
 class ArchiveTransactionObservation {
   const ArchiveTransactionObservation({
@@ -56,7 +92,7 @@ attachArchivePartialCaptures(
     for (final event in capture.events) {
       final witness = observation(event);
       if (witness == null) continue;
-      occurrences.putIfAbsent(witness.occurrenceIdentity, () => []).add(event);
+      (occurrences[witness.occurrenceIdentity] ??= []).add(event);
       for (final batch in event.sourceIds) {
         final key = (witness.occurrenceIdentity, batch);
         counts[key] = (counts[key] ?? 0) + 1;
@@ -68,22 +104,22 @@ attachArchivePartialCaptures(
     final witnesses = [for (final event in events) observation(event)!];
     // The witness already includes the wallet and clock scope. It discounts
     // a proven device conversion only for the same complete TU wallet bytes.
-    if (witnesses.map((w) => w.identity).toSet().length != 1) return false;
-    final balances = {
-      for (final witness in witnesses)
-        if (witness.balanceFen != null)
-          (witness.balanceFen, witness.balanceIsRecorded),
-    };
-    if (balances.length > 1) return false;
-    bool unique<V>(V? Function(_Event) field) =>
-        events.map(field).whereType<V>().toSet().length <= 1;
+    if (witnesses.isEmpty ||
+        !archiveFactsAgree(witnesses.map((w) => w.identity))) {
+      return false;
+    }
+    if (!archiveFactsAgree(
+      witnesses.map(
+        (w) =>
+            w.balanceFen == null ? null : (w.balanceFen, w.balanceIsRecorded),
+      ),
+    )) {
+      return false;
+    }
+    bool unique<V extends Object>(V? Function(_Event) field) =>
+        archiveFactsAgree(events.map(field));
     return unique<DateTime>((e) => e.endpoint.time) &&
-        events
-                .map((e) => e.endpoint.time?.isUtc)
-                .whereType<bool>()
-                .toSet()
-                .length <=
-            1 &&
+        unique<bool>((e) => e.endpoint.time?.isUtc) &&
         unique<String>((e) => e.cityCode) &&
         unique<int>((e) => e.sequence) &&
         unique<int>((e) => e.railAppTypeCode) &&
@@ -91,18 +127,12 @@ attachArchivePartialCaptures(
         unique<String>((e) => e.balanceAfterText) &&
         unique<int>((e) => e.confirmedBalanceFen) &&
         unique<String>((e) => e.seatLabel) &&
-        events
-                .where((e) => e.mode != TripModeFilter.other)
-                .map((e) => e.mode)
-                .toSet()
-                .length <=
-            1 &&
-        events
-                .where((e) => e.role != JourneyEventRole.unknown)
-                .map((e) => e.role)
-                .toSet()
-                .length <=
-            1;
+        unique<TripModeFilter>(
+          (e) => e.mode == TripModeFilter.other ? null : e.mode,
+        ) &&
+        unique<JourneyEventRole>(
+          (e) => e.role == JourneyEventRole.unknown ? null : e.role,
+        );
   }
 
   final safe = <String>{};
@@ -142,7 +172,7 @@ attachArchivePartialCaptures(
         .map((e) => observation(e)?.occurrenceIdentity)
         .toSet();
     if (identities.length == 1 && identities.single != null) {
-      classifiedMirrors.putIfAbsent(identities.single!, () => []).add(journey);
+      (classifiedMirrors[identities.single!] ??= []).add(journey);
     }
   }
   final proposals = <_Journey, List<_Journey>>{};
@@ -184,7 +214,7 @@ attachArchivePartialCaptures(
     if (partialBatches.isEmpty || partialBatches.any(targetBatches.contains)) {
       continue;
     }
-    proposals.putIfAbsent(target, () => []).add(partial);
+    (proposals[target] ??= []).add(partial);
   }
 
   final absorbed = <_Journey>{};
@@ -194,32 +224,19 @@ attachArchivePartialCaptures(
     final additions = proposal.value;
     // Validate the complete proposal, not an order-dependent growing target.
     final byOccurrence = <String, List<_Event>>{};
-    for (final journey in [target, ...additions]) {
+    final group = [target, ...additions];
+    for (final journey in group) {
       for (final event in journey.events) {
         final witness = observation(event);
         if (witness != null) {
-          byOccurrence
-              .putIfAbsent(witness.occurrenceIdentity, () => [])
-              .add(event);
+          (byOccurrence[witness.occurrenceIdentity] ??= []).add(event);
         }
       }
     }
     if (!byOccurrence.values.every(consistent)) continue;
-    replacements[target] = JourneyPresentation(
-      events: List.unmodifiable([
-        ...target.events,
-        for (final addition in additions) ...addition.events,
-      ]),
-      mode: target.mode,
-      state: target.state,
-      cityLabel: target.cityLabel,
-      start: target.start,
-      end: target.end,
-      duration: target.duration,
-      amountText: target.amountText,
-      fareAdjustmentAmountText: target.fareAdjustmentAmountText,
-      balanceAfterText: target.balanceAfterText,
-      seatLabel: target.seatLabel,
+    replacements[target] = combineArchiveObservations(
+      group,
+      fillMissing: false,
     );
     absorbed.addAll(additions);
   }

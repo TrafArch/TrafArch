@@ -13,6 +13,7 @@ import 'package:transit_card_analyzer/features/updates/update_service.dart';
 import 'package:transit_card_analyzer/features/updates/update_prompt.dart';
 import 'package:transit_card_analyzer/features/reference_data/application/reference_data_controller.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/published_reference_fixture.dart';
 import 'support/online_reference_fixture.dart';
 
@@ -25,6 +26,15 @@ Map<String, dynamic> appManifest(int build) => {
     'download_url': 'https://example.com/app.apk',
   },
 };
+
+Uint8List _manifestBytes(int build) =>
+    Uint8List.fromList(utf8.encode(jsonEncode(appManifest(build))));
+
+UpdateService _customService(UpdateFetch fetch) => UpdateService(
+  currentBuild: 1,
+  manifestUrl: 'https://example.com/manifest',
+  fetch: fetch,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -40,14 +50,10 @@ void main() {
     final result = Completer<Uint8List>();
     var requests = 0;
     var presentations = 0;
-    final service = UpdateService(
-      currentBuild: 1,
-      manifestUrl: 'https://example.com/manifest',
-      fetch: (_, _) {
-        requests++;
-        return result.future;
-      },
-    );
+    final service = _customService((_, _) {
+      requests++;
+      return result.future;
+    });
     await tester.pumpWidget(
       MaterialApp(
         home: UpdatePrompt(
@@ -63,9 +69,7 @@ void main() {
         ),
       ),
     );
-    result.complete(
-      Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
-    );
+    result.complete(_manifestBytes(2));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(presentations, 0);
@@ -76,8 +80,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.text('发现新版本 next'), findsOneWidget);
-    await tester.tap(find.text('暂不更新'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('暂不更新'));
     idle.value = false;
     idle.value = true;
     await tester.pumpAndSettle();
@@ -94,14 +97,10 @@ void main() {
       final resumePresentation = Completer<void>();
       var requests = 0;
       var presentations = 0;
-      final service = UpdateService(
-        currentBuild: 1,
-        manifestUrl: 'https://example.com/manifest',
-        fetch: (_, _) {
-          requests++;
-          return response.future;
-        },
-      );
+      final service = _customService((_, _) {
+        requests++;
+        return response.future;
+      });
       void lifecycle(AppLifecycleState state) =>
           tester.binding.handleAppLifecycleStateChanged(state);
       lifecycle(AppLifecycleState.resumed);
@@ -124,9 +123,7 @@ void main() {
       await tester.tap(find.text('检查更新'));
       await tester.pump();
       if (!waitingForPresenter) lifecycle(AppLifecycleState.inactive);
-      response.complete(
-        Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
-      );
+      response.complete(_manifestBytes(2));
       await tester.pump();
       if (waitingForPresenter) lifecycle(AppLifecycleState.inactive);
       resumePresentation.complete();
@@ -137,36 +134,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(requests, 1);
-      await tester.tap(find.text('检查更新'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('检查更新'));
       expect(find.text('发现新版本 next'), findsOneWidget);
       expect(requests, 2);
       expect(presentations, waitingForPresenter ? 2 : 1);
-      await tester.tap(find.text('暂不更新'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('暂不更新'));
     });
   }
 
-  for (final (delayed, failed) in [(false, false), (true, false), (false, true)]) {
-    testWidgets('仅成功的手动检查替代等待中的自定义清单，准备展示=$delayed 失败=$failed', (
-      tester,
-    ) async {
+  for (final (delayed, failed) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    testWidgets('仅成功的手动检查替代等待中的自定义清单，准备展示=$delayed 失败=$failed', (tester) async {
       final idle = ValueNotifier(delayed);
       addTearDown(idle.dispose);
       final ready = Completer<void>();
       var requests = 0;
       final feedback = <String>[];
-      final service = UpdateService(
-        currentBuild: 1,
-        manifestUrl: 'https://example.com/manifest',
-        fetch: (_, _) async {
-          final version = ++requests == 1 ? 2 : 1;
-          if (requests > 1 && failed) throw const SocketException('offline');
-          return Uint8List.fromList(
-            utf8.encode(jsonEncode(appManifest(version))),
-          );
-        },
-      );
+      final service = _customService((_, _) async {
+        final version = ++requests == 1 ? 2 : 1;
+        if (requests > 1 && failed) throw const SocketException('offline');
+        return _manifestBytes(version);
+      });
       await tester.pumpWidget(
         MaterialApp(
           home: UpdatePrompt(
@@ -189,8 +180,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(requests, 1);
-      await tester.tap(find.text('检查更新'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('检查更新'));
       expect(feedback, failed ? [contains('检查更新失败')] : [latestVersionMessage]);
       ready.complete();
       idle.value = true;
@@ -198,8 +188,7 @@ void main() {
       expect(find.byType(AlertDialog), failed ? findsOneWidget : findsNothing);
       expect(requests, 2);
       if (failed) {
-        await tester.tap(find.text('暂不更新'));
-        await tester.pumpAndSettle();
+        await tester.tapAndSettle(find.text('暂不更新'));
       }
     });
   }
@@ -207,14 +196,10 @@ void main() {
   testWidgets('自动与手动重叠检查同一更新只弹一次，之后手动检查仍可再次提示', (t) async {
     final response = Completer<Uint8List>();
     var requests = 0;
-    final service = UpdateService(
-      currentBuild: 1,
-      manifestUrl: 'https://example.com/manifest',
-      fetch: (_, _) {
-        requests++;
-        return response.future;
-      },
-    );
+    final service = _customService((_, _) {
+      requests++;
+      return response.future;
+    });
     await t.pumpWidget(
       MaterialApp(
         home: UpdatePrompt(
@@ -224,27 +209,18 @@ void main() {
       ),
     );
     await t.tap(find.text('检查更新'));
-    response.complete(
-      Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
-    );
+    response.complete(_manifestBytes(2));
     await t.pumpAndSettle();
-    await t.tap(find.text('暂不更新'));
-    await t.pumpAndSettle();
+    await t.tapAndSettle(find.text('暂不更新'));
     expect(find.text('发现新版本 next'), findsNothing);
     expect(requests, 1);
-    await t.tap(find.text('检查更新'));
-    await t.pumpAndSettle();
+    await t.tapAndSettle(find.text('检查更新'));
     expect(find.text('发现新版本 next'), findsOneWidget);
     expect(requests, 2);
   });
 
   testWidgets('设置行已被回收时下载失败仍在原弹窗提示并可重试', (tester) async {
-    final service = UpdateService(
-      currentBuild: 1,
-      manifestUrl: 'https://example.com/manifest',
-      fetch: (_, _) async =>
-          Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2)))),
-    );
+    final service = _customService((_, _) async => _manifestBytes(2));
     final active = ValueNotifier(true);
     addTearDown(active.dispose);
     final result = Completer<bool>();
@@ -258,7 +234,8 @@ void main() {
             builder: (_, visible, _) => visible
                 ? UpdateCheckButton(
                     service: service,
-                    openUrl: (_) async => ++launches == 1 ? result.future : true,
+                    openUrl: (_) async =>
+                        ++launches == 1 ? result.future : true,
                     onFeedback: (message, _) => errors.add(message),
                   )
                 : const SizedBox(),
@@ -267,8 +244,7 @@ void main() {
       ),
     );
     final settings = tester.element(find.byType(UpdateCheckButton));
-    await tester.tap(find.text('检查更新'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('检查更新'));
     await tester.tap(find.text('前往下载'));
     active.value = false;
     await tester.pumpAndSettle();
@@ -284,8 +260,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    await tester.tap(find.text('前往下载'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('前往下载'));
     expect(launches, 2);
     expect(find.byType(AlertDialog), findsNothing);
   });
@@ -295,8 +270,7 @@ void main() {
     final service = UpdateService(
       currentBuild: 1,
       manifestUrl: 'https://example.com/manifest.json',
-      fetch: (_, _) async =>
-          Uint8List.fromList(utf8.encode(jsonEncode(appManifest(++calls)))),
+      fetch: (_, _) async => _manifestBytes(++calls),
     );
     expect((await service.checkOnce())!.build, 1);
     expect((await service.checkNow())!.build, 2);
@@ -304,6 +278,21 @@ void main() {
     expect((await service.checkOnce())!.build, 1);
     expect(calls, 3);
   });
+
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  void useStorage(Directory? directory) {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          paths,
+          directory == null ? null : (_) async => directory.path,
+        );
+  }
+
+  ReferenceUpdate packageUpdate(String code, Map<String, dynamic> spec) =>
+      ReferenceUpdate.fromJson({
+        'url': 'https://example.com/$code.sqlite',
+        'package': spec,
+      });
 
   for (final variant in [
     'missing document',
@@ -317,9 +306,7 @@ void main() {
   ]) {
     test('CU naming contract and restore: $variant', () async {
       final directory = await Directory.systemTemp.createTemp('cu-contract-');
-      const paths = MethodChannel('plugins.flutter.io/path_provider');
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(paths, (_) async => directory.path);
+      useStorage(directory);
       final controller = ReferenceDataController(rootBundle);
       try {
         // Isolate naming validation from digest verification.
@@ -421,8 +408,7 @@ void main() {
         expect(await oldFile.readAsBytes(), bytes);
       } finally {
         controller.dispose();
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(paths, null);
+        useStorage(null);
         await directory.delete(recursive: true);
       }
     });
@@ -430,25 +416,17 @@ void main() {
 
   test('CU independent install and restart preserve TU', () async {
     final directory = await Directory.systemTemp.createTemp('cu-updates-test-');
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
+    useStorage(directory);
     final bundle = StationFixtureBundle();
     final spec = bundle.packages['CU']!.spec;
-    final update = ReferenceUpdate.fromJson({
-      'url': 'https://example.com/CU.sqlite',
-      'package': spec,
-    });
+    final update = packageUpdate('CU', spec);
     final controller = ReferenceDataController(rootBundle);
     final restart = ReferenceDataController(rootBundle);
     try {
       await controller.initialize();
       await controller.installUpdate(
         'TU',
-        ReferenceUpdate.fromJson({
-          'url': 'https://example.com/TU.sqlite',
-          'package': bundle.packages['TU']!.spec,
-        }),
+        packageUpdate('TU', bundle.packages['TU']!.spec),
         fetch: (_, _) async => bundle.tu,
       );
       final tuHash = controller.knowledge!.packageHashes['TU'];
@@ -479,8 +457,7 @@ void main() {
     } finally {
       restart.dispose();
       controller.dispose();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(paths, null);
+      useStorage(null);
       await directory.delete(recursive: true);
     }
   });
@@ -505,7 +482,7 @@ void main() {
         );
       }
       for (final url in [
-        'http://example.com',
+        Uri.http('example.com').toString(),
         'file:///tmp/a',
         'https://user:pass@example.com',
         'https:///',
@@ -537,7 +514,7 @@ void main() {
         manifestUrl: 'https://example.com/manifest.json',
         fetch: (_, _) async {
           calls++;
-          return Uint8List.fromList(utf8.encode(jsonEncode(appManifest(2087))));
+          return _manifestBytes(2087);
         },
       );
       Widget app() => MaterialApp(
@@ -550,19 +527,15 @@ void main() {
           child: const Scaffold(),
         ),
       );
-      await tester.pumpWidget(app());
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(app());
       expect(find.text('发现新版本 next'), findsOneWidget);
-      await tester.tap(find.text('暂不更新'));
-      await tester.pumpAndSettle();
+      await tester.tapAndSettle(find.text('暂不更新'));
       await tester.pumpWidget(app());
       expect(find.byType(AlertDialog), findsNothing);
       expect(calls, 1);
       await tester.pumpWidget(const SizedBox());
-      await tester.pumpWidget(app());
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('前往下载'));
-      await tester.pumpAndSettle();
+      await tester.mountAndSettle(app());
+      await tester.tapAndSettle(find.text('前往下载'));
       expect(opened.toString(), 'https://example.com/app.apk');
       expect(calls, 1);
     },
@@ -570,19 +543,14 @@ void main() {
 
   test('TU install and restart retain validated data, corrupt storage leaves TU unavailable', () async {
     final directory = await Directory.systemTemp.createTemp('updates-test-');
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(paths, (_) async => directory.path);
+    useStorage(directory);
     final previous = publishTuFixture(null, {});
     final updated = publishTuFixture(null, {
       'tunion_card_prefixes':
           '{"entries":[{"prefix":"12345678","issuer":"1234","city":"新城市"}]}',
     });
     final spec = updated.spec;
-    final update = ReferenceUpdate.fromJson({
-      'url': 'https://example.com/TU.sqlite',
-      'package': spec,
-    });
+    final update = packageUpdate('TU', spec);
     final bytes = updated.bytes;
     final controller = ReferenceDataController(rootBundle);
     ReferenceDataController? restarted;
@@ -590,10 +558,7 @@ void main() {
       await controller.initialize();
       await controller.installUpdate(
         'TU',
-        ReferenceUpdate.fromJson({
-          'url': 'https://example.com/TU.sqlite',
-          'package': previous.spec,
-        }),
+        packageUpdate('TU', previous.spec),
         fetch: (_, _) async => previous.bytes,
       );
       final old = controller.knowledge!;
@@ -615,13 +580,10 @@ void main() {
       );
       expect(controller.knowledge, same(current));
       final invalid = Uint8List.fromList(utf8.encode('not sqlite'));
-      final invalidUpdate = ReferenceUpdate.fromJson({
-        'url': 'https://example.com/TU.sqlite',
-        'package': {
-          ...spec,
-          'bytes': invalid.length,
-          'sha256': sha256.convert(invalid).toString(),
-        },
+      final invalidUpdate = packageUpdate('TU', {
+        ...spec,
+        'bytes': invalid.length,
+        'sha256': sha256.convert(invalid).toString(),
       });
       await expectLater(
         controller.installUpdate(
@@ -647,8 +609,7 @@ void main() {
     } finally {
       restarted?.dispose();
       controller.dispose();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(paths, null);
+      useStorage(null);
       await directory.delete(recursive: true);
     }
   });

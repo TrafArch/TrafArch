@@ -9,9 +9,9 @@ import 'package:transit_card_analyzer/platform/storage/app_logger.dart';
 import 'package:transit_card_analyzer/platform/storage/archive_document_store.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 
+import 'support/gallery_actions.dart';
 import 'support/gallery_async.dart';
 import 'support/test_database.dart';
-import 'support/gallery_scroll.dart';
 
 void main() {
   AppDependencies appFor(_Documents documents) {
@@ -52,20 +52,12 @@ void main() {
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
       final import = find.text('导入卡片记录');
-      await tester.scrollUntilVisible(
-        import,
-        150,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(import, 150);
       await tester.tap(import);
       await tester.pump();
       expect(app.archiveTransfer.busy, isTrue);
       final feedback = find.text('问题反馈');
-      await tester.scrollUntilVisible(
-        feedback,
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(feedback, 200);
       await tester.ensureVisible(feedback);
       await tester.pumpAndSettle();
       await tester.tap(feedback);
@@ -89,11 +81,7 @@ void main() {
         documents
           ..opening = null
           ..next = _file();
-        await tester.scrollUntilVisible(
-          import,
-          -200,
-          scrollable: galleryVerticalScroll(),
-        );
+        await tester.scrollGalleryTo(import, -200);
         await tester.ensureVisible(import);
         await tester.pumpAndSettle();
         await tester.tap(import);
@@ -103,11 +91,7 @@ void main() {
         await tester.pumpAndSettle();
         // The dialog can finish animating while the import worker is still
         // preparing the transaction. Let its real event queue make progress.
-        await pumpUntilGalleryReady(
-          tester,
-          () => !app.archiveTransfer.busy,
-          '重新选择文件后应完成导入',
-        );
+        await tester.waitUntil(() => !app.archiveTransfer.busy, '重新选择文件后应完成导入');
         await tester.pumpAndSettle();
         expect(
           await tester.runAsync(app.cardRepository.getAllCards),
@@ -127,11 +111,7 @@ void main() {
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
     final import = find.text('导入卡片记录');
-    await tester.scrollUntilVisible(
-      import,
-      150,
-      scrollable: galleryVerticalScroll(),
-    );
+    await tester.scrollGalleryTo(import, 150);
     await tester.tap(import);
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
@@ -172,11 +152,7 @@ void main() {
     await tester.pumpAndSettle();
     Future<void> startExport({bool scrollBack = false}) async {
       final export = find.text('导出卡片记录');
-      await tester.scrollUntilVisible(
-        export,
-        scrollBack ? -150 : 150,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(export, scrollBack ? -150 : 150);
       await tester.ensureVisible(export);
       await tester.pumpAndSettle();
       await tester.tap(export);
@@ -194,11 +170,7 @@ void main() {
       await startExport();
       expect(app.archiveTransfer.busy, isTrue);
       final feedback = find.text('问题反馈');
-      await tester.scrollUntilVisible(
-        feedback,
-        200,
-        scrollable: galleryVerticalScroll(),
-      );
+      await tester.scrollGalleryTo(feedback, 200);
       await tester.ensureVisible(feedback);
       await tester.pumpAndSettle();
       await tester.tap(feedback);
@@ -210,19 +182,11 @@ void main() {
       await tester.pump();
       await lock;
     }
-    await pumpUntilGalleryReady(
-      tester,
-      () => !app.archiveTransfer.busy,
-      '离开后应释放导出操作',
-    );
+    await tester.waitUntil(() => !app.archiveTransfer.busy, '离开后应释放导出操作');
     expect(documents.saved, isNull);
     expect(find.textContaining('已保存：'), findsNothing);
     await startExport(scrollBack: true);
-    await pumpUntilGalleryReady(
-      tester,
-      () => documents.saved != null,
-      '用户重新选择保存位置后可以保存',
-    );
+    await tester.waitUntil(() => documents.saved != null, '用户重新选择保存位置后可以保存');
     expect(documents.saved, contains('trafarch.archive'));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -240,8 +204,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('nav-cards')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('示例通勤卡'));
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => find.byTooltip('导出本卡记录').evaluate().isNotEmpty,
       '选择的卡片加载后应可导出本卡记录',
     );

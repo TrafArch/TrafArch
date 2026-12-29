@@ -1,8 +1,6 @@
 part of 'gallery_app.dart';
 
 extension _ForegroundReading on _GalleryLiveRead {
-  bool get continuous => false;
-
   bool get _sensitive =>
       _holds > 0 ||
       openingQr ||
@@ -31,9 +29,9 @@ extension _ForegroundReading on _GalleryLiveRead {
   bool get _eligible =>
       _canDiscover &&
       _attempt == null &&
-      // Off home the previous card's artwork or ledger can refresh after
-      // listening resumes. Do not discard the next tag for that UI work.
-      (navigation.page == GalleryPage.home ? !busy && _guiding : continuous);
+      navigation.page == GalleryPage.home &&
+      !busy &&
+      _guiding;
 
   bool get _homeRetryVisible =>
       _hostVisible &&
@@ -56,25 +54,6 @@ extension _ForegroundReading on _GalleryLiveRead {
     _listeningZone.scheduleMicrotask(() {
       _scheduled = false;
       if (_disposed) return;
-      if (continuous &&
-          app.nfcReleaseFailed &&
-          _foreground &&
-          _retry == null &&
-          !_closing &&
-          _attempt == null &&
-          app.nfcUnavailableMessage == null) {
-        // Retry the same close, including the native retirement barrier.
-        _retry = Timer(const Duration(seconds: 2), () async {
-          if (!_disposed &&
-              _foreground &&
-              app.nfcReleaseFailed &&
-              !app.scanning) {
-            await app.stop();
-          }
-          _retry = null;
-          _scheduleListening();
-        });
-      }
       if (!_eligible) {
         // A bounded reconnect owns a single silent discovery. Suspending it
         // must not start another one when a covering route is dismissed.
@@ -112,10 +91,8 @@ extension _ForegroundReading on _GalleryLiveRead {
     }
     _reconnectWindow?.cancel();
     _reconnectWindow = null;
-    if (!continuous) {
-      _retry?.cancel();
-      _retry = null;
-    }
+    _retry?.cancel();
+    _retry = null;
   }
 
   void _retryInitialConnection() {
@@ -273,46 +250,21 @@ extension _ForegroundReading on _GalleryLiveRead {
 
   Future<void> _readCard({NfcScanResult? discovered}) async {
     final token = _attempt = Object();
-    final away = _away = navigation.page != GalleryPage.home;
-    final previousError = _error;
-    final wasFresh = _freshCurrent;
     _endGuide();
     _error = null;
     _attemptStartedWith = _readStamp(app);
     promptStage = discovered == null
         ? _ReadPromptStage.waiting
         : _ReadPromptStage.reading;
-    if (away || continuous) {
-      final restore = app.preserveRead();
-      _restorePrevious = () {
-        restore();
-        _freshCurrent = wasFresh;
-        _error = previousError;
-      };
-    }
-    if (!away) {
-      _ledgerInput = null;
-      _readLedger = null;
-      _freshCurrent = false;
-    }
-    final context = _host;
-    if (away && context != null && context.mounted) {
-      GalleryFeedbackHost.readStatus(
-        context,
-        token,
-        '正在读取卡片，请勿移开…',
-        loading: true,
-      );
-    }
+    _ledgerInput = null;
+    _readLedger = null;
+    _freshCurrent = false;
     bool current() => !_disposed && identical(_attempt, token);
-    var publish = false;
     try {
       await app.scanOnceForGallery(discovered: discovered);
       if (!current()) return;
       if (!app.hasCompletedRead || app.lastResult == null) {
-        if (away || continuous) {
-          _readError(token, '读取中断，请重新贴卡');
-        } else if (app.scan.failedForNfcAdapter) {
+        if (app.scan.failedForNfcAdapter) {
           _error = _ReadFailure.adapterInterrupted;
         } else if (app.error != null) {
           _error = _ReadFailure.incomplete;
@@ -323,22 +275,10 @@ extension _ForegroundReading on _GalleryLiveRead {
         return;
       }
       final capture = app.completedCardCapture;
-      if (capture == null) {
-        if (away ||
-            continuous && app.parsedCard == null && app.felicaResult == null) {
-          _readError(token, '无法识别该卡片');
-        } else {
-          publish = true;
-        }
-        return;
-      }
-      publish = await _resolveCapture(token, capture, away);
+      if (capture != null) await _resolveCapture(token, capture);
     } finally {
       if (current()) {
-        if (!publish) _restorePrevious?.call();
-        _restorePrevious = null;
         _attempt = null;
-        _away = false;
         _deciding = false;
         _currentKey = null;
         _refreshReadUi();
@@ -347,82 +287,34 @@ extension _ForegroundReading on _GalleryLiveRead {
     }
   }
 
-  Future<bool> _resolveCapture(
-    Object token,
-    PendingCardSave capture,
-    bool away,
-  ) async {
+  Future<void> _resolveCapture(Object token, PendingCardSave capture) async {
     final existing = app.archive.matchedCard;
     final name = existing?.displayName ?? capture.displayName;
     var decision = app.archive.readDecision;
-    final retryNewCard = decision == ArchiveSaveResult.newCardSaveFailed;
-    final needsNewCardSave =
-        decision == ArchiveSaveResult.newCard || retryNewCard;
     // Home already shows the saved badge or the pending save button.
-    if (!away && (decision == ArchiveSaveResult.created || needsNewCardSave)) {
-      if (retryNewCard) _readError(token, '卡片保存失败，请重试。');
-      return true;
+    if (decision == ArchiveSaveResult.newCardSaveFailed) {
+      _readError(token, '卡片保存失败，请重试。');
+      return;
+    }
+    if (decision == ArchiveSaveResult.created ||
+        decision == ArchiveSaveResult.newCard) {
+      return;
     }
     final context = _host;
-    if (context == null || !context.mounted) return false;
-    final summary = _LiveCardSummary.fromRead(
-      app,
-      readAt: app.lastResult!.timestamp,
-    );
-    final balance = _readBalance(summary);
-    if (needsNewCardSave) {
-      GalleryFeedbackHost.readStatus(context, token, null);
-      _deciding = true;
-      final saved = await showGalleryDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        useSurfaceTransition: true,
-        builder: (_) => _NewCardDialog(
-          name: capture.displayName,
-          city: summary.city,
-          balance: balance,
-          saveFailed: retryNewCard,
-          onSave: (value) async {
-            if (_disposed || _attempt != token) return false;
-            final result = await app.savePendingCard(
-              capture.pendingSaveId,
-              initialCustomName: value == capture.displayName ? null : value,
-              conflictPolicy: ArchiveConflictPolicy.ask,
-            );
-            return result == ArchiveSaveResult.created;
-          },
-        ),
-      );
-      if (_disposed || _attempt != token) return false;
-      if (saved == null) {
-        app.archive.decline(capture.pendingSaveId);
-        return false;
-      }
-      if (context.mounted) {
-        GalleryFeedbackHost.show(
-          context,
-          '已保存“$saved”',
-          type: GalleryFeedbackType.success,
-        );
-      }
-      return true;
-    }
+    if (context == null || !context.mounted) return;
     if (decision == ArchiveSaveResult.needsConfirmation && existing != null) {
       _deciding = true;
       _refreshReadUi();
       decision = await _confirmExisting(token, capture, existing);
     }
-    if (_disposed || _attempt != token || !context.mounted) return false;
+    if (_disposed || _attempt != token || !context.mounted) return;
     if (decision == ArchiveSaveResult.created ||
         decision == ArchiveSaveResult.updated) {
       final action = decision == ArchiveSaveResult.created ? '已自动保存' : '已更新';
-      final summaryText = balance.contains('余额') || balance.startsWith('剩余')
-          ? balance
-          : '余额 $balance';
       GalleryFeedbackHost.readStatus(
         context,
         token,
-        away ? '$action“$name” · $summaryText' : '$action“$name”',
+        '$action“$name”',
         type: GalleryFeedbackType.success,
       );
     } else if (decision == ArchiveSaveResult.skipped) {
@@ -430,7 +322,6 @@ extension _ForegroundReading on _GalleryLiveRead {
     } else {
       _readError(token, '卡片保存失败，请重试。');
     }
-    return true;
   }
 
   Future<ArchiveSaveResult> _confirmExisting(
@@ -531,177 +422,6 @@ extension _ForegroundReading on _GalleryLiveRead {
                       _readError(saved, '卡片名称未能保存，请重试。');
                     }
                   },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _readBalance(_LiveCardSummary summary) {
-    if (app.isOctopusCard && app.includeOctopusOverdraft) {
-      final amount = app.currentOctopusResult?.purseValue.includingReserveMinor;
-      if (amount != null) return GalleryCurrency.hkd.format(amount);
-    }
-    return galleryDisplayAmount(summary.balance ?? '余额未知');
-  }
-}
-
-class _NewCardDialog extends StatefulWidget {
-  const _NewCardDialog({
-    required this.name,
-    required this.city,
-    required this.balance,
-    required this.saveFailed,
-    required this.onSave,
-  });
-  final String name, city, balance;
-  final bool saveFailed;
-  final Future<bool> Function(String) onSave;
-
-  @override
-  State<_NewCardDialog> createState() => _NewCardDialogState();
-}
-
-class _NewCardDialogState extends State<_NewCardDialog> {
-  late final _input = TextEditingController.fromValue(
-    TextEditingValue(
-      text: widget.name,
-      selection: TextSelection(baseOffset: 0, extentOffset: widget.name.length),
-    ),
-  );
-  bool _saving = false;
-  late bool _failed = widget.saveFailed;
-
-  @override
-  void dispose() {
-    _input.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    setState(() => _saving = true);
-    final value = _input.text.trim();
-    final name = value.isEmpty ? widget.name : value;
-    final saved = await widget.onSave(name);
-    if (!mounted) return;
-    if (saved) {
-      Navigator.pop(context, name);
-    } else {
-      setState(() {
-        _saving = false;
-        _failed = true;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).extension<GalleryTokens>()!;
-    final media = MediaQuery.of(context);
-    final available =
-        media.size.height - media.viewInsets.bottom - media.padding.vertical;
-    final compact = available < 260;
-    final type = widget.city == '未知'
-        ? widget.name
-        : '${widget.city}·${widget.name}';
-    Widget field(String key, String value) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(key, style: GalleryTypography.field.copyWith(color: t.muted)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: GalleryTypography.field.copyWith(color: t.text),
-            ),
-          ),
-        ],
-      ),
-    );
-    // GalleryPanelDialog consumes viewInsets once. Only the summary scrolls
-    // when a keyboard or resized window reduces the available height.
-    return PopScope(
-      canPop: !_saving,
-      child: GalleryPanelDialog(
-        backgroundColor: t.raised,
-        insetPadding: EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: compact ? 0 : 8,
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 360),
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: 18,
-              vertical: compact ? 4 : 18,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '识别到新卡',
-                  style: GalleryTypography.section.copyWith(color: t.text),
-                ),
-                SizedBox(height: compact ? 4 : 12),
-                TextField(
-                  controller: _input,
-                  autofocus: true,
-                  enabled: !_saving,
-                  maxLength: 80,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    labelText: '卡片名称',
-                    counterText: '',
-                    errorText: _failed ? '卡片保存失败，请重试。' : null,
-                    suffixIcon: _input.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: '清空卡片名称',
-                            icon: const Icon(Icons.close_rounded),
-                            onPressed: () => setState(_input.clear),
-                          ),
-                  ),
-                ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(vertical: compact ? 2 : 12),
-                    child: Column(
-                      children: [
-                        field('卡种类型', type),
-                        field('当前余额', widget.balance),
-                      ],
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextButton(
-                        onPressed: _saving
-                            ? null
-                            : () => Navigator.pop(context),
-                        child: const Text('不保存'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: _saving ? null : _save,
-                        child: const Text('保存到卡包'),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),

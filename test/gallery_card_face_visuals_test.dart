@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -14,17 +13,15 @@ import 'package:transit_card_analyzer/gallery/gallery_design.dart';
 import 'package:transit_card_analyzer/gallery/gallery_motion.dart';
 import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_async.dart';
+import 'support/gallery_fixture.dart';
 
 void main() {
   late GalleryController c;
   setUp(() {
-    c = GalleryController(
-      GalleryData(
-        jsonDecode(File('assets/gallery/fixtures.json').readAsStringSync())
-            as GalleryRecord,
-      ),
-    );
+    c = sampleGalleryController();
     c.monet = false;
     c.themeMode = ThemeMode.light;
   });
@@ -41,8 +38,7 @@ void main() {
         FakeAccessibilityFeatures(disableAnimations: reduced);
     addTearDown(tester.view.reset);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-    await tester.pumpWidget(GalleryApp(controller: c));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(GalleryApp(controller: c));
   }
 
   GalleryTokens tokensAt(WidgetTester tester, Finder finder) =>
@@ -58,8 +54,8 @@ void main() {
 
   Uint8List faceImage() => File('assets/icon/app_icon.png').readAsBytesSync();
 
-  final sourceImage = find.byKey(const ValueKey('face-source-image'));
-  final exposure = find.byKey(const ValueKey('face-dark-exposure'));
+  final sourceImage = find.byValueKey('face-source-image');
+  final exposure = find.byValueKey('face-dark-exposure');
 
   Future<Uint8List> testImage(
     WidgetTester tester,
@@ -88,8 +84,8 @@ void main() {
     c.navigate(GalleryPage.cards);
     await mount(tester);
     final card = c.savedCards.first;
-    final number = find.byKey(ValueKey('wallet-number-${card.id}'));
-    final currency = find.byKey(ValueKey('wallet-currency-${card.id}'));
+    final number = find.byValueKey('wallet-number-${card.id}');
+    final currency = find.byValueKey('wallet-currency-${card.id}');
     expect(number, findsOneWidget);
     for (final mode in [ThemeMode.light, ThemeMode.dark]) {
       c.update(() => c.themeMode = mode);
@@ -134,17 +130,15 @@ void main() {
     c.navigate(GalleryPage.cards);
     await mount(tester, reduced: true, height: 4200);
     expect(sourceImage, findsNWidgets(18));
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () =>
           debugFaceAnalysisCounts.samples >= before.samples + 17 &&
           debugFaceAnalysisCounts.viewports > before.viewports,
       'both rows await the same successful viewport analysis',
     );
-    final first = find.byKey(const ValueKey('wallet-number-pressure-0'));
-    final last = find.byKey(const ValueKey('wallet-number-pressure-17'));
-    await pumpUntilGalleryReady(
-      tester,
+    final first = find.byValueKey('wallet-number-pressure-0');
+    final last = find.byValueKey('wallet-number-pressure-17');
+    await tester.waitUntil(
       () => [first, last].every(
         (number) =>
             textColor(tester, number) == GalleryCardFace.imageDarkForeground,
@@ -164,8 +158,7 @@ void main() {
     card.image = invalid;
     c.openCard(card);
     await mount(tester, reduced: true);
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => debugFaceAnalysisCounts.samples == before.samples + 1,
       'first failed sample',
     );
@@ -177,8 +170,7 @@ void main() {
     c.update(() => card.image = null);
     await tester.pumpAndSettle();
     c.update(() => card.image = invalid);
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => debugFaceAnalysisCounts.samples == before.samples + 2,
       'a failed sample is not a cached result',
     );
@@ -206,8 +198,7 @@ void main() {
           samples: before.samples + samples,
           viewports: before.viewports + viewports,
         );
-        await pumpUntilGalleryReady(
-          tester,
+        await tester.waitUntil(
           () => debugFaceAnalysisCounts == expected,
           'completed sample and viewport work: $expected',
         );
@@ -235,7 +226,7 @@ void main() {
       await check(1, 3);
       c.update(() => card.image = black);
       await check(2, 4);
-      final title = find.byKey(ValueKey('face-title-${card.id}'));
+      final title = find.byValueKey('face-title-${card.id}');
       expect(textColor(tester, title), GalleryCardFace.imageForeground);
       c.update(() => card.image = white);
       await check(2, 4);
@@ -265,15 +256,11 @@ void main() {
     card.detailCrop = const GalleryFaceCrop(offsetX: -1);
     c.openCard(card);
     await mount(tester, reduced: true, height: 800);
-    final face = find.byKey(ValueKey('card-face-${card.id}'));
-    final title = find.byKey(ValueKey('face-title-${card.id}'));
-    final number = find.byKey(ValueKey('face-number-${card.id}'));
-    final raw = find.descendant(
-      of: sourceImage,
-      matching: find.byType(RawImage),
-    );
-    await pumpUntilGalleryReady(
-      tester,
+    final face = find.byValueKey('card-face-${card.id}');
+    final title = find.byValueKey('face-title-${card.id}');
+    final number = find.byValueKey('face-number-${card.id}');
+    final raw = sourceImage.descendant(find.byType(RawImage));
+    await tester.waitUntil(
       () =>
           textColor(tester, title) == GalleryCardFace.imageDarkForeground &&
           tester.widget<RawImage>(raw).image != null,
@@ -283,7 +270,7 @@ void main() {
     expect(tester.widget<Image>(sourceImage).image, MemoryImage(bytes));
     expect(exposure, findsNothing);
     final boundary = tester.renderObject<RenderRepaintBoundary>(
-      find.ancestor(of: face, matching: find.byType(RepaintBoundary)).first,
+      face.ancestor(find.byType(RepaintBoundary)).first,
     );
     final pixels = await tester.runAsync(() async {
       final image = await boundary.toImage();
@@ -325,19 +312,17 @@ void main() {
     card.listCrop = const GalleryFaceCrop(offsetX: -1);
     c.navigate(GalleryPage.cards);
     await mount(tester, reduced: true);
-    final wallet = find.byKey(ValueKey('wallet-number-${card.id}'));
+    final wallet = find.byValueKey('wallet-number-${card.id}');
     expect(textColor(tester, wallet), GalleryCardFace.imageForeground);
     c.openCard(card);
     await tester.pumpAndSettle();
-    final title = find.byKey(ValueKey('face-title-${card.id}'));
-    await pumpUntilGalleryReady(
-      tester,
+    final title = find.byValueKey('face-title-${card.id}');
+    await tester.waitUntil(
       () => textColor(tester, title) == GalleryCardFace.imageDarkForeground,
       'detail crop selects the white side',
     );
     c.update(() => card.detailCrop = const GalleryFaceCrop(offsetX: -1));
-    await pumpUntilGalleryReady(
-      tester,
+    await tester.waitUntil(
       () => textColor(tester, title) == GalleryCardFace.imageForeground,
       'modified detail crop selects the black side',
     );
@@ -356,9 +341,8 @@ void main() {
     card.imageSize = size;
     c.navigate(GalleryPage.cards);
     await mount(tester, reduced: true, height: 900);
-    final amount = find.byKey(ValueKey('wallet-number-${card.id}'));
-    await pumpUntilGalleryReady(
-      tester,
+    final amount = find.byValueKey('wallet-number-${card.id}');
+    await tester.waitUntil(
       () => textColor(tester, amount) == GalleryCardFace.imageDarkForeground,
       '卡包字色就绪',
     );
@@ -381,9 +365,7 @@ void main() {
     await mount(tester);
     BoxDecoration decoration() =>
         tester
-                .widget<Container>(
-                  find.byKey(ValueKey('wallet-card-${card.id}')),
-                )
+                .widget<Container>(find.byValueKey('wallet-card-${card.id}'))
                 .decoration!
             as BoxDecoration;
     expect(decoration().border, isNotNull);
@@ -400,9 +382,8 @@ void main() {
     card.image = bytes;
     c.navigate(GalleryPage.cards);
     await mount(tester, reduced: true, height: 900);
-    final amount = find.byKey(ValueKey('wallet-number-${card.id}'));
-    await pumpUntilGalleryReady(
-      tester,
+    final amount = find.byValueKey('wallet-number-${card.id}');
+    await tester.waitUntil(
       () => textColor(tester, amount) == GalleryCardFace.imageDarkForeground,
       'first resolved foreground',
     );

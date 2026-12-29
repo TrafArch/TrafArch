@@ -19,6 +19,15 @@ class TuRegionRow {
   });
 }
 
+String? _tuTransportLabel(String transportType) => switch (transportType) {
+  'metro' => '地铁',
+  'brt' => 'BRT',
+  'bus' => '公交',
+  'bike' => '自行车',
+  'intercity_rail' => '城际铁路',
+  _ => null,
+};
+
 /// 站点记录（原始地区表一行）。
 ///
 /// `sourceKey` 是站点映射键（解析器提取的编码与它对齐）；
@@ -64,27 +73,13 @@ class TuStationRecord {
   (String?, String?) get segments => tuSourceKeySegments(sourceKey);
 
   /// 交通类型展示名；未收录返回 null（展示层回退原始值，不猜测）。
-  String? get transportLabel => switch (transportType) {
-    'metro' => '地铁',
-    'brt' => 'BRT',
-    'bus' => '公交',
-    'bike' => '自行车',
-    'intercity_rail' => '城际铁路',
-    _ => null,
-  };
+  String? get transportLabel => _tuTransportLabel(transportType);
 
   StationCodeEntry toEntry() {
-    final (lineCode, stationCode) = tuSourceKeySegments(sourceKey);
+    final (lineCode, stationCode) = segments;
     return StationCodeEntry(
       code: sourceKey,
-      type: switch (transportType) {
-        'metro' => '地铁',
-        'brt' => 'BRT',
-        'bus' => '公交',
-        'bike' => '自行车',
-        'intercity_rail' => '城际铁路',
-        _ => null,
-      },
+      type: transportLabel,
       line: lineName,
       station: stationName,
       system: 'tu',
@@ -105,21 +100,8 @@ class TuStationRecord {
 /// - 8 位：地区 4 + 线路 2 + 站点 2。
 /// 线路 / 站点码可能是十六进制（昌平线 5E、站点 001B），不能剥掉字母，
 /// 否则 `5E` 会被误读成 5、`001B` 误读成 1。
-(String?, String?) tuSourceKeySegments(String sourceKey) {
-  final key = sourceKey.trim().toUpperCase().replaceAll(
-    RegExp(r'[^0-9A-F]'),
-    '',
-  );
-  switch (key.length) {
-    case 12:
-      return (key.substring(4, 8), key.substring(8, 12));
-    case 10:
-      return (key.substring(4, 6), key.substring(6, 10));
-    case 8:
-      return (key.substring(4, 6), key.substring(6, 8));
-  }
-  return (null, null);
-}
+(String?, String?) tuSourceKeySegments(String sourceKey) =>
+    StationCodeTable.keySegments(sourceKey);
 
 /// 用户覆盖行（`tu_user_station_overrides` 表）。
 class TuStationOverride {
@@ -145,14 +127,7 @@ class TuStationOverride {
     final (lineCode, stationCode) = tuSourceKeySegments(sourceKey);
     return StationCodeEntry(
       code: sourceKey,
-      type: switch (transportType) {
-        'metro' => '地铁',
-        'brt' => 'BRT',
-        'bus' => '公交',
-        'bike' => '自行车',
-        'intercity_rail' => '城际铁路',
-        _ => null,
-      },
+      type: _tuTransportLabel(transportType),
       line: lineName ?? original?.line,
       station: stationName,
       system: 'tu',

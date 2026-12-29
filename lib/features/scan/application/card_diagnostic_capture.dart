@@ -2,6 +2,7 @@ import '../../../protocols/transit/card_parser.dart';
 import '../../../shared/diagnostics/raw_data_category.dart';
 import '../domain/card_read_outcome.dart';
 import 'response_diagnostic_capture.dart';
+import 'src/diagnostic_fields.dart';
 
 /// Uses already-read fields only. NFC UID/IDm never masquerades as a card number.
 Map<String, Object?> captureCardInfo(
@@ -9,11 +10,7 @@ Map<String, Object?> captureCardInfo(
   bool includeApplications = true,
 }) => switch (result) {
   TransitReadOutcome(:final card, :final applications) => {
-    'cardNumber': CardParserIds.isTUnionFamily(card.parserId)
-        ? card.info.displayCardNumber
-        : card.localCard?.info.displayCardNumber ??
-              card.localCard?.info.cardNumber ??
-              card.info.displayCardNumber,
+    'cardNumber': diagnosticCardNumber(card),
     'applicationSerialRaw': card.info.applicationSerial,
     'cardName': card.parserName,
     'cardType': card.parserId,
@@ -55,6 +52,7 @@ Map<String, Object?> captureCardInfo(
 
 Iterable<Map<String, Object?>> captureProcessRecords(ParsedCard card) sync* {
   for (final record in card.transitProcessRecords) {
+    final category = classifyProcessRecord(record.sfi, record.recordNumber);
     yield {
       'application': 'transit',
       'parserId': card.parserId,
@@ -64,11 +62,8 @@ Iterable<Map<String, Object?>> captureProcessRecords(ParsedCard card) sync* {
       'recordNumber': record.recordNumber,
       'recordNumberIsReliable': record.recordNumberIsReliable,
       'recordName': record.recordName,
-      'category': classifyProcessRecord(record.sfi, record.recordNumber).name,
-      'categoryLabel': classifyProcessRecord(
-        record.sfi,
-        record.recordNumber,
-      ).label,
+      'category': category.name,
+      'categoryLabel': category.label,
       'raw': record.raw,
       'rawHex': record.rawHex,
       'isBlank': record.isBlank,

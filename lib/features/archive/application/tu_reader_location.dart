@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../../protocols/transit/city_union/city_union_file_parser.dart';
 import '../../../protocols/transit/city_union/city_union_models.dart';
+import '../../../protocols/transit/local/local_hex.dart';
 import '../../../protocols/transit/tunion/tunion_process_parser.dart';
 import '../../../protocols/transit/tunion/tunion_reader.dart';
 import '../../reference_data/data/city_union_lookup_rules.dart';
@@ -94,6 +95,14 @@ TuReaderFields _beforeLookup(TuReaderFields row) => Map.of(row)
 
 typedef TuReaderWalletKey = (String, int, String);
 
+TuReaderWalletKey? tuReaderWalletKey(TuReaderFields source) {
+  final aid = tuReaderHex(source['selectedAid']);
+  final sfi = tuReaderSfi(source['sfi']);
+  final hex = tuReaderHex(source['hex']);
+  if (aid == null || sfi == null || hex == null) return null;
+  return (aid, sfi, hex);
+}
+
 /// Match only unique original records in the same wallet file and civil day.
 /// Equal-looking charges without an unambiguous raw witness stay independent.
 Map<int, T> pairTuReaderWalletRows<T extends Object>(
@@ -107,13 +116,7 @@ Map<int, T> pairTuReaderWalletRows<T extends Object>(
   final imports = <TuReaderWalletKey, List<int>>{};
   for (final (index, row) in imported.indexed) {
     final keys = {
-      for (final source in tuReaderOriginals(row))
-        if ((
-              tuReaderHex(source['selectedAid']),
-              tuReaderSfi(source['sfi']),
-              tuReaderHex(source['hex']),
-            ) case (final String aid, final int sfi, final String raw))
-          (aid, sfi, raw),
+      for (final source in tuReaderOriginals(row)) ?tuReaderWalletKey(source),
     };
     if (keys.singleOrNull case final key?) (imports[key] ??= []).add(index);
   }
@@ -222,14 +225,12 @@ Object? tuReaderSourceDay(TuReaderFields source) {
 
 TuReaderFields _forSources(List<TuReaderFields> originals) {
   for (final source in originals) {
-    final raw = tuReaderHex(source['hex']);
-    final sfi = tuReaderSfi(source['sfi']);
-    final protocol = tuReaderProtocolForAid(tuReaderHex(source['selectedAid']));
-    if (raw == null || sfi == null || protocol == null) continue;
-    final bytes = [
-      for (var i = 0; i < raw.length; i += 2)
-        int.parse(raw.substring(i, i + 2), radix: 16),
-    ];
+    final key = tuReaderWalletKey(source);
+    if (key == null) continue;
+    final (aid, sfi, raw) = key;
+    final protocol = tuReaderProtocolForAid(aid);
+    if (protocol == null) continue;
+    final bytes = LocalHex.hexToBytes(raw);
     if (protocol == 'CU') {
       final kind = CityUnionFileParser.walletRecordKind(sfi, bytes);
       if (kind == null) continue;

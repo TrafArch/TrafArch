@@ -11,6 +11,8 @@ import 'package:transit_card_analyzer/gallery/gallery_theme.dart';
 import 'package:transit_card_analyzer/platform/storage/settings_store.dart';
 import 'package:transit_card_analyzer/shared/app_support.dart';
 
+import 'support/gallery_actions.dart';
+import 'support/gallery_finders.dart';
 import 'support/gallery_wallpaper.dart';
 
 const _home = Key('protected-home');
@@ -39,7 +41,7 @@ void main() {
     await tester.pump();
     final title = find.text(LegalConsentPrompt.title);
     final transitions = tester.widgetList<FadeTransition>(
-      find.ancestor(of: title, matching: find.byType(FadeTransition)),
+      title.ancestor(find.byType(FadeTransition)),
     );
     expect(transitions, isNotEmpty);
     for (final transition in transitions) {
@@ -102,8 +104,7 @@ void main() {
     expect(tester.element(title), same(element));
     expect(Theme.of(element).extension<GalleryTokens>()!.dynamic, isFalse);
     expect(find.byKey(_home), findsNothing);
-    await tester.tap(find.text('同意并继续'));
-    await tester.pumpAndSettle();
+    await tester.tapAndSettle(find.text('同意并继续'));
     expect(find.byKey(_home), findsOneWidget);
   });
 
@@ -133,9 +134,7 @@ void main() {
         GalleryTypography.section.fontSize,
       );
       final surface = tester
-          .widgetList<Material>(
-            find.ancestor(of: title, matching: find.byType(Material)),
-          )
+          .widgetList<Material>(title.ancestor(find.byType(Material)))
           .first;
       expect(surface.color, tokens.surface);
       expect(
@@ -156,7 +155,7 @@ void main() {
       expect(
         tester
             .widgetList<ScaleTransition>(
-              find.ancestor(of: title, matching: find.byType(ScaleTransition)),
+              title.ancestor(find.byType(ScaleTransition)),
             )
             .first
             .scale
@@ -168,8 +167,7 @@ void main() {
         await tester.ensureVisible(button);
         expect(button.hitTestable(), findsOneWidget);
       }
-      await tester.tap(find.text('同意并继续'));
-      await tester.pump();
+      await tester.tapAndPump(find.text('同意并继续'));
       expect(find.byKey(_home), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -198,20 +196,15 @@ void main() {
       messenger.setMockMethodCallHandler(channel, null);
       messenger.setMockMethodCallHandler(SystemChannels.platform, null);
     });
-    await tester.pumpWidget(_gate(store));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(AppSupport.eulaLabel));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('隐私政策'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.mountAndSettle(_gate(store));
+    await tester.tapAndSettle(find.text(AppSupport.eulaLabel));
+    await tester.tapAndPump(find.text('隐私政策'), advanceMs: 400);
     expect(urls, [AppSupport.eula, AppSupport.privacy]);
     expect(copied, AppSupport.privacy);
     expect(find.text('链接已复制到剪贴板，请前往浏览器打开'), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
     await tester.tapAt(const Offset(5, 5));
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.popAndSettle();
     final beforeDecline = exits;
     await tester.tap(find.text('不同意并退出'));
     expect(exits, beforeDecline + 1);
@@ -225,8 +218,7 @@ void main() {
     tester.view.physicalSize = const Size(360, 295);
     addTearDown(tester.view.reset);
     final store = MemorySettingsStore();
-    await tester.pumpWidget(_gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(_gate(store));
 
     final scroll = tester.state<ScrollableState>(find.byType(Scrollable));
     expect(scroll.position.maxScrollExtent, greaterThan(0));
@@ -258,24 +250,20 @@ void main() {
 
   testWidgets('保存成功后退出弹窗，重启沿用同意记录', (tester) async {
     final store = _PendingConsentStore();
-    await tester.pumpWidget(_gate(store));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('同意并继续'));
-    await tester.pump();
+    await tester.mountAndSettle(_gate(store));
+    await tester.tapAndPump(find.text('同意并继续'));
     expect(
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,
     );
     expect(find.byKey(_home), findsNothing);
     store.pending.complete();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 70));
+    await tester.pumpFromStart(70);
     expect(find.byKey(_home), findsNothing);
     await tester.pumpAndSettle();
     expect(find.byKey(_home), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpWidget(_gate(store));
-    await tester.pumpAndSettle();
+    await tester.mountAndSettle(_gate(store));
     expect(find.byKey(_home), findsOneWidget);
     expect(find.text(LegalConsentPrompt.title), findsNothing);
   });

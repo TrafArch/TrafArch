@@ -12,18 +12,16 @@ import 'package:transit_card_analyzer/features/scan/application/parser_diagnosti
 import 'package:transit_card_analyzer/features/scan/domain/card_read_outcome.dart';
 import 'package:transit_card_analyzer/features/scan/domain/scan_presentation.dart';
 import 'package:transit_card_analyzer/platform/nfc/nfc_models.dart';
-import 'package:transit_card_analyzer/platform/storage/log_exporter.dart';
 import 'package:transit_card_analyzer/protocols/felica/felica.dart';
 
+import 'support/felica_frames.dart';
 import 'support/test_database.dart';
 
-List<int> _packet(List<int> payload) => [payload.length + 1, ...payload];
-
-List<int> _blocks(List<int> cmd, List<int> idm, List<int> blockZero) => [
-  7, ...idm, 0, 0, cmd[13],
-  for (var i = 0; i < cmd[13]; i++)
-    ...(cmd[15 + i * 2] == 0 ? blockZero : List.filled(16, 0)),
-];
+List<int> _blocks(List<int> cmd, List<int> idm, List<int> blockZero) =>
+    blocksReply(idm, [
+      for (var i = 0; i < cmd[13]; i++)
+        cmd[15 + i * 2] == 0 ? blockZero : List.filled(16, 0),
+    ], count: cmd[13]);
 
 Future<ScanPresentation> _readF(
   Future<List<int>> Function(List<int>) exchange, {
@@ -50,11 +48,7 @@ void main() {
   for (final (system, product) in [(0x0003, 'suica'), (0x8008, 'octopus')]) {
     test('$product 逐应用读取保留全 FF IDm 和钱包原文，拒绝用全 FF 合档', () async {
       final repository = CardRepository(testDatabase());
-      final archive = ArchiveController(
-        repository,
-        const MethodChannelLogExporter(),
-        (_) {},
-      );
+      final archive = ArchiveController(repository);
       addTearDown(archive.dispose);
       final date = DateTime.utc(2026, 12, 27);
       final systemBytes = [system >> 8, system & 255];
@@ -62,15 +56,15 @@ void main() {
         final idm = FelicaHex.hexToBytes(hex);
         final block = system == 3
             ? FelicaHex.hexToBytes('12070000351600000000F40100000100')
-            : [0, 0, 1, 0x5E, ...List.filled(12, 0)];
+            : octopusBlock(0x015E);
         final view = await _readF(
-          (cmd) async => _packet(switch (cmd[1]) {
-            0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...systemBytes],
-            12 => [13, ...idm, 1, ...systemBytes],
-            2 => [3, ...idm, 1, 0, 0],
+          (cmd) async => switch (cmd[1]) {
+            0 => pollReply(idm, system: cmd[4] == 1 ? system : null),
+            12 => systemsReply(idm, [system]),
+            2 => serviceReply(idm),
             6 => _blocks(cmd, idm, block),
             _ => fail('非预期命令 $cmd'),
-          }),
+          },
           system: FelicaHex.bytesToHex(systemBytes),
         );
         final card = view.felicaResult!;
@@ -99,21 +93,18 @@ void main() {
   test('通配发现仅列出 8008 也须重新确认系统并使用该系统的 IDm', () async {
     const wildcard = [1, 2, 3, 4, 5, 6, 7, 8];
     const selected = [1, 1, 3, 4, 5, 6, 7, 8];
-    final block = [0, 0, 1, 0x5E, ...List.filled(12, 0)];
+    final block = octopusBlock(0x015E);
     for (final confirmed in [true, false]) {
       final commands = <List<int>>[];
       final view = await _readF((cmd) async {
         commands.add(cmd);
-        return _packet(switch (cmd[1]) {
-          0 when cmd[2] == 0xFF => [1, ...wildcard, ...List.filled(8, 0)],
-          12 => [13, ...wildcard, 1, 0x80, 8],
-          0 => [
-            1, ...selected, 4, 0x3B, ...List.filled(6, 0),
-            if (confirmed) ...[0x80, 8] else ...[0, 3],
-          ],
-          6 => [7, ...cmd.sublist(2, 10), 0, 0, 1, ...block],
+        return switch (cmd[1]) {
+          0 when cmd[2] == 0xFF => pollReply(wildcard),
+          12 => systemsReply(wildcard, [0x8008]),
+          0 => pollReply(selected, ic: 0x043B, system: confirmed ? 0x8008 : 3),
+          6 => blocksReply(cmd.sublist(2, 10), [block]),
           _ => fail('非预期命令 $cmd'),
-        });
+        };
       });
       expect(commands[2], [6, 0, 0x80, 8, 1, 0]);
       expect(view.applications.single.probed, isTrue);
@@ -137,12 +128,12 @@ void main() {
           ? [...List.filled(15, 0), 1]
           : List.filled(16, fill);
       final view = await _readF(
-        (cmd) async => _packet(switch (cmd[1]) {
-          0 => [1, ...idm, 4, 0x3B, ...List.filled(6, 0), 0x80, 8],
-          12 => [13, ...idm, 1, 0x80, 8],
-          6 => [7, ...idm, 0, 0, 1, ...block],
+        (cmd) async => switch (cmd[1]) {
+          0 => pollReply(idm, ic: 0x043B, system: 0x8008),
+          12 => systemsReply(idm, [0x8008]),
+          6 => blocksReply(idm, [block]),
           _ => fail('非预期命令 $cmd'),
-        }),
+        },
         system: '8008',
       );
       final raw = view.octopusSystem!.rawBlocks.single;
@@ -151,7 +142,11 @@ void main() {
       expect(raw.isSuccess, fill == null);
       expect(view.applications.single.readSucceeded, fill == null);
       final pending = captureOctopusArchive(
-        view, 'read', DateTime.utc(2026, 12, 27), const [], const [],
+        view,
+        'read',
+        DateTime.utc(2026, 12, 27),
+        const [],
+        const [],
       )!;
       final saved = CardSessionSnapshot.decode(pending.sessionDataJson!)!;
       expect(saved.context.observedFields['balanceFen'], fill == null);
@@ -163,29 +158,33 @@ void main() {
     const idm = [1, 2, 3, 4, 5, 6, 7, 8];
     final identity = [...idm, 0, 0x78, ...List.filled(6, 0)];
     final lite = await _readF(
-      (cmd) async => _packet(switch (cmd[1]) {
-        0 => [1, ...idm, ...List.filled(8, 0)],
-        6 when cmd.last == 0x82 => [7, ...idm, 0, 0, 1, ...identity],
-        6 => [7, ...idm, 1, 0xA1],
+      (cmd) async => switch (cmd[1]) {
+        0 => pollReply(idm),
+        6 when cmd.last == 0x82 => blocksReply(idm, [identity]),
+        6 => felicaFrame([7, ...idm, 1, 0xA1]),
         _ => fail('非预期命令 $cmd'),
-      }),
+      },
       system: '88B4',
     );
     expect(lite.felicaResult!.amusementIc?.issuer, 'Aime');
     expect(lite.felicaResult!.state, FelicaReadState.accessDenied);
-    final multi = await _readF((cmd) async => _packet(switch (cmd[1]) {
-      0 => [1, ...idm, ...List.filled(8, 0)],
-      12 => [13, ...idm, 2, 0, 3, 0x80, 8],
-      2 => throw const TransportFailure(
-        kind: TransportFailureKind.tagLost,
-        message: 'removed',
-      ),
-      _ => fail('非预期命令 $cmd'),
-    }));
+    final multi = await _readF(
+      (cmd) async => switch (cmd[1]) {
+        0 => pollReply(idm),
+        12 => systemsReply(idm, [3, 0x8008]),
+        2 => throw const TransportFailure(
+          kind: TransportFailureKind.tagLost,
+          message: 'removed',
+        ),
+        _ => fail('非预期命令 $cmd'),
+      },
+    );
     expect(multi.felicaResult!.systemResults.keys, [3]);
     expect(multi.felicaResult!.state, FelicaReadState.tagLost);
     for (final view in [lite, multi]) {
-      final octopus = view.applications.singleWhere((a) => a.appId == 'octopus');
+      final octopus = view.applications.singleWhere(
+        (a) => a.appId == 'octopus',
+      );
       expect(octopus.probed, isFalse);
       expect(octopus.readError, isNull);
     }
@@ -201,51 +200,24 @@ void main() {
           current = (cmd[2] << 8) | cmd[3];
           polls.add(current);
           if (current == 0x8008) expect(cmd, [6, 0, 0x80, 8, 1, 0]);
-          return _packet([
-            1,
-            ...List.filled(8, current & 255),
-            ...List.filled(8, 0),
-            if (current == 0x8008) ...[0x80, 8],
-          ]);
+          return pollReply(
+            List.filled(8, current & 255),
+            system: current == 0x8008 ? 0x8008 : null,
+          );
         }
         final idm = List.filled(8, current & 255);
         expect(cmd.sublist(2, 10), idm);
         if (cmd[1] == 0x0C) {
-          return _packet([
-            0x0D,
-            ...idm,
-            5,
-            0x88,
-            0xB4,
-            0x12,
-            0x34,
-            0x80,
-            8,
-            0,
-            3,
-            0,
-            3,
-          ]);
+          return systemsReply(idm, [0x88B4, 0x1234, 0x8008, 3, 3]);
         }
-        if (cmd[1] == 2) return _packet([3, ...idm, 1, 0, 0]);
-        if (current == 3) return _packet([7, ...idm, 0xA1, 0xB2]);
+        if (cmd[1] == 2) return serviceReply(idm);
+        if (current == 3) return felicaFrame([7, ...idm, 0xA1, 0xB2]);
         if (current == 0x8008) {
           expect(cmd.sublist(10), [1, 0x17, 1, 1, 0x80, 0]);
-          return _packet([
-            7,
-            ...idm,
-            0,
-            0,
-            1,
-            0,
-            0,
-            3,
-            0x52,
-            ...List.filled(12, 0),
-          ]);
+          return blocksReply(idm, [octopusBlock(0x0352)]);
         }
         if (current == 0x88B4) {
-          return _packet([7, ...idm, 0, 0, 1, ...List.filled(16, 0)]);
+          return blocksReply(idm, [List.filled(16, 0)]);
         }
         fail('Unexpected command $cmd on system $current');
       }).read();
@@ -281,24 +253,14 @@ void main() {
 
   test('逐系统探测在八达通钱包保留原始值的高位', () async {
     const idm = [1, 2, 3, 4, 5, 6, 7, 8];
-    final result = await FelicaReader((cmd) async {
-      switch (cmd[1]) {
-        case 0x00:
-          return _packet([
-            1,
-            ...idm,
-            ...List.filled(8, 0),
-            if (cmd[4] == 1) ...[0x80, 8],
-          ]);
-        case 0x0C:
-          return _packet([0x0D, ...idm, 2, 0x80, 8, 0x12, 0x34]);
-        case 0x06:
-          final block = [0, 1, 1, 0xD0, ...List.filled(12, 0)];
-          return _packet([7, ...idm, 0, 0, 1, ...block]);
-        default:
-          fail('Unexpected command $cmd');
-      }
-    }).read();
+    final result = await FelicaReader(
+      (cmd) async => switch (cmd[1]) {
+        0 => pollReply(idm, system: cmd[4] == 1 ? 0x8008 : null),
+        12 => systemsReply(idm, [0x8008, 0x1234]),
+        6 => blocksReply(idm, [octopusBlock(0x000101D0)]),
+        _ => fail('Unexpected command $cmd'),
+      },
+    ).read();
     final wallet = result.systemResults[0x8008]!.wallets.single;
     expect(wallet.balanceMinorUnits, isNull);
     expect(wallet.octopusPurseValue!.raw, 66000);
@@ -310,13 +272,13 @@ void main() {
     final polls = <int>[];
     final view = await _readF((cmd) async {
       if (cmd[1] == 0) polls.add((cmd[2] << 8) | cmd[3]);
-      return _packet(switch (cmd[1]) {
-        0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...[0, 3]],
-        12 => [13, ...idm, 3, 0, 3, 0x80, 8, 0x88, 0xB4],
-        2 => [3, ...idm, 1, 0, 0],
+      return switch (cmd[1]) {
+        0 => pollReply(idm, system: cmd[4] == 1 ? 3 : null),
+        12 => systemsReply(idm, [3, 0x8008, 0x88B4]),
+        2 => serviceReply(idm),
         6 => _blocks(cmd, idm, block),
         _ => fail('非预期命令 $cmd'),
-      });
+      };
     });
     final card = view.felicaResult!;
     expect(polls, [0xFFFF, 3, 0x8008]);
@@ -328,11 +290,7 @@ void main() {
 
   test('多系统同内容重读只更新采集时钟，其他钱包或交易时刻变化仍可区分', () async {
     final repository = CardRepository(testDatabase());
-    final archive = ArchiveController(
-      repository,
-      const MethodChannelLogExporter(),
-      (_) {},
-    );
+    final archive = ArchiveController(repository);
     addTearDown(archive.dispose);
     final date = DateTime.utc(2026, 12, 27);
     final block = FelicaHex.hexToBytes('12070000351600000000F40100000100');
@@ -341,16 +299,16 @@ void main() {
       final view = await _readF((cmd) async {
         if (cmd[1] == 0) system = (cmd[2] << 8) | cmd[3];
         final idm = [1, ...List.filled(7, system & 255)];
-        return _packet(switch (cmd[1]) {
-          0 => [1, ...idm, ...List.filled(8, 0), if (cmd[4] == 1) ...[0x80, 8]],
-          12 => [13, ...idm, 2, 0, 3, 0x80, 8],
-          2 => [3, ...idm, 1, 0, 0],
-          6 when system == 0x8008 => [
-            7, ...idm, 0, 0, 1, 0, 0, 1, 0x5E, ...List.filled(11, 0), counter,
-          ],
+        return switch (cmd[1]) {
+          0 => pollReply(idm, system: cmd[4] == 1 ? 0x8008 : null),
+          12 => systemsReply(idm, [3, 0x8008]),
+          2 => serviceReply(idm),
+          6 when system == 0x8008 => blocksReply(idm, [
+            octopusBlock(0x015E, counter: counter),
+          ]),
           6 => _blocks(cmd, idm, block),
           _ => fail('非预期命令 $cmd'),
-        });
+        };
       });
       archive.clearSession();
       final at = date.add(Duration(minutes: minute));
@@ -394,7 +352,10 @@ void main() {
     expect(identity(), stable);
     transaction['time'] = otherTime;
     expect(identity(), isNot(stable));
-    systems['1234'] = {...suica, 'systemCodes': [0x1234]};
+    systems['1234'] = {
+      ...suica,
+      'systemCodes': [0x1234],
+    };
     final unknown = identity();
     systems['1234']['scannedAt'] = date.toIso8601String();
     expect(identity(), isNot(unknown));
@@ -415,23 +376,13 @@ void main() {
             message: 'removed',
           );
         }
-        return _packet([1, ...List.filled(8, 1), ...List.filled(8, 0)]);
+        return pollReply(List.filled(8, 1));
       }
       if (cmd[1] == 0x0C) {
-        return _packet([
-          0x0D,
-          ...List.filled(8, 1),
-          3,
-          0,
-          3,
-          0x80,
-          8,
-          0x88,
-          0xB4,
-        ]);
+        return systemsReply(List.filled(8, 1), [3, 0x8008, 0x88B4]);
       }
-      if (cmd[1] == 2) return _packet([3, ...List.filled(8, 1), 1, 0, 0]);
-      return _packet([7, ...List.filled(8, 1), 0xA1, 0]);
+      if (cmd[1] == 2) return serviceReply(List.filled(8, 1));
+      return felicaFrame([7, ...List.filled(8, 1), 0xA1, 0]);
     }).read();
     expect(polls, [0xFFFF, 3, 0x8008]);
     expect(result.systemResults[3]!.wallets, isNotEmpty);

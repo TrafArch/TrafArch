@@ -285,7 +285,16 @@ void main() {
     expect(frozen.displayName, '苏州市民卡');
     expect(frozen.toJson()['displayName'], '苏州·苏薪卡');
   });
-
+  ArchiveBatchEvidence decodeBatch(String id, CardSessionSnapshot snapshot) =>
+      ArchiveBatchEvidence(
+        id: id,
+        readAt: 0,
+        storedParseVersion: 1,
+        origin: 'nfc',
+        timeSource: 'captured',
+        decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
+        issues: const [],
+      );
   test('苏州市民卡和天府通旧档案还原钱包流水，双份投影只显示一条', () {
     const row = {
       'type': 2,
@@ -319,15 +328,7 @@ void main() {
           },
         );
         final records = ArchiveHistory.projectLocalCardRecords([
-          ArchiveBatchEvidence(
-            id: appId,
-            readAt: 0,
-            storedParseVersion: 1,
-            origin: 'nfc',
-            timeSource: 'captured',
-            decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
-            issues: const [],
-          ),
+          decodeBatch(appId, snapshot),
         ]);
         final fields = records.single.fields;
         final profile = localTripProfileOf(fields);
@@ -373,15 +374,7 @@ void main() {
         ],
       },
     );
-    final batch = ArchiveBatchEvidence(
-      id: 'capture',
-      readAt: 0,
-      storedParseVersion: 1,
-      origin: 'nfc',
-      timeSource: 'captured',
-      decoded: CardSessionSnapshot.decodeResult(snapshot.encode()),
-      issues: const [],
-    );
+    final batch = decodeBatch('capture', snapshot);
     final restored = ArchiveHistory.projectLocalCardRecords([batch, batch]);
     expect(restored, hasLength(2));
     final fields = restored

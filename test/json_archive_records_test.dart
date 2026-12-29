@@ -19,13 +19,15 @@ import 'package:transit_card_analyzer/protocols/transit/city_union/city_union_mo
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_trip_matcher.dart';
 
+import 'support/archive_captures.dart';
+import 'support/archive_fixtures.dart';
 import 'support/archive_field_round_trip.dart';
 
 void main() {
   test('精简票价再次按默认字段导出保留缺列与显式空值的区别', () async {
     final original = await reimportArchiveFields(
       CardSessionSnapshot(
-        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        context: cnyContext,
         rails: [
           TransitRecord(
             statusCode: 2,
@@ -249,9 +251,7 @@ void main() {
         'terminalId': '000000123456',
         'balanceAfterFen': 12345,
       });
-      final row = projectArchiveRecords([
-        _history([record]),
-      ]).single;
+      final row = _exportRows([record]).single;
       expect(row['card_number'], '000123');
       expect(row['time'], '2026-10-26T12:30:45');
       expect(row['time_basis'], 'card_local_unverified');
@@ -279,9 +279,7 @@ void main() {
         'stationLabel': '记录站点',
         'location': {'stationCode': '0002'},
       }, context: const ArchiveContext(minorUnitDigits: 2));
-      final row = projectArchiveRecords([
-        _history([record]),
-      ]).single;
+      final row = _exportRows([record]).single;
       expect(row['station'], '记录站点');
       expect(row['entry_station'], isNull);
       expect(row['exit_station'], isNull);
@@ -306,22 +304,20 @@ void main() {
         'time': 1000,
         'rawHex': 'AABB',
       };
-      final rows = projectArchiveRecords([
-        _history([
-          _record(ArchiveRecordKind.transaction, {
-            'time': 1000,
-            'amountFen': 300,
-            'consume': true,
-            'matchedProcess': process,
-            'rideStatusName': '出站',
-          }),
-          _record(ArchiveRecordKind.process, process),
-          _record(ArchiveRecordKind.process, {
-            ...process,
-            'time': 2000,
-            'rawHex': 'CCDD',
-          }),
-        ]),
+      final rows = _exportRows([
+        _record(ArchiveRecordKind.transaction, {
+          'time': 1000,
+          'amountFen': 300,
+          'consume': true,
+          'matchedProcess': process,
+          'rideStatusName': '出站',
+        }),
+        _record(ArchiveRecordKind.process, process),
+        _record(ArchiveRecordKind.process, {
+          ...process,
+          'time': 2000,
+          'rawHex': 'CCDD',
+        }),
       ]);
       expect(rows, hasLength(2));
       expect(rows.where((r) => r['source'] == 'TU 0x1E'), hasLength(1));
@@ -342,9 +338,7 @@ void main() {
       'lineName': '无法区分侧的旧标签',
       'transactionAmountFen': 300,
     });
-    final row = projectArchiveRecords([
-      _history([record]),
-    ]).single;
+    final row = _exportRows([record]).single;
     expect(row['entry_station'], '起点');
     expect(row['exit_station'], '终点');
     expect(row['entry_station_code'], '0001');
@@ -375,15 +369,13 @@ void main() {
         '0011',
         'AABB',
       );
-      final rows = projectArchiveRecords([
-        _history([
-          _record(ArchiveRecordKind.transaction, {
-            'time': 1000,
-            'isEntry': true,
-            'displayApplicationKey': key,
-          }),
-          application,
-        ]),
+      final rows = _exportRows([
+        _record(ArchiveRecordKind.transaction, {
+          'time': 1000,
+          'isEntry': true,
+          'displayApplicationKey': key,
+        }),
+        application,
       ]);
       expect(rows, hasLength(2));
       final transaction = rows.firstWhere(
@@ -443,20 +435,17 @@ void main() {
       ]);
       projection['transactions'].single['timeUtcMillis'] = millis;
       final snapshot = CardSessionSnapshot(
-        context: const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
+        context: cnyContext,
         extensions: {'cuProjection': projection},
       ).encode();
       final history = ArchiveHistoryResult(
         card: _card,
         batches: [
-          ArchiveBatchEvidence(
-            id: 'cu',
-            readAt: 1,
-            storedParseVersion: 1,
+          capturedBatch(
+            'cu',
+            snapshot,
             origin: 'capture',
             timeSource: 'read_at',
-            decoded: CardSessionSnapshot.decodeResult(snapshot),
-            issues: const [],
           ),
         ],
       );
@@ -487,39 +476,10 @@ void main() {
   test(
     'CU frozen location stays unsided, raw amount and HEX terminal stay exact',
     () {
-      final view = CuTransactionView(
-        record: CityUnionFileParser.parseWalletRecord(
-          0x06,
-          [
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            1,
-            6,
-            0x20,
-            0,
-            0x11,
-            0x0A,
-            1,
-            0,
-            0x20,
-            0x24,
-            9,
-            0x20,
-            0x12,
-            0,
-            0,
-          ],
-          kind: CityUnionTransactionKind.foreignConsumption,
-          recordNumber: 5,
-        ),
-        transactionTime: DateTime.utc(2024, 9, 20, 4),
-        regionCode: '2000',
+      final view = capturedCuConsumption(
+        sfi: 0x06,
+        recordNumber: 5,
+        carrier: null,
         location: ReferenceMatch(ReferenceMatchStatus.matched, const [
           StationCodeEntry(
             code: '000A',
@@ -535,21 +495,16 @@ void main() {
           ArchiveHistoryResult(
             card: _card,
             batches: [
-              ArchiveBatchEvidence(
-                id: 'cu',
-                readAt: 1,
-                storedParseVersion: 1,
+              capturedBatch(
+                'cu',
+                CardSessionSnapshot(
+                  context: context,
+                  extensions: {
+                    'cuProjection': captureCuProjection([view]),
+                  },
+                ).encode(),
                 origin: 'capture',
                 timeSource: 'read_at',
-                decoded: CardSessionSnapshot.decodeResult(
-                  CardSessionSnapshot(
-                    context: context,
-                    extensions: {
-                      'cuProjection': captureCuProjection([view]),
-                    },
-                  ).encode(),
-                ),
-                issues: const [],
               ),
             ],
           );
@@ -566,19 +521,12 @@ void main() {
       expect(row['amount_raw'], '1');
       expect(row['currency'], isNull);
       final fields = {ArchiveExportField.amount, ArchiveExportField.currency};
-      final known = projectArchiveRecords([
-        historyWith(
-          const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2),
-        ),
-      ]);
+      final known = projectArchiveRecords([historyWith(cnyContext)]);
       expect(known.single['amount_unit'], '10^-2 CNY');
       expect(known.single['amount_raw'], '1');
       String report(ArchiveContext context) =>
           buildArchiveHistoryExport([historyWith(context)]);
-      expect(
-        report(const ArchiveContext(currencyCode: 'CNY', minorUnitDigits: 2)),
-        contains('交易金额：-¥0.01'),
-      );
+      expect(report(cnyContext), contains('交易金额：-¥0.01'));
       expect(
         decodeArchiveRecords(encodeArchiveRecords(known, fields: fields))
             .records,
@@ -611,26 +559,24 @@ void main() {
         '0022',
         'AABB',
       );
-      final rows = projectArchiveRecords([
-        _history([
-          _record(ArchiveRecordKind.transaction, {
-            'time': 2000,
-            'amountFen': 300,
-            'consume': true,
-            'rideStatusName': '下车',
-            'displayApplicationKey': key,
-          }),
-          _record(ArchiveRecordKind.bus, {
-            'entryTime': 1000,
-            'exitTime': 2000,
-            'amountFen': 300,
-            'entryStationCode': '0001',
-            'exitStationCode': '0002',
-            'entryTerminalId': '0011',
-            'exitTerminalId': '0022',
-            'rawHex': 'AABB',
-          }),
-        ]),
+      final rows = _exportRows([
+        _record(ArchiveRecordKind.transaction, {
+          'time': 2000,
+          'amountFen': 300,
+          'consume': true,
+          'rideStatusName': '下车',
+          'displayApplicationKey': key,
+        }),
+        _record(ArchiveRecordKind.bus, {
+          'entryTime': 1000,
+          'exitTime': 2000,
+          'amountFen': 300,
+          'entryStationCode': '0001',
+          'exitStationCode': '0002',
+          'entryTerminalId': '0011',
+          'exitTerminalId': '0022',
+          'rawHex': 'AABB',
+        }),
       ]);
       expect(rows, hasLength(2));
       final unlinked = rows.firstWhere((r) => r['source'] == 'TU 0x1A');
@@ -645,18 +591,16 @@ void main() {
   test(
     'entry process retains raw amount without inventing a received fare',
     () {
-      final rows = projectArchiveRecords([
-        _history([
-          _record(ArchiveRecordKind.process, {
-            'typeCode': 1,
-            'terminalId': '000123',
-            'appTypeCode': 1,
-            'lineStationCode': '00010002000000',
-            'amountFen': 300,
-            'balanceFen': 1200,
-            'time': 1000,
-          }),
-        ]),
+      final rows = _exportRows([
+        _record(ArchiveRecordKind.process, {
+          'typeCode': 1,
+          'terminalId': '000123',
+          'appTypeCode': 1,
+          'lineStationCode': '00010002000000',
+          'amountFen': 300,
+          'balanceFen': 1200,
+          'time': 1000,
+        }),
       ]);
       expect(rows.single['entry_time'], isNotNull);
       expect(rows.single['amount'], isNull);
@@ -669,9 +613,8 @@ void main() {
     () {
       final fields = _cycleFields();
       expect(fields.containsKey('location'), isFalse);
-      final row = projectArchiveRecords([
-        _history([_record(ArchiveRecordKind.process, fields)]),
-      ]).single;
+      final row = _exportRows([_record(ArchiveRecordKind.process, fields)])
+          .single;
       expect(row['line_code'], '0001');
       expect(row['station_code'], '0002');
       expect(row['exit_line_code'], '0001');
@@ -692,26 +635,22 @@ void main() {
         'unknown-layout',
         '0001000200000000',
       ]) {
-        final row = projectArchiveRecords([
-          _history([
-            _record(
-              ArchiveRecordKind.process,
-              _cycleFields(lineStationCode: code),
-            ),
-          ]),
+        final row = _exportRows([
+          _record(
+            ArchiveRecordKind.process,
+            _cycleFields(lineStationCode: code),
+          ),
         ]).single;
         expect(row['line_code'], isNull, reason: code);
         expect(row['station_code'], isNull, reason: code);
         expect(row['exit_line_code'], isNull, reason: code);
         expect(row['exit_station_code'], isNull, reason: code);
       }
-      final row = projectArchiveRecords([
-        _history([
-          _record(ArchiveRecordKind.process, {
-            ..._cycleFields(),
-            'location': {'lineCode': '00A1', 'stationCode': '00B2'},
-          }),
-        ]),
+      final row = _exportRows([
+        _record(ArchiveRecordKind.process, {
+          ..._cycleFields(),
+          'location': {'lineCode': '00A1', 'stationCode': '00B2'},
+        }),
       ]).single;
       expect(row['exit_line_code'], '00A1');
       expect(row['exit_station_code'], '00B2');
@@ -719,15 +658,13 @@ void main() {
   );
 
   test('unknown TU18 type retains raw amount without inventing recharge', () {
-    final row = projectArchiveRecords([
-      _history([
-        _record(ArchiveRecordKind.transaction, {
-          'time': 1000,
-          'amountFen': 300,
-          'consume': false,
-          'typeName': '其他(0xFE)',
-        }),
-      ]),
+    final row = _exportRows([
+      _record(ArchiveRecordKind.transaction, {
+        'time': 1000,
+        'amountFen': 300,
+        'consume': false,
+        'typeName': '其他(0xFE)',
+      }),
     ]).single;
     expect(row['amount'], isNull);
     expect(row['amount_raw'], '300');
@@ -738,41 +675,39 @@ void main() {
   test('旧充值误关联的乘车 1E 和 1A 在导出中独立保留', () {
     final time = DateTime.fromMillisecondsSinceEpoch(1000);
     final process = _cycleFields(typeCode: 3);
-    final rows = projectArchiveRecords([
-      _history([
-        _record(ArchiveRecordKind.transaction, {
-          'time': 1000,
-          'amountFen': 300,
-          'consume': false,
-          'typeName': '充值',
-          'matchedProcess': process,
-          'isEntry': true,
-          'rideStatusName': '上车',
-          'lineLabel': '公交1路',
-          'stationLabel': '公交站',
-          'location': {'lineCode': '01', 'stationCode': '02'},
-          'terminalId': '112233445566',
-          'displayProcessKey': tunionDisplayKey(
-            '1E',
-            time,
-            '0000000000000123',
-            null,
-            '3:300:00010002000000',
-          ),
-          'displayApplicationKey': tunionDisplayKey(
-            '1A-bus-true',
-            time,
-            '0011',
-            'AABB',
-          ),
-        }),
-        _record(ArchiveRecordKind.process, process),
-        _record(ArchiveRecordKind.bus, {
-          'entryTime': 1000,
-          'entryTerminalId': '0011',
-          'rawHex': 'AABB',
-        }),
-      ]),
+    final rows = _exportRows([
+      _record(ArchiveRecordKind.transaction, {
+        'time': 1000,
+        'amountFen': 300,
+        'consume': false,
+        'typeName': '充值',
+        'matchedProcess': process,
+        'isEntry': true,
+        'rideStatusName': '上车',
+        'lineLabel': '公交1路',
+        'stationLabel': '公交站',
+        'location': {'lineCode': '01', 'stationCode': '02'},
+        'terminalId': '112233445566',
+        'displayProcessKey': tunionDisplayKey(
+          '1E',
+          time,
+          '0000000000000123',
+          null,
+          '3:300:00010002000000',
+        ),
+        'displayApplicationKey': tunionDisplayKey(
+          '1A-bus-true',
+          time,
+          '0011',
+          'AABB',
+        ),
+      }),
+      _record(ArchiveRecordKind.process, process),
+      _record(ArchiveRecordKind.bus, {
+        'entryTime': 1000,
+        'entryTerminalId': '0011',
+        'rawHex': 'AABB',
+      }),
     ]);
     expect(
       rows.map((row) => row['source']),
@@ -806,18 +741,16 @@ void main() {
 
   test('导出时同一充值过程仅合并至已确认充值的流水', () {
     final load = _cycleFields(typeCode: 10);
-    final rows = projectArchiveRecords([
-      _history([
-        for (final consume in [true, false])
-          _record(ArchiveRecordKind.transaction, {
-            'time': 1000,
-            'amountFen': 300,
-            'consume': consume,
-            'typeName': consume ? '消费' : '充值',
-            'matchedProcess': load,
-          }),
-        _record(ArchiveRecordKind.process, load),
-      ]),
+    final rows = _exportRows([
+      for (final consume in [true, false])
+        _record(ArchiveRecordKind.transaction, {
+          'time': 1000,
+          'amountFen': 300,
+          'consume': consume,
+          'typeName': consume ? '消费' : '充值',
+          'matchedProcess': load,
+        }),
+      _record(ArchiveRecordKind.process, load),
     ]);
     expect(
       rows.map((row) => (row['amount'], row['source'])),
@@ -826,10 +759,8 @@ void main() {
   });
 
   test('unknown 1E type retains raw amount without inventing recharge', () {
-    final row = projectArchiveRecords([
-      _history([
-        _record(ArchiveRecordKind.process, _cycleFields(typeCode: 0xFE)),
-      ]),
+    final row = _exportRows([
+      _record(ArchiveRecordKind.process, _cycleFields(typeCode: 0xFE)),
     ]).single;
     expect(row['amount'], isNull);
     expect(row['amount_raw'], '300');
@@ -837,24 +768,22 @@ void main() {
   });
 
   test('confirmed TU consumption and recharge keep their amount direction', () {
-    final rows = projectArchiveRecords([
-      _history([
-        _record(ArchiveRecordKind.transaction, {
-          'time': 1000,
-          'amountFen': 300,
-          'consume': true,
-          'typeName': '消费',
-        }),
-        _record(ArchiveRecordKind.transaction, {
-          'time': 1000,
-          'amountFen': 300,
-          'consume': false,
-          'typeName': '充值',
-        }),
-        _record(ArchiveRecordKind.process, _cycleFields(typeCode: 2)),
-        _record(ArchiveRecordKind.process, _cycleFields(typeCode: 9)),
-        _record(ArchiveRecordKind.process, _cycleFields(typeCode: 10)),
-      ]),
+    final rows = _exportRows([
+      _record(ArchiveRecordKind.transaction, {
+        'time': 1000,
+        'amountFen': 300,
+        'consume': true,
+        'typeName': '消费',
+      }),
+      _record(ArchiveRecordKind.transaction, {
+        'time': 1000,
+        'amountFen': 300,
+        'consume': false,
+        'typeName': '充值',
+      }),
+      _record(ArchiveRecordKind.process, _cycleFields(typeCode: 2)),
+      _record(ArchiveRecordKind.process, _cycleFields(typeCode: 9)),
+      _record(ArchiveRecordKind.process, _cycleFields(typeCode: 10)),
     ]);
     expect(rows.map((row) => row['amount']), [
       '-3.00',
@@ -889,7 +818,7 @@ void main() {
       ),
     ];
     final originals = [for (final record in records) jsonEncode(record.fields)];
-    final rows = projectArchiveRecords([_history(records)]);
+    final rows = _exportRows(records);
 
     expect(rows[0]['record_type'], '进站');
     expect(rows[0]['amount'], isNull);
@@ -925,9 +854,7 @@ void main() {
         overrides: {conflicting.key: conflicting.value},
       );
       final original = jsonEncode(record.fields);
-      final row = projectArchiveRecords([
-        _history([record]),
-      ]).single;
+      final row = _exportRows([record]).single;
 
       expect(row['record_type'], '过程记录');
       expect(row['amount'], isNull);
@@ -948,9 +875,7 @@ void main() {
       raw: '04221041310603638201000200D70003000E0100000E0600002026093017561722101217221000000000000002BC0000',
     );
     final original = jsonEncode(record.fields);
-    final row = projectArchiveRecords([
-      _history([record]),
-    ]).single;
+    final row = _exportRows([record]).single;
 
     expect(row['amount'], '-2.70');
     expect(row['balance'], '15.50');
@@ -971,9 +896,7 @@ void main() {
       raw: '04221041310603638201000200D70003000E0100000E0600002026093017561722101217221000000000000002BC0000',
     );
     final original = jsonEncode(record.fields);
-    final row = projectArchiveRecords([
-      _history([record]),
-    ]).single;
+    final row = _exportRows([record]).single;
 
     expect(row['amount'], '-123.45');
     expect(row['balance'], '2352742.40');
@@ -1063,13 +986,13 @@ ArchiveHistoryResult _history(List<ArchiveHistoryRecord> records) =>
 ArchiveHistoryRecord _record(
   ArchiveRecordKind kind,
   Map<String, dynamic> fields, {
-  ArchiveContext context = const ArchiveContext(
-    currencyCode: 'CNY',
-    minorUnitDigits: 2,
-  ),
+  ArchiveContext context = cnyContext,
 }) => ArchiveHistoryRecord(
   kind: kind,
   fields: fields,
   context: context,
   sources: const [ArchiveRecordSource('batch', 'record', 6, null)],
 );
+
+List<Map<String, dynamic>> _exportRows(List<ArchiveHistoryRecord> records) =>
+    projectArchiveRecords([_history(records)]);

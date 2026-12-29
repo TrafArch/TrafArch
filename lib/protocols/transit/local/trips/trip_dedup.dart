@@ -9,40 +9,20 @@ class TripDeduper {
   final int maxGapMs;
 
   void process(CardInfo info, List<ApduRecord> records) {
-    if (records.isEmpty) return;
-
-    var prevMetro = _blank();
-
-    for (var i = records.length - 1; i >= 0; i--) {
-      final r = records[i];
-      if (_rawLen(r) < 20) continue;
-
-      final gapPrev = r.timestamp
-          .difference(prevMetro.timestamp)
-          .inMilliseconds;
-
-      if (r.isTransferCandidate &&
-          prevMetro.hasError &&
-          _cityMatches(info, r) &&
-          gapPrev > minGapMs &&
-          gapPrev <= maxGapMs) {
-        r.isTransfer = true;
+    ApduRecord? previousMetro;
+    for (final record in records.reversed) {
+      if ((record.response?.length ?? 0) < 20) continue;
+      if (previousMetro != null &&
+          previousMetro.hasError &&
+          (record.isMetro || record.isBus || record.isFerry) &&
+          info.cityCode != 2000 &&
+          record.cityCode == info.cityCode) {
+        final gap = record.timestamp
+            .difference(previousMetro.timestamp)
+            .inMilliseconds;
+        if (gap > minGapMs && gap <= maxGapMs) record.isTransfer = true;
       }
-
-      if (r.isMetro) prevMetro = r;
+      if (record.isMetro) previousMetro = record;
     }
   }
-
-  static ApduRecord _blank() => ApduRecord();
-  static int _rawLen(ApduRecord r) => r.response?.length ?? 0;
-
-  static bool _cityMatches(CardInfo info, ApduRecord r) {
-    if (info.cityCode != 2000 && r.cityCode == info.cityCode) return true;
-    if (info.cityCode == 2900 && r.cityCode == info.cityCode) return true;
-    return false;
-  }
-}
-
-extension on ApduRecord {
-  bool get isTransferCandidate => isMetro || isBus || isFerry;
 }

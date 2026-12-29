@@ -6,6 +6,8 @@ import 'package:transit_card_analyzer/features/archive/application/archive_histo
 import 'package:transit_card_analyzer/features/archive/data/app_database.dart';
 import 'package:transit_card_analyzer/features/archive/data/card_repository.dart';
 
+import 'support/archive_captures.dart';
+
 void main() {
   test('当前快照只解码一次，相同原文的批次仍保留独立的解析版本和诊断', () {
     final raw = _payload('trips');
@@ -218,22 +220,8 @@ String _payload(
   'unknownEnvelope': {'raw': '000F'},
 });
 
-ArchiveHistoryResult _history(List<String> payloads) => ArchiveHistory.project(
-  ArchiveRows(
-    card: _card,
-    batches: [
-      for (var i = 0; i < payloads.length; i++)
-        CardReadBatch(
-          id: 'batch-$i',
-          cardId: _card.id,
-          cardFingerprint: _card.cardFingerprint,
-          readAt: i + 1,
-          parseVersion: 8,
-          payloadJson: payloads[i],
-        ),
-    ],
-  ),
-);
+ArchiveHistoryResult _history(List<String> payloads) =>
+    historyFromCaptures(_card, payloads, prefix: 'batch', versionAt: (_) => 8);
 
 const _card = SavedCard(
   id: 'display-card',

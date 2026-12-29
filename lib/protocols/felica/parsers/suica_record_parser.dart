@@ -126,30 +126,18 @@ class SuicaRecordParser {
     required List<int> bytes,
   }) {
     final raw = List<int>.unmodifiable(bytes);
+    SuicaHistoryRecord undecoded(String note) => SuicaHistoryRecord(
+      blockNumber: blockNumber,
+      raw: raw,
+      decoded: false,
+      note: note,
+    );
+
     if (!FelicaBlockParser.isValidBlock(bytes)) {
-      return SuicaHistoryRecord(
-        blockNumber: blockNumber,
-        raw: raw,
-        decoded: false,
-        note: '块长度异常：${bytes.length} 字节（期望 16）',
-      );
+      return undecoded('块长度异常：${bytes.length} 字节（期望 16）');
     }
-    if (isBlankHistoryBlock(bytes)) {
-      return SuicaHistoryRecord(
-        blockNumber: blockNumber,
-        raw: raw,
-        decoded: false,
-        note: '记录未写入（空块）',
-      );
-    }
-    if (!layout.decodeFields) {
-      return SuicaHistoryRecord(
-        blockNumber: blockNumber,
-        raw: raw,
-        decoded: false,
-        note: '记录字段解析未启用，仅保留原始字节',
-      );
-    }
+    if (isBlankHistoryBlock(bytes)) return undecoded('记录未写入（空块）');
+    if (!layout.decodeFields) return undecoded('记录字段解析未启用，仅保留原始字节');
 
     final consoleCode = bytes[layout.consoleOffset] & 0xFF;
     final processCode = bytes[layout.processOffset] & 0xFF;
@@ -166,9 +154,7 @@ class SuicaRecordParser {
     final details = SuicaTransactionDetails(
       terminalCode: consoleCode,
       processCode: processCode,
-      recordSequence:
-          ((bytes[layout.sequenceOffset] & 0xFF) << 8) |
-          (bytes[layout.sequenceOffset + 1] & 0xFF),
+      recordSequence: _readBe16(bytes, layout.sequenceOffset),
       regionCode: region,
       hasTime: date != null && time != null,
       kind: kind,
@@ -180,8 +166,7 @@ class SuicaRecordParser {
           ? _station(bytes, false, region, processCode, consoleCode, kind, date)
           : null,
       busOperatorCode: kind == SuicaRecordKind.bus
-          ? ((bytes[layout.detailOffset] & 0xFF) << 8) |
-                (bytes[layout.detailOffset + 1] & 0xFF)
+          ? _readBe16(bytes, layout.detailOffset)
           : null,
     );
     final notes = <String>[
@@ -262,14 +247,14 @@ class SuicaRecordParser {
   }
 
   static SuicaRecordKind _recordKind(int terminal, int process) {
-    if (!_knownProcesses.contains(process)) return SuicaRecordKind.unknown;
-    if (_shoppingProcesses.contains(process)) return SuicaRecordKind.shopping;
-    if (_busProcesses.contains(process) ||
+    final kind = suicaProcesses[process]?.kind;
+    if (kind == null) return SuicaRecordKind.unknown;
+    // Shopping has its own time layout even on a bus terminal.
+    if (kind != SuicaRecordKind.shopping &&
         const {0x05, 0x35, 0x36}.contains(terminal)) {
       return SuicaRecordKind.bus;
     }
-    if (process == 0x01 || process == 0x13) return SuicaRecordKind.rail;
-    return SuicaRecordKind.special;
+    return kind;
   }
 
   SuicaStationCode _station(
@@ -325,57 +310,13 @@ class SuicaRecordParser {
     );
   }
 
-  static const _shoppingProcesses = {0x46, 0x49, 0x4A, 0x4B, 0xC6, 0xCB};
-  static const _busProcesses = {
-    0x0C,
-    0x0D,
-    0x0F,
-    0x17,
-    0x18,
-    0x1B,
-    0x1D,
-    0x1F,
-    0x23,
-  };
-  static const _knownProcesses = {
-    0x01,
-    0x02,
-    0x03,
-    0x04,
-    0x05,
-    0x06,
-    0x07,
-    0x08,
-    0x0C,
-    0x0D,
-    0x0F,
-    0x11,
-    0x13,
-    0x14,
-    0x15,
-    0x17,
-    0x18,
-    0x1B,
-    0x1D,
-    0x1F,
-    0x23,
-    0x33,
-    0x46,
-    0x48,
-    0x49,
-    0x4A,
-    0x4B,
-    0x84,
-    0x85,
-    0x99,
-    0xC6,
-    0xCB,
-  };
+  static int _readBe16(List<int> bytes, int offset) =>
+      ((bytes[offset] & 0xFF) << 8) | (bytes[offset + 1] & 0xFF);
 
   /// 日付：16 位打包，高 7 位年（2000+）、中间 4 位月、低 5 位日。
   static DateTime? _packedDate(List<int> bytes, int offset) {
     if (offset + 2 > bytes.length) return null;
-    final value = ((bytes[offset] & 0xFF) << 8) | (bytes[offset + 1] & 0xFF);
+    final value = _readBe16(bytes, offset);
     final year = 2000 + (value >> 9);
     final month = (value >> 5) & 0x0F;
     final day = value & 0x1F;
@@ -389,7 +330,7 @@ class SuicaRecordParser {
   /// 高 5 位时、中间 6 位分。
   static ({int hour, int minute})? _detailTime(List<int> bytes, int offset) {
     if (bytes.length < offset + 2) return null;
-    final packed = ((bytes[offset] & 0xFF) << 8) | (bytes[offset + 1] & 0xFF);
+    final packed = _readBe16(bytes, offset);
     final hour = packed >> 11;
     final minute = (packed >> 5) & 0x3F;
     if (hour > 23 || minute > 59) return null;

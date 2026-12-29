@@ -180,10 +180,7 @@ class _CycleLookup {
         record.lineStationCode.toUpperCase() != raw.substring(20, 34)) {
       return null;
     }
-    final city = normalizeTunionAcquirerCity(
-      originalCity,
-      rawCity36: cycleCityPair(record, 36),
-    );
+    final city = cycleAcquirerCity(record);
     if (city == null ||
         !_cityCode.hasMatch(city) ||
         city == '0000' ||

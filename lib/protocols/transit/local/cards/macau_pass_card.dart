@@ -3,6 +3,9 @@ library;
 import 'dart:typed_data';
 
 import '../../../iso7816/ber_tlv.dart';
+import '../../../bytes.dart';
+import '../card_aid.dart';
+import '../../tunion/tunion_apdu.dart';
 import '../apdu_exchange.dart';
 import '../local_card_models.dart';
 import '../local_hex.dart';
@@ -28,7 +31,8 @@ class MacauPassCard {
     0xB0,
     0xFC,
   ];
-  static const int _logP2 = 0xC4;
+  static const int _logSfi = 0x18;
+  static const int _logP2 = (_logSfi << 3) | 4;
   static const int _recordLength = 23;
   static const _policy = ExchangePolicy(
     follow6100: true,
@@ -37,15 +41,7 @@ class MacauPassCard {
     correctContinuationLe: true,
     continuationCla: 0,
   );
-  static final _selectCommand = [
-    0x00,
-    0xA4,
-    0x04,
-    0x00,
-    walletName.length,
-    ...walletName,
-    0x00,
-  ];
+  static final _selectCommand = TUnionApdu.select(walletName);
 
   Future<bool> select(
     CardInfo info,
@@ -102,27 +98,29 @@ class MacauPassCard {
       return _apdu.exchange(command, policy: _policy);
     }
 
-    final file = await read(const [0x00, 0xB0, 0x95, 0x00, 0x00]);
+    final file = await read(TUnionApdu.readBinary(0x15, le: 0));
     if (file != null && file.isSuccess) {
       final data = file.response!.data;
       info.rawInfo = List<int>.unmodifiable(data);
       if (data.length >= 8) {
         info.issuerCode = LocalHex.bytesToHex(data.sublist(0, 8));
       }
-      if (data.length >= 10) {
-        extras?.slots['macau.versionHex'] = LocalHex.bytesToHex(
-          data.sublist(9, 10),
-        );
+      void capture(String field, int start, int end) {
+        if (data.length >= end) {
+          extras?.slots[field] = LocalHex.bytesToHex(data.sublist(start, end));
+        }
       }
-      if (data.length >= 20) {
-        extras?.slots['macau.applicationSerialHex'] = LocalHex.bytesToHex(
-          data.sublist(16, 20),
-        );
+
+      capture('macau.versionHex', 9, 10);
+      capture('macau.applicationSerialHex', 16, 20);
+      if (data.length >= 24) {
+        info.issueDate = LocalHex.utcBcdDate(data.sublist(20, 24));
       }
-      if (data.length >= 24) info.issueDate = _parseDate(data.sublist(20, 24));
-      if (data.length >= 28) info.expiryDate = _parseDate(data.sublist(24, 28));
+      if (data.length >= 28) {
+        info.expiryDate = LocalHex.utcBcdDate(data.sublist(24, 28));
+      }
     }
-    final balance = await read(const [0x80, 0x5C, 0x00, 0x02, 0x04]);
+    final balance = await read(CardAid.balanceCheck);
     if (balance != null && balance.isSuccess) {
       final bytes = balance.response!.data;
       if (bytes.length == 4) {
@@ -135,7 +133,9 @@ class MacauPassCard {
     }
 
     for (var number = 1; number <= 30; number++) {
-      final result = await read([0x00, 0xB2, number, _logP2, _recordLength]);
+      final result = await read(
+        TUnionApdu.readRecord(_logSfi, number, le: _recordLength),
+      );
       if (result == null || !result.isSuccess) {
         if (result?.response?.statusWord == 0x6A83) {
           extras?.slots['macau.recordsObserved'] = true;
@@ -170,15 +170,11 @@ class MacauPassCard {
   static ApduRecord? decodeRecord(List<int> body, int recordNumber) {
     if (body.length != _recordLength || body.every((b) => b == 0)) return null;
     if (body.any((b) => b < 0 || b > 0xFF)) return null;
-    final row = ApduRecord()
-      ..recordNumber = recordNumber
-      ..fileSelector = _logP2
+    final row = ApduRecord.purse(body, recordNumber, fileSelector: _logP2)
       ..label = '澳门通交易记录'
       ..response = List<int>.unmodifiable(body)
       ..rawBody = Uint8List.fromList(body)
-      ..posType = body[9]
-      ..statusCode = LocalHex.readBEInt(body.sublist(0, 2))
-      ..terminalHex = LocalHex.bytesToHex(body.sublist(10, 16));
+      ..statusCode = LocalHex.readBEInt(body.sublist(0, 2));
     final timestamp = _parseTimestamp(body.sublist(16));
     if (timestamp != null) row.timestamp = timestamp;
     final delta = amountMinor(row);
@@ -207,27 +203,11 @@ class MacauPassCard {
     if (bytes.any((b) => !_isBcd(b)) || bytes.every((b) => b == 0)) {
       return null;
     }
-    return bytes
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join()
-        .toUpperCase();
-  }
-
-  static DateTime? _parseDate(List<int> bytes) {
-    if (bytes.any((b) => !_isBcd(b))) return null;
-    final year =
-        LocalHex.bcdToInt(bytes[0]) * 100 + LocalHex.bcdToInt(bytes[1]);
-    final month = LocalHex.bcdToInt(bytes[2]);
-    final day = LocalHex.bcdToInt(bytes[3]);
-    if (year == 0 || month < 1 || month > 12 || day < 1 || day > 31) {
-      return null;
-    }
-    final date = DateTime.utc(year, month, day);
-    return date.month == month && date.day == day ? date : null;
+    return compactHex(bytes);
   }
 
   static DateTime? _parseTimestamp(List<int> bytes) {
-    final date = _parseDate(bytes.sublist(0, 4));
+    final date = LocalHex.utcBcdDate(bytes.sublist(0, 4));
     // Macau has observed UTC+8 year-round since 1980. Preserve the raw
     // date for older records where this fixed offset cannot be assumed.
     if (date == null ||

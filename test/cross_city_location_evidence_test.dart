@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:transit_card_analyzer/features/archive/application/archive_history.dart';
 import 'package:transit_card_analyzer/features/archive/domain/card_session_snapshot.dart';
-import 'package:transit_card_analyzer/features/archive/presentation/archive_trip_presenter.dart';
 import 'package:transit_card_analyzer/features/transit_analysis/tunion_analysis_models.dart';
 import 'package:transit_card_analyzer/features/trips/journey_presentation.dart';
 import 'package:transit_card_analyzer/features/trips/trip_entry_presenter.dart';
 import 'package:transit_card_analyzer/features/trips/trip_filters.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_process_parser.dart';
+
+import 'support/archive_captures.dart';
+import 'support/hex_fixture.dart';
 
 void main() {
   test('captured endpoint owner cities establish cross city without rewriting acquirer', () {
@@ -83,20 +85,12 @@ void main() {
   test('same owner city does not become cross city because an alias lacks new metadata', () {
     final cycle = _events(_records(entryOwner: '3320', exitOwner: '3320'));
     final aliases = [
-      for (final event in cycle) ...[
-        _copy(
+      for (final event in cycle)
+        ..._aliases(
           event,
-          identity: 'one-journey',
-          source: JourneyEvidenceSource.cycle,
+          'one-journey',
+          event.role == JourneyEventRole.entry ? 1 : 2,
         ),
-        _copy(
-          event,
-          identity: 'one-journey',
-          source: JourneyEvidenceSource.transaction,
-          rawEndpoint: true,
-          sequence: event.role == JourneyEventRole.entry ? 1 : 2,
-        ),
-      ],
     ];
     final journey = projectJourneys(aliases).single;
     expect(journey.state, JourneyState.completed);
@@ -109,20 +103,7 @@ void main() {
     test('$role only with an old alias cannot prove a cross city journey', () {
       final cycle = _events(_records(entryOwner: '3320', exitOwner: '3320'))
           .singleWhere((event) => event.role == role);
-      final journeys = projectJourneys([
-        _copy(
-          cycle,
-          identity: 'one-operation',
-          source: JourneyEvidenceSource.cycle,
-        ),
-        _copy(
-          cycle,
-          identity: 'one-operation',
-          source: JourneyEvidenceSource.transaction,
-          rawEndpoint: true,
-          sequence: 1,
-        ),
-      ]);
+      final journeys = projectJourneys(_aliases(cycle, 'one-operation', 1));
       expect(journeys, hasLength(1));
       expect(
         journeys.single.state,
@@ -175,10 +156,7 @@ List<ArchiveHistoryRecord> _records({String? entryOwner, String? exitOwner}) {
   ];
   final cycles = [
     for (final raw in hex)
-      const TUnionProcessParser().parseCycleTrip([
-        for (var i = 0; i < raw.length; i += 2)
-          int.parse(raw.substring(i, i + 2), radix: 16),
-      ])!,
+      const TUnionProcessParser().parseCycleTrip(fromHex(raw))!,
   ];
   final json = jsonDecode(
     CardSessionSnapshot(context: _context, processTrips: cycles).encode(),
@@ -214,14 +192,26 @@ List<ArchiveHistoryRecord> _records({String? entryOwner, String? exitOwner}) {
   ];
 }
 
-List<JourneyEvent<TripEntryInfo>> _events(List<ArchiveHistoryRecord> records) =>
-    [
-      for (final entry in presentArchiveTrips(
-        records,
-        onDiagnostics: (_) {},
-      ).entries)
-        entry.journeyEvent!,
-    ];
+List<JourneyEvent<TripEntryInfo>> _events(
+  List<ArchiveHistoryRecord> records,
+) => [
+  for (final entry in presentRecordsOnly(records).entries) entry.journeyEvent!,
+];
+
+List<JourneyEvent<TripEntryInfo>> _aliases(
+  JourneyEvent<TripEntryInfo> event,
+  String identity,
+  int sequence,
+) => [
+  _copy(event, identity: identity, source: JourneyEvidenceSource.cycle),
+  _copy(
+    event,
+    identity: identity,
+    source: JourneyEvidenceSource.transaction,
+    rawEndpoint: true,
+    sequence: sequence,
+  ),
+];
 
 JourneyEvent<TripEntryInfo> _copy(
   JourneyEvent<TripEntryInfo> event, {
@@ -237,22 +227,19 @@ JourneyEvent<TripEntryInfo> _copy(
   payload: event.payload,
   mode: mode ?? event.mode,
   role: event.role,
-  endpoint: rawEndpoint
-      ? JourneyEndpoint(
-          line: event.endpoint.line,
-          station: event.endpoint.station,
-          time: event.endpoint.time,
-          timeText: event.endpoint.timeText,
-        )
-      : line == null
+  endpoint: !rawEndpoint && line == null
       ? event.endpoint
       : JourneyEndpoint(
-          line: line,
+          line: rawEndpoint ? event.endpoint.line : line,
           station: event.endpoint.station,
           time: event.endpoint.time,
           timeText: event.endpoint.timeText,
-          locationCityCode: event.endpoint.locationCityCode,
-          locationCityLabel: event.endpoint.locationCityLabel,
+          locationCityCode: rawEndpoint
+              ? null
+              : event.endpoint.locationCityCode,
+          locationCityLabel: rawEndpoint
+              ? null
+              : event.endpoint.locationCityLabel,
         ),
   cityCode: event.cityCode,
   cityLabel: event.cityLabel,

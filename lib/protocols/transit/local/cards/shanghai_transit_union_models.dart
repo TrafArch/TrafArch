@@ -3,8 +3,6 @@ library;
 import '../../card_parser.dart';
 import '../../city_union/city_union_models.dart';
 import '../../tunion/tunion_models.dart';
-import '../../../transport/transport_failure.dart';
-import '../apdu_exchange.dart';
 import '../local_card_models.dart';
 
 /// 上海交通卡（交通联合版）识别常量。
@@ -44,17 +42,7 @@ enum ShanghaiTransitUnionStatus {
   tuOnlyAvailable,
   cuOnlyAvailable,
   recognizedButUnreadable,
-  unknown;
-}
-
-extension ShanghaiTransitUnionStatusLabel on ShanghaiTransitUnionStatus {
-  String get label => switch (this) {
-    ShanghaiTransitUnionStatus.bothAvailable => 'TU + CU 双应用可用',
-    ShanghaiTransitUnionStatus.tuOnlyAvailable => '仅交通联合（TU）可用',
-    ShanghaiTransitUnionStatus.cuOnlyAvailable => '仅城市一卡通（CU）可用',
-    ShanghaiTransitUnionStatus.recognizedButUnreadable => '应用已确认，数据不可读',
-    ShanghaiTransitUnionStatus.unknown => '未确认双应用卡结构',
-  };
+  unknown,
 }
 
 /// 单侧应用（TU / CU）的独立识读结果。
@@ -64,63 +52,42 @@ extension ShanghaiTransitUnionStatusLabel on ShanghaiTransitUnionStatus {
 /// - [readSucceeded]：读取是否成功（拿到可解析的数据）；
 /// - [dataComplete]：数据是否完整（关键标识与钱包数据齐全）。
 ///
-/// [card] / [records] / [errors] 保留该侧原始产物与解析错误，供合并与
-/// 专家模式分别核对，不做相互覆盖。
+/// [card] 和 [records] 分别保留各侧原始产物。
 class ShanghaiTransitApplication {
   const ShanghaiTransitApplication({
     required this.system,
     required this.cardInfo,
     required this.records,
-    this.probed = true,
     this.confirmed = false,
     this.readSucceeded = false,
     this.dataComplete = false,
     this.card,
     this.identity,
-    this.readError,
-    this.errors = const [],
-    this.warnings = const [],
   });
 
   /// 应用名（[ShanghaiTransitUnionIds.tuSystem] / [ShanghaiTransitUnionIds.cuSystem]）。
   final String system;
-
-  /// 是否实际探测过应用；门控跳过时为 false，不产生 SELECT 失败。
-  final bool probed;
 
   /// 应用是否确认（AID 选择成功）。
   final bool confirmed;
 
   /// 上海 TU 证据只来自已确认 TU 的纯数字卡号，不依赖余额或 CU。
   bool get isShanghaiTu =>
-      system == ShanghaiTransitUnionIds.tuSystem &&
-      confirmed &&
-      [
-        identity?.displayCardNumber,
-        card?.info.displayCardNumber,
-        cardInfo.cardNumber,
-      ].any((value) {
-        final digits = value?.trim() ?? '';
-        return RegExp(r'^[0-9]+$').hasMatch(digits) &&
-            digits
-                .replaceFirst(RegExp(r'^0+'), '')
-                .startsWith(ShanghaiTransitUnionIds.cardNumberPrefix);
-      });
+      _matchesTuPrefix(ShanghaiTransitUnionIds.cardNumberPrefix);
 
   bool get isHarbinTu =>
+      _matchesTuPrefix(HarbinTransitUnionIds.cardNumberPrefix);
+
+  bool _matchesTuPrefix(String prefix) =>
       system == ShanghaiTransitUnionIds.tuSystem &&
       confirmed &&
       [
         identity?.displayCardNumber,
         card?.info.displayCardNumber,
         cardInfo.cardNumber,
-      ].any((value) {
-        final digits = value?.trim() ?? '';
-        return RegExp(r'^[0-9]+$').hasMatch(digits) &&
-            digits
-                .replaceFirst(RegExp(r'^0+'), '')
-                .startsWith(HarbinTransitUnionIds.cardNumberPrefix);
-      });
+      ].any(
+        (value) => tuIdentityDigits(value?.trim())?.startsWith(prefix) ?? false,
+      );
 
   bool get isDualCityTu => isShanghaiTu || isHarbinTu;
 
@@ -142,33 +109,12 @@ class ShanghaiTransitApplication {
   /// 该侧原始记录（含行程流水），不与另一侧混用。
   final List<ApduRecord> records;
 
-  /// 保留原始异常及传输分类；文字错误只用于展示，不决定是否继续会话。
-  final Object? readError;
-
-  TransportFailure? get transportFailure => switch (readError) {
-    ApduTransportException(:final failure) => failure,
-    TransportFailure failure => failure,
-    _ => null,
-  };
-
-  /// 该侧解析错误（应用未确认 / 读取失败 / 校验不通过等）。
-  final List<String> errors;
-
-  /// 该侧数据不完整的提示（不阻断另一侧，也不阻断合并）。
-  final List<String> warnings;
-
   /// 实际可用：应用已确认 + 读取成功 + 数据完整。
   bool get available => confirmed && readSucceeded && dataComplete;
 
   /// 城市一卡通公共应用基本信息文件（SFI 0x15）；非 CU 侧或未读到时为 null。
-  CjT331PublicInfo? get cityUnionPublicInfo {
-    final views = card?.cityUnionFiles;
-    if (views == null) return null;
-    for (final view in views) {
-      if (view is CjT331PublicInfo) return view;
-    }
-    return null;
-  }
+  CjT331PublicInfo? get cityUnionPublicInfo =>
+      card?.cityUnionFiles.whereType<CjT331PublicInfo>().firstOrNull;
 }
 
 /// 行程合并结果：去重后的记录 + 去掉的重复条数。
@@ -195,14 +141,8 @@ abstract final class ShanghaiTransitTripMerger {
     required List<ApduRecord> tuRecords,
     required List<ApduRecord> cuRecords,
   }) {
-    final merged = <ApduRecord>[];
-    final seen = <_SeenTrip>[];
-    for (final record in tuRecords) {
-      merged.add(record);
-      final entry = _entryOf(record);
-      if (entry != null) seen.add(entry);
-    }
-
+    final merged = List<ApduRecord>.of(tuRecords);
+    final seen = [for (final record in merged) ?_entryOf(record)];
     var duplicates = 0;
     for (final record in cuRecords) {
       final entry = _entryOf(record);
@@ -233,16 +173,10 @@ abstract final class ShanghaiTransitTripMerger {
     final terminal = _normalizeTerminal(record.terminalHex);
     if (terminal == null) return null;
     final t = record.timestamp;
-    return _SeenTrip(
+    final minute = DateTime(t.year, t.month, t.day, t.hour, t.minute);
+    return (
       minuteEpoch:
-          DateTime(
-            t.year,
-            t.month,
-            t.day,
-            t.hour,
-            t.minute,
-          ).millisecondsSinceEpoch ~/
-          Duration.millisecondsPerMinute,
+          minute.millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute,
       terminal: terminal,
       kind: _kindOf(record),
     );
@@ -283,30 +217,20 @@ abstract final class ShanghaiTransitTripMerger {
 
 /// 上海交通卡与哈尔滨城市通双路识读的合并结果。
 ///
-/// - [tu] / [cu]：两套数据分别保留（含各自的原始记录与解析错误）；
 /// - [status]：由两侧实际读取结果判定；
 /// - [isShanghaiTransitUnion]：已确认 TU + TU 来源上海卡号前缀；
 /// - [mergedRecords]：去重后的行程流水；
 /// - [mergedCard]：城市 TU 身份成立时产出的统一 [ParsedCard]。
 class ShanghaiTransitUnionResult {
   const ShanghaiTransitUnionResult({
-    required this.tu,
-    required this.cu,
     required this.status,
     required this.matchedPrefix,
     required this.structureConfirmed,
     required this.isShanghaiTransitUnion,
-    required this.isHarbinTransitUnion,
     required this.mergedRecords,
-    required this.duplicateTripCount,
     required this.mergedCardInfo,
     required this.mergedCard,
-    required this.errors,
-    required this.warnings,
   });
-
-  final ShanghaiTransitApplication tu;
-  final ShanghaiTransitApplication cu;
 
   /// 识别状态（仅描述两路数据的实际可用性）。
   final ShanghaiTransitUnionStatus status;
@@ -317,15 +241,11 @@ class ShanghaiTransitUnionResult {
   /// 是否至少一侧应用结构已被确认（AID 选择成功）。
   final bool structureConfirmed;
 
-  /// 是否为上海交通卡（交通联合版）：只依赖 [tu] 的上海 TU 证据。
+  /// 是否为上海交通卡（交通联合版）：只依赖 TU 侧的上海卡号证据。
   final bool isShanghaiTransitUnion;
-  final bool isHarbinTransitUnion;
 
   /// 合并后的行程流水（TU 在前，CU 独有记录在后，已去重）。
   final List<ApduRecord> mergedRecords;
-
-  /// 合并行程时判定为重复而移除的条数。
-  final int duplicateTripCount;
 
   /// 合并后的新架构卡汇总（TU 侧可用时优先 TU）。
   final CardInfo mergedCardInfo;
@@ -333,19 +253,11 @@ class ShanghaiTransitUnionResult {
   /// 统一解析结果；本卡种不成立时为 null（调用方回退普通 TU / CU 结果）。
   final ParsedCard? mergedCard;
 
-  /// 两路解析错误汇总（各自明细仍保留在 [tu] / [cu] 中）。
-  final List<String> errors;
-
-  /// 两路数据不完整提示汇总。
-  final List<String> warnings;
-
   /// 新架构读取汇总（供统一识读结果携带）。
   ReadResult get readResult => ReadResult(
     info: mergedCardInfo,
     records: mergedRecords,
     extras: CardExtras(),
-    readError: tu.readError ?? cu.readError,
-    transportFailure: tu.transportFailure ?? cu.transportFailure,
   );
 
   factory ShanghaiTransitUnionResult.build({
@@ -353,9 +265,9 @@ class ShanghaiTransitUnionResult {
     required ShanghaiTransitApplication cu,
   }) {
     final structureConfirmed = tu.confirmed || cu.confirmed;
-    final matchedPrefix = _matchPrefix(tu, cu);
-    final isShanghaiTransitUnion = tu.isShanghaiTu;
-    final isHarbinTransitUnion = tu.isHarbinTu;
+    final shanghai = tu.isShanghaiTu;
+    final harbin = tu.isHarbinTu;
+    final dualCity = tu.isDualCityTu;
 
     final status = switch ((tu.available, cu.available)) {
       (true, true) => ShanghaiTransitUnionStatus.bothAvailable,
@@ -372,58 +284,46 @@ class ShanghaiTransitUnionResult {
       cuRecords: cu.records,
     );
 
+    final preferTu =
+        dualCity || tu.available || (!cu.available && tu.readSucceeded);
     return ShanghaiTransitUnionResult(
-      tu: tu,
-      cu: cu,
       status: status,
-      matchedPrefix: matchedPrefix,
+      matchedPrefix: shanghai
+          ? ShanghaiTransitUnionIds.cardNumberPrefix
+          : harbin
+          ? HarbinTransitUnionIds.cardNumberPrefix
+          : _cuPrefix(cu),
       structureConfirmed: structureConfirmed,
-      isShanghaiTransitUnion: isShanghaiTransitUnion,
-      isHarbinTransitUnion: isHarbinTransitUnion,
+      isShanghaiTransitUnion: shanghai,
       mergedRecords: merge.records,
-      duplicateTripCount: merge.duplicateCount,
-      mergedCardInfo:
-          (tu.isDualCityTu ||
-                      tu.available ||
-                      (!cu.available && tu.readSucceeded)
-                  ? tu.cardInfo
-                  : cu.cardInfo)
-              .copy()
-            ..isTU = tu.available
-            ..isCU = cu.available,
-      mergedCard: tu.isDualCityTu ? _buildMergedCard(tu: tu, cu: cu) : null,
-      errors: <String>[...tu.errors, ...cu.errors],
-      warnings: <String>[...tu.warnings, ...cu.warnings],
+      mergedCardInfo: (preferTu ? tu : cu).cardInfo.copy()
+        ..isTU = tu.available
+        ..isCU = cu.available,
+      mergedCard: dualCity ? _buildMergedCard(tu, cu, harbin: harbin) : null,
     );
   }
 
   /// 辅助前缀匹配：卡号 IIN 优先，回退发卡机构标识。
   /// CU 发行标识只保留为辅助线索，不能替代 [ShanghaiTransitApplication.isShanghaiTu]。
-  static String? _matchPrefix(
-    ShanghaiTransitApplication tu,
-    ShanghaiTransitApplication cu,
-  ) {
-    if (tu.isShanghaiTu) return ShanghaiTransitUnionIds.cardNumberPrefix;
-    if (tu.isHarbinTu) return HarbinTransitUnionIds.cardNumberPrefix;
-    if (cu.confirmed) {
-      // CjT331PublicInfo 保留完整原始文件的 HEX；按 TripReader subList(0, 4)
-      // 取四字节，不拼接解码字段，也不使用 TU 发行方作为 CU 证据。
-      final raw = cu.cityUnionPublicInfo?.rawHex.replaceAll(RegExp(r'\s+'), '');
-      if (raw != null &&
-          raw.length >= 8 &&
-          raw.substring(0, 8).toUpperCase() ==
-              ShanghaiTransitUnionIds.issuerIdPrefix) {
-        return ShanghaiTransitUnionIds.issuerIdPrefix;
-      }
-    }
-    return null;
+  static String? _cuPrefix(ShanghaiTransitApplication cu) {
+    if (!cu.confirmed) return null;
+    // CjT331PublicInfo 保留完整原始文件的 HEX；按 TripReader subList(0, 4)
+    // 取四字节，不拼接解码字段，也不使用 TU 发行方作为 CU 证据。
+    final raw = cu.cityUnionPublicInfo?.rawHex.replaceAll(RegExp(r'\s+'), '');
+    const prefix = ShanghaiTransitUnionIds.issuerIdPrefix;
+    return raw != null &&
+            raw.length >= prefix.length &&
+            raw.substring(0, prefix.length).toUpperCase() == prefix
+        ? prefix
+        : null;
   }
 
   /// 统一解析结果：TU 侧优先承载卡信息 / 交易 / 过程记录，CU 侧承载
   /// 标准文件视图与住建部钱包余额；两套钱包互不覆盖。
-  static ParsedCard? _buildMergedCard({
-    required ShanghaiTransitApplication tu,
-    required ShanghaiTransitApplication cu,
+  static ParsedCard? _buildMergedCard(
+    ShanghaiTransitApplication tu,
+    ShanghaiTransitApplication cu, {
+    required bool harbin,
   }) {
     final tuCard = tu.card;
     final cuCard = cu.card;
@@ -433,10 +333,10 @@ class ShanghaiTransitUnionResult {
     if (info == null) return null;
     final tuAid = tuCard?.selectedAidHex ?? '';
     return ParsedCard(
-      parserId: tu.isHarbinTu
+      parserId: harbin
           ? CardParserIds.harbinTunion
           : CardParserIds.shanghaiTunion,
-      parserName: tu.isHarbinTu
+      parserName: harbin
           ? HarbinTransitUnionIds.moduleName
           : ShanghaiTransitUnionIds.moduleName,
       info: info,
@@ -473,14 +373,4 @@ class ShanghaiTransitUnionResult {
 
 enum _TripKind { consume, recharge, unknown }
 
-class _SeenTrip {
-  const _SeenTrip({
-    required this.minuteEpoch,
-    required this.terminal,
-    required this.kind,
-  });
-
-  final int minuteEpoch;
-  final String terminal;
-  final _TripKind kind;
-}
+typedef _SeenTrip = ({int minuteEpoch, String terminal, _TripKind kind});

@@ -19,6 +19,8 @@ import 'package:transit_card_analyzer/protocols/transit/local/apdu_exchange.dart
 import 'package:transit_card_analyzer/protocols/transit/local/local_card_models.dart';
 import 'package:transit_card_analyzer/protocols/transit/tunion/tunion_reader.dart';
 
+import 'support/hex_fixture.dart';
+
 // Synthetic replay of the capture shape: nine new 0x18 debits, including two
 // pairs in the same minute, then an older debit corroborated by 0x1E.
 const _times = [
@@ -205,7 +207,7 @@ void _expectHistory<S extends Enum>(
 
 Future<ParsedCard> _readCard() async {
   final public = List<int>.filled(30, 0)
-    ..setRange(10, 20, _hex('31999999999999999901'));
+    ..setRange(10, 20, fromHex('31999999999999999901'));
   final management = List<int>.filled(60, 0)..setRange(6, 8, [0x10, 0]);
   final responses = <String, List<int>>{
     '00A40000023F0000': [0x90, 0],
@@ -214,20 +216,22 @@ Future<ParsedCard> _readCard() async {
     '00B0970000': [...management, 0x90, 0],
     '805C000204': [0, 0, 0x11, 0x30, 0x90, 0],
     for (final (index, time) in _times.indexed)
-      '00B2${_byte(index + 1)}C400': [
-        ..._hex('00${_byte(100 - index)}0000000000006409413100000001$time'),
+      '00B2${hexByte(index + 1)}C400': [
+        ...fromHex(
+          '00${hexByte(100 - index)}0000000000006409413100000001$time',
+        ),
         0x90,
         0,
       ],
     '00B201F400': [
-      ..._hex(
+      ...fromHex(
         '0600004131000000010200000000000000000000640000100020261112083020690011656900FFFFFFFF000000000000',
       ),
       0x90,
       0,
     ],
     '00B202F400': [
-      ..._hex(
+      ...fromHex(
         '0600000000000000020000000000000000000000640000106420261111083020690011656900FFFFFFFF000000000000',
       ),
       0x90,
@@ -237,7 +241,7 @@ Future<ParsedCard> _readCard() async {
   final reader = CommonUnitTu(
     ApduExchange(
       transceive: (command) async =>
-          responses[command.map(_byte).join()] ?? const [0x6A, 0x83],
+          responses[command.map(hexByte).join()] ?? const [0x6A, 0x83],
     ),
   );
   final info = CardInfo();
@@ -245,10 +249,3 @@ Future<ParsedCard> _readCard() async {
   expect(await reader.select(info, records), isTrue);
   return (await reader.read(info, records))!;
 }
-
-String _byte(int value) =>
-    value.toRadixString(16).padLeft(2, '0').toUpperCase();
-List<int> _hex(String value) => [
-  for (var i = 0; i < value.length; i += 2)
-    int.parse(value.substring(i, i + 2), radix: 16),
-];

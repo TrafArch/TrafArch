@@ -1,3 +1,5 @@
+import '../domain/tunion_bus_caller.dart';
+
 /// These transforms belong to positively recognized local-card profiles. A
 /// public CU city code alone does not establish a Beijing/Suzhou/TFT profile.
 enum CuLocalTerminalProfile { standard, beijing, suzhou, shenzhen, chengdu }
@@ -63,75 +65,7 @@ abstract final class CityUnionLookupRules {
     return value.subtract(const Duration(hours: 8));
   }
 
-  static const carrierPrefixes = <String, int>{
-    '2000110': 2,
-    '2000111': 2,
-    '2000112': 2,
-    '20001122': 4,
-    '2000114': 1,
-    '2000115': 1,
-    '20001151': 2,
-    '2000116': 1,
-    '2000116040': 7,
-    '2000117': 1,
-    '2000118': 1,
-    '2000119': 1,
-    '200012': 40,
-    '200014': 41,
-    '200022': 2,
-    '20002222': 4,
-    '2000260': 13,
-    '2000261': 7,
-    '200030': 3,
-    '200032': 25,
-    '200041': 6,
-    '200051': 24,
-    '200052': 22,
-    '200062': 11,
-    '200063': 23,
-    '200064': 21,
-    '200074': 5,
-    '10000': 1,
-    '100011': 25,
-    '100011001910': 40,
-    '1000300': 2,
-    '100030079': 7,
-    '100030082': 4,
-    '100030083': 4,
-    '100030084': 4,
-    '100030085': 4,
-    '100030089': 7,
-    '100030091': 5,
-    '10004000': 26,
-    '10004004': 40,
-    '51802': 1,
-    '51803': 1,
-    '518036': 7,
-    '51804': 2,
-    '51805': 1,
-    '51806': 2,
-    '518079': 7,
-    '518084': 21,
-    '518085': 21,
-    '518096': 21,
-    '215001': 1,
-    '215002': 6,
-    '215003': 2,
-    '21500B': 25,
-    '215010': 7,
-    '215011': 40,
-    '25500100': 1,
-    '25500200': 1,
-    '31200100': 1,
-  };
-
-  static int? carrierForKey(String key) {
-    for (var length = key.length; length >= 5; length--) {
-      final carrier = carrierPrefixes[key.substring(0, length)];
-      if (carrier != null) return carrier;
-    }
-    return null;
-  }
+  static int? carrierForKey(String key) => TunionBusCaller.carrierForKey(key);
 
   static (String, String)? presentation(int? carrier) => switch (carrier) {
     1 => ('bus', '公交'),
